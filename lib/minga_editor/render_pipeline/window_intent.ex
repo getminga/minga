@@ -19,7 +19,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
     :horizontal_pan_ack
   ]
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil]
+  defstruct @fields ++ [content_fit: nil, row_fit: nil]
 
   @type t :: %__MODULE__{
           accessibility_generation: pos_integer(),
@@ -27,6 +27,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
           fills_editor: boolean(),
           viewport: MingaEditor.Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
+          row_fit: {pos_integer(), pos_integer(), boolean(), pos_integer()} | nil,
           cursor: Minga.Buffer.position(),
           fold_map: MingaEditor.FoldMap.t(),
           fold_ranges: [Minga.Editing.Fold.Range.t()],
@@ -49,6 +50,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
       fills_editor: window.fills_editor,
       viewport: window.viewport,
       content_fit: window.content_fit,
+      row_fit: window.row_fit,
       cursor: window.cursor,
       fold_map: window.fold_map,
       fold_ranges: fold_ranges,

@@ -45,6 +45,8 @@ struct State {
     caret_callbacks: Vec<Rc<CaretCallback>>,
     /// The window the gutter or focus owner names as active.
     active: Option<u16>,
+    /// The window id currently rendered natively by `TaskReviewSurface`.
+    suppressed_review_window: Option<u16>,
 }
 
 /// The editor panes.
@@ -52,6 +54,7 @@ pub struct EditorSurface {
     root: gtk::Overlay,
     sizer: gtk::DrawingArea,
     fixed: gtk::Fixed,
+    tasks_dimming: gtk::Box,
     sink: IntentSink,
     state: Rc<RefCell<State>>,
 }
@@ -65,6 +68,15 @@ impl EditorSurface {
             .build();
         let fixed = gtk::Fixed::builder().hexpand(true).vexpand(true).build();
         fixed.set_overflow(gtk::Overflow::Hidden);
+        let tasks_dimming = gtk::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .can_target(false)
+            .focusable(false)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["minga-tasks-editor-dimming"])
+            .build();
         let root = gtk::Overlay::builder()
             .hexpand(true)
             .vexpand(true)
@@ -72,10 +84,12 @@ impl EditorSurface {
             .build();
         root.set_child(Some(&sizer));
         root.add_overlay(&fixed);
+        root.add_overlay(&tasks_dimming);
         let surface = Rc::new(EditorSurface {
             root,
             sizer,
             fixed,
+            tasks_dimming,
             sink,
             state: Rc::new(RefCell::new(State {
                 panes: BTreeMap::new(),
@@ -86,6 +100,7 @@ impl EditorSurface {
                 grid_callbacks: Vec::new(),
                 caret_callbacks: Vec::new(),
                 active: None,
+                suppressed_review_window: None,
             })),
         });
         let weak = Rc::downgrade(&surface);
@@ -319,7 +334,11 @@ impl EditorSurface {
     fn place_panes(&self) {
         let metrics = self.metrics();
         let state = self.state.borrow();
-        for pane in state.panes.values() {
+        for (&window_id, pane) in &state.panes {
+            if state.suppressed_review_window == Some(window_id) {
+                pane.view.set_visible(false);
+                continue;
+            }
             let Some(geometry) = pane
                 .source
                 .as_ref()
@@ -370,8 +389,13 @@ impl Surface for Rc<EditorSurface> {
         let chrome = model.chrome;
         let mut leases = Vec::new();
         let active_changed;
+        let review_focused;
         {
             let mut state = self.state.borrow_mut();
+            state.suppressed_review_window = chrome
+                .task_review()
+                .filter(|r| r.generation != 0)
+                .map(|r| r.window_id);
             if let Some(enabled) = chrome.cursor_animation()
                 && state.cursor_animation != Some(enabled)
             {
@@ -427,16 +451,27 @@ impl Surface for Rc<EditorSurface> {
             }
             active_changed = state.active != active_window(model);
             state.active = active_window(model);
+            review_focused = state.suppressed_review_window.is_some()
+                && state.suppressed_review_window == state.active;
         }
         for (window_id, presentation_id, state) in leases {
             self.sink.presentation(window_id, presentation_id, state);
         }
         self.place_panes();
+        let tasks_focused = !chrome.is_open(SurfaceKind::Picker)
+            && chrome
+                .tasks_drawer()
+                .is_some_and(|d| d.visible != 0 && d.focused != 0);
+        if self.tasks_dimming.is_visible() != tasks_focused {
+            self.tasks_dimming.set_visible(tasks_focused);
+        }
         // The active pane takes the keyboard focus, so Orca reads it, unless another surface or non-editor widget owns focus.
+        // TaskReview yields focus back to the active editor pane when focus switches panes or TaskReview closes.
         if chrome.focus().is_none_or(|f| f.surface == 0)
+            && !review_focused
             && let Some(view) = self.active_view()
             && let Some(root) = view.root()
-            && root.focus().is_none_or(|f| f.is::<EditorView>())
+            && root.focus().is_none_or(|f| is_editor_or_review_focus(&f))
             && !view.has_focus()
         {
             view.grab_focus();
@@ -448,6 +483,20 @@ impl Surface for Rc<EditorSurface> {
             self.caret_moved(window_id, &view, view.caret_rect());
         }
     }
+}
+
+fn is_editor_or_review_focus(widget: &gtk::Widget) -> bool {
+    if widget.is::<EditorView>() {
+        return true;
+    }
+    let mut cur = Some(widget.clone());
+    while let Some(w) = cur {
+        if w.has_css_class("minga-task-review") {
+            return true;
+        }
+        cur = w.parent();
+    }
+    false
 }
 
 /// The window keys and the primary selection belong to: the focus owner's window when it names one, else the window whose gutter says it is active, else the only window.

@@ -616,7 +616,7 @@ package final class CoreTextMetalRenderer {
         factories.observeCandidateObjects(3)
         // A fold in motion may also draw the closed header row its committed content no longer holds.
         let neededSlots = CoreTextMetalRenderer.atlasSlotDemand(
-            frameState: frameState, showsFileLabels: true, preparedSurfaces: preparedSurfaces
+            frameState: frameState, preparedSurfaces: preparedSurfaces
         ) + (foldMotion == nil ? 0 : 1)
         let atlasPixelWidth = Int(ceil(CGFloat(frameState.cols) * CGFloat(cellW) * CGFloat(scale)))
         switch candidateAtlas.ensureCapacity(maxSlots: neededSlots, width: atlasPixelWidth,
@@ -674,7 +674,11 @@ package final class CoreTextMetalRenderer {
             displayCellH: displayCellH,
             scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx,
-            gutterPaddingPx: gutterPaddingPx
+            gutterPaddingPx: gutterPaddingPx,
+            metadata: metadata,
+            frameCols: frameState.cols,
+            frameRows: frameState.rows,
+            viewportSizePx: sourceClipExtentPx
         )
         // The resolved cursor is its committed place; while a fold moves its window the draw passes move it with its row by this many pixels.
         var cursorFoldShiftPx: Float = 0
@@ -753,12 +757,22 @@ package final class CoreTextMetalRenderer {
                 if panningCaret != nil { resolvedCursor = nil }
                 let gutter = surface.renderGutter
                 let paneGeometry = surface.paneGeometry
+                let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                    surface: surface,
+                    frameCols: frameState.cols,
+                    frameRows: frameState.rows,
+                    metadata: metadata,
+                    cellW: cellW,
+                    displayCellH: displayCellH,
+                    viewportSizePx: sourceClipExtentPx,
+                    scale: scale
+                )
                 let windowScrollOffsetPx = CoreTextMetalRenderer.smoothScrollOffset(
                     for: content.windowId,
                     targetWindowId: scrollTargetWindowId,
                     scrollOffsetPx: smoothScrollOffsetPx
                 )
-                let windowRowOffset = Float(paneGeometry.textRect.row) * displayCellH * scale
+                let windowRowOffset = Float(surfaceBoundsPt.contentFrame.minY) * scale
                 let presentationScrollOffsetPx = CoreTextMetalRenderer.presentationScrollOffset(
                     scrollLeft: content.scrollLeft,
                     scrollOffsetPx: windowScrollOffsetPx
@@ -789,7 +803,8 @@ package final class CoreTextMetalRenderer {
                     viewportWidth: Float(sourceClipExtentPx.width)
                 )
                 let contentRightPx = windowBounds.x + windowBounds.width
-                let contentTopPx = Float(paneGeometry.textRect.row) * displayCellH * scale
+                let contentTopPx = Float(surfaceBoundsPt.contentFrame.minY) * scale
+                let contentFrameBottomPx = min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height))
                 let visibleSlice = preparedSurface.slice
                 let overscanBeforeRows = visibleSlice.overscanBeforeRows
                 let committedVisibleRows = CoreTextMetalRenderer.committedVisibleRows(
@@ -797,34 +812,15 @@ package final class CoreTextMetalRenderer {
                     gutter: gutter,
                     fallback: max(visibleSlice.rows.count - overscanBeforeRows, 0)
                 )
-                let contentBottomPx = min(contentTopPx + Float(committedVisibleRows) * displayCellH * scale, Float(sourceClipExtentPx.height))
+                let contentBottomPx = min(contentTopPx + Float(committedVisibleRows) * displayCellH * scale, contentFrameBottomPx)
 
-                // Editor background fill for the pane. The semantic content path
-                // rasterizes rows into text-width, transparent-background textures,
-                // so every pixel that is not covered by text, gutter, or an overlay
-                // shows through to whatever is behind it. Relying on the Metal clear
-                // color alone leaves the remainder below the last row painted by an
-                // implicit global color; here we paint it explicitly in the editor
-                // background so the fill always reaches the status bar edge.
-                //
-                // The bottom-most pane extends to the full drawable height so both
-                // remainder classes are covered: the raw-cell remainder (view height
-                // not a multiple of the cell height) and the effective-rows remainder
-                // (spaced rows * displayCellH < view height). Interior panes stop at
-                // their neighbor's top so horizontal split separators and stacked
-                // panes (including the agent panel edge) have no band above them.
-                if windowBounds.width > 0,
-                   let fill = CoreTextMetalRenderer.windowBackgroundFillBounds(
-                       paneTopRow: Int(paneGeometry.textRect.row),
-                       paneRows: committedVisibleRows,
-                       totalRows: Int(frameState.rows),
-                       displayCellH: displayCellH,
-                       scale: scale,
-                       viewportHeight: Float(sourceClipExtentPx.height)
-                   ) {
+                // Editor background fill covers only `contentFrame` (starting below any 32 pt split header rail
+                // so `editorBg` never bleeds behind the lifted tab's 4 pt top/side corners) and stopping at `splitY`
+                // on horizontal splits or extending to the drawable bottom for bottom-edge panes.
+                if windowBounds.width > 0, contentFrameBottomPx > contentTopPx {
                     var bgFill = QuadGPU()
-                    bgFill.position = SIMD2<Float>(windowBounds.x, fill.top)
-                    bgFill.size = SIMD2<Float>(windowBounds.width, fill.bottom - fill.top)
+                    bgFill.position = SIMD2<Float>(windowBounds.x, contentTopPx)
+                    bgFill.size = SIMD2<Float>(windowBounds.width, contentFrameBottomPx - contentTopPx)
                     bgFill.color = defaultBg
                     bgFill.alpha = 1.0
                     bgQuads.append(bgFill)
@@ -939,10 +935,30 @@ package final class CoreTextMetalRenderer {
             let windowGutter = preparedSurface.renderGutter
             guard windowGutter.lineNumberWidth > 0 || windowGutter.signColWidth > 0 || !windowGutter.entries.isEmpty else { continue }
             let slice = preparedSurface.slice
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: preparedSurface.surface,
+                frameCols: frameState.cols,
+                frameRows: frameState.rows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: sourceClipExtentPx,
+                scale: scale
+            )
+            let gutterTopPx = Float(surfaceBoundsPt.contentFrame.minY) * scale
+            let gutterFrameBottomPx = min(Float(surfaceBoundsPt.contentFrame.maxY) * scale, Float(sourceClipExtentPx.height))
+            let committedVisibleRows = CoreTextMetalRenderer.committedVisibleRows(
+                paneGeometry: preparedSurface.surface.paneGeometry,
+                gutter: windowGutter,
+                fallback: max(slice.rows.count - slice.overscanBeforeRows, 0)
+            )
+            let gutterBottomPx = min(gutterTopPx + Float(committedVisibleRows) * displayCellH * scale, gutterFrameBottomPx)
             renderGutterEntries(
                 gutter: windowGutter,
                 cellW: cellW, cellH: displayCellH, scale: scale,
                 textYOffset: textYOffset,
+                contentTopPx: gutterTopPx,
+                contentBottomPx: gutterBottomPx,
                 frameState: frameState,
                 gutterLeftMarginPx: gutterLeftMarginPx,
                 gutterPaddingPx: gutterPaddingPx,
@@ -982,17 +998,14 @@ package final class CoreTextMetalRenderer {
             frameState: frameState, metadata: metadata, surfaces: surfaces,
             cellW: cellW, cellH: displayCellH, scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx, gutterPaddingPx: gutterPaddingPx,
-            viewportHeight: Float(sourceClipExtentPx.height), defaultBg: defaultBg,
+            viewportHeight: Float(sourceClipExtentPx.height),
+            viewportWidth: Float(sourceClipExtentPx.width),
+            defaultBg: defaultBg,
             separatorColor: colorFromU24(frameState.gutterSeparatorColor,
                                          default: SIMD3<Float>(0.3, 0.3, 0.3))
         )
-        let paneLabelFillQuads = paneLabelFillQuads(
-            surfaces: surfaces, themeColors: themeColors,
-            cellW: cellW, cellH: displayCellH, scale: scale,
-            sourceClipExtentPx: sourceClipExtentPx
-        )
         let guidePassCounts = indentGuideQuadCounts(
-            frameState: frameState, preparedSurfaces: preparedSurfaces,
+            frameState: frameState, metadata: metadata, preparedSurfaces: preparedSurfaces,
             cellW: cellW, displayCellH: displayCellH, scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx, gutterPaddingPx: gutterPaddingPx,
             viewportSize: sourceClipExtentPx, scrollTargetWindowId: scrollTargetWindowId,
@@ -1000,7 +1013,7 @@ package final class CoreTextMetalRenderer {
         )
         let quadPassCounts = [bgQuads.count] + guidePassCounts
             + [semanticOverlayQuads.count, foldCapsuleQuads.count, inlineObjectQuads.count, textMarkQuads.count, gutterChromeQuads.count]
-            + [gutterMarkQuads.count, paneLabelFillQuads.count]
+            + [gutterMarkQuads.count]
         let bufferDemand: NativeDrawBufferDemand
         do {
             bufferDemand = try NativeDrawBufferDemand.checked(
@@ -1206,7 +1219,6 @@ package final class CoreTextMetalRenderer {
             candidateInstanceBuffer: candidateInstanceBuffer,
             candidateQuadBuffer: candidateQuadBuffer,
             gutterChromeQuads: gutterChromeQuads,
-            paneLabelFillQuads: paneLabelFillQuads,
             preparedSurfaces: preparedSurfaces,
             surfaces: surfaces,
             frameState: frameState,
@@ -1281,7 +1293,6 @@ package final class CoreTextMetalRenderer {
             candidateInstanceBuffer: candidateInstanceBuffer,
             candidateQuadBuffer: candidateQuadBuffer,
             gutterChromeQuads: gutterChromeQuads,
-            paneLabelFillQuads: paneLabelFillQuads,
             preparedSurfaces: preparedSurfaces,
             surfaces: surfaces,
             frameState: frameState,

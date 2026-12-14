@@ -45,6 +45,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
       window_id: Keyword.get(opts, :window_id, 1),
       content_kind: Keyword.get(opts, :content_kind, :buffer),
       file_identity: Keyword.get(opts, :file_identity),
+      file_icon: Keyword.get(opts, :file_icon),
       rect: Keyword.get(opts, :rect, {0, 0, 80, 20}),
       rows: Keyword.get(opts, :rows, []),
       cursor_row: Keyword.get(opts, :cursor_row, 0),
@@ -1430,5 +1431,16 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
     assert commands == [WindowEncoder.encode_retired_gutter(Gutter.deactivate(prompt_gutter))]
     assert cache.last_window_gutters == %{}
     assert {[], _cache} = AdapterGUI.encode_windows([], cache)
+  end
+
+  test "window_content encodes and updates file_icon section 0x13" do
+    first = window(file_icon: {"\uE62D", 0xA9A1E1})
+    {commands, cache} = AdapterGUI.encode_windows([first], Caches.new())
+    decoded = commands |> hd() |> GUIWindowDecoder.decode()
+    assert decoded.file_icon == %{icon: "\uE62D", color: 0xA9A1E1}
+
+    cleared = window(file_icon: nil)
+    {commands, _cache} = AdapterGUI.encode_windows([cleared], cache)
+    assert commands != []
   end
 end

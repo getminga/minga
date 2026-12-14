@@ -151,31 +151,48 @@ impl Model {
         check: impl FnOnce(&Committed, &Frame<'_>) -> Result<T, FrameRejectionReason>,
     ) -> (Option<Status>, Option<T>) {
         let last_applied = self.committed.last_applied_frame_seq();
-        let decision = match validate(&self.committed, incoming) {
+        let (decision, checked, kept) = match validate(&self.committed, incoming) {
             Decision::Publish(next) => match check(&next, incoming) {
-                Ok(kept) => {
-                    let published = Decision::Publish(next);
-                    let answer = status(incoming, last_applied, &published);
-                    if let Decision::Publish(next) = published {
-                        self.publish(next);
-                    }
-                    return (answer, Some(kept));
-                }
-                Err(reason) => Decision::Reject(reason),
+                Ok(kept) => (Decision::Publish(next), Ok(()), Some(kept)),
+                Err(reason) => (Decision::Publish(next), Err(reason), None),
             },
-            other => other,
+            other => (other, Ok(()), None),
         };
-        (status(incoming, last_applied, &decision), None)
+        let answer = self.publish(incoming, last_applied, decision, checked);
+        (answer, kept)
     }
 
-    /// Installs a validated model in one assignment. The previous one is dropped here, or lives on in any clone a reader still holds.
-    fn publish(&mut self, next: Committed) {
-        self.committed = next;
+    /// Settles a frame once `validate` has decided it and the caller's check has run: it decides what the frame publishes and the status to send, and it is the one place the committed model changes. It takes plain values and no closure, so everything `apply_checked` does after the check is this one function. `last_applied_frame_seq` is the committed model's before the frame, and `checked` is the check's outcome: `Err(reason)` when it refused, and `Ok(())` when it passed or did not run, as for every decision but `Decision::Publish`.
+    ///
+    /// - `Decision::Publish` with `Ok(())` installs the frame's model in one assignment and returns `frame_applied`.
+    /// - `Decision::Publish` with `Err(reason)` installs nothing and returns a rejection with `reason`.
+    /// - Any other decision installs nothing and returns what `status` gives for it, whatever `checked` says, because the check never sees a frame `validate` refused.
+    ///
+    /// The status is computed before the model is installed. The previous model is dropped here, or lives on in any clone a reader still holds.
+    fn publish(
+        &mut self,
+        incoming: &Frame<'_>,
+        last_applied_frame_seq: u32,
+        decision: Decision,
+        checked: Result<(), FrameRejectionReason>,
+    ) -> Option<Status> {
+        let settled = match checked {
+            Ok(()) => decision,
+            Err(reason) => match decision {
+                Decision::Publish(_) => Decision::Reject(reason),
+                other => other,
+            },
+        };
+        let answer = status(incoming, last_applied_frame_seq, &settled);
+        if let Decision::Publish(next) = settled {
+            self.committed = next;
+        }
+        answer
     }
 
     /// Handles one item from the connection (`crate::connection::Delivery`) and returns the message to queue for it. A frame is applied; a transaction that did not decode goes through `apply` too, so it gets the same answer as any broken frame, including no answer when its generation is older; commands outside a transaction change nothing the model holds.
     ///
-    /// The app's handler is `connection.deliver(|item| Handled::new(model.handle(&item)))`.
+    /// A frontend with no state beside the model can use `connection.deliver(|item| Handled::new(model.handle(&item)))`. The GTK app calls `handle_checked` instead, with `Chrome::stage` as the check (`rust/minga-gtk/src/app.rs`), so its chrome publishes with the model or not at all.
     pub fn handle(&mut self, delivery: &Delivery) -> Option<Outbound> {
         self.handle_checked(delivery, |_, _| Ok(())).0
     }

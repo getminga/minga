@@ -2,7 +2,9 @@
 //!
 //! The expected values follow one format, described in `test/support/protocol_golden/wire.ex`: records are objects keyed by the protocol's field names in Go PascalCase, every integer (enums and flag bytes included) is a JSON number, a float is a number with a fraction or exponent, a string is a JSON string or `{"base64": ...}` when its bytes are not UTF-8, a fixed byte array is `{"base64": ...}`, and a sectioned body is an object keyed by section name.
 
-use super::{NOT_DECODED_YET, NOT_ENCODED_YET, encode_outbound, hand_golden};
+use super::{
+    NOT_DECODED_YET, NOT_ENCODED_YET, NOT_VALUE_COMPARED_YET, encode_outbound, hand_golden,
+};
 use crate::framing::Framing;
 use crate::generated::command::decode_command;
 use crate::generated::golden::{GoldenValue, golden_decode, golden_roundtrip};
@@ -180,7 +182,16 @@ fn every_golden_fixture_decodes_to_its_expected_values() {
             .iter()
             .map(|fixture| (name_of(fixture), check_message(fixture))),
     );
-    let failures = failures(&outcomes, NOT_DECODED_YET, "NOT_DECODED_YET");
+    let skipped: Vec<&str> = NOT_DECODED_YET
+        .iter()
+        .chain(NOT_VALUE_COMPARED_YET.iter())
+        .copied()
+        .collect();
+    let failures = failures(
+        &outcomes,
+        &skipped,
+        "NOT_DECODED_YET / NOT_VALUE_COMPARED_YET",
+    );
     assert!(
         failures.is_empty(),
         "golden fixtures failed:\n{}",

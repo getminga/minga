@@ -224,6 +224,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       accessibility_cursor: {0, 7},
       accessibility_selection_ranges: [{0, 1, 9}, {1, 0, 0xFFFF_FFFF}],
       file_identity: identity(),
+      file_icon: {"\uE62D", 0x9B59B6},
       review_source: %{ordinal: 2, total: 5, path: "/src/apps/api/config/config.exs"},
       review_frame: %{
         title: "Review",
@@ -450,6 +451,18 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
           ]
       end
 
+    file_icon =
+      case w.file_icon do
+        nil when replace ->
+          [s.("file_icon", %{icon: %{icon: "", color: 0}})]
+
+        nil ->
+          []
+
+        {icon, color} ->
+          [s.("file_icon", %{icon: %{icon: icon, color: color}})]
+      end
+
     review_source =
       case w.review_source do
         nil when replace -> [s.("review_source", %{source: %{ordinal: 0, total: 0, path: ""}})]
@@ -501,7 +514,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
 
     if identity_update == :retain,
       do: hidden,
-      else: hidden ++ file ++ review_source ++ review_frame ++ minga
+      else: hidden ++ file ++ file_icon ++ review_source ++ review_frame ++ minga
   end
 
   defp row_value(%Row{} = r) do

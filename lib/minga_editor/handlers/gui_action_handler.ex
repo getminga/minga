@@ -894,6 +894,26 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     end)
   end
 
+  defp dispatch_action(state, {:pane_row_fit, window_id, generation, rows}) when rows > 0 do
+    with_target(state, {:window, window_id, generation}, fn {:window, window} ->
+      case Map.get(Layout.get(state).window_layouts, window.id) do
+        %{content: {_r, _c, cols, allocated_rows}} = win_layout
+        when cols > 0 and allocated_rows > 0 ->
+          label_visible? = Layout.pane_header_visible?(win_layout)
+          measured_rows = min(rows, allocated_rows)
+
+          updated =
+            Window.report_row_fit(window, cols, allocated_rows, label_visible?, measured_rows)
+
+          windows = Windows.replace_window(state.workspace.windows, window.id, updated)
+          %{state | workspace: State.set_windows(state.workspace, windows)}
+
+        _unlaid ->
+          state
+      end
+    end)
+  end
+
   defp dispatch_action(state, :cmd_copy) do
     execute_text_command(state, &Commands.Editing.execute(&1, :cmd_copy))
   end

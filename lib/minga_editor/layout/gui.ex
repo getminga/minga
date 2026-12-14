@@ -88,7 +88,7 @@ defmodule MingaEditor.Layout.GUI do
           {%{windows.active => Layout.subdivide_window(editor_area)}, []}
       end
 
-    window_layouts = reserve_file_labels(window_layouts, windows.map)
+    window_layouts = reserve_file_labels(window_layouts, windows.map, native_gui?)
     frames = review_frames(state)
 
     window_layouts =
@@ -123,13 +123,14 @@ defmodule MingaEditor.Layout.GUI do
     }
   end
 
-  @spec reserve_file_labels(%{Window.id() => Layout.window_layout()}, map()) ::
+  @spec reserve_file_labels(%{Window.id() => Layout.window_layout()}, map(), boolean()) ::
           %{Window.id() => Layout.window_layout()}
-  defp reserve_file_labels(layouts, _windows) when map_size(layouts) < 2, do: layouts
+  defp reserve_file_labels(layouts, _windows, _native_gui?) when map_size(layouts) < 2,
+    do: layouts
 
-  defp reserve_file_labels(layouts, windows) do
+  defp reserve_file_labels(layouts, windows, native_gui?) do
     # Headered drawers are separate surfaces, not leaves in the editor split tree.
-    # A conversation pane is a window like a file pane: beside a file, both carry the same one-row label.
+    # A conversation pane is a window like a file pane: beside a file, both carry the same split header.
     # Keep at least one document row in a pane squeezed by a very short grid.
     eligible =
       for {id, %{total: {_row, _col, width, height}}} <- layouts,
@@ -139,9 +140,12 @@ defmodule MingaEditor.Layout.GUI do
 
     case eligible do
       [_, _ | _] ->
-        Enum.reduce(eligible, layouts, fn id, acc ->
-          Map.update!(acc, id, &Layout.reserve_file_label/1)
-        end)
+        reserve_fn =
+          if native_gui?,
+            do: &Map.put(&1, :pane_header, true),
+            else: &Layout.reserve_file_label/1
+
+        Enum.reduce(eligible, layouts, fn id, acc -> Map.update!(acc, id, reserve_fn) end)
 
       _ ->
         layouts

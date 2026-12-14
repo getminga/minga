@@ -97,6 +97,8 @@ targets:
         type: file
       - path: Sources/Views/Shared/SparklineView.swift
         type: file
+      - path: Sources/Views/Shared/SplitPaneHeaderView.swift
+        type: file
       - path: Sources/Views/Shared/TextHighlighting.swift
         type: file
       - path: Sources/Views/Shared/ThemeColors.swift
@@ -171,6 +173,7 @@ targets:
           - "Views/Shared/FocusOwnerState.swift"
           - "Views/Shared/LocalPresentationStore.swift"
           - "Views/Shared/SparklineView.swift"
+          - "Views/Shared/SplitPaneHeaderView.swift"
           - "Views/Shared/TextHighlighting.swift"
           - "Views/Shared/ThemeColors.swift"
     settings:

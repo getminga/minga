@@ -5,18 +5,20 @@
 //! A keyframe starts from empty retained chrome, as it starts from no windows; the cursor animation and line spacing, which are settings rather than retained state, are kept until a frame changes them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GuiWhichKeyPanel,
-    GutterEntry, Rect,
+    GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSubagentPeek,
+    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
@@ -26,6 +28,7 @@ use minga_wire::hand::set_font::SetFont;
 use crate::editor::authorship::Authorship;
 use crate::editor::columns::checked_text;
 use crate::editor::source::{GutterLayout, LineNumberStyle};
+use crate::shell::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
@@ -71,7 +74,12 @@ pub struct Chrome {
     which_key: Option<Rc<WhichKeyPanel>>,
     which_key_panel: Option<Rc<GuiWhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
+    tasks_drawer: Option<Rc<GuiTasksDrawer>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
+    agent_queue: Option<Rc<GuiAgentQueue>>,
+    agent_help: Option<Rc<GuiAgentHelp>>,
+    subagent_peek: Option<Rc<GuiSubagentPeek>>,
+    task_review: Option<Rc<GuiTaskReview>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -150,8 +158,70 @@ impl Chrome {
         self.minibuffer.as_deref()
     }
 
+    pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
+        self.tasks_drawer.as_deref()
+    }
+
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
         self.surface_layout.as_deref()
+    }
+
+    pub fn task_review(&self) -> Option<&GuiTaskReview> {
+        self.task_review.as_deref()
+    }
+
+    pub fn agent_queue(&self) -> Option<&GuiAgentQueue> {
+        self.agent_queue.as_deref()
+    }
+
+    pub fn agent_help(&self) -> Option<&GuiAgentHelp> {
+        self.agent_help.as_deref()
+    }
+
+    pub fn subagent_peek(&self) -> Option<&GuiSubagentPeek> {
+        self.subagent_peek.as_deref()
+    }
+
+    /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
+    pub fn active_subagent_peek_insert_target(&self) -> Option<(u16, &[u8])> {
+        if !self.focus.as_ref().is_some_and(|f| f.surface == 2) {
+            return None;
+        }
+        let pane = self.subagent_peek.as_deref()?.panes.first()?;
+        if pane.flags & 0x03 == 0x03 && pane.window_id != 0 && !pane.token.is_empty() {
+            Some((pane.window_id, pane.token.as_slice()))
+        } else {
+            None
+        }
+    }
+
+    /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
+    pub fn commit_owner(&self) -> CommitOwner {
+        match self.focus.as_ref() {
+            None => CommitOwner::Unknown,
+            Some(focus) if focus.surface == 0 => {
+                let window_id = u16::try_from(focus.window_id).ok();
+                let presentation_id = window_id
+                    .and_then(|id| self.window(id))
+                    .and_then(|w| w.presentation_id);
+                CommitOwner::Document {
+                    window_id,
+                    presentation_id,
+                }
+            }
+            Some(_) => {
+                if let Some((window_id, token)) = self.active_subagent_peek_insert_target() {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    token.hash(&mut hasher);
+                    CommitOwner::SubagentPeek {
+                        window_id,
+                        token_hash: hasher.finish(),
+                    }
+                } else {
+                    CommitOwner::Other
+                }
+            }
+        }
     }
 
     /// Returns the last placement rect for `surface_id` in the published `gui_surface_layout`.
@@ -265,8 +335,57 @@ impl Chrome {
                         chrome.minibuffer = Some(Rc::new(panel.clone()));
                     }
                 },
+                Command::GuiTasksDrawer(drawer) => {
+                    let open = drawer.visible != 0;
+                    chrome.open.insert(SurfaceKind::TasksDrawer, open);
+                    chrome.tasks_drawer = open.then(|| Rc::new(drawer.clone()));
+                }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Rc::new(layout.clone()));
+                }
+                Command::GuiAgentQueue(queue) => {
+                    let open = queue.visible != 0;
+                    chrome.open.insert(SurfaceKind::AgentQueue, open);
+                    chrome.agent_queue = open.then(|| Rc::new(queue.clone()));
+                }
+                Command::GuiAgentHelp(help) => match help {
+                    GuiAgentHelp::Hidden => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, false);
+                        chrome.agent_help = None;
+                    }
+                    GuiAgentHelp::Visible(_) => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, true);
+                        chrome.agent_help = Some(Rc::new(help.clone()));
+                    }
+                },
+                Command::GuiSubagentPeek(peek) => {
+                    let open = !peek.panes.is_empty() || !peek.steps.is_empty();
+                    chrome.open.insert(SurfaceKind::SubagentPeek, open);
+                    chrome.subagent_peek = open.then(|| Rc::new(peek.clone()));
+                }
+                Command::GuiTaskReview(review) => {
+                    if review.generation == 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, false);
+                        chrome.task_review = None;
+                    } else if review.replace_nodes != 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Rc::new(review.clone()));
+                    } else {
+                        let prev = chrome
+                            .task_review
+                            .as_ref()
+                            .filter(|prev| {
+                                prev.window_id == review.window_id
+                                    && prev.generation == review.generation
+                                    && review.nodes.is_empty()
+                            })
+                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let mut merged = review.clone();
+                        merged.nodes = prev.nodes.clone();
+                        merged.replace_nodes = 1;
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Rc::new(merged));
+                    }
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {

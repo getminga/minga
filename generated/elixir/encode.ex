@@ -421,6 +421,17 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_pane_file_icon(map()) :: iodata()
+  def encode_pane_file_icon(model), do: encode_pane_file_icon(model, :pane_file_icon, [])
+
+  @spec encode_pane_file_icon(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_pane_file_icon(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:icon | path], byte_size(bin), 255); <<byte_size(bin)::8, bin::binary>> end).(Map.fetch!(model, :icon)),
+      (fn value -> validate_uint!(command, [:color | path], value, 16777215); <<value::24>> end).(Map.fetch!(model, :color)),
+    ]
+  end
+
   @spec encode_pane_review_source(map()) :: iodata()
   def encode_pane_review_source(model), do: encode_pane_review_source(model, :pane_review_source, [])
 
@@ -1325,6 +1336,16 @@ defmodule Minga.Protocol.Encode do
     [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_pane_minga_cursor(value, command, [index | path]) end)]
   end
 
+  @spec encode_gui_window_content_file_icon(map()) :: iodata()
+  def encode_gui_window_content_file_icon(model), do: encode_gui_window_content_file_icon(model, :gui_window_content, [:file_icon])
+
+  @spec encode_gui_window_content_file_icon(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_content_file_icon(model, command, path) do
+    [
+      encode_pane_file_icon(Map.fetch!(model, :icon), command, [:icon | path]),
+    ]
+  end
+
   @spec encode_gui_status_bar_identity(map()) :: iodata()
   def encode_gui_status_bar_identity(model), do: encode_gui_status_bar_identity(model, :gui_status_bar, [:identity])
 
@@ -1735,6 +1756,16 @@ defmodule Minga.Protocol.Encode do
     [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_pane_minga_cursor(value, command, [index | path]) end)]
   end
 
+  @spec encode_gui_window_viewport_delta_file_icon(map()) :: iodata()
+  def encode_gui_window_viewport_delta_file_icon(model), do: encode_gui_window_viewport_delta_file_icon(model, :gui_window_viewport_delta, [:file_icon])
+
+  @spec encode_gui_window_viewport_delta_file_icon(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_viewport_delta_file_icon(model, command, path) do
+    [
+      encode_pane_file_icon(Map.fetch!(model, :icon), command, [:icon | path]),
+    ]
+  end
+
   @spec encode_gui_window_rows_delta_header(map()) :: iodata()
   def encode_gui_window_rows_delta_header(model), do: encode_gui_window_rows_delta_header(model, :gui_window_rows_delta, [:header])
 
@@ -1833,6 +1864,16 @@ defmodule Minga.Protocol.Encode do
     count = Enum.count(items)
     validate_uint!(command, path, count, 65535)
     [<<count::16>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_pane_minga_cursor(value, command, [index | path]) end)]
+  end
+
+  @spec encode_gui_window_rows_delta_file_icon(map()) :: iodata()
+  def encode_gui_window_rows_delta_file_icon(model), do: encode_gui_window_rows_delta_file_icon(model, :gui_window_rows_delta, [:file_icon])
+
+  @spec encode_gui_window_rows_delta_file_icon(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_window_rows_delta_file_icon(model, command, path) do
+    [
+      encode_pane_file_icon(Map.fetch!(model, :icon), command, [:icon | path]),
+    ]
   end
 
   @spec encode_gui_surface_layout_placements([term()]) :: iodata()
@@ -2093,6 +2134,17 @@ defmodule Minga.Protocol.Encode do
   defp encode_gui_agent_chat_model_pill(model, command, path) do
     [
       (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:label | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :label)),
+    ]
+  end
+
+  @spec encode_gui_agent_chat_pane_target(map()) :: iodata()
+  def encode_gui_agent_chat_pane_target(model), do: encode_gui_agent_chat_pane_target(model, :gui_agent_chat, [:pane_target])
+
+  @spec encode_gui_agent_chat_pane_target(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_pane_target(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:window_id | path], value, 65535); <<value::16>> end).(Map.fetch!(model, :window_id)),
+      (fn value -> validate_uint!(command, [:generation | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :generation)),
     ]
   end
 

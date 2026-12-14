@@ -158,7 +158,11 @@ extension CoreTextMetalRenderer {
         displayCellH: Float,
         scale: Float,
         gutterLeftMarginPx: Float,
-        gutterPaddingPx: Float
+        gutterPaddingPx: Float,
+        metadata: EditorSnapshotMetadata = .empty,
+        frameCols: UInt16 = 0,
+        frameRows: UInt16 = 0,
+        viewportSizePx: CGSize = .zero
     ) -> RenderCursor? {
         let surfaces = preparedSurfaces.map(\.surface)
         let orderedSurfaces: [PresentedWindowSurface]
@@ -176,6 +180,17 @@ extension CoreTextMetalRenderer {
 
         for surface in orderedSurfaces {
             guard let prepared = preparedSurfaces.first(where: { $0.windowId == surface.windowId }) else { continue }
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameCols,
+                frameRows: frameRows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSizePx,
+                scale: scale
+            )
+            let surfaceOriginY = Float(surfaceBoundsPt.contentFrame.minY) * scale
             if let semantics = surface.residentSemantics {
                 let cursor = semantics.cursor
                 // The cursor names a store index. It shows only on a selected row that no fold hides.
@@ -188,7 +203,7 @@ extension CoreTextMetalRenderer {
                 let x = contentColOffset + Float(localCol) * cellW * scale
                 let y = viewportLocalRowY(
                     localRow: presentationRow,
-                    origin: Float(surface.paneGeometry.textRect.row) * displayCellH * scale,
+                    origin: surfaceOriginY,
                     cellHeight: displayCellH,
                     scale: scale
                 )
@@ -198,7 +213,7 @@ extension CoreTextMetalRenderer {
             let content = surface.content
             let contentColOffset = Float(surface.paneGeometry.textRect.col) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
             let x = contentColOffset + Float(resolvedSemanticCursorCol(content)) * cellW * scale - Float(content.scrollLeft) * cellW * scale
-            let y = viewportLocalRowY(localRow: Int(content.cursorRow), origin: Float(surface.paneGeometry.textRect.row) * displayCellH * scale, cellHeight: displayCellH, scale: scale)
+            let y = viewportLocalRowY(localRow: Int(content.cursorRow), origin: surfaceOriginY, cellHeight: displayCellH, scale: scale)
             return RenderCursor(x: x, y: y, shape: content.cursorShape, windowId: surface.windowId)
         }
         return nil
@@ -211,7 +226,11 @@ extension CoreTextMetalRenderer {
         displayCellH: Float,
         scale: Float,
         gutterLeftMarginPx: Float,
-        gutterPaddingPx: Float
+        gutterPaddingPx: Float,
+        metadata: EditorSnapshotMetadata = .empty,
+        frameCols: UInt16 = 0,
+        frameRows: UInt16 = 0,
+        viewportSizePx: CGSize = .zero
     ) -> RenderCursor? {
         let orderedSurfaces: [PresentedWindowSurface]
         if let activeWindowId,
@@ -227,6 +246,16 @@ extension CoreTextMetalRenderer {
         }
 
         for surface in orderedSurfaces where surface.content.cursorVisible {
+            let surfaceBoundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
+                surface: surface,
+                frameCols: frameCols,
+                frameRows: frameRows,
+                metadata: metadata,
+                cellW: cellW,
+                displayCellH: displayCellH,
+                viewportSizePx: viewportSizePx,
+                scale: scale
+            )
             let content = surface.content
             let textCol = surface.paneGeometry.textRect.col
             let contentColOffset = Float(textCol) * cellW * scale + gutterLeftMarginPx + gutterPaddingPx
@@ -235,7 +264,7 @@ extension CoreTextMetalRenderer {
             let x = contentColOffset + Float(cursorCol) * cellW * scale - hScrollPx
             let y = viewportLocalRowY(
                 localRow: Int(content.cursorRow),
-                origin: Float(surface.paneGeometry.textRect.row) * displayCellH * scale,
+                origin: Float(surfaceBoundsPt.contentFrame.minY) * scale,
                 cellHeight: displayCellH,
                 scale: scale
             )

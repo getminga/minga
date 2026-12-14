@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Frontend-owned chrome gaps. Editor cells and scroll tracks keep their own metrics.
-public enum Spacing {
+nonisolated public enum Spacing {
     /// 1pt: optical separation for compact badges and rules.
     public static let pixel: CGFloat = 1
     /// 2pt: badge internals and tight vertical rhythm.
@@ -40,7 +40,7 @@ enum TitleBarMetrics {
 /// Chrome text sizes and shared styles, independent of theme and editor state.
 public enum Typography {
     /// Named point sizes, including display-only symbols that must not shrink to body text.
-    public enum Step: CGFloat, Sendable {
+    nonisolated public enum Step: CGFloat, Sendable {
         case tiny = 7
         case symbol = 8
         case micro = 9
@@ -71,7 +71,7 @@ public enum Typography {
 }
 
 /// Chrome corner treatments, unrelated to scroll-thumb geometry.
-public enum Radius {
+nonisolated public enum Radius {
     /// 1pt: a narrow active-row accent, not a rounded card.
     public static let accent: CGFloat = 1
     /// 4pt: compact rows, badges, and fields.
@@ -85,11 +85,25 @@ public enum Radius {
 }
 
 /// Empty state: every empty list and every notice with actions (docs/design/anatomy.md, "Empty state").
-/// Pane labels (ADR-0009): one row on a soft fill with no rule under it. The focused pane's fill is the surface tinted
-/// with the focus role at this opacity; the others use the bar surface. The Metal file labels and the conversation's
-/// SwiftUI label share it, so both labels beside each other read as one kind of thing.
-public enum PaneLabelMetrics {
-    public static let focusTint = 0.13
+/// Split pane header rail (#5571, ADR-0009): one 32 pt flat Xcode-style Jump Bar shared by file and session split panes.
+/// Focused panes sit on a slightly brighter intermediate shade between `surfaceBar` and `surface` (`editorBg`) with
+/// a 2 pt bottom focus accent underline; unfocused panes stay on `surfaceBar` with a 1 pt bottom hairline divider.
+nonisolated public enum PaneHeaderMetrics {
+    public static let height: CGFloat = Spacing.section
+    public static let railPaddingH: CGFloat = Spacing.xl
+    public static let iconSize: CGFloat = Typography.Step.title.rawValue
+    public static let breadcrumbIconSize: CGFloat = Typography.Step.body.rawValue
+    public static let breadcrumbChevronSize: CGFloat = Typography.Step.caption.rawValue
+    public static let breadcrumbGap: CGFloat = Spacing.xs
+    public static let iconToTitleGap: CGFloat = Spacing.md
+    public static let secondaryToMetaGap: CGFloat = Spacing.md
+    public static let modifiedDotSize: CGFloat = 5
+    public static let hairlineHeight: CGFloat = Spacing.pixel
+    public static let focusUnderlineHeight: CGFloat = Spacing.hairline
+    public static let focusedSurfaceBarTintOpacity = 0.60
+    public static let unfocusedReviewOpacity = 0.75
+    public static let unfocusedHairlineOpacity = 0.35
+    public static let breadcrumbChevronOpacity = 0.55
 }
 
 public enum EmptyStateMetrics {

@@ -18,6 +18,8 @@ pub mod modeline;
 pub mod panels;
 pub mod picker;
 pub mod popups;
+pub mod task_review;
+pub mod tasks_drawer;
 pub mod which_key;
 
 use gtk4 as gtk;
@@ -62,6 +64,8 @@ pub trait Surface {
 pub enum Placement {
     /// The editor panes, filling the area between the window's top and the modeline.
     Editor,
+    /// A bottom drawer split between the editor panes and the modeline.
+    Drawer,
     /// The bar along the bottom of the window.
     Bottom,
     /// Over the editor, anchored as given.
@@ -96,10 +100,10 @@ pub enum SurfaceKind {
     AgentChat,
     /// The agent's queued messages (`gui_agent_queue`).
     AgentQueue,
-    /// The agent's key help (`gui_agent_help`).
-    AgentHelp,
     /// A subagent's peek (`gui_subagent_peek`, `gui_subagent_peek_transcript`).
     SubagentPeek,
+    /// The agent's key help (`gui_agent_help`), stacked above chat and subagent peek.
+    AgentHelp,
     /// Task review (`gui_task_review`).
     TaskReview,
     /// The edit timeline (`gui_edit_timeline`).
@@ -176,7 +180,10 @@ impl SurfaceKind {
                 Some(!peek.panes.is_empty() || !peek.steps.is_empty()),
             ),
             Command::GuiSubagentPeekTranscript(_) => (K::SubagentPeek, None),
-            Command::GuiTaskReview(review) => (K::TaskReview, Some(review.offer != 0)),
+            Command::GuiTaskReview(review) => (
+                K::TaskReview,
+                Some(review.generation != 0 || review.offer != 0),
+            ),
             Command::GuiEditTimeline(t) => (
                 K::EditTimeline,
                 Some(matches!(t.visibility, TimelineVisibility::Visible { .. })),
@@ -256,17 +263,14 @@ impl SurfaceKind {
         match self {
             K::Editor => Placement::Editor,
             K::Modeline => Placement::Bottom,
-            K::EmptyState | K::Settings | K::Picker | K::TaskReview | K::EditTimeline => {
-                over(A::Center, A::Center)
-            }
+            K::EmptyState | K::Settings | K::Picker | K::EditTimeline => over(A::Center, A::Center),
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
-            K::AgentChat => over(A::Fill, A::Fill),
-            K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
-            K::DiagnosticsDrawer
-            | K::QuickfixDrawer
-            | K::OutputDrawer
-            | K::TasksDrawer
-            | K::Minibuffer => over(A::Fill, A::End),
+            K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
+            K::AgentQueue | K::Extension => over(A::End, A::Fill),
+            K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer | K::Minibuffer => {
+                over(A::Fill, A::End)
+            }
+            K::TasksDrawer => Placement::Drawer,
             K::WhichKey => over(A::Fill, A::Fill),
             K::Notifications => over(A::End, A::Start),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion | K::ActMenu => {

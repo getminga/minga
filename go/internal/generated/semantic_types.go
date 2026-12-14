@@ -404,6 +404,11 @@ type PaneFileIdentity struct {
 	Qualifier string
 }
 
+type PaneFileIcon struct {
+	Icon  string
+	Color uint32
+}
+
 type PaneReviewSource struct {
 	Ordinal uint32
 	Total   uint32
@@ -892,6 +897,10 @@ type GuiWindowContentMingaCursor struct {
 	Cursor PaneMingaCursor
 }
 
+type GuiWindowContentFileIcon struct {
+	Icon PaneFileIcon
+}
+
 type GuiStatusBarIdentity struct {
 	ContentKind uint8
 	Mode        uint8
@@ -1042,6 +1051,10 @@ type GuiWindowViewportDeltaMingaCursor struct {
 	Cursor PaneMingaCursor
 }
 
+type GuiWindowViewportDeltaFileIcon struct {
+	Icon PaneFileIcon
+}
+
 type GuiWindowRowsDeltaHeader struct {
 	WindowID     uint16
 	ContentEpoch uint32
@@ -1074,6 +1087,10 @@ type GuiWindowRowsDeltaReviewFrame struct {
 
 type GuiWindowRowsDeltaMingaCursor struct {
 	Cursor PaneMingaCursor
+}
+
+type GuiWindowRowsDeltaFileIcon struct {
+	Icon PaneFileIcon
 }
 
 type GuiPickerHeader struct {
@@ -1175,6 +1192,11 @@ type GuiAgentChatPaneLabel struct {
 
 type GuiAgentChatModelPill struct {
 	Label string
+}
+
+type GuiAgentChatPaneTarget struct {
+	WindowID   uint16
+	Generation uint64
 }
 
 type GuiThemeFields struct {

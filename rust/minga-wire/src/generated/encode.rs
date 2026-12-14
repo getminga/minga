@@ -1044,6 +1044,19 @@ pub fn encode_pane_file_identity(value: &PaneFileIdentity, out: &mut Vec<u8>) ->
     Ok(())
 }
 
+/// Encodes one `PaneFileIcon`.
+pub fn encode_pane_file_icon(value: &PaneFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string8(out, &value.icon) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match write_u24(out, value.color) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `PaneReviewSource`.
 pub fn encode_pane_review_source(value: &PaneReviewSource, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u32(out, value.ordinal);
@@ -2092,6 +2105,15 @@ pub fn encode_gui_window_content_minga_cursors(value: &[PaneMingaCursor], out: &
     write_array_u16_pane_minga_cursor(out, value)
 }
 
+/// Encodes one `GuiWindowContentFileIcon`.
+pub fn encode_gui_window_content_file_icon(value: &GuiWindowContentFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match encode_pane_file_icon(&value.icon, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiStatusBarIdentity`.
 pub fn encode_gui_status_bar_identity(value: &GuiStatusBarIdentity, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.content_kind);
@@ -2398,6 +2420,15 @@ pub fn encode_gui_window_viewport_delta_minga_cursors(value: &[PaneMingaCursor],
     write_array_u16_pane_minga_cursor(out, value)
 }
 
+/// Encodes one `GuiWindowViewportDeltaFileIcon`.
+pub fn encode_gui_window_viewport_delta_file_icon(value: &GuiWindowViewportDeltaFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match encode_pane_file_icon(&value.icon, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiWindowRowsDeltaHeader`.
 pub fn encode_gui_window_rows_delta_header(value: &GuiWindowRowsDeltaHeader, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_u16(out, value.window_id);
@@ -2475,6 +2506,15 @@ pub fn encode_gui_window_rows_delta_minga_cursor(value: &GuiWindowRowsDeltaMinga
 /// Section 18 (`minga_cursors`) of `gui_window_rows_delta`.
 pub fn encode_gui_window_rows_delta_minga_cursors(value: &[PaneMingaCursor], out: &mut Vec<u8>) -> Result<(), TooLarge> {
     write_array_u16_pane_minga_cursor(out, value)
+}
+
+/// Encodes one `GuiWindowRowsDeltaFileIcon`.
+pub fn encode_gui_window_rows_delta_file_icon(value: &GuiWindowRowsDeltaFileIcon, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match encode_pane_file_icon(&value.icon, out) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
 }
 
 /// Section 1 (`placements`) of `gui_surface_layout`.
@@ -2701,6 +2741,13 @@ pub fn encode_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill, out: &mut
         Ok(()) => {}
         Err(e) => return Err(e),
     }
+    Ok(())
+}
+
+/// Encodes one `GuiAgentChatPaneTarget`.
+pub fn encode_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u16(out, value.window_id);
+    write_u64(out, value.generation);
     Ok(())
 }
 

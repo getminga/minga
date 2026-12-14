@@ -152,7 +152,8 @@ version = "2.0.0"
 # protocol_version 108 (#5434) appends a group heading (string16) and the matched grapheme indices of the name (match_count u8, then u16 each) to each gui_agent_chat prompt completion candidate.
 # protocol_version 109 (#5433) adds gui_agent_chat section 0x17 (model_pill: the prompt box's "Sonnet 5 · Low" label), appends more_lines(u16), send_now(u8) and attachments (u8 count of string16 labels) to each gui_agent_queue row, adds agent_queue_action 7 (send now), and adds gui_agent_transcript message kind 0x10 (a message sent now, drawn inside the reply that read it; same layout as 0x01).
 # protocol_version 110 (#5558) adds the len32 gui_which_key_panel opcode (0xB8) with BEAM-authored semantic icon names on each entry, alongside legacy gui_which_key (0x72) while Rust GTK migrates.
-protocol_version = 110
+# protocol_version 111 (#5571) adds gui_action pane_row_fit (0x86) so native GUI frontends report body row capacity under the 32 pt split pane header rail, gui_agent_chat section 0x18 (pane_target) for clicking an unfocused conversation header to focus it, and section 0x13 (file_icon) on gui_window_content / deltas so split file headers share Devicon parity with the status bar.
+protocol_version = 111
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -1807,6 +1808,12 @@ value = 0x80
 name = "agent_open_transcript_source"
 value = 0x81
 
+# Native GUI reports the body row count that fits under the 32 pt split pane header rail.
+# Payload: window_id(u16) + generation(u64) + rows(u16).
+[[gui_actions]]
+name = "pane_row_fit"
+value = 0x86
+
 # ── Versioned frontend resource policy (#2801) ─────────────────────────────
 #
 # Capability payload version 2 appends these fields after the original seven
@@ -2313,6 +2320,13 @@ fields = [
   { name = "basename", type = "string16" },
   { name = "directory", type = "string16" },
   { name = "qualifier", type = "string16" },
+]
+
+[[structures]]
+name = "pane_file_icon"
+fields = [
+  { name = "icon", type = "string8" },
+  { name = "color", type = "rgb" },
 ]
 
 [[structures]]
@@ -3038,6 +3052,12 @@ layout = "counted_array"
 count_type = "u16"
 element = "pane_minga_cursor"
 
+[[sections]]
+opcode = "gui_window_content"
+id = 0x13
+name = "file_icon"
+fields = [{ name = "icon", type = "struct", element = "pane_file_icon" }]
+
 # gui_status_bar (0x76) sections
 
 [[sections]]
@@ -3395,6 +3415,12 @@ layout = "counted_array"
 count_type = "u16"
 element = "pane_minga_cursor"
 
+[[sections]]
+opcode = "gui_window_viewport_delta"
+id = 0x13
+name = "file_icon"
+fields = [{ name = "icon", type = "struct", element = "pane_file_icon" }]
+
 # gui_window_rows_delta (0xA2) sections
 
 [[sections]]
@@ -3485,6 +3511,12 @@ name = "minga_cursors"
 layout = "counted_array"
 count_type = "u16"
 element = "pane_minga_cursor"
+
+[[sections]]
+opcode = "gui_window_rows_delta"
+id = 0x13
+name = "file_icon"
+fields = [{ name = "icon", type = "struct", element = "pane_file_icon" }]
 
 # gui_surface_layout (0xA4) sections
 
@@ -3718,6 +3750,16 @@ id = 0x17
 name = "model_pill"
 fields = [
   { name = "label", type = "string16" },
+]
+
+# Identifies the conversation's split window and presentation generation so clicking its header can focus the pane.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x18
+name = "pane_target"
+fields = [
+  { name = "window_id", type = "u16" },
+  { name = "generation", type = "u64" },
 ]
 
 # ── Command field layouts for custom-framed commands ───────────────────────

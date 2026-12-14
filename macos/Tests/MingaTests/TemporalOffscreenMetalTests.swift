@@ -1526,6 +1526,86 @@ struct TemporalOffscreenMetalTests {
         ) == 0, "cursor-line color crossed into the adjacent pane")
     }
 
+    @Test("Vertical split separator runs unbroken from row 0 through the 32 pt header rail")
+    @MainActor
+    func splitVerticalSeparatorRunsUnbrokenThroughHeaderRail() async throws {
+        guard let (device, queue) = requireDevice() else { return }
+        let fontManager = FontManager(name: "Menlo", size: 13, scale: 1)
+        let cellW = Float(fontManager.cellWidth)
+        let cellH = Float(fontManager.cellHeight)
+        let paneCols: UInt16 = 18
+        let rowCount: UInt16 = 6
+        let rightCol = paneCols + 1
+        let gridCols = rightCol + paneCols
+        let width = Int((Float(gridCols) * cellW).rounded(.up))
+        let height = Int((Float(rowCount) * cellH).rounded(.up))
+
+        var frameState = FrameState(cols: gridCols, rows: rowCount)
+        frameState.defaultBg = Self.neutral
+        frameState.totalLineCount = UInt32(rowCount)
+        let leftRect = GUICellRect(row: 0, col: 0, width: paneCols, height: rowCount)
+        let rightRect = GUICellRect(row: 0, col: rightCol, width: paneCols, height: rowCount)
+        func makePaneContent(windowId: UInt16, rect: GUICellRect, focused: Bool) throws -> GUIWindowContent {
+            let geom = GUIPaneGeometry(
+                windowId: windowId, totalRect: rect, contentRect: rect, textRect: rect,
+                gutterRect: GUICellRect(row: rect.row, col: rect.col, width: 0, height: rect.height),
+                clipRect: rect,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: rect.height, cols: rect.width, totalLines: UInt32(rect.height), visualRowOffset: 0, totalVisualRows: UInt32(rect.height)),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
+                hitRegions: []
+            )
+            return try GUIWindowContent(
+                windowId: windowId, fullRefresh: true, cursorVisible: false,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block,
+                rows: blankRows(startingAt: 1, count: rowCount),
+                selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geom,
+                fileIdentity: GUIFileIdentity(basename: "file\(windowId).ex", directory: "lib", isFocused: focused, showsLabel: true)
+            )
+        }
+        let left = try makePaneContent(windowId: 1, rect: leftRect, focused: true)
+        let right = try makePaneContent(windowId: 2, rect: rightRect, focused: false)
+
+        let waiter = PresentationWaiter()
+        var factories = nativeTestFactories()
+        factories.reportFailure = { waiter.fail($0) }
+        guard let renderer = makeRenderer(factories: factories, fontManager: fontManager),
+              let texture = OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height) else {
+            Issue.record("renderer or drawable texture unavailable")
+            return
+        }
+        let drawable = ReadbackDrawable(texture: texture)
+        var metadata = EditorSnapshotMetadata.empty
+        metadata.splitBorderColor = Self.colorB
+        metadata.verticalSeparators = [Wire.VerticalSeparator(col: paneCols, startRow: 0, endRow: rowCount - 1)]
+
+        let outcome = await waiter.awaitOutcome {
+            renderer.render(
+                frameState: frameState, fontManager: fontManager,
+                windowContents: [1: left, 2: right], windowGutters: [:],
+                metadata: metadata,
+                drawableProvider: { drawable }, viewportSize: CGSize(width: width, height: height),
+                contentScale: 1, presentationWindowId: 1, presentationInputSeq: 1,
+                onPresented: { waiter.succeed($0) }
+            )
+        }
+        guard case .presented = outcome,
+              let image = await OffscreenReadback.read(texture: texture, queue: queue) else {
+            Issue.record("split frame did not present: \(outcome)")
+            return
+        }
+
+        let sepX = Int((Float(paneCols) * cellW).rounded(.down))
+        let sepColor = Self.expectedColor(Self.colorB)
+        let headerBottom = min(height, Int(PaneHeaderMetrics.height))
+        // Every row in the top 32 pt Jump Bar zone carries the 1 px vertical divider pixel.
+        let headerSepPixels = image.matching(
+            x0: sepX, y0: 0, x1: min(width, sepX + 2), y1: headerBottom,
+            reference: sepColor, thresholdSquared: 0.02
+        )
+        #expect(headerSepPixels == headerBottom)
+    }
+
     @Test("pending, shared, human and kept strands use their own theme ink")
     @MainActor
     func authoredTwistDrawsInCodeFacingGap() async throws {

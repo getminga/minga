@@ -1648,6 +1648,22 @@ pub fn decode_pane_file_identity(cursor: &mut Cursor<'_>) -> Result<PaneFileIden
     })
 }
 
+/// Decodes one `PaneFileIcon`.
+pub fn decode_pane_file_icon(cursor: &mut Cursor<'_>) -> Result<PaneFileIcon, ErrorKind> {
+    let f_icon = match cursor.read_string8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_color = match cursor.read_u24() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(PaneFileIcon {
+        icon: f_icon,
+        color: f_color,
+    })
+}
+
 /// Decodes one `PaneReviewSource`.
 pub fn decode_pane_review_source(cursor: &mut Cursor<'_>) -> Result<PaneReviewSource, ErrorKind> {
     let f_ordinal = match cursor.read_u32() {
@@ -3517,6 +3533,17 @@ pub fn decode_gui_window_content_minga_cursors(cursor: &mut Cursor<'_>) -> Resul
     read_array_u16_pane_minga_cursor(cursor)
 }
 
+/// Decodes one `GuiWindowContentFileIcon`.
+pub fn decode_gui_window_content_file_icon(cursor: &mut Cursor<'_>) -> Result<GuiWindowContentFileIcon, ErrorKind> {
+    let f_icon = match decode_pane_file_icon(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiWindowContentFileIcon {
+        icon: f_icon,
+    })
+}
+
 /// Decodes one `GuiStatusBarIdentity`.
 pub fn decode_gui_status_bar_identity(cursor: &mut Cursor<'_>) -> Result<GuiStatusBarIdentity, ErrorKind> {
     let f_content_kind = match cursor.read_u8() {
@@ -4097,6 +4124,17 @@ pub fn decode_gui_window_viewport_delta_minga_cursors(cursor: &mut Cursor<'_>) -
     read_array_u16_pane_minga_cursor(cursor)
 }
 
+/// Decodes one `GuiWindowViewportDeltaFileIcon`.
+pub fn decode_gui_window_viewport_delta_file_icon(cursor: &mut Cursor<'_>) -> Result<GuiWindowViewportDeltaFileIcon, ErrorKind> {
+    let f_icon = match decode_pane_file_icon(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiWindowViewportDeltaFileIcon {
+        icon: f_icon,
+    })
+}
+
 /// Decodes one `GuiWindowRowsDeltaHeader`.
 pub fn decode_gui_window_rows_delta_header(cursor: &mut Cursor<'_>) -> Result<GuiWindowRowsDeltaHeader, ErrorKind> {
     let f_window_id = match cursor.read_u16() {
@@ -4226,6 +4264,17 @@ pub fn decode_gui_window_rows_delta_minga_cursor(cursor: &mut Cursor<'_>) -> Res
 /// Section 18 (`minga_cursors`) of `gui_window_rows_delta`.
 pub fn decode_gui_window_rows_delta_minga_cursors(cursor: &mut Cursor<'_>) -> Result<Vec<PaneMingaCursor>, ErrorKind> {
     read_array_u16_pane_minga_cursor(cursor)
+}
+
+/// Decodes one `GuiWindowRowsDeltaFileIcon`.
+pub fn decode_gui_window_rows_delta_file_icon(cursor: &mut Cursor<'_>) -> Result<GuiWindowRowsDeltaFileIcon, ErrorKind> {
+    let f_icon = match decode_pane_file_icon(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiWindowRowsDeltaFileIcon {
+        icon: f_icon,
+    })
 }
 
 /// Section 1 (`placements`) of `gui_surface_layout`.
@@ -4612,6 +4661,22 @@ pub fn decode_gui_agent_chat_model_pill(cursor: &mut Cursor<'_>) -> Result<GuiAg
     };
     Ok(GuiAgentChatModelPill {
         label: f_label,
+    })
+}
+
+/// Decodes one `GuiAgentChatPaneTarget`.
+pub fn decode_gui_agent_chat_pane_target(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatPaneTarget, ErrorKind> {
+    let f_window_id = match cursor.read_u16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_generation = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatPaneTarget {
+        window_id: f_window_id,
+        generation: f_generation,
     })
 }
 

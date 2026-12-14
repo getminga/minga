@@ -58,6 +58,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_pane_label 0x16
   # The model pill's label ("Sonnet 5 · Low"), as the BEAM authors it; omitted when empty.
   @section_chat_model_pill 0x17
+  @section_chat_pane_target 0x18
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do
@@ -142,6 +143,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> add_pending_model_change_section(model.pending_model_change)
       |> add_thinking_options_section(model.thinking_options)
       |> add_pane_label_section(model.pane_label)
+      |> add_pane_target_section(model.pane_target)
       |> add_model_pill_section(model.model_pill)
 
     sections =
@@ -223,6 +225,19 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_pane_label, payload) | sections]
+  end
+
+  @spec add_pane_target_section([binary()], AgentChat.pane_target()) :: [binary()]
+  defp add_pane_target_section(sections, nil), do: sections
+
+  defp add_pane_target_section(sections, {window_id, generation})
+       when is_integer(window_id) and window_id > 0 and is_integer(generation) do
+    payload =
+      %{window_id: window_id, generation: generation}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_pane_target()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_pane_target, payload) | sections]
   end
 
   @spec add_model_pill_section([binary()], String.t() | nil) :: [binary()]
