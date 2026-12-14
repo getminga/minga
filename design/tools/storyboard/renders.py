@@ -42,6 +42,7 @@ See docs/design/storyboard.md, "Renders and baselines". Python 3.12+, standard l
 """
 
 import argparse
+import base64
 import difflib
 import hashlib
 import html
@@ -50,6 +51,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -192,10 +194,11 @@ def cmd_render(args):
     else:
         run(["mix", "test", "--only", "storyboard_export", "test/storyboard/render_test.exs"], env=env)
     renders = out / "renders"
-    env = dict(os.environ, MINGA_STORYBOARD_TRANSCRIPTS=str(out / "transcripts"), MINGA_STORYBOARD_RENDERS=str(renders))
-    run(["go", "test", "./internal/ui/", "-run", "^TestStoryboardRenders$", "-count=1"], cwd=ROOT / "go" / "tui", env=env)
-    count = len(list(renders.glob("*/tui-*.txt")))
-    print(f"rendered {count} TUI frames into {renders}")
+    if not getattr(args, "skip_tui", False) and (ROOT / "go" / "tui").is_dir():
+        env = dict(os.environ, MINGA_STORYBOARD_TRANSCRIPTS=str(out / "transcripts"), MINGA_STORYBOARD_RENDERS=str(renders))
+        run(["go", "test", "./internal/ui/", "-run", "^TestStoryboardRenders$", "-count=1"], cwd=ROOT / "go" / "tui", env=env)
+        count = len(list(renders.glob("*/tui-*.txt")))
+        print(f"rendered {count} TUI frames into {renders}")
     print_coverage(out)
 
 
@@ -258,6 +261,83 @@ def cmd_render_macos(args):
     if missing:
         raise Failure(f"PreviewHost did not write {len(missing)} renders, first {missing[0]}")
     print(f"rendered {len(jobs)} macOS frames into {renders}")
+
+
+def cmd_render_gtk(args):
+    out = args.out
+    transcripts = sorted((out / "transcripts").glob("*/macos-*.json"))
+    if not transcripts:
+        raise Failure(f"no macOS transcripts under {out / 'transcripts'}; run `renders.py render` first")
+    renders = out / "renders"
+    streams_dir = out / "gtk-streams"
+    if streams_dir.exists():
+        shutil.rmtree(streams_dir)
+    streams_dir.mkdir(parents=True, exist_ok=True)
+
+    jobs = []
+    tsv_lines = []
+    for path in transcripts:
+        payload = json.loads(path.read_text())
+        window = payload.get("window")
+        if not window:
+            continue
+        width = int(window["width"])
+        height = int(window["height"])
+        scenario = payload.get("scenario", path.parent.name)
+        gtk_stem = "gtk-" + path.stem.removeprefix("macos-")
+        stream_path = streams_dir / path.parent.name / f"{gtk_stem}.stream"
+        stream_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_stream = bytearray()
+        for encoded in payload.get("packets", []):
+            packet = base64.b64decode(encoded)
+            raw_stream.extend(struct.pack(">I", len(packet)))
+            raw_stream.extend(packet)
+        stream_path.write_bytes(bytes(raw_stream))
+
+        output_prefix = renders / path.parent.name / gtk_stem
+        output_prefix.parent.mkdir(parents=True, exist_ok=True)
+        jobs.append(output_prefix)
+        tsv_lines.append(f"{width}\t{height}\t{scenario}\t{stream_path}\t{output_prefix}\n")
+
+    if not tsv_lines:
+        raise Failure(f"no windowed transcripts found under {out / 'transcripts'}")
+
+    jobs_path = out / "gtk-jobs.tsv"
+    jobs_path.write_text("".join(tsv_lines))
+
+    if args.binary:
+        binary = Path(args.binary).resolve()
+    else:
+        if not args.skip_build:
+            run(["cargo", "build", "--locked", "-p", "minga-gtk"], cwd=ROOT / "rust")
+        binary = ROOT / "rust" / "target" / "debug" / "minga-gtk"
+    if not binary.is_file():
+        raise Failure(f"minga-gtk executable missing: {binary}")
+
+    env = dict(
+        os.environ,
+        MINGA_STORYBOARD_JOBS=str(jobs_path),
+        GDK_BACKEND="x11",
+        GSK_RENDERER="cairo",
+        GDK_DISABLE="gl,vulkan",
+        LIBGL_ALWAYS_SOFTWARE="1",
+        GSETTINGS_BACKEND="memory",
+        GTK_THEME="Adwaita",
+        GTK_A11Y="none",
+        LC_ALL="en_US.UTF-8",
+        TZ="UTC",
+    )
+    env.pop("WAYLAND_DISPLAY", None)
+    run(["xvfb-run", "-a", "-s", "-screen 0 1920x1200x24", str(binary)], env=env)
+
+    missing = [
+        prefix for prefix in jobs
+        if not Path(f"{prefix}.png").is_file() or Path(f"{prefix}.png").stat().st_size == 0
+        or not Path(f"{prefix}.json").is_file()
+    ]
+    if missing:
+        raise Failure(f"minga-gtk did not write {len(missing)} renders, first {missing[0]}.png")
+    print(f"rendered {len(jobs)} GTK frames into {renders}")
 
 
 def check_render_sidecar(directory, frame, suffix, sidecar):
@@ -1287,12 +1367,16 @@ def main(argv=None):
 
     render = add("render")
     render.add_argument("--check", action="store_true", help="run the storyboard suite while recording transcripts")
+    render.add_argument("--skip-tui", action="store_true", help="skip rendering TUI text frames after exporting transcripts")
     render.add_argument("--only", action="append", default=[], metavar="PATTERN",
                         help="record only the scenarios whose ids match this glob; repeatable")
     macos = add("render-macos")
     macos.add_argument("--skip-build", action="store_true", help="reuse the PreviewHost in STORYBOARD_DERIVED_DATA")
     macos.add_argument("--interactive-tooltip", action="store_true",
                        help="allow PreviewHost to take focus and send mouse motion on a dedicated desktop")
+    gtk_cmd = add("render-gtk")
+    gtk_cmd.add_argument("--skip-build", action="store_true", help="reuse target/debug/minga-gtk without running cargo build")
+    gtk_cmd.add_argument("--binary", default=None, help="path to a prebuilt minga-gtk binary")
     fetch = add("baseline")
     fetch.add_argument("--ref", default="main", help="the commit whose baseline to fetch (default main)")
     fetch.add_argument("--dest", type=Path, default=DEFAULT_BASELINE)
@@ -1342,7 +1426,7 @@ def main(argv=None):
     for name in ("baseline", "dest"):
         if isinstance(getattr(args, name, None), Path):
             setattr(args, name, getattr(args, name).resolve())
-    handlers = {"render": cmd_render, "render-macos": cmd_render_macos, "check-frames": cmd_check_frames, "baseline": cmd_baseline, "pinned-baseline": cmd_pinned_baseline, "diff": cmd_diff,
+    handlers = {"render": cmd_render, "render-macos": cmd_render_macos, "render-gtk": cmd_render_gtk, "check-frames": cmd_check_frames, "baseline": cmd_baseline, "pinned-baseline": cmd_pinned_baseline, "diff": cmd_diff,
                 "page": cmd_page, "record": cmd_record, "comment": cmd_comment,
                 "describe-merge-group": cmd_describe_merge_group}
     try:
