@@ -89,16 +89,11 @@ jobs:
               echo "should_run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
+            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest --workflow-sha "$WORKFLOW_SHA"
           elif [ "${PUBLISH_RELEASE:-false}" = true ]; then
-            ci_match=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$SOURCE_SHA&status=completed&per_page=20" --jq '[.workflow_runs[] | select(.conclusion == "success" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch"))] | max_by(.id) // empty')
-            if [ -z "$ci_match" ]; then
-              echo "::error::No passing full CI run on main exists for $SOURCE_SHA. Run the Cut Release workflow on main instead." >&2
-              exit 1
-            fi
+            ci_match=$(python3 scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA")
             CI_RUN_ID=$(jq -er .id <<< "$ci_match")
             CI_ATTEMPT=$(jq -er .run_attempt <<< "$ci_match")
-            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
           fi
           git show "$SOURCE_SHA:mix.exs" > "$RUNNER_TEMP/source-mix.exs"
           git show "$SOURCE_SHA:.tool-versions" > "$RUNNER_TEMP/source-tool-versions"
@@ -207,11 +202,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
-          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
+          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest --workflow-sha "$WORKFLOW_SHA"
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
@@ -1041,11 +1037,12 @@ jobs:
         if: steps.tap.outputs.state != 'stale'
         env:
           GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
-          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
+          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest --workflow-sha "$WORKFLOW_SHA"
       - name: Make the verified immutable prerelease available
         if: steps.tap.outputs.state != 'stale'
         env:
