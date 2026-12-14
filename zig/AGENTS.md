@@ -2,7 +2,7 @@
 
 ## What This Is
 
-One Zig binary that runs as a BEAM Port process (plus a small one-shot hook-runner helper):
+One Zig binary that runs as a BEAM Port process:
 
 - **minga-parser** — the tree-sitter parsing process. Reads parse/highlight commands from stdin, maintains per-buffer parse trees, writes highlight spans back to stdout. Shared by all frontends (Go TUI, macOS GUI, future GTK4). All grammars are compiled in.
 
@@ -40,7 +40,6 @@ zig/
     query_loader.zig               # Runtime .scm query file loading (~/.config/minga/queries/)
     predicates.zig                 # Tree-sitter predicate evaluation (#match?, #eq?, etc.)
     posix_regex.zig                # POSIX regex wrapper for #match? predicates
-    hook_runner_main.zig           # One-shot POSIX process-group helper (minga-hook-runner)
     highlight_bench.zig            # Tree-sitter highlight benchmark
 
   vendor/grammars/                 # Vendored tree-sitter grammar sources
@@ -54,8 +53,6 @@ zig/
 `build.zig` produces:
 
 - **minga-parser**: `parser_main.zig` → `protocol.zig` + `highlighter.zig` + all grammars. Links the 50 vendored tree-sitter grammars and the tree-sitter runtime.
-- **minga-hook-runner**: `hook_runner_main.zig` → a small standalone POSIX helper.
-- **minga-run**: `run_main.zig` → `pty.zig` + POSIX ABI adapters; the demand-driven PTY run helper. `zig build run-install` builds just this helper.
 - **highlight-bench**: the tree-sitter highlight benchmark. Without arguments it runs the synthetic edit loop autoresearch tracks; with `--fixture`, `--language` and `--edits` it reports deterministic per-edit query-cursor work, spans and bytes for `bench/highlight_pipeline.exs` (#4472). The work counters in `highlighter.zig` are compiled into this binary only (`build_options.highlight_work_counters`). `-Dc-assertions=true` builds the vendored C with `assert()` on, for measurement; it is off by default.
 
 The parser links the tree-sitter runtime and all vendored grammar C files. There are no external Zig package dependencies.
@@ -95,7 +92,7 @@ Follow [Add a tree-sitter grammar](../docs/recipes/new-grammar.md) for vendoring
 
 ```bash
 mix zig.lint              # zig fmt --check + zig build test
-mix native.build.support  # Builds the parser + hook runner via the Mix task
+mix native.build.support  # Builds the parser + Rust POSIX helpers via the Mix task
 cd zig && zig build       # Direct Zig build (faster iteration)
 cd zig && zig build test  # Run Zig unit tests only
 ```

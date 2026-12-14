@@ -116,7 +116,7 @@ pub fn build(b: *std.Build) void {
 
     // ── Parser executable (tree-sitter only) ──────────────────────────────
     // The Zig renderer (libvaxis/zigzag) was removed in #2223. This build now
-    // produces the parser, POSIX transport helpers, and highlight benchmark.
+    // produces the parser and highlight benchmark.
     const parser_exe = b.addExecutable(.{
         .use_llvm = use_lld,
         .use_lld = use_lld,
@@ -137,72 +137,6 @@ pub fn build(b: *std.Build) void {
     b.getInstallStep().dependOn(&install_parser.step);
     const parser_install_step = b.step("parser-install", "Install the tree-sitter parser");
     parser_install_step.dependOn(&install_parser.step);
-
-    // ── Hook runner executable (one-shot POSIX process-group helper) ─────
-    const hook_runner_exe = b.addExecutable(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .name = "minga-hook-runner",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/hook_runner_main.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    hook_runner_exe.root_module.link_libc = true;
-    b.installArtifact(hook_runner_exe);
-
-    // ── Shell output reader (one-credit POSIX FIFO transport) ────────────
-    const shell_output_reader_exe = b.addExecutable(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .name = "minga-shell-output-reader",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/shell_output_reader_main.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    shell_output_reader_exe.root_module.link_libc = true;
-    if (target.result.os.tag == .macos) {
-        const darwin_select = b.addTranslateC(.{
-            .root_source_file = b.path("src/shell_output_reader_darwin.h"),
-            .target = target,
-            .optimize = optimize,
-        });
-        shell_output_reader_exe.root_module.addImport("darwin_select", darwin_select.createModule());
-    }
-    b.installArtifact(shell_output_reader_exe);
-
-    const run_exe = b.addExecutable(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .name = "minga-run",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/run_main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    run_exe.root_module.addCSourceFile(.{ .file = b.path("src/pty_os.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    const install_run = b.addInstallArtifact(run_exe, .{});
-    b.getInstallStep().dependOn(&install_run.step);
-    b.step("run-install", "Install the PTY run helper").dependOn(&install_run.step);
-
-    // Language server process lifetime guard (stdio stays on the original pipes).
-    const lsp_guard_exe = b.addExecutable(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .name = "minga-lsp-guard",
-        .root_module = b.createModule(.{
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
-    });
-    lsp_guard_exe.root_module.addCSourceFile(.{ .file = b.path("src/lsp_guard.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
-    b.installArtifact(lsp_guard_exe);
 
     // Parser tests (highlighter, predicates, posix_regex)
     const parser_tests = b.addTest(.{
@@ -251,20 +185,6 @@ pub fn build(b: *std.Build) void {
     for (grammar_libs) |gl| query_check_tests.root_module.linkLibrary(gl);
     const run_query_check = b.addRunArtifact(query_check_tests);
     query_check_step.dependOn(&run_query_check.step);
-
-    const hook_runner_tests = b.addTest(.{
-        .use_llvm = use_lld,
-        .use_lld = use_lld,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/hook_runner_main.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    hook_runner_tests.root_module.link_libc = true;
-
-    const run_hook_runner_tests = b.addRunArtifact(hook_runner_tests);
-    test_step.dependOn(&run_hook_runner_tests.step);
 
     // Tree-sitter highlight benchmark: the synthetic edit loop used by autoresearch, or per-edit work counts and
     // stage times for a fixture and edit script (#4472). Pass arguments after `--`; `--help` lists them.

@@ -96,10 +96,10 @@ defmodule MingaAgent.Hooks.CommandRunner do
   defp discover_helper_path do
     priv = :minga |> :code.priv_dir() |> List.to_string()
 
-    # A development build links its priv directory to the checkout, so the Zig output sits beside the real one.
+    # A development build links its priv directory to the checkout, so the Rust release output sits beside the real one.
     candidates = [
       Path.join(priv, @helper_name),
-      Path.join([checkout_root(priv), "zig", "zig-out", "bin", @helper_name])
+      Path.join([checkout_root(priv), "rust", "target", "release", @helper_name])
     ]
 
     case Enum.find(candidates, &File.exists?/1) do
