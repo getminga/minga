@@ -1,0 +1,553 @@
+//! Narrow C ABI staticlib wrapping `minga-wire` and `minga-model` for the macOS frontend.
+//!
+//! All state logic lives in safe Rust modules (`stream`, `state`, `encode`),
+//! while `ffi` exposes the `extern "C"` boundary with `std::panic::catch_unwind`
+//! guards and documented borrowed-pointer lifetimes.
+
+pub mod encode;
+pub mod ffi;
+pub mod state;
+pub mod stream;
+
+pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
+pub use stream::{PacketAssembler, StreamError};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minga_model::pure::theme::REQUIRED_THEME_SLOTS;
+    use minga_wire::MAX_PACKET_BYTES;
+    use minga_wire::codec::{write_string16, write_u16, write_u32, write_u64};
+    use minga_wire::generated::opcodes;
+
+    fn packet4(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        write_u32(&mut out, body.len() as u32);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn begin_frame(frame_seq: u32, base_frame_seq: u32, generation: u32) -> Vec<u8> {
+        let mut out = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut out, frame_seq);
+        write_u32(&mut out, base_frame_seq);
+        write_u32(&mut out, generation);
+        out
+    }
+
+    fn commit_frame(frame_seq: u32, input_seq: u32) -> Vec<u8> {
+        let mut out = vec![opcodes::COMMIT_FRAME];
+        write_u32(&mut out, frame_seq);
+        write_u32(&mut out, input_seq);
+        out
+    }
+
+    fn full_theme_cmd() -> Vec<u8> {
+        let mut out = vec![opcodes::GUI_THEME, REQUIRED_THEME_SLOTS.len() as u8];
+        for (i, &slot) in REQUIRED_THEME_SLOTS.iter().enumerate() {
+            out.push(slot);
+            if slot == 0x01 {
+                out.extend_from_slice(&[0x1E, 0x20, 0x29]); // editor_bg
+            } else if slot == 0x02 {
+                out.extend_from_slice(&[0xC6, 0xD0, 0xF5]); // editor_fg
+            } else if slot == 0x40 {
+                out.extend_from_slice(&[0xCA, 0x9E, 0xE6]); // accent
+            } else {
+                let v = (i as u8).wrapping_mul(3);
+                out.extend_from_slice(&[v, v.wrapping_add(1), v.wrapping_add(2)]);
+            }
+        }
+        out
+    }
+
+    fn set_font_cmd(family: &[u8], size: u16, weight: u8, ligatures: bool) -> Vec<u8> {
+        let mut out = vec![opcodes::SET_FONT];
+        write_u16(&mut out, size);
+        out.push(weight);
+        out.push(u8::from(ligatures));
+        write_string16(&mut out, family).unwrap();
+        out
+    }
+
+    fn gui_window_content_cmd(
+        window_id: u16,
+        cursor_row: u16,
+        cursor_col: u16,
+        rows: &[(u64, u32, &[u8])],
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        // section count = 3 (header 0x01, rows 0x02, geometry 0x08)
+        payload.push(3);
+
+        // Section 0x01: header (14 bytes: window_id(2), flags(1), cursor_row(2), cursor_col(2), cursor_shape(1), scroll_left(2), content_epoch(4))
+        payload.push(0x01);
+        write_u32(&mut payload, 14);
+        write_u16(&mut payload, window_id);
+        payload.push(0x02); // cursor_visible
+        write_u16(&mut payload, cursor_row);
+        write_u16(&mut payload, cursor_col);
+        payload.push(1); // beam
+        write_u16(&mut payload, 0); // scroll_left
+        write_u32(&mut payload, 7); // content_epoch
+
+        // Section 0x02: rows
+        let mut rows_sec = Vec::new();
+        write_u32(&mut rows_sec, rows.len() as u32);
+        for (idx, (row_id, buf_line, text)) in rows.iter().enumerate() {
+            rows_sec.push(0); // row_type normal
+            write_u64(&mut rows_sec, *row_id);
+            write_u32(&mut rows_sec, *buf_line);
+            write_u32(&mut rows_sec, (idx as u32) + 100); // content_hash
+            write_u32(&mut rows_sec, 1); // source_lines
+            write_u32(&mut rows_sec, text.len() as u32);
+            rows_sec.extend_from_slice(text);
+            // 1 span on the first row, 0 on others
+            if idx == 0 {
+                write_u16(&mut rows_sec, 1);
+                write_u16(&mut rows_sec, 0); // start_col
+                write_u16(&mut rows_sec, text.len() as u16); // end_col
+                rows_sec.extend_from_slice(&[0xFF, 0xAA, 0x11]); // fg (24-bit RGB)
+                rows_sec.extend_from_slice(&[0x00, 0x00, 0x00]); // bg (24-bit RGB)
+                rows_sec.push(0x01); // attrs bold
+                rows_sec.push(5); // font_weight Bold
+                rows_sec.push(0); // font_id
+            } else {
+                write_u16(&mut rows_sec, 0);
+            }
+            write_u16(&mut rows_sec, 0); // inline_objects
+        }
+        payload.push(0x02);
+        write_u32(&mut payload, rows_sec.len() as u32);
+        payload.extend_from_slice(&rows_sec);
+
+        // Section 0x08: geometry
+        let mut geom_sec = Vec::new();
+        write_u16(&mut geom_sec, window_id);
+        for _ in 0..5 {
+            // 5 rects (total, content, text, gutter, clip): row(2), col(2), width(2), height(2)
+            write_u16(&mut geom_sec, 0);
+            write_u16(&mut geom_sec, 0);
+            write_u16(&mut geom_sec, 80);
+            write_u16(&mut geom_sec, 24);
+        }
+        write_u32(&mut geom_sec, 0); // viewport_top
+        write_u16(&mut geom_sec, 0); // viewport_left
+        write_u16(&mut geom_sec, 24); // viewport_rows
+        write_u16(&mut geom_sec, 80); // viewport_cols
+        write_u32(&mut geom_sec, rows.len() as u32); // viewport_total_lines
+        write_u32(&mut geom_sec, 0); // viewport_visual_row_offset
+        write_u32(&mut geom_sec, rows.len() as u32); // viewport_total_visual_rows
+        write_u16(&mut geom_sec, 4); // line_number_width
+        write_u16(&mut geom_sec, 2); // sign_col_width
+        geom_sec.push(0); // hit_regions count (u8)
+
+        payload.push(0x08);
+        write_u32(&mut payload, geom_sec.len() as u32);
+        payload.extend_from_slice(&geom_sec);
+
+        let mut cmd = vec![opcodes::GUI_WINDOW_CONTENT];
+        write_u32(&mut cmd, payload.len() as u32);
+        cmd.extend_from_slice(&payload);
+        cmd
+    }
+
+    #[test]
+    fn split_packet_streaming_commits_valid_keyframe_and_queues_applied() {
+        let mut core = MingaCore::new();
+
+        let mut frame = Vec::new();
+        frame.extend(begin_frame(1, 0, 1));
+        frame.extend(set_font_cmd(b"JetBrains Mono", 14, 2, true));
+        frame.extend(full_theme_cmd());
+        frame.extend(gui_window_content_cmd(
+            1,
+            1,
+            4,
+            &[(10, 0, b"fn main() {}"), (11, 1, b"    println!(\"hi\");")],
+        ));
+        frame.extend(commit_frame(1, 0));
+
+        let framed = packet4(&frame);
+        // Feed 3 bytes at a time to exercise partial packet buffering across calls.
+        let mut committed = 0;
+        for chunk in framed.chunks(3) {
+            let summary = core.feed_bytes(chunk);
+            assert!(summary.ok);
+            committed += summary.frames_committed;
+        }
+        assert_eq!(committed, 1);
+        assert_eq!(core.revision(), 1);
+        assert_eq!(core.committed().last_applied_frame_seq(), 1);
+        assert_eq!(core.committed().theme().color(0x01), Some(0x1E2029));
+        assert_eq!(core.committed().theme().color(0x02), Some(0xC6D0F5));
+        assert_eq!(core.committed().theme().color(0x40), Some(0xCA9EE6));
+
+        let font = core.sidecar().font.as_ref().expect("font set");
+        assert_eq!(font.family, "JetBrains Mono");
+        assert_eq!(font.size, 14);
+        assert!(font.ligatures);
+
+        let window = core.committed().window(1).expect("window 1");
+        assert_eq!(window.store().len(), 2);
+        assert_eq!(window.store().row(0).unwrap().text(), "fn main() {}");
+        assert_eq!(window.store().row(0).unwrap().spans().len(), 1);
+        assert_eq!(
+            window.store().row(1).unwrap().text(),
+            "    println!(\"hi\");"
+        );
+
+        let outbound = core.take_outbound().expect("frame_applied queued");
+        assert_eq!(
+            outbound,
+            packet4(&[opcodes::FRAME_APPLIED, 0, 0, 0, 1, 0, 0, 0, 1])
+        );
+        assert!(core.take_outbound().is_none());
+    }
+
+    #[test]
+    fn rejected_frame_leaves_committed_model_and_revision_untouched() {
+        let mut core = MingaCore::new();
+
+        // First commit a valid keyframe (seq 1).
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(1, 0, 1));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(commit_frame(1, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        assert_eq!(core.revision(), 1);
+        let _ = core.take_outbound();
+
+        // Feed a delta frame with wrong base_frame_seq (base 99 != 1) that also tries to change font.
+        let mut bad_delta = Vec::new();
+        bad_delta.extend(begin_frame(2, 99, 1));
+        bad_delta.extend(set_font_cmd(b"BadFont", 99, 2, false));
+        bad_delta.extend(commit_frame(2, 0));
+        let summary = core.feed_bytes(&packet4(&bad_delta));
+        assert!(summary.ok);
+        assert_eq!(summary.frames_committed, 0);
+        assert_eq!(summary.frames_rejected, 1);
+        assert_eq!(summary.revision, 1);
+        assert!(core.sidecar().font.is_none());
+        assert_eq!(
+            core.committed()
+                .window(1)
+                .unwrap()
+                .store()
+                .row(0)
+                .unwrap()
+                .text(),
+            "hello"
+        );
+
+        let rejected = core.take_outbound().expect("frame_rejected queued");
+        // payload: opcode(1) + gen(4) + seq(4) + last_applied(4) + reason(1) + disposition(1) = 15
+        assert_eq!(
+            u32::from_be_bytes([rejected[0], rejected[1], rejected[2], rejected[3]]),
+            15
+        );
+        assert_eq!(rejected[4], opcodes::FRAME_REJECTED);
+    }
+
+    #[test]
+    fn oversized_packet_length_fails_cleanly() {
+        let mut core = MingaCore::new();
+        let mut bad = Vec::new();
+        write_u32(&mut bad, (MAX_PACKET_BYTES + 1) as u32);
+        bad.push(opcodes::BEGIN_FRAME);
+        let summary = core.feed_bytes(&bad);
+        assert!(!summary.ok);
+        assert_eq!(summary.revision, 0);
+    }
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod ffi_tests {
+    use super::ffi::*;
+    use minga_model::pure::theme::REQUIRED_THEME_SLOTS;
+    use minga_wire::codec::{write_string16, write_u16, write_u32, write_u64};
+    use minga_wire::generated::opcodes;
+    use std::ptr;
+    use std::slice;
+
+    fn packet4(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        write_u32(&mut out, body.len() as u32);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn build_valid_keyframe() -> Vec<u8> {
+        let mut out = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut out, 1);
+        write_u32(&mut out, 0);
+        write_u32(&mut out, 1);
+
+        out.push(opcodes::SET_FONT);
+        write_u16(&mut out, 13);
+        out.push(2);
+        out.push(0);
+        write_string16(&mut out, b"Menlo").unwrap();
+
+        out.push(opcodes::GUI_THEME);
+        out.push(REQUIRED_THEME_SLOTS.len() as u8);
+        for &slot in &REQUIRED_THEME_SLOTS {
+            out.push(slot);
+            if slot == 0x01 {
+                out.extend_from_slice(&[0x10, 0x11, 0x12]);
+            } else if slot == 0x02 {
+                out.extend_from_slice(&[0xF0, 0xF1, 0xF2]);
+            } else if slot == 0x40 {
+                out.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+            } else {
+                out.extend_from_slice(&[1, 2, 3]);
+            }
+        }
+
+        let mut payload = Vec::new();
+        payload.push(2); // header + rows
+        payload.push(0x01);
+        write_u32(&mut payload, 14);
+        write_u16(&mut payload, 1); // window_id
+        payload.push(0x02); // cursor visible
+        write_u16(&mut payload, 0);
+        write_u16(&mut payload, 3);
+        payload.push(0); // block
+        write_u16(&mut payload, 0);
+        write_u32(&mut payload, 1);
+
+        let mut rows_sec = Vec::new();
+        write_u32(&mut rows_sec, 1);
+        rows_sec.push(0);
+        write_u64(&mut rows_sec, 42);
+        write_u32(&mut rows_sec, 0);
+        write_u32(&mut rows_sec, 999);
+        write_u32(&mut rows_sec, 1);
+        let text = b"zero-copy utf8 \xE2\x9C\x93";
+        write_u32(&mut rows_sec, text.len() as u32);
+        rows_sec.extend_from_slice(text);
+        write_u16(&mut rows_sec, 1); // 1 span
+        write_u16(&mut rows_sec, 0);
+        write_u16(&mut rows_sec, 9);
+        rows_sec.extend_from_slice(&[0x11, 0x22, 0x33]);
+        rows_sec.extend_from_slice(&[0x00, 0x00, 0x00]);
+        rows_sec.push(0x05);
+        rows_sec.push(5);
+        rows_sec.push(0);
+        write_u16(&mut rows_sec, 0);
+
+        payload.push(0x02);
+        write_u32(&mut payload, rows_sec.len() as u32);
+        payload.extend_from_slice(&rows_sec);
+
+        out.push(opcodes::GUI_WINDOW_CONTENT);
+        write_u32(&mut out, payload.len() as u32);
+        out.extend_from_slice(&payload);
+
+        out.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut out, 1);
+        write_u32(&mut out, 0);
+        packet4(&out)
+    }
+
+    #[test]
+    fn ffi_zero_copy_rows_theme_font_and_outbound_round_trip() {
+        let handle = minga_core_new();
+        assert!(!handle.is_null());
+
+        let frame = build_valid_keyframe();
+        let mut status = MingaFeedStatus::default();
+        // SAFETY: `handle`, `frame`, and `status` are valid for this test.
+        unsafe {
+            assert!(minga_core_feed_bytes(
+                handle,
+                frame.as_ptr(),
+                frame.len(),
+                &mut status
+            ));
+            assert!(status.ok);
+            assert_eq!(status.revision, 1);
+            assert_eq!(status.frames_committed, 1);
+            assert_eq!(minga_core_revision(handle), 1);
+
+            let ident = minga_core_frame_identity(handle);
+            assert!(ident.has_identity);
+            assert_eq!(ident.generation, 1);
+            assert_eq!(ident.frame_seq, 1);
+
+            let theme = minga_core_theme_summary(handle);
+            assert!(theme.has_theme);
+            assert_eq!(theme.editor_bg, 0x101112);
+            assert_eq!(theme.editor_fg, 0xF0F1F2);
+            assert_eq!(theme.accent, 0xAABBCC);
+            let mut slot_rgb = 0u32;
+            assert!(minga_core_theme_rgb(handle, 0x40, &mut slot_rgb));
+            assert_eq!(slot_rgb, 0xAABBCC);
+
+            let font = minga_core_font(handle);
+            assert!(font.has_font);
+            assert_eq!(font.size, 13);
+            let family = slice::from_raw_parts(font.family_ptr, font.family_len);
+            assert_eq!(family, b"Menlo");
+
+            assert_eq!(minga_core_window_count(handle), 1);
+            let mut meta = MingaWindowMeta::default();
+            assert!(minga_core_window_meta(handle, 0, &mut meta));
+            assert_eq!(meta.window_id, 1);
+            assert!(meta.active);
+            assert_eq!(meta.cursor_col, 3);
+            assert_eq!(meta.row_count, 1);
+
+            let mut meta_by_id = MingaWindowMeta::default();
+            assert!(minga_core_window_meta_by_id(handle, 1, &mut meta_by_id));
+            assert_eq!(meta_by_id.window_id, 1);
+            assert_eq!(minga_core_window_row_count(handle, 1), 1);
+
+            let mut row = MingaWindowRowView::default();
+            assert!(minga_core_window_row(handle, 1, 0, &mut row));
+            assert_eq!(row.row_id, 42);
+            assert_eq!(row.span_count, 1);
+            let row_bytes = slice::from_raw_parts(row.text_ptr, row.text_len);
+            assert_eq!(row_bytes, "zero-copy utf8 ✓".as_bytes());
+
+            let mut span = MingaRowSpan::default();
+            assert!(minga_core_window_row_span(handle, 1, 0, 0, &mut span));
+            assert_eq!(span.start_col, 0);
+            assert_eq!(span.end_col, 9);
+            assert_eq!(span.fg, 0x112233);
+            assert_eq!(span.attrs, 0x05);
+
+            let mut out_buf = MingaByteBuffer::default();
+            assert!(minga_core_take_outbound(handle, &mut out_buf));
+            assert_eq!(out_buf.len, 13);
+            let out_slice = slice::from_raw_parts(out_buf.ptr, out_buf.len);
+            assert_eq!(
+                &out_slice[4..],
+                &[opcodes::FRAME_APPLIED, 0, 0, 0, 1, 0, 0, 0, 1]
+            );
+            minga_core_free_bytes(out_buf);
+            assert!(!minga_core_take_outbound(handle, &mut out_buf));
+
+            minga_core_free(handle);
+            minga_core_free(ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn ffi_outbound_encoders_produce_expected_packet4_frames() {
+        let mut buf = MingaByteBuffer::default();
+        // SAFETY: All pointers and `buf` passed to FFI encoders/free are valid in this test.
+        unsafe {
+            assert!(minga_core_encode_ready(80, 24, ptr::null(), 0, &mut buf));
+            let ready_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(ready_bytes.len(), 4 + 29);
+            assert_eq!(ready_bytes[4], opcodes::READY);
+            minga_core_free_bytes(buf);
+
+            assert!(minga_core_encode_key(b'a' as u32, 0, 1, 0, &mut buf));
+            let key_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(
+                key_bytes,
+                &[
+                    0,
+                    0,
+                    0,
+                    10,
+                    opcodes::KEY_PRESS,
+                    0,
+                    0,
+                    0,
+                    b'a',
+                    0,
+                    0,
+                    0,
+                    0,
+                    1
+                ]
+            );
+            minga_core_free_bytes(buf);
+
+            // Invalid Unicode scalar must fail cleanly without allocating.
+            assert!(!minga_core_encode_key(0x11_0000, 0, 1, 0, &mut buf));
+
+            assert!(minga_core_encode_resize(120, 40, &mut buf));
+            let resize_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(resize_bytes, &[0, 0, 0, 5, opcodes::RESIZE, 0, 120, 0, 40]);
+            minga_core_free_bytes(buf);
+
+            assert!(minga_core_encode_mouse(4, 8, 0, 0, 0, 1, &mut buf));
+            let mouse_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(mouse_bytes[4], opcodes::MOUSE_EVENT);
+            assert_eq!(mouse_bytes.len(), 4 + 9);
+            minga_core_free_bytes(buf);
+
+            assert!(minga_core_encode_scroll(1, -3, 1, &mut buf));
+            let scroll_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(scroll_bytes[4], opcodes::SCROLL_BATCH);
+            assert_eq!(scroll_bytes.len(), 4 + 6);
+            minga_core_free_bytes(buf);
+            assert!(!minga_core_encode_scroll(1, 1, 9, &mut buf));
+
+            let paste = b"hello paste";
+            assert!(minga_core_encode_paste(
+                paste.as_ptr(),
+                paste.len(),
+                &mut buf
+            ));
+            let paste_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(paste_bytes[4], opcodes::PASTE_EVENT);
+            assert_eq!(&paste_bytes[7..], paste);
+            minga_core_free_bytes(buf);
+
+            let too_large = vec![b'x'; 65_536];
+            assert!(!minga_core_encode_paste(
+                too_large.as_ptr(),
+                too_large.len(),
+                &mut buf
+            ));
+
+            let cmd_name = b"save";
+            let action = MingaGuiAction {
+                action_code: opcodes::GUI_ACTION_EXECUTE_COMMAND,
+                sub_kind: 0,
+                u64_a: 0,
+                u64_b: 0,
+                u32_a: 0,
+                u32_b: 0,
+                i32_a: 0,
+                u16_a: 0,
+                u16_b: 0,
+                u16_c: 0,
+                u8_a: 0,
+                flag_a: false,
+                bytes_a_ptr: cmd_name.as_ptr(),
+                bytes_a_len: cmd_name.len(),
+                bytes_b_ptr: ptr::null(),
+                bytes_b_len: 0,
+                bytes_c_ptr: ptr::null(),
+                bytes_c_len: 0,
+            };
+            assert!(minga_core_encode_gui_action(&action, &mut buf));
+            let action_bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(
+                action_bytes,
+                &[
+                    0,
+                    0,
+                    0,
+                    8,
+                    opcodes::GUI_ACTION,
+                    opcodes::GUI_ACTION_EXECUTE_COMMAND,
+                    0,
+                    4,
+                    b's',
+                    b'a',
+                    b'v',
+                    b'e'
+                ]
+            );
+            minga_core_free_bytes(buf);
+        }
+    }
+}
