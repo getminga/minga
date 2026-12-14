@@ -526,6 +526,259 @@ impl ParserCommand {
     }
 }
 
+// ── Zero-copy borrowed BEAM → Parser commands ──
+
+/// Zero-copy borrowed `set_language` (`0x20`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetLanguageRef<'a> {
+    pub buffer_id: u32,
+    pub name: &'a [u8],
+}
+
+/// Zero-copy borrowed `parse_buffer` (`0x21`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseBufferRef<'a> {
+    pub buffer_id: u32,
+    pub version: u32,
+    pub source: &'a [u8],
+}
+
+/// Zero-copy borrowed `set_highlight_query` (`0x22`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetHighlightQueryRef<'a> {
+    pub buffer_id: u32,
+    pub query: &'a [u8],
+}
+
+/// Zero-copy borrowed `load_grammar` (`0x23`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadGrammarRef<'a> {
+    pub name: &'a [u8],
+    pub path: &'a [u8],
+}
+
+/// Zero-copy borrowed `set_injection_query` (`0x24`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetInjectionQueryRef<'a> {
+    pub buffer_id: u32,
+    pub query: &'a [u8],
+}
+
+/// Zero-copy borrowed incremental edit delta inside `edit_buffer` (`0x26`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditDeltaRef<'a> {
+    pub start_byte: u32,
+    pub old_end_byte: u32,
+    pub new_end_byte: u32,
+    pub start_row: u32,
+    pub start_col: u32,
+    pub old_end_row: u32,
+    pub old_end_col: u32,
+    pub new_end_row: u32,
+    pub new_end_col: u32,
+    pub text: &'a [u8],
+}
+
+impl EditDeltaRef<'_> {
+    /// Copies this borrowed delta into an owned [`EditDelta`].
+    pub fn to_owned(&self) -> EditDelta {
+        EditDelta {
+            start_byte: self.start_byte,
+            old_end_byte: self.old_end_byte,
+            new_end_byte: self.new_end_byte,
+            start_row: self.start_row,
+            start_col: self.start_col,
+            old_end_row: self.old_end_row,
+            old_end_col: self.old_end_col,
+            new_end_row: self.new_end_row,
+            new_end_col: self.new_end_col,
+            text: self.text.to_vec(),
+        }
+    }
+}
+
+/// Zero-copy borrowed `edit_buffer` (`0x26`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditBufferRef<'a> {
+    pub buffer_id: u32,
+    pub version: u32,
+    pub edits: Vec<EditDeltaRef<'a>>,
+}
+
+/// Zero-copy borrowed `set_fold_query` (`0x28`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetFoldQueryRef<'a> {
+    pub buffer_id: u32,
+    pub query: &'a [u8],
+}
+
+/// Zero-copy borrowed `set_indent_query` (`0x29`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetIndentQueryRef<'a> {
+    pub buffer_id: u32,
+    pub query: &'a [u8],
+}
+
+/// Zero-copy borrowed `set_textobject_query` (`0x2B`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetTextobjectQueryRef<'a> {
+    pub buffer_id: u32,
+    pub query: &'a [u8],
+}
+
+/// Zero-copy borrowed `request_textobject` (`0x2C`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestTextobjectRef<'a> {
+    pub buffer_id: u32,
+    pub request_id: u32,
+    pub row: u32,
+    pub col: u32,
+    pub capture_name: &'a [u8],
+}
+
+/// Zero-copy borrowed `set_tags_query` (`0x40`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetTagsQueryRef<'a> {
+    pub buffer_id: u32,
+    pub query: &'a [u8],
+}
+
+/// Zero-copy borrowed `prepare_language` (`0x46`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrepareLanguageRef<'a> {
+    pub name: &'a [u8],
+}
+
+/// Zero-copy borrowed representation of every command the BEAM sends to `minga-parser`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParserCommandRef<'a> {
+    SetLanguage(SetLanguageRef<'a>),
+    ParseBuffer(ParseBufferRef<'a>),
+    SetHighlightQuery(SetHighlightQueryRef<'a>),
+    LoadGrammar(LoadGrammarRef<'a>),
+    SetInjectionQuery(SetInjectionQueryRef<'a>),
+    QueryLanguageAt(QueryLanguageAt),
+    EditBuffer(EditBufferRef<'a>),
+    SetFoldQuery(SetFoldQueryRef<'a>),
+    SetIndentQuery(SetIndentQueryRef<'a>),
+    RequestIndent(RequestIndent),
+    SetTextobjectQuery(SetTextobjectQueryRef<'a>),
+    RequestTextobject(RequestTextobjectRef<'a>),
+    CloseBuffer(CloseBuffer),
+    RequestMatchItem(RequestMatchItem),
+    RequestStructuralNav(RequestStructuralNav),
+    SetTagsQuery(SetTagsQueryRef<'a>),
+    RequestTextobjectTarget(RequestTextobjectTarget),
+    RequestDocumentSymbols(RequestDocumentSymbols),
+    SetBudget(SetBudget),
+    PrepareLanguage(PrepareLanguageRef<'a>),
+}
+
+impl ParserCommandRef<'_> {
+    /// Returns the wire opcode byte for this borrowed command.
+    #[inline]
+    pub fn opcode(&self) -> u8 {
+        match self {
+            Self::SetLanguage(_) => OP_SET_LANGUAGE,
+            Self::ParseBuffer(_) => OP_PARSE_BUFFER,
+            Self::SetHighlightQuery(_) => OP_SET_HIGHLIGHT_QUERY,
+            Self::LoadGrammar(_) => OP_LOAD_GRAMMAR,
+            Self::SetInjectionQuery(_) => OP_SET_INJECTION_QUERY,
+            Self::QueryLanguageAt(_) => OP_QUERY_LANGUAGE_AT,
+            Self::EditBuffer(_) => OP_EDIT_BUFFER,
+            Self::SetFoldQuery(_) => OP_SET_FOLD_QUERY,
+            Self::SetIndentQuery(_) => OP_SET_INDENT_QUERY,
+            Self::RequestIndent(_) => OP_REQUEST_INDENT,
+            Self::SetTextobjectQuery(_) => OP_SET_TEXTOBJECT_QUERY,
+            Self::RequestTextobject(_) => OP_REQUEST_TEXTOBJECT,
+            Self::CloseBuffer(_) => OP_CLOSE_BUFFER,
+            Self::RequestMatchItem(_) => OP_REQUEST_MATCH_ITEM,
+            Self::RequestStructuralNav(_) => OP_REQUEST_STRUCTURAL_NAV,
+            Self::SetTagsQuery(_) => OP_SET_TAGS_QUERY,
+            Self::RequestTextobjectTarget(_) => OP_REQUEST_TEXTOBJECT_TARGET,
+            Self::RequestDocumentSymbols(_) => OP_REQUEST_DOCUMENT_SYMBOLS,
+            Self::SetBudget(_) => OP_SET_BUDGET,
+            Self::PrepareLanguage(_) => OP_PREPARE_LANGUAGE,
+        }
+    }
+
+    /// Converts this borrowed command into an owned [`ParserCommand`].
+    pub fn to_owned(&self) -> ParserCommand {
+        match self {
+            Self::SetLanguage(c) => ParserCommand::SetLanguage(SetLanguage {
+                buffer_id: c.buffer_id,
+                name: c.name.to_vec(),
+            }),
+            Self::ParseBuffer(c) => ParserCommand::ParseBuffer(ParseBuffer {
+                buffer_id: c.buffer_id,
+                version: c.version,
+                source: c.source.to_vec(),
+            }),
+            Self::SetHighlightQuery(c) => ParserCommand::SetHighlightQuery(SetHighlightQuery {
+                buffer_id: c.buffer_id,
+                query: c.query.to_vec(),
+            }),
+            Self::LoadGrammar(c) => ParserCommand::LoadGrammar(LoadGrammar {
+                name: c.name.to_vec(),
+                path: c.path.to_vec(),
+            }),
+            Self::SetInjectionQuery(c) => ParserCommand::SetInjectionQuery(SetInjectionQuery {
+                buffer_id: c.buffer_id,
+                query: c.query.to_vec(),
+            }),
+            Self::QueryLanguageAt(c) => ParserCommand::QueryLanguageAt(*c),
+            Self::EditBuffer(c) => {
+                let mut edits = Vec::with_capacity(c.edits.len());
+                let mut index = 0;
+                while index < c.edits.len() {
+                    if let Some(delta) = c.edits.get(index) {
+                        edits.push(delta.to_owned());
+                    }
+                    index += 1;
+                }
+                ParserCommand::EditBuffer(EditBuffer {
+                    buffer_id: c.buffer_id,
+                    version: c.version,
+                    edits,
+                })
+            }
+            Self::SetFoldQuery(c) => ParserCommand::SetFoldQuery(SetFoldQuery {
+                buffer_id: c.buffer_id,
+                query: c.query.to_vec(),
+            }),
+            Self::SetIndentQuery(c) => ParserCommand::SetIndentQuery(SetIndentQuery {
+                buffer_id: c.buffer_id,
+                query: c.query.to_vec(),
+            }),
+            Self::RequestIndent(c) => ParserCommand::RequestIndent(*c),
+            Self::SetTextobjectQuery(c) => ParserCommand::SetTextobjectQuery(SetTextobjectQuery {
+                buffer_id: c.buffer_id,
+                query: c.query.to_vec(),
+            }),
+            Self::RequestTextobject(c) => ParserCommand::RequestTextobject(RequestTextobject {
+                buffer_id: c.buffer_id,
+                request_id: c.request_id,
+                row: c.row,
+                col: c.col,
+                capture_name: c.capture_name.to_vec(),
+            }),
+            Self::CloseBuffer(c) => ParserCommand::CloseBuffer(*c),
+            Self::RequestMatchItem(c) => ParserCommand::RequestMatchItem(*c),
+            Self::RequestStructuralNav(c) => ParserCommand::RequestStructuralNav(*c),
+            Self::SetTagsQuery(c) => ParserCommand::SetTagsQuery(SetTagsQuery {
+                buffer_id: c.buffer_id,
+                query: c.query.to_vec(),
+            }),
+            Self::RequestTextobjectTarget(c) => ParserCommand::RequestTextobjectTarget(*c),
+            Self::RequestDocumentSymbols(c) => ParserCommand::RequestDocumentSymbols(*c),
+            Self::SetBudget(c) => ParserCommand::SetBudget(*c),
+            Self::PrepareLanguage(c) => ParserCommand::PrepareLanguage(PrepareLanguage {
+                name: c.name.to_vec(),
+            }),
+        }
+    }
+}
+
 // ── Parser → BEAM events (17 opcodes) ──
 
 /// `highlight_names` (`0x31`).

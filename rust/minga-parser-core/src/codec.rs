@@ -70,6 +70,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// The number of bytes left to read.
+    #[inline]
     pub fn remaining(&self) -> usize {
         if self.pos < self.bytes.len() {
             self.bytes.len() - self.pos
@@ -79,6 +80,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Moves past `len` bytes without allocating or reading them.
+    #[inline]
     pub fn skip(&mut self, len: usize) -> Result<(), ErrorKind> {
         if len > self.remaining() {
             return Err(ErrorKind::UnexpectedEnd);
@@ -88,69 +90,92 @@ impl<'a> Cursor<'a> {
     }
 
     /// Reads one unsigned byte.
+    #[inline]
     pub fn read_u8(&mut self) -> Result<u8, ErrorKind> {
-        match self.bytes.get(self.pos) {
-            Some(&byte) => {
-                self.pos += 1;
-                Ok(byte)
-            }
-            None => Err(ErrorKind::UnexpectedEnd),
+        if self.pos < self.bytes.len() {
+            let byte = self.bytes[self.pos];
+            self.pos += 1;
+            Ok(byte)
+        } else {
+            Err(ErrorKind::UnexpectedEnd)
         }
     }
 
     /// Reads one big-endian `u16`.
+    #[inline]
     pub fn read_u16(&mut self) -> Result<u16, ErrorKind> {
-        let b0 = match self.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let b1 = match self.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        Ok(((b0 as u16) << 8) | (b1 as u16))
+        if self.bytes.len() < 2 || self.pos > self.bytes.len() - 2 {
+            return Err(ErrorKind::UnexpectedEnd);
+        }
+        let p = self.pos;
+        let value = u16::from_be_bytes([self.bytes[p], self.bytes[p + 1]]);
+        self.pos = p + 2;
+        Ok(value)
     }
 
     /// Reads one big-endian `u32`.
+    #[inline]
     pub fn read_u32(&mut self) -> Result<u32, ErrorKind> {
-        let b0 = match self.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let b1 = match self.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let b2 = match self.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        let b3 = match self.read_u8() {
-            Ok(v) => v,
-            Err(e) => return Err(e),
-        };
-        Ok(((b0 as u32) << 24) | ((b1 as u32) << 16) | ((b2 as u32) << 8) | (b3 as u32))
+        if self.bytes.len() < 4 || self.pos > self.bytes.len() - 4 {
+            return Err(ErrorKind::UnexpectedEnd);
+        }
+        let p = self.pos;
+        let value = u32::from_be_bytes([
+            self.bytes[p],
+            self.bytes[p + 1],
+            self.bytes[p + 2],
+            self.bytes[p + 3],
+        ]);
+        self.pos = p + 4;
+        Ok(value)
     }
 
-    /// Copies the next `len` bytes into a new `Vec<u8>`, checking `remaining()` before allocating.
-    pub fn read_bytes(&mut self, len: usize) -> Result<Vec<u8>, ErrorKind> {
+    /// Borrows the next `len` bytes without allocating, checking `remaining()` first.
+    #[inline]
+    pub fn read_slice(&mut self, len: usize) -> Result<&'a [u8], ErrorKind> {
         if len > self.remaining() {
             return Err(ErrorKind::UnexpectedEnd);
         }
+        let start = self.pos;
+        let end = start + len;
+        self.pos = end;
+        Ok(&self.bytes[start..end])
+    }
+
+    /// Copies the next `len` bytes into a new `Vec<u8>`, checking `remaining()` before allocating.
+    #[inline]
+    pub fn read_bytes(&mut self, len: usize) -> Result<Vec<u8>, ErrorKind> {
+        let slice = match self.read_slice(len) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
         let mut out = Vec::with_capacity(len);
-        let mut index = 0;
-        while index < len {
-            match self.bytes.get(self.pos + index) {
-                Some(&byte) => out.push(byte),
-                None => return Err(ErrorKind::UnexpectedEnd),
-            }
-            index += 1;
-        }
-        self.pos += len;
+        out.extend_from_slice(slice);
         Ok(out)
     }
 
+    /// Borrows a byte string prefixed by a `u16` byte length.
+    #[inline]
+    pub fn read_string16_slice(&mut self) -> Result<&'a [u8], ErrorKind> {
+        let len = match self.read_u16() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        self.read_slice(len as usize)
+    }
+
+    /// Borrows a byte string prefixed by a `u32` byte length.
+    #[inline]
+    pub fn read_string32_slice(&mut self) -> Result<&'a [u8], ErrorKind> {
+        let len = match self.read_u32() {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        self.read_slice(len as usize)
+    }
+
     /// Reads a byte string prefixed by a `u16` byte length.
+    #[inline]
     pub fn read_string16(&mut self) -> Result<Vec<u8>, ErrorKind> {
         let len = match self.read_u16() {
             Ok(v) => v,
@@ -160,6 +185,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Reads a byte string prefixed by a `u32` byte length.
+    #[inline]
     pub fn read_string32(&mut self) -> Result<Vec<u8>, ErrorKind> {
         let len = match self.read_u32() {
             Ok(v) => v,
@@ -170,38 +196,33 @@ impl<'a> Cursor<'a> {
 }
 
 /// Appends one byte to `out`.
+#[inline]
 pub fn write_u8(out: &mut Vec<u8>, value: u8) {
     out.push(value);
 }
 
 /// Appends `value` to `out` in big-endian order.
+#[inline]
 pub fn write_u16(out: &mut Vec<u8>, value: u16) {
-    out.push((value >> 8) as u8);
-    out.push(value as u8);
+    out.extend_from_slice(&value.to_be_bytes());
 }
 
 /// Appends `value` to `out` in big-endian order.
+#[inline]
 pub fn write_u32(out: &mut Vec<u8>, value: u32) {
-    out.push((value >> 24) as u8);
-    out.push((value >> 16) as u8);
-    out.push((value >> 8) as u8);
-    out.push(value as u8);
+    out.extend_from_slice(&value.to_be_bytes());
 }
 
 /// Appends signed `value` to `out` in two's-complement big-endian order.
+#[inline]
 pub fn write_i32(out: &mut Vec<u8>, value: i32) {
     write_u32(out, value as u32);
 }
 
-/// Appends every byte of `bytes` without unchecked indexing.
+/// Appends every byte of `bytes` in bulk.
+#[inline]
 pub fn write_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
-    let mut index = 0;
-    while index < bytes.len() {
-        if let Some(&byte) = bytes.get(index) {
-            out.push(byte);
-        }
-        index += 1;
-    }
+    out.extend_from_slice(bytes);
 }
 
 /// Appends `len` as a `u16` count, refusing a count over `0xFFFF`.

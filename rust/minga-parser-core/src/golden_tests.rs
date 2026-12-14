@@ -1,6 +1,10 @@
 use crate::codec::{DecodeError, EncodeErrorKind, ErrorKind};
-use crate::decode::{decode_command, decode_packet};
-use crate::encode::encode_event;
+use crate::decode::{decode_command, decode_command_ref, decode_packet, decode_packet_ref};
+use crate::encode::{
+    encode_budget_exceeded_fixed, encode_event, encode_event_into, encode_indent_result_fixed,
+    encode_match_item_result_fixed, encode_parse_complete_fixed, encode_request_reparse_fixed,
+    encode_textobject_result_fixed, encode_textobject_target_result_fixed,
+};
 use crate::framing::{MAX_PACKET_BYTES, encode_packet, next_packet, split_commands, split_packets};
 use crate::state::{
     Effect, FenceVerdict, ParserState, RequestKind, TransitionStatus, validate_edit_deltas,
@@ -658,6 +662,19 @@ fn decodes_all_75_beam_to_parser_golden_fixtures() {
         assert_eq!(cmd.opcode(), opcode, "{name}: decoded opcode mismatch");
         expected_command_matches(&cmd, expected);
 
+        let cmd_ref = decode_command_ref(&payload)
+            .unwrap_or_else(|e| panic!("{name}: decode_command_ref failed: {e:?}"));
+        assert_eq!(cmd_ref.opcode(), opcode, "{name}: ref opcode mismatch");
+        assert_eq!(
+            cmd_ref.to_owned(),
+            cmd,
+            "{name}: ref decoder disagreed with owned decoder"
+        );
+        let pkt_ref = decode_packet_ref(&payload)
+            .unwrap_or_else(|e| panic!("{name}: decode_packet_ref failed: {e:?}"));
+        assert_eq!(pkt_ref.len(), 1);
+        assert_eq!(pkt_ref[0].to_owned(), cmd);
+
         if !seen_opcodes.contains(&opcode) {
             seen_opcodes.push(opcode);
         }
@@ -700,6 +717,7 @@ fn encodes_all_52_parser_to_beam_golden_fixtures() {
     assert_eq!(fixtures.len(), 52);
 
     let mut seen_opcodes = Vec::new();
+    let mut reused_buf = Vec::new();
     for fixture in fixtures {
         let name = fixture.get("name").and_then(Json::as_str).unwrap();
         let message = fixture.get("message").and_then(Json::as_str).unwrap();
@@ -717,6 +735,42 @@ fn encodes_all_52_parser_to_beam_golden_fixtures() {
             got_bytes, want_bytes,
             "{name}: encoded bytes do not match golden fixture"
         );
+
+        reused_buf.clear();
+        encode_event_into(&event, &mut reused_buf)
+            .unwrap_or_else(|e| panic!("{name}: encode_event_into failed: {e:?}"));
+        assert_eq!(
+            reused_buf, want_bytes,
+            "{name}: encode_event_into bytes do not match golden fixture"
+        );
+
+        match &event {
+            ParserEvent::ParseComplete(ev) => {
+                assert_eq!(&encode_parse_complete_fixed(ev)[..], want_bytes.as_slice());
+            }
+            ParserEvent::RequestReparse(ev) => {
+                assert_eq!(&encode_request_reparse_fixed(ev)[..], want_bytes.as_slice());
+            }
+            ParserEvent::BudgetExceeded(ev) => {
+                assert_eq!(&encode_budget_exceeded_fixed(ev)[..], want_bytes.as_slice());
+            }
+            ParserEvent::IndentResult(ev) => {
+                assert_eq!(&encode_indent_result_fixed(ev)[..], want_bytes.as_slice());
+            }
+            ParserEvent::MatchItemResult(ev) => {
+                let (buf, len) = encode_match_item_result_fixed(ev);
+                assert_eq!(&buf[..len], want_bytes.as_slice());
+            }
+            ParserEvent::TextobjectResult(ev) => {
+                let (buf, len) = encode_textobject_result_fixed(ev);
+                assert_eq!(&buf[..len], want_bytes.as_slice());
+            }
+            ParserEvent::TextobjectTargetResult(ev) => {
+                let (buf, len) = encode_textobject_target_result_fixed(ev);
+                assert_eq!(&buf[..len], want_bytes.as_slice());
+            }
+            _ => {}
+        }
 
         if !seen_opcodes.contains(&opcode) {
             seen_opcodes.push(opcode);
@@ -742,6 +796,8 @@ fn rejects_every_truncated_prefix_and_trailing_byte_across_all_golden_commands()
 
         for cut in 0..payload.len() {
             let err = decode_command(&payload[..cut]).unwrap_err();
+            let err_ref = decode_command_ref(&payload[..cut]).unwrap_err();
+            assert_eq!(err_ref, err, "{name} ref error mismatch at {cut}");
             assert!(
                 matches!(
                     err.kind,
@@ -760,6 +816,8 @@ fn rejects_every_truncated_prefix_and_trailing_byte_across_all_golden_commands()
         let mut extended = payload.clone();
         extended.push(0xAA);
         let err = decode_command(&extended).unwrap_err();
+        let err_ref = decode_command_ref(&extended).unwrap_err();
+        assert_eq!(err_ref, err, "{name} ref trailing byte mismatch");
         assert_eq!(
             err,
             DecodeError {

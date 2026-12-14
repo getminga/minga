@@ -5,24 +5,270 @@
 
 use crate::codec::{
     EncodeError, EncodeErrorKind, TooLarge, write_count_u16, write_count_u32, write_i32,
-    write_string16, write_u8, write_u16, write_u32,
+    write_string16, write_u8, write_u32,
 };
 use crate::framing::MAX_PACKET_BYTES;
 use crate::types::{
     BudgetExceeded, ConcealSpan, ConcealSpans, DocumentSymbol, DocumentSymbolsResult, FoldRange,
     FoldRanges, GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
-    InjectionRanges, LanguageAtResponse, LineSpanRecord, LogMessage, MAX_NODE_TYPE_NAME_BYTES,
-    MatchItemResult, NodeInfo, NodeInfoPayload, ParseComplete, ParserEvent, RequestReparse,
+    InjectionRanges, LINE_SPAN_RECORD_SIZE, LanguageAtResponse, LineSpanRecord, LogMessage,
+    MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_BUDGET_EXCEEDED,
+    OP_INDENT_RESULT, OP_MATCH_ITEM_RESULT, OP_PARSE_COMPLETE, OP_REQUEST_REPARSE,
+    OP_TEXTOBJECT_RESULT, OP_TEXTOBJECT_TARGET_RESULT, ParseComplete, ParserEvent, RequestReparse,
     TextobjectResult, TextobjectTargetResult,
 };
 
-/// Encodes one `parser_to_beam` event into its binary wire payload (without `{:packet, 4}` header).
+fn checked_add(a: usize, b: usize) -> Result<usize, TooLarge> {
+    match a.checked_add(b) {
+        Some(v) => Ok(v),
+        None => Err(TooLarge),
+    }
+}
+
+fn checked_mul(a: usize, b: usize) -> Result<usize, TooLarge> {
+    match a.checked_mul(b) {
+        Some(v) => Ok(v),
+        None => Err(TooLarge),
+    }
+}
+
+fn checked_str16_len(bytes: &[u8]) -> Result<usize, TooLarge> {
+    if bytes.len() > 0xFFFF {
+        return Err(TooLarge);
+    }
+    Ok(2 + bytes.len())
+}
+
+/// Computes the exact encoded payload length in bytes for `event`, checking all wire field limits.
+pub fn encoded_event_len(event: &ParserEvent) -> Result<usize, TooLarge> {
+    match event {
+        ParserEvent::HighlightNames(ev) => encoded_highlight_names_len(ev),
+        ParserEvent::GrammarLoaded(ev) => {
+            let name_len = match checked_str16_len(&ev.name) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            checked_add(2, name_len)
+        }
+        ParserEvent::LanguageAtResponse(ev) => {
+            let name_len = match checked_str16_len(&ev.name) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            checked_add(5, name_len)
+        }
+        ParserEvent::InjectionRanges(ev) => encoded_injection_ranges_len(ev),
+        ParserEvent::FoldRanges(ev) => encoded_fold_ranges_len(ev),
+        ParserEvent::IndentResult(_) => Ok(13),
+        ParserEvent::TextobjectResult(ev) => Ok(if ev.range.is_some() { 22 } else { 6 }),
+        ParserEvent::TextobjectTargetResult(ev) => Ok(if ev.position.is_some() { 14 } else { 6 }),
+        ParserEvent::ConcealSpans(ev) => encoded_conceal_spans_len(ev),
+        ParserEvent::RequestReparse(_) => Ok(5),
+        ParserEvent::MatchItemResult(ev) => Ok(if ev.position.is_some() { 14 } else { 6 }),
+        ParserEvent::NodeInfo(ev) => match &ev.info {
+            None => Ok(6),
+            Some(info) => {
+                if info.type_name.len() > MAX_NODE_TYPE_NAME_BYTES {
+                    return Err(TooLarge);
+                }
+                let name_len = match checked_str16_len(&info.type_name) {
+                    Ok(v) => v,
+                    Err(e) => return Err(e),
+                };
+                checked_add(22, name_len)
+            }
+        },
+        ParserEvent::DocumentSymbolsResult(ev) => encoded_document_symbols_len(ev),
+        ParserEvent::ParseComplete(_) => Ok(9),
+        ParserEvent::HighlightLineSpans(ev) => encoded_highlight_line_spans_len(ev),
+        ParserEvent::BudgetExceeded(_) => Ok(10),
+        ParserEvent::LogMessage(ev) => {
+            let msg_len = match checked_str16_len(&ev.msg) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            checked_add(2, msg_len)
+        }
+    }
+}
+
+fn encoded_highlight_names_len(ev: &HighlightNames) -> Result<usize, TooLarge> {
+    if ev.names.len() > 0xFFFF {
+        return Err(TooLarge);
+    }
+    let mut total = 7usize;
+    let mut index = 0;
+    while index < ev.names.len() {
+        if let Some(name) = ev.names.get(index) {
+            let entry = match checked_str16_len(name) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            total = match checked_add(total, entry) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+        }
+        index += 1;
+    }
+    Ok(total)
+}
+
+fn encoded_injection_ranges_len(ev: &InjectionRanges) -> Result<usize, TooLarge> {
+    if ev.ranges.len() > 0xFFFF_FFFF {
+        return Err(TooLarge);
+    }
+    let mut total = 9usize;
+    let mut index = 0;
+    while index < ev.ranges.len() {
+        if let Some(range) = ev.ranges.get(index) {
+            let lang_len = match checked_str16_len(&range.language) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            let entry = match checked_add(8, lang_len) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            total = match checked_add(total, entry) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+        }
+        index += 1;
+    }
+    Ok(total)
+}
+
+fn encoded_fold_ranges_len(ev: &FoldRanges) -> Result<usize, TooLarge> {
+    if ev.ranges.len() > 0xFFFF_FFFF {
+        return Err(TooLarge);
+    }
+    let body = match checked_mul(ev.ranges.len(), 8) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    checked_add(13, body)
+}
+
+fn encoded_conceal_spans_len(ev: &ConcealSpans) -> Result<usize, TooLarge> {
+    if ev.spans.len() > 0xFFFF_FFFF {
+        return Err(TooLarge);
+    }
+    let mut total = 13usize;
+    let mut index = 0;
+    while index < ev.spans.len() {
+        if let Some(span) = ev.spans.get(index) {
+            let rep_len = match checked_str16_len(&span.replacement) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            let entry = match checked_add(8, rep_len) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            total = match checked_add(total, entry) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+        }
+        index += 1;
+    }
+    Ok(total)
+}
+
+fn encoded_document_symbols_len(ev: &DocumentSymbolsResult) -> Result<usize, TooLarge> {
+    if ev.symbols.len() > 0xFFFF_FFFF {
+        return Err(TooLarge);
+    }
+    let mut total = 9usize;
+    let mut index = 0;
+    while index < ev.symbols.len() {
+        if let Some(sym) = ev.symbols.get(index) {
+            let name_len = match checked_str16_len(&sym.name) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            let entry = match checked_add(17, name_len) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            total = match checked_add(total, entry) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+        }
+        index += 1;
+    }
+    Ok(total)
+}
+
+fn encoded_highlight_line_spans_len(ev: &HighlightLineSpans) -> Result<usize, TooLarge> {
+    if ev.lines.len() > 0xFFFF_FFFF {
+        return Err(TooLarge);
+    }
+    let mut total = 13usize;
+    let mut index = 0;
+    while index < ev.lines.len() {
+        if let Some(records) = ev.lines.get(index) {
+            if records.len() > 0xFFFF_FFFF {
+                return Err(TooLarge);
+            }
+            let rec_bytes = match checked_mul(records.len(), LINE_SPAN_RECORD_SIZE) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            let line_bytes = match checked_add(4, rec_bytes) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            total = match checked_add(total, line_bytes) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+        }
+        index += 1;
+    }
+    Ok(total)
+}
+
+/// Encodes one `parser_to_beam` event into a preallocated `Vec<u8>` (without `{:packet, 4}` header).
 pub fn encode_event(event: &ParserEvent) -> Result<Vec<u8>, EncodeError> {
     let opcode = event.opcode();
-    let mut out = Vec::new();
+    let exact_len = match encoded_event_len(event) {
+        Ok(len) => len,
+        Err(TooLarge) => {
+            return Err(EncodeError {
+                opcode,
+                offset: 0,
+                kind: EncodeErrorKind::TooLarge,
+            });
+        }
+    };
+    if exact_len > MAX_PACKET_BYTES {
+        return Err(EncodeError {
+            opcode,
+            offset: exact_len,
+            kind: EncodeErrorKind::PacketTooLarge,
+        });
+    }
+    let mut out = Vec::with_capacity(exact_len);
     write_u8(&mut out, opcode);
     match encode_event_body(&mut out, event) {
-        Ok(()) => {}
+        Ok(()) => Ok(out),
+        Err(TooLarge) => Err(EncodeError {
+            opcode,
+            offset: out.len(),
+            kind: EncodeErrorKind::TooLarge,
+        }),
+    }
+}
+
+/// Appends one encoded `parser_to_beam` event into `out` after reserving its exact byte length.
+pub fn encode_event_into(event: &ParserEvent, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let opcode = event.opcode();
+    let exact_len = match encoded_event_len(event) {
+        Ok(len) => len,
         Err(TooLarge) => {
             return Err(EncodeError {
                 opcode,
@@ -30,15 +276,259 @@ pub fn encode_event(event: &ParserEvent) -> Result<Vec<u8>, EncodeError> {
                 kind: EncodeErrorKind::TooLarge,
             });
         }
-    }
-    if out.len() > MAX_PACKET_BYTES {
+    };
+    if exact_len > MAX_PACKET_BYTES {
         return Err(EncodeError {
             opcode,
             offset: out.len(),
             kind: EncodeErrorKind::PacketTooLarge,
         });
     }
-    Ok(out)
+    out.reserve(exact_len);
+    write_u8(out, opcode);
+    match encode_event_body(out, event) {
+        Ok(()) => Ok(()),
+        Err(TooLarge) => Err(EncodeError {
+            opcode,
+            offset: out.len(),
+            kind: EncodeErrorKind::TooLarge,
+        }),
+    }
+}
+
+/// Encodes `parse_complete` (`0x3F`) into a fixed 9-byte stack array.
+#[inline]
+pub fn encode_parse_complete_fixed(ev: &ParseComplete) -> [u8; 9] {
+    let bid = ev.buffer_id.to_be_bytes();
+    let ver = ev.version.to_be_bytes();
+    [
+        OP_PARSE_COMPLETE,
+        bid[0],
+        bid[1],
+        bid[2],
+        bid[3],
+        ver[0],
+        ver[1],
+        ver[2],
+        ver[3],
+    ]
+}
+
+/// Encodes `request_reparse` (`0x3B`) into a fixed 5-byte stack array.
+#[inline]
+pub fn encode_request_reparse_fixed(ev: &RequestReparse) -> [u8; 5] {
+    let bid = ev.buffer_id.to_be_bytes();
+    [OP_REQUEST_REPARSE, bid[0], bid[1], bid[2], bid[3]]
+}
+
+/// Encodes `budget_exceeded` (`0x45`) into a fixed 10-byte stack array.
+#[inline]
+pub fn encode_budget_exceeded_fixed(ev: &BudgetExceeded) -> [u8; 10] {
+    let bid = ev.buffer_id.to_be_bytes();
+    let id = ev.id.to_be_bytes();
+    [
+        OP_BUDGET_EXCEEDED,
+        ev.subject.to_wire(),
+        bid[0],
+        bid[1],
+        bid[2],
+        bid[3],
+        id[0],
+        id[1],
+        id[2],
+        id[3],
+    ]
+}
+
+/// Encodes `indent_result` (`0x37`) into a fixed 13-byte stack array.
+#[inline]
+pub fn encode_indent_result_fixed(ev: &IndentResult) -> [u8; 13] {
+    let rid = ev.request_id.to_be_bytes();
+    let line = ev.line.to_be_bytes();
+    let indent = ev.indent_level.to_be_bytes();
+    [
+        OP_INDENT_RESULT,
+        rid[0],
+        rid[1],
+        rid[2],
+        rid[3],
+        line[0],
+        line[1],
+        line[2],
+        line[3],
+        indent[0],
+        indent[1],
+        indent[2],
+        indent[3],
+    ]
+}
+
+/// Encodes `match_item_result` (`0x3C`) into a fixed 14-byte stack buffer, returning `(buf, len)`.
+#[inline]
+pub fn encode_match_item_result_fixed(ev: &MatchItemResult) -> ([u8; 14], usize) {
+    let rid = ev.request_id.to_be_bytes();
+    match ev.position {
+        Some(pos) => {
+            let row = pos.row.to_be_bytes();
+            let col = pos.col.to_be_bytes();
+            (
+                [
+                    OP_MATCH_ITEM_RESULT,
+                    rid[0],
+                    rid[1],
+                    rid[2],
+                    rid[3],
+                    1,
+                    row[0],
+                    row[1],
+                    row[2],
+                    row[3],
+                    col[0],
+                    col[1],
+                    col[2],
+                    col[3],
+                ],
+                14,
+            )
+        }
+        None => (
+            [
+                OP_MATCH_ITEM_RESULT,
+                rid[0],
+                rid[1],
+                rid[2],
+                rid[3],
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            6,
+        ),
+    }
+}
+
+/// Encodes `textobject_result` (`0x38`) into a fixed 22-byte stack buffer, returning `(buf, len)`.
+#[inline]
+pub fn encode_textobject_result_fixed(ev: &TextobjectResult) -> ([u8; 22], usize) {
+    let rid = ev.request_id.to_be_bytes();
+    match ev.range {
+        Some(range) => {
+            let sr = range.start_row.to_be_bytes();
+            let sc = range.start_col.to_be_bytes();
+            let er = range.end_row.to_be_bytes();
+            let ec = range.end_col.to_be_bytes();
+            (
+                [
+                    OP_TEXTOBJECT_RESULT,
+                    rid[0],
+                    rid[1],
+                    rid[2],
+                    rid[3],
+                    1,
+                    sr[0],
+                    sr[1],
+                    sr[2],
+                    sr[3],
+                    sc[0],
+                    sc[1],
+                    sc[2],
+                    sc[3],
+                    er[0],
+                    er[1],
+                    er[2],
+                    er[3],
+                    ec[0],
+                    ec[1],
+                    ec[2],
+                    ec[3],
+                ],
+                22,
+            )
+        }
+        None => (
+            [
+                OP_TEXTOBJECT_RESULT,
+                rid[0],
+                rid[1],
+                rid[2],
+                rid[3],
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            6,
+        ),
+    }
+}
+
+/// Encodes `textobject_target_result` (`0x39`) into a fixed 14-byte stack buffer, returning `(buf, len)`.
+#[inline]
+pub fn encode_textobject_target_result_fixed(ev: &TextobjectTargetResult) -> ([u8; 14], usize) {
+    let rid = ev.request_id.to_be_bytes();
+    match ev.position {
+        Some(pos) => {
+            let row = pos.row.to_be_bytes();
+            let col = pos.col.to_be_bytes();
+            (
+                [
+                    OP_TEXTOBJECT_TARGET_RESULT,
+                    rid[0],
+                    rid[1],
+                    rid[2],
+                    rid[3],
+                    1,
+                    row[0],
+                    row[1],
+                    row[2],
+                    row[3],
+                    col[0],
+                    col[1],
+                    col[2],
+                    col[3],
+                ],
+                14,
+            )
+        }
+        None => (
+            [
+                OP_TEXTOBJECT_TARGET_RESULT,
+                rid[0],
+                rid[1],
+                rid[2],
+                rid[3],
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+            6,
+        ),
+    }
 }
 
 fn encode_event_body(out: &mut Vec<u8>, event: &ParserEvent) -> Result<(), TooLarge> {
@@ -138,9 +628,11 @@ fn encode_injection_ranges(out: &mut Vec<u8>, ev: &InjectionRanges) -> Result<()
     Ok(())
 }
 
+#[inline]
 fn encode_fold_range(out: &mut Vec<u8>, range: &FoldRange) {
-    write_u32(out, range.start_line);
-    write_u32(out, range.end_line);
+    let s = range.start_line.to_be_bytes();
+    let e = range.end_line.to_be_bytes();
+    out.extend_from_slice(&[s[0], s[1], s[2], s[3], e[0], e[1], e[2], e[3]]);
 }
 
 fn encode_fold_ranges(out: &mut Vec<u8>, ev: &FoldRanges) -> Result<(), TooLarge> {
@@ -257,16 +749,23 @@ fn encode_node_info(out: &mut Vec<u8>, ev: &NodeInfo) -> Result<(), TooLarge> {
     }
 }
 
+#[inline]
 fn encode_document_symbol(out: &mut Vec<u8>, sym: &DocumentSymbol) -> Result<(), TooLarge> {
-    write_u8(out, sym.kind.to_wire());
-    match write_string16(out, &sym.name) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
+    let name_len = sym.name.len();
+    if name_len > 0xFFFF {
+        return Err(TooLarge);
     }
-    write_u32(out, sym.start_row);
-    write_u32(out, sym.start_col);
-    write_u32(out, sym.end_row);
-    write_u32(out, sym.end_col);
+    let nl = (name_len as u16).to_be_bytes();
+    out.extend_from_slice(&[sym.kind.to_wire(), nl[0], nl[1]]);
+    out.extend_from_slice(&sym.name);
+    let sr = sym.start_row.to_be_bytes();
+    let sc = sym.start_col.to_be_bytes();
+    let er = sym.end_row.to_be_bytes();
+    let ec = sym.end_col.to_be_bytes();
+    out.extend_from_slice(&[
+        sr[0], sr[1], sr[2], sr[3], sc[0], sc[1], sc[2], sc[3], er[0], er[1], er[2], er[3], ec[0],
+        ec[1], ec[2], ec[3],
+    ]);
     Ok(())
 }
 
@@ -297,14 +796,35 @@ fn encode_parse_complete(out: &mut Vec<u8>, ev: &ParseComplete) {
     write_u32(out, ev.version);
 }
 
+#[inline]
 fn encode_line_span_record(out: &mut Vec<u8>, record: &LineSpanRecord) {
-    write_u32(out, record.start_col);
-    write_u32(out, record.end_col);
-    write_u32(out, record.width);
-    write_u16(out, record.capture_id);
-    write_u16(out, record.pattern_index);
-    write_u16(out, record.layer);
-    write_u8(out, record.flags);
+    let sc = record.start_col.to_be_bytes();
+    let ec = record.end_col.to_be_bytes();
+    let w = record.width.to_be_bytes();
+    let cap = record.capture_id.to_be_bytes();
+    let pat = record.pattern_index.to_be_bytes();
+    let lay = record.layer.to_be_bytes();
+    out.extend_from_slice(&[
+        sc[0],
+        sc[1],
+        sc[2],
+        sc[3],
+        ec[0],
+        ec[1],
+        ec[2],
+        ec[3],
+        w[0],
+        w[1],
+        w[2],
+        w[3],
+        cap[0],
+        cap[1],
+        pat[0],
+        pat[1],
+        lay[0],
+        lay[1],
+        record.flags,
+    ]);
 }
 
 fn encode_highlight_line(out: &mut Vec<u8>, records: &[LineSpanRecord]) -> Result<(), TooLarge> {

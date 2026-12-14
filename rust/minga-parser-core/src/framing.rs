@@ -114,6 +114,32 @@ pub fn encode_packet(payload: &[u8]) -> Result<Vec<u8>, EncodeError> {
     Ok(out)
 }
 
+/// Appends `payload` wrapped in a 4-byte big-endian `{:packet, 4}` header into `out`.
+pub fn encode_packet_into(payload: &[u8], out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    let first_opcode = match payload.first() {
+        Some(&op) => op,
+        None => 0,
+    };
+    if payload.len() > MAX_PACKET_BYTES {
+        return Err(EncodeError {
+            opcode: first_opcode,
+            offset: 0,
+            kind: EncodeErrorKind::PacketTooLarge,
+        });
+    }
+    if payload.len() > u32::MAX as usize || payload.len() > usize::MAX - 4 {
+        return Err(EncodeError {
+            opcode: first_opcode,
+            offset: 0,
+            kind: EncodeErrorKind::TooLarge,
+        });
+    }
+    out.reserve(4 + payload.len());
+    write_u32(out, payload.len() as u32);
+    write_bytes(out, payload);
+    Ok(())
+}
+
 /// Finds where the parser command starting at `offset` in `packet` ends.
 pub fn next_command(packet: &[u8], offset: usize) -> Result<CommandSpan, DecodeError> {
     let opcode = match packet.get(offset) {
