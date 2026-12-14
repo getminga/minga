@@ -141,6 +141,30 @@ This isolation protects the host VM's validation boundary; it is not a sandbox f
 
 Git updates stage the accepted checkout and report that restart is required. Development source edits follow the same rule; there is no same-VM hot-reload compiler path.
 
+### Declaring SDK compatibility
+
+Extensions declare which version of `minga_sdk` they need so Minga can pick a compatible Hex release at install time and refuse incompatible git or path extensions before starting them.
+
+For a Mix package extension, add `:minga_sdk` to `deps/0` in `mix.exs`:
+
+```elixir
+def deps do
+  [
+    {:minga_sdk, "~> 0.2", only: [:dev, :test], runtime: false}
+  ]
+end
+```
+
+When Minga installs Hex extensions, it pins `minga_sdk` to the exact version the running editor implements, so Hex selects the newest release whose requirement matches. For git and path extensions, Minga reads that `:minga_sdk` requirement from `mix.exs` before compiling or starting the extension.
+
+For a single-file extension without a `mix.exs`, define an optional `sdk_version/0` callback on your extension module:
+
+```elixir
+def sdk_version, do: "~> 0.2"
+```
+
+If the running Minga does not satisfy the declared requirement, the extension is not started and Minga reports both the version the extension needs and the version Minga provides.
+
 ### Load Policies
 
 By default, every extension loads eagerly at boot: compile, init, start child process, register contributions. This is correct for extensions that contribute first-paint UI (modeline segments, themes, dashboard widgets), but it means every installed extension adds to startup time, even ones the user rarely invokes.

@@ -3,10 +3,11 @@ defmodule Minga.Extension.Hex do
   Resolves hex-sourced extensions via Mix.install/2.
 
   All hex extensions are installed in a single `Mix.install/2` call at
-  startup. This handles dependency resolution, downloading, and
-  compilation. Results are cached by Mix (keyed on the dep list hash),
-  so subsequent boots with the same extensions skip all network and
-  compilation work.
+  startup, pinned against the running Minga's `minga_sdk` version so Hex
+  selects the newest release compatible with this editor. Results are cached
+  by Mix (keyed on the dep list hash, including the `minga_sdk` pin), so
+  subsequent boots with the same extensions skip all network and compilation
+  work, and a Minga upgrade that bumps `minga_sdk` triggers a fresh resolve.
 
   ## Development launcher
 
@@ -15,49 +16,49 @@ defmodule Minga.Extension.Hex do
   `Minga.Extension.HexIsolatedInstall`, which builds into Minga's data directory and appends
   the resulting `ebin` directories to the code path without letting them shadow host modules.
   Admission is the same in both cases.
-
-  ## Limitations
-
-  `Mix.install/2` can only be called once per VM (or again with
-  `force: true`). On config reload, if the hex dep list changed, we
-  call `Mix.install/2` with `force: true` to reinstall everything.
   """
 
   alias Minga.Extension.Entry
   alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.Registry, as: ExtRegistry
+  alias Minga.Extension.Sdk
   alias Minga.Log
   alias Minga.Telemetry.StartupProgress
 
   @typedoc "A Mix dep tuple ready for Mix.install/2."
   @type mix_dep :: {atom(), String.t()} | {atom(), String.t(), keyword()}
 
+  @typedoc "Per-extension install failure."
+  @type install_failure :: %{extension: atom(), reason: String.t()}
+
+  @typedoc "Result of installing all hex extensions."
+  @type install_result :: :ok | {:partial, [install_failure()]} | {:error, [install_failure()]}
+
+  @typedoc "Installer callback for dependency resolution."
+  @type installer :: ([mix_dep()], keyword() -> :ok | {:error, String.t()})
+
   # ── Public API ──────────────────────────────────────────────────────────────
 
   @doc """
   Installs all hex-sourced extensions from the registry via Mix.install/2.
 
-  Collects every extension with a `{:hex, _}` source, builds a dep list,
-  and calls `Mix.install/2` once. Returns `:ok` if successful or if
-  there are no hex extensions. Returns `{:error, reason}` if Mix.install
-  fails (network error, resolution failure, compile error).
-
-  After a successful install, extension modules are on the code path
-  and can be loaded with `Code.ensure_loaded?/1`. Source admission starts each application.
+  Pins `minga_sdk` to the version the running Minga implements. If the bulk
+  install fails with multiple extensions, each extension is checked
+  individually so incompatible extensions are dropped and reported by name
+  while compatible extensions still install and start.
   """
-  @spec install_all() :: :ok | {:error, String.t()}
-  @spec install_all(GenServer.server()) :: :ok | {:error, String.t()}
-  def install_all, do: install_all(ExtRegistry)
+  @spec install_all() :: install_result()
+  @spec install_all(GenServer.server()) :: install_result()
+  @spec install_all(GenServer.server(), keyword()) :: install_result()
+  def install_all, do: install_all(ExtRegistry, [])
+  def install_all(registry), do: install_all(registry, [])
 
-  def install_all(registry) do
-    deps = collect_hex_deps(registry)
+  def install_all(registry, opts) when is_list(opts) do
+    entries = collect_hex_entries(registry)
 
-    case deps do
-      [] ->
-        :ok
-
-      deps ->
-        do_install(deps)
+    case entries do
+      [] -> :ok
+      _ -> install_with_isolation(entries, opts)
     end
   end
 
@@ -69,17 +70,37 @@ defmodule Minga.Extension.Hex do
   """
   @spec reinstall_all() :: :ok | {:error, String.t()}
   @spec reinstall_all(GenServer.server()) :: :ok | {:error, String.t()}
-  def reinstall_all, do: reinstall_all(ExtRegistry)
+  @spec reinstall_all(GenServer.server(), keyword()) :: :ok | {:error, String.t()}
+  def reinstall_all, do: reinstall_all(ExtRegistry, [])
+  def reinstall_all(registry), do: reinstall_all(registry, [])
 
-  def reinstall_all(registry) do
-    deps = collect_hex_deps(registry)
+  def reinstall_all(registry, opts) when is_list(opts) do
+    do_reinstall(registry, Keyword.put(opts, :stage_only, false))
+  end
 
-    case deps do
+  @doc """
+  Stages Hex extension updates with `force: true` and `stage_only: true` for the next Minga start.
+
+  Downloads and compiles updates into the install cache using the same dependency list as
+  `install_all/2` (so the next startup hits the updated Mix cache) without modifying the
+  running VM's code path.
+  """
+  @spec stage_updates(GenServer.server(), keyword()) :: :ok | {:error, String.t()}
+  def stage_updates(registry \\ ExtRegistry, opts \\ []) when is_list(opts) do
+    do_reinstall(registry, Keyword.put(opts, :stage_only, true))
+  end
+
+  @spec do_reinstall(GenServer.server(), keyword()) :: :ok | {:error, String.t()}
+  defp do_reinstall(registry, opts) do
+    installer = Keyword.get(opts, :installer, &do_install/2)
+
+    case collect_hex_deps(registry) do
       [] ->
         :ok
 
       deps ->
-        do_install(deps, force: true)
+        install_opts = Keyword.put(opts, :force, true)
+        installer.([sdk_dep() | deps], install_opts)
     end
   end
 
@@ -92,17 +113,92 @@ defmodule Minga.Extension.Hex do
   @spec collect_hex_deps(GenServer.server()) :: [mix_dep()]
   def collect_hex_deps(registry) do
     registry
-    |> ExtRegistry.all()
-    |> Enum.filter(fn {_name, entry} -> match?(%Entry{source: {:hex, _}}, entry) end)
-    |> Enum.map(fn {name, entry} -> to_mix_dep(name, Entry.hex_opts(entry)) end)
+    |> collect_hex_entries()
+    |> Enum.map(fn {_name, dep} -> dep end)
+  end
+
+  @doc "Returns the `minga_sdk` pin tuple passed to `Mix.install/2`."
+  @spec sdk_dep() :: mix_dep()
+  def sdk_dep do
+    {:minga_sdk, "== #{Sdk.version()}", hex: "minga_sdk"}
   end
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
+  @spec collect_hex_entries(GenServer.server()) :: [{atom(), mix_dep()}]
+  defp collect_hex_entries(registry) do
+    registry
+    |> ExtRegistry.all()
+    |> Enum.filter(fn {_name, entry} -> match?(%Entry{source: {:hex, _}}, entry) end)
+    |> Enum.map(fn {name, entry} -> {name, to_mix_dep(name, Entry.hex_opts(entry))} end)
+  end
+
+  @spec install_with_isolation([{atom(), mix_dep()}], keyword()) :: install_result()
+  defp install_with_isolation(entries, opts) do
+    installer = Keyword.get(opts, :installer, &do_install/2)
+    sdk = sdk_dep()
+    all_deps = [sdk | Enum.map(entries, &elem(&1, 1))]
+
+    case installer.(all_deps, opts) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        isolate_failed_entries(entries, reason, sdk, installer, opts)
+    end
+  end
+
+  @spec isolate_failed_entries(
+          [{atom(), mix_dep()}],
+          String.t(),
+          mix_dep(),
+          installer(),
+          keyword()
+        ) :: install_result()
+  defp isolate_failed_entries([{name, _dep}], reason, _sdk, _installer, _opts) do
+    {:error, [%{extension: name, reason: reason}]}
+  end
+
+  defp isolate_failed_entries(entries, _bulk_reason, sdk, installer, opts) do
+    {compatible, failures} =
+      Enum.reduce(entries, {[], []}, fn {name, dep}, {compat, fails} ->
+        case installer.([dep, sdk], opts) do
+          :ok -> {[{name, dep} | compat], fails}
+          {:error, reason} -> {compat, [%{extension: name, reason: reason} | fails]}
+        end
+      end)
+
+    compatible = Enum.reverse(compatible)
+    failures = Enum.reverse(failures)
+
+    install_compatible_subset(compatible, failures, sdk, installer, opts)
+  end
+
+  @spec install_compatible_subset(
+          [{atom(), mix_dep()}],
+          [install_failure()],
+          mix_dep(),
+          installer(),
+          keyword()
+        ) :: install_result()
+  defp install_compatible_subset([], failures, _sdk, _installer, _opts),
+    do: {:error, failures}
+
+  defp install_compatible_subset(compatible, failures, sdk, installer, opts) do
+    case installer.([sdk | Enum.map(compatible, &elem(&1, 1))], opts) do
+      :ok ->
+        if failures == [], do: :ok, else: {:partial, failures}
+
+      {:error, reason} ->
+        extra = Enum.map(compatible, fn {name, _dep} -> %{extension: name, reason: reason} end)
+        {:error, failures ++ extra}
+    end
+  end
+
   @spec do_install([mix_dep()], keyword()) :: :ok | {:error, String.t()}
-  defp do_install(deps, opts \\ []) do
+  defp do_install(deps, opts) do
     Log.info(:config, "Installing #{Enum.count(deps)} hex extension(s)...")
-    applications = Enum.map(deps, &elem(&1, 0))
+    applications = deps |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 == :minga_sdk))
 
     StartupProgress.during_hex_install(applications, fn ->
       if inside_mix_project?(),
@@ -126,7 +222,12 @@ defmodule Minga.Extension.Hex do
       "Installing hex extensions in an isolated build (running inside a Mix project)"
     )
 
-    case HexIsolatedInstall.install(deps, applications, force: Keyword.get(opts, :force, false)) do
+    install_opts = [
+      force: Keyword.get(opts, :force, false),
+      stage_only: Keyword.get(opts, :stage_only, false)
+    ]
+
+    case HexIsolatedInstall.install(deps, applications, install_opts) do
       {:ok, _ebins} ->
         :ok
 
@@ -143,7 +244,7 @@ defmodule Minga.Extension.Hex do
   @spec install_in_vm([mix_dep()], keyword()) :: :ok | {:error, String.t()}
   defp install_in_vm(deps, opts) do
     # Source admission starts OTP applications after the compiler status has cleared.
-    Mix.install(deps, Keyword.put(opts, :start_applications, false))
+    Mix.install(deps, force: Keyword.get(opts, :force, false), start_applications: false)
     :ok
   rescue
     e in [Mix.Error] ->

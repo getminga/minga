@@ -71,6 +71,26 @@ defmodule MingaEditor.Commands.Extensions do
     MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Applying extension updates...")
   end
 
+  @doc "Stages all updates announced by the background extension update notification."
+  @spec apply_notified_updates(state(), [Minga.Mode.ExtensionConfirmState.update_entry()]) ::
+          state()
+  def apply_notified_updates(state, updates) when is_list(updates) do
+    alias Minga.Extension.Updater
+    alias Minga.Mode.ExtensionConfirmState
+
+    ms = %ExtensionConfirmState{
+      updates: updates,
+      accepted: Enum.to_list(0..(length(updates) - 1))
+    }
+
+    Task.start(fn -> Updater.apply_accepted(ms) end)
+
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      state,
+      "Staging extension updates; restart Minga to activate."
+    )
+  end
+
   @spec confirm_details(state()) :: state()
   def confirm_details(state) do
     alias MingaEditor.Editing

@@ -56,7 +56,53 @@ defmodule Minga.Extension.HexTest do
       assert :ok = ExtHex.install_all(r)
     end
 
-    # Inside a Mix project (this test VM, or `bin/minga`) the install runs in a disposable
-    # process; hex_isolated_install_test.exs drives that path with local fixture packages.
+    test "pins minga_sdk and isolates incompatible hex extensions", %{registry: r} do
+      ExtRegistry.register_hex(r, :good_ext, "good_ext", version: "~> 0.1")
+      ExtRegistry.register_hex(r, :bad_ext, "bad_ext", version: "~> 9.0")
+
+      test_pid = self()
+
+      installer = fn deps, _opts ->
+        send(test_pid, {:install_attempt, deps})
+
+        if Enum.any?(deps, fn {app, _, _} -> app == :bad_ext end) do
+          {:error, "no matching version for bad_ext"}
+        else
+          :ok
+        end
+      end
+
+      assert {:partial, [%{extension: :bad_ext, reason: "no matching version for bad_ext"}]} =
+               ExtHex.install_all(r, installer: installer)
+
+      assert_received {:install_attempt, bulk_deps}
+      assert ExtHex.sdk_dep() in bulk_deps
+
+      assert_received {:install_attempt, [{:good_ext, "~> 0.1", hex: "good_ext"}, sdk]}
+      assert sdk == ExtHex.sdk_dep()
+    end
+  end
+
+  describe "stage_updates/2" do
+    test "passes force, stage_only, sdk_dep, and the same deps as install_all", %{registry: r} do
+      ExtRegistry.register_hex(r, :accepted_ext, "accepted_ext", version: "~> 0.1")
+      ExtRegistry.register_hex(r, :other_ext, "other_ext", [])
+
+      test_pid = self()
+
+      installer = fn deps, opts ->
+        send(test_pid, {:reinstall, deps, opts})
+        :ok
+      end
+
+      assert :ok = ExtHex.stage_updates(r, installer: installer)
+
+      assert_received {:reinstall, deps, opts}
+      assert Keyword.get(opts, :force) == true
+      assert Keyword.get(opts, :stage_only) == true
+      assert {:accepted_ext, "~> 0.1", hex: "accepted_ext"} in deps
+      assert {:other_ext, ">= 0.0.0", hex: "other_ext"} in deps
+      assert ExtHex.sdk_dep() in deps
+    end
   end
 end

@@ -42,6 +42,7 @@ defmodule Minga.Extension.HexIsolatedInstall do
   @type option ::
           {:install_dir, String.t()}
           | {:force, boolean()}
+          | {:stage_only, boolean()}
           | {:timeout, pos_integer()}
           | {:owner_uid, non_neg_integer()}
 
@@ -57,10 +58,21 @@ defmodule Minga.Extension.HexIsolatedInstall do
     with {:ok, install_dir} <-
            make_install_dir(Keyword.get(opts, :install_dir, default_install_dir()), opts),
          {:ok, encoded_deps} <- encode_deps(deps),
-         {:ok, ebins} <- run_child(encoded_deps, install_dir, opts, timeout),
-         {:ok, accepted} <- admit_ebins(ebins, install_dir, extension_apps) do
-      :ok = Code.append_paths(accepted, cache: false)
-      {:ok, accepted}
+         {:ok, ebins} <- run_child(encoded_deps, install_dir, opts, timeout) do
+      maybe_admit_ebins(ebins, install_dir, extension_apps, opts)
+    end
+  end
+
+  @spec maybe_admit_ebins([String.t()], String.t(), [atom()], [option()]) ::
+          {:ok, [String.t()]} | {:error, String.t()}
+  defp maybe_admit_ebins(ebins, install_dir, extension_apps, opts) do
+    if Keyword.get(opts, :stage_only, false) do
+      {:ok, ebins}
+    else
+      with {:ok, accepted} <- admit_ebins(ebins, install_dir, extension_apps) do
+        :ok = Code.append_paths(accepted, cache: false)
+        {:ok, accepted}
+      end
     end
   end
 
@@ -284,10 +296,16 @@ defmodule Minga.Extension.HexIsolatedInstall do
   defp admit_ebin(ebin, install_dir, declared) do
     with {:ok, app} <- ebin_application(ebin, install_dir),
          :ok <- real_directory(ebin) do
-      case previous_install(app, ebin, install_dir) do
-        nil -> classify_ebin(ebin, app, install_dir, MapSet.member?(declared, app))
-        previous -> compare_resident_version(app, previous, ebin)
-      end
+      admit_real_ebin(ebin, app, install_dir, declared)
+    end
+  end
+
+  @spec admit_real_ebin(String.t(), String.t(), String.t(), MapSet.t(String.t())) ::
+          {:ok, :accept | :host_provided | :already_resident} | {:error, String.t()}
+  defp admit_real_ebin(ebin, app, install_dir, declared) do
+    case previous_install(app, ebin, install_dir) do
+      nil -> classify_ebin(ebin, app, install_dir, MapSet.member?(declared, app))
+      previous -> compare_resident_version(app, previous, ebin)
     end
   end
 

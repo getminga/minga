@@ -83,16 +83,15 @@ defmodule Minga.Extension.Supervisor do
     reconciliation_failures = reconcile_declarations(supervisor, registry, opts)
     authority_failures = ensure_declared_authorities(supervisor, registry, opts)
 
-    hex_failure = install_hex(registry)
+    hex_failures = install_hex(registry)
     git_failures = resolve_git_extensions(registry)
-    prerequisite_failures = git_failures ++ List.wrap(hex_failure)
+    prerequisite_failures = git_failures ++ hex_failures
 
     routing_failures =
       route_prerequisite_failures(
         supervisor,
         registry,
         prerequisite_failures,
-        hex_failure,
         opts
       )
 
@@ -107,7 +106,7 @@ defmodule Minga.Extension.Supervisor do
       |> ExtRegistry.all()
       |> Enum.reduce({Enum.reverse(initial_failures), []}, fn {name, entry},
                                                               {failures, deferred} ->
-        if failed_prerequisite?(name, entry, failed_names, hex_failure) or
+        if MapSet.member?(failed_names, name) or
              Enum.any?(authority_failures, &(&1.extension == name)) do
           {failures, deferred}
         else
@@ -535,16 +534,15 @@ defmodule Minga.Extension.Supervisor do
           GenServer.server(),
           GenServer.server(),
           [start_failure()],
-          start_failure() | nil,
           start_opts()
         ) :: [start_failure()]
-  defp route_prerequisite_failures(supervisor, registry, failures, hex_failure, opts) do
+  defp route_prerequisite_failures(supervisor, registry, failures, opts) do
     failed_by_name = Map.new(failures, &{&1.extension, &1.reason})
 
     registry
     |> ExtRegistry.all()
-    |> Enum.reduce([], fn {name, entry}, routing_failures ->
-      reason = prerequisite_reason(name, entry, failed_by_name, hex_failure)
+    |> Enum.reduce([], fn {name, _entry}, routing_failures ->
+      reason = Map.get(failed_by_name, name)
       collect_routing_failure(supervisor, name, reason, opts, routing_failures)
     end)
     |> Enum.reverse()
@@ -599,20 +597,18 @@ defmodule Minga.Extension.Supervisor do
   defp prerequisite_rollback_result(other, reason),
     do: {:error, {:prerequisite_rollback_unexpected, reason, other}}
 
-  @spec prerequisite_reason(atom(), ExtRegistry.entry(), map(), start_failure() | nil) ::
-          term() | nil
-  defp prerequisite_reason(_name, %{source: {:hex, _}}, _failed, %{reason: reason}), do: reason
-  defp prerequisite_reason(name, _entry, failed, _hex_failure), do: Map.get(failed, name)
-
-  @spec install_hex(GenServer.server()) :: start_failure() | nil
+  @spec install_hex(GenServer.server()) :: [start_failure()]
   defp install_hex(registry) do
     case ExtHex.install_all(registry) do
       :ok ->
-        nil
+        []
 
-      {:error, reason} ->
-        Log.warning(:config, inspect(reason))
-        %{extension: :hex_install, reason: reason}
+      {tag, failures} when tag in [:partial, :error] ->
+        Enum.each(failures, fn %{extension: name, reason: reason} ->
+          Log.warning(:config, "Extension #{name}: #{reason}")
+        end)
+
+        failures
     end
   end
 
@@ -656,12 +652,6 @@ defmodule Minga.Extension.Supervisor do
     Log.warning(:config, "Extension #{name}: #{reason}")
     [%{extension: name, reason: reason} | failures]
   end
-
-  @spec failed_prerequisite?(atom(), ExtRegistry.entry(), MapSet.t(atom()), start_failure() | nil) ::
-          boolean()
-  defp failed_prerequisite?(_name, %{source: {:hex, _}}, _failed, nil), do: false
-  defp failed_prerequisite?(_name, %{source: {:hex, _}}, _failed, _hex_failure), do: true
-  defp failed_prerequisite?(name, _entry, failed, _hex_failure), do: MapSet.member?(failed, name)
 
   @spec call_declared_instance(
           GenServer.server(),
