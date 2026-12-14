@@ -1883,6 +1883,27 @@ fn build_task_row(
     wrap
 }
 
+fn row_action_key_classes(
+    key: &str,
+    is_selected: bool,
+    roles: &RoleColors,
+) -> (&'static str, String) {
+    let key_role = if matches!(key, "n" | "x") {
+        ColorRole::Failure
+    } else {
+        ColorRole::Focus
+    };
+    let semantic_class = if is_selected {
+        match key_role {
+            ColorRole::Failure => "minga-tasks-action-key-failure".to_string(),
+            _ => "minga-tasks-action-key-focus".to_string(),
+        }
+    } else {
+        readable_role_class(roles, key_role)
+    };
+    ("minga-tasks-action-key", semantic_class)
+}
+
 fn build_row_action_button(
     row: &TasksDrawerRow,
     action: &TasksDrawerHint,
@@ -1900,24 +1921,11 @@ fn build_row_action_button(
         .valign(gtk::Align::Center)
         .build();
 
-    let key_role = if matches!(key.as_ref(), "n" | "x") {
-        ColorRole::Failure
-    } else {
-        ColorRole::Focus
-    };
-    let selected_key_class = match key_role {
-        ColorRole::Failure => "minga-tasks-action-key-failure",
-        _ => "minga-tasks-action-key-focus",
-    };
-    let key_class = if is_selected {
-        selected_key_class.to_string()
-    } else {
-        readable_role_class(roles, key_role)
-    };
+    let (base_key_class, key_class) = row_action_key_classes(key.as_ref(), is_selected, roles);
     let key_lbl = gtk::Label::builder()
         .label(key.as_ref())
         .single_line_mode(true)
-        .css_classes(["minga-tasks-action-key", "monospace", key_class.as_str()])
+        .css_classes([base_key_class, "monospace", key_class.as_str()])
         .build();
 
     let label_class = if is_selected {
@@ -2207,5 +2215,52 @@ mod tests {
         // NeedsYou on Latte SurfaceRaised has >= 4.5:1 or falls back cleanly.
         let needs_you = readable_role_class(&latte.roles, ColorRole::NeedsYou);
         assert!(needs_you == "minga-role-needs_you" || needs_you == "minga-tasks-readable");
+    }
+
+    #[test]
+    fn row_action_key_classes_preserve_failure_and_contrast_fallback() {
+        let themes = bundled_themes().expect("bundled themes load");
+        let frappe = themes
+            .iter()
+            .find(|t| t.id == "catppuccin_frappe")
+            .expect("catppuccin_frappe exists");
+        let latte = themes
+            .iter()
+            .find(|t| t.id == "catppuccin_latte")
+            .expect("catppuccin_latte exists");
+
+        // Selected rows use explicit semantic key classes.
+        assert_eq!(
+            row_action_key_classes("n", true, &frappe.roles),
+            (
+                "minga-tasks-action-key",
+                "minga-tasks-action-key-failure".to_string()
+            )
+        );
+        assert_eq!(
+            row_action_key_classes("i", true, &frappe.roles),
+            (
+                "minga-tasks-action-key",
+                "minga-tasks-action-key-focus".to_string()
+            )
+        );
+
+        // Unselected `n`/`x` resolve Failure or WCAG fallback without `.minga-tasks-action-key` forcing Focus.
+        let unselected_n = row_action_key_classes("n", false, &latte.roles);
+        assert_eq!(unselected_n.0, "minga-tasks-action-key");
+        assert!(
+            unselected_n.1 == "minga-role-failure" || unselected_n.1 == "minga-tasks-readable",
+            "unexpected unselected `n` class: {}",
+            unselected_n.1
+        );
+
+        let rules = style::css::rules();
+        assert!(
+            rules.contains(".minga-tasks-action-key { font-size: 11px; font-weight: 600; }"),
+            "`.minga-tasks-action-key` must not declare a color that overrides `.minga-role-*` or `.minga-tasks-readable`"
+        );
+        assert!(
+            rules.contains(".minga-tasks-action-key.minga-tasks-readable { color: @minga_text; }")
+        );
     }
 }

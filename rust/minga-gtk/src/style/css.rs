@@ -2035,15 +2035,17 @@ button.minga-tasks-action-btn {{
 }}
 button.minga-tasks-action-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
 button.minga-tasks-action-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
-.minga-tasks-action-key {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-action-key {{ font-size: {small}px; font-weight: 600; }}
 .minga-tasks-action-key-focus {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
 .minga-tasks-action-key-failure {{ font-size: {small}px; font-weight: 600; color: @minga_failure; }}
+.minga-tasks-action-key.minga-tasks-readable {{ color: @minga_text; }}
 .minga-tasks-action-label {{ font-size: {small}px; color: @minga_text_muted; }}
 .minga-tasks-row-selected .minga-tasks-action-label,
 .minga-tasks-row-unfocused .minga-tasks-action-label {{ color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-action-key,
 .minga-tasks-drawer:backdrop .minga-tasks-action-key-focus,
 .minga-tasks-drawer:backdrop .minga-tasks-action-key-failure,
+.minga-tasks-drawer:backdrop .minga-tasks-action-key.minga-tasks-readable,
 .minga-tasks-drawer:backdrop .minga-tasks-action-label {{ color: @minga_text_muted; }}
 
 .minga-tasks-empty {{ padding: {panel}px {lg}px {lg}px {panel}px; }}
