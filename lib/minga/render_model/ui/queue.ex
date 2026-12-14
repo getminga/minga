@@ -2,7 +2,7 @@ defmodule Minga.RenderModel.UI.Queue do
   @moduledoc """
   A conversation's resident queue and the controls attached to its displayed identities.
 
-  Each row's `preview` keeps the message's line breaks and indentation, up to its first few lines; `more_lines` counts the lines left out, and `attachments` names what goes with it. Every pending row has edit and remove controls, drawn as icon buttons; `send_now?` adds send now before them, offered only while Minga works and the message waits for the turn to end.
+  Each row's `preview` keeps the message's line breaks and indentation, up to its first few lines; `more_lines` counts the lines left out, and `attachments` names what goes with it. Every pending row has edit and remove controls, drawn as icon buttons; `send_now?` adds send now before them, offered for every pending row while Minga works.
   """
 
   alias Minga.RenderModel.UI.EmptyList

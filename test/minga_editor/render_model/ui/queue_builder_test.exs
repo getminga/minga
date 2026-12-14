@@ -29,8 +29,8 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
           {[later], [removed_later], "1 queued",
            [@send_now, @remove, @put_after, @put_before, @edit, @close]},
           {[steer], [removed_later], "1 queued",
-           [@remove, @put_after, @put_before, @edit, @close]},
-          {[steer, later], [removed_later], "2 queued", [@remove, @edit, @close]},
+           [@send_now, @remove, @put_after, @put_before, @edit, @close]},
+          {[steer, later], [removed_later], "2 queued", [@send_now, @remove, @edit, @close]},
           {[], [removed_later], "Nothing queued", [{"p", "put back", :paste_after}, @close]}
         ] do
       model = build(pending, removed)
@@ -51,7 +51,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
     end
   end
 
-  test "a waiting row keeps its line breaks, counts the rest, lists its attachments and offers send now" do
+  test "every pending row keeps its line breaks, counts the rest, lists its attachments and offers send now" do
     waiting = %{
       row(1, :follow_up)
       | preview: "first\n\tindented\u0007 \nthird   ",
@@ -68,9 +68,24 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
     assert first.attachments == ["lib/retry.ex", "Image"]
     assert first.send_now?
 
-    # A steering message already goes after the current step, and a removed one is not waiting.
-    refute steering.send_now?
+    # Both follow-up and steering pending items offer send now while Minga works; removed items do not.
+    assert steering.send_now?
     assert [%{send_now?: false}] = model.removed
+  end
+
+  test "send_now is disabled when Minga is stopped or idle and enabled when a turn is active" do
+    pending = [row(1, :follow_up), row(2, :steering)]
+
+    for {status, stop_target, expected_send_now, expected_hints} <- [
+          {:thinking, {self(), {"conv", "req-1"}}, true, [@send_now, @remove, @edit, @close]},
+          {:plan, {self(), {"conv", "req-1"}}, true, [@send_now, @remove, @edit, @close]},
+          {:stopped, nil, false, [@remove, @edit, @close]},
+          {:idle, nil, false, [@remove, @edit, @close]}
+        ] do
+      model = build_with_shell(pending, [], status, stop_target)
+      assert Enum.all?(model.pending, &(&1.send_now? == expected_send_now))
+      assert model.hints == expected_hints
+    end
   end
 
   test "an unfocused queue teaches no keys" do
@@ -109,6 +124,38 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
       |> QueueSurface.refresh(@origin, %{pending: pending, removed: removed})
 
     QueueBuilder.build(context(queue), true)
+  end
+
+  defp build_with_shell(pending, removed, status, stop_target) do
+    queue =
+      %QueueSurface{}
+      |> QueueSurface.bind(@origin)
+      |> QueueSurface.open(:composer)
+      |> QueueSurface.refresh(@origin, %{pending: pending, removed: removed})
+
+    state = TestHelpers.base_state()
+    agent = MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state)
+
+    updated_agent = %{
+      agent
+      | runtime: MingaAgent.RuntimeState.set_status(agent.runtime, status),
+        stop_target: stop_target
+    }
+
+    state = MingaEditor.Shell.Traditional.Workflow.install_agent_state(state, updated_agent)
+    intent = Intent.from_editor_state(state)
+    workspace = %{intent.workspace | agent_ui: %{intent.workspace.agent_ui | queue: queue}}
+
+    ctx = %Context{
+      intent: intent,
+      workspace: workspace,
+      windows: state.workspace.windows,
+      layout: MingaEditor.Layout.compute(state),
+      font_registry: FontRegistry.new(),
+      title: "Minga"
+    }
+
+    QueueBuilder.build(ctx, true)
   end
 
   defp context(queue) do

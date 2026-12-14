@@ -340,7 +340,7 @@ The composer is a buffer with Vim editing that opens in Insert when `SPC a v` op
 | Keys | Action | Status |
 |---|---|---|
 | `↩` in Insert or Normal, ⌘↩ | Send; queues the next message while Minga works (`SPC a q f` from Normal too) | shipped (#5242); `↩` in Insert was newline and Normal `↩` steered (#4055) |
-| `↩` on an empty composer while a message waits | Send the first queued message now: Minga reads it after its current step. The hint reads "↩ send queued now" | shipped (#5433) |
+| `↩` on an empty composer while a message waits | Interrupt the current turn and send the first queued message immediately. The hint reads "↩ send queued now" | shipped (#5433) |
 | `⌃↩` in Insert, and with desktop shortcuts | Send now: Minga reads the draft after its current step. Hinted only where the frontend can send it | shipped (#5242); hinted "steer" until #5433; desktop shortcuts new (#5433) |
 | `⌃X ⌃S` in Insert | Send now from any terminal, as in Claude Code; the hint names it where `⌃↩` arrives as `↩` | shipped (#5242) |
 | `⌥↩` in Insert | Newline (`⇧↩` and `⌃J` too) | shipped (#5242); was queue (#4055) |
@@ -382,7 +382,7 @@ In the typed answer, typing edits and the readline keys work as in every prompt;
 | Keys | Action |
 |---|---|
 | `j` / `k`, Down / Up | Select the next / previous waiting message |
-| `s` | Send the selected waiting message now, so Minga reads it after its current step (each row's ↑ button does the same) |
+| `s` | Interrupt the current turn and send the selected queued message immediately (each row's ↑ button does the same) |
 | `dd` | Remove the selected message so it will not be sent (each row's × button does the same) |
 | `p` / `P` | Put the newest removed message back after / before the selected message in its own queue |
 | `↩` | Recall the selected message to the local composer, or edit it in a separate buffer on a remote Session (each row's pencil button does the same). With nothing queued or removed, focus the composer |

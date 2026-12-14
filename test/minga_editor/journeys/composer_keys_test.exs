@@ -212,7 +212,7 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   end
 
   @tag :rendered
-  test "a second Enter on the empty composer sends the first queued message now, and a row's send now does the same",
+  test "a second Enter on the empty composer interrupts and sends the first queued message, and a row's send now does the same",
        %{editor_ctx: ctx, session: session} do
     send_keys_async(ctx, "start")
     send_key_sync(ctx, 13, @cmd)
@@ -224,12 +224,15 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     state = await_queue(ctx, ["first", "second", "third"], [])
     assert Session.get_queued_messages(session) == {[], ["first", "second", "third"]}
 
-    # The composer is empty, so ↩ sends the first waiting message now instead of queueing nothing.
+    # The composer is empty, so ↩ interrupts the current turn and sends the first queued message immediately.
     send_key_sync(ctx, 13, 0)
 
     wait_until(ctx, fn _state ->
-      Session.get_queued_messages(session) == {["first"], ["second", "third"]}
+      Session.get_queued_messages(session) == {[], ["second", "third"]} and
+        user_messages(session) == ["start", "first"]
     end)
+
+    await_working(ctx)
 
     # A row's send now icon names the row it was drawn for, without focusing the queue.
     %{origin: origin, contents: %{pending: pending}} = editor_state(ctx).workspace.agent_ui.queue
@@ -240,8 +243,11 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
     send_gui_action(ctx, {:agent_queue_action, {workspace, record}, :send_now, identity, nil})
 
     wait_until(ctx, fn _state ->
-      Session.get_queued_messages(session) == {["first", "third"], ["second"]}
+      Session.get_queued_messages(session) == {[], ["second"]} and
+        user_messages(session) == ["start", "first", "third"]
     end)
+
+    assert Enum.count(Session.messages(session), &match?({:system, "Stopped", :info}, &1)) == 2
   end
 
   test "queue keys remove, place and recall one message without sending it", %{

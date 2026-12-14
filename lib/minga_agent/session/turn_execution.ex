@@ -690,25 +690,17 @@ defmodule MingaAgent.Session.TurnExecution do
   end
 
   @doc """
-  Sends one pending input now, at the displayed revision: it moves to the end of the steering queue, which Minga reads after its current step, with a new revision.
+  Withdraws one pending input at the displayed revision so it can be sent immediately as a new turn.
 
-  A steering input is already sent now, so it stays where it is. Nothing changes on a refusal.
+  Both `:steering` and `:follow_up` entries can be withdrawn; remaining queued inputs keep their order. Nothing changes on a refusal.
   """
   @spec send_queued_now(t(), {pos_integer(), pos_integer()}) ::
-          {:ok, t()}
+          {:ok, queued_input(), t()}
           | {:error, :already_consumed | :queued_input_not_found | :stale_queue_revision}
   def send_queued_now(%__MODULE__{} = execution, {id, revision}) do
     case find_pending_entry(execution, id) do
-      {:ok, :steering_queue, _queue, {^id, ^revision, _, _, _}} ->
-        {:ok, execution}
-
-      {:ok, :follow_up_queue, queue, {^id, ^revision, _, _, _} = entry} ->
-        {:ok,
-         %{
-           execution
-           | follow_up_queue: List.keydelete(queue, id, 0),
-             steering_queue: execution.steering_queue ++ [put_elem(entry, 1, revision + 1)]
-         }}
+      {:ok, field, queue, {^id, ^revision, _, _, _} = entry} ->
+        {:ok, entry, %{execution | field => List.keydelete(queue, id, 0)}}
 
       {:ok, _field, _queue, _changed} ->
         {:error, :stale_queue_revision}

@@ -329,7 +329,7 @@ struct AgentQueueView: View {
                     } else {
                         rowIconCircleButton(
                             row, .sendNow, systemImage: "arrow.up",
-                            help: "Send now: Minga reads it after its current step", primary: true
+                            help: "Send now: interrupts the current turn and sends immediately", primary: true
                         )
                     }
                 }
@@ -440,7 +440,7 @@ struct AgentQueueView: View {
         let request = queue.request(for: .sendNow, row: row)
         return QueueSendPillButton(
             accent: accent,
-            help: "Send now: Minga reads it after its current step",
+            help: "Send now: interrupts the current turn and sends immediately",
             enabled: request != nil && sendAction != nil
         ) {
             if let request { sendAction?(request) }

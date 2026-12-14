@@ -70,6 +70,83 @@ defmodule MingaEditor.Agent.QueueWorkflowTest do
     assert QueueSurface.visible?(next.workspace.agent_ui.queue)
   end
 
+  test "queue_send_now via s, click, and send_first_now dispatches for both follow-up and steering rows" do
+    id = "conv-send-now"
+
+    for kind <- [:follow_up, :steering] do
+      session = self()
+      origin = {id, session, id}
+      target = QueueSurface.control_origin(origin)
+      sup = start_supervised!(Task.Supervisor, id: {:task_sup, kind})
+
+      scheduler =
+        start_supervised!({MingaEditor.EffectScheduler, [task_supervisor: sup]},
+          id: {:sched, kind}
+        )
+
+      :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+
+      item = %{row(1) | kind: kind}
+
+      surface =
+        %QueueSurface{}
+        |> QueueSurface.bind(origin)
+        |> QueueSurface.refresh(origin, %{pending: [item], removed: []})
+        |> QueueSurface.open(:composer)
+
+      state = %{editor_state(id, session, surface) | effect_scheduler: scheduler}
+
+      # 1. Keybinding `s` (:queue_send_now)
+      after_key = QueueWorkflow.key(state, :queue_send_now)
+      assert {:ok, _} = assert_scheduled_send_now(after_key, scheduler, {1, 1}, kind)
+
+      # 2. Row click (:send_now)
+      after_click = QueueWorkflow.click(state, target, :send_now, {1, 1}, nil)
+      assert {:ok, _} = assert_scheduled_send_now(after_click, scheduler, {1, 1}, kind)
+
+      # 3. Second Enter on empty composer (send_first_now)
+      assert {:ok, after_enter} = QueueWorkflow.send_first_now(state)
+      assert {:ok, _} = assert_scheduled_send_now(after_enter, scheduler, {1, 1}, kind)
+    end
+  end
+
+  test "completed send_queued_input_now publishes interrupt-and-send notice" do
+    session = self()
+    id = "conv-notice"
+    origin = {id, session, id}
+
+    surface =
+      %QueueSurface{}
+      |> QueueSurface.bind(origin)
+      |> QueueSurface.refresh(origin, %{pending: [row(1)], removed: []})
+      |> QueueSurface.open(:composer)
+
+    state = editor_state(id, session, surface)
+
+    effect = %QueueWorkflow{
+      origin: origin,
+      authority: :local,
+      operation: {:send_queued_input_now, {1, 1}}
+    }
+
+    request = Request.new(effect, {:queue_change, origin}, Policy.fifo(0))
+    outcome = Outcome.completed(request, :placed)
+
+    {next, _outcome} = QueueWorkflow.apply(state, outcome)
+
+    assert next.shell_runtime.state.notice.message ==
+             "Stopped the current turn and sent the queued message."
+  end
+
+  defp assert_scheduled_send_now(_state, scheduler, identity, kind) do
+    assert_receive {:"$gen_call", from, {:send_queued_input_now, _record, ^identity}}
+    GenServer.reply(from, :ok)
+    assert_receive {:effect_lifecycle, %Outcome{value: :running}}
+    assert_receive {:effect_result, ^scheduler, %Outcome{value: {:completed, :placed}} = outcome}
+    :ok = MingaEditor.EffectScheduler.finalize(scheduler, outcome)
+    {:ok, kind}
+  end
+
   defp editor_state(id, session, surface) do
     connection = %ConnectionSnapshot{
       target: ConnectionTarget.new(session, id, nil, make_ref()),
@@ -81,7 +158,7 @@ defmodule MingaEditor.Agent.QueueWorkflowTest do
       persistent_drafts?: true
     }
 
-    buffer = start_supervised!({Buffer, content: ""}, id: {:draft, id})
+    buffer = start_supervised!({Buffer, content: ""}, id: {:draft, id, make_ref()})
     marker = Buffer.inspection_marker(buffer)
     save = DraftSave.loading({session, id}, buffer, make_ref(), marker)
     save = DraftSave.loaded(save, 0, marker, nil)

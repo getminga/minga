@@ -396,7 +396,7 @@ When Minga is working, `↩` in the Vim composer adds a next-turn message, as in
 | Keys | Action |
 |---|---|
 | `j` / `k` or Down / Up | Move the selection without moving the composer |
-| `s` | Send the selected waiting message now: Minga reads it after its current step |
+| `s` | Interrupt the current turn and send the selected queued message immediately |
 | `dd` | Remove the selected message. It will not be sent |
 | `p` / `P` | Put the most recently removed message after / before the selected message in its own queue. If that queue has no other messages, put it back at the end |
 | `↩` | Move the selected message and its attachments into the local composer for editing. In a remote conversation, open its separate editor; the message stays queued |
