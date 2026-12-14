@@ -364,6 +364,9 @@ fn main() {
     emit_rerun_dir(&ts_src_dir);
     emit_rerun_dir(&ts_include_dir);
 
+    let opt_flags = probe_supported_flags(&["-fno-semantic-interposition", "-fno-plt"]);
+    let grammar_opt_flags = probe_supported_flags(&["-fno-semantic-interposition"]);
+
     let grammar_warning_flags = probe_supported_flags(&[
         "-Wno-unused-parameter",
         "-Wno-unused-but-set-variable",
@@ -375,12 +378,14 @@ fn main() {
 
     let mut units = Vec::with_capacity(2 + GRAMMARS.len() * 2);
 
-    // Tree-sitter C runtime (`-O3 -DNDEBUG` to match zig/build.zig ReleaseFast).
+    // Tree-sitter C runtime (`-O3 -DNDEBUG` to match zig/build.zig ReleaseFast, plus intra-unit inlining).
+    let mut runtime_flags = vec!["-std=c11", "-D_GNU_SOURCE"];
+    runtime_flags.extend_from_slice(&opt_flags);
     units.push(CompileUnit {
         source: ts_src_dir.join("lib.c"),
         out_dir: out_dir.join("objs/runtime"),
         includes: vec![ts_src_dir.clone(), ts_include_dir.clone()],
-        flags: vec!["-std=c11", "-D_GNU_SOURCE"],
+        flags: runtime_flags,
     });
 
     // ABI layout verification helper compiled against tree_sitter/api.h.
@@ -404,6 +409,7 @@ fn main() {
         let includes = vec![src_dir.clone(), ts_include_dir.clone()];
 
         let mut parser_flags = vec!["-std=c11"];
+        parser_flags.extend_from_slice(&grammar_opt_flags);
         parser_flags.extend_from_slice(&grammar_warning_flags);
         let parser_source = stage_parser_c(grammar.name, &src_dir.join("parser.c"), &staged_root);
         units.push(CompileUnit {
@@ -415,6 +421,7 @@ fn main() {
 
         if grammar.has_scanner {
             let mut scanner_flags = vec!["-std=c11"];
+            scanner_flags.extend_from_slice(&grammar_opt_flags);
             scanner_flags.extend_from_slice(&grammar_warning_flags);
             for &extra in grammar.scanner_extra_flags {
                 if !probe_supported_flags(&[extra]).is_empty() {
