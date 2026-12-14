@@ -615,8 +615,7 @@ jobs:
             priv/minga-run
             priv/minga-shell-output-reader
             priv/minga-lsp-guard
-            zig/zig-out/bin/minga-parser
-          key: &linux-native-bins-key linux-elixir-native-bins-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'zig/**', 'priv/queries/**', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**') }}
+          key: &linux-native-bins-key linux-elixir-native-bins-v3-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'zig/vendor/**', 'priv/queries/**', 'config/language_aliases.json', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**') }}
       - uses: mlugg/setup-zig@v2
         if: steps.linux-native-bins.outputs.cache-hit != 'true'
         with:
@@ -646,8 +645,7 @@ jobs:
         run: |
           tar -cf "$RUNNER_TEMP/elixir-test-build.tar" \
             _build/test/lib/minga \
-            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run} \
-            zig/zig-out/bin/minga-parser
+            priv/minga-{mcp,parser,hook-runner,shell-output-reader,lsp-guard,run}
       - uses: actions/upload-artifact@v4
         with:
           name: elixir-test-build

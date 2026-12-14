@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Native.Build.Support do
   @moduledoc """
   Builds native support binaries required by BEAM tests and GUI packaging.
 
-  This builds the Zig parser (`minga-parser`) and the Rust POSIX helpers (`minga-hook-runner`, `minga-shell-output-reader`, `minga-lsp-guard`, and `minga-run`). It is the explicit replacement for the old implicit native build hidden inside `mix compile`.
+  This builds the Rust tree-sitter parser (`minga-parser`) and the Rust POSIX helpers (`minga-hook-runner`, `minga-shell-output-reader`, `minga-lsp-guard`, and `minga-run`). It is the explicit replacement for the old implicit native build hidden inside `mix compile`.
   """
 
   use Mix.Task
@@ -13,8 +13,8 @@ defmodule Mix.Tasks.Native.Build.Support do
   @spec run([String.t()]) :: :ok
   def run(_args) do
     Mix.Tasks.Native.Build.Result.raise_on_error(
-      Mix.Tasks.Compile.MingaZig.run([]),
-      "native support build failed"
+      Mix.Tasks.Compile.MingaRustParser.run([]),
+      "Rust parser build failed"
     )
 
     Mix.Tasks.Native.Build.Result.raise_on_error(

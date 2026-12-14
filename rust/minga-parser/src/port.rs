@@ -1,0 +1,1691 @@
+//! Port binary runtime, packet framing loop, per-buffer state, and command dispatch.
+
+use std::collections::HashMap;
+use std::io::{self, BufWriter, Read, Write};
+use std::path::Path;
+
+use minga_parser_core::{
+    BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, ConcealSpan as CoreConcealSpan, ConcealSpans,
+    DocumentSymbolsResult, EditBufferRef, EditDeltaRef, FoldRanges, GrammarLoaded, HighlightNames,
+    IndentResult, InjectionRanges, LanguageAtResponse, LogLevel, LogMessage, MAX_PACKET_BYTES,
+    MatchItemResult, NodeInfo, ParseBufferRef, ParseComplete, ParserCommandRef, ParserEvent,
+    RequestReparse, TextobjectResult, TextobjectTargetResult, decode_command_ref_at,
+    encode_budget_exceeded_fixed, encode_event_into, encode_indent_result_fixed,
+    encode_match_item_result_fixed, encode_packet_into, encode_parse_complete_fixed,
+    encode_request_reparse_fixed, encode_textobject_result_fixed,
+    encode_textobject_target_result_fixed,
+};
+use minga_treesitter_sys::Tree;
+
+use crate::highlighter::{HighlightError, Highlighter, InjectionLayers};
+use crate::line_spans::encode_highlight_line_spans_into;
+
+/// Error returned when an edit delta does not match the buffer's current byte length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaleEdit;
+
+/// Errors returned by the Port stdin/stdout loop.
+#[derive(Debug)]
+pub enum PortError {
+    FrameTooLarge { len: u32 },
+    Io(io::Error),
+}
+
+impl From<io::Error> for PortError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+/// Sink for 4-byte length-prefixed Packet4 frames sent from `minga-parser` to the BEAM.
+pub trait PortSink {
+    /// Writes one length-prefixed packet containing `payload`.
+    fn write_frame(&mut self, payload: &[u8]) -> io::Result<()>;
+
+    /// Flushes buffered outbound frames.
+    fn flush(&mut self) -> io::Result<()>;
+}
+
+/// Standard buffered writer sink wrapping `Write` (e.g., `StdoutLock` or test buffer).
+pub struct StreamSink<W: Write> {
+    writer: BufWriter<W>,
+}
+
+impl<W: Write> StreamSink<W> {
+    /// Wraps `inner` in a buffered Packet4 sink.
+    pub fn new(inner: W) -> Self {
+        Self {
+            writer: BufWriter::with_capacity(4096, inner),
+        }
+    }
+}
+
+impl<W: Write> PortSink for StreamSink<W> {
+    fn write_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        let len = u32::try_from(payload.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "outbound frame too large"))?;
+        self.writer.write_all(&len.to_be_bytes())?;
+        self.writer.write_all(payload)?;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+/// In-memory Port sink that records each written payload separately (useful in tests).
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct RecordingSink {
+    pub frames: Vec<Vec<u8>>,
+}
+
+#[cfg(test)]
+impl PortSink for RecordingSink {
+    fn write_frame(&mut self, payload: &[u8]) -> io::Result<()> {
+        self.frames.push(payload.to_vec());
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Per-buffer state kept across commands for a single `buffer_id`.
+#[derive(Default)]
+pub struct BufferState {
+    pub source: Vec<u8>,
+    pub language_name: Option<String>,
+    pub tree: Option<Tree>,
+    pub injection_ranges: Vec<minga_parser_core::InjectionRange>,
+    pub injection_ranges_reported: bool,
+    pub injections: InjectionLayers,
+}
+
+impl BufferState {
+    fn set_source(&mut self, content: &[u8]) {
+        self.source.clear();
+        self.source.extend_from_slice(content);
+    }
+
+    /// Applies edit deltas to `self.source` in order, validating byte ranges first.
+    ///
+    /// Returns `Err(StaleEdit)` when any delta falls out of bounds so the caller can discard trees and request a full reparse.
+    pub fn apply_edits<'a, I>(&mut self, edits: I) -> Result<(), StaleEdit>
+    where
+        I: IntoIterator<Item = EditDeltaRef<'a>>,
+    {
+        for edit in edits {
+            let start = usize::try_from(edit.start_byte).map_err(|_| StaleEdit)?;
+            let old_end = usize::try_from(edit.old_end_byte).map_err(|_| StaleEdit)?;
+            if old_end < start || start > self.source.len() || old_end > self.source.len() {
+                return Err(StaleEdit);
+            }
+            splice_bytes(&mut self.source, start, old_end, edit.text);
+        }
+        Ok(())
+    }
+
+    fn set_language(&mut self, hl: &mut Highlighter, name: &str) -> bool {
+        let changed = self.language_name.as_deref() != Some(name);
+        if !hl.set_language(name) {
+            return false;
+        }
+        self.language_name = Some(name.to_owned());
+        if changed {
+            self.discard_injections();
+        }
+        if let (Some(tree), Some(active_lang)) = (&self.tree, &hl.current_language)
+            && tree.language().as_raw() != active_lang.as_raw()
+        {
+            self.discard_trees();
+        }
+        true
+    }
+
+    fn discard_injections(&mut self) {
+        self.injection_ranges.clear();
+        self.injections.discard();
+    }
+
+    fn discard_trees(&mut self) {
+        self.tree = None;
+        self.discard_injections();
+    }
+}
+
+fn splice_bytes(buf: &mut Vec<u8>, start: usize, old_end: usize, replacement: &[u8]) {
+    let old_len = old_end - start;
+    let new_len = replacement.len();
+    if new_len == old_len {
+        buf[start..old_end].copy_from_slice(replacement);
+        return;
+    }
+    let tail_len = buf.len() - old_end;
+    if new_len > old_len {
+        let growth = new_len - old_len;
+        let orig_len = buf.len();
+        buf.resize(orig_len + growth, 0);
+        buf.copy_within(old_end..orig_len, old_end + growth);
+    } else {
+        let shrink = old_len - new_len;
+        let orig_len = buf.len();
+        buf.copy_within(old_end..orig_len, old_end - shrink);
+        buf.truncate(orig_len - shrink);
+    }
+    let _ = tail_len;
+    buf[start..start + new_len].copy_from_slice(replacement);
+}
+
+/// Stateful Port command dispatcher owning the `Highlighter` and per-buffer table.
+pub struct ParserRuntime {
+    pub hl: Highlighter,
+    pub buffers: HashMap<u32, BufferState>,
+    scratch: Vec<u8>,
+}
+
+impl Default for ParserRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ParserRuntime {
+    /// Creates a new Port runtime with all built-in grammars loaded.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            hl: Highlighter::new(),
+            buffers: HashMap::new(),
+            scratch: Vec::with_capacity(4096),
+        }
+    }
+
+    /// Reads 4-byte length-prefixed frames from `reader` and dispatches commands to `sink` until EOF or fatal error.
+    pub fn run_stream<R: Read, S: PortSink>(
+        &mut self,
+        mut reader: R,
+        sink: &mut S,
+    ) -> Result<(), PortError> {
+        let mut len_buf = [0u8; 4];
+        let mut packet_buf: Vec<u8> = Vec::new();
+
+        loop {
+            if !read_exact_or_eof(&mut reader, &mut len_buf)? {
+                return Ok(());
+            }
+            let msg_len = u32::from_be_bytes(len_buf);
+            if msg_len == 0 {
+                continue;
+            }
+            if msg_len as usize > MAX_PACKET_BYTES {
+                self.emit_log(
+                    sink,
+                    LogLevel::Err,
+                    format!(
+                        "inbound parser frame exceeds {MAX_PACKET_BYTES} byte limit (FrameTooLarge): {msg_len}"
+                    ),
+                );
+                return Err(PortError::FrameTooLarge { len: msg_len });
+            }
+
+            packet_buf.resize(msg_len as usize, 0);
+            if !read_exact_or_eof(&mut reader, &mut packet_buf)? {
+                return Ok(());
+            }
+
+            self.run_packet(&packet_buf, sink);
+        }
+    }
+
+    /// Dispatches all packed commands inside a single Port frame, resetting any prior budget at frame start.
+    pub fn run_packet<S: PortSink>(&mut self, packet: &[u8], sink: &mut S) {
+        self.hl.budget.clear();
+
+        let mut offset = 0usize;
+        while offset < packet.len() {
+            match decode_command_ref_at(packet, offset) {
+                Ok((cmd, next_offset)) => {
+                    offset = next_offset;
+                    self.dispatch_command(&cmd, sink);
+                }
+                Err(err) => {
+                    self.emit_log(
+                        sink,
+                        LogLevel::Err,
+                        format!("parser command decode failed: {err:?}"),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
+    fn dispatch_command<S: PortSink>(&mut self, cmd: &ParserCommandRef<'_>, sink: &mut S) {
+        match cmd {
+            ParserCommandRef::SetLanguage(sl) => {
+                let Ok(name) = std::str::from_utf8(sl.name) else {
+                    return;
+                };
+                let bs = self.buffers.entry(sl.buffer_id).or_default();
+                let _ = bs.set_language(&mut self.hl, name);
+            }
+            ParserCommandRef::ParseBuffer(pb) => self.handle_parse_buffer(*pb, sink),
+            ParserCommandRef::SetBudget(sb) => self.hl.budget.start(sb.milliseconds),
+            ParserCommandRef::PrepareLanguage(pl) => {
+                if let Ok(name) = std::str::from_utf8(pl.name) {
+                    let _ = self.hl.prepare_language(name);
+                }
+            }
+            ParserCommandRef::EditBuffer(eb) => self.handle_edit_buffer(eb, sink),
+            ParserCommandRef::SetHighlightQuery(shq) => {
+                self.handle_set_query(shq.buffer_id, shq.query, |hl, src| {
+                    hl.set_highlight_query(src)
+                });
+            }
+            ParserCommandRef::SetInjectionQuery(siq) => {
+                self.handle_set_query(siq.buffer_id, siq.query, |hl, src| {
+                    hl.set_injection_query(src)
+                });
+            }
+            ParserCommandRef::SetFoldQuery(sfq) => {
+                self.handle_set_query(sfq.buffer_id, sfq.query, |hl, src| hl.set_fold_query(src));
+            }
+            ParserCommandRef::SetIndentQuery(siq) => {
+                self.handle_set_query(siq.buffer_id, siq.query, |hl, src| hl.set_indent_query(src));
+            }
+            ParserCommandRef::SetTextobjectQuery(stq) => {
+                self.handle_set_query(stq.buffer_id, stq.query, |hl, src| {
+                    hl.set_textobject_query(src)
+                });
+            }
+            ParserCommandRef::SetTagsQuery(stq) => {
+                self.handle_set_query(stq.buffer_id, stq.query, |hl, src| hl.set_tags_query(src));
+            }
+            ParserCommandRef::RequestIndent(req) => {
+                let Some(bs) = self.buffers.get_mut(&req.buffer_id) else {
+                    return;
+                };
+                if !activate_buffer(&mut self.hl, bs) {
+                    return;
+                }
+                let level = self.hl.compute_indent(req.line);
+                save_tree_to_buffer(&mut self.hl, bs);
+                if self.hl.budget.is_exceeded() {
+                    self.send_budget_exceeded(
+                        sink,
+                        BudgetSubject::Request,
+                        req.buffer_id,
+                        req.request_id,
+                    );
+                    return;
+                }
+                let frame = encode_indent_result_fixed(&IndentResult {
+                    request_id: req.request_id,
+                    line: req.line,
+                    indent_level: level,
+                });
+                let _ = write_and_flush(sink, &frame);
+            }
+            ParserCommandRef::RequestTextobject(req) => {
+                let Ok(cap_name) = std::str::from_utf8(req.capture_name) else {
+                    let (frame, len) = encode_textobject_result_fixed(&TextobjectResult {
+                        request_id: req.request_id,
+                        range: None,
+                    });
+                    let _ = write_and_flush(sink, &frame[..len]);
+                    return;
+                };
+                let Some(bs) = self.buffers.get_mut(&req.buffer_id) else {
+                    let (frame, len) = encode_textobject_result_fixed(&TextobjectResult {
+                        request_id: req.request_id,
+                        range: None,
+                    });
+                    let _ = write_and_flush(sink, &frame[..len]);
+                    return;
+                };
+                if !activate_buffer(&mut self.hl, bs) {
+                    let (frame, len) = encode_textobject_result_fixed(&TextobjectResult {
+                        request_id: req.request_id,
+                        range: None,
+                    });
+                    let _ = write_and_flush(sink, &frame[..len]);
+                    return;
+                }
+                let range = self
+                    .hl
+                    .find_textobject(&bs.source, req.row, req.col, cap_name);
+                save_tree_to_buffer(&mut self.hl, bs);
+                if self.hl.budget.is_exceeded() {
+                    self.send_budget_exceeded(
+                        sink,
+                        BudgetSubject::Request,
+                        req.buffer_id,
+                        req.request_id,
+                    );
+                    return;
+                }
+                let (frame, len) = encode_textobject_result_fixed(&TextobjectResult {
+                    request_id: req.request_id,
+                    range,
+                });
+                let _ = write_and_flush(sink, &frame[..len]);
+            }
+            ParserCommandRef::RequestTextobjectTarget(req) => {
+                let Some(bs) = self.buffers.get_mut(&req.buffer_id) else {
+                    let (frame, len) =
+                        encode_textobject_target_result_fixed(&TextobjectTargetResult {
+                            request_id: req.request_id,
+                            position: None,
+                        });
+                    let _ = write_and_flush(sink, &frame[..len]);
+                    return;
+                };
+                if !activate_buffer(&mut self.hl, bs) {
+                    let (frame, len) =
+                        encode_textobject_target_result_fixed(&TextobjectTargetResult {
+                            request_id: req.request_id,
+                            position: None,
+                        });
+                    let _ = write_and_flush(sink, &frame[..len]);
+                    return;
+                }
+                let position = self.hl.find_textobject_target(
+                    &bs.source,
+                    req.kind,
+                    req.direction,
+                    req.row,
+                    req.col,
+                    req.count,
+                );
+                save_tree_to_buffer(&mut self.hl, bs);
+                if self.hl.budget.is_exceeded() {
+                    self.send_budget_exceeded(
+                        sink,
+                        BudgetSubject::Request,
+                        req.buffer_id,
+                        req.request_id,
+                    );
+                    return;
+                }
+                let (frame, len) = encode_textobject_target_result_fixed(&TextobjectTargetResult {
+                    request_id: req.request_id,
+                    position,
+                });
+                let _ = write_and_flush(sink, &frame[..len]);
+            }
+            ParserCommandRef::RequestDocumentSymbols(req) => {
+                let Some(bs) = self.buffers.get_mut(&req.buffer_id) else {
+                    self.send_event(
+                        sink,
+                        &ParserEvent::DocumentSymbolsResult(DocumentSymbolsResult {
+                            request_id: req.request_id,
+                            symbols: Vec::new(),
+                        }),
+                    );
+                    return;
+                };
+                if !activate_buffer(&mut self.hl, bs) {
+                    self.send_event(
+                        sink,
+                        &ParserEvent::DocumentSymbolsResult(DocumentSymbolsResult {
+                            request_id: req.request_id,
+                            symbols: Vec::new(),
+                        }),
+                    );
+                    return;
+                }
+                let symbols = self.hl.collect_symbols(&bs.source);
+                save_tree_to_buffer(&mut self.hl, bs);
+                if self.hl.budget.is_exceeded() {
+                    self.send_budget_exceeded(
+                        sink,
+                        BudgetSubject::Request,
+                        req.buffer_id,
+                        req.request_id,
+                    );
+                    return;
+                }
+                self.send_document_symbols_or_empty(sink, req.request_id, symbols);
+            }
+            ParserCommandRef::RequestMatchItem(req) => {
+                let position = self.buffers.get_mut(&req.buffer_id).and_then(|bs| {
+                    if !activate_buffer(&mut self.hl, bs) {
+                        return None;
+                    }
+                    let res = self.hl.find_matching_item(&bs.source, req.row, req.col);
+                    save_tree_to_buffer(&mut self.hl, bs);
+                    res
+                });
+                let (frame, len) = encode_match_item_result_fixed(&MatchItemResult {
+                    request_id: req.request_id,
+                    position,
+                });
+                let _ = write_and_flush(sink, &frame[..len]);
+            }
+            ParserCommandRef::RequestStructuralNav(req) => {
+                let info = self.buffers.get_mut(&req.buffer_id).and_then(|bs| {
+                    if !activate_buffer(&mut self.hl, bs) {
+                        return None;
+                    }
+                    let res = self.hl.structural_nav(req.row, req.col, req.action);
+                    save_tree_to_buffer(&mut self.hl, bs);
+                    res
+                });
+                self.send_event(
+                    sink,
+                    &ParserEvent::NodeInfo(NodeInfo {
+                        request_id: req.request_id,
+                        info,
+                    }),
+                );
+            }
+            ParserCommandRef::LoadGrammar(lg) => {
+                let loaded = (|| -> Result<(), ()> {
+                    let name = std::str::from_utf8(lg.name).map_err(|_| ())?;
+                    let path = std::str::from_utf8(lg.path).map_err(|_| ())?;
+                    self.hl.load_grammar(name, Path::new(path)).map_err(|_| ())
+                })();
+                self.send_event(
+                    sink,
+                    &ParserEvent::GrammarLoaded(GrammarLoaded {
+                        success: loaded.is_ok(),
+                        name: lg.name.to_vec(),
+                    }),
+                );
+            }
+            ParserCommandRef::QueryLanguageAt(q) => {
+                let lang_name = if q.buffer_id == BARRIER_BUFFER_ID {
+                    None
+                } else {
+                    self.buffers.get_mut(&q.buffer_id).and_then(|bs| {
+                        if !activate_buffer(&mut self.hl, bs) {
+                            return None;
+                        }
+                        let lang = self
+                            .hl
+                            .language_at(&bs.injection_ranges, q.byte_offset)
+                            .map(<[u8]>::to_vec);
+                        save_tree_to_buffer(&mut self.hl, bs);
+                        lang
+                    })
+                };
+                self.send_event(
+                    sink,
+                    &ParserEvent::LanguageAtResponse(LanguageAtResponse {
+                        request_id: q.request_id,
+                        name: lang_name.unwrap_or_default(),
+                    }),
+                );
+            }
+            ParserCommandRef::CloseBuffer(cb) => {
+                self.buffers.remove(&cb.buffer_id);
+            }
+        }
+    }
+
+    fn handle_set_query<F>(&mut self, buffer_id: u32, query_bytes: &[u8], setter: F)
+    where
+        F: FnOnce(&mut Highlighter, &str) -> Result<(), HighlightError>,
+    {
+        let Ok(source) = std::str::from_utf8(query_bytes) else {
+            return;
+        };
+        if let Some(bs) = self.buffers.get_mut(&buffer_id) {
+            if !activate_buffer(&mut self.hl, bs) {
+                return;
+            }
+            let _ = setter(&mut self.hl, source);
+            save_tree_to_buffer(&mut self.hl, bs);
+        } else {
+            let _ = setter(&mut self.hl, source);
+        }
+    }
+
+    fn handle_parse_buffer<S: PortSink>(&mut self, pb: ParseBufferRef<'_>, sink: &mut S) {
+        let bs = self.buffers.entry(pb.buffer_id).or_default();
+        bs.set_source(pb.source);
+
+        if !activate_buffer(&mut self.hl, bs) {
+            self.emit_log(
+                sink,
+                LogLevel::Err,
+                format!(
+                    "parse_buffer: activation failed for buffer {}",
+                    pb.buffer_id
+                ),
+            );
+            self.send_empty_highlight(pb.buffer_id, pb.version, sink);
+            self.send_parse_complete(sink, pb.buffer_id, pb.version);
+            return;
+        }
+
+        let parse_res = {
+            let bs = self.buffers.get_mut(&pb.buffer_id).expect("inserted above");
+            self.hl.parse_full(&bs.source, Some(&mut bs.injections))
+        };
+        if let Err(err) = parse_res {
+            if err == HighlightError::BudgetExceeded {
+                self.stop_parse(pb.buffer_id, pb.version, sink);
+                return;
+            }
+            self.emit_log(
+                sink,
+                LogLevel::Err,
+                format!(
+                    "parse_buffer: parse failed for buffer {}: {err:?}",
+                    pb.buffer_id
+                ),
+            );
+            if let Some(bs) = self.buffers.get_mut(&pb.buffer_id) {
+                save_tree_to_buffer(&mut self.hl, bs);
+            }
+            self.send_empty_highlight(pb.buffer_id, pb.version, sink);
+            self.send_parse_complete(sink, pb.buffer_id, pb.version);
+            return;
+        }
+
+        self.send_parse_results(pb.buffer_id, pb.version, sink);
+        if let Some(bs) = self.buffers.get_mut(&pb.buffer_id) {
+            save_tree_to_buffer(&mut self.hl, bs);
+        }
+    }
+
+    fn handle_edit_buffer<S: PortSink>(&mut self, eb: &EditBufferRef<'_>, sink: &mut S) {
+        let bs = self.buffers.entry(eb.buffer_id).or_default();
+
+        if bs.apply_edits(eb.edits.iter()).is_err() {
+            bs.discard_trees();
+            bs.source.clear();
+            self.emit_log(
+                sink,
+                LogLevel::Warn,
+                format!(
+                    "edit_buffer: stale deltas for buffer {}, requesting full reparse",
+                    eb.buffer_id
+                ),
+            );
+            let frame = encode_request_reparse_fixed(&RequestReparse {
+                buffer_id: eb.buffer_id,
+            });
+            let _ = write_and_flush(sink, &frame);
+            return;
+        }
+
+        if !activate_buffer(&mut self.hl, bs) {
+            bs.discard_trees();
+            self.emit_log(
+                sink,
+                LogLevel::Err,
+                format!("edit_buffer: activation failed for buffer {}", eb.buffer_id),
+            );
+            self.send_empty_highlight(eb.buffer_id, eb.version, sink);
+            self.send_parse_complete(sink, eb.buffer_id, eb.version);
+            return;
+        }
+
+        let parse_res = {
+            let bs = self.buffers.get_mut(&eb.buffer_id).expect("inserted above");
+            self.hl
+                .parse_incremental(eb.edits.iter(), &bs.source, Some(&mut bs.injections))
+        };
+        if let Err(inc_err) = parse_res {
+            if inc_err == HighlightError::BudgetExceeded {
+                self.stop_parse(eb.buffer_id, eb.version, sink);
+                return;
+            }
+            let full_res = {
+                let bs = self.buffers.get_mut(&eb.buffer_id).expect("inserted above");
+                self.hl.parse_full(&bs.source, Some(&mut bs.injections))
+            };
+            if let Err(err) = full_res {
+                if err == HighlightError::BudgetExceeded {
+                    self.stop_parse(eb.buffer_id, eb.version, sink);
+                    return;
+                }
+                self.emit_log(
+                    sink,
+                    LogLevel::Err,
+                    format!(
+                        "edit_buffer: incremental and full parse failed for buffer {}: {err:?}",
+                        eb.buffer_id
+                    ),
+                );
+                if let Some(bs) = self.buffers.get_mut(&eb.buffer_id) {
+                    save_tree_to_buffer(&mut self.hl, bs);
+                }
+                self.send_empty_highlight(eb.buffer_id, eb.version, sink);
+                self.send_parse_complete(sink, eb.buffer_id, eb.version);
+                return;
+            }
+        }
+
+        self.send_parse_results(eb.buffer_id, eb.version, sink);
+        if let Some(bs) = self.buffers.get_mut(&eb.buffer_id) {
+            save_tree_to_buffer(&mut self.hl, bs);
+        }
+    }
+
+    fn send_parse_results<S: PortSink>(&mut self, buffer_id: u32, version: u32, sink: &mut S) {
+        if self
+            .send_highlight_completion(buffer_id, version, sink)
+            .is_err()
+        {
+            self.stop_parse(buffer_id, version, sink);
+            return;
+        }
+
+        if self.hl.fold_query.is_some() {
+            match self.hl.run_fold_query() {
+                Err(HighlightError::BudgetExceeded) => {
+                    self.stop_parse(buffer_id, version, sink);
+                    return;
+                }
+                Ok(Some(ranges)) => {
+                    self.send_event(
+                        sink,
+                        &ParserEvent::FoldRanges(FoldRanges {
+                            buffer_id,
+                            version,
+                            ranges,
+                        }),
+                    );
+                }
+                Ok(None) | Err(_) => {}
+            }
+        }
+
+        self.send_parse_complete(sink, buffer_id, version);
+    }
+
+    fn send_highlight_completion<S: PortSink>(
+        &mut self,
+        buffer_id: u32,
+        version: u32,
+        sink: &mut S,
+    ) -> Result<(), ()> {
+        if !self.hl.has_highlight_query() {
+            self.send_empty_highlight(buffer_id, version, sink);
+            return Ok(());
+        }
+
+        let hl_res = {
+            let Some(bs) = self.buffers.get_mut(&buffer_id) else {
+                return Ok(());
+            };
+            self.hl
+                .highlight_with_injections(&bs.source, Some(&mut bs.injections))
+        };
+
+        let result = match hl_res {
+            Ok(r) => r,
+            Err(HighlightError::BudgetExceeded) => return Err(()),
+            Err(err) => {
+                self.emit_log(
+                    sink,
+                    LogLevel::Err,
+                    format!("highlight generation failed for buffer {buffer_id}: {err:?}"),
+                );
+                self.send_empty_highlight(buffer_id, version, sink);
+                return Ok(());
+            }
+        };
+
+        let (encode_ok, source_copy) = {
+            let Some(bs) = self.buffers.get_mut(&buffer_id) else {
+                return Ok(());
+            };
+            bs.injection_ranges = result.injection_ranges;
+
+            self.scratch.clear();
+            let res = encode_highlight_line_spans_into(
+                &mut self.scratch,
+                buffer_id,
+                version,
+                &bs.source,
+                &result.spans,
+            );
+            let source_copy = if res.is_err() {
+                Some(bs.source.clone())
+            } else {
+                None
+            };
+            (res, source_copy)
+        };
+
+        if let Err(err) = encode_ok {
+            self.emit_log(
+                sink,
+                LogLevel::Err,
+                format!("highlight results failed for buffer {buffer_id}: {err:?}"),
+            );
+            self.send_empty_line_spans(&source_copy.unwrap_or_default(), buffer_id, version, sink);
+        } else {
+            let names_event = ParserEvent::HighlightNames(HighlightNames {
+                buffer_id,
+                names: result.capture_names,
+            });
+            let mut names_buf = Vec::new();
+            if encode_event_into(&names_event, &mut names_buf).is_ok() {
+                let _ = sink.write_frame(&names_buf);
+            }
+            let _ = sink.write_frame(&self.scratch);
+
+            if !result.conceal_spans.is_empty() {
+                let conceal_event = ParserEvent::ConcealSpans(ConcealSpans {
+                    buffer_id,
+                    version,
+                    spans: result
+                        .conceal_spans
+                        .into_iter()
+                        .map(|s| CoreConcealSpan {
+                            start_byte: s.start_byte,
+                            end_byte: s.end_byte,
+                            replacement: s.replacement,
+                        })
+                        .collect(),
+                });
+                let mut conceal_buf = Vec::new();
+                if encode_event_into(&conceal_event, &mut conceal_buf).is_ok() {
+                    let _ = sink.write_frame(&conceal_buf);
+                }
+            }
+            let _ = sink.flush();
+        }
+
+        self.send_injection_ranges(buffer_id, sink);
+        Ok(())
+    }
+
+    fn send_empty_highlight<S: PortSink>(&mut self, buffer_id: u32, version: u32, sink: &mut S) {
+        let source_copy = if let Some(bs) = self.buffers.get_mut(&buffer_id) {
+            bs.discard_injections();
+            bs.source.clone()
+        } else {
+            Vec::new()
+        };
+        self.send_empty_line_spans(&source_copy, buffer_id, version, sink);
+        self.send_injection_ranges(buffer_id, sink);
+    }
+
+    fn send_empty_line_spans<S: PortSink>(
+        &mut self,
+        source: &[u8],
+        buffer_id: u32,
+        version: u32,
+        sink: &mut S,
+    ) {
+        self.scratch.clear();
+        if encode_highlight_line_spans_into(&mut self.scratch, buffer_id, version, source, &[])
+            .is_ok()
+        {
+            let _ = write_and_flush(sink, &self.scratch);
+        }
+    }
+
+    fn send_injection_ranges<S: PortSink>(&mut self, buffer_id: u32, sink: &mut S) {
+        let (ranges, reported) = match self.buffers.get(&buffer_id) {
+            Some(bs) => (bs.injection_ranges.clone(), bs.injection_ranges_reported),
+            None => return,
+        };
+        if ranges.is_empty() && !reported {
+            return;
+        }
+        let non_empty = !ranges.is_empty();
+        self.scratch.clear();
+        let event = ParserEvent::InjectionRanges(InjectionRanges { buffer_id, ranges });
+        match encode_event_into(&event, &mut self.scratch) {
+            Ok(()) => {
+                if write_and_flush(sink, &self.scratch).is_ok()
+                    && let Some(bs) = self.buffers.get_mut(&buffer_id)
+                {
+                    bs.injection_ranges_reported = non_empty;
+                }
+            }
+            Err(_) => {
+                let count = self
+                    .buffers
+                    .get(&buffer_id)
+                    .map_or(0, |bs| bs.injection_ranges.len());
+                self.emit_log(
+                    sink,
+                    LogLevel::Err,
+                    format!("injection ranges of buffer {buffer_id} do not fit one frame: {count} ranges"),
+                );
+                if let Some(bs) = self.buffers.get_mut(&buffer_id) {
+                    bs.injection_ranges.clear();
+                }
+                self.send_injection_ranges(buffer_id, sink);
+            }
+        }
+    }
+
+    fn stop_parse<S: PortSink>(&mut self, buffer_id: u32, version: u32, sink: &mut S) {
+        if let Some(bs) = self.buffers.get_mut(&buffer_id) {
+            save_tree_to_buffer(&mut self.hl, bs);
+            bs.discard_trees();
+        } else {
+            self.hl.tree = None;
+        }
+        self.send_budget_exceeded(sink, BudgetSubject::Parse, buffer_id, version);
+    }
+
+    fn send_budget_exceeded<S: PortSink>(
+        &mut self,
+        sink: &mut S,
+        subject: BudgetSubject,
+        buffer_id: u32,
+        id: u32,
+    ) {
+        let frame = encode_budget_exceeded_fixed(&BudgetExceeded {
+            subject,
+            buffer_id,
+            id,
+        });
+        let _ = write_and_flush(sink, &frame);
+    }
+
+    fn send_parse_complete<S: PortSink>(&mut self, sink: &mut S, buffer_id: u32, version: u32) {
+        let frame = encode_parse_complete_fixed(&ParseComplete { buffer_id, version });
+        let _ = write_and_flush(sink, &frame);
+    }
+
+    fn send_document_symbols_or_empty<S: PortSink>(
+        &mut self,
+        sink: &mut S,
+        request_id: u32,
+        symbols: Vec<minga_parser_core::DocumentSymbol>,
+    ) {
+        self.scratch.clear();
+        let event = ParserEvent::DocumentSymbolsResult(DocumentSymbolsResult {
+            request_id,
+            symbols,
+        });
+        if encode_event_into(&event, &mut self.scratch).is_ok() {
+            let _ = write_and_flush(sink, &self.scratch);
+            return;
+        }
+        let empty = ParserEvent::DocumentSymbolsResult(DocumentSymbolsResult {
+            request_id,
+            symbols: Vec::new(),
+        });
+        self.scratch.clear();
+        if encode_event_into(&empty, &mut self.scratch).is_ok() {
+            let _ = write_and_flush(sink, &self.scratch);
+        }
+    }
+
+    fn send_event<S: PortSink>(&mut self, sink: &mut S, event: &ParserEvent) {
+        self.scratch.clear();
+        if encode_event_into(event, &mut self.scratch).is_ok() {
+            let _ = write_and_flush(sink, &self.scratch);
+        }
+    }
+
+    fn emit_log<S: PortSink>(&mut self, sink: &mut S, level: LogLevel, msg: String) {
+        let mut msg_bytes = msg.into_bytes();
+        if msg_bytes.len() > 4096 {
+            msg_bytes.truncate(4096);
+        }
+        self.scratch.clear();
+        let event = ParserEvent::LogMessage(LogMessage {
+            level,
+            msg: msg_bytes,
+        });
+        if encode_event_into(&event, &mut self.scratch).is_ok() {
+            let _ = write_and_flush(sink, &self.scratch);
+        }
+    }
+}
+
+/// Encodes a Packet4 panic log frame and writes it to stdout best-effort.
+pub fn emit_panic_log_to_stdout(msg: &str) {
+    let mut bytes = msg.as_bytes();
+    if bytes.len() > 4096 {
+        bytes = &bytes[..4096];
+    }
+    let event = ParserEvent::LogMessage(LogMessage {
+        level: LogLevel::Err,
+        msg: bytes.to_vec(),
+    });
+    let mut payload = Vec::new();
+    if encode_event_into(&event, &mut payload).is_err() {
+        return;
+    }
+    let mut framed = Vec::new();
+    if encode_packet_into(&payload, &mut framed).is_err() {
+        return;
+    }
+    let mut stdout = io::stdout();
+    let _ = stdout.write_all(&framed);
+    let _ = stdout.flush();
+}
+
+fn activate_buffer(hl: &mut Highlighter, bs: &mut BufferState) -> bool {
+    let Some(ref lang_name) = bs.language_name else {
+        return false;
+    };
+    let lang_changed = hl.current_language_name.as_deref() != Some(lang_name.as_str());
+    if lang_changed {
+        if !hl.set_language(lang_name) {
+            return false;
+        }
+    } else if hl.current_language.is_none() {
+        return false;
+    }
+    hl.tree = bs.tree.take();
+    hl.current_language.is_some()
+}
+
+fn save_tree_to_buffer(hl: &mut Highlighter, bs: &mut BufferState) {
+    bs.tree = hl.tree.take();
+}
+
+fn write_and_flush<S: PortSink>(sink: &mut S, payload: &[u8]) -> io::Result<()> {
+    sink.write_frame(payload)?;
+    sink.flush()
+}
+
+fn read_exact_or_eof<R: Read>(reader: &mut R, mut buf: &mut [u8]) -> io::Result<bool> {
+    while !buf.is_empty() {
+        match reader.read(buf) {
+            Ok(0) => return Ok(false),
+            Ok(n) => {
+                buf = &mut buf[n..];
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use minga_parser_core::{
+        BARRIER_BUFFER_ID, BudgetSubject, EditBuffer, EditDelta, LoadGrammar, MAX_PACKET_BYTES,
+        OP_EDIT_BUFFER, OP_PARSE_BUFFER, OP_SET_LANGUAGE, ParseBuffer, ParserCommand,
+        QueryLanguageAt, RequestDocumentSymbols, RequestIndent, RequestMatchItem,
+        RequestStructuralNav, RequestTextobject, RequestTextobjectTarget, SetBudget,
+        SetHighlightQuery, SetLanguage, StructuralNavAction, TextobjectDirection, TextobjectKind,
+        encode_packet_into, types::MAX_NODE_TYPE_NAME_BYTES,
+    };
+
+    use super::*;
+    use crate::query_loader::{self, QueryType};
+
+    fn encode_command_bytes(cmd: &ParserCommand) -> Vec<u8> {
+        let mut out = Vec::new();
+        match cmd {
+            ParserCommand::SetLanguage(c) => {
+                out.push(OP_SET_LANGUAGE);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&(c.name.len() as u16).to_be_bytes());
+                out.extend_from_slice(&c.name);
+            }
+            ParserCommand::ParseBuffer(c) => {
+                out.push(OP_PARSE_BUFFER);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.version.to_be_bytes());
+                out.extend_from_slice(&(c.source.len() as u32).to_be_bytes());
+                out.extend_from_slice(&c.source);
+            }
+            ParserCommand::SetHighlightQuery(c) => {
+                out.push(minga_parser_core::OP_SET_HIGHLIGHT_QUERY);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&(c.query.len() as u32).to_be_bytes());
+                out.extend_from_slice(&c.query);
+            }
+            ParserCommand::LoadGrammar(c) => {
+                out.push(minga_parser_core::OP_LOAD_GRAMMAR);
+                out.extend_from_slice(&(c.name.len() as u16).to_be_bytes());
+                out.extend_from_slice(&c.name);
+                out.extend_from_slice(&(c.path.len() as u16).to_be_bytes());
+                out.extend_from_slice(&c.path);
+            }
+            ParserCommand::QueryLanguageAt(c) => {
+                out.push(minga_parser_core::OP_QUERY_LANGUAGE_AT);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.byte_offset.to_be_bytes());
+            }
+            ParserCommand::EditBuffer(c) => {
+                out.push(OP_EDIT_BUFFER);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.version.to_be_bytes());
+                out.extend_from_slice(&(c.edits.len() as u16).to_be_bytes());
+                for d in &c.edits {
+                    out.extend_from_slice(&d.start_byte.to_be_bytes());
+                    out.extend_from_slice(&d.old_end_byte.to_be_bytes());
+                    out.extend_from_slice(&d.new_end_byte.to_be_bytes());
+                    out.extend_from_slice(&d.start_row.to_be_bytes());
+                    out.extend_from_slice(&d.start_col.to_be_bytes());
+                    out.extend_from_slice(&d.old_end_row.to_be_bytes());
+                    out.extend_from_slice(&d.old_end_col.to_be_bytes());
+                    out.extend_from_slice(&d.new_end_row.to_be_bytes());
+                    out.extend_from_slice(&d.new_end_col.to_be_bytes());
+                    out.extend_from_slice(&(d.text.len() as u32).to_be_bytes());
+                    out.extend_from_slice(&d.text);
+                }
+            }
+            ParserCommand::RequestIndent(c) => {
+                out.push(minga_parser_core::OP_REQUEST_INDENT);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.line.to_be_bytes());
+            }
+            ParserCommand::RequestTextobject(c) => {
+                out.push(minga_parser_core::OP_REQUEST_TEXTOBJECT);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.row.to_be_bytes());
+                out.extend_from_slice(&c.col.to_be_bytes());
+                out.extend_from_slice(&(c.capture_name.len() as u16).to_be_bytes());
+                out.extend_from_slice(&c.capture_name);
+            }
+            ParserCommand::CloseBuffer(c) => {
+                out.push(minga_parser_core::OP_CLOSE_BUFFER);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+            }
+            ParserCommand::RequestMatchItem(c) => {
+                out.push(minga_parser_core::OP_REQUEST_MATCH_ITEM);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.row.to_be_bytes());
+                out.extend_from_slice(&c.col.to_be_bytes());
+            }
+            ParserCommand::RequestStructuralNav(c) => {
+                out.push(minga_parser_core::OP_REQUEST_STRUCTURAL_NAV);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.row.to_be_bytes());
+                out.extend_from_slice(&c.col.to_be_bytes());
+                out.push(c.action.to_wire());
+            }
+            ParserCommand::RequestTextobjectTarget(c) => {
+                out.push(minga_parser_core::OP_REQUEST_TEXTOBJECT_TARGET);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.row.to_be_bytes());
+                out.extend_from_slice(&c.col.to_be_bytes());
+                out.push(c.kind.to_wire());
+                out.push(c.direction.to_wire());
+                out.extend_from_slice(&c.count.to_be_bytes());
+            }
+            ParserCommand::RequestDocumentSymbols(c) => {
+                out.push(minga_parser_core::OP_REQUEST_DOCUMENT_SYMBOLS);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+            }
+            ParserCommand::SetBudget(c) => {
+                out.push(minga_parser_core::OP_SET_BUDGET);
+                out.extend_from_slice(&c.milliseconds.to_be_bytes());
+            }
+            other => panic!("unsupported helper cmd in test: {other:?}"),
+        }
+        out
+    }
+
+    fn run_cmds(rt: &mut ParserRuntime, cmds: &[ParserCommand]) -> Vec<Vec<u8>> {
+        let mut payload = Vec::new();
+        for c in cmds {
+            payload.extend_from_slice(&encode_command_bytes(c));
+        }
+        let mut sink = RecordingSink::default();
+        rt.run_packet(&payload, &mut sink);
+        sink.frames
+    }
+
+    #[test]
+    fn all_49_builtin_languages_and_embedded_queries_are_valid() {
+        let mut rt = ParserRuntime::new();
+        assert_eq!(minga_treesitter_sys::BUILTIN_LANGUAGES.len(), 49);
+
+        for &name in minga_treesitter_sys::BUILTIN_LANGUAGES {
+            assert!(
+                rt.hl.has_language(name),
+                "built-in language {name} missing from Highlighter"
+            );
+            assert!(
+                rt.hl.set_language(name),
+                "Highlighter::set_language failed for {name}"
+            );
+            if query_loader::resolve(name, QueryType::Highlights).is_some() {
+                assert!(
+                    rt.hl.has_highlight_query(),
+                    "highlight query failed to compile for {name}"
+                );
+            }
+            let lang = rt.hl.registered_language(name).unwrap().clone();
+            for qtype in [
+                QueryType::Injections,
+                QueryType::Folds,
+                QueryType::Indents,
+                QueryType::Textobjects,
+                QueryType::Tags,
+            ] {
+                if let Some(src) = query_loader::resolve(name, qtype) {
+                    assert!(
+                        minga_treesitter_sys::Query::new(&lang, &src).is_ok(),
+                        "embedded query {} failed to compile for {name}",
+                        qtype.filename()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn port_parse_buffer_highlight_names_spans_and_complete() {
+        let mut rt = ParserRuntime::new();
+        let frames = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source: b"defmodule Foo do\n  def bar, do: :ok\nend\n".to_vec(),
+                }),
+            ],
+        );
+
+        assert!(frames.len() >= 3);
+        assert_eq!(frames[0][0], minga_parser_core::OP_HIGHLIGHT_NAMES);
+        assert_eq!(frames[1][0], minga_parser_core::OP_HIGHLIGHT_LINE_SPANS);
+        assert_eq!(
+            frames.last().unwrap()[0],
+            minga_parser_core::OP_PARSE_COMPLETE
+        );
+    }
+
+    #[test]
+    fn port_multi_buffer_isolation_keeps_trees_and_injection_ranges_separate() {
+        let mut rt = ParserRuntime::new();
+        let md_src = b"# Heading\n```elixir\ndef foo, do: 1\n```\n";
+        let ex_src = b"def bar, do: 2\n";
+
+        let _ = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 10,
+                    name: b"markdown".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 10,
+                    version: 1,
+                    source: md_src.to_vec(),
+                }),
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 20,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 20,
+                    version: 1,
+                    source: ex_src.to_vec(),
+                }),
+            ],
+        );
+
+        let frames_q10 = run_cmds(
+            &mut rt,
+            &[ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                buffer_id: 10,
+                request_id: 1,
+                byte_offset: 22,
+            })],
+        );
+        assert_eq!(frames_q10.len(), 1);
+        assert_eq!(frames_q10[0][0], minga_parser_core::OP_LANGUAGE_AT_RESPONSE);
+        let name_len_10 = u16::from_be_bytes([frames_q10[0][5], frames_q10[0][6]]) as usize;
+        assert_eq!(&frames_q10[0][7..7 + name_len_10], b"elixir");
+
+        let frames_q20 = run_cmds(
+            &mut rt,
+            &[ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                buffer_id: 20,
+                request_id: 2,
+                byte_offset: 5,
+            })],
+        );
+        let name_len_20 = u16::from_be_bytes([frames_q20[0][5], frames_q20[0][6]]) as usize;
+        assert_eq!(&frames_q20[0][7..7 + name_len_20], b"elixir");
+
+        let frames_q10_heading = run_cmds(
+            &mut rt,
+            &[ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                buffer_id: 10,
+                request_id: 3,
+                byte_offset: 0,
+            })],
+        );
+        let name_len_h =
+            u16::from_be_bytes([frames_q10_heading[0][5], frames_q10_heading[0][6]]) as usize;
+        assert_eq!(&frames_q10_heading[0][7..7 + name_len_h], b"markdown");
+
+        let frames_q10_inline = run_cmds(
+            &mut rt,
+            &[ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                buffer_id: 10,
+                request_id: 4,
+                byte_offset: 2,
+            })],
+        );
+        let name_len_i =
+            u16::from_be_bytes([frames_q10_inline[0][5], frames_q10_inline[0][6]]) as usize;
+        assert_eq!(&frames_q10_inline[0][7..7 + name_len_i], b"markdown_inline");
+        let layer_langs = rt.buffers.get(&10).unwrap().injections.layer_languages();
+        assert!(layer_langs.contains(&"elixir"), "got {layer_langs:?}");
+        assert!(
+            layer_langs.contains(&"markdown_inline"),
+            "got {layer_langs:?}"
+        );
+        assert_eq!(crate::highlighter::canonical_lang_name("ex"), "elixir");
+    }
+
+    #[test]
+    fn port_barrier_and_missing_buffer_language_at_return_empty() {
+        let mut rt = ParserRuntime::new();
+        let frames = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                    buffer_id: BARRIER_BUFFER_ID,
+                    request_id: 99,
+                    byte_offset: 0,
+                }),
+                ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                    buffer_id: 777,
+                    request_id: 100,
+                    byte_offset: 0,
+                }),
+            ],
+        );
+        assert_eq!(frames.len(), 2);
+        assert_eq!(
+            frames[0],
+            &[
+                minga_parser_core::OP_LANGUAGE_AT_RESPONSE,
+                0,
+                0,
+                0,
+                99,
+                0,
+                0
+            ]
+        );
+        assert_eq!(
+            frames[1],
+            &[
+                minga_parser_core::OP_LANGUAGE_AT_RESPONSE,
+                0,
+                0,
+                0,
+                100,
+                0,
+                0
+            ]
+        );
+    }
+
+    #[test]
+    fn port_stale_edit_sends_request_reparse_and_valid_edit_updates_source() {
+        let mut rt = ParserRuntime::new();
+        let _ = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source: b"x = 1\n".to_vec(),
+                }),
+            ],
+        );
+
+        let frames_ok = run_cmds(
+            &mut rt,
+            &[ParserCommand::EditBuffer(EditBuffer {
+                buffer_id: 1,
+                version: 2,
+                edits: vec![EditDelta {
+                    start_byte: 4,
+                    old_end_byte: 5,
+                    new_end_byte: 6,
+                    start_row: 0,
+                    start_col: 4,
+                    old_end_row: 0,
+                    old_end_col: 5,
+                    new_end_row: 0,
+                    new_end_col: 6,
+                    text: b"42".to_vec(),
+                }],
+            })],
+        );
+        assert_eq!(
+            frames_ok.last().unwrap()[0],
+            minga_parser_core::OP_PARSE_COMPLETE
+        );
+        assert_eq!(rt.buffers.get(&1).unwrap().source, b"x = 42\n");
+
+        let frames_stale = run_cmds(
+            &mut rt,
+            &[ParserCommand::EditBuffer(EditBuffer {
+                buffer_id: 1,
+                version: 3,
+                edits: vec![EditDelta {
+                    start_byte: 99,
+                    old_end_byte: 100,
+                    new_end_byte: 101,
+                    start_row: 0,
+                    start_col: 99,
+                    old_end_row: 0,
+                    old_end_col: 100,
+                    new_end_row: 0,
+                    new_end_col: 101,
+                    text: b"z".to_vec(),
+                }],
+            })],
+        );
+        assert_eq!(frames_stale[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        assert_eq!(frames_stale[1][0], minga_parser_core::OP_REQUEST_REPARSE);
+        assert!(rt.buffers.get(&1).unwrap().source.is_empty());
+        assert!(rt.buffers.get(&1).unwrap().tree.is_none());
+    }
+
+    #[test]
+    fn port_edit_without_language_logs_activation_failed_and_completes() {
+        let mut rt = ParserRuntime::new();
+        let frames = run_cmds(
+            &mut rt,
+            &[ParserCommand::EditBuffer(EditBuffer {
+                buffer_id: 4242,
+                version: 1,
+                edits: vec![EditDelta {
+                    start_byte: 0,
+                    old_end_byte: 0,
+                    new_end_byte: 1,
+                    start_row: 0,
+                    start_col: 0,
+                    old_end_row: 0,
+                    old_end_col: 0,
+                    new_end_row: 0,
+                    new_end_col: 1,
+                    text: b"x".to_vec(),
+                }],
+            })],
+        );
+        assert_eq!(frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        let msg = std::str::from_utf8(&frames[0][4..]).unwrap();
+        assert!(
+            msg.contains("activation failed for buffer 4242"),
+            "got {msg}"
+        );
+        assert_eq!(frames[1][0], minga_parser_core::OP_HIGHLIGHT_LINE_SPANS);
+        assert_eq!(frames[2][0], minga_parser_core::OP_PARSE_COMPLETE);
+    }
+
+    #[test]
+    fn port_budget_exceeded_parse_and_request_behavior() {
+        let mut big_elixir = String::from("defmodule A do\n");
+        for i in 0..80 {
+            big_elixir.push_str(&format!("  def f{i}(x), do: x + {i}\n"));
+        }
+        big_elixir.push_str("end\n");
+
+        let mut rt = ParserRuntime::new();
+        let _ = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 5,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 5,
+                    version: 1,
+                    source: big_elixir.as_bytes().to_vec(),
+                }),
+            ],
+        );
+
+        rt.hl.budget.set_checks_left(0);
+        let mut sink = RecordingSink::default();
+        // Call dispatch directly after priming deterministic check limit without clearing frame budget.
+        rt.dispatch_command(
+            &ParserCommandRef::RequestDocumentSymbols(RequestDocumentSymbols {
+                buffer_id: 5,
+                request_id: 88,
+            }),
+            &mut sink,
+        );
+        assert_eq!(sink.frames.len(), 1);
+        assert_eq!(sink.frames[0][0], minga_parser_core::OP_BUDGET_EXCEEDED);
+        assert_eq!(sink.frames[0][1], BudgetSubject::Request.to_wire());
+        assert!(rt.buffers.get(&5).unwrap().tree.is_some());
+
+        // Stopped parse discards the buffer's tree and emits BudgetExceeded(Parse).
+        rt.hl.budget.set_checks_left(0);
+        let mut parse_sink = RecordingSink::default();
+        rt.dispatch_command(
+            &ParserCommandRef::ParseBuffer(ParseBufferRef {
+                buffer_id: 5,
+                version: 2,
+                source: big_elixir.as_bytes(),
+            }),
+            &mut parse_sink,
+        );
+        assert_eq!(parse_sink.frames.len(), 1);
+        assert_eq!(
+            parse_sink.frames[0][0],
+            minga_parser_core::OP_BUDGET_EXCEEDED
+        );
+        assert_eq!(parse_sink.frames[0][1], BudgetSubject::Parse.to_wire());
+        assert!(rt.buffers.get(&5).unwrap().tree.is_none());
+
+        // SetBudget cleared at start of next normal frame.
+        let frames_ok = run_cmds(
+            &mut rt,
+            &[ParserCommand::SetBudget(SetBudget { milliseconds: 5000 })],
+        );
+        assert!(frames_ok.is_empty());
+    }
+
+    #[test]
+    fn port_stream_handles_oversized_frame_and_clean_eof() {
+        let mut rt = ParserRuntime::new();
+        let mut sink = RecordingSink::default();
+        let clean = Cursor::new(Vec::<u8>::new());
+        assert!(rt.run_stream(clean, &mut sink).is_ok());
+
+        let too_big = ((MAX_PACKET_BYTES as u32) + 1).to_be_bytes();
+        let err = rt.run_stream(Cursor::new(too_big), &mut sink).unwrap_err();
+        assert!(matches!(err, PortError::FrameTooLarge { .. }));
+        assert_eq!(sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        let log_msg = std::str::from_utf8(&sink.frames[0][4..]).unwrap();
+        assert!(log_msg.contains("exceeds"));
+        assert!(log_msg.contains("FrameTooLarge"));
+    }
+
+    #[test]
+    fn port_requests_symbols_textobjects_indent_match_nav_and_load_grammar() {
+        let mut rt = ParserRuntime::new();
+        let src = b"defmodule Demo do\n  def greet(name) do\n    \"hello\"\n  end\nend\n";
+        let frames = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source: src.to_vec(),
+                }),
+                ParserCommand::RequestDocumentSymbols(RequestDocumentSymbols {
+                    buffer_id: 1,
+                    request_id: 1,
+                }),
+                ParserCommand::RequestTextobjectTarget(RequestTextobjectTarget {
+                    buffer_id: 1,
+                    request_id: 2,
+                    row: 0,
+                    col: 0,
+                    kind: TextobjectKind::Function,
+                    direction: TextobjectDirection::Next,
+                    count: 1,
+                }),
+                ParserCommand::RequestTextobject(RequestTextobject {
+                    buffer_id: 1,
+                    request_id: 3,
+                    row: 2,
+                    col: 4,
+                    capture_name: b"function.inside".to_vec(),
+                }),
+                ParserCommand::RequestIndent(RequestIndent {
+                    buffer_id: 1,
+                    request_id: 4,
+                    line: 2,
+                }),
+                ParserCommand::RequestMatchItem(RequestMatchItem {
+                    buffer_id: 1,
+                    request_id: 5,
+                    row: 1,
+                    col: 18,
+                }),
+                ParserCommand::RequestStructuralNav(RequestStructuralNav {
+                    buffer_id: 1,
+                    request_id: 6,
+                    row: 2,
+                    col: 5,
+                    action: StructuralNavAction::Parent,
+                }),
+                ParserCommand::LoadGrammar(LoadGrammar {
+                    name: b"missing_lang".to_vec(),
+                    path: b"/nonexistent/missing.so".to_vec(),
+                }),
+                ParserCommand::SetHighlightQuery(SetHighlightQuery {
+                    buffer_id: 1,
+                    query: b"(identifier) @variable".to_vec(),
+                }),
+            ],
+        );
+
+        assert!(
+            frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_DOCUMENT_SYMBOLS_RESULT)
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_TEXTOBJECT_TARGET_RESULT)
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_TEXTOBJECT_RESULT)
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_INDENT_RESULT)
+        );
+        assert!(
+            frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_MATCH_ITEM_RESULT)
+        );
+        let nav_frame = frames
+            .iter()
+            .find(|f| f[0] == minga_parser_core::OP_NODE_INFO)
+            .unwrap();
+        assert!(nav_frame.len() <= 24 + MAX_NODE_TYPE_NAME_BYTES);
+        let lg_frame = frames
+            .iter()
+            .find(|f| f[0] == minga_parser_core::OP_GRAMMAR_LOADED)
+            .unwrap();
+        assert_eq!(lg_frame[1], 0);
+    }
+
+    #[test]
+    fn port_packet_stays_alive_after_unknown_opcode() {
+        let mut rt = ParserRuntime::new();
+        let mut sink = RecordingSink::default();
+        rt.run_packet(&[0xFE, 0x00], &mut sink);
+        assert_eq!(sink.frames.len(), 1);
+        assert_eq!(sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        let msg = std::str::from_utf8(&sink.frames[0][4..]).unwrap();
+        assert!(msg.contains("decode failed"));
+
+        // Runtime still processes valid packets afterwards.
+        let ok = run_cmds(
+            &mut rt,
+            &[ParserCommand::SetLanguage(SetLanguage {
+                buffer_id: 1,
+                name: b"elixir".to_vec(),
+            })],
+        );
+        assert!(ok.is_empty());
+        assert_eq!(
+            rt.buffers.get(&1).unwrap().language_name.as_deref(),
+            Some("elixir")
+        );
+    }
+
+    #[test]
+    fn encode_packet_into_roundtrips_with_port() {
+        let mut packet = Vec::new();
+        encode_packet_into(b"hello", &mut packet).unwrap();
+        assert_eq!(&packet[..4], &5u32.to_be_bytes());
+        assert_eq!(&packet[4..], b"hello");
+    }
+
+    #[test]
+    fn set_highlight_query_with_unexpanded_inherits_keeps_cached_resolved_query() {
+        let mut rt = ParserRuntime::new();
+        let raw_js = std::fs::read("../../priv/queries/javascript/highlights.scm").unwrap();
+        let frames = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: b"javascript".to_vec(),
+                }),
+                ParserCommand::SetHighlightQuery(SetHighlightQuery {
+                    buffer_id: 1,
+                    query: raw_js,
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source: b"const answer = 42;\n".to_vec(),
+                }),
+            ],
+        );
+
+        let line_spans = frames
+            .iter()
+            .find(|f| f[0] == minga_parser_core::OP_HIGHLIGHT_LINE_SPANS)
+            .expect("highlight_line_spans frame");
+        // Header is 13 bytes + two u32 line counts (8 bytes); resolved query must emit non-empty span records.
+        assert!(
+            line_spans.len() > 21,
+            "expected highlight spans, got len {}",
+            line_spans.len()
+        );
+    }
+}

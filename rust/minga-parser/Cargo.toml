@@ -1,0 +1,27 @@
+[package]
+name = "minga-parser"
+description = "Tree-sitter parsing and highlighting Port binary for Minga."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+work-counters = []
+
+[[bin]]
+name = "minga-parser"
+path = "src/main.rs"
+
+[[bin]]
+name = "highlight-bench"
+path = "src/bin/highlight_bench.rs"
+required-features = ["work-counters"]
+
+[dependencies]
+libc = "=0.2.191"
+minga-parser-core = { path = "../minga-parser-core" }
+minga-treesitter-sys = { path = "../minga-treesitter-sys" }
+
+[lints]
+workspace = true
