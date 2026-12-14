@@ -2,6 +2,7 @@ defmodule MingaEditor.EffectScheduler.LaneTest do
   use ExUnit.Case, async: true
 
   alias Minga.Test.EffectProbe
+  alias Minga.Test.LatestWinsEffectProbe
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.Effect.Policy
   alias MingaEditor.Effect.Request
@@ -183,6 +184,20 @@ defmodule MingaEditor.EffectScheduler.LaneTest do
       assert id == newer.id
       assert effect.payloads == [:older, :newer]
       assert queue_positions({:queue, positions}) == [{:newer, 1, 1}]
+    end
+  end
+
+  test "coalescing a full queue rejects requests with a different handler as queue_full" do
+    policy = Policy.coalescing(1)
+    running = request(:running, :resource, policy)
+    older = request(:older, :resource, policy)
+    different_handler = LatestWinsEffectProbe.request(self(), :newer, :resource, policy)
+
+    {{:ok, _, :running}, lane, _actions} = Lane.admit(nil, running, true)
+    {{:ok, _, :queued}, lane, _actions} = Lane.admit(lane, older, true)
+
+    for capacity? <- [true, false] do
+      assert {{:error, :queue_full}, ^lane, []} = Lane.admit(lane, different_handler, capacity?)
     end
   end
 

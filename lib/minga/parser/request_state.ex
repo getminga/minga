@@ -37,7 +37,8 @@ defmodule Minga.Parser.RequestState do
 
   @doc "Consumes a matching fence and records the snapshot sequence."
   @spec satisfy_fence(t(), reference(), pid(), non_neg_integer()) :: {:ok, t()} | :stale
-  def satisfy_fence(%__MODULE__{} = state, token, buffer, sequence) do
+  def satisfy_fence(%__MODULE__{} = state, token, buffer, sequence)
+      when is_reference(token) and is_pid(buffer) and is_integer(sequence) and sequence >= 0 do
     case Map.get(state.deferred, token) do
       %{buffer: ^buffer, required_sequence: nil} = request ->
         request = %{request | required_sequence: sequence}

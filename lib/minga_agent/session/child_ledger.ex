@@ -199,7 +199,7 @@ defmodule MingaAgent.Session.ChildLedger do
   @doc "Returns ended records whose notice is pending, oldest first."
   @spec pending_notices(t()) :: [Record.t()]
   def pending_notices(%__MODULE__{} = ledger),
-    do: ledger |> list() |> Enum.filter(&(&1.notice == :pending))
+    do: ledger |> list() |> Enum.filter(&(Record.ended?(&1) and &1.notice == :pending))
 
   @doc "Marks the notices of the given records delivered. Unknown ids are ignored."
   @spec mark_notices_delivered(t(), [Record.id()]) :: t()

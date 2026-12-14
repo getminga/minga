@@ -120,4 +120,19 @@ defmodule Minga.Parser.ParseSchedulerTest do
     assert {:ok, _buffer, active} = ParseScheduler.activate_next(scheduler)
     assert active |> ParseScheduler.reset() |> ParseScheduler.activate_next() == :empty
   end
+
+  test "timeout? rejects idle or timerless schedulers even when buffer or token is nil" do
+    idle = ParseScheduler.new()
+    refute ParseScheduler.timeout?(idle, nil, nil)
+    refute ParseScheduler.timeout?(idle, self(), nil)
+
+    {:ok, active_pid, active} =
+      ParseScheduler.new()
+      |> ParseScheduler.enqueue(self())
+      |> ParseScheduler.activate_next()
+
+    assert active_pid == self()
+    refute ParseScheduler.timeout?(active, active_pid, nil)
+    refute ParseScheduler.timeout?(active, nil, nil)
+  end
 end

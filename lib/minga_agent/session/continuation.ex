@@ -690,6 +690,7 @@ defmodule MingaAgent.Session.Continuation do
               revision: revision,
               active_request: nil,
               tool_checkpoint: nil,
+              dispatch: nil,
               boundaries:
                 Enum.filter(continuation.boundaries, &(&1.revision <= boundary.revision)),
               branch_messages: branch_messages,
@@ -718,6 +719,7 @@ defmodule MingaAgent.Session.Continuation do
               revision: revision,
               active_request: nil,
               tool_checkpoint: nil,
+              dispatch: nil,
               boundaries: boundaries,
               prefixes:
                 PrefixStore.select_epoch(

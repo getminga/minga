@@ -159,12 +159,17 @@ defmodule MingaEditor.EffectScheduler.Lane do
 
       {true, _capacity?} ->
         older = :queue.get_r(lane.queue)
-        request = Request.coalesce(older, request)
 
-        queue = :queue.in(request, :queue.drop_r(lane.queue))
+        if older.handler == request.handler do
+          request = Request.coalesce(older, request)
 
-        {{:ok, request.id, :queued}, %{lane | queue: queue},
-         [{:terminal, older, {:stale, :coalesced}} | queue_actions(queue)]}
+          queue = :queue.in(request, :queue.drop_r(lane.queue))
+
+          {{:ok, request.id, :queued}, %{lane | queue: queue},
+           [{:terminal, older, {:stale, :coalesced}} | queue_actions(queue)]}
+        else
+          {{:error, :queue_full}, lane, []}
+        end
     end
   end
 

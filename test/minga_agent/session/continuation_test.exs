@@ -2,10 +2,14 @@ defmodule MingaAgent.Session.ContinuationTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
+  alias MingaAgent.ModelSelection
   alias MingaAgent.Session.Continuation
   alias MingaAgent.Session.ContinuationCodec
+  alias MingaAgent.Session.Dispatch
   alias MingaAgent.Session.Outcome
+  alias MingaAgent.Session.PrefixStore
   alias MingaAgent.Session.Transcript
+  alias MingaAgent.Test.ModelSelectionFixture
   alias MingaAgent.ToolCall, as: DisplayToolCall
   alias MingaAgent.TurnUsage
   alias MingaAgent.Tool.Output
@@ -757,6 +761,52 @@ defmodule MingaAgent.Session.ContinuationTest do
 
     assert {:ok, later_branch} = Continuation.branch_at(restored_branch, "later", 5)
     assert later_branch.messages == messages
+  end
+
+  test "branch_at and switch_branch clear any active dispatch assessment" do
+    selection =
+      ModelSelectionFixture.selection(request_provider: :openai_codex, model_id: "gpt-6.1-sol")
+
+    identity =
+      ModelSelection.replay_identity(
+        selection,
+        %{kind: :oauth, account_id: "fixture-account", source_id: String.duplicate("a", 64)}
+      )
+
+    {:ok, prefix} = PrefixStore.candidate("selected instructions", [], identity)
+    {:ok, :applied, initial} = Continuation.change_prefix(Continuation.new(), prefix)
+    {:ok, request1, active1} = Continuation.begin_request(initial, "request-1", 1, "first")
+
+    outcome1 =
+      Outcome.new(request1, Enum.concat(request1.messages, [Context.assistant("answer 1")]))
+
+    {:ok, completed} = Continuation.complete(active1, outcome1, 2)
+
+    {:ok, _request2, active2} = Continuation.begin_request(completed, "request-2", 3, "second")
+
+    assert {:ok, _dispatch, _messages, assessing} =
+             Continuation.begin_dispatch(active2, "request-2", :initial, [], nil, self())
+
+    assert {owner, %Dispatch{}} = assessing.dispatch
+    assert owner == self()
+
+    assert {:ok, branched} = Continuation.branch_at(assessing, "saved", 2)
+    assert branched.dispatch == nil
+    assert branched.active_request == nil
+    assert branched.tool_checkpoint == nil
+
+    {:ok, _request3, active3} = Continuation.begin_request(branched, "request-3", 4, "third")
+
+    assert {:ok, _dispatch, _messages, assessing_branch} =
+             Continuation.begin_dispatch(active3, "request-3", :initial, [], nil, self())
+
+    assert {branch_owner, %Dispatch{}} = assessing_branch.dispatch
+    assert branch_owner == self()
+
+    assert {:ok, switched} = Continuation.switch_branch(assessing_branch, "saved")
+    assert switched.dispatch == nil
+    assert switched.active_request == nil
+    assert switched.tool_checkpoint == nil
   end
 
   test "compaction retains only the current resumable display boundary" do

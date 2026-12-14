@@ -54,6 +54,26 @@ defmodule Minga.Parser.RequestStateTest do
     assert {[{^waiting, _}], _} = RequestState.take_ready(requests, buffer, fn _ -> true end)
   end
 
+  test "satisfy_fence enforces token, buffer, and non-negative integer sequence guards" do
+    buffer = self()
+    token = make_ref()
+    requests = defer(buffer, token, make_ref())
+
+    for {bad_token, bad_buffer, bad_sequence} <- [
+          {token, buffer, nil},
+          {token, buffer, -1},
+          {nil, buffer, 0},
+          {token, nil, 0}
+        ] do
+      assert_raise FunctionClauseError, fn ->
+        RequestState.satisfy_fence(requests, bad_token, bad_buffer, bad_sequence)
+      end
+    end
+
+    assert {:ok, satisfied} = RequestState.satisfy_fence(requests, token, buffer, 0)
+    assert :stale = RequestState.satisfy_fence(satisfied, token, buffer, 1)
+  end
+
   defp defer(buffer, token, tag) do
     defer(RequestState.new(), buffer, token, tag)
   end
