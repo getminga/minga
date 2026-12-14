@@ -1,0 +1,28 @@
+name: Cut Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cut-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  cut-release:
+    name: Run CI and publish release
+    if: github.repository == 'getminga/minga' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run CI (if needed) and cut release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cut_release.py "$GITHUB_REPOSITORY" --summary-file "$GITHUB_STEP_SUMMARY"

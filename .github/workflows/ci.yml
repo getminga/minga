@@ -203,6 +203,7 @@ jobs:
           # Native release producer and consumer boundaries.
           RELEASE = ALWAYS + [
               ".github/actions/native-release-prerequisites/**",
+              ".github/workflows/cut-release.yml",
               ".github/workflows/release.yml",
               ".github/workflows/verify-release-candidate.yml",
               ".github/rolling-release-run-baseline",
@@ -218,6 +219,8 @@ jobs:
               "scripts/check-release-contents",
               "scripts/release_candidate.py",
               "scripts/release_ci_coverage.py",
+              "scripts/cut_release.py",
+              "test/scripts/cut_release_test.py",
               "scripts/fetch-run-artifact",
               "test/scripts/fetch_run_artifact_test.py",
               "mix/release_erts.ex",
