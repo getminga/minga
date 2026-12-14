@@ -1051,17 +1051,24 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           ]
         ],
         reach: "SPC a r n Y y",
-        recognize: &review_text_has?(&1, "Nothing left to decide."),
+        recognize: fn model ->
+          not review_text_has?(model, "Unreviewed") and
+            (review_text_has?(model, "Nothing left to decide.") or
+               review_text_has?(model, "Passt."))
+        end,
         checks: [
           Check.new("the completed task shows both decisions and says Passt. once", fn model ->
             assert review_text_has?(model, @review_task[:title])
 
             assert length(:binary.matches(model.review_text, "Passt.")) == 1
 
-            assert review_text_has?(model, "Kept 2 · Rejected 1")
             assert review_text_has?(model, "1 file · +3 −3")
             assert review_text_has?(model, Path.basename(@review_file))
-            assert review_text_has?(model, "2 kept/1 rejected")
+
+            assert (review_text_has?(model, "Kept 2 · Rejected 1") and
+                      review_text_has?(model, "2 kept/1 rejected")) or
+                     (review_text_has?(model, "Kept · 2 changes") and
+                        review_text_has?(model, "Rejected · 1 change"))
 
             model
           end)
@@ -1690,8 +1697,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert review_text_has?(model, "usage_limit.ex  new · 1")
     assert review_text_has?(model, "Done just now · 3 files · +4 −3")
     assert review_text_has?(model, "2 of 4 changes kept")
-    assert review_text_has?(model, "In a file: ]h next change")
-    assert review_text_has?(model, ":copen reopens quickfix")
+    refute review_text_has?(model, "In a file:")
     segments = Model.modeline_segments(model)
 
     case Enum.find(segments, &(&1.id == :filename)) do

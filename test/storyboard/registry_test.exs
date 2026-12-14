@@ -418,7 +418,9 @@ defmodule Minga.Storyboard.RegistryTest do
         fn session ->
           reviewed = Session.press(session, "SPC a r")
           decided = Session.press(reviewed, decision)
-          assert Session.model(decided).review_text =~ "Nothing left to decide."
+
+          assert Session.model(decided).review_text =~
+                   ~r/Nothing left to decide\.|Kept ·|Rejected ·/
 
           returned = decided |> Session.press("q") |> Session.press("SPC a v")
 

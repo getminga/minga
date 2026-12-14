@@ -47,8 +47,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   alias MingaEditor.State.Windows
   alias MingaEditor.{Window, WindowFocus, WindowTree}
   alias MingaEditor.UI.Prompt.KeepTaskReview
+  alias MingaEditor.UI.Prompt.RejectTaskReview
 
   @buffer_name "*minga-review*"
+  @chrome_first 0xFFFFFFF0
   @terminal_review_width 52
   @native_review_width 60
 
@@ -450,11 +452,20 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  @doc "Focuses the mounted Review pane without rebuilding its state."
+  @spec focus_pane(State.t()) :: State.t()
+  def focus_pane(state) do
+    case presentation(state) do
+      {_, {_, window, _, _, _}} -> WindowFocus.focus(state, window)
+      nil -> state
+    end
+  end
+
   @doc "Returns to the exact visible conversation without replacing or closing Review."
   @spec focus_conversation(State.t()) :: State.t()
   def focus_conversation(state) do
     with {_, {_, _, _, %ConnectionTarget{session_id: id, session: session} = target, _}} <-
-           focused_pane(state),
+           focused_pane(state) || presentation(state),
          {:ok, %Conversation{session: ^session, ui: %{connection: %{target: ^target}}}} <-
            Conversations.fetch(state, id),
          {window, _} <- Windows.find_conversation(state.workspace.windows, id) do
@@ -1117,6 +1128,19 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
+  @spec mounted_current(State.t()) :: presentation() | nil
+  defp mounted_current(state) do
+    case presentation(state) do
+      {review, {_, _, _, target, _}} = presentation ->
+        if target == connection_target(state) and
+             review.task == UIState.task_id(state.workspace.agent_ui),
+           do: presentation
+
+      nil ->
+        nil
+    end
+  end
+
   @doc "Synchronizes logical Review selection after Vim motion, search, or folding."
   @spec sync_cursor(State.t()) :: State.t()
   def sync_cursor(state) do
@@ -1185,6 +1209,154 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     case Map.fetch(view.changes, key) do
       {:ok, line} -> not FoldMap.folded?(folds, line)
       :error -> false
+    end
+  end
+
+  @doc "Moves the cursor and selection by one visible selectable row."
+  @spec step_row(State.t(), :next | :previous) :: State.t()
+  def step_row(state, direction) when direction in [:next, :previous] do
+    with {review, {buffer, window, _, _, _} = pane} <- focused_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace),
+         {:ok, review_window} <- Windows.fetch(state.workspace.windows, window) do
+      step_visible_row(state, review, pane, review_window, buffer, view, direction)
+    else
+      _ -> state
+    end
+  end
+
+  @spec step_visible_row(
+          State.t(),
+          TaskReview.t(),
+          pane(),
+          Window.t(),
+          Buffer.t(),
+          ReviewPresentation.t(),
+          :next | :previous
+        ) :: State.t()
+  defp step_visible_row(state, review, pane, review_window, buffer, view, direction) do
+    lines = selectable_lines(review, view, review_window.fold_map)
+    {cur_line, _col} = Buffer.cursor(buffer)
+    target_line = find_step_target(lines, cur_line, direction)
+
+    position = {target_line, 0}
+
+    if position != Buffer.cursor(buffer) do
+      :ok = Buffer.move_to(buffer, position)
+    end
+
+    node = ReviewPresentation.node_at(view, target_line)
+    key = cursor_selection(review, view, review_window.fold_map, node)
+    review_window = Window.set_cursor(review_window, position)
+    workspace = SessionState.replace_window(state.workspace, review_window.id, review_window)
+    state = %{state | workspace: workspace}
+
+    if key == review.selected do
+      state
+    else
+      display(state, pane, TaskReview.select(review, key), false, node_anchor(node, 0))
+    end
+  end
+
+  @spec find_step_target([non_neg_integer()], non_neg_integer(), :next | :previous) ::
+          non_neg_integer()
+  defp find_step_target([], cur_line, _direction), do: cur_line
+
+  defp find_step_target(lines, cur_line, :next) do
+    case Enum.find(lines, &(&1 > cur_line)) do
+      nil -> List.first(Enum.reverse(lines))
+      line -> line
+    end
+  end
+
+  defp find_step_target(lines, cur_line, :previous) do
+    lines
+    |> Enum.reverse()
+    |> Enum.find(&(&1 < cur_line))
+    |> Kernel.||(List.first(lines))
+  end
+
+  @spec selectable_lines(TaskReview.t(), ReviewPresentation.t(), FoldMap.t()) ::
+          [non_neg_integer()]
+  defp selectable_lines(review, view, folds) do
+    if empty_review?(review) do
+      empty_action_lines(view)
+    else
+      rows =
+        for %{kind: kind, line: line} <- view.nodes,
+            kind in [:file, :change],
+            line < @chrome_first,
+            not FoldMap.folded?(folds, line),
+            do: line
+
+      if rows == [], do: empty_action_lines(view), else: rows
+    end
+  end
+
+  @spec empty_action_lines(ReviewPresentation.t()) :: [non_neg_integer()]
+  defp empty_action_lines(view) do
+    for %{kind: :empty_action, line: line} <- view.nodes, line < @chrome_first, do: line
+  end
+
+  @doc "Expands every foldable section and file in the mounted Review."
+  @spec expand_all(State.t()) :: State.t()
+  def expand_all(state) do
+    with {_review, {_, window, _, _, _} = pane} <- mounted_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace),
+         {:ok, review_window} <- Windows.fetch(state.workspace.windows, window) do
+      unfolded =
+        review_window
+        |> Window.unfold_all()
+        |> Window.set_extension_fold_ranges(Map.values(view.groups), [])
+
+      %{state | workspace: SessionState.replace_window(state.workspace, window, unfolded)}
+    else
+      _ -> state
+    end
+  end
+
+  @doc "Collapses settled Kept and Rejected sections in the mounted Review."
+  @spec collapse_settled(State.t()) :: State.t()
+  def collapse_settled(state) do
+    with {_review, {buffer, window, _, _, _} = pane} <- mounted_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace),
+         {:ok, review_window} <- Windows.fetch(state.workspace.windows, window) do
+      folded =
+        Enum.reduce(view.groups, review_window, fn
+          {{:section, section}, range}, acc when section in [:kept, :rejected] ->
+            Window.fold_at(acc, range.start_line, [])
+
+          _other, acc ->
+            acc
+        end)
+
+      folded = clamp_folded_cursor(folded, buffer, view)
+      %{state | workspace: SessionState.replace_window(state.workspace, window, folded)}
+    else
+      _ -> state
+    end
+  end
+
+  @spec clamp_folded_cursor(Window.t(), Buffer.t(), ReviewPresentation.t()) :: Window.t()
+  defp clamp_folded_cursor(window, buffer, view) do
+    {cur_line, _col} = Buffer.cursor(buffer)
+
+    if FoldMap.folded?(window.fold_map, cur_line) do
+      safe_line = first_unfolded_line(view, window.fold_map)
+      :ok = Buffer.move_to(buffer, {safe_line, 0})
+      Window.set_cursor(window, {safe_line, 0})
+    else
+      window
+    end
+  end
+
+  @spec first_unfolded_line(ReviewPresentation.t(), FoldMap.t()) :: non_neg_integer()
+  defp first_unfolded_line(view, fold_map) do
+    case Enum.find(
+           view.nodes,
+           &(&1.line < @chrome_first and not FoldMap.folded?(fold_map, &1.line))
+         ) do
+      %{line: line} -> line
+      nil -> 0
     end
   end
 
@@ -1272,6 +1444,39 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
       _ ->
         NoticeWorkflow.publish(state, "The review changed. Confirm Keep all again.")
+    end
+  end
+
+  @doc "Confirms rejecting every remaining pending change in the mounted Review."
+  @spec confirm_reject_all(State.t()) :: State.t()
+  def confirm_reject_all(state) do
+    with {%TaskReview{pending: [_ | _]} = review, pane} <- mounted_current(state),
+         {_, ^pane, _, view, _} <- mounted(state.workspace) do
+      changes = Plural.count(length(review.pending), "change", "changes")
+      files = Plural.count(length(review.all), "file", "files")
+
+      PromptUI.open(state, RejectTaskReview,
+        kind: :review_confirm,
+        label: "Reject remaining #{changes} in #{files}? Your edits stay.",
+        context: %{tab: tab(state), offer: view.offer, pane: pane}
+      )
+    else
+      _ -> state
+    end
+  end
+
+  @doc "Applies confirmed Reject remaining across the exact presented Review offer."
+  @spec reject_confirmed(State.t(), map()) :: State.t()
+  def reject_confirmed(state, %{tab: tab_id, offer: offer, pane: pane}) do
+    case {mounted_current(state), mounted(state.workspace)} do
+      {{review, ^pane}, {_, ^pane, _, %{offer: ^offer}, _}} when offer > 0 ->
+        if tab_id == tab(state),
+          do: schedule_action(state, review, pane, {:decide, pane, :reject, review.all}),
+          else:
+            NoticeWorkflow.publish(state, "The review changed. Confirm Reject remaining again.")
+
+      _ ->
+        NoticeWorkflow.publish(state, "The review changed. Confirm Reject remaining again.")
     end
   end
 
@@ -2345,7 +2550,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         _ -> {nil, nil, nil, nil}
       end
 
-    {view, revision} = update_review_view(prior, prior_view, review)
+    {view, revision} = update_review_view(prior, prior_view, review, native_gui?(state))
     anchor = display_anchor(anchor, prior, prior_view, review, revision, review_window.cursor)
     position = review_position(view, anchor)
 
@@ -2394,16 +2599,22 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
 
   @typep view_revision :: :rebuilt | :description | :selection | :unchanged
 
-  @spec update_review_view(TaskReview.t() | nil, ReviewPresentation.t() | nil, TaskReview.t()) ::
+  @spec update_review_view(
+          TaskReview.t() | nil,
+          ReviewPresentation.t() | nil,
+          TaskReview.t(),
+          boolean()
+        ) ::
           {ReviewPresentation.t(), view_revision()}
-  defp update_review_view(nil, nil, review), do: rebuild_review_view(review, nil, :rebuilt)
+  defp update_review_view(nil, nil, review, pin_summary?),
+    do: rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
-  defp update_review_view(prior, view, review) do
+  defp update_review_view(prior, view, review, pin_summary?) do
     cond do
       %{prior | selected: review.selected} != review ->
         if TaskReview.describe(prior, review.title, review.root, review.status) == review,
-          do: rebuild_review_view(review, view.offer, :description),
-          else: rebuild_review_view(review, nil, :rebuilt)
+          do: rebuild_review_view(review, view.offer, :description, pin_summary?),
+          else: rebuild_review_view(review, nil, :rebuilt, pin_summary?)
 
       prior.selected != review.selected ->
         view =
@@ -2418,10 +2629,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     end
   end
 
-  @spec rebuild_review_view(TaskReview.t(), pos_integer() | nil, view_revision()) ::
+  @spec native_gui?(State.t()) :: boolean()
+  defp native_gui?(%State{frontend: %{capabilities: %{frontend_type: :native_gui}}}), do: true
+  defp native_gui?(_state), do: false
+
+  @spec rebuild_review_view(TaskReview.t(), pos_integer() | nil, view_revision(), boolean()) ::
           {ReviewPresentation.t(), view_revision()}
-  defp rebuild_review_view(review, offer, revision) do
-    view = ReviewPresentation.build(review)
+  defp rebuild_review_view(review, offer, revision, pin_summary?) do
+    view = ReviewPresentation.build(review, pin_summary?: pin_summary?)
     view = ReviewPresentation.commit(view, next_identity(), offer || next_identity())
     {view, revision}
   end
@@ -2547,7 +2762,15 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
           FoldMap.t()
         ) ::
           boolean()
+  defp previously_closed?(nil, {:section, _}, _fold_map), do: false
   defp previously_closed?(nil, _id, _fold_map), do: true
+
+  defp previously_closed?(prior_view, {:section, _} = id, fold_map) do
+    case Map.get(prior_view.groups, id) do
+      nil -> false
+      old -> FoldMap.fold_start?(fold_map, old.start_line)
+    end
+  end
 
   defp previously_closed?(prior_view, id, fold_map) do
     case Map.get(prior_view.groups, id) do

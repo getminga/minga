@@ -65,6 +65,7 @@ struct TaskReviewPaneTests {
         #expect(fit.columns == 30)
         #expect(fit.rows == 3)
         #expect(TaskReviewFit(size: CGSize(width: 272, height: 139), headerRows: 2, columnWidth: 8).rows == 2)
+        #expect(TaskReviewFit(size: CGSize(width: 360, height: 420), pinnedHeight: 168, columnWidth: 8).rows == 9)
         let row = TaskReviewBodyRow(node: update().nodes[2], logicalText: "aé中", viewportRow: 0)
         #expect(row.byteRange(columns: 1..<2) == 1..<3)
         #expect(row.byteRange(columns: 2..<4) == 3..<6)
@@ -355,7 +356,7 @@ struct TaskReviewPaneTests {
         let paneFrame = try #require(parts.first { $0.name == "review.pane" }).frame
         let header = try #require(parts.first { $0.name == "review.header" }).frame
         #expect(paneFrame.height == 180)
-        #expect(header.height == TaskReviewFit.rowPitch)
+        #expect(header.height == PaneHeaderMetrics.height)
         let selected = try #require(parts.first { $0.name == "review.emptySelection" })
         for (node, key, label) in [(show, "SPC a l", " Show agents"), (create, "SPC a t", " New background agent")] {
             let keyPart = try #require(parts.first { $0.text == key })
@@ -429,6 +430,95 @@ struct TaskReviewPaneTests {
             #expect(keyPart.frame.minX >= 0 && labelPart.frame.maxX <= width)
             #expect(abs(keyPart.frame.midY - labelPart.frame.midY) < 2)
         }
+    }
+
+    @Test("Direction A header rail (32pt), pinned Task Summary card, recessed keycaps, middle path, and grouped diff render cleanly")
+    func directionASummaryAndDiffDraw() async throws {
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let nodes: [Node] = [
+            Node(id: "header", parentID: "", kind: .header, line: 0xFFFFFFF0, flags: 0, fields: [
+                Field(role: .title, state: 0, action: 0, firstByte: 0, lastByte: 14, text: "*minga-review*")
+            ]),
+            Node(id: "actions", parentID: "", kind: .actions, line: 0xFFFFFFF1, flags: 0, fields: [
+                Field(role: .keepKey, state: 0, action: 4, firstByte: 0, lastByte: 1, text: "y"),
+                Field(role: .action, state: 0, action: 4, firstByte: 1, lastByte: 6, text: " Keep"),
+                Field(role: .rejectKey, state: 0, action: 4, firstByte: 6, lastByte: 7, text: "n"),
+                Field(role: .action, state: 0, action: 4, firstByte: 7, lastByte: 14, text: " Reject"),
+                Field(role: .key, state: 0, action: 4, firstByte: 14, lastByte: 15, text: "="),
+                Field(role: .action, state: 0, action: 4, firstByte: 15, lastByte: 25, text: " Hide diff"),
+                Field(role: .key, state: 0, action: 3, firstByte: 25, lastByte: 26, text: "Y"),
+                Field(role: .action, state: 0, action: 3, firstByte: 26, lastByte: 35, text: " Keep all"),
+                Field(role: .key, state: 0, action: 3, firstByte: 35, lastByte: 36, text: "q"),
+                Field(role: .action, state: 0, action: 3, firstByte: 36, lastByte: 42, text: " Close")
+            ]),
+            Node(id: "task", parentID: "", kind: .task, line: 0xFFFFFFF3, flags: 0, fields: [
+                Field(role: .state, state: 1, action: 0, firstByte: 0, lastByte: 2, text: "✓ "),
+                Field(role: .title, state: 0, action: 0, firstByte: 2, lastByte: 26, text: "Clarify plan limit error")
+            ]),
+            Node(id: "summary", parentID: "task", kind: .summary, line: 0xFFFFFFF4, flags: 0, fields: [
+                Field(role: .meta, state: 0, action: 0, firstByte: 0, lastByte: 25, text: "  Done just now · 2 files"),
+                Field(role: .addition, state: 0, action: 0, firstByte: 25, lastByte: 28, text: "+12"),
+                Field(role: .removal, state: 0, action: 0, firstByte: 28, lastByte: 31, text: " −4"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 31, lastByte: 52, text: " · 1 of 3 changes kept"),
+                Field(role: .meta, state: 0, action: 0, firstByte: 52, lastByte: 65, text: " · 1 rejected")
+            ]),
+            Node(id: "sec:unrev", parentID: "task", kind: .section, line: 0, flags: 0, fields: [
+                Field(role: .section, state: 0, action: 0, firstByte: 0, lastByte: 22, text: "Unreviewed · 1 change")
+            ]),
+            Node(id: "file:a", parentID: "sec:unrev", kind: .file, line: 1, flags: 1, fields: [
+                Field(role: .connector, state: 0, action: 2, firstByte: 0, lastByte: 3, text: "└─ "),
+                Field(role: .file, state: 0, action: 1, firstByte: 3, lastByte: 38, text: "lib/minga_editor/agent/very_long_file.ex")
+            ]),
+            Node(id: "change:a", parentID: "file:a", kind: .change, line: 2, flags: 0, fields: [
+                Field(role: .position, state: 0, action: 1, firstByte: 0, lastByte: 5, text: "L42: "),
+                Field(role: .meta, state: 0, action: 1, firstByte: 5, lastByte: 24, text: "replaced 1 line with 2")
+            ]),
+            Node(id: "diff:0", parentID: "change:a", kind: .diff, line: 3, flags: 0, fields: [
+                Field(role: .removed, state: 0, action: 0, firstByte: 0, lastByte: 2, text: "- "),
+                Field(role: .diffCode, state: 0, action: 0, firstByte: 2, lastByte: 12, text: "old_line()")
+            ]),
+            Node(id: "diff:1", parentID: "change:a", kind: .diff, line: 4, flags: 0, fields: [
+                Field(role: .added, state: 0, action: 0, firstByte: 0, lastByte: 2, text: "+ "),
+                Field(role: .diffCode, state: 0, action: 0, firstByte: 2, lastByte: 12, text: "new_line()")
+            ])
+        ]
+
+        let doc = try #require(Wire.TaskReviewDocument(update: .init(windowID: 7, generation: 1, offer: 55,
+            selectedLine: 2, closedGroups: [], replaceNodes: true, nodes: nodes), previous: nil))
+        #expect(doc.pinned.map(\.kind) == [.header, .actions, .task, .summary])
+
+        let texts = [
+            "Unreviewed · 1 change",
+            "└─ lib/minga_editor/agent/very_long_file.ex",
+            "L42: replaced 1 line with 2",
+            "- old_line()",
+            "+ new_line()"
+        ]
+        let state = TaskReviewPaneState()
+        let pane = TaskReviewPane(document: doc, content: try windowContent(anchor: 0, resident: true, texts: texts))
+        state.publish([pane])
+        var sent: [TaskReviewPaneView.Action] = []
+        let host = NSHostingView(rootView: TaskReviewPaneView(pane: pane, state: state, focused: true, theme: ThemeColors()) {
+            sent.append($0)
+        })
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+
+        let header = try #require(recorder.frames.first { $0.name == "pane.header" }).frame
+        #expect(header.height == PaneHeaderMetrics.height)
+        let title = try #require(recorder.frames.first { $0.name == "pane.header.title" })
+        #expect(title.text == "Review")
+        let taskTitle = try #require(recorder.frames.first { $0.name == "review.taskTitle" })
+        #expect(taskTitle.text == "Clarify plan limit error")
+        #expect(recorder.frames.contains { $0.name == "review.hintKey" && $0.text == "q" })
+        #expect(recorder.frames.contains { $0.name == "review.diff" && $0.text == "new_line()" })
+        _ = sent
     }
 
     private struct MountedReview: View {

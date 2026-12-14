@@ -1497,13 +1497,17 @@ exits = [
   { key = "n", click = "Reject", to = "minga.review.buffer" },
   { key = "=", click = "Diff", to = "minga.review.diff_inline" },
   { key = "Y", click = "Keep all", to = "minga.review.keep_all.confirm" },
-  { key = "]h / [h", click = "change row", to = "minga.review.buffer", note = "Selects a change without leaving review." },
+  { key = "j / k", click = "tree row", to = "minga.review.buffer", note = "Steps through selectable tree rows without leaving review." },
+  { key = "]h / [h", click = "change row", to = "minga.review.buffer", note = "Jumps between pending hunks without leaving review." },
   { key = "]h", click = "native modeline change chip", to = "minga.review.buffer", note = "Advances from the presented selection, wrapping as the Review key does." },
+  { key = "E", click = "··· › Expand all files", to = "minga.review.buffer" },
+  { key = "C", click = "··· › Collapse settled", to = "minga.review.buffer" },
+  { key = "N", click = "··· › Reject remaining", to = "minga.reject_all.confirm" },
   { key = "↩", click = "Go to", to = "minga.review.in_file" },
   { key = "q", click = "Close", to = "edit.plain" },
   { key = "q (while Minga works here)", click = "", to = "edit.working" },
 ]
-notes = "After the last change is decided, the buffer needs a defined end state: see minga.review.all_decided. In narrow TUI splits, ? More reveals all the offered Review keys and labels without moving the selected change."
+notes = "Direction A macOS sidebar pins the 32 pt Review header rail, Task Summary card, and decision pill bar above the ADR-0001 fitted tree body and omits the In a file footer. After the last change is decided, the buffer needs a defined end state: see minga.review.all_decided. In narrow TUI splits, ? More reveals all the offered Review keys and labels without moving the selected change."
 
 [[scenario]]
 id = "minga.review.in_file"
@@ -3311,7 +3315,7 @@ exits = [
   { key = "=", click = "Hide diff", to = "minga.review.buffer" },
   { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Hide diff is the pointer action for dismissing the inline preview" },
 ]
-notes = "The Review boards fix the split and selected row; docs/design/keys.md specifies = toggles the inline diff and Esc dismisses it. Task Review expands the diff inline. In narrow TUI splits, ? More reveals the full Hide diff hint and other offered actions without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
+notes = "The Review boards fix the split and selected row; docs/design/keys.md specifies = toggles the inline diff and Esc dismisses it. Task Review expands the syntax-tinted diff lines inside a single recessed container with a bottom-edge horizontal scrollbar on macOS. In narrow TUI splits, ? More reveals the full Hide diff hint and other offered actions without moving the selected change. The Act menu shows a focused preview over the file; Esc closes it and returns to the same pending change."
 
 [[scenario]]
 id = "files.file_list"

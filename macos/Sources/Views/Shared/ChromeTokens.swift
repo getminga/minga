@@ -248,3 +248,49 @@ public enum ConversationMetrics {
         max(0, lineHeight - (font.ascender - font.descender + font.leading))
     }
 }
+
+/// Direction A Review sidebar metrics (#5628).
+public enum TaskReviewMetrics {
+    /// 16pt: horizontal inset for the 32pt Review header rail.
+    public static let headerPaddingH: CGFloat = PaneHeaderMetrics.railPaddingH
+    /// 12pt: horizontal outer inset around the Task Summary card and Decision Pill Bar.
+    public static let cardOuterMarginH: CGFloat = Spacing.lg
+    /// 10pt: top inset above the Task Summary card.
+    public static let cardOuterMarginTop: CGFloat = Spacing.md + Spacing.hairline
+    /// 12pt: inner horizontal padding inside the Task Summary card.
+    public static let cardPaddingH: CGFloat = Spacing.lg
+    /// 10pt: inner vertical padding inside the Task Summary card.
+    public static let cardPaddingV: CGFloat = Spacing.md + Spacing.hairline
+    /// 8pt: corner radius of the recessed Task Summary card.
+    public static let cardRadius: CGFloat = Radius.lg
+    /// 3pt: slim segmented progress bar height.
+    public static let progressBarHeight: CGFloat = 3
+    /// 25pt: height of clickable decision pills in the pinned action bar.
+    public static let pillHeight: CGFloat = 25
+    /// 8pt: horizontal inner padding of decision pills.
+    public static let pillPaddingH: CGFloat = Spacing.md
+    /// 6pt: gap between decision pills.
+    public static let pillGap: CGFloat = Spacing.sm
+    /// 22pt: hit size for the `···` overflow menu button in the header rail.
+    public static let overflowButtonSize: CGFloat = 22
+    /// 17pt: minimum width of a recessed monospaced shortcut keycap.
+    public static let keycapMinWidth: CGFloat = 17
+    /// 16pt: height of a recessed monospaced shortcut keycap.
+    public static let keycapHeight: CGFloat = 16
+    /// 4pt: horizontal padding inside a recessed keycap.
+    public static let keycapPaddingH: CGFloat = Spacing.xs
+    /// 4pt: corner radius of a recessed keycap.
+    public static let keycapRadius: CGFloat = Radius.sm
+    /// 5pt: pending dot diameter on unreviewed hunk rows.
+    public static let pendingDotSize: CGFloat = PaneHeaderMetrics.modifiedDotSize
+    /// 32pt: leading indent for hunk rows beneath a file row.
+    public static let hunkLeading: CGFloat = Spacing.section
+    /// 6pt: corner radius of the recessed inline diff container.
+    public static let diffContainerRadius: CGFloat = Radius.md
+    /// 20pt: height of one diff line inside the grouped horizontal scroll box (N*20 + 8 <= N*28).
+    public static let diffLineHeight: CGFloat = 20
+    /// 10pt: outer margin below the Decision Pill Bar before the pinned bottom hairline.
+    public static let pillBarMarginBottom: CGFloat = Spacing.md + Spacing.hairline
+    /// 172pt: conservative pinned-top height fallback before the first geometry measurement pass.
+    public static let estimatedPinnedHeight: CGFloat = 172
+}

@@ -2735,8 +2735,33 @@ defmodule Minga.Test.Storyboard.Session do
   @spec review_text(MingaEditor.State.t()) :: String.t() | nil
   defp review_text(state) do
     case TaskReviewWorkflow.focused(state) do
-      {_, {buffer, _, _}} -> Buffer.content(buffer)
-      nil -> nil
+      {_, {buffer, _, _}} ->
+        body = Buffer.content(buffer)
+
+        case TaskReviewWorkflow.document(state.workspace) do
+          {_, ^buffer, _, view, _, _} ->
+            pinned_summary =
+              view.chrome_by_line
+              |> Enum.sort_by(&elem(&1, 0))
+              |> Enum.flat_map(fn
+                {_line, %{kind: kind, fields: fields}} when kind in [:task, :summary] ->
+                  [Enum.map_join(fields, & &1.text)]
+
+                _ ->
+                  []
+              end)
+
+            case pinned_summary do
+              [] -> body
+              lines -> Enum.join(lines, "\n") <> "\n" <> body
+            end
+
+          _ ->
+            body
+        end
+
+      nil ->
+        nil
     end
   end
 

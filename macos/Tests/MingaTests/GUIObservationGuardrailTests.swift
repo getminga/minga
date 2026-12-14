@@ -112,7 +112,6 @@ struct GUIObservationGuardrailTests {
     /// No enclosing pane or generic generation-driven identity is exempt.
     private static let reviewActionIdentities: [String: Int] = [
         ".id(ReviewActionIdentity(generation: document.generation, offer: document.offer, node: node.id, index: index))": 2,
-        ".id(ReviewActionIdentity(generation: document.generation, offer: document.offer, node: group.id, index: index))": 1,
         ".id(ReviewDrawIdentity(generation: document.generation, offer: document.offer))": 1
     ]
 

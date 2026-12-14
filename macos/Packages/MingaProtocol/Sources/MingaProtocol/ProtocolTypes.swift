@@ -756,7 +756,7 @@ public enum Wire {
             public let fields: [Field]
             public var expandable: Bool { flags & 1 != 0 }
             public var newFile: Bool { flags & 2 != 0 }
-            public var pinned: Bool { kind == .header || kind == .actions }
+            public var pinned: Bool { line >= 0xFFFFFFF0 }
             public init(id: String, parentID: String, kind: Kind, line: UInt32, flags: UInt8, fields: [Field]) {
                 self.id = id; self.parentID = parentID; self.kind = kind
                 self.line = line; self.flags = flags; self.fields = fields

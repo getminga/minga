@@ -301,7 +301,8 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
     send_review_decision(ctx, "y")
     assert ^review = await_review(ctx, :decide)
-    assert Buffer.content(review) =~ "Nothing left to decide."
+    assert Buffer.content(review) =~ "Kept · 1 change"
+    refute Buffer.content(review) =~ "Unreviewed"
 
     send_keys_sync(ctx, "<CR>")
 
@@ -801,7 +802,12 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     assert review_state.task == id
     assert Buffer.content(review) =~ "L3:1 replaced"
     assert Buffer.content(review) =~ "Rejected · 1 change"
-    assert Buffer.content(review) =~ "1 file · +2 −2"
+
+    {_id, ^review, _, restored_view, _, _} =
+      TaskReviewWorkflow.document(editor_state(restored).workspace)
+
+    summary_node = Enum.find(restored_view.nodes, &(&1.kind == :summary))
+    assert Enum.map_join(summary_node.fields, & &1.text) =~ "1 file · +2 −2"
     refute Buffer.content(review) =~ "FIRST"
 
     jumped = send_keys_sync(restored, "<CR>")
@@ -870,7 +876,9 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
       end)
 
     assert Buffer.content(review) =~ "new.ex  new · 1"
-    assert Buffer.content(review) =~ "+1 −0"
+    {^id, ^review, _, view, _, _} = TaskReviewWorkflow.document(active.workspace)
+    summary_node = Enum.find(view.nodes, &(&1.kind == :summary))
+    assert Enum.map_join(summary_node.fields, & &1.text) =~ "+1 −0"
     assert active.workspace.windows.active == id
     assert active.workspace.windows.tree == empty.workspace.windows.tree
     assert Layout.compute(active).window_layouts[id].total == sidebar
