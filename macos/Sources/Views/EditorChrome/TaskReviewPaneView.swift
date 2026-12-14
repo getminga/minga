@@ -59,7 +59,7 @@ public struct TaskReviewPaneView: View {
                         }
                     }
                 }
-                .background(theme.editorFg.opacity(OutputDrawerFill.header))
+                .background(theme.editorFg.opacity(ListDrawerFill.header))
                 .anatomyPart("review.header")
 
                 ForEach(rows) { bodyRow in
