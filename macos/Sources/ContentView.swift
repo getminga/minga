@@ -1006,7 +1006,6 @@ public struct ContentView<EditorSurface: View>: View {
                     SplitPaneHeaderView(
                         kind: .file(entry.fileIdentity, icon: entry.fileIcon, reviewSource: entry.reviewSource),
                         focused: entry.fileIdentity.isFocused,
-                        hasTopHorizontalDivider: geometry.hasTopHorizontalDivider(for: entry.totalRect),
                         accessibilityID: "minga.pane-header.\(entry.id).\(entry.generation)",
                         onFocus: {
                             encoder?.send(.focusWindow(windowID: entry.id, generation: entry.generation))
@@ -1036,7 +1035,6 @@ public struct ContentView<EditorSurface: View>: View {
                     SplitPaneHeaderView(
                         kind: .agent(status: input.agentChatState.status, title: input.agentChatState.title),
                         focused: input.agentChatState.paneLabel == .focused,
-                        hasTopHorizontalDivider: geometry.hasTopHorizontalDivider(for: rect),
                         accessibilityID: "minga.agent-pane-header",
                         onFocus: {
                             if let target = input.agentChatState.paneTarget {

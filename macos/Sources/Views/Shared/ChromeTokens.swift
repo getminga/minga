@@ -85,26 +85,25 @@ nonisolated public enum Radius {
 }
 
 /// Empty state: every empty list and every notice with actions (docs/design/anatomy.md, "Empty state").
-/// Split pane header rail (#5571, ADR-0009): one 32 pt recessed chrome rail shared by file and agent split panes.
-/// The focused pane lifts to `surface` (`editorBg`) with 8 pt top corners, 4 pt top/side inset inside the rail,
-/// and an open seamless bottom edge into the canvas; unfocused panes stay recessed on `surfaceBar` with a 1 pt
-/// bottom hairline divider. Both share one 16 pt leading edge (`tabOuterInset + tabInnerPaddingH == railPaddingH`).
+/// Split pane header rail (#5571, ADR-0009): one 32 pt flat Xcode-style Jump Bar shared by file and session split panes.
+/// Focused panes sit on a slightly brighter intermediate shade between `surfaceBar` and `surface` (`editorBg`) with
+/// a 2 pt bottom focus accent underline; unfocused panes stay on `surfaceBar` with a 1 pt bottom hairline divider.
 nonisolated public enum PaneHeaderMetrics {
     public static let height: CGFloat = Spacing.section
-    public static let tabCornerRadius: CGFloat = Radius.lg
-    public static let tabOuterInset: CGFloat = Spacing.xs
-    public static let tabInnerPaddingH: CGFloat = Spacing.lg
     public static let railPaddingH: CGFloat = Spacing.xl
-    public static let iconSlotSize: CGFloat = Spacing.panel
     public static let iconSize: CGFloat = Typography.Step.title.rawValue
+    public static let breadcrumbIconSize: CGFloat = Typography.Step.body.rawValue
+    public static let breadcrumbChevronSize: CGFloat = Typography.Step.caption.rawValue
+    public static let breadcrumbGap: CGFloat = Spacing.xs
     public static let iconToTitleGap: CGFloat = Spacing.md
-    public static let titleToSecondaryGap: CGFloat = Spacing.xl
     public static let secondaryToMetaGap: CGFloat = Spacing.md
-    public static let modifiedDotSize: CGFloat = Spacing.sm
+    public static let modifiedDotSize: CGFloat = 5
     public static let hairlineHeight: CGFloat = Spacing.pixel
-    public static let dividerTopClearance: CGFloat = Spacing.xs
+    public static let focusUnderlineHeight: CGFloat = Spacing.hairline
+    public static let focusedSurfaceBarTintOpacity = 0.60
     public static let unfocusedReviewOpacity = 0.75
-    public static let unfocusedHairlineOpacity = 0.45
+    public static let unfocusedHairlineOpacity = 0.35
+    public static let breadcrumbChevronOpacity = 0.55
 }
 
 public enum EmptyStateMetrics {

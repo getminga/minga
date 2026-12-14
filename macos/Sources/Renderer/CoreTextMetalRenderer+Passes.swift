@@ -1092,32 +1092,10 @@ extension CoreTextMetalRenderer {
         if metadata.splitBorderColor != 0 {
             let sepColor = colorFromU24(metadata.splitBorderColor, default: SIMD3<Float>(0.3, 0.3, 0.3))
 
-            // Vertical separators: 1px-wide lines spanning startRow..endRow. Any separator beside a split header
-            // starts below its 32 pt top rail so the shared chrome rail stays visually continuous.
+            // Vertical separators: 1px-wide lines spanning startRow..endRow cleanly through the 32 pt Jump Bar
+            // so the vertical divider intersects the header's bottom hairline in an unbroken "+".
             for vert in metadata.verticalSeparators {
-                let adjacentHeader = surfaces.first { surface in
-                    surface.content.fileIdentity?.showsLabel == true &&
-                    surface.paneGeometry.totalRect.row == vert.startRow &&
-                    (surface.paneGeometry.totalRect.col &+ surface.paneGeometry.totalRect.width == vert.col ||
-                     surface.paneGeometry.totalRect.col == vert.col &+ 1)
-                }
-                let defaultSepY = Float(vert.startRow) * displayCellH * scale
-                let sepY: Float
-                if let headerSurface = adjacentHeader {
-                    let boundsPt = CoreTextMetalRenderer.paneContentBoundsPt(
-                        surface: headerSurface,
-                        frameCols: frameState.cols,
-                        frameRows: frameState.rows,
-                        metadata: metadata,
-                        cellW: cellW,
-                        displayCellH: displayCellH,
-                        viewportSizePx: sourceClipExtentPx,
-                        scale: scale
-                    )
-                    sepY = max(defaultSepY, Float(boundsPt.contentFrame.minY) * scale)
-                } else {
-                    sepY = defaultSepY
-                }
+                let sepY = Float(vert.startRow) * displayCellH * scale
                 let sepX = Float(vert.col) * cellW * scale
                 let sepBottomY = Float(vert.endRow &+ 1) * displayCellH * scale
                 let sepH = max(0, sepBottomY - sepY)
@@ -1135,9 +1113,9 @@ extension CoreTextMetalRenderer {
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
             }
 
-            // Horizontal separators: 1px-high line.
+            // Horizontal separators: 1px-high line positioned flush above splitY so SwiftUI split headers starting at splitY never clip it.
             for horiz in metadata.horizontalSeparators {
-                let hY = Float(horiz.row) * displayCellH * scale + (displayCellH * scale * 0.5) - 0.5
+                let hY = Float(horiz.row) * displayCellH * scale + (displayCellH * scale * 0.5) - 1.0
                 let hX = Float(horiz.col) * cellW * scale
                 let hW = Float(horiz.width) * cellW * scale
 

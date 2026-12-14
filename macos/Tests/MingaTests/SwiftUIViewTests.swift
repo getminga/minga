@@ -2217,7 +2217,7 @@ struct AgentToolOutcomeViewTests {
         #expect(body.findAll(ViewType.ProgressView.self).isEmpty)
     }
 
-    @Test("The conversation's label names Minga and its goal, with the state mark, and only beside another window")
+    @Test("The conversation's label names Session and its goal, with the state mark, and only beside another window")
     func paneLabelNamesTheConversation() throws {
         let state = AgentChatState(status: .thinking, model: "test")
         state.setTitle("Make the retry delay back off")
@@ -2227,9 +2227,9 @@ struct AgentToolOutcomeViewTests {
             focused: state.paneLabel == .focused
         ).environment(\.themeColors, ThemeColors()).inspect()
         let strings = label.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(strings.contains("Minga"))
+        #expect(strings.contains("Session"))
         #expect(strings.contains("Make the retry delay back off"))
-        #expect(strings.firstIndex(of: "Minga")! < strings.firstIndex(of: "Make the retry delay back off")!)
+        #expect(strings.firstIndex(of: "Session")! < strings.firstIndex(of: "Make the retry delay back off")!)
         #expect(label.findAll(StateMark.self).count == 1)
         #expect(label.findAll(ViewType.Button.self).isEmpty, "a label is a name, not a row of controls")
     }

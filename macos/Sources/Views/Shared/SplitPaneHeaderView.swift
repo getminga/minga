@@ -1,51 +1,59 @@
 import MingaProtocol
 import SwiftUI
 
-/// Shared 32 pt chrome rail header rendered above split file and agent conversation panes (#5571, ADR-0009).
-/// Single-pane windows show no header at all. When split, the focused pane lifts onto an `editorBg` (`surface`)
-/// tab with 8 pt top corners, 4 pt top/side inset inside the recessed `surfaceBar` rail, and a seamless open
-/// bottom edge into the pane body. Unfocused panes stay recessed in the rail with muted regular text and a
-/// 1 pt bottom hairline divider.
+/// Flat 32 pt Xcode-style Jump Bar shared by file and session split panes (#5571, ADR-0009).
+///
+/// Unfocused panes rest on `surfaceBar` with a 1 pt bottom hairline divider. Focused panes step up
+/// to a slightly brighter intermediate dark shade between `surfaceBar` and `surface` (`editorBg`),
+/// anchored by a crisp 2 pt bottom focus underline (`accent` for file panes, `minga` for session panes).
 public struct SplitPaneHeaderView: View {
-    public enum Kind: Equatable, Sendable {
+    public enum Kind: Sendable {
         case file(GUIFileIdentity, icon: GUIFileIcon?, reviewSource: GUIReviewSource?)
         case agent(status: AgentStatus, title: String)
     }
 
     public let kind: Kind
     public let focused: Bool
-    public let hasTopHorizontalDivider: Bool
     public let accessibilityID: String
     public let onFocus: (() -> Void)?
 
     @Environment(\.themeColors) private var theme
 
-    private let nerdFont = "Symbols Nerd Font Mono"
-
     public init(
         kind: Kind,
         focused: Bool,
-        hasTopHorizontalDivider: Bool = false,
         accessibilityID: String = "split-pane-header",
         onFocus: (() -> Void)? = nil
     ) {
         self.kind = kind
         self.focused = focused
-        self.hasTopHorizontalDivider = hasTopHorizontalDivider
         self.accessibilityID = accessibilityID
         self.onFocus = onFocus
     }
 
     public var body: some View {
-        ZStack(alignment: .topLeading) {
-            visualRail
+        ZStack(alignment: .leading) {
+            railBackground
                 .allowsHitTesting(false)
-                .accessibilityHidden(true)
 
-            interactiveSurface
+            headerContent
+                .padding(.horizontal, PaneHeaderMetrics.railPaddingH)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(height: PaneHeaderMetrics.height)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !focused {
+                onFocus?()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(focused ? "Active pane" : "")
+        .accessibilityAddTraits(focused ? .isSelected : [])
+        .accessibilityIdentifier(accessibilityID)
         .anatomyPart("pane.header")
         .background {
             if case .agent = kind {
@@ -57,131 +65,76 @@ public struct SplitPaneHeaderView: View {
         }
     }
 
-    private var visualRail: some View {
-        ZStack(alignment: .bottomLeading) {
-            theme.roleColor(.surfaceBar)
+    @ViewBuilder
+    private var railBackground: some View {
+        ZStack(alignment: .bottom) {
+            ZStack {
+                if focused {
+                    theme.roleColor(.surface)
+                    theme.roleColor(.surfaceBar).opacity(PaneHeaderMetrics.focusedSurfaceBarTintOpacity)
+                } else {
+                    theme.roleColor(.surfaceBar)
+                }
+            }
+
+            Rectangle()
+                .fill(theme.roleColor(.border).opacity(PaneHeaderMetrics.unfocusedHairlineOpacity))
+                .frame(height: PaneHeaderMetrics.hairlineHeight)
+                .accessibilityIdentifier("pane.header.hairline")
 
             if focused {
-                tabBackground
-            } else {
                 Rectangle()
-                    .fill(theme.roleColor(.border).opacity(PaneHeaderMetrics.unfocusedHairlineOpacity))
-                    .frame(height: PaneHeaderMetrics.hairlineHeight)
+                    .fill(focusAccentColor)
+                    .frame(height: PaneHeaderMetrics.focusUnderlineHeight)
+                    .accessibilityIdentifier("pane.header.focus-underline")
             }
-
-            contentRow
-                .padding(.top, focused ? PaneHeaderMetrics.tabOuterInset : 0)
-                .padding(.horizontal, PaneHeaderMetrics.railPaddingH)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
     }
 
-    private var tabBackground: some View {
-        UnevenRoundedRectangle(
-            topLeadingRadius: PaneHeaderMetrics.tabCornerRadius,
-            bottomLeadingRadius: 0,
-            bottomTrailingRadius: 0,
-            topTrailingRadius: PaneHeaderMetrics.tabCornerRadius,
-            style: .continuous
-        )
-        .fill(theme.roleColor(.surface))
-        .padding(.top, PaneHeaderMetrics.tabOuterInset)
-        .padding(.horizontal, PaneHeaderMetrics.tabOuterInset)
+    private var focusAccentColor: Color {
+        switch kind {
+        case .file:
+            return theme.accent
+        case .agent:
+            return theme.roleColor(.minga)
+        }
     }
 
-    private var contentRow: some View {
-        HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
-            leadingIcon
-                .frame(width: PaneHeaderMetrics.iconSlotSize, height: PaneHeaderMetrics.iconSlotSize)
-                .anatomyPart("pane.header.icon")
+    @ViewBuilder
+    private var headerContent: some View {
+        switch kind {
+        case let .file(identity, icon, reviewSource):
+            fileContent(identity: identity, icon: icon, reviewSource: reviewSource)
+        case let .agent(status, title):
+            agentContent(status: status, title: title)
+        }
+    }
 
-            primaryTitle
+    // MARK: - File Breadcrumbs
 
-            if case .file(let identity, _, _) = kind, identity.isModified {
-                Circle()
-                    .fill(theme.roleColor(focused ? .warning : .textMuted))
-                    .frame(width: PaneHeaderMetrics.modifiedDotSize, height: PaneHeaderMetrics.modifiedDotSize)
+    @ViewBuilder
+    private func fileContent(
+        identity: GUIFileIdentity,
+        icon: GUIFileIcon?,
+        reviewSource: GUIReviewSource?
+    ) -> some View {
+        let folders = Self.fileFolderSegments(for: identity)
+        HStack(spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                if !folders.isEmpty {
+                    breadcrumbRow(folders: folders, identity: identity, icon: icon, truncateLeaf: false)
+                }
+                if folders.count >= 3 {
+                    compressedMiddleBreadcrumbRow(first: folders.first!, last: folders.last!, identity: identity, icon: icon)
+                }
+                if folders.count >= 2 {
+                    tightBreadcrumbRow(lastFolder: folders.last!, identity: identity, icon: icon)
+                }
+                fileLeafView(identity: identity, icon: icon, truncate: true, tagIcon: true)
             }
-
-            secondaryContext
-
             Spacer(minLength: 0)
-        }
-    }
-
-    @ViewBuilder
-    private var leadingIcon: some View {
-        switch kind {
-        case .file(_, let icon, _):
-            if let icon, !icon.icon.isEmpty {
-                Text(icon.icon)
-                    .font(.custom(nerdFont, size: PaneHeaderMetrics.iconSize))
-                    .foregroundStyle(focused ? rgbColor(icon.color) : theme.roleColor(.textMuted))
-                    .lineLimit(1)
-            } else {
-                Image(systemName: "doc.text")
-                    .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
-                    .foregroundStyle(theme.roleColor(focused ? .text : .textMuted))
-            }
-
-        case .agent(let status, _):
-            if let spineState = status.spineState {
-                StateMark(state: spineState)
-                    .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
-            } else {
-                Image(systemName: "sparkles")
-                    .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
-                    .foregroundStyle(theme.roleColor(focused ? .minga : .textMuted))
-            }
-        }
-    }
-
-    private var primaryTitle: some View {
-        Text(primaryLabelText)
-            .font(Typography.font(.emphasis, weight: focused ? .semibold : .regular))
-            .foregroundStyle(theme.roleColor(focused ? .text : .textMuted))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .layoutPriority(1)
-            .anatomyPart("pane.header.title")
-    }
-
-    @ViewBuilder
-    private var secondaryContext: some View {
-        switch kind {
-        case .file(let identity, _, let reviewSource):
-            HStack(spacing: PaneHeaderMetrics.secondaryToMetaGap) {
-                if !identity.displayDirectory.isEmpty || !identity.qualifier.isEmpty {
-                    fileDirectoryView(identity: identity, hasReviewSource: reviewSource != nil)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.roleColor(.textMuted))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                if let reviewSource {
-                    reviewSourceView(reviewSource)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(
-                            focused
-                                ? theme.roleColor(.minga)
-                                : theme.roleColor(.minga).opacity(PaneHeaderMetrics.unfocusedReviewOpacity)
-                        )
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-            .padding(.leading, PaneHeaderMetrics.secondaryToMetaGap)
-            .anatomyPart("pane.header.meta")
-
-        case .agent(_, let title):
-            if !title.isEmpty {
-                Text(title)
-                    .font(Typography.font(.body))
-                    .foregroundStyle(theme.roleColor(.textMuted))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(title)
+            if let reviewSource {
+                reviewSourceView(reviewSource)
                     .padding(.leading, PaneHeaderMetrics.secondaryToMetaGap)
                     .anatomyPart("pane.header.meta")
             }
@@ -189,72 +142,227 @@ public struct SplitPaneHeaderView: View {
     }
 
     @ViewBuilder
-    private func fileDirectoryView(identity: GUIFileIdentity, hasReviewSource: Bool) -> some View {
-        let primary = identity.displayDirectory
-        let qualifier = identity.qualifier
-        if hasReviewSource {
-            ViewThatFits(in: .horizontal) {
-                if !primary.isEmpty {
-                    Text(primary).fixedSize()
+    private func breadcrumbRow(
+        folders: [String],
+        identity: GUIFileIdentity,
+        icon: GUIFileIcon?,
+        truncateLeaf: Bool
+    ) -> some View {
+        HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+            folderIconView
+                .anatomyPart("pane.header.icon")
+            ForEach(Array(folders.enumerated()), id: \.offset) { index, segment in
+                if index > 0 {
+                    breadcrumbChevron
                 }
-                if !qualifier.isEmpty && qualifier != primary {
-                    Text(qualifier).fixedSize()
-                }
-                EmptyView()
+                breadcrumbSegmentText(segment)
             }
-        } else if !qualifier.isEmpty && qualifier != primary && !primary.isEmpty {
-            ViewThatFits(in: .horizontal) {
-                Text(primary).fixedSize()
-                Text(qualifier).fixedSize()
-                Text(qualifier)
+            breadcrumbChevron
+            fileLeafView(identity: identity, icon: icon, truncate: truncateLeaf, tagIcon: false)
+        }
+    }
+
+    @ViewBuilder
+    private func compressedMiddleBreadcrumbRow(
+        first: String,
+        last: String,
+        identity: GUIFileIdentity,
+        icon: GUIFileIcon?
+    ) -> some View {
+        HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+            folderIconView
+                .anatomyPart("pane.header.icon")
+            breadcrumbSegmentText(first)
+            breadcrumbChevron
+            breadcrumbSegmentText("…")
+            breadcrumbChevron
+            breadcrumbSegmentText(last)
+            breadcrumbChevron
+            fileLeafView(identity: identity, icon: icon, truncate: false, tagIcon: false)
+        }
+    }
+
+    @ViewBuilder
+    private func tightBreadcrumbRow(
+        lastFolder: String,
+        identity: GUIFileIdentity,
+        icon: GUIFileIcon?
+    ) -> some View {
+        HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+            breadcrumbSegmentText("…")
+            breadcrumbChevron
+            folderIconView
+                .anatomyPart("pane.header.icon")
+            breadcrumbSegmentText(lastFolder)
+            breadcrumbChevron
+            fileLeafView(identity: identity, icon: icon, truncate: false, tagIcon: false)
+        }
+    }
+
+    @ViewBuilder
+    private func fileLeafView(
+        identity: GUIFileIdentity,
+        icon: GUIFileIcon?,
+        truncate: Bool,
+        tagIcon: Bool
+    ) -> some View {
+        HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
+            if tagIcon {
+                fileIconView(icon: icon)
+                    .anatomyPart("pane.header.icon")
+            } else {
+                fileIconView(icon: icon)
             }
+            leafTitleText(identity.basename, truncate: truncate, truncationMode: .middle)
+                .anatomyPart("pane.header.title")
+            if identity.isModified {
+                Circle()
+                    .fill(focused ? theme.roleColor(.warning) : theme.roleColor(.textMuted))
+                    .frame(width: PaneHeaderMetrics.modifiedDotSize, height: PaneHeaderMetrics.modifiedDotSize)
+            }
+        }
+    }
+
+    private var folderIconView: some View {
+        Image(systemName: "folder")
+            .font(.system(size: PaneHeaderMetrics.breadcrumbIconSize, weight: .regular))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
+    }
+
+    private var breadcrumbChevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: PaneHeaderMetrics.breadcrumbChevronSize, weight: .semibold))
+            .foregroundStyle(theme.roleColor(.textMuted).opacity(PaneHeaderMetrics.breadcrumbChevronOpacity))
+    }
+
+    private func breadcrumbSegmentText(_ segment: String) -> some View {
+        Text(segment)
+            .font(.system(size: PaneHeaderMetrics.breadcrumbIconSize, weight: .regular))
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func leafTitleText(
+        _ title: String,
+        truncate: Bool,
+        truncationMode: Text.TruncationMode
+    ) -> some View {
+        Text(title)
+            .font(.system(size: Typography.Step.emphasis.rawValue, weight: focused ? .semibold : .regular))
+            .foregroundStyle(focused ? theme.roleColor(.text) : theme.roleColor(.textMuted))
+            .lineLimit(1)
+            .truncationMode(truncationMode)
+            .fixedSize(horizontal: !truncate, vertical: false)
+    }
+
+    @ViewBuilder
+    private func fileIconView(icon: GUIFileIcon?) -> some View {
+        if let icon, !icon.icon.isEmpty {
+            let tint = focused && icon.color != 0
+                ? theme.rgbColor(icon.color)
+                : theme.roleColor(.textMuted)
+            Text(icon.icon)
+                .font(.custom("Symbols Nerd Font Mono", size: PaneHeaderMetrics.iconSize))
+                .foregroundStyle(tint)
+                .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
         } else {
-            Text(primary.isEmpty ? qualifier : primary)
+            Image(systemName: "doc.text")
+                .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
         }
     }
 
-    private func reviewSourceView(_ source: GUIReviewSource) -> some View {
+    @ViewBuilder
+    private func reviewSourceView(_ reviewSource: GUIReviewSource) -> some View {
+        let tint = focused
+            ? theme.roleColor(.minga)
+            : theme.roleColor(.minga).opacity(PaneHeaderMetrics.unfocusedReviewOpacity)
         ViewThatFits(in: .horizontal) {
-            Text("change \(source.ordinal) of \(source.total)")
-            Text("\(source.ordinal)/\(source.total)")
+            Text("change \(reviewSource.ordinal) of \(reviewSource.total)")
+                .font(.system(size: PaneHeaderMetrics.breadcrumbIconSize, weight: .medium))
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Text("\(reviewSource.ordinal)/\(reviewSource.total)")
+                .font(.system(size: PaneHeaderMetrics.breadcrumbIconSize, weight: .medium))
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
-    private var interactiveSurface: some View {
-        Color.clear
-            .contentShape(Rectangle())
-            .onTapGesture {
-                onFocus?()
+    // MARK: - Session Header
+
+    @ViewBuilder
+    private func agentContent(status: AgentStatus, title: String) -> some View {
+        let spineState = status.spineState
+        HStack(spacing: PaneHeaderMetrics.iconToTitleGap) {
+            Group {
+                if let spineState {
+                    StateMark(state: spineState)
+                        .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
+                } else {
+                    Image(systemName: "cpu")
+                        .font(.system(size: PaneHeaderMetrics.iconSize, weight: .regular))
+                        .foregroundStyle(focused ? theme.roleColor(.minga) : theme.roleColor(.textMuted))
+                        .frame(width: PaneHeaderMetrics.iconSize, height: PaneHeaderMetrics.iconSize)
+                }
             }
-            .padding(.top, hasTopHorizontalDivider ? PaneHeaderMetrics.dividerTopClearance : 0)
-            .accessibilityElement()
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(accessibilityLabelText)
-            .accessibilityValue(focused ? "Active pane" : "")
-            .accessibilityIdentifier(accessibilityID)
-    }
+            .anatomyPart("pane.header.icon")
 
-    private var primaryLabelText: String {
-        switch kind {
-        case .file(let identity, _, _): return identity.basename
-        case .agent: return "Minga"
+            if title.isEmpty {
+                leafTitleText("Session", truncate: true, truncationMode: .tail)
+                    .anatomyPart("pane.header.title")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: PaneHeaderMetrics.breadcrumbGap) {
+                        breadcrumbSegmentText("Session")
+                        breadcrumbChevron
+                        leafTitleText(title, truncate: false, truncationMode: .tail)
+                            .anatomyPart("pane.header.title")
+                    }
+                    leafTitleText(title, truncate: true, truncationMode: .tail)
+                        .anatomyPart("pane.header.title")
+                }
+            }
+
+            Spacer(minLength: 0)
         }
     }
 
-    private var accessibilityLabelText: String {
+    private var accessibilityLabel: String {
         switch kind {
-        case .file(let identity, _, _):
-            return identity.isModified ? "\(identity.accessibilityName), unsaved changes" : identity.accessibilityName
-        case .agent(_, let title):
-            return title.isEmpty ? "Minga" : "Minga, \(title)"
+        case let .file(identity, _, reviewSource):
+            var parts = [identity.basename]
+            if !identity.displayDirectory.isEmpty {
+                parts.append(identity.displayDirectory)
+            } else if !identity.qualifier.isEmpty {
+                parts.append(identity.qualifier)
+            }
+            if identity.isModified {
+                parts.append("unsaved changes")
+            }
+            if let reviewSource {
+                parts.append("change \(reviewSource.ordinal) of \(reviewSource.total)")
+            }
+            return parts.joined(separator: ", ")
+        case let .agent(_, title):
+            return title.isEmpty ? "Session" : "Session, \(title)"
         }
     }
 
-    private func rgbColor(_ rgb: UInt32) -> Color {
-        Color(
-            red: Double((rgb >> 16) & 0xFF) / 255.0,
-            green: Double((rgb >> 8) & 0xFF) / 255.0,
-            blue: Double(rgb & 0xFF) / 255.0
-        )
+    /// Splits a file's display directory into breadcrumb folder segments, falling back to `qualifier`.
+    nonisolated public static func fileFolderSegments(for identity: GUIFileIdentity) -> [String] {
+        let dirSegments = identity.displayDirectory
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+        if !dirSegments.isEmpty {
+            return dirSegments
+        }
+        let qualifier = identity.qualifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return qualifier.isEmpty ? [] : [qualifier]
     }
 }

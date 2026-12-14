@@ -486,7 +486,7 @@ struct WindowContentFrameMetricsTests {
         #expect(!geometry.hasTopHorizontalDivider(for: GUICellRect(row: 0, col: 0, width: 80, height: 11)))
     }
 
-    @Test("Split file pane headers expose basename, directory, and review position in SwiftUI")
+    @Test("Split file pane headers expose basename, progressive breadcrumbs, and review position in SwiftUI")
     @MainActor func splitFileHeaderContent() throws {
         let identity = GUIFileIdentity(basename: "project_search.ex", directory: "lib/ledger/search",
                                        isFocused: true, isModified: true, showsLabel: true)
@@ -497,29 +497,63 @@ struct WindowContentFrameMetricsTests {
         ).environment(\.themeColors, ThemeColors()).inspect()
         let texts = inspected.findAll(ViewType.Text.self).compactMap { try? $0.string() }
         #expect(texts.contains("project_search.ex"))
-        #expect(texts.contains("lib/ledger/search"))
+        #expect(texts.contains("lib"))
+        #expect(texts.contains("ledger"))
+        #expect(texts.contains("search"))
+        #expect(texts.contains("…"))
         #expect(texts.contains("change 1 of 2"))
         #expect(texts.contains(""))
+
+        let segments = SplitPaneHeaderView.fileFolderSegments(for: identity)
+        #expect(segments == ["lib", "ledger", "search"])
+        let qualifiedOnly = GUIFileIdentity(basename: "notes.md", directory: "", qualifier: "~/Desktop",
+                                            isFocused: false, isModified: false, showsLabel: true)
+        #expect(SplitPaneHeaderView.fileFolderSegments(for: qualifiedOnly) == ["~", "Desktop"])
+        let rootFile = GUIFileIdentity(basename: "README.md", directory: "",
+                                       isFocused: false, isModified: false, showsLabel: true)
+        #expect(SplitPaneHeaderView.fileFolderSegments(for: rootFile).isEmpty)
+
+        // Focused header renders both the 1 pt hairline and the 2 pt focus underline; unfocused renders only the hairline.
+        let underline = try inspected.find(viewWithAccessibilityIdentifier: "pane.header.focus-underline")
+        #expect(try underline.fixedHeight() == PaneHeaderMetrics.focusUnderlineHeight)
+        let hairline = try inspected.find(viewWithAccessibilityIdentifier: "pane.header.hairline")
+        #expect(try hairline.fixedHeight() == PaneHeaderMetrics.hairlineHeight)
+        let unfocused = try SplitPaneHeaderView(
+            kind: .file(identity, icon: nil, reviewSource: nil),
+            focused: false
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        #expect((try? unfocused.find(viewWithAccessibilityIdentifier: "pane.header.focus-underline")) == nil)
+        #expect(try unfocused.find(viewWithAccessibilityIdentifier: "pane.header.hairline").fixedHeight() == PaneHeaderMetrics.hairlineHeight)
     }
 
-    @Test("Split agent header constrains StateMark and fallback icons to 14 pt inside the slot")
+    @Test("Split session header uses StateMark when active, cpu icon when idle, and Session prefix")
     @MainActor func splitAgentHeaderIconSizing() throws {
         #expect(PaneHeaderMetrics.iconSize == 14)
+        #expect(PaneHeaderMetrics.focusUnderlineHeight == 2)
         let working = try SplitPaneHeaderView(
             kind: .agent(status: .thinking, title: "Show the plan limit"),
-            focused: true
+            focused: true,
+            accessibilityID: "minga.agent-pane-header"
         ).environment(\.themeColors, ThemeColors()).inspect()
         let mark = try working.find(StateMark.self)
         let size = try mark.fixedFrame()
         #expect(size.width == PaneHeaderMetrics.iconSize)
         #expect(size.height == PaneHeaderMetrics.iconSize)
+        let workingTexts = working.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(workingTexts.contains("Session"))
+        #expect(workingTexts.contains("Show the plan limit"))
+        #expect(try working.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session, Show the plan limit")
 
         let idle = try SplitPaneHeaderView(
-            kind: .agent(status: .idle, title: "Ask Minga"),
-            focused: false
+            kind: .agent(status: .idle, title: ""),
+            focused: false,
+            accessibilityID: "minga.agent-pane-header"
         ).environment(\.themeColors, ThemeColors()).inspect()
-        let sparkle = try idle.find(ViewType.Image.self)
-        #expect(try sparkle.actualImage().name() == "sparkles")
+        let cpuIcon = try idle.find(ViewType.Image.self)
+        #expect(try cpuIcon.actualImage().name() == "cpu")
+        let idleTexts = idle.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(idleTexts == ["Session"])
+        #expect(try idle.find(viewWithAccessibilityIdentifier: "minga.agent-pane-header").accessibilityLabel().string() == "Session")
     }
 
     @Test("Atlas slot demand ignores retained rows outside the visible pane")
