@@ -136,6 +136,8 @@ pub fn chat_of(command: &GuiAgentChat) -> Chat {
             | AgentChatSection::ThinkingOptions(_)
             | AgentChatSection::PaneLabel(_)
             | AgentChatSection::ModelPill(_) => {}
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
     }
     if chat.visible { chat } else { Chat::default() }
