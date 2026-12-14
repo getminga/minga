@@ -228,7 +228,7 @@ defmodule Minga.UpdateCheck do
   @spec upgrade_command(keyword()) :: String.t()
   def upgrade_command(opts \\ []) do
     os_type = Keyword.get_lazy(opts, :os_type, &:os.type/0)
-    backend = Keyword.get(opts, :backend, :tui)
+    backend = Keyword.get(opts, :backend, :headless)
     env = Keyword.get_lazy(opts, :env, &System.get_env/0)
     release_name = Keyword.get_lazy(opts, :release_name, fn -> Map.get(env, "RELEASE_NAME") end)
 
@@ -576,8 +576,8 @@ defmodule Minga.UpdateCheck do
     do: "Download the latest release from #{@releases_url}"
 
   @spec linux_package_name(atom()) :: String.t()
-  defp linux_package_name(:gtk), do: "minga-gtk"
-  defp linux_package_name(_backend), do: "minga"
+  defp linux_package_name(:gtk), do: "minga"
+  defp linux_package_name(_backend), do: "minga-headless"
 
   @spec linux_distro_ids(map()) :: [String.t()]
   defp linux_distro_ids(os_release) do

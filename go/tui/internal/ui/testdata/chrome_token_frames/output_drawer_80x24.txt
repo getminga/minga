@@ -1,8 +1,0 @@
-╭ Warnings Following                                                    q Close╮
-│ l Warnings and errors  s All sources  / Search  H Hold                       │
-│▌ WARN  Service needs a newer version                                     lsp │
-│▌ ERROR Format failed                                           editor  Visit │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-╰  j/k Move  Enter Visit───────────────────────────────────────────────────────╯

@@ -50,7 +50,6 @@ if (( ${#only[@]} > 0 )); then
 fi
 rm -f _build/storyboard/validation.json
 export MIX_ENV=test
-export MINGA_SKIP_GO_TUI_BUILD=1
 # Keep native builds in the shared Zig cache when MIX_ENV=test creates a temporary XDG root.
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/minga/zig-local}"
 # The inventory check guards the inventory as a whole, so it runs in full even for a filtered run.
@@ -69,6 +68,6 @@ else
     mix deps.check >/dev/null 2>&1 || mix deps.get
     mix native.build.support
   fi
-  python3 design/tools/storyboard/renders.py render --check --skip-tui ${only[@]+"${only[@]}"}
+  python3 design/tools/storyboard/renders.py render --check ${only[@]+"${only[@]}"}
   python3 design/tools/storyboard/renders.py render-gtk ${replay[@]+"${replay[@]}"}
 fi

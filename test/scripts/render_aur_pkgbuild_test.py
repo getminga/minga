@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts/render-aur-pkgbuild"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 X86_64, AARCH64 = "a" * 64, "b" * 64
-SOURCES = {"LICENSE": "LICENSE", "desktop": "packaging/linux/minga.desktop", "icon": "packaging/linux/minga.png"}
+SOURCES = {"LICENSE": "LICENSE"}
 DIGESTS = {name: hashlib.sha256((REPO / path).read_bytes()).hexdigest() for name, path in SOURCES.items()}
 
 
@@ -32,24 +32,20 @@ class RenderAurPkgbuildTest(unittest.TestCase):
         pkgbuild = result.stdout
         for line in (
             "pkgname=minga-bin", "_release=0.1.0-dev.42", "pkgver=0.1.0dev.42", "pkgrel=1",
-            "arch=('x86_64' 'aarch64')", "provides=('minga')", "conflicts=('minga')",
-            f"sha256sums=('{DIGESTS['LICENSE']}' '{DIGESTS['desktop']}' '{DIGESTS['icon']}')",
+            "arch=('x86_64' 'aarch64')", "provides=('minga-headless')", "conflicts=('minga-headless')",
+            f"sha256sums=('{DIGESTS['LICENSE']}')",
             f"sha256sums_x86_64=('{X86_64}')", f"sha256sums_aarch64=('{AARCH64}')",
-            f'source=("LICENSE-$_release::https://raw.githubusercontent.com/getminga/minga/{SHA}/LICENSE"',
-            f'        "minga-$_release.desktop::https://raw.githubusercontent.com/getminga/minga/{SHA}/packaging/linux/minga.desktop"',
-            f'        "minga-$_release.png::https://raw.githubusercontent.com/getminga/minga/{SHA}/packaging/linux/minga.png")',
-            '  install -Dm644 "minga-$_release.desktop" "$pkgdir/usr/share/applications/minga.desktop"',
-            '  install -Dm644 "minga-$_release.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/minga.png"',
+            f'source=("LICENSE-$_release::https://raw.githubusercontent.com/getminga/minga/{SHA}/LICENSE")',
             'source_x86_64=("https://github.com/getminga/minga/releases/download/v$_release/minga_${_release}_linux_x86_64.tar.gz")',
             'source_aarch64=("https://github.com/getminga/minga/releases/download/v$_release/minga_${_release}_linux_aarch64.tar.gz")',
         ):
             with self.subTest(line=line):
                 self.assertIn(line + "\n", pkgbuild)
 
-    def test_repository_package_is_named_minga_and_excludes_the_aur_package(self):
-        result = render("0.1.0-dev.42", SHA, X86_64, AARCH64, "--pkgname", "minga")
+    def test_repository_package_is_named_minga_headless_and_excludes_the_aur_package(self):
+        result = render("0.1.0-dev.42", SHA, X86_64, AARCH64, "--pkgname", "minga-headless")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("\npkgname=minga\n", result.stdout)
+        self.assertIn("\npkgname=minga-headless\n", result.stdout)
         self.assertIn("\nconflicts=('minga-bin')\n", result.stdout)
         self.assertNotIn("provides=", result.stdout)
         rejected = render("0.1.0-dev.42", SHA, X86_64, AARCH64, "--pkgname", "minga-git")
@@ -60,8 +56,7 @@ class RenderAurPkgbuildTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = render("0.1.0-dev.42", SHA, X86_64, AARCH64, "--sources", directory)
             self.assertEqual(result.returncode, 0, result.stderr)
-            names = {"LICENSE": "LICENSE-0.1.0-dev.42", "desktop": "minga-0.1.0-dev.42.desktop",
-                     "icon": "minga-0.1.0-dev.42.png"}
+            names = {"LICENSE": "LICENSE-0.1.0-dev.42"}
             self.assertEqual(sorted(p.name for p in Path(directory).iterdir()), sorted(names.values()))
             for key, name in names.items():
                 self.assertEqual((Path(directory) / name).read_bytes(), (REPO / SOURCES[key]).read_bytes())

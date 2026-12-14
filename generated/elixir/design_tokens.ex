@@ -296,7 +296,7 @@ defmodule Minga.Design.Tokens do
   @doc """
   The state an Agent status speaks as, or nil when it shows none.
 
-  Every surface that shows Minga's state reads it through this table, in Elixir, Swift and Go, so no two surfaces name the same status differently.
+  Every surface that shows Minga's state reads it through this table, in Elixir, Swift and Rust, so no two surfaces name the same status differently.
   """
   @spec agent_status_state(agent_status() | atom() | nil) :: state_id() | nil
   def agent_status_state(:idle), do: nil

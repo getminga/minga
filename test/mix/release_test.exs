@@ -1,11 +1,11 @@
 Code.require_file(Path.expand("../../mix/release_erts.ex", __DIR__))
-Code.require_file(Path.expand("../../mix/tasks/release.tui.ex", __DIR__))
+Code.require_file(Path.expand("../../mix/tasks/release.headless.ex", __DIR__))
 
 defmodule Minga.ReleaseTest do
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
-  @native_artifacts ~w(minga-renderer-go minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
+  @native_artifacts ~w(minga-mcp minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
   @resources ~w(queries/elixir/highlights.scm tree_sitter/parser.h tutor.txt)
 
   setup %{tmp_dir: external_dir} do
@@ -55,7 +55,7 @@ defmodule Minga.ReleaseTest do
       Enum.each(@native_artifacts ++ @resources, &write_file(priv, &1))
 
       leftovers =
-        ~w(minga-test-harness minga-renderer minga-renderer-gui minga-renderer-gtk scratch/output.dSYM/Contents/debug extensions/example/extension.ex)
+        ~w(minga-test-harness minga-renderer minga-renderer-go minga-renderer-gui minga-renderer-gtk scratch/output.dSYM/Contents/debug extensions/example/extension.ex)
 
       Enum.each(leftovers, &write_file(priv, &1))
       watcher_priv = Path.join(release.path, "lib/file_system-1.1.1/priv")

@@ -54,7 +54,9 @@ defmodule Minga.Runtime.Supervisor do
   end
 
   defp init_for_mode(:interactive, opts) do
-    backend = Keyword.get(opts, :backend, :tui)
+    editor_sup_opts =
+      [mcp_server: Keyword.get(opts, :mcp_server)]
+      |> maybe_put_opt(opts, :backend)
 
     children = [
       # Watchdog starts first so it's ready to receive SIGUSR2 from the
@@ -69,11 +71,7 @@ defmodule Minga.Runtime.Supervisor do
       Minga.Frontend.WaitRequests,
       # Editor.Supervisor groups the tightly-coupled render path with rest_for_one:
       # Parser crash → Port + Renderer restart, Port crash → Renderer + Editor restart.
-      {MingaEditor.Supervisor,
-       [
-         backend: backend,
-         mcp_server: Keyword.get(opts, :mcp_server)
-       ]}
+      {MingaEditor.Supervisor, editor_sup_opts}
     ]
 
     Supervisor.init(children, strategy: :one_for_one)

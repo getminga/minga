@@ -1,14 +1,13 @@
 """Layout audit: measures every rendered storyboard scenario against docs/design/anatomy.md (#4036, AC 5).
 
-Usage, from the repository root, after `renders.py render` (and `render-macos` for macOS):
+Usage, from the repository root, after `renders.py render` and `renders.py render-macos`:
 
-  python3 design/tools/storyboard/audit.py [--out DIR] [--frontends tui,macos] [--check]
+  python3 design/tools/storyboard/audit.py [--out DIR] [--frontends macos] [--check]
 
-It reads the parts each frontend measured in its renders (macOS: the views tagged with `anatomyPart`; TUI: the parts
-the Go renderer found in its cell grid by their semantic text), and the pixel inks macOS sampled under the text parts
-whose visibility a rule checks. It reads every measurement it expects from the token scales,
-`macos/Sources/Views/Shared/ChromeTokens.swift` and `go/tui/internal/ui/chrome_tokens.go`, and the row pitch from
-`docs/design/anatomy.md`, so it carries no numbers of its own.
+It reads the parts macOS measured in its renders (the views tagged with `anatomyPart`), and the pixel inks macOS
+sampled under the text parts whose visibility a rule checks. It reads every measurement it expects from the token scale
+in `macos/Sources/Views/Shared/ChromeTokens.swift`, the component spacing constants in `StatusBarView.swift` and
+`WhichKeyOverlay.swift`, and the row pitch from `docs/design/anatomy.md`, so it carries no numbers of its own.
 
 It writes DIR/audit.json, one row per finding:
 
@@ -37,7 +36,6 @@ import selection  # noqa: E402
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = ROOT / "_build" / "storyboard"
 SWIFT_TOKENS = ROOT / "macos/Sources/Views/Shared/ChromeTokens.swift"
-GO_TOKENS = ROOT / "go/tui/internal/ui/chrome_tokens.go"
 STATUS_BAR = ROOT / "macos/Sources/Views/EditorChrome/StatusBarView.swift"
 WHICH_KEY_OVERLAY = ROOT / "macos/Sources/Views/Overlays/WhichKeyOverlay.swift"
 ANATOMY = ROOT / "docs/design/anatomy.md"
@@ -68,22 +66,16 @@ def _spacing_expr(points, source, name, default=None):
 
 
 class Scale:
-    """Every measurement the audit expects, read from the two token sources and the anatomy."""
+    """Every measurement the audit expects, read from the Swift token sources and the anatomy."""
 
     def __init__(self):
         swift = SWIFT_TOKENS.read_text()
         spacing = re.search(r"enum Spacing \{(.*?)\n\}", swift, re.S).group(1)
         self.points = {name: float(value) for name, value in re.findall(r"static let (\w+): CGFloat = ([\d.]+)", spacing)}
-        go = GO_TOKENS.read_text()
-        self.cell_width = int(re.search(r"cellWidthPoints = (\d+)", go).group(1))
-        self.cell_height = int(re.search(r"cellHeightPoints = (\d+)", go).group(1))
-        self.go_steps = {name.lower(): int(value) for name, value in re.findall(r"\bspace(\w+) space = (\d+)", go)}
-        self.metrics = {}
-        for name, value in re.findall(r"^\t(\w+)\s+= (space\w+|\d+)", go, re.M):
-            self.metrics[name] = value
-        # The macOS modeline keeps clear of the window's rounded corners with a wider inset than the TUI's one column.
-        side_inset = re.search(r"static let sideInset: CGFloat = Spacing\.(\w+)", STATUS_BAR.read_text()).group(1)
+        sb_source = STATUS_BAR.read_text()
+        side_inset = re.search(r"static let sideInset: CGFloat = Spacing\.(\w+)", sb_source).group(1)
         self.modeline_mac_inset = self.points[side_inset]
+        sb_gap = re.search(r"gap: Spacing\.(\w+)", sb_source).group(1)
         wk_source = WHICH_KEY_OVERLAY.read_text()
         wk_row_pitch = _spacing_expr(self.points, wk_source, "rowPitch")
         wk_row_spacing = _spacing_expr(self.points, wk_source, "rowSpacing", default=0.0)
@@ -91,37 +83,22 @@ class Scale:
         self.which_key_mac_inset = _spacing_expr(self.points, wk_source, "sideInset")
         self.which_key_mac_row_inset = _spacing_expr(self.points, wk_source, "rowInsetH", default=0.0)
         self.which_key_mac_icon_to_label = _spacing_expr(self.points, wk_source, "iconToLabelGap")
+        wk_col_gap = re.search(r"columnGap: Spacing\.(\w+)", wk_source).group(1)
+        self.metrics = {"whichKeyColumnGap": wk_col_gap, "modelineSegmentGap": sb_gap}
         anatomy = ANATOMY.read_text()
         self.row_pitch = float(re.search(r"every clickable row is (\d+) pt", anatomy).group(1))
         pane_header_block = re.search(r"enum PaneHeaderMetrics \{(.*?)\n\}", swift, re.S).group(1)
         self.pane_header_height = _spacing_expr(self.points, pane_header_block, "height")
         self.pane_header_inset = _spacing_expr(self.points, pane_header_block, "railPaddingH")
-        if set(self.go_steps) != set(self.points):
-            raise Failure(f"the macOS and TUI spacing scales name different steps: {sorted(set(self.points) ^ set(self.go_steps))}")
 
     def step(self, metric):
-        """The spacing step a part metric names in chrome_tokens.go (whichKeyColumnGap -> panel)."""
-        value = self.metrics[metric]
-        if not value.startswith("space"):
-            raise Failure(f"{metric} is not a spacing step")
-        return value[len("space"):].lower()
+        """The spacing step a part metric names in the Swift views (whichKeyColumnGap -> panel)."""
+        if metric not in self.metrics:
+            raise Failure(f"unknown spacing metric {metric}")
+        return self.metrics[metric]
 
     def mac(self, metric):
         return self.points[self.step(metric)]
-
-    def cols(self, metric):
-        literal = self.metrics[metric]
-        if literal.isdigit():
-            return int(literal)
-        points = self.go_steps[self.step(metric)]
-        cols = points // self.cell_width
-        return 1 if cols == 0 and points >= self.go_steps["xs"] else cols
-
-    def rows(self, metric):
-        literal = self.metrics[metric]
-        if literal.isdigit():
-            return int(literal)
-        return self.go_steps[self.step(metric)] // self.cell_height
 
 
 # -- findings --------------------------------------------------------------------------------------------------------
@@ -161,21 +138,22 @@ def by_part(parts, name):
 
 
 def which_key(audit, frame, parts, mac):
+    if not mac:
+        return
     panel = by_part(parts, "whichKey.panel")
     keys, labels = by_part(parts, "whichKey.entryKey"), by_part(parts, "whichKey.entryLabel")
     if not panel or not keys:
         return
     panel = panel[0]["frame"]
     scale = audit.scale
-    tolerance = MAC_TOLERANCE if mac else 0
+    tolerance = MAC_TOLERANCE
     trailing = by_part(parts, "whichKey.entryCount") + by_part(parts, "whichKey.platformKey")
     icons = by_part(parts, "whichKey.entryIcon")
     headings = by_part(parts, "whichKey.groupName")
     bands = which_key_bands(parts, keys, labels, mac)
-    pitch = scale.which_key_mac_pitch if mac else scale.rows("whichKeyEntryRows")
-    key_to_label = scale.cols("whichKeyKeyToLabel")
-    column_gap = scale.mac("whichKeyColumnGap") if mac else scale.cols("whichKeyColumnGap")
-    inset = scale.which_key_mac_inset if mac else scale.cols("whichKeyInsetH")
+    pitch = scale.which_key_mac_pitch
+    column_gap = scale.mac("whichKeyColumnGap")
+    inset = scale.which_key_mac_inset
     for column, next_column in (pair for cols in bands for pair in zip(cols, cols[1:] + [None])):
         key_edge = max(k["frame"][0] + k["frame"][2] for k, _ in column)
         label_edges = {l["frame"][0] for _, l in column}
@@ -353,6 +331,8 @@ def cluster_columns(keys, labels, mac):
 
 
 def modeline(audit, frame, parts, mac):
+    if not mac:
+        return
     bar = by_part(parts, "modeline")
     segments = sorted(by_part(parts, "modeline.segment"), key=lambda p: p["frame"][0])
     controls = by_part(parts, "modeline.control")
@@ -360,9 +340,9 @@ def modeline(audit, frame, parts, mac):
         return
     bar = bar[0]["frame"]
     scale = audit.scale
-    tolerance = MAC_TOLERANCE if mac else 0
-    inset = scale.modeline_mac_inset if mac else scale.cols("modelineInset")
-    gap = scale.mac("modelineSegmentGap") if mac else scale.cols("modelineSegmentGap")
+    tolerance = MAC_TOLERANCE
+    inset = scale.modeline_mac_inset
+    gap = scale.mac("modelineSegmentGap")
     leading = min(p["frame"][0] for p in segments + controls)
     audit.check(frame, "modeline", "leading inset", inset, leading - bar[0], tolerance)
     left = [s for s in segments if s["frame"][0] < bar[0] + bar[2] / 2]
@@ -573,7 +553,7 @@ def run_audit(out, frontends, chosen=None):
         if scenario["status"] != "built" or not selection.selected(chosen, scenario["id"]):
             continue
         sid = scenario["id"]
-        exports = sorted((renders / sid).glob("macos-*.json")) + sorted((renders / sid).glob("tui-*.parts.json"))
+        exports = sorted((renders / sid).glob("macos-*.json"))
         for path in exports:
             export = json.loads(path.read_text())
             frontend = export["frontend"]
@@ -614,7 +594,7 @@ def evaluate(out, frontends, quarantine_native_tooltip=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    parser.add_argument("--frontends", default="tui,macos")
+    parser.add_argument("--frontends", default="macos")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--quarantine-native-tooltip", action="store_true", help="do not require macOS chrome.tooltip exception hits pending #4614")
     args = parser.parse_args(argv)

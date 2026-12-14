@@ -17,7 +17,7 @@ tree=$(cd "$1" && pwd)
 version=$2
 scripts=$(cd "$(dirname "$0")" && pwd)
 gtk=false
-if [[ -f $tree/apt/pool/main/minga-gtk_${version}_amd64.deb ]]; then gtk=true; fi
+if [[ -f $tree/apt/pool/main/minga_${version}_amd64.deb ]]; then gtk=true; fi
 fingerprint=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["fingerprint"])' "$tree/repo.json")
 network=minga-repo-test-$$
 server=minga-repo-server-$$
@@ -33,8 +33,7 @@ docker network create "$network" >/dev/null
 docker run -d --name "$server" --network "$network" --network-alias packages.test \
   -v "$tree:/srv:ro" python:3.13-alpine python -m http.server 8000 --directory /srv >/dev/null
 
-check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }
-[ -f /usr/share/applications/minga.desktop ] && [ -f /usr/share/icons/hicolor/512x512/apps/minga.png ] || { echo "missing desktop entry or icon" >&2; exit 1; }'
+check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }'
 fetch='fetch() { for attempt in 1 2 3 4 5; do curl -fsSL "$1" && return; sleep 1; done; return 1; }; localize() { sed "s#$PRODUCTION_URL#$TEST_URL#g"; }'
 
 run() {
@@ -57,12 +56,12 @@ for image in ubuntu:24.04 debian:13; do
     fetch \$TEST_URL/minga.asc > /etc/apt/keyrings/minga.asc
     fetch \$TEST_URL/apt/minga.sources | localize > /etc/apt/sources.list.d/minga.sources
     apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq minga >/dev/null
-    [ \"\$(dpkg-query -W -f='\${Version}' minga)\" = \"\${VERSION/-dev./~dev.}\" ]
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq minga-headless >/dev/null
+    [ \"\$(dpkg-query -W -f='\${Version}' minga-headless)\" = \"\${VERSION/-dev./~dev.}\" ]
     $check
     if [ \"\$GTK\" = true ]; then
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends minga-gtk >/dev/null
-      test \"\$(dpkg-query -W -f='\${Version}' minga-gtk)\" = \"\${VERSION/-dev./~dev.}\"
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends minga >/dev/null
+      test \"\$(dpkg-query -W -f='\${Version}' minga)\" = \"\${VERSION/-dev./~dev.}\"
       test -x \"/usr/lib/minga/lib/minga-\$VERSION/priv/minga-renderer-gtk\"
       grep -Fx 'Terminal=false' /usr/share/applications/dev.mingacode.Minga.desktop
       test -f /usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg
@@ -72,20 +71,20 @@ done
 
 run fedora:latest "
   fetch \$TEST_URL/rpm/minga.repo | localize > /etc/yum.repos.d/minga.repo
-  dnf install -y -q minga
-  rpm -q --qf '%{VERSION}\n' minga | grep -Fx \"\${VERSION/-dev./~dev.}\"
+  dnf install -y -q minga-headless
+  rpm -q --qf '%{VERSION}\n' minga-headless | grep -Fx \"\${VERSION/-dev./~dev.}\"
   # gpgcheck=1 made dnf verify it; also confirm the package carries the repository key's signature.
-  rpm -q --qf '%{RSAHEADER:pgpsig}\n' minga | grep -qi \"key id \${FINGERPRINT: -16}\"
+  rpm -q --qf '%{RSAHEADER:pgpsig}\n' minga-headless | grep -qi \"key id \${FINGERPRINT: -16}\"
   $check
   if [ \"\$GTK\" = true ]; then
-    if rpm -q gtk4; then echo 'Core installed GTK on Fedora' >&2; exit 1; fi
-    dnf install -y -q minga-gtk xorg-x11-server-Xvfb xorg-x11-xauth xdotool dejavu-sans-fonts desktop-file-utils diffutils
-    [ \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' minga-gtk)\" = \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' minga)\" ]
-    rpm -q --qf '%{RSAHEADER:pgpsig}\n' minga-gtk | grep -qi \"key id \${FINGERPRINT: -16}\"
+    if rpm -q gtk4; then echo 'Headless package installed GTK on Fedora' >&2; exit 1; fi
+    dnf install -y -q minga xorg-x11-server-Xvfb xorg-x11-xauth xdotool dejavu-sans-fonts desktop-file-utils diffutils
+    [ \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' minga)\" = \"\$(rpm -q --qf '%{VERSION}-%{RELEASE}' minga-headless)\" ]
+    rpm -q --qf '%{RSAHEADER:pgpsig}\n' minga | grep -qi \"key id \${FINGERPRINT: -16}\"
     bash /smoke-gtk \"\$VERSION\"
-    dnf remove -y -q minga-gtk
+    dnf remove -y -q minga
     test ! -e \"/usr/lib/minga/lib/minga-\$VERSION/priv/minga-renderer-gtk\"
-    test \"\$(minga --tui --version)\" = \"minga \$VERSION\"
+    test \"\$(minga --version)\" = \"minga \$VERSION\"
   fi"
 
 run archlinux:base-devel "
@@ -96,15 +95,15 @@ run archlinux:base-devel "
   fetch \$TEST_URL/minga.asc | pacman-key --add - >/dev/null
   pacman-key --lsign-key \"\$FINGERPRINT\" >/dev/null
   fetch \$TEST_URL/arch/minga.conf | localize >> /etc/pacman.conf
-  pacman -Sy --noconfirm minga >/dev/null
-  [ \"\$(pacman -Q minga | cut -d ' ' -f 2)\" = \"\${VERSION/-dev./dev.}-1\" ]
+  pacman -Sy --noconfirm minga-headless >/dev/null
+  [ \"\$(pacman -Q minga-headless | cut -d ' ' -f 2)\" = \"\${VERSION/-dev./dev.}-1\" ]
   $check
   if [ \"\$GTK\" = true ]; then
-    if pacman -Q gtk4; then echo 'Core installed GTK on Arch' >&2; exit 1; fi
-    pacman -S --noconfirm minga-gtk xorg-server-xvfb xorg-xauth xdotool ttf-dejavu desktop-file-utils >/dev/null
-    [ \"\$(pacman -Q minga-gtk | cut -d ' ' -f 2)\" = \"\$(pacman -Q minga | cut -d ' ' -f 2)\" ]
+    if pacman -Q gtk4; then echo 'Headless package installed GTK on Arch' >&2; exit 1; fi
+    pacman -S --noconfirm minga xorg-server-xvfb xorg-xauth xdotool ttf-dejavu desktop-file-utils >/dev/null
+    [ \"\$(pacman -Q minga | cut -d ' ' -f 2)\" = \"\$(pacman -Q minga-headless | cut -d ' ' -f 2)\" ]
     bash /smoke-gtk \"\$VERSION\"
-    pacman -R --noconfirm minga-gtk >/dev/null
+    pacman -R --noconfirm minga >/dev/null
     test ! -e \"/usr/lib/minga/lib/minga-\$VERSION/priv/minga-renderer-gtk\"
-    test \"\$(minga --tui --version)\" = \"minga \$VERSION\"
+    test \"\$(minga --version)\" = \"minga \$VERSION\"
   fi"

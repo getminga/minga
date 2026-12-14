@@ -6,16 +6,13 @@ Minga is a BEAM-powered modal text editor with native GUI frontends. The editor 
 
 ## Strategic Direction: GUI-First
 
-Native GUI experiences lead the design. The macOS frontend (Swift/Metal) is the most mature and sets the quality bar, and the Linux frontend (Rust/GTK4) brings the same native GUI experience to Linux. The TUI frontend (Go/Bubble Tea) continues to ship features, but new work is designed for GUI frontends first. Think Emacs: the GUI is the primary experience, the terminal mode is a capable fallback that benefits from the same core improvements.
-
-When building new features, design for the GUI rendering path first, then ensure the TUI has a reasonable equivalent.
+Native GUI experiences lead the design. The macOS frontend (Swift/Metal) is the most mature and sets the quality bar, and the Linux frontend (Rust/GTK4) brings the same native GUI experience to Linux.
 
 ### Frontend-specific guides
 
 Each frontend has its own AGENTS.md with architecture, coding standards, and conventions specific to that platform. **Read the relevant frontend guide before working on frontend code.**
 
 - **macOS (Swift/Metal):** `macos/AGENTS.md` — CoreText rendering pipeline, State+View pattern, Metal shader conventions, protocol sync rules
-- **Terminal (Go/Bubble Tea):** `docs/CHARM_TUI.md` — semantic Charm/Bubble Tea client, the only terminal frontend
 - **Linux (Rust/GTK4):** `rust/AGENTS.md` — the standing rules, spec rule and pre-PR checks for the Rust GTK frontend
 - **Parser (Zig + tree-sitter):** `zig/AGENTS.md` — the `minga-parser` Port, tree-sitter grammar registration, queries, highlighter
 
@@ -27,14 +24,13 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **A live macOS check or a reproduced macOS bug:** drive debug instances with `scripts/minga-drive` (see the `minga-snapshot` skill), not computer use.
 - **A change that moves a storyboard render:** list each changed scenario with its reason under `Render changes` in the pull request description, and commit no baseline; `main`'s CI run records the new renders after the merge ([Renders and baselines](docs/design/storyboard.md#renders-and-baselines)). Visual review is not a per-PR step; it is a look-back against the design boards: `docs/recipes/visual-review.md`
-- **PRs with GUI or TUI changes:** attach screenshots of the rendered GUI (from `_build/storyboard/renders/` or `scripts/minga-drive`) and TUI renders to the PR description or a PR comment so reviewers can inspect the visual result directly on GitHub.
+- **PRs with GUI changes:** attach screenshots of the rendered GUI (from `_build/storyboard/renders/` or `scripts/minga-drive`) to the PR description or a PR comment so reviewers can inspect the visual result directly on GitHub.
 
 ## Tech Stack
 
 - **Elixir 1.20 / OTP 29**: editor core (buffers, modes, commands, orchestration)
 - **Swift 6 / Metal 3.1** — macOS native GUI frontend (primary)
-- **Rust + GTK4:** Linux native GUI frontend (`rust/minga-gtk`)
-- **Go 1.27 / Bubble Tea**: terminal frontend (the only TUI)
+- **Rust:** Linux native GUI frontend (`rust/minga-gtk`) and MCP stdio bridge (`rust/minga-mcp`)
 - **Zig 0.17**: tree-sitter parser infrastructure (`minga-parser`)
 - **ExUnit** + **StreamData** — testing
 - Pinned versions in `.tool-versions`

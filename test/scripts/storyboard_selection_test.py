@@ -75,9 +75,9 @@ class FilteredRunTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.out = Path(self.tmp.name) / "out"
         self.out.mkdir()
-        self.manifest = {"themes": ["a"], "targets": [{"frontend": "macos", "size": "1440"}, {"frontend": "tui", "size": "80x24"}],
-                         "scenarios": [{"id": "s", "status": "built", "frontends": ["macos", "tui"]},
-                                       {"id": "t", "status": "built", "frontends": ["macos", "tui"]},
+        self.manifest = {"themes": ["a"], "targets": [{"frontend": "macos", "size": "1440"}],
+                         "scenarios": [{"id": "s", "status": "built", "frontends": ["macos"]},
+                                       {"id": "t", "status": "built", "frontends": ["macos"]},
                                        {"id": "p", "status": "pending", "issue": 1, "reason": "later"}],
                          "journeys": [], "strip_theme": "a"}
 
@@ -90,11 +90,11 @@ class FilteredRunTest(unittest.TestCase):
     def frames(self, sid):
         directory = self.out / "renders" / sid
         directory.mkdir(parents=True)
-        for name in ("tui-a-80x24.txt", "tui-a-80x24.parts.json", "macos-a-1440.json", "macos-a-1440.png"):
+        for name in ("macos-a-1440.json", "macos-a-1440.png"):
             (directory / name).write_text("{}")
 
     def render(self, only, environ=None):
-        """Runs `renders.py render --check` with the suite and the Go renderer replaced by a fake that records how it
+        """Runs `renders.py render --check` with the suite replaced by a fake that records how it
         was called and writes the selected transcripts, as the suite does."""
         calls = []
 
@@ -106,8 +106,7 @@ class FilteredRunTest(unittest.TestCase):
                 for sid in wanted:
                     directory = Path(env["MINGA_STORYBOARD_OUT"]) / "transcripts" / sid
                     directory.mkdir(parents=True, exist_ok=True)
-                    for name in ("tui-a-80x24.json", "macos-a-1440.json"):
-                        (directory / name).write_text("{}")
+                    (directory / "macos-a-1440.json").write_text("{}")
 
         args = argparse.Namespace(out=self.out, check=True, only=only)
         with patch.object(renders, "run", fake_run), patch.object(selection, "designed_ids", lambda: ["s", "t", "p"]), \
@@ -160,14 +159,14 @@ class FilteredRunTest(unittest.TestCase):
         for sid in ("s", "t"):
             directory = self.out / "renders" / sid
             directory.mkdir(parents=True)
-            (directory / "tui-a-4x1.parts.json").write_text(json.dumps(
-                {"frontend": "tui", "theme": "a", "size": "4x1", "parts": [{"part": "modeline", "text": "N", "missing": True}]}))
+            (directory / "macos-a-1440.json").write_text(json.dumps(
+                {"frontend": "macos", "theme": "a", "size": "1440", "parts": [{"part": "modeline", "text": "N", "missing": True}]}))
         selection.write(self.out, ["s"], ["s"])
-        exceptions = [{"scenario": ["s", "t"], "frontend": "tui", "part": "modeline", "rule": "part located",
+        exceptions = [{"scenario": ["s", "t"], "frontend": "macos", "part": "modeline", "rule": "part located",
                        "reason": "r", "issue": 1},
-                      {"scenario": "*", "frontend": "tui", "part": "nothing", "rule": "r", "reason": "r", "issue": 2}]
+                      {"scenario": "*", "frontend": "macos", "part": "nothing", "rule": "r", "reason": "r", "issue": 2}]
         with patch.object(audit, "load_exceptions", lambda: exceptions), contextlib.redirect_stdout(io.StringIO()):
-            status = audit.main(["--out", str(self.out), "--frontends", "tui", "--check"])
+            status = audit.main(["--out", str(self.out), "--frontends", "macos", "--check"])
         report = json.loads((self.out / "audit.json").read_text())
         self.assertEqual([f["scenario"] for f in report["findings"]], ["s"])
         # The exception for an unselected scenario, and a wildcard one, may still excuse findings a full run sees.
@@ -179,7 +178,7 @@ class FilteredRunTest(unittest.TestCase):
         self.write_manifest()
         (self.out / "renders").mkdir()
         with patch.object(audit, "load_exceptions", lambda: []), contextlib.redirect_stdout(io.StringIO()):
-            audit.main(["--out", str(self.out), "--frontends", "tui"])
+            audit.main(["--out", str(self.out), "--frontends", "macos"])
         self.assertNotIn("Filtered run", (self.out / "audit.md").read_text())
 
 

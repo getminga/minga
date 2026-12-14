@@ -180,8 +180,8 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
     if extensions.exists() and (not expected or {entry.name for entry in extensions.iterdir()} != expected):
         raise ValueError("Unexpected source in packaged extensions")
     required_native = [erts / "bin/beam.smp"]
-    helpers = ["minga-renderer-go", "minga-parser", "minga-hook-runner", "minga-shell-output-reader"]
-    if (source_tree / "rust/minga-mcp/Cargo.toml").is_file() or (source_tree / "go/mcp/cmd/minga-mcp/main.go").is_file():
+    helpers = ["minga-parser", "minga-hook-runner", "minga-shell-output-reader"]
+    if (source_tree / "rust/minga-mcp/Cargo.toml").is_file():
         helpers.append("minga-mcp")
     if (source_tree / "zig/src/lsp_guard.c").is_file():
         helpers.append("minga-lsp-guard")
@@ -206,9 +206,9 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
         minimum_os = info.get("LSMinimumSystemVersion", "")
         if minimum_os not in ("26", "26.0", "26.0.0"):
             raise ValueError("GUI package must support the declared macOS 26.0 minimum")
-        for name in ("minga", "minga-tui", "minga-ipc"):
+        for name in ("minga", "minga-headless", "minga-ipc"):
             require_file(app / "Contents/Resources/bin" / name, executable=True)
-        if (source_tree / "rust/minga-mcp/Cargo.toml").is_file() or (source_tree / "go/mcp/cmd/minga-mcp/main.go").is_file():
+        if (source_tree / "rust/minga-mcp/Cargo.toml").is_file():
             mcp_bin = app / "Contents/Resources/bin/minga-mcp"
             require_file(mcp_bin, executable=True)
             required_native.append(mcp_bin)

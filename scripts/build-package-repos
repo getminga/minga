@@ -4,9 +4,9 @@
 # Usage: scripts/build-package-repos ASSETS VERSION SOURCE_SHA KEY FINGERPRINT OUTPUT
 #
 # ASSETS holds the release's own Linux assets under their release names:
-#   minga_VERSION_{amd64,arm64}.deb, minga-VERSION.{x86_64,aarch64}.rpm and
+#   minga-headless_VERSION_{amd64,arm64}.deb, minga-headless-VERSION.{x86_64,aarch64}.rpm and
 #   minga_VERSION_linux_{x86_64,aarch64}.tar.gz.
-#   Optionally, the tested pair of minga-gtk Debian packages and pair of RPMs.
+#   Optionally, the tested pair of desktop GTK4 minga Debian packages and pair of RPMs.
 # KEY is the armored private signing key and FINGERPRINT the fingerprint users
 # are told to trust; a different key fails the build. OUTPUT must not exist; it receives
 # the complete tree that scripts/upload-package-repos publishes:
@@ -46,20 +46,20 @@ if [[ -e $output ]]; then
   echo "output already exists: $output" >&2
   exit 2
 fi
-for name in "minga_${version}_amd64.deb" "minga_${version}_arm64.deb" \
-  "minga-$version.x86_64.rpm" "minga-$version.aarch64.rpm" \
+for name in "minga-headless_${version}_amd64.deb" "minga-headless_${version}_arm64.deb" \
+  "minga-headless-$version.x86_64.rpm" "minga-headless-$version.aarch64.rpm" \
   "minga_${version}_linux_x86_64.tar.gz" "minga_${version}_linux_aarch64.tar.gz"; do
   [[ -f $assets/$name ]] || { echo "missing release asset: $name" >&2; exit 2; }
 done
-gtk_assets=("minga-gtk_${version}_amd64.deb" "minga-gtk_${version}_arm64.deb"
-  "minga-gtk-${version}.x86_64.rpm" "minga-gtk-${version}.aarch64.rpm")
+gtk_assets=("minga_${version}_amd64.deb" "minga_${version}_arm64.deb"
+  "minga-${version}.x86_64.rpm" "minga-${version}.aarch64.rpm")
 gtk=false
 for name in "${gtk_assets[@]}"; do
   if [[ -f $assets/$name ]]; then gtk=true; break; fi
 done
 if [[ $gtk = true ]]; then
   for name in "${gtk_assets[@]}"; do
-    [[ -f $assets/$name ]] || { echo "missing GTK companion: $name" >&2; exit 2; }
+    [[ -f $assets/$name ]] || { echo "missing GTK desktop package: $name" >&2; exit 2; }
   done
 fi
 
@@ -68,13 +68,13 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/tree"
 
 sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
-python3 "$scripts/render-aur-pkgbuild" --pkgname minga --version "$version" --source-sha "$source_sha" \
+python3 "$scripts/render-aur-pkgbuild" --pkgname minga-headless --version "$version" --source-sha "$source_sha" \
   --sources "$work" \
   --x86-64-sha256 "$(sha "$assets/minga_${version}_linux_x86_64.tar.gz")" \
   --aarch64-sha256 "$(sha "$assets/minga_${version}_linux_aarch64.tar.gz")" > "$work/PKGBUILD"
 
 if [[ $gtk = true ]]; then
-  cp "$scripts/../packaging/linux/PKGBUILD.gtk" "$work/"
+  cp "$scripts/../packaging/linux/PKGBUILD" "$work/PKGBUILD.gtk"
 fi
 
 # The client configuration that users install. scripts/test-package-repos uses these same files.
@@ -119,11 +119,11 @@ docker run --rm --platform linux/amd64 \
 
     apt=$tree/apt
     mkdir -p "$apt/pool/main"
-    cp /assets/minga_${VERSION}_amd64.deb /assets/minga_${VERSION}_arm64.deb "$apt/pool/main/"
+    cp /assets/minga-headless_${VERSION}_amd64.deb /assets/minga-headless_${VERSION}_arm64.deb "$apt/pool/main/"
     if [ "$GTK" = true ]; then
       for arch in amd64 arm64; do
-        package="/assets/minga-gtk_${VERSION}_${arch}.deb"
-        test "$(dpkg-deb -f "$package" Package)" = minga-gtk
+        package="/assets/minga_${VERSION}_${arch}.deb"
+        test "$(dpkg-deb -f "$package" Package)" = minga
         test "$(dpkg-deb -f "$package" Version)" = "${VERSION/-dev./~dev.}"
         test "$(dpkg-deb -f "$package" Architecture)" = "$arch"
         cp "$package" "$apt/pool/main/"
@@ -155,9 +155,9 @@ docker run --rm --platform linux/amd64 \
     for arch in x86_64 aarch64; do
       dir=$tree/rpm/$arch
       mkdir -p "$dir"
-      cp "/assets/minga-$VERSION.$arch.rpm" "$dir/"
+      cp "/assets/minga-headless-$VERSION.$arch.rpm" "$dir/"
       if [ "$GTK" = true ]; then
-        cp "/assets/minga-gtk-$VERSION.$arch.rpm" "$dir/"
+        cp "/assets/minga-$VERSION.$arch.rpm" "$dir/"
       fi
       rpmsign --define "__gpg /usr/bin/gpg" --define "_gpg_name $fpr" --define "_gpg_path $GNUPGHOME" \
         --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback" \
@@ -184,7 +184,7 @@ docker run --rm --platform linux/amd64 \
     for arch in x86_64 aarch64; do
       build=/home/builder/$arch
       install -d -o builder "$build"
-      cp /work/PKGBUILD "/work/LICENSE-$VERSION" "/work/minga-$VERSION.desktop" "/work/minga-$VERSION.png" \
+      cp /work/PKGBUILD "/work/LICENSE-$VERSION" \
         "/assets/minga_${VERSION}_linux_$arch.tar.gz" "$build/"
       chown -R builder "$build"
       # The payload is prebuilt, so building for another CPU only changes the package label.
@@ -192,7 +192,7 @@ docker run --rm --platform linux/amd64 \
       (cd "$build" && runuser -u builder -- makepkg --config "$build/makepkg.conf" --nodeps --noconfirm >/dev/null)
       out=/work/tree/arch/$arch
       mkdir -p "$out"
-      cp "$build"/minga-*-"$arch".pkg.tar.zst "$out/"
+      cp "$build"/minga-headless-*-"$arch".pkg.tar.zst "$out/"
       if [ "$GTK" = true ]; then
         deb_arch=amd64
         if [ "$arch" = aarch64 ]; then deb_arch=arm64; fi
@@ -201,12 +201,12 @@ docker run --rm --platform linux/amd64 \
         cp /work/PKGBUILD.gtk "$gtk_build/PKGBUILD"
         cp -a "/work/gtk-$deb_arch" "$gtk_build/debian"
         chown -R builder "$gtk_build"
-        read -r _ core_version < <(pacman -Qp "$out"/minga-*-"$arch".pkg.tar.zst)
+        read -r _ core_version < <(pacman -Qp "$out"/minga-headless-*-"$arch".pkg.tar.zst)
         (cd "$gtk_build" && runuser -u builder -- env VERSION="$VERSION" CORE_PACKAGE_VERSION="$core_version" \
           makepkg --config "$build/makepkg.conf" --nodeps --noconfirm >/dev/null)
         renderer="usr/lib/minga/lib/minga-$VERSION/priv/minga-renderer-gtk"
-        bsdtar -xOf "$gtk_build"/minga-gtk-*-"$arch".pkg.tar.zst "$renderer" | cmp - "$gtk_build/debian/$renderer"
-        cp "$gtk_build"/minga-gtk-*-"$arch".pkg.tar.zst "$out/"
+        bsdtar -xOf "$gtk_build"/minga-*-"$arch".pkg.tar.zst "$renderer" | cmp - "$gtk_build/debian/$renderer"
+        cp "$gtk_build"/minga-*-"$arch".pkg.tar.zst "$out/"
       fi
       for package in "$out"/*.pkg.tar.zst; do
         gpg --batch --quiet --pinentry-mode loopback --passphrase "" --local-user "$fpr" --detach-sign --no-armor "$package"

@@ -10,7 +10,7 @@
 [[claim]]
 phrase = ":checkhealth terminal"
 pattern = "checkhealth"
-paths = ["lib", "go/tui"]
+paths = ["lib"]
 reason = "no :checkhealth ex command"
 
 # Generic output location actions belong to Runs S1. A matcher alone is not a reason to promote copy before those actions ship.
@@ -19,25 +19,6 @@ phrase = "clickable file:line"
 pattern = "(?m)^defmodule Minga\\.Run\\.Matcher do"
 paths = ["lib/minga/run/matcher.ex"]
 reason = "generic exact in-editor output references are planned in Runs S1 (#4389); OSC 8 links do not prove them"
-
-# The general external URL claim is separate from the existing Review folder link.
-[[claim]]
-phrase = "OSC 8"
-pattern = "\\.Hyperlink\\("
-paths = ["go/tui/internal/ui/agent_chat_panel.go"]
-reason = "general external URL hyperlink presentation is planned; the Review directory link does not prove it"
-
-[[claim]]
-phrase = "tab progress"
-pattern = "\\]9;4|ProgressBar"
-paths = ["go/tui"]
-reason = "the TUI does not emit OSC 9;4 progress"
-
-[[claim]]
-phrase = "focus dimming"
-pattern = "1004|ReportFocus|FocusMsg"
-paths = ["go/tui"]
-reason = "the TUI does not track focus (mode 1004)"
 
 [[claim]]
 phrase = "Dock badge"
@@ -54,25 +35,19 @@ reason = "holding ⌘ does not reveal shortcuts yet"
 [[claim]]
 phrase = "Already answered"
 pattern = "Already answered"
-paths = ["lib", "macos/Sources", "go/tui"]
+paths = ["lib", "macos/Sources"]
 reason = "answers do not sync an Already answered state yet"
-
-[[claim]]
-phrase = "vector gutter marks"
-pattern = "\\x1b_G|kittyGraphics|KittyGraphics"
-paths = ["go/tui"]
-reason = "the TUI draws no Kitty graphics gutter marks"
 
 [[claim]]
 phrase = "Twist"
 pattern = "[Tt]wist"
-paths = ["lib", "macos/Sources", "go/tui"]
+paths = ["lib", "macos/Sources"]
 reason = "the Twist gutter is not in the code yet"
 
 [[claim]]
 phrase = "Orbit"
 pattern = "[Oo]rbit"
-paths = ["lib", "macos/Sources", "go/tui"]
+paths = ["lib", "macos/Sources"]
 reason = "the Orbit marks are not in the code yet"
 
 [[claim]]
@@ -144,7 +119,7 @@ reason = "pinned files open with SPC 1 to SPC 4 (MingaEditor.PinWorkflow)"
 [[claim]]
 phrase = "Servus."
 pattern = "Servus\\."
-paths = ["lib", "macos/Sources", "go/tui"]
+paths = ["lib", "macos/Sources"]
 reason = "the voice strings are not in the code yet"
 
 [[claim]]

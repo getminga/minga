@@ -36,11 +36,10 @@ defmodule Minga.SourceLauncherTest do
       {"PATH", fake_bin <> ":" <> System.get_env("PATH")},
       {"XDG_DATA_HOME", Path.join(root, "data")},
       {"MINGA_TEST_MIX_LOG", Path.join(root, "mix.log")},
-      {"MINGA_SKIP_NATIVE_LAUNCH_BUILD", "1"},
-      {"MINGA_TTY", "/dev/null"}
+      {"MINGA_SKIP_NATIVE_LAUNCH_BUILD", "1"}
     ]
 
-    {:ok, root: root, workspace: workspace, env: env}
+    {:ok, root: root, workspace: workspace, fake_bin: fake_bin, env: env}
   end
 
   defp run_launcher(context, args, extra_env \\ []) do
@@ -60,7 +59,7 @@ defmodule Minga.SourceLauncherTest do
 
   test "Mix runs in the source tree, and the caller's directory and arguments travel with it",
        context do
-    assert {"", 0} = run_launcher(context, ["--tui", "notes/today.md"])
+    assert {"output of the editor: \n", 0} = run_launcher(context, ["--headless"])
 
     {:ok, source_tree} = Minga.Project.Root.canonical_path(@source_tree)
     {:ok, workspace} = Minga.Project.Root.canonical_path(context.workspace)
@@ -70,7 +69,7 @@ defmodule Minga.SourceLauncherTest do
              "launch_dir=#{workspace}",
              "arg=minga",
              "arg=--",
-             "arg=notes/today.md"
+             "arg=--headless"
            ]
   end
 
@@ -106,23 +105,29 @@ defmodule Minga.SourceLauncherTest do
     assert File.read!(mcp_log) == "[--debug]\n[a b]\n"
   end
 
-  test "a start that fails says so on the terminal, with the end of the log", context do
-    {output, status} =
-      run_launcher(context, ["--tui", "notes/today.md"], [
-        {"MINGA_TEST_MIX_STATUS", "3"},
-        {"MINGA_TEST_MIX_SAYS", "could not start"}
-      ])
+  test "a Linux graphical launch sets MINGA_LAUNCH_BACKEND=gtk and forwards file args", context do
+    File.write!(Path.join(context.fake_bin, "uname"), "#!/bin/sh\necho Linux\n")
+    File.chmod!(Path.join(context.fake_bin, "uname"), 0o755)
 
-    assert status == 3
-    assert output =~ "minga: the editor exited with status 3."
-    assert output =~ "output of the editor: could not start"
-  end
+    fake_gtk = Path.join(context.root, "minga-renderer-gtk")
+    File.write!(fake_gtk, "#!/bin/sh\nexit 0\n")
+    File.chmod!(fake_gtk, 0o755)
 
-  test "a start that succeeds prints nothing: the editor owns the terminal", context do
-    assert {"", 0} =
-             run_launcher(context, ["--tui"], [{"MINGA_TEST_MIX_SAYS", "drawn by the editor"}])
+    assert {_, 0} =
+             run_launcher(context, ["notes/today.md"], [
+               {"WAYLAND_DISPLAY", "wayland-1"},
+               {"MINGA_GTK_RENDERER", fake_gtk}
+             ])
 
-    log = File.read!(Path.join([context.root, "data", "minga", "minga.log"]))
-    assert log =~ "output of the editor: drawn by the editor"
+    {:ok, source_tree} = Minga.Project.Root.canonical_path(@source_tree)
+    {:ok, workspace} = Minga.Project.Root.canonical_path(context.workspace)
+
+    assert mix_log(context) == [
+             "cwd=#{source_tree}",
+             "launch_dir=#{workspace}",
+             "arg=minga",
+             "arg=--",
+             "arg=notes/today.md"
+           ]
   end
 end

@@ -27,10 +27,7 @@ class ScaleTest(unittest.TestCase):
     def test_the_scale_comes_from_the_token_sources(self):
         scale = audit.Scale()
         self.assertEqual(scale.mac("whichKeyColumnGap"), 24)
-        self.assertEqual(scale.cols("whichKeyColumnGap"), 3)
-        self.assertEqual(scale.cols("whichKeyKeyToLabel"), 1)
-        self.assertEqual(scale.cols("whichKeyMarginCols"), 0)
-        self.assertEqual(scale.rows("whichKeyInsetV"), 0)
+        self.assertEqual(scale.mac("modelineSegmentGap"), 8)
         self.assertEqual(scale.row_pitch, 24)
 
 
@@ -108,23 +105,6 @@ class RuleTest(unittest.TestCase):
         audit.which_key(self.audit, FRAME, parts, mac=True)
         self.assertIn(("whichKey.entryLabel", "truncates with …"), self.rules())
 
-    def test_tui_wrapped_bands_and_wider_headings_pass(self):
-        tui_frame = {"scenario": "edit.whichkey.leader", "frontend": "tui", "theme": "astrodark", "size": "80x24"}
-        parts = [
-            part("whichKey.panel", 0, 8, 80, 15),
-            part("whichKey.groupName", 2, 9, 11, 1, text="Core Groups"),
-            part("whichKey.groupName", 16, 9, 13, 1, text="Files & Views"),
-            part("whichKey.entryKey", 2, 10, 1, 1, text="a"),
-            part("whichKey.entryLabel", 4, 10, 7, 1, text="Agent ›"),
-            part("whichKey.entryKey", 16, 10, 1, 1, text="f"),
-            part("whichKey.entryLabel", 18, 10, 7, 1, text="Files ›"),
-            part("whichKey.groupName", 2, 16, 4, 1, text="More"),
-            part("whichKey.entryKey", 2, 17, 1, 1, text="1"),
-            part("whichKey.entryLabel", 4, 17, 8, 1, text="Pinned 1"),
-        ]
-        audit.which_key(self.audit, tui_frame, parts, mac=False)
-        self.assertEqual(self.audit.findings, [])
-
     def test_one_finding_per_rule_keeps_every_value(self):
         for value in (22, 23, 22):
             self.audit.check(FRAME, "p", "r", 24, value)
@@ -198,10 +178,9 @@ class RuleTest(unittest.TestCase):
             out = Path(tmp)
             (out / "manifest.json").write_text(json.dumps({"scenarios": [{"id": "s", "status": "built"}]}))
             (out / "renders/s").mkdir(parents=True)
-            (out / "renders/s/tui-t-4x1.parts.json").write_text(json.dumps(
-                {"frontend": "tui", "theme": "t", "size": "4x1", "parts": [{"part": "modeline", "text": "NORMAL", "missing": True}]}))
-            (out / "renders/s/tui-t-4x1.txt").write_text("# size: 4x1\n## text\n\n## styles (row start-end fg bg attrs)\n")
-            findings = audit.run_audit(out, ["tui"])
+            (out / "renders/s/macos-t-1440.json").write_text(json.dumps(
+                {"frontend": "macos", "theme": "t", "size": "1440", "parts": [{"part": "modeline", "text": "NORMAL", "missing": True}]}))
+            findings = audit.run_audit(out, ["macos"])
         self.assertEqual([(f["part"], f["rule"]) for f in findings], [("modeline", "part located")])
 
 

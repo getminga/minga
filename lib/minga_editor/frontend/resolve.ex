@@ -7,7 +7,16 @@ defmodule MingaEditor.Frontend.Resolve do
   GenServer starts, keeping the GenServer init free of blocking I/O.
   """
 
-  @type backend :: :tui | :gui | :gtk
+  @type backend :: :gui | :gtk
+
+  @doc "Returns the default graphical backend for the host OS."
+  @spec default_backend() :: backend()
+  def default_backend do
+    case :os.type() do
+      {:unix, :darwin} -> :gui
+      _ -> :gtk
+    end
+  end
 
   @spec renderer_path(backend(), keyword()) :: String.t()
   def renderer_path(backend, opts \\ [])
@@ -20,8 +29,6 @@ defmodule MingaEditor.Frontend.Resolve do
       path -> Path.expand(path)
     end
   end
-
-  def renderer_path(:tui, opts), do: default_renderer_path(:tui, opts)
 
   # MINGA_GTK_RENDERER overrides the Linux GTK4 frontend binary path (for example a debug build of rust/minga-gtk).
   def renderer_path(:gtk, opts) do
@@ -65,22 +72,8 @@ defmodule MingaEditor.Frontend.Resolve do
   end
 
   @spec renderer_binary_name(backend()) :: String.t()
-  defp renderer_binary_name(:tui) do
-    validate_tui_frontend!()
-    "minga-renderer-go"
-  end
-
   defp renderer_binary_name(:gui), do: "Minga"
   defp renderer_binary_name(:gtk), do: "minga-renderer-gtk"
-
-  @spec validate_tui_frontend!() :: :ok
-  defp validate_tui_frontend! do
-    case System.get_env("MINGA_FRONTEND") do
-      nil -> :ok
-      "go" -> :ok
-      value -> raise ArgumentError, "MINGA_FRONTEND=#{value} is not valid. Only \"go\" is valid."
-    end
-  end
 
   @spec find_app_bundle_binary(String.t(), backend()) :: {:ok, String.t()} | :not_in_bundle
   defp find_app_bundle_binary(binary_name, :gui) do
@@ -116,11 +109,6 @@ defmodule MingaEditor.Frontend.Resolve do
 
   @spec dev_fallback_path(backend(), keyword()) :: String.t()
   defp dev_fallback_path(:gui, _opts), do: find_xcode_build_product("Minga")
-
-  defp dev_fallback_path(:tui, opts) do
-    cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-    Path.join([cwd, "go", "tui", "bin", "minga-renderer-go"])
-  end
 
   defp dev_fallback_path(:gtk, opts) do
     cwd = Keyword.get_lazy(opts, :cwd, &File.cwd!/0)

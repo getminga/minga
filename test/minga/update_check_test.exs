@@ -20,7 +20,7 @@ defmodule Minga.UpdateCheckTest do
         current_version: "0.1.0-dev.10",
         now: 1_800_000_000,
         os_type: {:unix, :darwin},
-        backend: :tui
+        backend: :headless
       ],
       overrides
     )
@@ -242,7 +242,7 @@ defmodule Minga.UpdateCheckTest do
 
   describe "platform upgrade commands" do
     test "formats macOS Homebrew formula and cask commands" do
-      assert UpdateCheck.upgrade_command(os_type: {:unix, :darwin}, backend: :tui, env: %{}) ==
+      assert UpdateCheck.upgrade_command(os_type: {:unix, :darwin}, backend: :headless, env: %{}) ==
                "brew upgrade minga"
 
       assert UpdateCheck.upgrade_command(os_type: {:unix, :darwin}, backend: :gui, env: %{}) ==
@@ -250,7 +250,7 @@ defmodule Minga.UpdateCheckTest do
 
       assert UpdateCheck.upgrade_command(
                os_type: {:unix, :darwin},
-               backend: :tui,
+               backend: :headless,
                env: %{"RELEASE_NAME" => "minga_macos"}
              ) == "brew upgrade --cask minga-mac"
     end
@@ -263,31 +263,31 @@ defmodule Minga.UpdateCheckTest do
 
       assert UpdateCheck.upgrade_command(
                os_type: {:unix, :linux},
-               backend: :tui,
+               backend: :headless,
                os_release: ubuntu
-             ) == "sudo apt update && sudo apt install minga"
+             ) == "sudo apt update && sudo apt install minga-headless"
 
       assert UpdateCheck.upgrade_command(
                os_type: {:unix, :linux},
                backend: :gtk,
                os_release: ubuntu
-             ) == "sudo apt update && sudo apt install minga-gtk"
+             ) == "sudo apt update && sudo apt install minga"
 
       assert UpdateCheck.upgrade_command(
                os_type: {:unix, :linux},
-               backend: :tui,
+               backend: :headless,
                os_release: fedora
-             ) == "sudo dnf upgrade minga"
+             ) == "sudo dnf upgrade minga-headless"
 
       assert UpdateCheck.upgrade_command(
                os_type: {:unix, :linux},
-               backend: :tui,
+               backend: :headless,
                os_release: arch
-             ) == "sudo pacman -Syu minga"
+             ) == "sudo pacman -Syu minga-headless"
 
       assert UpdateCheck.upgrade_command(
                os_type: {:unix, :linux},
-               backend: :tui,
+               backend: :headless,
                os_release: unknown
              ) == "Download the latest release from https://github.com/getminga/minga/releases"
     end

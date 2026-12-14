@@ -1,5 +1,5 @@
 Code.require_file(Path.expand("../../mix/release_erts.ex", __DIR__))
-Code.require_file(Path.expand("../../mix/tasks/release.tui.ex", __DIR__))
+Code.require_file(Path.expand("../../mix/tasks/release.headless.ex", __DIR__))
 
 defmodule Minga.ReleaseERTSTest do
   # Receipt selection is a process-global environment input.
@@ -8,7 +8,7 @@ defmodule Minga.ReleaseERTSTest do
   import Bitwise, only: [band: 2]
 
   alias Minga.ReleaseERTS
-  alias Mix.Tasks.Release.Tui
+  alias Mix.Tasks.Release.Headless
 
   @repo Path.expand("../..", __DIR__)
   @moduletag :tmp_dir
@@ -275,9 +275,9 @@ defmodule Minga.ReleaseERTSTest do
     refute File.exists?(path)
   end
 
-  test "rejects accessing the TUI task include_erts callback outside its scope" do
-    assert_raise Mix.Error, ~r/mix release.tui/, fn ->
-      Tui.erts_path!()
+  test "rejects accessing the headless task include_erts callback outside its scope" do
+    assert_raise Mix.Error, ~r/mix release.headless/, fn ->
+      Headless.erts_path!()
     end
   end
 
@@ -294,12 +294,12 @@ defmodule Minga.ReleaseERTSTest do
       }
     }
 
-    assert Tui.verify_otp_apps!(release) == release
+    assert Headless.verify_otp_apps!(release) == release
 
     fallback = put_in(release.applications[:crypto][:path], :code.lib_dir(:crypto))
 
     assert_raise Mix.Error, ~r/Mix resolved them from the host: crypto/, fn ->
-      Tui.verify_otp_apps!(fallback)
+      Headless.verify_otp_apps!(fallback)
     end
   end
 
