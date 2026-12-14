@@ -104,6 +104,7 @@ defmodule Minga.MixProject do
         "docs/KEYMAP-SCOPES.md",
         "docs/PROTOCOL.md",
         "docs/GUI_PROTOCOL.md",
+        "docs/CHARM_TUI.md",
         # Design System. ExDoc writes every extra to one flat directory, so each page gets a design- prefix.
         {"docs/design/README.md", filename: "design"},
         {"docs/design/principles.md", filename: "design-principles"},
@@ -114,6 +115,7 @@ defmodule Minga.MixProject do
         {"docs/design/anatomy.md", filename: "design-anatomy"},
         {"docs/design/terminal.md", filename: "design-terminal"},
         {"docs/design/runs.md", filename: "design-runs"},
+        {"docs/design/tui.md", filename: "design-tui"},
         {"docs/design/linux.md", filename: "design-linux"},
         {"docs/design/storyboard.md", filename: "design-storyboard"},
         {"docs/design/visual_rubric.md", filename: "design-visual-rubric"},
@@ -158,7 +160,8 @@ defmodule Minga.MixProject do
           "docs/SESSION-RECOVERY.md",
           "docs/KEYMAP-SCOPES.md",
           "docs/PROTOCOL.md",
-          "docs/GUI_PROTOCOL.md"
+          "docs/GUI_PROTOCOL.md",
+          "docs/CHARM_TUI.md"
         ],
         "Design System": [
           "docs/design/README.md",
@@ -170,6 +173,7 @@ defmodule Minga.MixProject do
           "docs/design/anatomy.md",
           "docs/design/terminal.md",
           "docs/design/runs.md",
+          "docs/design/tui.md",
           "docs/design/linux.md",
           "docs/design/storyboard.md",
           "docs/design/visual_rubric.md"
