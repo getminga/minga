@@ -16,7 +16,7 @@ This skill has two parts. You, the orchestrator, gather the evidence: source, re
 Minga has its own design, and a review judges against it before it looks at any other editor. Start from `docs/design/README.md`, then read what the scope touches:
 
 - `docs/design/principles.md`, the rules every surface follows. Read it for every review.
-- `docs/design/surfaces.md` for how each surface behaves, `keys.md` for the keys by context, `anatomy.md` for measurements and spacing, `marks.md` and `themes.md` for marks and colour roles, and `terminal.md`, `runs.md` and `tui.md` where they apply.
+- `docs/design/surfaces.md` for how each surface behaves, `keys.md` for the keys by context, `anatomy.md` for measurements and spacing, `marks.md` and `themes.md` for marks and colour roles, and `terminal.md` and `runs.md` where they apply.
 - The accepted design boards in `design/boards/` (one HTML file per screen; see `design/boards/README.md`). A board is the acceptance target for how a surface is structured.
 - The storyboard scenarios in `docs/design/scenarios.toml` and their renders (`docs/design/storyboard.md` explains how to get them). A scenario's render next to its board is the most direct evidence of a gap.
 - `docs/adr/0006-the-spine.md` for why the design is what it is.

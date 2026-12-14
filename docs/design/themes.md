@@ -12,7 +12,7 @@ This page lists the roles the design uses, where each one lives in `MingaEditor.
 - **One role, one meaning.** You is you, minga is Minga, needs-you is only "Minga needs you", failure is only failure, done is only done. A theme may make needs-you pink if it likes, but it may not reuse that value for something else on the same screen.
 - **Shapes carry meaning without colour.** Every state is a shape plus a word (see [marks](marks.md#the-orbit)), so a theme with weak hues, a colour-blind user, or a 16-colour terminal still reads every state.
 - **Derived colours are computed, not configured.** The twist's shade strand and the diff tints are mixes of a role over the background, so a new theme gets them for free.
-- **The TUI degrades through the colour profile.** Truecolor roles map down to 256 and 16 colours (see [tui.md](tui.md#colour-profiles)); the 16-colour mapping of each role is part of the theme, not guessed per screen.
+- **The TUI degrades through the colour profile.** Truecolor roles map down to 256 and 16 colours; the 16-colour mapping of each role is part of the theme, not guessed per screen.
 - **Every scenario renders in more than one theme.** The storyboard factory renders each scenario in catppuccin_frappe (the default), astrodark, and catppuccin_latte (light). See [storyboard.md](storyboard.md).
 
 ## Roles

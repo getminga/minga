@@ -2,7 +2,7 @@ defmodule MingaEditor.Frontend.TerminalHealth do
   @moduledoc """
   What `:checkhealth terminal` says: each terminal feature, whether this terminal has it, how that was settled, and what Minga uses instead.
 
-  The report (`MingaEditor.Frontend.TerminalReport`) is the frontend's own value, so the page states what the frontend does. The wording here is the product's and follows `docs/design/tui.md` ("Terminal capabilities"). A feature the frontend does not mention is not used yet, which is different from a terminal that lacks it.
+  The report (`MingaEditor.Frontend.TerminalReport`) is the frontend's own value, so the page states what the frontend does. A feature the frontend does not mention is not used yet, which is different from a terminal that lacks it.
   """
 
   alias MingaEditor.Frontend.TerminalOverrides

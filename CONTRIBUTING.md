@@ -4,14 +4,13 @@ Thanks for your interest! Minga is in early development and contributions are we
 
 ## Build from source
 
-Minga combines an Elixir/BEAM core with a Swift/Metal macOS GUI, a Go/Bubble Tea terminal renderer, and Zig native binaries (tree-sitter parser and process helpers). Install the pinned toolchains from `.tool-versions` with [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/):
+Minga combines an Elixir/BEAM core with a Swift/Metal macOS GUI, a Rust/GTK4 Linux GUI, and Zig native binaries (tree-sitter parser and process helpers). Install the pinned toolchains from `.tool-versions` with [asdf](https://asdf-vm.com/) or [mise](https://mise.jdx.dev/):
 
 ### Install the toolchain
 
 ```bash
 asdf plugin add erlang
 asdf plugin add elixir
-asdf plugin add golang
 asdf plugin add zig
 ```
 
@@ -20,9 +19,9 @@ asdf plugin add zig
 ```bash
 git clone https://github.com/getminga/minga.git
 cd minga
-asdf install          # Installs pinned Erlang, Elixir, Go, and Zig from .tool-versions
+asdf install          # Installs pinned Erlang, Elixir, and Zig from .tool-versions
 mix deps.get
-mix compile           # Compiles Elixir and the Go terminal renderer
+mix compile           # Compiles Elixir
 make native.support   # Builds the Zig tree-sitter parser and helper binaries
 ```
 
@@ -53,7 +52,6 @@ In a fresh worktree, run `mix native.build.support` before running tests that ne
 
 ```bash
 mix test.llm test/minga/buffer/document_test.exs # Example: focused Elixir tests
-cd go/tui && go test ./...     # Go/Bubble Tea terminal renderer tests
 cd zig && zig build test       # Zig parser and helper tests
 ```
 

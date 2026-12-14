@@ -40,7 +40,7 @@ LEGACY_PAYLOADS = {
     "minga_linux_x86_64": {"os": "linux", "arch": "x86_64"},
     "minga_linux_aarch64": {"os": "linux", "arch": "aarch64"},
 }
-TOOLCHAIN_KEYS = {"elixir": "elixir", "erlang": "otp", "golang": "go", "zig": "native_zig"}
+TOOLCHAIN_KEYS = {"elixir": "elixir", "erlang": "otp", "zig": "native_zig"}
 MANIFEST_PAYLOADS = {1: LEGACY_PAYLOADS, INTEL_MANIFEST_VERSION: INTEL_PAYLOADS, MANIFEST_VERSION: PAYLOADS}
 # Rolling manifests: version 3 carried only Apple Silicon; version 4 adds both Linux tarballs.
 HOMEBREW_MANIFEST_VERSION = 3

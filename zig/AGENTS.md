@@ -10,7 +10,7 @@ It speaks the same binary protocol as the Swift, Go, and (planned) GTK4 frontend
 
 The editor runs several copies of it at once: `Minga.Parser.Pool` starts up to 4 `Minga.Parser.Worker` processes, and each owns one `minga-parser` Port. A buffer is parsed by one program for its whole life, so every program holds only its own buffers' trees, and a program that crashes or hangs costs only those buffers. Programs share nothing; each loads grammars and compiles queries on its own. Nothing in the binary needs to know about the pool, but do not add state that assumes one program sees every buffer or every grammar load.
 
-> The legacy Zig/libvaxis terminal renderer (`minga-renderer`) was removed in #2223. Zig is now parser infrastructure only; the terminal frontend is the Go/Bubble Tea renderer (`docs/CHARM_TUI.md`). The protocol decoder (`protocol.zig`) still decodes the full schema, including GUI/render opcodes it treats as no-ops, because schema/opcode retirement is tracked separately in #2237.
+> The legacy Zig/libvaxis terminal renderer (`minga-renderer`) was removed in #2223, and the Go/Bubble Tea terminal renderer was removed in #5639. Zig is now parser infrastructure only (`minga-parser` and helper binaries). The protocol decoder (`protocol.zig`) still decodes the full schema, including GUI/render opcodes it treats as no-ops, because schema/opcode retirement is tracked separately in #2237.
 
 ## Architecture
 

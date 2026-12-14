@@ -41,21 +41,21 @@ class ReleaseCandidateTest(unittest.TestCase):
         self.created = now.isoformat()
         self.expires = (now + timedelta(days=7)).isoformat()
         self.source_tool_versions = self.root / "source.tool-versions"
-        self.prepare_candidate("1.26.11")
+        self.prepare_candidate("0.17.1")
 
-    def write_source_pins(self, go_version):
+    def write_source_pins(self, zig_version):
         self.source_tool_versions.write_text(
-            f"erlang 29.1.3\nelixir 1.20.5-otp-29\nzig 0.16.0\ngolang {go_version}\n"
+            f"erlang 29.1.3\nelixir 1.20.5-otp-29\nzig {zig_version}\n"
         )
 
-    def prepare_candidate(self, go_version):
-        self.write_source_pins(go_version)
+    def prepare_candidate(self, zig_version):
+        self.write_source_pins(zig_version)
         self.metadata = []
         self.entries = {}
         self.builds = {}
         # Build facts cover the historical Intel payload too; only current payloads are uploaded.
         for filename, target in candidate.INTEL_PAYLOADS.items():
-            tools = {"elixir": "1.20.5-otp-29", "otp": "29.1.3", "go": go_version, "native_zig": "0.16.0"}
+            tools = {"elixir": "1.20.5-otp-29", "otp": "29.1.3", "native_zig": zig_version}
             ids = ["package-contents", "native-architecture", "package-boot"]
             if filename == "Minga.dmg":
                 ids += ["signature", "notarization", "stapling"]
@@ -249,20 +249,20 @@ class ReleaseCandidateTest(unittest.TestCase):
 
     def test_unexpired_candidates_use_their_source_generation_pins(self):
         self.verify(success=True)
-        self.write_source_pins("1.26.4")
+        self.write_source_pins("0.16.0")
         self.reject("wrong pinned toolchain")
 
         self.context["source_sha"] = "c" * 40
-        self.prepare_candidate("1.26.4")
+        self.prepare_candidate("0.16.0")
         self.verify(success=True)
-        self.write_source_pins("1.26.11")
+        self.write_source_pins("0.17.1")
         self.reject("wrong pinned toolchain")
 
     def test_partial_or_ambiguous_source_pins_cannot_verify(self):
         original = self.source_tool_versions.read_text()
-        self.source_tool_versions.write_text(original.replace("golang 1.26.11\n", ""))
+        self.source_tool_versions.write_text(original.replace("zig 0.17.1\n", ""))
         self.reject("missing source toolchain pins")
-        self.source_tool_versions.write_text(original + "golang 1.26.4\n")
+        self.source_tool_versions.write_text(original + "zig 0.16.0\n")
         self.reject("invalid or duplicate source toolchain pin")
 
     def test_verifies_historical_intel_inventory_without_creating_one(self):
@@ -466,10 +466,10 @@ class ReleaseCandidateTest(unittest.TestCase):
 
     def test_toolchain_and_target_facts_are_required(self):
         label = "minga_linux_x86_64.tar.gz"
-        self.builds[label]["toolchains"]["go"] = "1.25.0"
+        self.builds[label]["toolchains"]["native_zig"] = "0.15.0"
         self.replace_build(label)
         self.reject("wrong pinned toolchain")
-        self.builds[label]["toolchains"]["go"] = "1.26.11"
+        self.builds[label]["toolchains"]["native_zig"] = "0.17.1"
         self.builds[label]["target"] = {"os": "linux", "arch": "aarch64"}
         self.replace_build(label)
         self.reject("wrong build target")

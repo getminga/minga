@@ -4,7 +4,7 @@ defmodule MingaEditor.Frontend.TerminalReport do
 
   The terminal frontend detects each feature at startup: some from the environment at once, some from the terminal's answers, which arrive later or never. It sends the whole report after `ready` and again whenever an entry changes, so every report is a complete snapshot. The same value drives the frontend's fallbacks, so what the editor says about a terminal is what the frontend does in it.
 
-  A frontend without a host terminal sends no report. The features and their fallbacks are described in `docs/design/tui.md` ("Terminal capabilities").
+  A frontend without a host terminal sends no report. `MingaEditor.Frontend.TerminalHealth` defines the user-facing labels and fallback descriptions for each feature.
   """
 
   alias Minga.Protocol.Encode

@@ -1,6 +1,6 @@
 # Surfaces
 
-The resting screen has three parts: a plain title bar, your text, and the modeline. Everything else is a buffer that appears when you ask for it, in a bottom drawer or a split, and goes away with `q` or `esc`. The same surfaces exist on macOS and in the TUI; [tui.md](tui.md) covers how the terminal draws them. This file says what each surface contains and how it behaves; [anatomy.md](anatomy.md) gives every part's measurements in tokens on both frontends.
+The resting screen has three parts: a plain title bar, your text, and the modeline. Everything else is a buffer that appears when you ask for it, in a bottom drawer or a split, and goes away with `q` or `esc`. The same surfaces exist on macOS and in the TUI. This file says what each surface contains and how it behaves; [anatomy.md](anatomy.md) gives every part's measurements in tokens on both frontends.
 
 ## Title bar
 
@@ -308,7 +308,7 @@ Only needs-you escalates, and nothing steals focus.
 - macOS in the background: when an agent starts needing you, Minga updates the Dock badge, requests one informational bounce, and posts a notification if macOS permits it. The notification says "Minga needs you" and "An agent is waiting for your answer." It includes no project, agent, tool, or path details.
 - Clicking the macOS notification brings Minga forward and opens Agents on the associated agent if Minga still tracks it. If Minga no longer knows the alert, it opens Agents without targeting an agent. Approve and Deny are available only inside Minga.
 - Linux in the background: the same notification with no buttons, and the window title leads with "Minga needs you · " in place of the Dock badge. See [linux.md](linux.md#minga-needs-you-in-the-background).
-- Terminal: see [tui.md](tui.md#terminal-capabilities) for notifications from inside the terminal, the tab title and the tab progress bar.
+- Terminal (retired in #5639): notifications from inside the terminal, the tab title, and the tab progress bar belonged to the former Go TUI.
 - When you answer a request, Minga withdraws its desktop notification. Other in-app views show "Already answered in Minga". Task completion does not post a desktop notification.
 
 ## Errors and notices
