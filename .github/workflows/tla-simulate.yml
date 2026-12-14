@@ -1,0 +1,140 @@
+name: Nightly TLA+ simulation
+
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Simulation duration in seconds per model
+        required: false
+        default: '180'
+      depth:
+        description: Max trace depth for TLC -simulate
+        required: false
+        default: '100'
+      models:
+        description: Space-separated model names, or "all"
+        required: false
+        default: 'all'
+      seed:
+        description: Optional deterministic seed
+        required: false
+        default: ''
+      open_issues:
+        description: Open or update GitHub issues on failure
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: tla-simulate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    name: Discover TLA+ models
+    runs-on: ubuntu-latest
+    outputs:
+      models: ${{ steps.list.outputs.models }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - id: list
+        env:
+          INPUT_MODELS: ${{ inputs.models || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          raw = os.environ.get("INPUT_MODELS", "all").strip()
+          if not raw or raw == "all":
+              models = sorted(p.name for p in Path("specs").iterdir() if p.is_dir() and not p.name.startswith("."))
+          else:
+              models = raw.split()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"models={json.dumps(models)}\n")
+          PY
+
+  simulate:
+    name: Simulate ${{ matrix.model }}
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJson(needs.discover.outputs.models) }}
+    outputs:
+      failed: ${{ steps.sim.outputs.failed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Cache tla2tools.jar
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/minga/tla
+          key: tla2tools-${{ hashFiles('scripts/tlc') }}
+
+      - name: Run TLC simulation
+        id: sim
+        env:
+          SIM_SECONDS: ${{ inputs.seconds || '180' }}
+          SIM_DEPTH: ${{ inputs.depth || '100' }}
+          SIM_SEED: ${{ inputs.seed || '' }}
+        run: |
+          args=(
+            "${{ matrix.model }}"
+            --seconds "$SIM_SECONDS"
+            --depth "$SIM_DEPTH"
+            --log-dir "$RUNNER_TEMP/tla-sim-logs"
+            --report "$RUNNER_TEMP/tla-sim-report/${{ matrix.model }}.json"
+          )
+          if [ -n "$SIM_SEED" ]; then
+            args+=(--seed "$SIM_SEED")
+          fi
+          if scripts/tlc-simulate "${args[@]}"; then
+            echo "failed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload simulation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tla-simulate-${{ matrix.model }}
+          path: |
+            ${{ runner.temp }}/tla-sim-logs
+            ${{ runner.temp }}/tla-sim-report
+
+      - name: File GitHub issue on failure
+        if: >-
+          steps.sim.outputs.failed == 'true' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || inputs.open_issues == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/tla_simulate_issues.py \
+            --report "$RUNNER_TEMP/tla-sim-report/${{ matrix.model }}.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Fail job when violation occurred
+        if: steps.sim.outputs.failed == 'true'
+        run: exit 1
