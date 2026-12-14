@@ -69,19 +69,7 @@ defmodule Minga.Extension.UpdateCheck do
   @doc "Atomically writes the cached extension update-check state to `path`."
   @spec write_cache(String.t(), cache()) :: :ok | {:error, term()}
   def write_cache(path, cache) when is_binary(path) and is_map(cache) do
-    dir = Path.dirname(path)
-    tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
-    payload = cache |> encode_cache() |> JSON.encode!()
-
-    with :ok <- File.mkdir_p(dir),
-         :ok <- File.write(tmp, payload <> "\n"),
-         :ok <- File.rename(tmp, path) do
-      :ok
-    else
-      {:error, _reason} = error ->
-        File.rm(tmp)
-        error
-    end
+    UpdateCheck.write_json_cache(path, encode_cache(cache))
   end
 
   # ── Private: Check orchestration ────────────────────────────────────────────
@@ -200,7 +188,7 @@ defmodule Minga.Extension.UpdateCheck do
     case JSON.decode(contents) do
       {:ok, map} when is_map(map) ->
         %{
-          last_checked_at: decode_timestamp(Map.get(map, "last_checked_at")),
+          last_checked_at: UpdateCheck.decode_timestamp(Map.get(map, "last_checked_at")),
           extensions: decode_extensions(Map.get(map, "extensions"))
         }
 
@@ -229,18 +217,6 @@ defmodule Minga.Extension.UpdateCheck do
   defp decode_string(val) when is_binary(val), do: val
   defp decode_string(_other), do: nil
 
-  @spec decode_timestamp(term()) :: integer() | nil
-  defp decode_timestamp(ts) when is_integer(ts) and ts >= 0, do: ts
-
-  defp decode_timestamp(iso) when is_binary(iso) do
-    case DateTime.from_iso8601(iso) do
-      {:ok, dt, _offset} -> DateTime.to_unix(dt)
-      {:error, _reason} -> nil
-    end
-  end
-
-  defp decode_timestamp(_other), do: nil
-
   @spec encode_cache(cache()) :: map()
   defp encode_cache(cache) do
     encoded_exts =
@@ -249,15 +225,8 @@ defmodule Minga.Extension.UpdateCheck do
       end)
 
     %{
-      "last_checked_at" => encode_timestamp(cache.last_checked_at),
+      "last_checked_at" => UpdateCheck.encode_timestamp(cache.last_checked_at),
       "extensions" => encoded_exts
     }
-  end
-
-  @spec encode_timestamp(integer() | nil) :: String.t() | nil
-  defp encode_timestamp(nil), do: nil
-
-  defp encode_timestamp(ts) when is_integer(ts) do
-    ts |> DateTime.from_unix!() |> DateTime.to_iso8601()
   end
 end

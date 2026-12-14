@@ -9,6 +9,7 @@ defmodule Minga.Extension.HexClient do
   """
 
   alias Minga.Extension.Sdk
+  alias Minga.UpdateCheck
 
   @default_base_url "https://hex.pm/api"
   @http_timeout_ms 5_000
@@ -177,46 +178,12 @@ defmodule Minga.Extension.HexClient do
 
   @spec fetch_json(String.t(), keyword()) :: {:ok, term()} | {:error, String.t()}
   defp fetch_json(url, opts) do
-    timeout_ms = Keyword.get(opts, :timeout_ms, @http_timeout_ms)
+    opts = Keyword.put_new(opts, :timeout_ms, @http_timeout_ms)
 
-    request_opts =
-      [
-        url: url,
-        headers: [{"accept", "application/json"}, {"user-agent", "minga/#{Minga.version()}"}],
-        receive_timeout: timeout_ms,
-        connect_options: [timeout: timeout_ms],
-        retry: false,
-        max_retries: 0
-      ] ++ Keyword.take(opts, [:plug])
-
-    case perform_get(request_opts, opts) do
-      {:ok, %{status: 200, body: body}} -> decode_body(body)
-      {:ok, %{status: status}} -> {:error, "Hex API returned HTTP #{status}"}
+    case UpdateCheck.http_get_json(url, [{"accept", "application/json"}], opts) do
+      {:ok, _body} = ok -> ok
+      {:error, {:http_status, status}} -> {:error, "Hex API returned HTTP #{status}"}
       {:error, reason} -> {:error, "Hex API request failed: #{inspect(reason)}"}
     end
   end
-
-  @spec perform_get(keyword(), keyword()) :: {:ok, map()} | {:error, term()}
-  defp perform_get(request_opts, opts) do
-    case Keyword.get(opts, :fetcher) do
-      fetcher when is_function(fetcher, 1) -> fetcher.(request_opts)
-      nil -> Req.get(request_opts)
-    end
-  rescue
-    exception -> {:error, exception}
-  catch
-    kind, reason -> {:error, {kind, reason}}
-  end
-
-  @spec decode_body(term()) :: {:ok, term()} | {:error, String.t()}
-  defp decode_body(body) when is_map(body) or is_list(body), do: {:ok, body}
-
-  defp decode_body(body) when is_binary(body) do
-    case JSON.decode(body) do
-      {:ok, decoded} -> {:ok, decoded}
-      {:error, _reason} -> {:error, "invalid JSON from Hex API"}
-    end
-  end
-
-  defp decode_body(_other), do: {:error, "invalid response body from Hex API"}
 end

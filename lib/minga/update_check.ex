@@ -161,9 +161,17 @@ defmodule Minga.UpdateCheck do
   """
   @spec write_cache(String.t(), cache()) :: :ok | {:error, term()}
   def write_cache(path, cache) when is_binary(path) and is_map(cache) do
+    write_json_cache(path, encode_cache(cache))
+  end
+
+  @doc """
+  Atomically writes an already-encoded JSON-serializable `payload_map` to `path`.
+  """
+  @spec write_json_cache(String.t(), map()) :: :ok | {:error, term()}
+  def write_json_cache(path, payload_map) when is_binary(path) and is_map(payload_map) do
     dir = Path.dirname(path)
     tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
-    payload = cache |> encode_cache() |> JSON.encode!()
+    payload = JSON.encode!(payload_map)
 
     with :ok <- File.mkdir_p(dir),
          :ok <- File.write(tmp, payload <> "\n"),
@@ -383,17 +391,18 @@ defmodule Minga.UpdateCheck do
     end
   end
 
+  @doc "Decodes a non-negative integer or ISO8601 timestamp into Unix seconds."
   @spec decode_timestamp(term()) :: integer() | nil
-  defp decode_timestamp(ts) when is_integer(ts) and ts >= 0, do: ts
+  def decode_timestamp(ts) when is_integer(ts) and ts >= 0, do: ts
 
-  defp decode_timestamp(iso) when is_binary(iso) do
+  def decode_timestamp(iso) when is_binary(iso) do
     case DateTime.from_iso8601(iso) do
       {:ok, dt, _offset} -> DateTime.to_unix(dt)
       {:error, _reason} -> nil
     end
   end
 
-  defp decode_timestamp(_other), do: nil
+  def decode_timestamp(_other), do: nil
 
   @spec decode_cached_version(term()) :: String.t() | nil
   defp decode_cached_version(value) when is_binary(value) do
@@ -414,10 +423,11 @@ defmodule Minga.UpdateCheck do
     }
   end
 
+  @doc "Encodes Unix seconds into an ISO8601 timestamp string."
   @spec encode_timestamp(integer() | nil) :: String.t() | nil
-  defp encode_timestamp(nil), do: nil
+  def encode_timestamp(nil), do: nil
 
-  defp encode_timestamp(ts) when is_integer(ts) do
+  def encode_timestamp(ts) when is_integer(ts) do
     ts |> DateTime.from_unix!() |> DateTime.to_iso8601()
   end
 
@@ -482,9 +492,10 @@ defmodule Minga.UpdateCheck do
 
   defp extract_github_version(_other), do: {:error, :invalid_github_release}
 
+  @doc "Performs an HTTP GET for JSON with Minga's user-agent and optional `:plug` / `:fetcher`."
   @spec http_get_json(String.t(), [{String.t(), String.t()}], keyword()) ::
           {:ok, term()} | {:error, term()}
-  defp http_get_json(url, extra_headers, opts) do
+  def http_get_json(url, extra_headers, opts) do
     timeout_ms = Keyword.get(opts, :timeout_ms, @http_timeout_ms)
     current_version = Keyword.get_lazy(opts, :current_version, &Minga.version/0)
 
