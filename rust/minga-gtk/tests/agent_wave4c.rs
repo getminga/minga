@@ -30,9 +30,11 @@ use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
 use minga_gtk::editor::{CellMetrics, EditorTheme, FontSpec, GridSize};
 use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::composition::Ime;
 use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::keys::Commit;
 use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
-use minga_gtk::surface::agent::{AgentSurface, SURFACE_ID_AGENT_CHAT_CONTENT};
+use minga_gtk::surface::agent::{self, AgentSurface, SURFACE_ID_AGENT_CHAT_CONTENT};
 use minga_gtk::surface::{Presented, Surface, SurfaceKind};
 use minga_model::design_tokens::ColorRole;
 use minga_model::{Frame, FrameEnd, Model};
@@ -43,8 +45,9 @@ use minga_wire::generated::enums::AgentQueueAction as WireQueueAction;
 use minga_wire::generated::messages::{
     AgentQueueAttachment, AgentQueueHint, AgentQueueRow, EmptyList, EmptyListAction,
     GuiAgentChatConversationTitle, GuiAgentChatHeader, GuiAgentChatPaneLabel,
-    GuiAgentChatPromptPresentation, GuiAgentQueue, GuiSubagentPeek, GuiSurfaceLayout, Rect,
-    SubagentPeekPane, SubagentPeekSibling, SubagentPeekStep, SurfacePlacement,
+    GuiAgentChatPromptPresentation, GuiAgentQueue, GuiFocusOwner, GuiSubagentPeek,
+    GuiSurfaceLayout, Rect, SubagentPeekPane, SubagentPeekSibling, SubagentPeekStep,
+    SurfacePlacement,
 };
 use minga_wire::hand::agent_conversation::{
     AutoApproval, MarkdownBlock, MarkdownContent, MessageBody, PreviewKind, StyledLine, StyledRun,
@@ -756,9 +759,47 @@ fn child() {
         true
     });
 
-    let chat_surface = AgentSurface::new(SurfaceKind::AgentChat, sink.clone());
-    let help_surface = AgentSurface::new(SurfaceKind::AgentHelp, sink.clone());
-    let peek_surface = AgentSurface::new(SurfaceKind::SubagentPeek, sink.clone());
+    // Verify AgentHelp stacks above SubagentPeek and AgentChat in agent::KINDS.
+    let chat_pos = agent::KINDS
+        .iter()
+        .position(|k| *k == SurfaceKind::AgentChat)
+        .expect("AgentChat in KINDS");
+    let peek_pos = agent::KINDS
+        .iter()
+        .position(|k| *k == SurfaceKind::SubagentPeek)
+        .expect("SubagentPeek in KINDS");
+    let help_pos = agent::KINDS
+        .iter()
+        .position(|k| *k == SurfaceKind::AgentHelp)
+        .expect("AgentHelp in KINDS");
+    assert!(chat_pos < peek_pos && peek_pos < help_pos);
+
+    let cell_metrics =
+        CellMetrics::measure(&gtk::Window::new().pango_context(), &FontSpec::default());
+    let grid = GridSize {
+        rows: 38,
+        cols: 150,
+    };
+
+    let container = gtk::Overlay::new();
+    container.add_css_class("minga-surface");
+    let bg = gtk::Box::builder().hexpand(true).vexpand(true).build();
+    container.set_child(Some(&bg));
+
+    let mut surfaces: Vec<AgentSurface> = Vec::with_capacity(agent::KINDS.len());
+    for kind in agent::KINDS {
+        let surface = AgentSurface::new(kind, sink.clone());
+        surface.set_pane_metrics(cell_metrics, Some(grid));
+        let widget = surface.widget();
+        widget.set_halign(gtk::Align::Fill);
+        widget.set_valign(gtk::Align::Fill);
+        container.add_overlay(&widget);
+        surfaces.push(surface);
+    }
+
+    let chat_surface = surfaces[chat_pos].clone();
+    let peek_surface = surfaces[peek_pos].clone();
+    let help_surface = surfaces[help_pos].clone();
     assert_eq!(chat_surface.kind(), SurfaceKind::AgentChat);
     assert_eq!(help_surface.kind(), SurfaceKind::AgentHelp);
     assert_eq!(peek_surface.kind(), SurfaceKind::SubagentPeek);
@@ -766,30 +807,6 @@ fn child() {
     let chat_impl = chat_surface.as_chat().expect("chat surface");
     let help_impl = help_surface.as_help().expect("help surface");
     let peek_impl = peek_surface.as_subagent_peek().expect("peek surface");
-
-    let cell_metrics =
-        CellMetrics::measure(&chat_surface.widget().pango_context(), &FontSpec::default());
-    let grid = GridSize {
-        rows: 38,
-        cols: 150,
-    };
-    chat_surface.set_pane_metrics(cell_metrics, Some(grid));
-    peek_surface.set_pane_metrics(cell_metrics, Some(grid));
-
-    let container = gtk::Overlay::new();
-    container.add_css_class("minga-surface");
-    let bg = gtk::Box::builder().hexpand(true).vexpand(true).build();
-    container.set_child(Some(&bg));
-
-    for widget in [
-        chat_surface.widget(),
-        peek_surface.widget(),
-        help_surface.widget(),
-    ] {
-        widget.set_halign(gtk::Align::Fill);
-        widget.set_valign(gtk::Align::Fill);
-        container.add_overlay(&widget);
-    }
 
     let win_w = 1200;
     let win_h = 760;
@@ -1436,33 +1453,128 @@ fn child() {
         );
     }
 
-    // Editing mode in SubagentPeek composer: Submit + InsertText
+    // Editing mode in SubagentPeek composer: Submit + real Ime routing + modal !surface==2 guard + AgentHelp z-order above SubagentPeek
     publish_frame(
         &mut model,
         &mut chrome,
         17,
         &frappe.roles,
-        vec![peek_cmd(PeekSpec {
-            focused: true,
-            editing: true,
-            brief_open: false,
-            has_result: true,
-            prompt: "Check pricing\nand about",
-            cursor_row: 1,
-            cursor_column: 4,
-            notice: "Child will read this after its current tool.",
-        })],
+        vec![
+            Command::GuiFocusOwner(GuiFocusOwner {
+                surface: 2,
+                ..GuiFocusOwner::default()
+            }),
+            peek_cmd(PeekSpec {
+                focused: true,
+                editing: true,
+                brief_open: false,
+                has_result: true,
+                prompt: "Check pricing\nand about",
+                cursor_row: 1,
+                cursor_column: 4,
+                notice: "Child will read this after its current tool.",
+            }),
+        ],
     );
     apply_theme(&sheet, &chat_surface, &peek_surface, &frappe.roles);
     present_all(&model, &chrome);
     assert!(peek_impl.is_editing());
+
+    // Open AgentHelp while SubagentPeek is open and verify AgentHelp wins hit-testing over SubagentPeek's right half.
+    publish_frame(&mut model, &mut chrome, 18, &frappe.roles, vec![help_cmd()]);
+    present_all(&model, &chrome);
+    settle(&window);
+    assert!(peek_impl.is_open() && help_impl.is_open());
+    let hit = container
+        .pick(
+            f64::from(peek_bounds.x() + 40.0),
+            f64::from(peek_bounds.y() + 40.0),
+            gtk::PickFlags::DEFAULT,
+        )
+        .expect("right-half point picks a widget");
+    assert!(
+        hit == h_widget || hit.is_ancestor(&h_widget),
+        "AgentHelp must stack above SubagentPeek and intercept hits on the right half"
+    );
+    // Close AgentHelp again and return focus to SubagentPeek on surface == 2.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        19,
+        &frappe.roles,
+        vec![Command::GuiAgentHelp(GuiAgentHelp::Hidden)],
+    );
+    present_all(&model, &chrome);
+    assert!(!help_impl.is_open());
 
     let send_sub_btn =
         find_descendant::<gtk::Button>(&p_widget, |b| has_css_class(b, "minga-subagent-send-btn"))
             .expect("subagent Send button");
     assert!(send_sub_btn.is_sensitive());
     send_sub_btn.emit_clicked();
-    assert!(peek_impl.insert_text(" page"));
+
+    // Drive the real GTK Ime + Chrome::commit_owner + keys::commit + active_subagent_peek_insert_target path.
+    let chrome_rc = Rc::new(RefCell::new(chrome.clone()));
+    let im = gtk::IMContextSimple::new();
+    im.set_client_widget(Some(&window));
+    im.focus_in();
+    let ime_chrome_owner = Rc::clone(&chrome_rc);
+    let ime_chrome_commit = Rc::clone(&chrome_rc);
+    let ime_sink = sink.clone();
+    let ime = Ime::connect(
+        &im,
+        move || ime_chrome_owner.borrow().commit_owner(),
+        |_| {},
+        move |routed| {
+            if let Some(Commit::SubagentPeek { window_id, text }) = routed {
+                let guard = ime_chrome_commit.borrow();
+                if let Some((target_win, displayed)) = guard.active_subagent_peek_insert_target()
+                    && target_win == window_id
+                {
+                    ime_sink.action(GuiAction::SubagentPeekAction(
+                        SubagentPeekAction::InsertText {
+                            window_id,
+                            displayed: displayed.to_vec(),
+                            text: text.into_bytes(),
+                        },
+                    ));
+                }
+            }
+        },
+    );
+    let surface = window.surface().expect("window has surface");
+    let keyboard = display
+        .default_seat()
+        .and_then(|seat| seat.keyboard())
+        .expect("Xvfb has keyboard");
+    let keycode = |key: gdk::Key| {
+        display
+            .map_keyval(key)
+            .and_then(|keys| keys.first().map(|k| k.keycode()))
+            .expect("US keymap has key")
+    };
+    let send_im_key = |press: bool, key: gdk::Key, state: gdk::ModifierType| {
+        let code = keycode(key);
+        let filter =
+            |im: &gtk::IMContext| im.filter_key(press, &surface, &keyboard, 0, code, state, 0);
+        if press {
+            ime.key_pressed_with(filter)
+        } else {
+            filter(ime.context())
+        }
+    };
+    let held = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+    let none = gdk::ModifierType::empty();
+    assert!(send_im_key(true, gdk::Key::u, held));
+    send_im_key(false, gdk::Key::u, held);
+    send_im_key(false, gdk::Key::Shift_L, held);
+    send_im_key(false, gdk::Key::Control_L, gdk::ModifierType::CONTROL_MASK);
+    for digit in [gdk::Key::_7, gdk::Key::_3, gdk::Key::_2, gdk::Key::b] {
+        assert!(send_im_key(true, digit, none));
+        send_im_key(false, digit, none);
+    }
+    assert!(send_im_key(true, gdk::Key::space, none));
+    send_im_key(false, gdk::Key::space, none);
 
     assert_eq!(
         take_non_fit_actions(&sent),
@@ -1475,11 +1587,50 @@ fn child() {
                 SubagentPeekAction::InsertText {
                     window_id: 2,
                     displayed: b"roaster-3".to_vec(),
-                    text: b" page".to_vec(),
+                    text: "\u{732b}".as_bytes().to_vec(),
                 }
             )),
         ]
     );
+
+    // Modal overlay (!surface == 2) while peek still has focused && editing must cancel composition and block InsertText.
+    assert!(send_im_key(true, gdk::Key::u, held));
+    send_im_key(false, gdk::Key::u, held);
+    send_im_key(false, gdk::Key::Shift_L, held);
+    send_im_key(false, gdk::Key::Control_L, gdk::ModifierType::CONTROL_MASK);
+    assert!(send_im_key(true, gdk::Key::e, none));
+    send_im_key(false, gdk::Key::e, none);
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        20,
+        &frappe.roles,
+        vec![Command::GuiFocusOwner(GuiFocusOwner {
+            surface: 4, // Minibuffer modal
+            ..GuiFocusOwner::default()
+        })],
+    );
+    *chrome_rc.borrow_mut() = chrome.clone();
+    ime.check_target();
+    assert_eq!(chrome.active_subagent_peek_insert_target(), None);
+    let _ = send_im_key(true, gdk::Key::space, none);
+    assert!(
+        take_non_fit_actions(&sent).is_empty(),
+        "modal overlay focus (surface != 2) must prevent InsertText from firing"
+    );
+
+    // Restore surface == 2 for final editing PNG capture.
+    publish_frame(
+        &mut model,
+        &mut chrome,
+        21,
+        &frappe.roles,
+        vec![Command::GuiFocusOwner(GuiFocusOwner {
+            surface: 2,
+            ..GuiFocusOwner::default()
+        })],
+    );
+    present_all(&model, &chrome);
 
     let peek_edit_png = render_png(&window, container.upcast_ref(), win_w, win_h);
     maybe_save(

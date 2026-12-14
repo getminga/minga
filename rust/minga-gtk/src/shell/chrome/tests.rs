@@ -725,3 +725,99 @@ fn agent_queue_help_and_subagent_peek_retain_across_deltas_and_clear_on_hide_or_
     assert_eq!(chrome.agent_help(), None);
     assert_eq!(chrome.subagent_peek(), None);
 }
+
+#[test]
+fn subagent_peek_commit_owner_gates_on_agent_surface_focus_and_editing_flags() {
+    use crate::shell::keys::CommitOwner;
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let peek = |token: &[u8], flags: u8| {
+        Command::GuiSubagentPeek(GuiSubagentPeek {
+            parent_window_id: 1,
+            steps: Vec::new(),
+            panes: vec![SubagentPeekPane {
+                window_id: 2,
+                token: token.to_vec(),
+                flags,
+                ..SubagentPeekPane::default()
+            }],
+        })
+    };
+
+    // Focused + editing on surface == 2 gives SubagentPeek commit owner and insert target.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    surface: 2,
+                    ..GuiFocusOwner::default()
+                }),
+                peek(b"child-a", 0x03),
+            ],
+        ),
+    )
+    .unwrap();
+    let owner_a = chrome.commit_owner();
+    assert!(matches!(
+        owner_a,
+        CommitOwner::SubagentPeek { window_id: 2, .. }
+    ));
+    assert_eq!(
+        chrome.active_subagent_peek_insert_target(),
+        Some((2, b"child-a".as_slice()))
+    );
+
+    // Switching sibling token changes token_hash so in-flight compositions cancel.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(2, vec![peek(b"child-b", 0x03)]),
+    )
+    .unwrap();
+    let owner_b = chrome.commit_owner();
+    assert!(matches!(
+        owner_b,
+        CommitOwner::SubagentPeek { window_id: 2, .. }
+    ));
+    assert_ne!(owner_a, owner_b);
+
+    // When a modal overlay takes focus (surface != 2), commit_owner falls back to Other even if pane flags remain 0x03.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiFocusOwner(GuiFocusOwner {
+                surface: 4,
+                ..GuiFocusOwner::default()
+            })],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.commit_owner(), CommitOwner::Other);
+    assert_eq!(chrome.active_subagent_peek_insert_target(), None);
+
+    // Returning to surface == 2 in inspect mode (not editing) also yields Other.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            4,
+            vec![
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    surface: 2,
+                    ..GuiFocusOwner::default()
+                }),
+                peek(b"child-b", 0x01),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.commit_owner(), CommitOwner::Other);
+    assert_eq!(chrome.active_subagent_peek_insert_target(), None);
+}

@@ -96,10 +96,10 @@ pub enum SurfaceKind {
     AgentChat,
     /// The agent's queued messages (`gui_agent_queue`).
     AgentQueue,
-    /// The agent's key help (`gui_agent_help`).
-    AgentHelp,
     /// A subagent's peek (`gui_subagent_peek`, `gui_subagent_peek_transcript`).
     SubagentPeek,
+    /// The agent's key help (`gui_agent_help`), stacked above chat and subagent peek.
+    AgentHelp,
     /// Task review (`gui_task_review`).
     TaskReview,
     /// The edit timeline (`gui_edit_timeline`).

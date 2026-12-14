@@ -5,6 +5,7 @@
 //! A keyframe starts from empty retained chrome, as it starts from no windows; the cursor animation and line spacing, which are settings rather than retained state, are kept until a frame changes them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use minga_model::{Committed, Frame};
@@ -27,6 +28,7 @@ use minga_wire::hand::set_font::SetFont;
 use crate::editor::authorship::Authorship;
 use crate::editor::columns::checked_text;
 use crate::editor::source::{GutterLayout, LineNumberStyle};
+use crate::shell::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
@@ -163,6 +165,48 @@ impl Chrome {
 
     pub fn subagent_peek(&self) -> Option<&GuiSubagentPeek> {
         self.subagent_peek.as_deref()
+    }
+
+    /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
+    pub fn active_subagent_peek_insert_target(&self) -> Option<(u16, &[u8])> {
+        if !self.focus.as_ref().is_some_and(|f| f.surface == 2) {
+            return None;
+        }
+        let pane = self.subagent_peek.as_deref()?.panes.first()?;
+        if pane.flags & 0x03 == 0x03 && pane.window_id != 0 && !pane.token.is_empty() {
+            Some((pane.window_id, pane.token.as_slice()))
+        } else {
+            None
+        }
+    }
+
+    /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
+    pub fn commit_owner(&self) -> CommitOwner {
+        match self.focus.as_ref() {
+            None => CommitOwner::Unknown,
+            Some(focus) if focus.surface == 0 => {
+                let window_id = u16::try_from(focus.window_id).ok();
+                let presentation_id = window_id
+                    .and_then(|id| self.window(id))
+                    .and_then(|w| w.presentation_id);
+                CommitOwner::Document {
+                    window_id,
+                    presentation_id,
+                }
+            }
+            Some(_) => {
+                if let Some((window_id, token)) = self.active_subagent_peek_insert_target() {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    token.hash(&mut hasher);
+                    CommitOwner::SubagentPeek {
+                        window_id,
+                        token_hash: hasher.finish(),
+                    }
+                } else {
+                    CommitOwner::Other
+                }
+            }
+        }
     }
 
     /// Returns the last placement rect for `surface_id` in the published `gui_surface_layout`.

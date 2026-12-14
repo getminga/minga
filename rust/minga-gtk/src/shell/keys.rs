@@ -162,9 +162,11 @@ pub enum CommitOwner {
         window_id: Option<u16>,
         presentation_id: Option<u64>,
     },
+    /// The subagent peek's inline composer has keyboard focus (`surface == 2`, `focused && editing`).
+    SubagentPeek { window_id: u16, token_hash: u64 },
     /// The BEAM has not named a focus owner yet.
     Unknown,
-    /// Something other than a document has focus, such as a prompt.
+    /// Something other than a document has focus, such as a prompt or modal overlay.
     Other,
 }
 
@@ -181,6 +183,8 @@ pub enum Commit {
         presentation_id: u64,
         text: String,
     },
+    /// One `subagent_peek_action` (`InsertText`) into the active subagent composer.
+    SubagentPeek { window_id: u16, text: String },
     /// Nothing: a composition with nowhere it can safely land.
     Discard,
 }
@@ -205,13 +209,24 @@ pub fn commit(text: &str, was_composing: bool, owner: CommitOwner) -> Commit {
             }
             _ => Commit::Discard,
         },
+        CommitOwner::SubagentPeek { window_id, .. } if was_composing || several => {
+            if window_id != 0 {
+                Commit::SubagentPeek {
+                    window_id,
+                    text: text.to_string(),
+                }
+            } else {
+                Commit::Discard
+            }
+        }
         CommitOwner::Unknown if was_composing => Commit::Discard,
         CommitOwner::Document { .. } | CommitOwner::Unknown if several => {
             Commit::Ordered(text.to_string())
         }
-        CommitOwner::Document { .. } | CommitOwner::Unknown | CommitOwner::Other => {
-            Commit::Keys(text.chars().collect())
-        }
+        CommitOwner::Document { .. }
+        | CommitOwner::SubagentPeek { .. }
+        | CommitOwner::Unknown
+        | CommitOwner::Other => Commit::Keys(text.chars().collect()),
     }
 }
 
@@ -335,6 +350,36 @@ mod tests {
         assert_eq!(
             commit("ab", true, CommitOwner::Other),
             Commit::Keys(vec!['a', 'b'])
+        );
+        let peek = CommitOwner::SubagentPeek {
+            window_id: 4,
+            token_hash: 99,
+        };
+        assert_eq!(commit("a", false, peek), Commit::Keys(vec!['a']));
+        assert_eq!(
+            commit("é", true, peek),
+            Commit::SubagentPeek {
+                window_id: 4,
+                text: "é".into()
+            }
+        );
+        assert_eq!(
+            commit("ab", false, peek),
+            Commit::SubagentPeek {
+                window_id: 4,
+                text: "ab".into()
+            }
+        );
+        assert_eq!(
+            commit(
+                "é",
+                true,
+                CommitOwner::SubagentPeek {
+                    window_id: 0,
+                    token_hash: 99
+                }
+            ),
+            Commit::Discard
         );
     }
 }

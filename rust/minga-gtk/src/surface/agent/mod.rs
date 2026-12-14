@@ -44,10 +44,11 @@ use transcript::TranscriptView;
 pub const SURFACE_ID_AGENT_CHAT_CONTENT: u16 = 4;
 
 /// The top-level overlay surfaces this module owns (`AgentQueue` mounts inside `AgentChatSurface::queue_slot()`).
+/// Ordered bottom-to-top for `gtk::Overlay`: `AgentHelp` sits above `SubagentPeek` and `AgentChat`.
 pub const KINDS: [SurfaceKind; 4] = [
     SurfaceKind::AgentChat,
-    SurfaceKind::AgentHelp,
     SurfaceKind::SubagentPeek,
+    SurfaceKind::AgentHelp,
     SurfaceKind::TaskReview,
 ];
 

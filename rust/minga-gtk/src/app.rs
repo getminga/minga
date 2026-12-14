@@ -38,7 +38,7 @@ use minga_wire::hand::gui_agent_chat::QuestionCard;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground, GuiAction,
-    LogMessage, Outbound, Ready, ReadyBody, Resize, TextCommit,
+    LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction, TextCommit,
 };
 
 use crate::overlay::{ErrorOverlay, Notice};
@@ -758,15 +758,13 @@ impl Shell {
     }
 
     fn composer_focused(&self) -> bool {
-        let peek_focused = self
-            .agent_peek
-            .as_ref()
-            .and_then(|s| s.as_subagent_peek())
-            .is_some_and(|p| p.is_focused());
+        let chrome = self.chrome.borrow();
+        let peek_focused = chrome
+            .subagent_peek()
+            .is_some_and(|p| p.panes.first().is_some_and(|pane| pane.flags & 0x01 != 0));
         if peek_focused {
             return false;
         }
-        let chrome = self.chrome.borrow();
         let focus_is_agent = chrome.focus().is_some_and(|f| f.surface == 2);
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
@@ -809,21 +807,7 @@ impl Shell {
 
     /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
     fn commit_owner(&self) -> CommitOwner {
-        let chrome = self.chrome.borrow();
-        match chrome.focus() {
-            None => CommitOwner::Unknown,
-            Some(focus) if focus.surface == 0 => {
-                let window_id = u16::try_from(focus.window_id).ok();
-                let presentation_id = window_id
-                    .and_then(|id| chrome.window(id))
-                    .and_then(|w| w.presentation_id);
-                CommitOwner::Document {
-                    window_id,
-                    presentation_id,
-                }
-            }
-            Some(_) => CommitOwner::Other,
-        }
+        self.chrome.borrow().commit_owner()
     }
 
     /// Sends a key press unless the 300 ms question-card single-key guard rejects it.
@@ -849,15 +833,9 @@ impl Shell {
 
     /// Sends input method text as `Ime` routed it, honoring the 300 ms question-card guard on `Commit::Keys`.
     fn commit(&self, routed: Commit) {
-        if let Commit::Ordered(ref text) = routed
-            && let Some(peek) = self.agent_peek.as_ref().and_then(|s| s.as_subagent_peek())
-            && peek.is_focused()
-            && peek.is_editing()
-            && peek.insert_text(text)
-        {
-            return;
-        }
         let composer_focused = self.composer_focused();
+        let chrome = self.chrome.borrow();
+        let peek_target = chrome.active_subagent_peek_insert_target();
         let model = self.model.borrow();
         let chat = model.committed().conversation().chat();
         let question = chat
@@ -870,6 +848,7 @@ impl Shell {
             &guard,
             composer_focused,
             question,
+            peek_target,
             routed,
             Instant::now(),
         );
@@ -901,6 +880,7 @@ fn commit_with_guard(
     guard: &SingleKeyGuard,
     composer_focused: bool,
     question: Option<&QuestionCard>,
+    peek_target: Option<(u16, &[u8])>,
     routed: Commit,
     now: Instant,
 ) {
@@ -925,6 +905,19 @@ fn commit_with_guard(
                 presentation_id,
                 text: text.into_bytes(),
             });
+        }
+        Commit::SubagentPeek { window_id, text } => {
+            if let Some((target_window, displayed)) = peek_target
+                && target_window == window_id
+            {
+                sink.action(GuiAction::SubagentPeekAction(
+                    SubagentPeekAction::InsertText {
+                        window_id,
+                        displayed: displayed.to_vec(),
+                        text: text.into_bytes(),
+                    },
+                ));
+            }
         }
         Commit::Discard => {}
     }
@@ -1042,6 +1035,7 @@ mod tests {
             &guard,
             false,
             Some(&question),
+            None,
             Commit::Keys(vec!['1', 'n', ' ', 'j']),
             before,
         );
@@ -1055,6 +1049,7 @@ mod tests {
             &guard,
             true,
             Some(&question),
+            None,
             Commit::Keys(vec!['1', 'n', ' ']),
             before,
         );
@@ -1069,10 +1064,63 @@ mod tests {
             &guard,
             false,
             Some(&question),
+            None,
             Commit::Keys(vec!['1', 'n', ' ']),
             after,
         );
         send_key_with_guard(&sink, &guard, false, Some(&question), '\r', 0, after);
         assert_eq!(sent.borrow().as_slice(), &['1', 'n', ' ', '\r']);
+    }
+
+    #[test]
+    fn subagent_peek_ime_commit_routes_only_when_active_target_matches() {
+        let recorded = Rc::new(RefCell::new(Vec::<Outbound>::new()));
+        let log = Rc::clone(&recorded);
+        let sink = IntentSink::new(move |msg| {
+            log.borrow_mut().push(msg.clone());
+            true
+        });
+        let guard = SingleKeyGuard::new();
+        let now = Instant::now();
+
+        // Active surface == 2 peek target sends InsertText.
+        commit_with_guard(
+            &sink,
+            &guard,
+            false,
+            None,
+            Some((2, b"roaster-3")),
+            Commit::SubagentPeek {
+                window_id: 2,
+                text: "\u{732b}".to_string(),
+            },
+            now,
+        );
+        assert_eq!(
+            recorded.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::SubagentPeekAction(
+                SubagentPeekAction::InsertText {
+                    window_id: 2,
+                    displayed: b"roaster-3".to_vec(),
+                    text: "\u{732b}".as_bytes().to_vec(),
+                }
+            ))]
+        );
+
+        // When a modal overlay took focus (peek_target == None), a stale SubagentPeek commit is dropped.
+        recorded.borrow_mut().clear();
+        commit_with_guard(
+            &sink,
+            &guard,
+            false,
+            None,
+            None,
+            Commit::SubagentPeek {
+                window_id: 2,
+                text: "\u{732b}".to_string(),
+            },
+            now,
+        );
+        assert!(recorded.borrow().is_empty());
     }
 }
