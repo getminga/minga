@@ -8,12 +8,14 @@ use gtk::prelude::*;
 use gtk::{cairo, glib};
 use gtk4 as gtk;
 use minga_model::design_tokens::{SpineState, StateShape};
+use minga_wire::generated::messages::GuiAgentChatPaneTarget;
 use minga_wire::hand::gui_agent_chat::{ChatLifecycle, LifecycleKind, LifecycleRemedy};
 use minga_wire::outbound::{GuiAction, StartRemedy};
 
 use crate::editor::columns::checked_text;
 use crate::style::{self, metrics};
 use crate::surface::IntentSink;
+use crate::surface::pane_header::{PaneHeaderKind, SplitPaneHeader};
 
 /// Side of the square box a state mark sits in (`AgentToolCallCard.markSize` / `ModelineSegmentView.markSize`, 12 px).
 pub const MARK_SIZE_PX: i32 = metrics::TypeStep::Body.px() as i32;
@@ -111,128 +113,49 @@ pub fn build_state_mark(state: SpineState, box_px: i32) -> gtk::DrawingArea {
     area
 }
 
-/// One-row window label drawn above the conversation when sharing the window with another pane.
+/// One-row 32 px Jump Bar drawn at the top of a split conversation pane (`SplitPaneHeaderView.swift`).
 pub struct PaneLabel {
-    root: gtk::Box,
-    mark_slot: gtk::Box,
-    title_label: gtk::Label,
-    last_state: Cell<Option<SpineState>>,
-    last_focused: Cell<Option<bool>>,
+    header: SplitPaneHeader,
 }
 
 impl PaneLabel {
-    pub fn new() -> PaneLabel {
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
-            .valign(gtk::Align::Fill)
-            .hexpand(true)
-            .can_target(false)
-            .visible(false)
-            .css_classes(["minga-agent-pane-label"])
-            .build();
-
-        let mark_slot = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .build();
-
-        let minga_label = gtk::Label::builder()
-            .label("Minga")
-            .valign(gtk::Align::Center)
-            .single_line_mode(true)
-            .css_classes(["minga-agent-pane-minga"])
-            .build();
-
-        let title_label = gtk::Label::builder()
-            .xalign(0.0)
-            .valign(gtk::Align::Center)
-            .hexpand(true)
-            .single_line_mode(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .visible(false)
-            .css_classes(["minga-agent-pane-title"])
-            .build();
-
-        root.append(&mark_slot);
-        root.append(&minga_label);
-        root.append(&title_label);
-
+    pub fn new(sink: IntentSink) -> PaneLabel {
         PaneLabel {
-            root,
-            mark_slot,
-            title_label,
-            last_state: Cell::new(None),
-            last_focused: Cell::new(None),
+            header: SplitPaneHeader::new(sink),
         }
     }
 
     pub fn widget(&self) -> gtk::Widget {
-        self.root.clone().upcast()
+        self.header.widget()
     }
 
     pub fn is_shown(&self) -> bool {
-        self.root.is_visible()
+        self.header.is_shown()
     }
 
-    pub fn update(&self, status: u8, title: &str, pane_label: Option<bool>) {
-        let Some(focused) = pane_label else {
-            self.root.set_visible(false);
+    pub fn is_clickable(&self) -> bool {
+        self.header.is_clickable()
+    }
+
+    pub fn update(
+        &self,
+        status: u8,
+        title: &str,
+        pane_label: Option<bool>,
+        pane_target: Option<GuiAgentChatPaneTarget>,
+        available_width_px: i32,
+    ) {
+        let Some(is_focused) = pane_label else {
+            self.header.hide();
             return;
         };
-        self.root.set_visible(true);
-
-        if self.last_focused.get() != Some(focused) {
-            self.last_focused.set(Some(focused));
-            if focused {
-                self.root
-                    .remove_css_class("minga-agent-pane-label-unfocused");
-                self.root.add_css_class("minga-agent-pane-label-focused");
-            } else {
-                self.root.remove_css_class("minga-agent-pane-label-focused");
-                self.root.add_css_class("minga-agent-pane-label-unfocused");
-            }
-        }
-
-        let state = SpineState::from_agent_status(status);
-        if self.last_state.get() != state {
-            self.last_state.set(state);
-            clear_box(&self.mark_slot);
-            if let Some(s) = state {
-                self.mark_slot.append(&build_state_mark(s, MARK_SIZE_PX));
-                self.mark_slot.set_visible(true);
-            } else {
-                self.mark_slot.set_visible(false);
-            }
-        }
-
-        if title.is_empty() {
-            if self.title_label.is_visible() {
-                self.title_label.set_visible(false);
-            }
-            self.title_label.set_label("");
-            self.title_label.set_tooltip_text(None);
-            self.root
-                .update_property(&[gtk::accessible::Property::Label("Minga")]);
-        } else {
-            if self.title_label.text().as_str() != title {
-                self.title_label.set_label(title);
-                self.title_label.set_tooltip_text(Some(title));
-            }
-            if !self.title_label.is_visible() {
-                self.title_label.set_visible(true);
-            }
-            let accessible = format!("Minga, {title}");
-            self.root
-                .update_property(&[gtk::accessible::Property::Label(&accessible)]);
-        }
-    }
-}
-
-impl Default for PaneLabel {
-    fn default() -> Self {
-        Self::new()
+        self.header.update(&PaneHeaderKind::Agent {
+            status,
+            title: title.to_string(),
+            is_focused,
+            target: pane_target,
+            available_width_px,
+        });
     }
 }
 

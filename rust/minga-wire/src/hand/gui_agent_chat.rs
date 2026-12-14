@@ -11,15 +11,16 @@ use crate::generated::decode::{
     decode_gui_agent_chat_continue_target, decode_gui_agent_chat_conversation_title,
     decode_gui_agent_chat_draft_attachments, decode_gui_agent_chat_header,
     decode_gui_agent_chat_lifecycle, decode_gui_agent_chat_model_pill,
-    decode_gui_agent_chat_pane_label, decode_gui_agent_chat_pending_model_change,
-    decode_gui_agent_chat_prompt_presentation, decode_gui_agent_chat_queue_target,
-    decode_gui_agent_chat_thinking_options,
+    decode_gui_agent_chat_pane_label, decode_gui_agent_chat_pane_target,
+    decode_gui_agent_chat_pending_model_change, decode_gui_agent_chat_prompt_presentation,
+    decode_gui_agent_chat_queue_target, decode_gui_agent_chat_thinking_options,
 };
 use crate::generated::messages::{
     GuiAgentChatComposerHints, GuiAgentChatContextUsage, GuiAgentChatContinueTarget,
     GuiAgentChatConversationTitle, GuiAgentChatDraftAttachments, GuiAgentChatHeader,
-    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPendingModelChange,
-    GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget, GuiAgentChatThinkingOptions,
+    GuiAgentChatModelPill, GuiAgentChatPaneLabel, GuiAgentChatPaneTarget,
+    GuiAgentChatPendingModelChange, GuiAgentChatPromptPresentation, GuiAgentChatQueueTarget,
+    GuiAgentChatThinkingOptions,
 };
 
 /// One decoded `gui_agent_chat` command: its sections in wire order. A hidden chat has none.
@@ -73,6 +74,8 @@ pub enum AgentChatSection {
     PaneLabel(GuiAgentChatPaneLabel),
     /// 0x17.
     ModelPill(GuiAgentChatModelPill),
+    /// 0x18.
+    PaneTarget(GuiAgentChatPaneTarget),
 }
 
 /// Section 0x03: the retained composer prompt.
@@ -296,6 +299,7 @@ impl AgentChatSection {
             AgentChatSection::ThinkingOptions(_) => 0x15,
             AgentChatSection::PaneLabel(_) => 0x16,
             AgentChatSection::ModelPill(_) => 0x17,
+            AgentChatSection::PaneTarget(_) => 0x18,
         }
     }
 }
@@ -439,6 +443,10 @@ fn read_section_body(
         },
         0x17 => match decode_gui_agent_chat_model_pill(cursor) {
             Ok(v) => AgentChatSection::ModelPill(v),
+            Err(e) => return Err(e),
+        },
+        0x18 => match decode_gui_agent_chat_pane_target(cursor) {
+            Ok(v) => AgentChatSection::PaneTarget(v),
             Err(e) => return Err(e),
         },
         _ => {
@@ -1030,6 +1038,10 @@ pub(crate) fn golden(chat: &GuiAgentChat) -> crate::generated::golden::GoldenVal
             AgentChatSection::ModelPill(p) => (
                 "ModelPill",
                 crate::generated::golden::golden_gui_agent_chat_model_pill(p),
+            ),
+            AgentChatSection::PaneTarget(p) => (
+                "PaneTarget",
+                crate::generated::golden::golden_gui_agent_chat_pane_target(p),
             ),
         };
         fields.push(entry);

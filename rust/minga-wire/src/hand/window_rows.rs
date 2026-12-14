@@ -10,19 +10,19 @@ use crate::codec::{Cursor, ErrorKind};
 use crate::generated::decode::{
     decode_gui_window_content_accessibility, decode_gui_window_content_annotations,
     decode_gui_window_content_cursorline, decode_gui_window_content_diagnostic_ranges,
-    decode_gui_window_content_document_highlights, decode_gui_window_content_file_identity,
-    decode_gui_window_content_geometry, decode_gui_window_content_hidden_rows,
-    decode_gui_window_content_minga_cursor, decode_gui_window_content_minga_cursors,
-    decode_gui_window_content_review_frame, decode_gui_window_content_review_source,
-    decode_gui_window_content_scroll_presentation, decode_gui_window_content_search_matches,
-    decode_gui_window_content_selection, decode_span,
+    decode_gui_window_content_document_highlights, decode_gui_window_content_file_icon,
+    decode_gui_window_content_file_identity, decode_gui_window_content_geometry,
+    decode_gui_window_content_hidden_rows, decode_gui_window_content_minga_cursor,
+    decode_gui_window_content_minga_cursors, decode_gui_window_content_review_frame,
+    decode_gui_window_content_review_source, decode_gui_window_content_scroll_presentation,
+    decode_gui_window_content_search_matches, decode_gui_window_content_selection, decode_span,
 };
 use crate::generated::messages::{
     Annotation, DiagnosticRange, DocumentHighlight, GuiWindowContentAccessibility,
-    GuiWindowContentCursorline, GuiWindowContentFileIdentity, GuiWindowContentGeometry,
-    GuiWindowContentMingaCursor, GuiWindowContentReviewFrame, GuiWindowContentReviewSource,
-    GuiWindowContentScrollPresentation, GuiWindowContentSelection, HiddenRowRange, PaneMingaCursor,
-    SearchMatch, Span,
+    GuiWindowContentCursorline, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
+    GuiWindowContentGeometry, GuiWindowContentMingaCursor, GuiWindowContentReviewFrame,
+    GuiWindowContentReviewSource, GuiWindowContentScrollPresentation, GuiWindowContentSelection,
+    HiddenRowRange, PaneMingaCursor, SearchMatch, Span,
 };
 
 /// The size of one span on the wire: `start_col(2) + end_col(2) + fg(3) + bg(3) + attrs(1) + font_weight(1) + font_id(1)`.
@@ -209,6 +209,7 @@ pub struct WindowSections {
     pub review_frame: Option<GuiWindowContentReviewFrame>,
     pub minga_cursor: Option<GuiWindowContentMingaCursor>,
     pub minga_cursors: Option<Vec<PaneMingaCursor>>,
+    pub file_icon: Option<GuiWindowContentFileIcon>,
 }
 
 /// Decodes one shared section into `sections`, or skips it when `id` is not one of them. A later copy of a section replaces an earlier one, as in the generated sectioned decoders.
@@ -276,6 +277,10 @@ pub fn decode_window_section(
         },
         0x12 => match decode_gui_window_content_minga_cursors(section) {
             Ok(v) => sections.minga_cursors = Some(v),
+            Err(e) => return Err(e),
+        },
+        0x13 => match decode_gui_window_content_file_icon(section) {
+            Ok(v) => sections.file_icon = Some(v),
             Err(e) => return Err(e),
         },
         _ => section.pos = section.bytes.len(),
@@ -664,12 +669,12 @@ pub(crate) mod golden {
     use crate::generated::encode::{
         encode_gui_window_content_accessibility, encode_gui_window_content_annotations,
         encode_gui_window_content_cursorline, encode_gui_window_content_diagnostic_ranges,
-        encode_gui_window_content_document_highlights, encode_gui_window_content_file_identity,
-        encode_gui_window_content_geometry, encode_gui_window_content_hidden_rows,
-        encode_gui_window_content_minga_cursor, encode_gui_window_content_minga_cursors,
-        encode_gui_window_content_review_frame, encode_gui_window_content_review_source,
-        encode_gui_window_content_scroll_presentation, encode_gui_window_content_search_matches,
-        encode_gui_window_content_selection,
+        encode_gui_window_content_document_highlights, encode_gui_window_content_file_icon,
+        encode_gui_window_content_file_identity, encode_gui_window_content_geometry,
+        encode_gui_window_content_hidden_rows, encode_gui_window_content_minga_cursor,
+        encode_gui_window_content_minga_cursors, encode_gui_window_content_review_frame,
+        encode_gui_window_content_review_source, encode_gui_window_content_scroll_presentation,
+        encode_gui_window_content_search_matches, encode_gui_window_content_selection,
     };
     use crate::generated::golden::{GoldenValue, golden_decode};
 
@@ -912,6 +917,16 @@ pub(crate) mod golden {
                     "GuiWindowContentFileIdentity",
                     v,
                     encode_gui_window_content_file_identity,
+                ),
+            ));
+        }
+        if let Some(v) = &sections.file_icon {
+            fields.push((
+                "FileIcon",
+                via_generated(
+                    "GuiWindowContentFileIcon",
+                    v,
+                    encode_gui_window_content_file_icon,
                 ),
             ));
         }

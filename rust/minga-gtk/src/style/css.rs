@@ -56,6 +56,7 @@ pub fn rules() -> String {
     css.push_str(&agent_wave4c());
     css.push_str(&tasks_drawer());
     css.push_str(&task_review());
+    css.push_str(&pane_header());
     css
 }
 
@@ -1868,6 +1869,112 @@ button.minga-subagent-send-btn:disabled label {{ color: inherit; }}
     )
 }
 
+fn pane_header() -> String {
+    let height = metrics::pane_header::HEIGHT_PX;
+    let rail_pad = metrics::pane_header::RAIL_PADDING_H_PX;
+    let icon_sz = metrics::pane_header::ICON_SIZE_PX;
+    let icon_gap = metrics::pane_header::ICON_TO_TITLE_GAP_PX;
+    let crumb_gap = metrics::pane_header::BREADCRUMB_GAP_PX;
+    let meta_gap = metrics::pane_header::SECONDARY_TO_META_GAP_PX;
+    let hairline = metrics::pane_header::HAIRLINE_HEIGHT_PX;
+    let focus_h = metrics::pane_header::FOCUS_UNDERLINE_HEIGHT_PX;
+    let focused_tint = metrics::pane_header::FOCUSED_SURFACE_BAR_TINT_OPACITY;
+    let unfocused_review_op = metrics::pane_header::UNFOCUSED_REVIEW_OPACITY;
+    let hairline_op = metrics::pane_header::UNFOCUSED_HAIRLINE_OPACITY;
+    let chevron_op = metrics::pane_header::BREADCRUMB_CHEVRON_OPACITY;
+    let body = TypeStep::Body.px();
+    let emphasis = TypeStep::Emphasis.px();
+    let caption = TypeStep::Caption.px();
+    format!(
+        "
+.minga-pane-header {{
+  min-height: {height}px;
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+.minga-pane-header.minga-pane-header-focused {{
+  background-color: mix(@minga_surface, @minga_surface_bar, {focused_tint});
+  color: @minga_text;
+}}
+.minga-pane-header.minga-pane-header-unfocused {{
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+.minga-pane-header:backdrop {{
+  background-color: @minga_surface_bar;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-rail {{
+  min-height: {height}px;
+  padding: 0 {rail_pad}px;
+}}
+.minga-pane-header-underline {{
+  min-height: {hairline}px;
+  background-color: alpha(@minga_border, {hairline_op});
+}}
+.minga-pane-header-focused.minga-pane-header-file .minga-pane-header-underline {{
+  min-height: {focus_h}px;
+  background-color: @minga_focus;
+}}
+.minga-pane-header-focused.minga-pane-header-agent .minga-pane-header-underline {{
+  min-height: {focus_h}px;
+  background-color: @minga_minga;
+}}
+.minga-pane-header-focused:backdrop .minga-pane-header-underline {{
+  min-height: {hairline}px;
+  background-color: alpha(@minga_border, {hairline_op});
+}}
+.minga-pane-header-breadcrumbs {{
+  margin-right: {crumb_gap}px;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-folder-icon {{ color: @minga_text_muted; }}
+.minga-pane-header-crumb {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-pane-header-chevron {{ color: alpha(@minga_text_muted, {chevron_op}); }}
+.minga-pane-header-icon-glyph {{
+  font-size: {icon_sz}px;
+  margin-right: {icon_gap}px;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-icon, .minga-pane-header-mark {{
+  margin-right: {icon_gap}px;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-focused .minga-pane-header-agent-icon {{ color: @minga_minga; }}
+.minga-pane-header-focused:backdrop .minga-pane-header-agent-icon {{ color: @minga_text_muted; }}
+.minga-pane-header-primary {{
+  font-size: {emphasis}px;
+  font-weight: 400;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-focused .minga-pane-header-primary {{
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-pane-header-focused:backdrop .minga-pane-header-primary {{
+  font-weight: 400;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-dot {{
+  margin-left: {icon_gap}px;
+  color: @minga_text_muted;
+}}
+.minga-pane-header-focused .minga-pane-header-dot {{ color: @minga_warning; }}
+.minga-pane-header-focused:backdrop .minga-pane-header-dot {{ color: @minga_text_muted; }}
+.minga-pane-header-review {{
+  font-size: {caption}px;
+  font-weight: 500;
+  margin-left: {meta_gap}px;
+  color: alpha(@minga_minga, {unfocused_review_op});
+}}
+.minga-pane-header-focused .minga-pane-header-review {{ color: @minga_minga; }}
+.minga-pane-header-focused:backdrop .minga-pane-header-review {{
+  color: alpha(@minga_minga, {unfocused_review_op});
+}}
+"
+    )
+}
+
 fn task_review() -> String {
     let ph = (
         metrics::pane_header::HEIGHT_PX,
@@ -2750,6 +2857,27 @@ mod tests {
             ".minga-agent-sticky-wrap {",
             "button.minga-agent-sticky-bar {",
             ".minga-agent-queue-preview-secondary {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+    }
+
+    #[test]
+    fn pane_header_rules_cover_jump_bar_focus_breadcrumbs_and_review() {
+        let rules = rules();
+        for selector in [
+            ".minga-pane-header {",
+            ".minga-pane-header.minga-pane-header-focused {",
+            ".minga-pane-header.minga-pane-header-unfocused {",
+            ".minga-pane-header:backdrop {",
+            ".minga-pane-header-rail {",
+            ".minga-pane-header-underline {",
+            ".minga-pane-header-focused.minga-pane-header-file .minga-pane-header-underline {",
+            ".minga-pane-header-focused.minga-pane-header-agent .minga-pane-header-underline {",
+            ".minga-pane-header-breadcrumbs {",
+            ".minga-pane-header-primary {",
+            ".minga-pane-header-dot {",
+            ".minga-pane-header-review {",
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }

@@ -921,6 +921,11 @@ pub enum GuiAction {
         window_id: u16,
         generation: u64,
     },
+    PaneRowFit {
+        window_id: u16,
+        generation: u64,
+        rows: u16,
+    },
     SemanticItemActivate {
         activation: SemanticActivation,
         generation: u32,
@@ -1124,6 +1129,7 @@ impl GuiAction {
             GuiAction::SearchFocus { .. } => op::GUI_ACTION_SEARCH_FOCUS,
             GuiAction::FileDialogResult { .. } => op::GUI_ACTION_FILE_DIALOG_RESULT,
             GuiAction::FocusWindow { .. } => op::GUI_ACTION_FOCUS_WINDOW,
+            GuiAction::PaneRowFit { .. } => op::GUI_ACTION_PANE_ROW_FIT,
             GuiAction::SemanticItemActivate { .. } => op::GUI_ACTION_SEMANTIC_ITEM_ACTIVATE,
             GuiAction::AgentPromptFit { .. } => op::GUI_ACTION_AGENT_PROMPT_FIT,
             GuiAction::AgentPromptScroll { .. } => op::GUI_ACTION_AGENT_PROMPT_SCROLL,
@@ -1359,6 +1365,15 @@ impl GuiAction {
             } => {
                 write_u16(out, *window_id);
                 write_u64(out, *generation);
+            }
+            GuiAction::PaneRowFit {
+                window_id,
+                generation,
+                rows,
+            } => {
+                write_u16(out, *window_id);
+                write_u64(out, *generation);
+                write_u16(out, *rows);
             }
             GuiAction::SemanticItemActivate {
                 activation,

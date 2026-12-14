@@ -9,21 +9,30 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::enums::{FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind};
 use minga_wire::generated::messages::{
-    GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident,
-    GuiGutterWindow, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField,
-    TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter,
+    GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GuiSubagentPeek, GuiSurfaceLayout,
+    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
+    GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
+    GuiWindowRowsDeltaHeader, GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect,
+    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
+    WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
+use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
+use minga_wire::hand::gui_split_separators::{
+    GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
+};
 use minga_wire::hand::gui_status_bar::{
     GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou,
 };
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
+use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::set_title::SetTitle;
+use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
 
 use super::{Chrome, Effect, Staged, effect_of};
 use crate::surface::SurfaceKind;
@@ -1089,4 +1098,198 @@ fn tasks_drawer_is_stored_retained_hidden_and_cleared_on_keyframe() {
     .unwrap();
     assert!(!chrome.is_open(SurfaceKind::TasksDrawer));
     assert_eq!(chrome.tasks_drawer(), None);
+}
+
+#[test]
+fn window_chrome_metadata_stages_preserves_across_deltas_and_clears_sentinels() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+
+    let mut win1 = match resident_window(1) {
+        Command::GuiWindowContent(c) => c,
+        other => panic!("expected GuiWindowContent, got {other:?}"),
+    };
+    let content_epoch = win1.header.as_ref().expect("header").content_epoch;
+    let identity = PaneFileIdentity {
+        flags: 0x07,
+        basename: b"editor.rs".to_vec(),
+        directory: b"rust/minga-gtk/src/surface".to_vec(),
+        qualifier: Vec::new(),
+    };
+    let icon = PaneFileIcon {
+        icon: "\u{e7a8}".as_bytes().to_vec(),
+        color: 0xDE935F,
+    };
+    let review = PaneReviewSource {
+        ordinal: 2,
+        total: 5,
+        path: b"rust/minga-gtk/src/surface/editor.rs".to_vec(),
+    };
+    win1.sections.file_identity = Some(GuiWindowContentFileIdentity {
+        identity: identity.clone(),
+    });
+    win1.sections.file_icon = Some(GuiWindowContentFileIcon { icon: icon.clone() });
+    win1.sections.review_source = Some(GuiWindowContentReviewSource {
+        source: review.clone(),
+    });
+    win1.sections.accessibility = Some(GuiWindowContentAccessibility {
+        generation: 42,
+        ..GuiWindowContentAccessibility::default()
+    });
+
+    chrome = stage(
+        &mut model,
+        &chrome,
+        &keyframe(1, vec![Command::GuiWindowContent(win1), resident_window(2)]),
+    )
+    .unwrap()
+    .chrome;
+
+    let wc1 = chrome.window(1).expect("window 1 chrome");
+    assert_eq!(wc1.file_identity.as_ref(), Some(&identity));
+    assert_eq!(wc1.file_icon.as_ref(), Some(&icon));
+    assert_eq!(wc1.review_source.as_ref(), Some(&review));
+    assert_eq!(wc1.accessibility_generation, 42);
+
+    // A delta omitting file_identity/file_icon/review_source preserves them.
+    let preserve_delta = Command::GuiWindowRowsDelta(GuiWindowRowsDelta {
+        header: Some(GuiWindowRowsDeltaHeader {
+            window_id: 1,
+            content_epoch,
+            flags: 1,
+            ..GuiWindowRowsDeltaHeader::default()
+        }),
+        rows: None,
+        row_splices: Some(RowSplices {
+            base_row_count: 3,
+            result_row_count: 3,
+            splices: Vec::new(),
+            entries: Vec::new(),
+            buffer: RowBuffer::default(),
+        }),
+        sections: WindowSections::default(),
+    });
+    chrome = stage(&mut model, &chrome, &delta(2, vec![preserve_delta]))
+        .unwrap()
+        .chrome;
+    let wc1 = chrome.window(1).expect("window 1 retained");
+    assert_eq!(wc1.file_identity.as_ref(), Some(&identity));
+    assert_eq!(wc1.file_icon.as_ref(), Some(&icon));
+    assert_eq!(wc1.review_source.as_ref(), Some(&review));
+    assert_eq!(wc1.accessibility_generation, 42);
+
+    // Clear sentinels reset the metadata fields to None, and updating accessibility updates generation.
+    let clear_delta = Command::GuiWindowRowsDelta(GuiWindowRowsDelta {
+        header: Some(GuiWindowRowsDeltaHeader {
+            window_id: 1,
+            content_epoch,
+            flags: 1,
+            ..GuiWindowRowsDeltaHeader::default()
+        }),
+        rows: None,
+        row_splices: Some(RowSplices {
+            base_row_count: 3,
+            result_row_count: 3,
+            splices: Vec::new(),
+            entries: Vec::new(),
+            buffer: RowBuffer::default(),
+        }),
+        sections: WindowSections {
+            file_identity: Some(GuiWindowContentFileIdentity::default()),
+            file_icon: Some(GuiWindowContentFileIcon::default()),
+            review_source: Some(GuiWindowContentReviewSource::default()),
+            accessibility: Some(GuiWindowContentAccessibility {
+                generation: 99,
+                ..GuiWindowContentAccessibility::default()
+            }),
+            ..WindowSections::default()
+        },
+    });
+    chrome = stage(&mut model, &chrome, &delta(3, vec![clear_delta]))
+        .unwrap()
+        .chrome;
+    let wc1 = chrome.window(1).expect("window 1 cleared");
+    assert_eq!(wc1.file_identity, None);
+    assert_eq!(wc1.file_icon, None);
+    assert_eq!(wc1.review_source, None);
+    assert_eq!(wc1.accessibility_generation, 99);
+
+    // Keyframe removing window 2 drops its chrome entry.
+    assert!(chrome.window(2).is_some());
+    chrome = stage(&mut model, &chrome, &keyframe(4, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(chrome.window(2).is_none());
+}
+
+#[test]
+fn agent_pane_target_and_split_separators_stage_and_clear() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let seps = GuiSplitSeparators {
+        bg: 0x3b4252,
+        verticals: vec![VerticalSeparator {
+            col: 60,
+            start_row: 1,
+            end_row: 40,
+        }],
+        horizontals: vec![HorizontalSeparator {
+            row: 20,
+            col: 0,
+            width: 60,
+        }],
+    };
+    let target = GuiAgentChatPaneTarget {
+        window_id: 7,
+        generation: 12,
+    };
+
+    chrome = stage(
+        &mut model,
+        &chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiSplitSeparators(seps.clone()),
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![
+                        AgentChatSection::Header(GuiAgentChatHeader {
+                            visible: 1,
+                            status: 1,
+                        }),
+                        AgentChatSection::PaneTarget(target.clone()),
+                    ],
+                }),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(chrome.split_separators(), Some(&seps));
+    assert_eq!(chrome.agent_pane_target(), Some(target));
+
+    // Hiding GuiAgentChat or omitting PaneTarget clears agent_pane_target.
+    chrome = stage(
+        &mut model,
+        &chrome,
+        &delta(
+            2,
+            vec![Command::GuiAgentChat(GuiAgentChat {
+                sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                    visible: 0,
+                    status: 0,
+                })],
+            })],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert_eq!(chrome.agent_pane_target(), None);
+
+    // A keyframe without GuiSplitSeparators clears split_separators.
+    chrome = stage(&mut model, &chrome, &keyframe(3, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert_eq!(chrome.split_separators(), None);
 }
