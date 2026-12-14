@@ -45,7 +45,7 @@ defmodule MingaEditor.VimState.PendingKeep do
   end
 
   @spec visual_waiting?(continuation(), Minga.Mode.mode()) :: boolean()
-  defp visual_waiting?({:visual, _, _}, mode), do: mode in [:visual, :visual_line]
+  defp visual_waiting?({:visual, _, _}, :visual), do: true
   defp visual_waiting?(_other, _mode), do: false
 
   @spec enqueue(t(), input()) :: t()

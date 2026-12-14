@@ -289,8 +289,7 @@ defmodule MingaEditor.Commands.InlineEditTest do
       state
       | workspace: %{
           state.workspace
-          | editing:
-              MingaEditor.VimState.transition(state.workspace.editing, :visual_line, visual)
+          | editing: MingaEditor.VimState.transition(state.workspace.editing, :visual, visual)
         }
     }
   end

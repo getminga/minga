@@ -37,28 +37,6 @@ defmodule Minga.Mode.PropertiesTest do
     :normal,
     :insert,
     :visual,
-    :visual_line,
-    :visual_block,
-    :operator_pending,
-    :command,
-    :eval,
-    :replace,
-    :search,
-    :search_prompt,
-    :substitute_confirm,
-    :extension_confirm,
-    :tool_confirm,
-    :delete_confirm
-  ]
-
-  # Modes Mode.process/3 actually dispatches. :visual_line and :visual_block
-  # are valid mode atoms in the FSM enum, but they're held by VisualState's
-  # :visual_type field — the dispatcher routes both through Minga.Mode.Visual
-  # via the :visual key.
-  @dispatchable_modes [
-    :normal,
-    :insert,
-    :visual,
     :operator_pending,
     :command,
     :eval,
@@ -119,7 +97,7 @@ defmodule Minga.Mode.PropertiesTest do
 
   property "Mode.process/3 always returns {mode, [command], state} with mode in the enum" do
     check all(
-            mode <- StreamData.member_of(@dispatchable_modes),
+            mode <- StreamData.member_of(@all_modes),
             key <- key_gen()
           ) do
       state = default_mode_state(mode)
@@ -133,15 +111,15 @@ defmodule Minga.Mode.PropertiesTest do
   end
 
   property "Escape from any mode lands in :normal" do
-    check all(mode <- StreamData.member_of(@dispatchable_modes)) do
+    check all(mode <- StreamData.member_of(@all_modes)) do
       state = default_mode_state(mode)
       {new_mode, _commands, _new_state} = Mode.process(mode, {@escape, 0}, state)
       assert new_mode == :normal
     end
   end
 
-  test "default_mode_state/1 covers every dispatchable mode" do
-    for mode <- @dispatchable_modes do
+  test "default_mode_state/1 covers every mode" do
+    for mode <- @all_modes do
       assert match?(%_{}, default_mode_state(mode)) or
                match?(%State{}, default_mode_state(mode))
     end

@@ -38,7 +38,7 @@ defmodule MingaEditor.Commands.InlineEdit do
           }
         } = state
       )
-      when is_pid(buffer_pid) and mode in [:visual, :visual_line] do
+      when is_pid(buffer_pid) and mode == :visual do
     {first, last} = selection_range(state)
     {:ok, file_ref, label} = file_ref_for_active_buffer(state, buffer_pid)
     original = Buffer.content_on_lines(buffer_pid, first, last)

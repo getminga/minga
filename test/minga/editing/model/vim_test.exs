@@ -144,6 +144,13 @@ defmodule Minga.Editing.Model.VimTest do
       {_, _, state} = Vim.process_key(Vim.initial_state(), key_i())
       refute Vim.selecting?(state)
     end
+
+    test "true in visual mode" do
+      for visual_type <- [:char, :line] do
+        state = %Vim{mode: :visual, mode_state: %Mode.VisualState{visual_type: visual_type}}
+        assert Vim.selecting?(state)
+      end
+    end
   end
 
   describe "cursor_shape/1" do
@@ -173,10 +180,10 @@ defmodule Minga.Editing.Model.VimTest do
       end
     end
 
-    test "block for visual modes" do
-      for mode <- [:visual, :visual_line, :visual_block] do
-        state = %Vim{mode: mode, mode_state: Mode.initial_state()}
-        assert Vim.cursor_shape(state) == :block, "expected :block for #{mode}"
+    test "block in visual mode" do
+      for visual_type <- [:char, :line] do
+        state = %Vim{mode: :visual, mode_state: %Mode.VisualState{visual_type: visual_type}}
+        assert Vim.cursor_shape(state) == :block
       end
     end
   end

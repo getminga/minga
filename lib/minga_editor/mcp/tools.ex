@@ -840,7 +840,7 @@ defmodule MingaEditor.MCP.Tools do
          c_line,
          c_col
        )
-       when mode in [:visual, :visual_line] and is_integer(a_line) and is_integer(a_col) do
+       when mode == :visual and is_integer(a_line) and is_integer(a_col) do
     doc = Buffer.snapshot(buf)
     text = extract_bounded_selection(doc, kind, {a_line, a_col}, {c_line, c_col})
 

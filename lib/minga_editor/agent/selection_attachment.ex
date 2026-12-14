@@ -25,7 +25,7 @@ defmodule MingaEditor.Agent.SelectionAttachment do
           }
         }
       })
-      when mode in [:visual, :visual_line] and is_pid(buffer) and is_tuple(anchor) do
+      when mode == :visual and is_pid(buffer) and is_tuple(anchor) do
     document = Buffer.snapshot(buffer)
 
     with {:ok, text} <- text(document, kind, anchor) do

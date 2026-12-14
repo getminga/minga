@@ -368,8 +368,6 @@ defmodule Minga.Test.ConformanceCase do
   defp mode_label(:normal), do: "n"
   defp mode_label(:insert), do: "i"
   defp mode_label(:visual), do: "v"
-  defp mode_label(:visual_line), do: "V"
-  defp mode_label(:visual_block), do: <<22>>
   defp mode_label(other), do: Atom.to_string(other)
 
   @spec register_type_label(Registers.reg_type()) :: String.t()
