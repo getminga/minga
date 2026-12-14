@@ -616,7 +616,7 @@ jobs:
             priv/minga-shell-output-reader
             priv/minga-lsp-guard
             zig/zig-out/bin/minga-parser
-          key: &linux-native-bins-key linux-elixir-native-bins-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'zig/**', 'priv/queries/**', 'docs/protocol_schema.toml', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/minga-helpers/**', 'rust/minga-mcp/**') }}
+          key: &linux-native-bins-key linux-elixir-native-bins-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'zig/**', 'priv/queries/**', 'docs/protocol_schema.toml', 'mix/compilers/minga_*.ex', 'mix/tasks/native_build*.ex', 'mix/tasks/native_build/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**', 'rust/minga-helpers/**', 'rust/minga-mcp/**') }}
       - uses: mlugg/setup-zig@v2
         if: steps.linux-native-bins.outputs.cache-hit != 'true'
         with:
@@ -1231,6 +1231,67 @@ jobs:
       - name: Native release prerequisites
         uses: ./.github/actions/native-release-prerequisites
 
+  # Runs release and packaging script unit tests on main as well as release-affecting PRs without rebuilding ERTS or Docker repos on every main commit.
+  release-scripts:
+    name: Release script checks
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.native_detection == 'success' && (needs.changes.outputs.full_suite == 'true' || needs.changes.outputs.release == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      run_attempt: ${{ steps.record-attempt.outputs.run_attempt }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read pinned release Python
+        id: inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_version=$(jq -er '.build_python_version | select(type == "string")' scripts/release_erts_sources.json)
+          [[ "$python_version" =~ ^3\.[0-9]+\.[0-9]+$ ]]
+          printf 'python_version=%s\n' "$python_version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ steps.inputs.outputs.python_version }}
+
+      - name: Install Linux packaging tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
+
+      - name: Run release script unit tests and syntax checks
+        env:
+          PYTHON_VERSION: ${{ steps.inputs.outputs.python_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import os, platform, tarfile; assert platform.python_version() == os.environ["PYTHON_VERSION"]; assert callable(tarfile.data_filter)'
+          python3 test/scripts/release_erts_producer_test.py
+          python3 test/scripts/release_contents_test.py
+          python3 test/scripts/release_candidate_test.py
+          python3 test/scripts/release_ci_coverage_test.py
+          python3 -B test/scripts/cut_release_test.py
+          python3 -B test/scripts/fetch_run_artifact_test.py
+          python3 -B test/scripts/render_tui_formula_test.py
+          python3 -B test/scripts/render_aur_pkgbuild_test.py
+          python3 -B test/scripts/upload_package_repos_test.py
+          python3 -B test/scripts/build_linux_packages_test.py
+          python3 -B test/scripts/frontend_launcher_test.py
+          python3 -B -m unittest discover -s test/scripts -p '*homebrew*test.py'
+          bash -n scripts/qualify-homebrew-upgrade scripts/fetch-run-artifact scripts/smoke-linux-packages scripts/smoke-linux-gtk-package scripts/smoke-fedora-gtk-package scripts/smoke-installed-linux-gtk scripts/linux-packaging-toolchain scripts/build-package-repos scripts/test-package-repos test/scripts/package_repos_e2e.sh
+
+      - name: Record successful release script checks
+        id: record-attempt
+        run: *record-ci-attempt
+
   # Model-checks the TLA+ protocol models under specs/ that this change affects, and all of them nightly.
   tla-models:
     name: TLA+ models
@@ -1633,6 +1694,7 @@ jobs:
       - release-prerequisites-linux-x64
       - release-prerequisites-linux-arm64
       - release-prerequisites-macos
+      - release-scripts
       - tla-models
       - spec-code-separation
       - rust-proofs-aeneas
@@ -1658,6 +1720,7 @@ jobs:
           no_swift = native_valid and decisions.get("swift") == "false"
           no_swift_performance = native_valid and decisions.get("swift_performance") == "false"
           no_release = native_valid and decisions.get("release") == "false"
+          no_release_scripts = native_valid and decisions.get("full_suite") != "true" and decisions.get("release") == "false"
           # GitHub leaves an empty job output out of `needs`, so a missing `tla_models` means no model was affected.
           no_tla = native_valid and decisions.get("tla_models", "") == ""
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
@@ -1677,6 +1740,7 @@ jobs:
               "test-zig": (native_valid and decisions.get("zig") == "false") or rust_only,
               **dict.fromkeys(linux_release_jobs, no_release),
               "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only) or (native_valid and decisions.get("swift") == "true"),
+              "release-scripts": no_release_scripts,
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,
@@ -1695,6 +1759,10 @@ jobs:
               for job in linux_release_jobs:
                   if needs[job].get("outputs", {}).get("run_attempt") != attempt:
                       failed.setdefault(job, "missing success for this attempt. Select Re-run all jobs.")
+          if event in ("push", "schedule", "workflow_dispatch"):
+              attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+              if needs["release-scripts"].get("outputs", {}).get("run_attempt") != attempt:
+                  failed.setdefault("release-scripts", "missing success for this attempt. Select Re-run all jobs.")
           if not needs or failed:
               print(f"CI gate failed: {json.dumps(failed, sort_keys=True)}")
               sys.exit(1)
