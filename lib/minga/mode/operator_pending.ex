@@ -110,13 +110,13 @@ defmodule Minga.Mode.OperatorPending do
 
   # ── Text object modifier (i / a) ─────────────────────────────────────────
 
-  # `i` enters "inner" text object mode — only when no modifier already set.
-  def handle_key({?i, 0}, %OPState{text_object_modifier: nil} = state) do
+  # `i` enters "inner" text object mode (only when no modifier or g prefix is active).
+  def handle_key({?i, 0}, %OPState{text_object_modifier: nil, pending_g: false} = state) do
     {:continue, %{state | text_object_modifier: :inner}}
   end
 
-  # `a` enters "around" text object mode — only when no modifier already set.
-  def handle_key({?a, 0}, %OPState{text_object_modifier: nil} = state) do
+  # `a` enters "around" text object mode (only when no modifier or g prefix is active).
+  def handle_key({?a, 0}, %OPState{text_object_modifier: nil, pending_g: false} = state) do
     {:continue, %{state | text_object_modifier: :around}}
   end
 
@@ -127,6 +127,21 @@ defmodule Minga.Mode.OperatorPending do
   def handle_key({key, 0}, %OPState{text_object_modifier: modifier} = state)
       when modifier in [:inner, :around] and TextObjectKeys.suffix?(key) do
     execute_text_object(state, modifier, TextObjectKeys.fetch!(key))
+  end
+
+  def handle_key(_key, %OPState{text_object_modifier: modifier} = state)
+      when modifier in [:inner, :around] do
+    {:transition, :normal, OPState.to_base_state(state)}
+  end
+
+  # ── Pending g prefix (gg = document start) ───────────────────────────────
+
+  def handle_key({?g, 0}, %OPState{pending_g: true} = state) do
+    execute_with_motion(%{state | pending_g: false}, :document_start)
+  end
+
+  def handle_key(_key, %OPState{pending_g: true} = state) do
+    {:transition, :normal, OPState.to_base_state(state)}
   end
 
   # ── Count accumulation ───────────────────────────────────────────────────
@@ -147,10 +162,6 @@ defmodule Minga.Mode.OperatorPending do
   end
 
   # ── Two-key g prefix (gg = document start) ───────────────────────────────
-
-  def handle_key({?g, 0}, %OPState{pending_g: true} = state) do
-    execute_with_motion(%{state | pending_g: false}, :document_start)
-  end
 
   def handle_key({?g, 0}, %OPState{} = state) do
     {:continue, %{state | pending_g: true}}

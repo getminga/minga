@@ -241,6 +241,48 @@ defmodule Minga.Mode.NormalTest do
       assert closed.leader_node == nil
       assert closed.leader_keys == []
     end
+
+    test "space during a pending find or replace completes it instead of starting leader" do
+      for dir <- [:f, :F, :t, :T] do
+        {:continue, finding} =
+          handle({dir |> Atom.to_string() |> String.to_charlist() |> hd(), 0})
+
+        assert {:execute, {:find_char, ^dir, " ", 1}, after_find} = handle({32, 0}, finding)
+        assert after_find.pending == nil
+        assert after_find.leader_node == nil
+      end
+
+      counted = handle_count(2)
+      {:continue, counted_find} = handle({?f, 0}, counted)
+
+      assert {:execute, {:find_char, :f, " ", 2}, after_counted_find} =
+               handle({32, 0}, counted_find)
+
+      assert after_counted_find.pending == nil
+      assert after_counted_find.count == nil
+      assert after_counted_find.leader_node == nil
+
+      {:continue, replacing} = handle({?r, 0})
+      assert {:execute, {:replace_char, " ", 1}, after_replace} = handle({32, 0}, replacing)
+      assert after_replace.pending == nil
+      assert after_replace.leader_node == nil
+    end
+
+    test "space during a pending register, mark, or macro wait cancels it instead of starting leader" do
+      for trigger <- [?", ?m, ?', ?`, ?@] do
+        {:continue, waiting} = handle({trigger, 0})
+        assert waiting.pending != nil
+
+        assert {:continue, cancelled} = handle({32, 0}, waiting)
+        assert cancelled.pending == nil
+        assert cancelled.leader_node == nil
+      end
+
+      waiting_macro = %{fresh_state() | pending: :macro_register}
+      assert {:continue, cancelled} = handle({32, 0}, waiting_macro)
+      assert cancelled.pending == nil
+      assert cancelled.leader_node == nil
+    end
   end
 
   describe "describe-key" do

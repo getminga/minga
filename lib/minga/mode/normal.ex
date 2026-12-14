@@ -254,8 +254,8 @@ defmodule Minga.Mode.Normal do
   def handle_key(_key, %ModeState{pending: :replace} = state),
     do: {:continue, %{state | pending: nil, count: nil}}
 
-  # SPC pressed while not in leader mode → start leader sequence.
-  def handle_key({@space, 0}, %ModeState{leader_node: nil} = state) do
+  # SPC pressed while not in leader mode or pending wait -> start leader sequence.
+  def handle_key({@space, 0}, %ModeState{leader_node: nil, pending: nil} = state) do
     new_state = %{
       state
       | leader_node: state.leader_trie,

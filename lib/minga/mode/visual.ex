@@ -81,6 +81,44 @@ defmodule Minga.Mode.Visual do
   """
   @spec handle_key(Mode.key(), VisualState.t()) :: Mode.result()
 
+  # ── Pending g prefix (gg / gc / g.) ────────────────────────────────────────
+
+  # g prefix for gg
+  def handle_key({?g, 0}, %VisualState{pending_g: true} = state) do
+    {:execute, :move_to_document_start, %{state | pending_g: false}}
+  end
+
+  # gc: toggle comment on visual selection
+  def handle_key({?c, 0}, %VisualState{pending_g: true} = state) do
+    {:execute_then_transition, [:comment_visual_selection], :normal, %{state | pending_g: false}}
+  end
+
+  def handle_key({?., 0}, %VisualState{pending_g: true} = state) do
+    {:execute, :act_menu, %{state | pending_g: false}}
+  end
+
+  def handle_key({@escape, _mods}, %VisualState{pending_g: true} = state),
+    do: {:transition, :normal, %{state | pending_g: false}}
+
+  def handle_key(_key, %VisualState{pending_g: true} = state),
+    do: {:continue, %{state | pending_g: false}}
+
+  # ── Pending text object modifier (i / a) ──────────────────────────────────
+
+  def handle_key({key, 0}, %VisualState{text_object_modifier: modifier} = state)
+      when modifier in [:inner, :around] and TextObjectKeys.suffix?(key) do
+    {:execute, [{:visual_text_object, modifier, TextObjectKeys.fetch!(key)}],
+     %{state | text_object_modifier: nil}}
+  end
+
+  def handle_key({@escape, _mods}, %VisualState{text_object_modifier: modifier} = state)
+      when modifier in [:inner, :around],
+      do: {:transition, :normal, %{state | text_object_modifier: nil}}
+
+  def handle_key(_key, %VisualState{text_object_modifier: modifier} = state)
+      when modifier in [:inner, :around],
+      do: {:continue, %{state | text_object_modifier: nil}}
+
   # ── Motions ─────────────────────────────────────────────────────────────────
 
   def handle_key({?h, 0}, %VisualState{text_object_modifier: nil} = state) do
@@ -141,20 +179,6 @@ defmodule Minga.Mode.Visual do
 
   def handle_key({?G, 0}, state) do
     {:execute, :move_to_document_end, state}
-  end
-
-  # g prefix for gg
-  def handle_key({?g, 0}, %{pending_g: true} = state) do
-    {:execute, :move_to_document_start, %{state | pending_g: false}}
-  end
-
-  # gc — toggle comment on visual selection
-  def handle_key({?c, 0}, %{pending_g: true} = state) do
-    {:execute_then_transition, [:comment_visual_selection], :normal, %{state | pending_g: false}}
-  end
-
-  def handle_key({?., 0}, %{pending_g: true} = state) do
-    {:execute, :act_menu, %{state | pending_g: false}}
   end
 
   def handle_key({?g, 0}, state) do
@@ -283,12 +307,6 @@ defmodule Minga.Mode.Visual do
   # `a` enters "around" text object mode (only when no modifier set).
   def handle_key({?a, 0}, %VisualState{text_object_modifier: nil} = state) do
     {:continue, %{state | text_object_modifier: :around}}
-  end
-
-  def handle_key({key, 0}, %VisualState{text_object_modifier: modifier} = state)
-      when modifier in [:inner, :around] and TextObjectKeys.suffix?(key) do
-    {:execute, [{:visual_text_object, modifier, TextObjectKeys.fetch!(key)}],
-     %{state | text_object_modifier: nil}}
   end
 
   # ── Operators ────────────────────────────────────────────────────────────────
