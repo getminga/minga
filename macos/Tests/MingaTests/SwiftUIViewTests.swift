@@ -1949,6 +1949,63 @@ struct MinibufferViewAccessibilityTests {
     }
 }
 
+// MARK: - ActMenuOverlay
+
+@Suite("ActMenuOverlay structure and actions")
+struct ActMenuOverlayViewTests {
+    @Test("ActMenuOverlay renders decisions, sections, rows, direct keys, and dispatches taps")
+    @MainActor func rendersAndDispatches() throws {
+        let state = ActMenuState()
+        state.update(.init(
+            offerID: 77,
+            role: .minga,
+            anchorRow: 2,
+            anchorColumn: 4,
+            selectedID: 1,
+            title: "Minga's change",
+            query: "",
+            lead: [
+                .init(id: 1, key: "y", label: "Keep change", hint: "SPC a y", detail: "Accept 1 line", section: "", destructive: false),
+                .init(id: 2, key: "n", label: "Reject change", hint: "SPC a d", detail: "Restore original", section: "", destructive: true),
+            ],
+            rows: [
+                .init(id: 3, key: "=", label: "Show diff", hint: "", detail: "", section: "This change", destructive: false),
+                .init(id: 4, key: "a", label: "Ask Minga", hint: "SPC a ?", detail: "Explain this change", section: "Anywhere", destructive: false),
+            ],
+            boundKeys: false
+        ))
+
+        var dispatched: [ActMenuOverlay.Action] = []
+        let sut = ActMenuOverlay(
+            state: state,
+            editorBounds: nil,
+            editorGeometry: { EditorGeometry(cellWidth: 8, cellHeight: 16, viewportWidth: 800, gutterCol: 0, gutterLeftMargin: 0, gutterRightGap: 0) },
+            sendAction: { dispatched.append($0) }
+        )
+        .environment(\.themeColors, PreviewFixtures.theme())
+
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Minga's change"))
+        #expect(strings.contains("Keep change"))
+        #expect(strings.contains("Accept 1 line"))
+        #expect(strings.contains("SPC a y"))
+        #expect(strings.contains("This change"))
+        #expect(strings.contains("Show diff"))
+        #expect(strings.contains("Anywhere"))
+        #expect(strings.contains("SPC a ?"))
+
+        let buttons = body.findAll(ViewType.Button.self)
+        let showDiff = try #require(buttons.first {
+            (try? $0.accessibilityLabel().string()) == "Show diff"
+        })
+        try showDiff.tap()
+        #expect(dispatched.count == 1)
+        #expect(dispatched.first?.offerID == 77)
+        #expect(dispatched.first?.actionID == 3)
+    }
+}
+
 // MARK: - PickerOverlay
 
 @Suite("PickerOverlay semantic activation")
