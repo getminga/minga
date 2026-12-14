@@ -1,7 +1,9 @@
 //! The agent surfaces: the conversation, transcript, and outbox queue (`SurfaceKind::AgentChat` /
 //! `AgentQueue`), Agent Help (`SurfaceKind::AgentHelp`), and Subagent Peek (`SurfaceKind::SubagentPeek`).
 
+pub mod activity_rail;
 pub mod help;
+pub mod inline_code;
 pub mod markdown;
 pub mod pane_label;
 pub mod queue;
@@ -460,6 +462,7 @@ impl AgentChatSurface {
     }
 
     pub fn set_theme(&self, roles: RoleColors, editor_theme: EditorTheme) {
+        self.transcript.set_theme(&roles);
         self.queue.set_theme(&roles);
         self.question.set_theme(&roles);
         self.completion
@@ -513,6 +516,7 @@ impl AgentChatSurface {
                     .map(crate::editor::theme::rgb24)
                     .unwrap_or_else(|| fallback.get(role))
             });
+            self.transcript.set_theme(&roles);
             self.queue.set_theme(&roles);
             self.question.set_theme(&roles);
         }
@@ -597,9 +601,11 @@ impl AgentChatSurface {
         self.lifecycle.update(chat.lifecycle.as_ref());
 
         let turn_active = has_active_turn(chat.status);
+        let show_working_tail =
+            turn_active && matches!(chat.status, 1 | 2) && chat.question.is_none();
         let actions_enabled = chat.lifecycle.is_none();
         self.transcript
-            .update(transcript, turn_active, actions_enabled);
+            .update(transcript, turn_active, show_working_tail, actions_enabled);
 
         self.question.set_question(chat.question.as_ref(), None);
         self.question_slot.set_sensitive(actions_enabled);

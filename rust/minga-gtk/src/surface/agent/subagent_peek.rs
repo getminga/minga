@@ -543,6 +543,7 @@ impl SubagentPeekSurface {
     }
 
     pub fn set_theme(&self, roles: RoleColors) {
+        self.transcript.set_theme(&roles);
         *self.roles.borrow_mut() = roles;
         self.draft_state.borrow_mut().text_rgb = Some(self.roles.borrow().get(ColorRole::Text));
         self.draft_area.queue_draw();
@@ -600,7 +601,8 @@ impl SubagentPeekSurface {
         let turn_active = SpineState::from_wire(pane.state) == Some(SpineState::Working);
         let empty_transcript = HeldTranscript::default();
         let transcript = child_transcript.unwrap_or(&empty_transcript);
-        self.transcript.update(transcript, turn_active, false);
+        self.transcript
+            .update(transcript, turn_active, false, false);
 
         self.frame.set_peek_rect(Some(pane.peek_rect.clone()));
         self.frame.set_can_target(true);

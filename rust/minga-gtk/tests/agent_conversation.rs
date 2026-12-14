@@ -806,14 +806,19 @@ fn child() {
         "full window hides pane label"
     );
 
-    // Verify grouped read/search row and live thinking (last 3 non-empty lines).
+    // Verify active rail failure summary + split verb/target rows inside expanded rail,
+    // toggle rail fold/unfold, and verify live thinking + UserSentNow.
     let mut all_labels = Vec::new();
     collect_descendants::<gtk::Label>(&widget, &mut all_labels);
     assert!(
         all_labels
             .iter()
-            .any(|l| l.text() == "Read 2 files and searched for 1 pattern"),
-        "expected grouped read/search summary"
+            .any(|l| l.text() == "Read 2 files, searched 1 time, 1 failed"),
+        "expected activity rail failure summary"
+    );
+    assert!(
+        all_labels.iter().any(|l| l.text() == "retry.ex"),
+        "failed activity rail must default-open showing target retry.ex"
     );
     assert!(
         all_labels
@@ -833,24 +838,43 @@ fn child() {
         &streaming_frappe_png,
     );
 
-    // Expand the grouped read/search row to show individual rows.
-    let group_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+    // Collapse the failed activity rail via its header toggle, then re-expand it so the
+    // remaining recovery/approval interactions below stay in their expected layout.
+    let rail_toggle_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
         b.css_classes()
             .iter()
-            .any(|c| c == "minga-agent-tool-row-btn")
+            .any(|c| c == "minga-agent-rail-toggle-btn")
             && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
-                l.text() == "Read 2 files and searched for 1 pattern"
+                l.text() == "Read 2 files, searched 1 time, 1 failed"
             })
             .is_some()
     })
-    .expect("group toggle button exists");
-    group_btn.emit_clicked();
+    .expect("activity rail toggle button exists");
+    rail_toggle_btn.emit_clicked();
     settle(&window);
-    let mut expanded_labels = Vec::new();
-    collect_descendants::<gtk::Label>(&widget, &mut expanded_labels);
+    let mut collapsed_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut collapsed_labels);
     assert!(
-        expanded_labels.iter().any(|l| l.text() == "Read retry.ex"),
-        "expanding group must show individual call rows"
+        !collapsed_labels.iter().any(|l| l.text() == "retry.ex"),
+        "collapsing activity rail must hide its tool rows"
+    );
+    let rail_toggle_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| {
+                l.text() == "Read 2 files, searched 1 time, 1 failed"
+            })
+            .is_some()
+    })
+    .expect("collapsed activity rail toggle button exists");
+    rail_toggle_btn.emit_clicked();
+    settle(&window);
+    let mut reopened_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut reopened_labels);
+    assert!(
+        reopened_labels.iter().any(|l| l.text() == "retry.ex"),
+        "re-expanding activity rail must restore retry.ex row"
     );
 
     // Test folder recovery & inline approval card buttons.
@@ -887,13 +911,18 @@ fn child() {
     );
     sent.borrow_mut().clear();
 
-    // Incremental append patch: fold thinking and append answer without rebuilding turn 0.
+    // Incremental append patch: fold thinking and append answer without rebuilding turn 0 or its
+    // inner item widgets even when `present_model` re-runs `set_theme` with unchanged roles.
     let turn0_ptr_before = chat_impl
         .transcript_view()
         .list_box()
         .first_child()
         .and_then(|c| c.next_sibling())
         .expect("turn 0 widget");
+    let user0_lbl_before = find_descendant::<gtk::Label>(&turn0_ptr_before, |l| {
+        l.has_css_class("minga-agent-user-text")
+    })
+    .expect("turn 0 user item label before");
     publish_frame(
         &mut model,
         &mut chrome,
@@ -934,26 +963,41 @@ fn child() {
         .first_child()
         .and_then(|c| c.next_sibling())
         .expect("turn 0 widget after append");
+    let user0_lbl_after = find_descendant::<gtk::Label>(&turn0_ptr_after, |l| {
+        l.has_css_class("minga-agent-user-text")
+    })
+    .expect("turn 0 user item label after");
     assert_eq!(
         turn0_ptr_before, turn0_ptr_after,
         "incremental append must reuse unchanged leading turn widgets"
     );
+    assert_eq!(
+        user0_lbl_before, user0_lbl_after,
+        "re-presenting with unchanged roles must preserve inner transcript item widgets"
+    );
 
-    // Click folded Thought row -> emits AgentToolToggle(18).
-    let thought_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+    // Click folded Thought rail -> expands inline thought text locally without RPC roundtrip.
+    let thought_rail_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
         b.css_classes()
             .iter()
-            .any(|c| c == "minga-agent-thinking-btn")
+            .any(|c| c == "minga-agent-rail-toggle-btn")
+            && find_descendant(b.upcast_ref(), |l: &gtk::Label| l.text() == "Thought").is_some()
     })
-    .expect("folded thought button exists");
-    thought_btn.emit_clicked();
-    assert_eq!(
-        sent.borrow().as_slice(),
-        &[Outbound::GuiAction(GuiAction::AgentToolToggle {
-            message_id: 18
-        })]
+    .expect("folded thought rail toggle button exists");
+    thought_rail_btn.emit_clicked();
+    settle(&window);
+    assert!(
+        sent.borrow().is_empty(),
+        "toggling an activity rail fold stays local without emitting AgentToolToggle"
     );
-    sent.borrow_mut().clear();
+    let mut thought_labels = Vec::new();
+    collect_descendants::<gtk::Label>(&widget, &mut thought_labels);
+    assert!(
+        thought_labels
+            .iter()
+            .any(|l| l.text().starts_with("Thought: Line one")),
+        "expanding folded Thought rail must reveal inline thought summary"
+    );
 
     // Theme captures: catppuccin_latte and astrodark.
     sheet.set_roles(&latte.roles);
@@ -1016,6 +1060,26 @@ fn child() {
         "transcript at 460px height must overflow to test real scroll: upper={} page={}",
         vadj.upper(),
         vadj.page_size()
+    );
+    // Scroll to the bottom first so the active prompt sits above the viewport and the sticky
+    // prompt anchor bar appears, then jump back to the prompt.
+    vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
+    settle(&window);
+    assert!(
+        tv.sticky_bar_visible(),
+        "sticky prompt bar must appear when active prompt scrolls above viewport"
+    );
+    let sticky_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+        b.css_classes()
+            .iter()
+            .any(|c| c == "minga-agent-sticky-bar")
+    })
+    .expect("sticky prompt bar button exists");
+    sticky_btn.emit_clicked();
+    settle(&window);
+    assert!(
+        !tv.sticky_bar_visible(),
+        "clicking sticky prompt bar scrolls active prompt back into view and hides bar"
     );
     vadj.set_value(0.0);
     assert!(!tv.is_following());

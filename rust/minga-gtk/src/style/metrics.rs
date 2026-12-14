@@ -171,6 +171,34 @@ pub mod task_review {
     pub const ESTIMATED_PINNED_HEIGHT_PX: u32 = 172;
 }
 
+/// Conversation rail, sticky prompt bar, and milestone metrics (`ConversationMetrics` in `ChromeTokens.swift`).
+pub mod conversation {
+    use super::{radius, spacing};
+
+    /// `ConversationMetrics.railRollingStepLimit`: maximum recent tool steps shown in an active rolling rail.
+    pub const RAIL_ROLLING_STEP_LIMIT: usize = 5;
+    /// `ConversationMetrics.railRollingMaxHeight`: 188 px maximum scroll height for the rolling activity rail body.
+    pub const RAIL_ROLLING_MAX_HEIGHT_PX: u32 = 188;
+    /// `ConversationMetrics.railCornerRadius`: 8 px corner radius for recessed activity rails inside Minga's turn box.
+    pub const RAIL_CORNER_RADIUS_PX: u32 = radius::LG;
+    /// `ConversationMetrics.railHeaderPaddingV`: 8 px vertical padding inside the activity rail header bar.
+    pub const RAIL_HEADER_PADDING_V_PX: u32 = spacing::MD;
+    /// `ConversationMetrics.railPaddingH`: 12 px horizontal padding inside the activity rail header and body.
+    pub const RAIL_PADDING_H_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.railBodyPaddingTop`: 8 px top padding inside the activity rail body.
+    pub const RAIL_BODY_PADDING_TOP_PX: u32 = spacing::MD;
+    /// `ConversationMetrics.railBodyPaddingBottom`: 12 px bottom padding inside the activity rail body.
+    pub const RAIL_BODY_PADDING_BOTTOM_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.railRowMinHeight`: 25 px minimum row height for compact completed steps inside an activity rail.
+    pub const RAIL_ROW_MIN_HEIGHT_PX: u32 = 25;
+    /// `ConversationMetrics.stickyBarPaddingV`: 6 px vertical padding inside the sticky prompt anchor bar.
+    pub const STICKY_BAR_PADDING_V_PX: u32 = spacing::SM;
+    /// `ConversationMetrics.stickyBarPaddingH`: 12 px horizontal padding inside the sticky prompt anchor bar.
+    pub const STICKY_BAR_PADDING_H_PX: u32 = spacing::LG;
+    /// `ConversationMetrics.milestoneMaxLength`: 72 chars maximum stripped length for short single-line system milestones.
+    pub const MILESTONE_MAX_LENGTH: usize = 72;
+}
+
 /// A named chrome text size, from `Typography.Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
@@ -461,5 +489,34 @@ mod tests {
             fit_block.contains(&row_pitch_line),
             "TaskReviewFit has no `{row_pitch_line}`"
         );
+    }
+
+    #[test]
+    fn values_match_conversation_rail_tokens_swift() {
+        let swift = include_str!("../../../../macos/Sources/Views/Shared/ChromeTokens.swift");
+        let conv_block = block(swift, "public enum ConversationMetrics", "");
+        for line in [
+            format!(
+                "static let railRollingStepLimit: Int = {}\n",
+                conversation::RAIL_ROLLING_STEP_LIMIT
+            ),
+            format!(
+                "static let railRollingMaxHeight: CGFloat = {}\n",
+                conversation::RAIL_ROLLING_MAX_HEIGHT_PX
+            ),
+            format!(
+                "static let railRowMinHeight: CGFloat = {}\n",
+                conversation::RAIL_ROW_MIN_HEIGHT_PX
+            ),
+            format!(
+                "static let milestoneMaxLength: Int = {}\n",
+                conversation::MILESTONE_MAX_LENGTH
+            ),
+        ] {
+            assert!(
+                conv_block.contains(&line),
+                "ConversationMetrics has no `{line}`"
+            );
+        }
     }
 }

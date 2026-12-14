@@ -14,6 +14,7 @@ use minga_wire::generated::enums::AgentQueueAction as WireQueueAction;
 use minga_wire::generated::messages::{AgentQueueHint, AgentQueueRow, EmptyList, GuiAgentQueue};
 use minga_wire::outbound::{AgentQueueAction, GuiAction, QueueRow};
 
+use super::inline_code;
 use super::pane_label::clear_box;
 use crate::editor::columns::checked_text;
 use crate::style::{RoleColors, metrics};
@@ -102,6 +103,8 @@ mod frame_imp {
                         rounded_rect(&cr, 0.5, 0.5, w - 1.0, h - 1.0, r);
                         set_rgb(&cr, surface, 1.0);
                         let _ = cr.fill_preserve();
+                        set_rgb(&cr, text, 0.03 * dim);
+                        let _ = cr.fill_preserve();
                         set_rgb(&cr, border, 0.55 * dim);
                         cr.set_line_width(1.0);
                         cr.set_dash(&[4.0, 3.0], 0.0);
@@ -138,6 +141,8 @@ mod frame_imp {
                             let _ = cr.stroke();
                         } else {
                             set_rgb(&cr, surface, 1.0);
+                            let _ = cr.fill_preserve();
+                            set_rgb(&cr, text, 0.03 * dim);
                             let _ = cr.fill_preserve();
                             set_rgb(&cr, border, 0.55 * dim);
                             cr.set_line_width(1.0);
@@ -293,6 +298,12 @@ pub fn is_collapsed(queue: &GuiAgentQueue) -> bool {
         && !queue.pending.is_empty()
         && queue.removed.is_empty()
         && queue.empty.title.is_empty()
+}
+
+/// Returns true when the queue should render as the slim single-line empty capsule instead of the large dashed empty card (when `pending` and `removed` are empty and `empty.title` is non-empty).
+#[must_use]
+pub fn is_empty_capsule(queue: &GuiAgentQueue) -> bool {
+    queue.pending.is_empty() && queue.removed.is_empty() && !queue.empty.title.is_empty()
 }
 
 /// Pure helper: builds the [`AgentQueueAction`] for a header hint (`AgentQueueState.request(for:)`).
@@ -457,8 +468,10 @@ impl AgentQueueView {
             return;
         }
         *self.roles.borrow_mut() = roles.clone();
-        for frame in self.frames.borrow().iter() {
-            frame.set_roles(roles);
+        // Rebuild the visible queue so inline-code Pango backgrounds pick up the new SurfaceBar RGB.
+        let last = self.last_queue.borrow_mut().take();
+        if let Some(queue) = last {
+            self.present(&queue);
         }
     }
 
@@ -503,6 +516,10 @@ impl AgentQueueView {
         {
             self.last_selected_id.set(None);
             self.root.append(&self.build_collapsed_outbox(queue, first));
+        } else if is_empty_capsule(queue) {
+            self.last_selected_id.set(None);
+            self.root
+                .append(&self.build_empty_capsule(queue, &queue.empty));
         } else {
             self.root.append(&self.build_expanded_queue(queue));
             let selected =
@@ -554,8 +571,9 @@ impl AgentQueueView {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-text-emphasis", "minga-agent-queue-preview"])
+            .css_classes(["minga-text-emphasis", "minga-agent-queue-preview-secondary"])
             .build();
+        inline_code::apply_inline_code(&preview_lbl, &preview_text, &self.roles.borrow());
         expand_content.append(&preview_lbl);
 
         if first.attachment_count > 0 {
@@ -619,14 +637,7 @@ impl AgentQueueView {
             .valign(gtk::Align::Center)
             .build();
         if first.send_now != 0 {
-            actions.append(&self.build_circle_action_button(
-                queue,
-                first,
-                WireQueueAction::SendNow,
-                QueueIcon::ArrowUp,
-                "Send now: interrupts the current turn and sends immediately",
-                true,
-            ));
+            actions.append(&self.build_send_pill_button(queue, first, "Send now"));
         }
         actions.append(&self.build_circle_action_button(
             queue,
@@ -892,22 +903,32 @@ impl AgentQueueView {
 
         let preview = checked_text(&row.preview);
         let is_code_like = preview.contains('\n') || preview.starts_with("  ");
+        let preview_classes = match (is_code_like, selected) {
+            (true, true) => vec![
+                "minga-text-emphasis",
+                "monospace",
+                "minga-agent-queue-code-preview",
+            ],
+            (true, false) => vec![
+                "minga-text-emphasis",
+                "monospace",
+                "minga-agent-queue-code-preview",
+                "minga-agent-queue-preview-secondary",
+            ],
+            (false, true) => vec!["minga-text-emphasis", "minga-agent-queue-preview"],
+            (false, false) => vec!["minga-text-emphasis", "minga-agent-queue-preview-secondary"],
+        };
         let preview_lbl = gtk::Label::builder()
             .label(preview.as_ref())
             .xalign(0.0)
             .hexpand(true)
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
-            .css_classes(if is_code_like {
-                vec![
-                    "minga-text-emphasis",
-                    "monospace",
-                    "minga-agent-queue-code-preview",
-                ]
-            } else {
-                vec!["minga-text-emphasis", "minga-agent-queue-preview"]
-            })
+            .css_classes(preview_classes)
             .build();
+        if !is_code_like {
+            inline_code::apply_inline_code(&preview_lbl, preview.as_ref(), &self.roles.borrow());
+        }
         content_col.append(&preview_lbl);
 
         if row.more_lines > 0 {
@@ -1007,7 +1028,7 @@ impl AgentQueueView {
             .build();
         if row.send_now != 0 {
             if selected {
-                actions.append(&self.build_send_pill_button(queue, row));
+                actions.append(&self.build_send_pill_button(queue, row, "Send"));
             } else {
                 actions.append(&self.build_circle_action_button(
                     queue,
@@ -1042,7 +1063,12 @@ impl AgentQueueView {
         frame.upcast()
     }
 
-    fn build_send_pill_button(&self, queue: &GuiAgentQueue, row: &AgentQueueRow) -> gtk::Button {
+    fn build_send_pill_button(
+        &self,
+        queue: &GuiAgentQueue,
+        row: &AgentQueueRow,
+        label: &str,
+    ) -> gtk::Button {
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::XS as i32)
@@ -1054,7 +1080,7 @@ impl AgentQueueView {
             &["minga-agent-queue-accent-ink"],
         ));
         let lbl = gtk::Label::builder()
-            .label("Send")
+            .label(label)
             .single_line_mode(true)
             .css_classes([
                 "minga-text-small",
@@ -1170,6 +1196,55 @@ impl AgentQueueView {
         let frame = self.make_frame(FrameKind::RemovedStrip);
         frame.set_child(&strip);
         frame.upcast()
+    }
+
+    fn build_empty_capsule(&self, queue: &GuiAgentQueue, empty: &EmptyList) -> gtk::Box {
+        let wrapper = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .css_classes(["minga-agent-queue-collapsed"])
+            .build();
+
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .css_classes(["minga-agent-queue-capsule-inner"])
+            .build();
+
+        row.append(&build_queue_icon(QueueIcon::Clock, 12, &["minga-muted"]));
+
+        let title_raw = checked_text(&empty.title);
+        let title_trimmed = title_raw.trim();
+        let title_lbl = gtk::Label::builder()
+            .label(title_trimmed)
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-text-body", "minga-muted"])
+            .build();
+        row.append(&title_lbl);
+
+        if !queue.hints.is_empty() {
+            let hints_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::MD as i32)
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Center)
+                .build();
+            for hint in &queue.hints {
+                hints_box.append(&self.build_hint_button(queue, hint));
+            }
+            row.append(&hints_box);
+        }
+
+        let frame = self.make_frame(FrameKind::CollapsedCapsule);
+        frame.add_css_class("minga-agent-queue-empty-capsule");
+        frame.set_child(&row);
+        wrapper.append(&frame);
+        wrapper
     }
 
     fn build_empty_card(&self, queue: &GuiAgentQueue, empty: &EmptyList) -> gtk::Widget {
@@ -1493,6 +1568,27 @@ mod tests {
         q.removed.clear();
         q.empty.title = b"Nothing queued".to_vec();
         assert!(!is_collapsed(&q));
+    }
+
+    #[test]
+    fn empty_capsule_when_empty_title_without_pending_or_removed() {
+        let mut q = GuiAgentQueue {
+            visible: 1,
+            focused: 1,
+            empty: EmptyList {
+                title: b"Nothing queued".to_vec(),
+                ..EmptyList::default()
+            },
+            ..GuiAgentQueue::default()
+        };
+        assert!(is_empty_capsule(&q));
+
+        q.removed.push(row(2, 11, 0));
+        assert!(!is_empty_capsule(&q));
+
+        q.removed.clear();
+        q.pending.push(row(1, 10, 1));
+        assert!(!is_empty_capsule(&q));
     }
 
     #[test]

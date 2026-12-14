@@ -2,9 +2,9 @@
 //! live/folded thinking blocks, `UserSentNow`, follow-output gating, and smooth scroll-to-bottom
 //! (`AgentChatView.swift`, `TranscriptFollow.swift`).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use gtk::prelude::*;
@@ -19,14 +19,15 @@ use minga_wire::hand::agent_conversation::{
 };
 use minga_wire::outbound::{GuiAction, SubagentPeekAction};
 
+use super::activity_rail::{RailAnalysis, RailState, RailUiAction, render_activity_rail};
+use super::inline_code;
 use super::markdown;
 use super::pane_label::{MARK_SIZE_PX, build_state_mark};
 use super::tool_card::{
-    ToolGroupView, build_chevron, classify_groupable, extract_tool_parts, group_sentence,
-    render_approval_fallback, render_tool_card, render_tool_group, total_duration_ms,
+    extract_tool_parts, render_approval_fallback, render_tool_card, resolved_state,
 };
 use crate::editor::columns::checked_text;
-use crate::style::{self, metrics};
+use crate::style::{self, RoleColors, metrics};
 use crate::surface::IntentSink;
 
 /// Distance from the bottom within which the transcript still counts as following (`TranscriptFollow.bottomSlack`).
@@ -119,24 +120,30 @@ pub fn reported_cost(micros: u32) -> String {
 pub enum Speaker {
     You,
     Minga,
+    System,
 }
 
-/// One display entry inside a turn box.
+/// One display entry inside a speaker turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DisplayItem {
     Single {
         msg: Arc<TranscriptMessage>,
         is_last: bool,
     },
-    ToolGroup {
+    ActivityRail {
         id: u32,
-        calls: Vec<Arc<TranscriptMessage>>,
-        sentence: String,
-        total_duration_ms: u32,
+        entries: Vec<Arc<TranscriptMessage>>,
+        is_active_phase: bool,
+        followed_by_prose: bool,
     },
+    MilestoneGroup {
+        first_id: u32,
+        labels: Vec<String>,
+    },
+    WorkingPlaceholder,
 }
 
-/// One visual speaker box containing either a `User` message or a contiguous run of `Minga` messages.
+/// One visual speaker turn containing contiguous entries of the same speaker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnGroup {
     pub speaker: Speaker,
@@ -144,47 +151,243 @@ pub struct TurnGroup {
     pub items: Vec<DisplayItem>,
 }
 
-type IndexedMessage = (usize, Arc<TranscriptMessage>);
-type RawTurn = (Speaker, Vec<IndexedMessage>);
+/// Segmented transcript output matching Swift `AgentTranscriptSegmentation.Result`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentationResult {
+    pub turns: Vec<TurnGroup>,
+    pub active_user_id: Option<u32>,
+    pub active_user_text: Option<String>,
+}
 
-/// Groups resident messages into speaker turn boxes and collapses runs of 2+ consecutive
-/// finished read/search/list calls into `DisplayItem::ToolGroup`.
-pub fn build_turns<'a>(
+/// Extracts a normalized short milestone label (`AgentChatView.swift:shortMilestoneLabel`),
+/// stripping wrapping `"──"` markers and rejecting errors, multi-line strings, or strings over
+/// `MILESTONE_MAX_LENGTH` characters.
+#[must_use]
+pub fn short_milestone_label(text: &str, is_error: bool) -> Option<String> {
+    if is_error || text.contains('\n') || text.contains('\r') {
+        return None;
+    }
+    let mut stripped = text.trim();
+    while let Some(rest) = stripped.strip_prefix("\u{2500}\u{2500}") {
+        stripped = rest.trim();
+    }
+    while let Some(rest) = stripped.strip_suffix("\u{2500}\u{2500}") {
+        stripped = rest.trim();
+    }
+    if stripped.is_empty() || stripped.chars().count() > metrics::conversation::MILESTONE_MAX_LENGTH
+    {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+fn is_narrative_prose(msg: &TranscriptMessage) -> bool {
+    matches!(
+        msg.body,
+        MessageBody::Assistant { .. }
+            | MessageBody::StyledAssistant { .. }
+            | MessageBody::AssistantMarkdown { .. }
+    )
+}
+
+fn needs_immediate_working_placeholder(last_message: Option<&Arc<TranscriptMessage>>) -> bool {
+    let Some(last) = last_message else {
+        return true;
+    };
+    match &last.body {
+        MessageBody::Assistant { .. }
+        | MessageBody::StyledAssistant { .. }
+        | MessageBody::AssistantMarkdown { .. }
+        | MessageBody::ApprovalToolCall(_) => false,
+        MessageBody::Thinking { collapsed, .. } => *collapsed,
+        body => {
+            if let Some(parts) = extract_tool_parts(body) {
+                resolved_state(parts.header) != SpineState::Working
+            } else {
+                true
+            }
+        }
+    }
+}
+
+/// Segments resident messages into activity rails, grouped milestones, unboxed system notices,
+/// speaker turns, and an immediate `Working…` placeholder when appropriate.
+pub fn segment_transcript<'a>(
     messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
-) -> Vec<TurnGroup> {
+    peek_entry_ids: &HashSet<u32>,
+    show_working_tail: bool,
+) -> SegmentationResult {
     let entries: Vec<&Arc<TranscriptMessage>> = messages.into_iter().collect();
     let total = entries.len();
-    if total == 0 {
-        return Vec::new();
+
+    let mut raw: Vec<(Speaker, DisplayItem)> = Vec::new();
+    let mut active_user_id: Option<u32> = None;
+    let mut active_user_text: Option<String> = None;
+
+    let mut rail_entries: Vec<Arc<TranscriptMessage>> = Vec::new();
+    let mut rail_first_id: Option<u32> = None;
+    let mut milestone_first_id: Option<u32> = None;
+    let mut milestone_labels: Vec<String> = Vec::new();
+    let mut last_message: Option<&Arc<TranscriptMessage>> = None;
+
+    let flush_rail = |raw: &mut Vec<(Speaker, DisplayItem)>,
+                      rail_entries: &mut Vec<Arc<TranscriptMessage>>,
+                      rail_first_id: &mut Option<u32>,
+                      followed_by_prose: bool,
+                      is_active_phase: bool| {
+        if let Some(id) = rail_first_id.take()
+            && !rail_entries.is_empty()
+        {
+            raw.push((
+                Speaker::Minga,
+                DisplayItem::ActivityRail {
+                    id,
+                    entries: std::mem::take(rail_entries),
+                    is_active_phase,
+                    followed_by_prose,
+                },
+            ));
+        } else {
+            rail_entries.clear();
+            *rail_first_id = None;
+        }
+    };
+
+    let flush_milestones = |raw: &mut Vec<(Speaker, DisplayItem)>,
+                            milestone_first_id: &mut Option<u32>,
+                            milestone_labels: &mut Vec<String>| {
+        if let Some(first_id) = milestone_first_id.take()
+            && !milestone_labels.is_empty()
+        {
+            raw.push((
+                Speaker::System,
+                DisplayItem::MilestoneGroup {
+                    first_id,
+                    labels: std::mem::take(milestone_labels),
+                },
+            ));
+        } else {
+            milestone_labels.clear();
+            *milestone_first_id = None;
+        }
+    };
+
+    for (idx, msg) in entries.into_iter().enumerate() {
+        last_message = Some(msg);
+        if let MessageBody::User { text } = &msg.body {
+            active_user_id = Some(msg.id);
+            active_user_text = Some(checked_text(text).into_owned());
+        }
+
+        let is_rail_activity = !peek_entry_ids.contains(&msg.id)
+            && (matches!(msg.body, MessageBody::Thinking { .. })
+                || extract_tool_parts(&msg.body).is_some());
+
+        if is_rail_activity {
+            flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+            if rail_first_id.is_none() {
+                rail_first_id = Some(msg.id);
+            }
+            rail_entries.push(Arc::clone(msg));
+        } else {
+            let is_prose = is_narrative_prose(msg);
+            flush_rail(
+                &mut raw,
+                &mut rail_entries,
+                &mut rail_first_id,
+                is_prose,
+                false,
+            );
+
+            match &msg.body {
+                MessageBody::System { level, text } => {
+                    if let Some(label) =
+                        short_milestone_label(&checked_text(text), *level == SystemLevel::Error)
+                    {
+                        if milestone_first_id.is_none() {
+                            milestone_first_id = Some(msg.id);
+                        }
+                        milestone_labels.push(label);
+                    } else {
+                        flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                        raw.push((
+                            Speaker::System,
+                            DisplayItem::Single {
+                                msg: Arc::clone(msg),
+                                is_last: idx + 1 == total,
+                            },
+                        ));
+                    }
+                }
+                _ => {
+                    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+                    let speaker = if matches!(msg.body, MessageBody::User { .. }) {
+                        Speaker::You
+                    } else {
+                        Speaker::Minga
+                    };
+                    raw.push((
+                        speaker,
+                        DisplayItem::Single {
+                            msg: Arc::clone(msg),
+                            is_last: idx + 1 == total,
+                        },
+                    ));
+                }
+            }
+        }
     }
 
-    let mut raw_turns: Vec<RawTurn> = Vec::new();
-    for (idx, msg) in entries.into_iter().enumerate() {
-        let speaker = match &msg.body {
-            MessageBody::User { .. } => Speaker::You,
-            _ => Speaker::Minga,
-        };
+    let has_trailing_rail = rail_first_id.is_some();
+    flush_rail(
+        &mut raw,
+        &mut rail_entries,
+        &mut rail_first_id,
+        false,
+        show_working_tail,
+    );
+    flush_milestones(&mut raw, &mut milestone_first_id, &mut milestone_labels);
+
+    if show_working_tail && !has_trailing_rail && needs_immediate_working_placeholder(last_message)
+    {
+        raw.push((Speaker::Minga, DisplayItem::WorkingPlaceholder));
+    }
+
+    // Merge consecutive `Speaker::Minga` items into one visual Minga turn box.
+    let mut raw_turns: Vec<(Speaker, Vec<DisplayItem>)> = Vec::with_capacity(raw.len());
+    for (speaker, item) in raw {
         if speaker == Speaker::Minga
             && let Some((Speaker::Minga, items)) = raw_turns.last_mut()
         {
-            items.push((idx, Arc::clone(msg)));
+            items.push(item);
         } else {
-            raw_turns.push((speaker, vec![(idx, Arc::clone(msg))]));
+            raw_turns.push((speaker, vec![item]));
         }
     }
 
     let mut turns = Vec::with_capacity(raw_turns.len());
-    let mut prev_speaker: Option<Speaker> = None;
+    let mut has_spoken_minga_since_last_you = false;
 
-    for (speaker, entries) in raw_turns {
-        let top_gap = match (prev_speaker, speaker) {
-            (None, _) => 0,
-            (Some(Speaker::Minga), Speaker::You) => metrics::spacing::SECTION as i32,
-            _ => metrics::spacing::MD as i32,
+    for (idx, (speaker, items)) in raw_turns.into_iter().enumerate() {
+        let top_gap = if idx == 0 {
+            0
+        } else {
+            match speaker {
+                Speaker::System | Speaker::Minga => metrics::spacing::MD as i32,
+                Speaker::You => {
+                    if has_spoken_minga_since_last_you {
+                        metrics::spacing::SECTION as i32
+                    } else {
+                        metrics::spacing::MD as i32
+                    }
+                }
+            }
         };
-        prev_speaker = Some(speaker);
-
-        let items = group_consecutive_reads(entries, total);
+        match speaker {
+            Speaker::You => has_spoken_minga_since_last_you = false,
+            Speaker::Minga => has_spoken_minga_since_last_you = true,
+            Speaker::System => {}
+        }
         turns.push(TurnGroup {
             speaker,
             top_gap,
@@ -192,69 +395,37 @@ pub fn build_turns<'a>(
         });
     }
 
-    turns
+    SegmentationResult {
+        turns,
+        active_user_id,
+        active_user_text,
+    }
 }
 
-fn group_consecutive_reads(
-    entries: Vec<(usize, Arc<TranscriptMessage>)>,
-    total_messages: usize,
-) -> Vec<DisplayItem> {
-    let mut out = Vec::new();
-    let mut run: Vec<(usize, Arc<TranscriptMessage>)> = Vec::new();
-
-    let flush_run = |run: &mut Vec<(usize, Arc<TranscriptMessage>)>, out: &mut Vec<DisplayItem>| {
-        if run.is_empty() {
-            return;
-        }
-        if run.len() >= 2 {
-            let id = run[0].1.id;
-            let calls: Vec<Arc<TranscriptMessage>> = run.drain(..).map(|(_, msg)| msg).collect();
-            let sentence = group_sentence(&calls);
-            let total_ms = total_duration_ms(&calls);
-            out.push(DisplayItem::ToolGroup {
-                id,
-                calls,
-                sentence,
-                total_duration_ms: total_ms,
-            });
-        } else if let Some((idx, msg)) = run.pop() {
-            out.push(DisplayItem::Single {
-                msg,
-                is_last: idx + 1 == total_messages,
-            });
-        }
-    };
-
-    for (idx, msg) in entries {
-        if classify_groupable(&msg).is_some() {
-            run.push((idx, msg));
-        } else {
-            flush_run(&mut run, &mut out);
-            out.push(DisplayItem::Single {
-                msg,
-                is_last: idx + 1 == total_messages,
-            });
-        }
-    }
-    flush_run(&mut run, &mut out);
-    out
+/// Groups resident messages into speaker turns using default non-active segmentation.
+pub fn build_turns<'a>(
+    messages: impl IntoIterator<Item = &'a Arc<TranscriptMessage>>,
+) -> Vec<TurnGroup> {
+    segment_transcript(messages, &HashSet::new(), false).turns
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct ItemSnapshot {
     item: DisplayItem,
-    live_thinking: bool,
-    expanded_group: bool,
+    rail_folded: bool,
+    rail_show_all: bool,
     actions_enabled: bool,
     peek_step: Option<(u16, SubagentPeekStep)>,
+    theme_generation: u64,
 }
 
 impl ItemSnapshot {
     fn same_content(&self, other: &ItemSnapshot) -> bool {
-        if self.live_thinking != other.live_thinking
-            || self.expanded_group != other.expanded_group
+        if self.rail_folded != other.rail_folded
+            || self.rail_show_all != other.rail_show_all
             || self.actions_enabled != other.actions_enabled
             || self.peek_step != other.peek_step
+            || self.theme_generation != other.theme_generation
         {
             return false;
         }
@@ -270,28 +441,39 @@ impl ItemSnapshot {
                 },
             ) => la == lb && (Arc::ptr_eq(a, b) || a == b),
             (
-                DisplayItem::ToolGroup {
+                DisplayItem::ActivityRail {
                     id: ia,
-                    calls: ca,
-                    sentence: sa,
-                    total_duration_ms: da,
+                    entries: ea,
+                    is_active_phase: aa,
+                    followed_by_prose: pa,
                 },
-                DisplayItem::ToolGroup {
+                DisplayItem::ActivityRail {
                     id: ib,
-                    calls: cb,
-                    sentence: sb,
-                    total_duration_ms: db,
+                    entries: eb,
+                    is_active_phase: ab,
+                    followed_by_prose: pb,
                 },
             ) => {
                 ia == ib
-                    && sa == sb
-                    && da == db
-                    && ca.len() == cb.len()
-                    && ca
+                    && aa == ab
+                    && pa == pb
+                    && ea.len() == eb.len()
+                    && ea
                         .iter()
-                        .zip(cb.iter())
+                        .zip(eb.iter())
                         .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
             }
+            (
+                DisplayItem::MilestoneGroup {
+                    first_id: ia,
+                    labels: la,
+                },
+                DisplayItem::MilestoneGroup {
+                    first_id: ib,
+                    labels: lb,
+                },
+            ) => ia == ib && la == lb,
+            (DisplayItem::WorkingPlaceholder, DisplayItem::WorkingPlaceholder) => true,
             _ => false,
         }
     }
@@ -405,9 +587,10 @@ struct RenderedItem {
 struct RenderedTurn {
     speaker: Speaker,
     top_gap: i32,
-    wrapper: TurnBox,
+    user_entry_id: Option<u32>,
+    wrapper: gtk::Widget,
     container: gtk::Box,
-    header_widget: gtk::Widget,
+    header_widget: Option<gtk::Widget>,
     items: Vec<RenderedItem>,
 }
 
@@ -426,19 +609,30 @@ struct PeekStepsState {
     by_entry_id: HashMap<u32, SubagentPeekStep>,
 }
 
-/// Scrollable transcript surface with turn boxes, incremental patching, and Follow output pill.
+/// Scrollable transcript surface with turn boxes, activity rails, sticky prompt bar, and Follow output pill.
 pub struct TranscriptView {
     root: gtk::Overlay,
     scroller: gtk::ScrolledWindow,
     list_box: gtk::Box,
     earlier_btn: gtk::Button,
+    sticky_wrap: gtk::Box,
+    sticky_bar: gtk::Button,
+    sticky_preview: gtk::Label,
     follow_pill: gtk::Button,
     sink: IntentSink,
+    self_weak: OnceCell<Weak<TranscriptView>>,
+    roles: RefCell<RoleColors>,
+    last_roles: RefCell<Option<RoleColors>>,
+    theme_generation: Cell<u64>,
+    last_theme_generation: Cell<u64>,
     last_transcript: RefCell<Option<HeldTranscript>>,
     last_turn_active: Cell<bool>,
+    last_show_working_tail: Cell<bool>,
     last_actions_enabled: Cell<bool>,
+    is_compact: Cell<bool>,
     rendered_turns: RefCell<Vec<RenderedTurn>>,
-    expanded_groups: Rc<RefCell<HashSet<u32>>>,
+    rail_states: Rc<RefCell<HashMap<u32, RailState>>>,
+    active_user: RefCell<Option<(u32, String)>>,
     approval_hook: RefCell<Option<ApprovalCardHook>>,
     peek_steps: RefCell<Option<PeekStepsState>>,
     peek_steps_dirty: Cell<bool>,
@@ -489,6 +683,69 @@ impl TranscriptView {
             .build();
         root.set_child(Some(&scroller));
 
+        // Sticky prompt anchor bar (pinned to top when active user prompt scrolls offscreen).
+        let sticky_left = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        let sticky_you = gtk::Label::builder()
+            .label("You")
+            .css_classes(["minga-agent-speaker-you"])
+            .build();
+        let sticky_preview = gtk::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["minga-text-body", "minga-agent-sticky-preview"])
+            .build();
+        sticky_left.append(&sticky_you);
+        sticky_left.append(&sticky_preview);
+
+        let sticky_jump = gtk::Label::builder()
+            .label("Jump to prompt \u{2191}")
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-agent-sticky-jump"])
+            .build();
+
+        let sticky_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .hexpand(true)
+            .build();
+        sticky_row.append(&sticky_left);
+        sticky_row.append(&sticky_jump);
+
+        let sticky_bar = gtk::Button::builder()
+            .child(&sticky_row)
+            .hexpand(true)
+            .focus_on_click(false)
+            .can_focus(false)
+            .css_classes(["minga-agent-sticky-bar"])
+            .build();
+        sticky_bar.set_cursor_from_name(Some("pointer"));
+        sticky_bar.update_property(&[gtk::accessible::Property::Label("Jump to prompt")]);
+
+        let sticky_border = gtk::Box::builder()
+            .hexpand(true)
+            .css_classes(["minga-agent-sticky-border"])
+            .build();
+
+        let sticky_wrap = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .halign(gtk::Align::Fill)
+            .valign(gtk::Align::Start)
+            .visible(false)
+            .css_classes(["minga-agent-sticky-wrap"])
+            .build();
+        sticky_wrap.append(&sticky_bar);
+        sticky_wrap.append(&sticky_border);
+        root.add_overlay(&sticky_wrap);
+
         let pill_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::XS as i32)
@@ -517,13 +774,24 @@ impl TranscriptView {
             scroller,
             list_box,
             earlier_btn,
+            sticky_wrap,
+            sticky_bar,
+            sticky_preview,
             follow_pill,
             sink,
+            self_weak: OnceCell::new(),
+            roles: RefCell::new(RoleColors::default()),
+            last_roles: RefCell::new(None),
+            theme_generation: Cell::new(0),
+            last_theme_generation: Cell::new(0),
             last_transcript: RefCell::new(None),
             last_turn_active: Cell::new(false),
+            last_show_working_tail: Cell::new(false),
             last_actions_enabled: Cell::new(true),
+            is_compact: Cell::new(false),
             rendered_turns: RefCell::new(Vec::new()),
-            expanded_groups: Rc::new(RefCell::new(HashSet::new())),
+            rail_states: Rc::new(RefCell::new(HashMap::new())),
+            active_user: RefCell::new(None),
             approval_hook: RefCell::new(None),
             peek_steps: RefCell::new(None),
             peek_steps_dirty: Cell::new(false),
@@ -539,7 +807,9 @@ impl TranscriptView {
             pill_hide_timer: Rc::new(RefCell::new(None)),
         });
 
+        let _ = view.self_weak.set(Rc::downgrade(&view));
         view.connect_follow_signals();
+        view.connect_sticky_signals();
         view
     }
 
@@ -551,9 +821,34 @@ impl TranscriptView {
         *self.approval_hook.borrow_mut() = Some(hook);
     }
 
+    /// Updates role colors for inline code spans across transcript messages and the sticky bar.
+    pub fn set_theme(&self, roles: &RoleColors) {
+        if self.last_roles.borrow().as_ref() == Some(roles) {
+            return;
+        }
+        *self.last_roles.borrow_mut() = Some(roles.clone());
+        *self.roles.borrow_mut() = roles.clone();
+        self.theme_generation
+            .set(self.theme_generation.get().saturating_add(1));
+        self.refresh_sticky_preview_text();
+        if let Some(view) = self.self_weak.get().and_then(Weak::upgrade)
+            && let Some(transcript) = view.last_transcript.borrow().clone()
+        {
+            view.reconcile_turns(
+                &transcript,
+                view.last_turn_active.get(),
+                view.last_show_working_tail.get(),
+                view.last_actions_enabled.get(),
+            );
+            view.last_theme_generation.set(view.theme_generation.get());
+        }
+    }
+
     /// Configures this transcript for embedding inside a compact pane such as Subagent Peek.
     pub fn set_compact(&self, compact: bool) {
+        self.is_compact.set(compact);
         if compact {
+            self.sticky_wrap.set_visible(false);
             self.list_box.set_valign(gtk::Align::Start);
             self.list_box
                 .remove_css_class("minga-agent-transcript-list");
@@ -564,6 +859,7 @@ impl TranscriptView {
             self.list_box
                 .remove_css_class("minga-agent-transcript-embedded");
             self.list_box.add_css_class("minga-agent-transcript-list");
+            self.update_sticky_bar();
         }
     }
 
@@ -604,8 +900,91 @@ impl TranscriptView {
         self.follow_pill.is_visible() && !self.follow.borrow().following
     }
 
+    pub fn sticky_bar_visible(&self) -> bool {
+        self.sticky_wrap.is_visible()
+    }
+
     pub fn scroll_adjustment(&self) -> gtk::Adjustment {
         self.scroller.vadjustment()
+    }
+
+    fn connect_sticky_signals(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.sticky_bar.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.jump_to_active_prompt();
+            }
+        });
+    }
+
+    fn jump_to_active_prompt(&self) {
+        let Some(active_id) = self.active_user.borrow().as_ref().map(|(id, _)| *id) else {
+            return;
+        };
+        let target_widget = self
+            .rendered_turns
+            .borrow()
+            .iter()
+            .find(|t| t.user_entry_id == Some(active_id))
+            .map(|t| t.wrapper.clone());
+        let Some(wrapper) = target_widget else {
+            return;
+        };
+        let origin = graphene::Point::new(0.0, 0.0);
+        if let Some(pt) = wrapper.compute_point(&self.list_box, &origin) {
+            let vadj = self.scroller.vadjustment();
+            let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
+            vadj.set_value(f64::from(pt.y()).clamp(0.0, max_val));
+        }
+    }
+
+    fn refresh_sticky_preview_text(&self) {
+        let borrowed = self.active_user.borrow();
+        let Some((_, ref text)) = *borrowed else {
+            return;
+        };
+        let preview = sticky_prompt_preview(text);
+        self.sticky_preview.set_text(preview);
+        inline_code::apply_inline_code(&self.sticky_preview, preview, &self.roles.borrow());
+    }
+
+    fn update_sticky_bar(&self) {
+        if self.is_compact.get() {
+            self.sticky_wrap.set_visible(false);
+            return;
+        }
+        let active_id = match &*self.active_user.borrow() {
+            Some((id, _)) => *id,
+            None => {
+                self.sticky_wrap.set_visible(false);
+                return;
+            }
+        };
+        let vadj = self.scroller.vadjustment();
+        if vadj.upper() <= vadj.page_size() + 1.0 {
+            self.sticky_wrap.set_visible(false);
+            return;
+        }
+        let wrapper = self
+            .rendered_turns
+            .borrow()
+            .iter()
+            .find(|t| t.user_entry_id == Some(active_id))
+            .map(|t| t.wrapper.clone());
+        let Some(wrapper) = wrapper else {
+            self.sticky_wrap.set_visible(false);
+            return;
+        };
+        let height = wrapper.height();
+        if height <= 0 {
+            self.sticky_wrap.set_visible(false);
+            return;
+        }
+        let origin = graphene::Point::new(0.0, 0.0);
+        let past_top = wrapper
+            .compute_point(&self.list_box, &origin)
+            .is_some_and(|pt| f64::from(pt.y()) + f64::from(height) < vadj.value());
+        self.sticky_wrap.set_visible(past_top);
     }
 
     fn connect_follow_signals(self: &Rc<Self>) {
@@ -633,6 +1012,7 @@ impl TranscriptView {
 
     /// Simulates a user scroll/geometry change in tests or responds to live `vadjustment` updates.
     fn on_scroll_geometry_changed(self: &Rc<Self>) {
+        self.update_sticky_bar();
         let vadj = self.scroller.vadjustment();
         let visible_height = vadj.page_size().round();
         if visible_height <= 0.0 {
@@ -867,6 +1247,7 @@ impl TranscriptView {
         self: &Rc<Self>,
         transcript: &HeldTranscript,
         turn_active: bool,
+        show_working_tail: bool,
         actions_enabled: bool,
     ) {
         let epoch_changed = self
@@ -876,7 +1257,7 @@ impl TranscriptView {
             .is_some_and(|prev| prev.epoch() != transcript.epoch());
 
         if epoch_changed {
-            self.expanded_groups.borrow_mut().clear();
+            self.rail_states.borrow_mut().clear();
             {
                 let mut state = self.follow.borrow_mut();
                 state.following = true;
@@ -888,9 +1269,12 @@ impl TranscriptView {
             self.update_follow_pill(false);
         }
 
+        let current_theme_gen = self.theme_generation.get();
         let same = !epoch_changed
             && !self.peek_steps_dirty.get()
+            && self.last_theme_generation.get() == current_theme_gen
             && self.last_turn_active.get() == turn_active
+            && self.last_show_working_tail.get() == show_working_tail
             && self.last_actions_enabled.get() == actions_enabled
             && self
                 .last_transcript
@@ -901,6 +1285,7 @@ impl TranscriptView {
             return;
         }
         self.peek_steps_dirty.set(false);
+        self.last_theme_generation.set(current_theme_gen);
 
         let prev_count = self
             .last_transcript
@@ -910,6 +1295,7 @@ impl TranscriptView {
         let new_count = transcript.messages().len();
         *self.last_transcript.borrow_mut() = Some(transcript.clone());
         self.last_turn_active.set(turn_active);
+        self.last_show_working_tail.set(show_working_tail);
         self.last_actions_enabled.set(actions_enabled);
 
         {
@@ -921,7 +1307,7 @@ impl TranscriptView {
         self.earlier_btn
             .set_visible(transcript.truncated() && actions_enabled);
 
-        self.reconcile_turns(transcript, turn_active, actions_enabled);
+        self.reconcile_turns(transcript, turn_active, show_working_tail, actions_enabled);
 
         if self.is_following() && (new_count > prev_count || turn_active || epoch_changed) {
             self.schedule_scroll_to_bottom();
@@ -931,23 +1317,60 @@ impl TranscriptView {
     fn reconcile_turns(
         self: &Rc<Self>,
         transcript: &HeldTranscript,
-        turn_active: bool,
+        _turn_active: bool,
+        show_working_tail: bool,
         actions_enabled: bool,
     ) {
-        let turns = build_turns(transcript.messages());
-        let expanded = self.expanded_groups.borrow().clone();
         let peek_steps = self.peek_steps.borrow();
+        let peek_ids: HashSet<u32> = peek_steps
+            .as_ref()
+            .map(|state| state.by_entry_id.keys().copied().collect())
+            .unwrap_or_default();
+        let seg = segment_transcript(transcript.messages(), &peek_ids, show_working_tail);
+        let turns = seg.turns;
+        let next_active_user = seg.active_user_id.zip(seg.active_user_text);
+        if *self.active_user.borrow() != next_active_user {
+            *self.active_user.borrow_mut() = next_active_user;
+            self.refresh_sticky_preview_text();
+        }
+
+        let theme_generation = self.theme_generation.get();
+        let mut rail_states = self.rail_states.borrow_mut();
         let mut rendered = self.rendered_turns.borrow_mut();
 
-        let make_snapshot = |item: DisplayItem| -> ItemSnapshot {
-            let live_thinking = matches!(
-                &item,
-                DisplayItem::Single { msg, is_last: true }
-                    if turn_active && matches!(msg.body, MessageBody::Thinking { collapsed: false, .. })
-            );
-            let expanded_group = match &item {
-                DisplayItem::ToolGroup { id, .. } => expanded.contains(id),
-                DisplayItem::Single { .. } => false,
+        let mut make_snapshot = |item: DisplayItem| -> ItemSnapshot {
+            let (rail_folded, rail_show_all) = match &item {
+                DisplayItem::ActivityRail {
+                    id,
+                    entries,
+                    is_active_phase,
+                    followed_by_prose,
+                } => {
+                    let analysis =
+                        RailAnalysis::inspect(entries, *is_active_phase, *followed_by_prose);
+                    let st = rail_states.entry(*id).or_insert_with(|| RailState {
+                        user_fold_override: None,
+                        show_all_steps: false,
+                        was_working: analysis.is_working,
+                    });
+                    if st.was_working && !analysis.is_working {
+                        // Turn/phase finished: clear manual overrides when no failure/stop/recovery remains.
+                        if !analysis.has_failure
+                            && !analysis.has_stopped
+                            && !analysis.has_folder_recovery
+                        {
+                            st.user_fold_override = None;
+                            st.show_all_steps = false;
+                        }
+                    }
+                    st.was_working = analysis.is_working;
+                    (
+                        st.user_fold_override.unwrap_or(analysis.default_folded),
+                        st.show_all_steps,
+                    )
+                }
+                DisplayItem::WorkingPlaceholder => (true, false),
+                DisplayItem::Single { .. } | DisplayItem::MilestoneGroup { .. } => (false, false),
             };
             let peek_step = match (&item, peek_steps.as_ref()) {
                 (DisplayItem::Single { msg, .. }, Some(state)) => state
@@ -958,28 +1381,39 @@ impl TranscriptView {
             };
             ItemSnapshot {
                 item,
-                live_thinking,
-                expanded_group,
+                rail_folded,
+                rail_show_all,
                 actions_enabled,
                 peek_step,
+                theme_generation,
             }
         };
 
-        let new_snapshots: Vec<(Speaker, i32, Vec<ItemSnapshot>)> = turns
+        let new_snapshots: Vec<(Speaker, i32, Option<u32>, Vec<ItemSnapshot>)> = turns
             .into_iter()
             .map(|t| {
-                let snaps = t.items.into_iter().map(make_snapshot).collect();
-                (t.speaker, t.top_gap, snaps)
+                let user_entry_id = if t.speaker == Speaker::You {
+                    t.items.first().and_then(|item| match item {
+                        DisplayItem::Single { msg, .. } => Some(msg.id),
+                        _ => None,
+                    })
+                } else {
+                    None
+                };
+                let snaps = t.items.into_iter().map(&mut make_snapshot).collect();
+                (t.speaker, t.top_gap, user_entry_id, snaps)
             })
             .collect();
+        drop(rail_states);
 
         // Find longest unchanged prefix of turns.
         let mut prefix_turns = 0usize;
         while prefix_turns < rendered.len() && prefix_turns < new_snapshots.len() {
             let old_turn = &rendered[prefix_turns];
-            let (new_speaker, new_gap, new_items) = &new_snapshots[prefix_turns];
+            let (new_speaker, new_gap, new_user_id, new_items) = &new_snapshots[prefix_turns];
             let matches = old_turn.speaker == *new_speaker
                 && old_turn.top_gap == *new_gap
+                && old_turn.user_entry_id == *new_user_id
                 && old_turn.items.len() == new_items.len()
                 && old_turn
                     .items
@@ -1000,12 +1434,13 @@ impl TranscriptView {
         }
 
         // Update or replace turns from `prefix_turns` onwards.
-        for (turn_idx, (speaker, top_gap, new_items)) in
+        for (turn_idx, (speaker, top_gap, user_entry_id, new_items)) in
             new_snapshots.into_iter().enumerate().skip(prefix_turns)
         {
             if turn_idx < rendered.len()
                 && rendered[turn_idx].speaker == speaker
                 && rendered[turn_idx].top_gap == top_gap
+                && rendered[turn_idx].user_entry_id == user_entry_id
             {
                 let turn = &mut rendered[turn_idx];
                 self.reconcile_turn_items(turn, new_items);
@@ -1016,11 +1451,13 @@ impl TranscriptView {
                         self.list_box.remove(&removed.wrapper);
                     }
                 }
-                let turn = self.build_turn_widget(speaker, top_gap, new_items);
+                let turn = self.build_turn_widget(speaker, top_gap, user_entry_id, new_items);
                 self.list_box.append(&turn.wrapper);
                 rendered.push(turn);
             }
         }
+        drop(rendered);
+        self.update_sticky_bar();
     }
 
     fn reconcile_turn_items(
@@ -1045,12 +1482,15 @@ impl TranscriptView {
         for (idx, snap) in new_items.into_iter().enumerate().skip(prefix) {
             let new_widget = self.build_item_widget(&snap);
             if idx < turn.items.len() {
-                let anchor: gtk::Widget = if idx == 0 {
-                    turn.header_widget.clone()
+                if idx == 0 {
+                    if let Some(ref header) = turn.header_widget {
+                        new_widget.insert_after(&turn.container, Some(header));
+                    } else {
+                        turn.container.prepend(&new_widget);
+                    }
                 } else {
-                    turn.items[idx - 1].widget.clone()
-                };
-                new_widget.insert_after(&turn.container, Some(&anchor));
+                    new_widget.insert_after(&turn.container, Some(&turn.items[idx - 1].widget));
+                }
                 turn.container.remove(&turn.items[idx].widget);
                 turn.items[idx] = RenderedItem {
                     snapshot: snap,
@@ -1070,16 +1510,45 @@ impl TranscriptView {
         self: &Rc<Self>,
         speaker: Speaker,
         top_gap: i32,
+        user_entry_id: Option<u32>,
         items: Vec<ItemSnapshot>,
     ) -> RenderedTurn {
+        if speaker == Speaker::System {
+            let container = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(metrics::spacing::XS as i32)
+                .hexpand(true)
+                .margin_top(top_gap)
+                .css_classes(["minga-agent-turn-system"])
+                .build();
+            let mut rendered_items = Vec::with_capacity(items.len());
+            for snap in items {
+                let widget = self.build_item_widget(&snap);
+                container.append(&widget);
+                rendered_items.push(RenderedItem {
+                    snapshot: snap,
+                    widget,
+                });
+            }
+            return RenderedTurn {
+                speaker,
+                top_gap,
+                user_entry_id: None,
+                wrapper: container.clone().upcast(),
+                container,
+                header_widget: None,
+                items: rendered_items,
+            };
+        }
+
         let (turn_class, fill_alpha) = match speaker {
             Speaker::You => ("minga-agent-turn-you", 0.08_f32),
-            Speaker::Minga => ("minga-agent-turn-minga", 0.035_f32),
+            Speaker::Minga | Speaker::System => ("minga-agent-turn-minga", 0.035_f32),
         };
         let card_radius = (metrics::spacing::MD + metrics::spacing::HAIRLINE) as f32;
         let edge_width = (metrics::spacing::PIXEL * 3) as f32;
-        let wrapper = TurnBox::new(card_radius, fill_alpha, edge_width, turn_class);
-        wrapper.set_margin_top(top_gap);
+        let turn_box = TurnBox::new(card_radius, fill_alpha, edge_width, turn_class);
+        turn_box.set_margin_top(top_gap);
 
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1087,22 +1556,22 @@ impl TranscriptView {
             .hexpand(true)
             .css_classes(["minga-agent-turn-content"])
             .build();
-        wrapper.set_child(&container);
+        turn_box.set_child(&container);
 
         let speaker_lbl = gtk::Label::builder()
             .label(match speaker {
                 Speaker::You => "You",
-                Speaker::Minga => "Minga",
+                Speaker::Minga | Speaker::System => "Minga",
             })
             .xalign(0.0)
             .css_classes([match speaker {
                 Speaker::You => "minga-agent-speaker-you",
-                Speaker::Minga => "minga-agent-speaker-minga",
+                Speaker::Minga | Speaker::System => "minga-agent-speaker-minga",
             }])
             .build();
         speaker_lbl.update_property(&[gtk::accessible::Property::Label(match speaker {
             Speaker::You => "You",
-            Speaker::Minga => "Minga",
+            Speaker::Minga | Speaker::System => "Minga",
         })]);
         let header_widget: gtk::Widget = speaker_lbl.upcast();
         container.append(&header_widget);
@@ -1120,73 +1589,93 @@ impl TranscriptView {
         RenderedTurn {
             speaker,
             top_gap,
-            wrapper,
+            user_entry_id,
+            wrapper: turn_box.upcast(),
             container,
-            header_widget,
+            header_widget: Some(header_widget),
             items: rendered_items,
         }
     }
 
     fn build_item_widget(self: &Rc<Self>, snap: &ItemSnapshot) -> gtk::Widget {
         match &snap.item {
-            DisplayItem::ToolGroup {
+            DisplayItem::ActivityRail {
                 id,
-                calls,
-                sentence,
-                total_duration_ms,
+                entries,
+                is_active_phase,
+                followed_by_prose,
             } => {
                 let weak = Rc::downgrade(self);
-                let on_toggle: Rc<dyn Fn(u32)> = Rc::new(move |group_id| {
-                    if let Some(view) = weak.upgrade() {
-                        view.toggle_tool_group(group_id);
-                    }
-                });
-                render_tool_group(
-                    &ToolGroupView {
-                        group_id: *id,
-                        calls,
-                        sentence,
-                        total_ms: *total_duration_ms,
-                        expanded: snap.expanded_group,
-                        actions_enabled: snap.actions_enabled,
-                    },
+                let on_ui_action: Rc<dyn Fn(u32, RailUiAction)> =
+                    Rc::new(move |rail_id, action| {
+                        if let Some(view) = weak.upgrade() {
+                            view.handle_rail_action(rail_id, action);
+                        }
+                    });
+                render_activity_rail(
+                    *id,
+                    entries,
+                    *is_active_phase,
+                    *followed_by_prose,
+                    snap.rail_folded,
+                    snap.rail_show_all,
+                    snap.actions_enabled,
                     &self.sink,
-                    on_toggle,
+                    on_ui_action,
                 )
                 .upcast()
             }
+            DisplayItem::WorkingPlaceholder => {
+                let noop: Rc<dyn Fn(u32, RailUiAction)> = Rc::new(|_, _| {});
+                render_activity_rail(
+                    0,
+                    &[],
+                    true,
+                    false,
+                    true,
+                    false,
+                    snap.actions_enabled,
+                    &self.sink,
+                    noop,
+                )
+                .upcast()
+            }
+            DisplayItem::MilestoneGroup { labels, .. } => build_milestone_group(labels).upcast(),
             DisplayItem::Single { msg, .. } => {
                 if let Some((window_id, step)) = &snap.peek_step {
                     build_started_step_row(*window_id, step, msg, snap.actions_enabled, &self.sink)
                 } else {
-                    self.build_message_widget(msg, snap.live_thinking, snap.actions_enabled)
+                    self.build_message_widget(msg, snap.actions_enabled)
                 }
             }
         }
     }
 
-    fn toggle_tool_group(self: &Rc<Self>, group_id: u32) {
+    fn handle_rail_action(self: &Rc<Self>, rail_id: u32, action: RailUiAction) {
         {
-            let mut expanded = self.expanded_groups.borrow_mut();
-            if !expanded.remove(&group_id) {
-                expanded.insert(group_id);
+            let mut states = self.rail_states.borrow_mut();
+            let entry = states.entry(rail_id).or_default();
+            match action {
+                RailUiAction::ToggleFold(folded) => {
+                    entry.user_fold_override = Some(folded);
+                }
+                RailUiAction::ToggleShowAll => {
+                    entry.show_all_steps = !entry.show_all_steps;
+                    entry.user_fold_override = Some(false);
+                }
             }
         }
         if let Some(transcript) = self.last_transcript.borrow().clone() {
             self.reconcile_turns(
                 &transcript,
                 self.last_turn_active.get(),
+                self.last_show_working_tail.get(),
                 self.last_actions_enabled.get(),
             );
         }
     }
 
-    fn build_message_widget(
-        &self,
-        msg: &TranscriptMessage,
-        live_thinking: bool,
-        actions_enabled: bool,
-    ) -> gtk::Widget {
+    fn build_message_widget(&self, msg: &TranscriptMessage, actions_enabled: bool) -> gtk::Widget {
         match &msg.body {
             MessageBody::User { text } => {
                 let s = checked_text(text);
@@ -1199,10 +1688,13 @@ impl TranscriptView {
                     .selectable(true)
                     .css_classes(["minga-agent-user-text"])
                     .build();
+                inline_code::apply_inline_code(&lbl, s.as_ref(), &self.roles.borrow());
                 lbl.update_property(&[gtk::accessible::Property::Label(&format!("You: {s}"))]);
                 lbl.upcast()
             }
-            MessageBody::UserSentNow { text } => build_sent_now_box(&checked_text(text)).upcast(),
+            MessageBody::UserSentNow { text } => {
+                build_sent_now_box(&checked_text(text), &self.roles.borrow()).upcast()
+            }
             MessageBody::Assistant { text } => {
                 let s = checked_text(text);
                 let lbl = gtk::Label::builder()
@@ -1222,15 +1714,6 @@ impl TranscriptView {
             MessageBody::AssistantMarkdown { blocks } => {
                 markdown::render_markdown_blocks(blocks).upcast()
             }
-            MessageBody::Thinking { collapsed, text } => build_thinking_block(
-                msg.id,
-                &checked_text(text),
-                *collapsed,
-                live_thinking,
-                actions_enabled,
-                &self.sink,
-            )
-            .upcast(),
             MessageBody::ApprovalToolCall(card) => {
                 if let Some(hook) = self.approval_hook.borrow().as_ref() {
                     hook(msg.id, card, actions_enabled, &self.sink)
@@ -1254,7 +1737,9 @@ impl TranscriptView {
 
     pub fn clear(&self) {
         *self.last_transcript.borrow_mut() = None;
-        self.expanded_groups.borrow_mut().clear();
+        self.rail_states.borrow_mut().clear();
+        *self.active_user.borrow_mut() = None;
+        self.sticky_wrap.set_visible(false);
         let mut rendered = self.rendered_turns.borrow_mut();
         for turn in rendered.drain(..) {
             self.list_box.remove(&turn.wrapper);
@@ -1280,7 +1765,53 @@ impl TranscriptView {
     }
 }
 
-fn build_sent_now_box(text: &str) -> TurnBox {
+fn sticky_prompt_preview(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(text)
+}
+
+fn build_milestone_group(labels: &[String]) -> gtk::Box {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::MD as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-row"])
+        .build();
+
+    let left_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&left_rule);
+
+    let text = labels.join(" \u{00b7} ");
+    let lbl = gtk::Label::builder()
+        .label(&text)
+        .justify(gtk::Justification::Center)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["minga-text-small", "minga-muted"])
+        .build();
+    row.append(&lbl);
+
+    let right_rule = gtk::Box::builder()
+        .width_request(metrics::spacing::LG as i32)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["minga-agent-milestone-rule"])
+        .build();
+    row.append(&right_rule);
+
+    row
+}
+
+fn build_sent_now_box(text: &str, roles: &RoleColors) -> TurnBox {
     let wrapper = TurnBox::new(
         metrics::radius::MD as f32,
         0.08,
@@ -1325,6 +1856,7 @@ fn build_sent_now_box(text: &str) -> TurnBox {
         .selectable(true)
         .css_classes(["minga-agent-user-text"])
         .build();
+    inline_code::apply_inline_code(&body, text, roles);
     box_root.append(&body);
 
     wrapper.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -1333,7 +1865,7 @@ fn build_sent_now_box(text: &str) -> TurnBox {
     wrapper
 }
 
-fn build_brain_icon() -> gtk::DrawingArea {
+pub(super) fn build_brain_icon() -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(MARK_SIZE_PX)
         .content_height(MARK_SIZE_PX)
@@ -1390,101 +1922,6 @@ fn build_brain_icon() -> gtk::DrawingArea {
         let _ = cr.restore();
     });
     area
-}
-
-fn build_thinking_block(
-    message_id: u32,
-    text: &str,
-    collapsed: bool,
-    live: bool,
-    actions_enabled: bool,
-    sink: &IntentSink,
-) -> gtk::Box {
-    let vbox = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(metrics::spacing::XS as i32)
-        .hexpand(true)
-        .build();
-
-    let row_content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing((metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32)
-        .hexpand(true)
-        .build();
-
-    if live {
-        row_content.append(&build_state_mark(SpineState::Working, MARK_SIZE_PX));
-    } else {
-        row_content.append(&build_brain_icon());
-    }
-
-    let title_lbl = gtk::Label::builder()
-        .label(if live { "Thinking\u{2026}" } else { "Thought" })
-        .xalign(0.0)
-        .valign(gtk::Align::Center)
-        .hexpand(true)
-        .build();
-    row_content.append(&title_lbl);
-
-    if !live {
-        row_content.append(&build_chevron(collapsed));
-    }
-
-    let can_toggle = !live && actions_enabled && message_id != 0;
-    let btn = gtk::Button::builder()
-        .child(&row_content)
-        .halign(gtk::Align::Fill)
-        .hexpand(true)
-        .focus_on_click(false)
-        .can_focus(false)
-        .sensitive(can_toggle)
-        .css_classes(if live {
-            vec!["minga-agent-thinking-btn", "minga-agent-thinking-live"]
-        } else {
-            vec!["minga-agent-thinking-btn"]
-        })
-        .build();
-    if can_toggle {
-        btn.set_cursor_from_name(Some("pointer"));
-        let sink_t = sink.clone();
-        btn.connect_clicked(move |_| {
-            sink_t.action(GuiAction::AgentToolToggle { message_id });
-        });
-    }
-    let acc_label = if live {
-        "Thinking"
-    } else if collapsed {
-        "Thought, folded"
-    } else {
-        "Thought"
-    };
-    btn.update_property(&[gtk::accessible::Property::Label(acc_label)]);
-    vbox.append(&btn);
-
-    if !collapsed && !text.is_empty() {
-        let shown = if live {
-            last_lines(text, LIVE_THINKING_LINES)
-        } else {
-            text.to_string()
-        };
-        if !shown.is_empty() {
-            let body_lbl = gtk::Label::builder()
-                .label(&shown)
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .selectable(true)
-                .css_classes(if live {
-                    vec!["minga-agent-thinking-body", "minga-agent-thinking-live"]
-                } else {
-                    vec!["minga-agent-thinking-body"]
-                })
-                .build();
-            vbox.append(&body_lbl);
-        }
-    }
-
-    vbox
 }
 
 fn build_system_message(level: SystemLevel, text: &str) -> gtk::Box {
@@ -1783,7 +2220,7 @@ mod tests {
     }
 
     #[test]
-    fn build_turns_groups_speakers_gaps_and_consecutive_reads() {
+    fn segment_transcript_builds_activity_rails_milestones_and_working_tail() {
         let mut model = Model::new();
         let messages = vec![
             TranscriptMessage {
@@ -1803,6 +2240,22 @@ mod tests {
             make_tool(5, b"bash", ToolStatus::Complete),
             TranscriptMessage {
                 id: 6,
+                body: MessageBody::System {
+                    level: SystemLevel::Info,
+                    text: "\u{2500}\u{2500} Switched to claude-sonnet-4-6 \u{2500}\u{2500}"
+                        .as_bytes()
+                        .to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 7,
+                body: MessageBody::System {
+                    level: SystemLevel::Info,
+                    text: b"Model changed cleanly".to_vec(),
+                },
+            },
+            TranscriptMessage {
+                id: 8,
                 body: MessageBody::User {
                     text: b"second".to_vec(),
                 },
@@ -1831,20 +2284,88 @@ mod tests {
             end: FrameEnd::Commit(commit),
         });
 
-        let turns = build_turns(model.committed().conversation().transcript().messages());
-        assert_eq!(turns.len(), 3);
-        assert_eq!(turns[0].speaker, Speaker::You);
-        assert_eq!(turns[0].top_gap, 0);
-        assert_eq!(turns[1].speaker, Speaker::Minga);
-        assert_eq!(turns[1].top_gap, metrics::spacing::MD as i32);
-        assert_eq!(turns[1].items.len(), 3); // assistant, ToolGroup(read+grep), bash
+        let seg = segment_transcript(
+            model.committed().conversation().transcript().messages(),
+            &HashSet::new(),
+            true,
+        );
+        assert_eq!(seg.active_user_id, Some(8));
+        assert_eq!(seg.active_user_text.as_deref(), Some("second"));
+        assert_eq!(seg.turns.len(), 5);
+        assert_eq!(seg.turns[0].speaker, Speaker::You);
+        assert_eq!(seg.turns[0].top_gap, 0);
+        assert_eq!(seg.turns[1].speaker, Speaker::Minga);
+        assert_eq!(seg.turns[1].top_gap, metrics::spacing::MD as i32);
+        assert_eq!(seg.turns[1].items.len(), 2); // assistant, ActivityRail(read+grep+bash)
         assert!(matches!(
-            &turns[1].items[1],
-            DisplayItem::ToolGroup { sentence, calls, .. }
-                if sentence == "Read 1 file and searched for 1 pattern" && calls.len() == 2
+            &seg.turns[1].items[1],
+            DisplayItem::ActivityRail { id: 3, entries, is_active_phase: false, followed_by_prose: false }
+                if entries.len() == 3
         ));
-        assert_eq!(turns[2].speaker, Speaker::You);
-        assert_eq!(turns[2].top_gap, metrics::spacing::SECTION as i32);
+        assert_eq!(seg.turns[2].speaker, Speaker::System);
+        assert!(matches!(
+            &seg.turns[2].items[0],
+            DisplayItem::MilestoneGroup { first_id: 6, labels }
+                if labels == &["Switched to claude-sonnet-4-6".to_string(), "Model changed cleanly".to_string()]
+        ));
+        assert_eq!(seg.turns[3].speaker, Speaker::You);
+        assert_eq!(seg.turns[3].top_gap, metrics::spacing::SECTION as i32);
+        assert_eq!(seg.turns[4].speaker, Speaker::Minga);
+        assert!(matches!(
+            seg.turns[4].items.as_slice(),
+            [DisplayItem::WorkingPlaceholder]
+        ));
+    }
+
+    #[test]
+    fn segment_transcript_excludes_peek_steps_and_keeps_long_or_error_system_unboxed() {
+        let mut long_text = "x".repeat(metrics::conversation::MILESTONE_MAX_LENGTH + 5);
+        long_text.push('!');
+        let msgs: Vec<Arc<TranscriptMessage>> = vec![
+            Arc::new(make_tool(42, b"subagent", ToolStatus::Running)),
+            Arc::new(TranscriptMessage {
+                id: 43,
+                body: MessageBody::System {
+                    level: SystemLevel::Info,
+                    text: long_text.into_bytes(),
+                },
+            }),
+            Arc::new(TranscriptMessage {
+                id: 44,
+                body: MessageBody::System {
+                    level: SystemLevel::Error,
+                    text: b"Boom".to_vec(),
+                },
+            }),
+        ];
+        let peek_ids = HashSet::from([42]);
+        let seg = segment_transcript(msgs.iter(), &peek_ids, false);
+        assert_eq!(seg.turns.len(), 3);
+        assert!(matches!(
+            seg.turns[0].items.as_slice(),
+            [DisplayItem::Single { msg, .. }] if msg.id == 42
+        ));
+        assert_eq!(seg.turns[1].speaker, Speaker::System);
+        assert!(matches!(
+            seg.turns[1].items.as_slice(),
+            [DisplayItem::Single { msg, .. }] if msg.id == 43
+        ));
+        assert_eq!(seg.turns[2].speaker, Speaker::System);
+        assert!(matches!(
+            seg.turns[2].items.as_slice(),
+            [DisplayItem::Single { msg, .. }] if msg.id == 44
+        ));
+    }
+
+    #[test]
+    fn short_milestone_label_strips_dashes_and_rejects_errors_and_multiline() {
+        assert_eq!(
+            short_milestone_label("  ── Done editing ──  ", false).as_deref(),
+            Some("Done editing")
+        );
+        assert_eq!(short_milestone_label("Oops", true), None);
+        assert_eq!(short_milestone_label("line1\nline2", false), None);
+        assert_eq!(short_milestone_label("──  ──", false), None);
     }
 
     #[test]

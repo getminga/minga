@@ -230,6 +230,147 @@ pub fn total_duration_ms(calls: &[Arc<TranscriptMessage>]) -> u32 {
         })
 }
 
+/// Returns the tool call's resolved state (`AgentToolCallCard.resolvedState`).
+/// Uses `header.state` when non-zero, falling back to `status`/`error`.
+pub fn resolved_state(header: &ToolCallHeader) -> SpineState {
+    if let Some(explicit) = SpineState::from_wire(header.state) {
+        return explicit;
+    }
+    if header.error || header.status == ToolStatus::Error {
+        return SpineState::Failed;
+    }
+    if header.status == ToolStatus::Complete {
+        return SpineState::Done;
+    }
+    SpineState::Working
+}
+
+const KNOWN_VERB_PREFIXES: &[&str] = &[
+    "Approval expired for ",
+    "Stopped while ",
+    "Applying a diff to ",
+    "Applied a diff to ",
+    "Asking you a question",
+    "Asked you a question",
+    "Searching for ",
+    "Searched for ",
+    "Managing task ",
+    "Managed task ",
+    "You denied ",
+    "Could not ",
+    "Reading ",
+    "Writing ",
+    "Editing ",
+    "Deleting ",
+    "Listing ",
+    "Finding ",
+    "Running ",
+    "Staging ",
+    "Committing ",
+    "Starting ",
+    "Read ",
+    "Wrote ",
+    "Edited ",
+    "Deleted ",
+    "Listed ",
+    "Found ",
+    "Ran ",
+    "Staged ",
+    "Committed ",
+    "Started ",
+];
+
+const COMPOUND_CLAUSE_PREFIXES: &[&str] = &[
+    "Approval expired for ",
+    "Stopped while ",
+    "You denied ",
+    "Could not ",
+];
+
+const INNER_VERB_PREFIXES: &[&str] = &[
+    "applying a diff to ",
+    "apply a diff to ",
+    "searching for ",
+    "search for ",
+    "managing task ",
+    "manage task ",
+    "reading ",
+    "writing ",
+    "editing ",
+    "deleting ",
+    "listing ",
+    "finding ",
+    "running ",
+    "staging ",
+    "committing ",
+    "starting ",
+    "read ",
+    "write ",
+    "edit ",
+    "delete ",
+    "list ",
+    "find ",
+    "run ",
+    "stage ",
+    "commit ",
+    "start ",
+];
+
+/// Strips matching enclosing backticks around shell/argument targets.
+pub fn strip_enclosing_backticks(text: &str) -> &str {
+    let trimmed = text.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('`') && trimmed.ends_with('`') {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+/// Splits a BEAM-authored tool sentence into `(verb, target)`, stripping enclosing backticks around shell commands (`AgentToolCallCard.splitSentence`).
+pub fn split_sentence(sentence: &str) -> (String, String) {
+    let trimmed = sentence.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+
+    for &prefix in COMPOUND_CLAUSE_PREFIXES {
+        if let Some(after_compound) = trimmed.strip_prefix(prefix) {
+            for &inner in INNER_VERB_PREFIXES {
+                if let Some(raw_target) = after_compound.strip_prefix(inner) {
+                    let verb = format!("{prefix}{}", inner.trim_end());
+                    let target = strip_enclosing_backticks(raw_target).to_string();
+                    return (verb, target);
+                }
+            }
+            return (
+                prefix.trim().to_string(),
+                strip_enclosing_backticks(after_compound).to_string(),
+            );
+        }
+    }
+
+    for &prefix in KNOWN_VERB_PREFIXES {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            if let Some(verb) = prefix.strip_suffix(' ') {
+                return (
+                    verb.to_string(),
+                    strip_enclosing_backticks(rest).to_string(),
+                );
+            }
+            return (prefix.to_string(), String::new());
+        }
+    }
+
+    if let Some((verb, rest)) = trimmed.split_once(' ') {
+        return (
+            verb.to_string(),
+            strip_enclosing_backticks(rest).to_string(),
+        );
+    }
+
+    (trimmed.to_string(), String::new())
+}
+
 fn tool_sentence(header: &ToolCallHeader) -> String {
     let step = checked_text(&header.step);
     if !step.is_empty() {
@@ -258,30 +399,52 @@ pub fn render_tool_card(
     actions_enabled: bool,
     sink: &IntentSink,
 ) -> gtk::Box {
+    render_tool_card_in_rail(message_id, parts, actions_enabled, false, sink)
+}
+
+/// Renders one tool call card, optionally styled for inside a grouped activity rail (`inside_rail`).
+pub fn render_tool_card_in_rail(
+    message_id: u32,
+    parts: &ToolParts<'_>,
+    actions_enabled: bool,
+    inside_rail: bool,
+    sink: &IntentSink,
+) -> gtk::Box {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
         .hexpand(true)
         .build();
 
-    let state = SpineState::from_wire(parts.header.state).unwrap_or(SpineState::Working);
+    let state = resolved_state(parts.header);
     let sentence = tool_sentence(parts.header);
-    let is_failed = parts.header.status == ToolStatus::Error || parts.header.error;
+    let is_failed = state == SpineState::Failed;
     let has_detail = parts_has_detail(parts);
     let can_toggle = has_detail && actions_enabled && message_id != 0;
+    let min_h = if inside_rail {
+        metrics::conversation::RAIL_ROW_MIN_HEIGHT_PX as i32
+    } else {
+        TOOL_STEP_MIN_HEIGHT_PX
+    };
+
+    let mut row_classes: Vec<&str> = Vec::new();
+    if inside_rail && state == SpineState::Working {
+        row_classes.push("minga-agent-rail-row-working");
+    }
 
     let row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::spacing::SM as i32)
-        .height_request(TOOL_STEP_MIN_HEIGHT_PX)
+        .height_request(min_h)
         .hexpand(true)
+        .css_classes(row_classes)
         .build();
 
     if let Some(source) = parts.source {
         let lead = build_step_lead(
             state,
             &sentence,
-            is_failed,
+            inside_rail,
             false,
             parts.header.collapsed,
             parts.folder_recovery.is_some(),
@@ -353,7 +516,7 @@ pub fn render_tool_card(
         let lead = build_step_lead(
             state,
             &sentence,
-            is_failed,
+            inside_rail,
             can_toggle,
             parts.header.collapsed,
             parts.folder_recovery.is_some(),
@@ -427,7 +590,7 @@ pub fn render_tool_card(
     }
 
     if !parts.header.collapsed && has_detail {
-        root.append(&build_expanded_detail(parts));
+        root.append(&build_expanded_detail(parts, is_failed));
     }
 
     root
@@ -647,7 +810,7 @@ fn map_approval_decision(decision: AgentApprovalDecision) -> Option<ApprovalDeci
 fn build_step_lead(
     state: SpineState,
     sentence: &str,
-    is_failed: bool,
+    inside_rail: bool,
     show_chevron: bool,
     collapsed: bool,
     wrap_sentence: bool,
@@ -656,30 +819,76 @@ fn build_step_lead(
         .orientation(gtk::Orientation::Horizontal)
         .spacing(STEP_MARK_GAP)
         .build();
-    lead.append(&build_state_mark(state, MARK_SIZE_PX));
+    let mark: gtk::Widget = if inside_rail && state == SpineState::Done {
+        build_rail_check_mark(true).upcast()
+    } else if inside_rail && state == SpineState::Failed {
+        build_rail_xmark().upcast()
+    } else {
+        build_state_mark(state, MARK_SIZE_PX).upcast()
+    };
+    lead.append(&mark);
 
     let text_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(metrics::spacing::SM as i32)
         .build();
-    let mut classes = vec!["minga-agent-tool-sentence"];
-    if is_failed {
-        classes.push("minga-agent-tool-failed");
+
+    let state_class = match state {
+        SpineState::Working => "minga-agent-step-working",
+        SpineState::Failed => "minga-agent-step-failed",
+        SpineState::Done | SpineState::Stopped | SpineState::NeedsYou | SpineState::Waiting => {
+            "minga-agent-step-idle"
+        }
+    };
+
+    if wrap_sentence {
+        let lbl = gtk::Label::builder()
+            .label(sentence)
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .wrap(true)
+            .css_classes(["minga-agent-tool-sentence", state_class])
+            .build();
+        text_box.append(&lbl);
+    } else {
+        let (verb, target) = split_sentence(sentence);
+        let pair = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let verb_lbl = gtk::Label::builder()
+            .label(&verb)
+            .xalign(0.0)
+            .valign(gtk::Align::Center)
+            .single_line_mode(true)
+            .css_classes([
+                "minga-agent-tool-sentence",
+                "minga-agent-tool-verb",
+                state_class,
+            ])
+            .build();
+        pair.append(&verb_lbl);
+
+        if !target.is_empty() {
+            let target_lbl = gtk::Label::builder()
+                .label(&target)
+                .xalign(0.0)
+                .valign(gtk::Align::Center)
+                .single_line_mode(true)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .css_classes([
+                    "minga-text-body",
+                    "monospace",
+                    "minga-agent-tool-target",
+                    state_class,
+                ])
+                .build();
+            pair.append(&target_lbl);
+        }
+        text_box.append(&pair);
     }
-    let lbl = gtk::Label::builder()
-        .label(sentence)
-        .xalign(0.0)
-        .valign(gtk::Align::Center)
-        .wrap(wrap_sentence)
-        .single_line_mode(!wrap_sentence)
-        .ellipsize(if wrap_sentence {
-            gtk::pango::EllipsizeMode::None
-        } else {
-            gtk::pango::EllipsizeMode::Middle
-        })
-        .css_classes(classes)
-        .build();
-    text_box.append(&lbl);
 
     if show_chevron {
         text_box.append(&build_chevron(collapsed));
@@ -734,11 +943,15 @@ fn append_row_trailing(
     }
 }
 
-fn build_expanded_detail(parts: &ToolParts<'_>) -> gtk::Box {
+fn build_expanded_detail(parts: &ToolParts<'_>, is_failed: bool) -> gtk::Box {
+    let mut classes = vec!["minga-agent-tool-detail"];
+    if is_failed {
+        classes.push("minga-agent-tool-detail-failed");
+    }
     let detail = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::XS as i32)
-        .css_classes(["minga-agent-tool-detail"])
+        .css_classes(classes)
         .build();
 
     if !parts.footer.preview_lines.is_empty() {
@@ -801,6 +1014,74 @@ fn preview_line_class(line: &str) -> &'static str {
     } else {
         "minga-agent-tool-preview"
     }
+}
+
+/// Crisp vector checkmark inside a 12x12 box (`muted` for settled rail steps, `done` alpha 0.65 for rail headers).
+pub fn build_rail_check_mark(muted: bool) -> gtk::DrawingArea {
+    let class = if muted {
+        "minga-muted"
+    } else {
+        "minga-agent-rail-done-mark"
+    };
+    let area = gtk::DrawingArea::builder()
+        .content_width(MARK_SIZE_PX)
+        .content_height(MARK_SIZE_PX)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes([class])
+        .build();
+    area.set_draw_func(|widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 12.0, f64::from(height) / 12.0);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.move_to(2.4, 6.2);
+        cr.line_to(4.8, 8.6);
+        cr.line_to(9.6, 3.6);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
+}
+
+/// Crisp vector xmark inside a 12x12 box for failed rail steps and rail headers.
+pub fn build_rail_xmark() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(MARK_SIZE_PX)
+        .content_height(MARK_SIZE_PX)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-role-failure"])
+        .build();
+    area.set_draw_func(|widget, cr, width, height| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(width) / 12.0, f64::from(height) / 12.0);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.move_to(3.0, 3.0);
+        cr.line_to(9.0, 9.0);
+        cr.move_to(9.0, 3.0);
+        cr.line_to(3.0, 9.0);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
 }
 
 /// Crisp vector chevron (`▸` when collapsed, `▾` when expanded).
@@ -973,5 +1254,54 @@ mod tests {
             classify_groupable(&tool_msg(4, b"bash", ToolStatus::Complete, 10)),
             None
         );
+    }
+
+    #[test]
+    fn split_sentence_splits_verbs_compound_clauses_and_strips_backticks() {
+        assert_eq!(
+            split_sentence("Reading lib/foo.ex"),
+            ("Reading".to_string(), "lib/foo.ex".to_string())
+        );
+        assert_eq!(
+            split_sentence("Running `cargo test --lib`"),
+            ("Running".to_string(), "cargo test --lib".to_string())
+        );
+        assert_eq!(
+            split_sentence("Stopped while editing lib/bar.ex"),
+            (
+                "Stopped while editing".to_string(),
+                "lib/bar.ex".to_string()
+            )
+        );
+        assert_eq!(
+            split_sentence("Could not run `git status`"),
+            ("Could not run".to_string(), "git status".to_string())
+        );
+        assert_eq!(
+            split_sentence("Asked you a question"),
+            ("Asked you a question".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn resolved_state_prefers_explicit_wire_state_and_falls_back() {
+        let mut h = ToolCallHeader {
+            status: ToolStatus::Running,
+            error: false,
+            collapsed: true,
+            duration_ms: 0,
+            name: b"read_file".to_vec(),
+            summary: Vec::new(),
+            state: 6, // Done
+            step: Vec::new(),
+        };
+        assert_eq!(resolved_state(&h), SpineState::Done);
+
+        h.state = 0;
+        assert_eq!(resolved_state(&h), SpineState::Working);
+        h.status = ToolStatus::Complete;
+        assert_eq!(resolved_state(&h), SpineState::Done);
+        h.error = true;
+        assert_eq!(resolved_state(&h), SpineState::Failed);
     }
 }
