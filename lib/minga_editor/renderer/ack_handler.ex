@@ -25,12 +25,12 @@ defmodule MingaEditor.Renderer.AckHandler do
 
   def handle(
         %State{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
-        {:frame_rejected, generation, seq, last_applied, reason, :adapted_retry} = status
+        {:frame_rejected, generation, seq, last_applied, reason, :adapted_retry}
       ) do
-    if matching_base?(state, lease, generation, seq, last_applied) do
+    if matching_base?(lease, generation, seq, last_applied) do
       RecoveryHandler.adapted(state, last_applied, reason)
     else
-      RecoveryHandler.status(state, status)
+      {:noreply, state}
     end
   end
 
@@ -41,7 +41,7 @@ defmodule MingaEditor.Renderer.AckHandler do
         %State{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
         {:window_ref_miss, generation, seq, last_applied, window_id}
       ) do
-    if matching_base?(state, lease, generation, seq, last_applied),
+    if matching_base?(lease, generation, seq, last_applied),
       do: RecoveryHandler.window(state, lease.attempt, window_id),
       else: {:noreply, state}
   end
@@ -59,13 +59,13 @@ defmodule MingaEditor.Renderer.AckHandler do
 
   def timeout(state, _generation, _seq), do: {:noreply, state}
 
-  defp matching_base?(state, lease, generation, seq, last_applied) do
+  defp matching_base?(lease, generation, seq, last_applied) do
     AckLease.matches_base?(
       lease,
       generation,
       seq,
       last_applied,
-      state.caches.last_acknowledged_frame_seq
+      lease.output.caches.last_acknowledged_frame_seq
     )
   end
 end

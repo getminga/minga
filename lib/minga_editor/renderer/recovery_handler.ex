@@ -153,24 +153,25 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
       ) do
     case State.consume_adaptation(state, lease) do
       {:ok, adapted_state, adapted_intent} ->
-        adapted_transaction(adapted_state, adapted_intent, lease.attempt, reason)
+        adapted_transaction(adapted_state, adapted_intent, lease.attempt)
 
       :error ->
         terminal_without_adaptation(state, last_applied, reason)
     end
   end
 
-  @spec adapted_transaction(State.t(), Intent.t(), FrameAttempt.t(), atom()) ::
+  @spec adapted_transaction(State.t(), Intent.t(), FrameAttempt.t()) ::
           {:noreply, State.t()}
-  defp adapted_transaction(state, adapted_intent, %FrameAttempt{} = rejected_attempt, reason) do
+  defp adapted_transaction(state, adapted_intent, %FrameAttempt{} = rejected_attempt) do
     lease = State.awaiting_lease(state)
     {state, next_seq} = State.reserve_retry_sequence(state, rejected_attempt)
 
-    status =
-      {:frame_rejected, lease.generation, rejected_attempt.seq,
-       state.caches.last_acknowledged_frame_seq, reason, :adapted_retry}
-
-    {:retry, plan} = RecoveryDecision.decide(lease, status, next_seq)
+    {:retry, plan} =
+      RecoveryDecision.decide(
+        lease,
+        {:adapted_retry, lease.generation, rejected_attempt.seq},
+        next_seq
+      )
 
     retry = FrameAttempt.new(adapted_intent, plan.seq, rejected_attempt.pushed_at)
     state = apply_retry(state, FrameAttempt.force_keyframe(retry), plan)

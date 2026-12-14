@@ -57,7 +57,17 @@ defmodule MingaEditor.Renderer.RejectionState do
           ResourcePolicy.adaptation_descriptor(),
           Intent.t()
         ) :: t()
-  def adapt(%__MODULE__{} = state, generation, frame_seq, descriptor, intent) do
+  def adapt(
+        %__MODULE__{} = state,
+        generation,
+        frame_seq,
+        %{dimension: dimension, rejected_value: rejected_value, adapted_value: adapted_value} =
+          descriptor,
+        intent
+      )
+      when dimension in [:frame_bytes, :frame_commands, :window_rows] and
+             is_integer(rejected_value) and is_integer(adapted_value) and
+             rejected_value > 0 and adapted_value > 0 and rejected_value != adapted_value do
     evidence =
       descriptor
       |> Map.merge(%{generation: generation, frame_seq: frame_seq, intent: intent})

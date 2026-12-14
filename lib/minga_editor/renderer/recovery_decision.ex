@@ -6,6 +6,7 @@ defmodule MingaEditor.Renderer.RecoveryDecision do
   @type source ::
           {:transaction, non_neg_integer(), non_neg_integer()}
           | {:timeout, non_neg_integer(), non_neg_integer()}
+          | {:adapted_retry, non_neg_integer(), non_neg_integer()}
           | MingaEditor.Frontend.Protocol.input_event()
   @type plan :: %{
           generation: non_neg_integer(),
@@ -18,7 +19,7 @@ defmodule MingaEditor.Renderer.RecoveryDecision do
   @doc "Chooses recovery from immutable lease evidence and a state-owned sequence."
   @spec decide(AckLease.t() | nil, source(), non_neg_integer()) :: result()
   def decide(%AckLease{} = lease, {source, generation, seq}, next_seq)
-      when source in [:transaction, :timeout] do
+      when source in [:transaction, :timeout, :adapted_retry] do
     if AckLease.matches?(lease, generation, seq), do: keyframe(lease, next_seq), else: :stale
   end
 
@@ -57,9 +58,6 @@ defmodule MingaEditor.Renderer.RecoveryDecision do
   defp rejection(lease, reason, :retryable_recovery, next_seq) when reason != :resource_policy,
     do: keyframe(lease, next_seq)
 
-  # Adaptation is authorized by RejectionState's one-shot evidence, never by a
-  # frontend disposition alone. The handler supplies the adapted semantic intent.
-  defp rejection(lease, _reason, :adapted_retry, next_seq), do: keyframe(lease, next_seq)
   defp rejection(_lease, reason, _disposition, _next_seq), do: {:terminal, reason}
 
   defp window(lease, window_id, next_seq) do

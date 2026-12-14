@@ -8,6 +8,7 @@ defmodule MingaEditor.Renderer.RecoveryDecisionTest do
   @sources [
     {:transaction, 1, 20},
     {:timeout, 1, 20},
+    {:adapted_retry, 1, 20},
     {:frame_rejected, 1, 20, 19, :base_sequence_mismatch, :retryable_recovery},
     {:frame_rejected, 1, 20, 19, :resource_policy, :retryable_recovery},
     {:frame_rejected, 1, 20, 19, :resource_policy, :adapted_retry},
@@ -73,8 +74,8 @@ defmodule MingaEditor.Renderer.RecoveryDecisionTest do
 
   defp expected({:frame_applied, _, _}), do: :stale
 
-  defp expected({:frame_rejected, _, _, _, :resource_policy, disposition})
-       when disposition != :adapted_retry, do: {:terminal, :resource_policy}
+  defp expected({:frame_rejected, _, _, _, :resource_policy, _disposition}),
+    do: {:terminal, :resource_policy}
 
   defp expected({:window_ref_miss, _, _, _, 1}),
     do: {:retry, %{generation: 1, seq: 21, force_keyframe?: false, invalidate_window: 1}}
