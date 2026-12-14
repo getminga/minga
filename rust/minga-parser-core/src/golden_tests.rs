@@ -20,9 +20,9 @@ use crate::types::{
     OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT, OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET,
     OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY, OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY,
     OP_SET_LANGUAGE, OP_SET_TAGS_QUERY, OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseComplete,
-    ParserCommand, ParserEvent, Position, PrepareLanguage, QueryLanguageAt, RequestDocumentSymbols,
-    RequestIndent, RequestMatchItem, RequestReparse, SetBudget, SetLanguage, SymbolKind, TextRange,
-    TextobjectResult, TextobjectTargetResult,
+    ParserCommand, ParserCommandRef, ParserEvent, Position, PrepareLanguage, QueryLanguageAt,
+    RequestDocumentSymbols, RequestIndent, RequestMatchItem, RequestReparse, SetBudget,
+    SetLanguage, SymbolKind, TextRange, TextobjectResult, TextobjectTargetResult,
 };
 
 const BEAM_TO_PARSER_JSON: &str =
@@ -665,6 +665,19 @@ fn decodes_all_75_beam_to_parser_golden_fixtures() {
         let cmd_ref = decode_command_ref(&payload)
             .unwrap_or_else(|e| panic!("{name}: decode_command_ref failed: {e:?}"));
         assert_eq!(cmd_ref.opcode(), opcode, "{name}: ref opcode mismatch");
+        if let (ParserCommandRef::EditBuffer(ref_eb), ParserCommand::EditBuffer(owned_eb)) =
+            (cmd_ref, &cmd)
+        {
+            assert_eq!(ref_eb.edits.len(), owned_eb.edits.len());
+            assert_eq!(ref_eb.edits.is_empty(), owned_eb.edits.is_empty());
+            let mut iter = ref_eb.edits.iter();
+            assert_eq!(iter.len(), owned_eb.edits.len());
+            for want in &owned_eb.edits {
+                let got = iter.next().expect("missing EditDeltaRef element");
+                assert_eq!(&got.to_owned(), want, "{name}: EditDeltaIter mismatch");
+            }
+            assert!(iter.next().is_none(), "{name}: extra EditDeltaIter item");
+        }
         assert_eq!(
             cmd_ref.to_owned(),
             cmd,

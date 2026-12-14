@@ -60,11 +60,13 @@ pub struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     /// Creates a cursor positioned at the start of `bytes`.
+    #[inline]
     pub fn new(bytes: &'a [u8]) -> Cursor<'a> {
         Cursor { bytes, pos: 0 }
     }
 
     /// Whether every byte of the payload has been read.
+    #[inline]
     pub fn is_at_end(&self) -> bool {
         self.pos >= self.bytes.len()
     }
