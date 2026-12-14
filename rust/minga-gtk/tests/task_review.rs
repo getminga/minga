@@ -286,7 +286,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "task",
             "",
             K::Task,
-            0,
+            CHROME_FIRST + 3,
             0,
             &[
                 (R::Plain, 0, 0, "  "),
@@ -303,22 +303,20 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "summary",
             "task",
             K::Summary,
-            1,
+            CHROME_FIRST + 4,
             0,
             &[
                 (R::Meta, 0, 0, "  Done 3 min ago · 3 files"),
-                (R::Meta, 0, 0, " · "),
                 (R::Addition, 0, 0, "+40"),
                 (R::Removal, 0, 0, " −12"),
                 (R::Meta, 0, 0, " · 2 of 4 changes kept"),
             ],
         ),
-        node("space:1", "", K::Space, 2, 0, &[]),
         node(
             "sec:unreviewed",
             "task",
             K::Section,
-            3,
+            0,
             0,
             &[
                 (R::Section, 0, 0, "Unreviewed · 2 changes"),
@@ -329,7 +327,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "file:chrome",
             "sec:unreviewed",
             K::File,
-            4,
+            1,
             1,
             &[
                 (R::Connector, 0, 2, "├─ "),
@@ -342,7 +340,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "change:1",
             "file:chrome",
             K::Change,
-            5,
+            2,
             0,
             &[
                 (R::Connector, 0, 1, "│  └─ "),
@@ -354,7 +352,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "diff:1:hunk",
             "change:1",
             K::Diff,
-            6,
+            3,
             0,
             &[
                 (R::Plain, 0, 0, "   "),
@@ -365,7 +363,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "diff:1:rem",
             "change:1",
             K::Diff,
-            7,
+            4,
             0,
             &[
                 (R::Plain, 0, 0, "   "),
@@ -382,7 +380,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "diff:1:add",
             "change:1",
             K::Diff,
-            8,
+            5,
             0,
             &[
                 (R::Plain, 0, 0, "   "),
@@ -394,7 +392,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "file:usage",
             "sec:unreviewed",
             K::File,
-            9,
+            6,
             3,
             &[
                 (R::Connector, 0, 2, "└─ "),
@@ -407,7 +405,7 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
             "change:2",
             "file:usage",
             K::Change,
-            10,
+            7,
             0,
             &[
                 (R::Connector, 0, 1, "   └─ "),
@@ -415,20 +413,20 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
                 (R::Current, 0, 1, "created · 18 lines"),
             ],
         ),
-        node("space:2", "", K::Space, 11, 0, &[]),
+        node("space:2", "", K::Space, 8, 0, &[]),
         node(
             "sec:kept",
             "task",
             K::Section,
-            12,
-            0,
+            9,
+            1,
             &[(R::Section, 0, 0, "Kept · 2 changes")],
         ),
         node(
             "file:retry",
             "sec:kept",
             K::File,
-            13,
+            10,
             0,
             &[
                 (R::Connector, 0, 0, "└─ "),
@@ -440,16 +438,21 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
                 (R::Removal, 0, 0, " −9"),
             ],
         ),
-        node("space:3", "", K::Space, 14, 0, &[]),
+        node("space:3", "", K::Space, 11, 0, &[]),
         node(
             "hint:0",
             "",
             K::Hint,
-            15,
+            12,
             0,
             &[
                 (R::Plain, 0, 0, "  "),
-                (R::Meta, 0, 0, "In a file: ]h next change"),
+                (
+                    R::Meta,
+                    0,
+                    0,
+                    "Kept lines stay marked until your next commit.",
+                ),
             ],
         ),
     ];
@@ -470,8 +473,8 @@ fn build_active_review(offer: u64, generation: u64) -> (GuiTaskReview, Vec<Strin
         window_id: 7,
         generation,
         offer,
-        selected_line: 5,
-        closed_groups: vec![TaskReviewFold { line: 9 }],
+        selected_line: 2,
+        closed_groups: vec![TaskReviewFold { line: 6 }],
         replace_nodes: 1,
         nodes,
     };
@@ -593,7 +596,7 @@ fn build_conflict_review(offer: u64, generation: u64) -> GuiTaskReview {
             "task",
             "",
             K::Task,
-            0,
+            CHROME_FIRST + 3,
             0,
             &[
                 (R::Plain, 0, 0, "  "),
@@ -605,28 +608,27 @@ fn build_conflict_review(offer: u64, generation: u64) -> GuiTaskReview {
             "summary",
             "task",
             K::Summary,
-            1,
+            CHROME_FIRST + 4,
             0,
             &[(R::Meta, 0, 0, "  Done 5 min ago · 1 file")],
         ),
-        node("space:1", "", K::Space, 2, 0, &[]),
         node(
             "outcome:conflict",
             "",
             K::Outcome,
-            3,
+            0,
             0,
             &[
                 (R::Plain, 0, 0, "  "),
                 (R::Blocked, 0, 0, "Review incomplete"),
             ],
         ),
-        node("space:2", "", K::Space, 4, 0, &[]),
+        node("space:1", "", K::Space, 1, 0, &[]),
         node(
             "sec:unavail",
             "task",
             K::Section,
-            5,
+            2,
             0,
             &[(R::Section, 0, 0, "History unavailable · 1 file")],
         ),
@@ -634,7 +636,7 @@ fn build_conflict_review(offer: u64, generation: u64) -> GuiTaskReview {
             "file:unavail",
             "sec:unavail",
             K::File,
-            6,
+            3,
             0,
             &[
                 (R::Connector, 0, 0, "─ "),
@@ -687,7 +689,7 @@ fn build_decided_review(offer: u64, generation: u64) -> GuiTaskReview {
             "task",
             "",
             K::Task,
-            0,
+            CHROME_FIRST + 3,
             0,
             &[
                 (R::Plain, 0, 0, "  "),
@@ -698,79 +700,79 @@ fn build_decided_review(offer: u64, generation: u64) -> GuiTaskReview {
                     0,
                     "Show the plan limit instead of \"rate limited\"",
                 ),
+                (R::Done, 0, 0, "Passt."),
             ],
         ),
         node(
             "summary",
             "task",
             K::Summary,
+            CHROME_FIRST + 4,
+            0,
+            &[
+                (R::Meta, 0, 0, "  Done 3 min ago · 2 files"),
+                (R::Addition, 0, 0, "+6"),
+                (R::Removal, 0, 0, " −9"),
+                (R::Meta, 0, 0, " · 3 of 4 changes kept"),
+                (R::Meta, 0, 0, " · 1 rejected"),
+            ],
+        ),
+        node(
+            "sec:kept",
+            "task",
+            K::Section,
+            0,
             1,
+            &[(R::Section, 0, 0, "Kept · 3 changes")],
+        ),
+        node(
+            "file:retry",
+            "sec:kept",
+            K::File,
+            1,
+            0,
+            &[
+                (R::Connector, 0, 0, "└─ "),
+                (R::File, 0, 0, "lib/minga_agent/retry.ex"),
+                (R::Plain, 0, 0, "  "),
+                (R::Meta, 0, 0, "3"),
+                (R::Addition, 0, 0, " +6"),
+                (R::Removal, 0, 0, " −9"),
+            ],
+        ),
+        node(
+            "sec:rejected",
+            "task",
+            K::Section,
+            2,
+            1,
+            &[(R::Section, 0, 0, "Rejected · 1 change")],
+        ),
+        node(
+            "file:usage",
+            "sec:rejected",
+            K::File,
+            3,
+            0,
+            &[
+                (R::Connector, 0, 0, "└─ "),
+                (R::File, 0, 0, "lib/minga_agent/usage_limit.ex"),
+                (R::Plain, 0, 0, "  "),
+                (R::Meta, 0, 0, "rejected"),
+            ],
+        ),
+        node(
+            "hint:0",
+            "",
+            K::Hint,
+            4,
             0,
             &[(
                 R::Meta,
                 0,
                 0,
-                "  Done 3 min ago · 3 files · 3 of 4 changes kept",
+                "Kept lines stay marked until your next commit.",
             )],
-        ),
-        node("space:1", "", K::Space, 2, 0, &[]),
-        node(
-            "outcome:done",
-            "",
-            K::Outcome,
-            3,
-            0,
-            &[(R::Plain, 0, 0, "  "), (R::Done, 0, 0, "Passt.")],
-        ),
-        node(
-            "outcome:tally",
-            "",
-            K::Outcome,
-            4,
-            0,
-            &[
-                (R::Addition, 0, 0, "  Kept 3"),
-                (R::Meta, 0, 0, " · "),
-                (R::Removal, 0, 0, "Rejected 1"),
-            ],
-        ),
-        node(
-            "outcome:note",
-            "",
-            K::Outcome,
-            5,
-            0,
-            &[
-                (R::Plain, 0, 0, "  "),
-                (R::Meta, 0, 0, "Nothing left to decide."),
-            ],
-        ),
-        node("space:2", "", K::Space, 6, 0, &[]),
-        node(
-            "file:retry",
-            "task",
-            K::File,
-            7,
-            0,
-            &[
-                (R::Addition, 0, 0, "✓ "),
-                (R::File, 0, 0, "lib/minga_agent/retry.ex"),
-                (R::Plain, 0, 0, "  "),
-                (R::Addition, 0, 0, "kept"),
-            ],
-        ),
-        node(
-            "file:usage",
-            "task",
-            K::File,
-            8,
-            0,
-            &[
-                (R::Meta, 0, 0, "– "),
-                (R::File, 0, 0, "lib/minga_agent/usage_limit.ex"),
-                (R::Plain, 0, 0, "  "),
-                (R::Meta, 0, 0, "rejected"),
-            ],
         ),
     ];
 
@@ -1008,7 +1010,7 @@ fn child() {
                     height: grid.rows,
                 },
                 &review_texts,
-                Some(9),
+                Some(6),
             ),
             Command::GuiFocusOwner(GuiFocusOwner {
                 responder: 0,
@@ -1047,8 +1049,40 @@ fn child() {
     )));
     sent.borrow_mut().clear();
 
-    // Verify header & body controls + GuiAction::TaskReviewAction emission for Keep, Reject, Diff, KeepAll, Next, Close, Prev, Talk, Disclose, Select.
+    // Verify Direction A header rail, summary card, decision pills, overflow menu, and body rows.
     let header_root: gtk::Widget = review_surface.header_widget().clone().upcast();
+    let body_root: gtk::Widget = review_surface.body_widget().clone().upcast();
+    assert!(
+        find_descendant(&header_root, |l: &gtk::Label| l.text().as_str() == "Review").is_some(),
+        "32 px header rail must show Review title"
+    );
+    assert!(
+        find_descendant(&header_root, |l: &gtk::Label| l.text().as_str()
+            == "Completed task")
+        .is_some(),
+        "Summary card must show Completed task kicker"
+    );
+    assert!(
+        find_descendant(&header_root, |l: &gtk::Label| l.text().as_str()
+            == "2 of 4 decided")
+        .is_some(),
+        "Summary card must show decided count"
+    );
+    assert!(
+        find_descendant(&body_root, |w: &gtk::Box| w
+            .has_css_class("minga-review-diff-box"))
+        .is_some(),
+        "Contiguous diff rows must be grouped inside a recessed diff box"
+    );
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str() == "new").is_some(),
+        "New files must show the green new badge"
+    );
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str() == "current").is_some(),
+        "Selected hunk row must show current badge"
+    );
+
     let keep_btn = find_descendant(&header_root, |b: &gtk::Button| button_has_label(b, "Keep"))
         .expect("Keep button");
     let reject_btn = find_descendant(&header_root, |b: &gtk::Button| {
@@ -1057,35 +1091,47 @@ fn child() {
     .expect("Reject button");
     let diff_btn = find_header_button(&header_root, "Hide diff").expect("Hide diff button");
     let keep_all_btn = find_header_button(&header_root, "Keep all").expect("Keep all button");
-    let next_btn = find_header_button(&header_root, "Next").expect("Next button");
     let close_btn = find_header_button(&header_root, "Close").expect("Close button");
 
     assert!(keep_btn.is_sensitive());
     assert!(reject_btn.is_sensitive());
     assert!(diff_btn.is_sensitive());
     assert!(keep_all_btn.is_sensitive());
-    assert!(next_btn.is_sensitive());
     assert!(close_btn.is_sensitive());
 
     keep_btn.emit_clicked();
     reject_btn.emit_clicked();
     diff_btn.emit_clicked();
     keep_all_btn.emit_clicked();
-    next_btn.emit_clicked();
     close_btn.emit_clicked();
 
     let overflow_btn: gtk::MenuButton =
         find_descendant(&header_root, |_: &gtk::MenuButton| true).expect("overflow menu button");
     let overflow_pop = overflow_btn.popover().expect("overflow popover");
     let pop_child = overflow_pop.child().expect("popover child");
-    let prev_btn = find_descendant(&pop_child, |b: &gtk::Button| button_has_label(b, "Prev"))
-        .expect("Prev overflow button");
-    let talk_btn = find_descendant(&pop_child, |b: &gtk::Button| button_has_label(b, "Talk"))
-        .expect("Talk overflow button");
-    prev_btn.emit_clicked();
-    talk_btn.emit_clicked();
+    let expand_all_btn = find_descendant(&pop_child, |b: &gtk::Button| {
+        button_has_label(b, "Expand all files")
+    })
+    .expect("Expand all files button");
+    let collapse_settled_btn = find_descendant(&pop_child, |b: &gtk::Button| {
+        button_has_label(b, "Collapse settled")
+    })
+    .expect("Collapse settled button");
+    let open_session_btn = find_descendant(&pop_child, |b: &gtk::Button| {
+        button_has_label(b, "Open source session")
+    })
+    .expect("Open source session button");
+    let reject_remaining_btn = find_descendant(&pop_child, |b: &gtk::Button| {
+        button_has_label(b, "Reject remaining (2)")
+    })
+    .expect("Reject remaining (2) button");
+    assert!(reject_remaining_btn.is_sensitive());
 
-    let body_root: gtk::Widget = review_surface.body_widget().clone().upcast();
+    expand_all_btn.emit_clicked();
+    collapse_settled_btn.emit_clicked();
+    open_session_btn.emit_clicked();
+    reject_remaining_btn.emit_clicked();
+
     let disclose_btn = find_descendant(&body_root, |b: &gtk::Button| {
         b.has_css_class("minga-review-row-btn")
             && b.first_child()
@@ -1123,12 +1169,28 @@ fn child() {
             (CHROME_FIRST + 1, 2),  // Reject
             (CHROME_FIRST + 1, 4),  // Hide diff
             (CHROME_FIRST + 1, 6),  // Keep all
-            (CHROME_FIRST + 1, 8),  // Next
             (CHROME_FIRST + 1, 12), // Close
-            (CHROME_FIRST + 2, 0),  // Prev (secondary)
-            (CHROME_FIRST + 2, 2),  // Talk (secondary / comment)
-            (4, 0),                 // Disclose file
-            (5, 1),                 // Select change
+            (1, 0),                 // Disclose file
+            (2, 1),                 // Select change
+        ]
+    );
+    let executed_cmds: Vec<String> = sent
+        .borrow()
+        .iter()
+        .filter_map(|m| match m {
+            Outbound::GuiAction(GuiAction::ExecuteCommand { name }) => {
+                Some(String::from_utf8_lossy(name).into_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        executed_cmds,
+        vec![
+            "task_review_expand_all",
+            "task_review_collapse_settled",
+            "task_review_conversation",
+            "task_review_reject_all",
         ]
     );
     sent.borrow_mut().clear();
@@ -1197,7 +1259,7 @@ fn child() {
                         height: grid.rows,
                     },
                     &review_texts,
-                    Some(9),
+                    Some(6),
                 ),
                 Command::GuiFocusOwner(GuiFocusOwner {
                     responder: 0,
@@ -1332,8 +1394,12 @@ fn child() {
     );
 
     assert!(!review_surface.accepts_keyboard_decision(7));
+    assert!(
+        find_descendant(&header_root, |_: &gtk::MenuButton| true).is_none(),
+        "Overflow menu must be hidden on empty review"
+    );
     let show_agents_btn = find_descendant(&body_root, |b: &gtk::Button| {
-        button_has_label(b, " Show agents")
+        button_has_label(b, "Show agents")
     })
     .expect("Show agents button");
     sent.borrow_mut().clear();
@@ -1412,7 +1478,7 @@ fn child() {
         .is_some()
     );
 
-    // All-decided (`Passt.`) state.
+    // All-decided (`Passt. · All changes reviewed` inside Summary Card).
     let decided_review = build_decided_review(203, 4);
     let decided_texts: Vec<String> = decided_review
         .nodes
@@ -1466,7 +1532,29 @@ fn child() {
         "task-review-decided-catppuccin_frappe.png",
         &png_decided,
     );
-    assert!(find_descendant(&body_root, |l: &gtk::Label| l.text().as_str() == "Passt.").is_some());
+    assert!(
+        find_descendant(&header_root, |l: &gtk::Label| l.text().as_str()
+            == "Passt. \u{00B7} All changes reviewed")
+        .is_some()
+    );
+    assert!(
+        find_descendant(&body_root, |l: &gtk::Label| l.text().as_str() == "kept").is_none(),
+        "Settled file rows must strip redundant kept status text"
+    );
+    let settled_overflow: gtk::MenuButton =
+        find_descendant(&header_root, |_: &gtk::MenuButton| true).expect("decided overflow menu");
+    let settled_pop = settled_overflow
+        .popover()
+        .and_then(|p| p.child())
+        .expect("decided popover child");
+    let reject_zero = find_descendant(&settled_pop, |b: &gtk::Button| {
+        button_has_label(b, "Reject remaining (0)")
+    })
+    .expect("Reject remaining (0)");
+    assert!(
+        !reject_zero.is_sensitive(),
+        "Reject remaining (0) must be disabled when all changes are decided"
+    );
 
     // Focus switches from TaskReview (window 7) to an editor pane (window 1) while TaskReview stays open.
     apply_frame(

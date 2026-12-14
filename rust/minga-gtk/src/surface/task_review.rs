@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, pango};
+use gtk::{cairo, gdk, glib, graphene, pango};
 use gtk4 as gtk;
 use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_model::window::Window;
@@ -33,6 +33,7 @@ pub const NO_SELECTION: u32 = u32::MAX;
 pub const CHROME_FIRST: u32 = 0xFFFFFFF0;
 
 const FLAG_EXPANDABLE: u8 = 0x01;
+const FLAG_NEW_FILE: u8 = 0x02;
 const ACTION_DISCLOSE: u8 = 2;
 const ACTION_COMMAND: u8 = 3;
 const ACTION_REQUIRES_SELECTION: u8 = 4;
@@ -85,30 +86,49 @@ pub fn compute_pane_rect(
     (x, y, w, h, edge)
 }
 
-/// Computes `(columns, rows)` fit matching macOS `TaskReviewFit` (`TaskReviewPaneState.swift:159-169`).
-pub fn compute_fit(width: i32, height: i32, header_rows: usize, column_width: f64) -> (u16, u16) {
-    let pitch = f64::from(metrics::ROW_PITCH);
-    let body_height = (f64::from(height) - (header_rows as f64) * pitch).max(0.0);
+/// Computes `(columns, rows)` fit from an explicit pinned top height (`TaskReviewFit` in `TaskReviewPaneState.swift`).
+pub fn compute_fit_pinned(
+    width: i32,
+    height: i32,
+    pinned_height: i32,
+    column_width: f64,
+) -> (u16, u16) {
+    let pitch = f64::from(metrics::task_review::ROW_PITCH_PX);
+    let body_height = (f64::from(height) - f64::from(pinned_height.max(0))).max(0.0);
     let rows = (body_height / pitch)
         .floor()
         .clamp(0.0, f64::from(u16::MAX)) as u16;
-    let inset = 2.0 * f64::from(metrics::spacing::LG);
+    let inset = 2.0 * f64::from(metrics::task_review::HEADER_PADDING_H_PX);
     let cols = ((f64::from(width) - inset).max(0.0) / column_width.max(1.0))
         .floor()
         .clamp(0.0, f64::from(u16::MAX)) as u16;
     (cols, rows)
 }
 
+/// Computes `(columns, rows)` fit reserving `header_rows * row_pitch`.
+pub fn compute_fit(width: i32, height: i32, header_rows: usize, column_width: f64) -> (u16, u16) {
+    let pinned_height =
+        (header_rows as i32).saturating_mul(metrics::task_review::ROW_PITCH_PX as i32);
+    compute_fit_pinned(width, height, pinned_height, column_width)
+}
+
 pub fn is_pinned(node: &TaskReviewNode) -> bool {
     node.line >= CHROME_FIRST
         || matches!(
             node.kind,
-            TaskReviewNodeKind::Header | TaskReviewNodeKind::Actions
+            TaskReviewNodeKind::Header
+                | TaskReviewNodeKind::Actions
+                | TaskReviewNodeKind::Task
+                | TaskReviewNodeKind::Summary
         )
 }
 
 pub fn is_expandable(node: &TaskReviewNode) -> bool {
     node.flags & FLAG_EXPANDABLE != 0
+}
+
+pub fn is_new_file(node: &TaskReviewNode) -> bool {
+    node.flags & FLAG_NEW_FILE != 0
 }
 
 pub fn is_key_role(role: TaskReviewFieldRole) -> bool {
@@ -194,7 +214,6 @@ fn is_mono_field(field: &TaskReviewField, node: &TaskReviewNode) -> bool {
         TaskReviewFieldRole::File
             | TaskReviewFieldRole::Hunk
             | TaskReviewFieldRole::Position
-            | TaskReviewFieldRole::Current
             | TaskReviewFieldRole::Added
             | TaskReviewFieldRole::Removed
             | TaskReviewFieldRole::DiffCode
@@ -207,14 +226,6 @@ fn font_step_for(field: &TaskReviewField, node: &TaskReviewNode) -> metrics::Typ
     if node.kind == TaskReviewNodeKind::Outcome && field.role == TaskReviewFieldRole::Done {
         return metrics::TypeStep::Completion;
     }
-    if node.kind == TaskReviewNodeKind::EmptyAction
-        && matches!(
-            field.role,
-            TaskReviewFieldRole::Action | TaskReviewFieldRole::PrimaryAction
-        )
-    {
-        return metrics::TypeStep::Body;
-    }
     if matches!(
         node.kind,
         TaskReviewNodeKind::Task | TaskReviewNodeKind::Outcome
@@ -222,14 +233,281 @@ fn font_step_for(field: &TaskReviewField, node: &TaskReviewNode) -> metrics::Typ
     {
         return metrics::TypeStep::Title;
     }
-    if matches!(
-        field.role,
-        TaskReviewFieldRole::Meta | TaskReviewFieldRole::Action
-    ) || node.kind == TaskReviewNodeKind::Summary
-    {
+    if node.kind == TaskReviewNodeKind::Section {
         return metrics::TypeStep::Small;
     }
+    if matches!(
+        field.role,
+        TaskReviewFieldRole::Title
+            | TaskReviewFieldRole::File
+            | TaskReviewFieldRole::Current
+            | TaskReviewFieldRole::PrimaryAction
+    ) || (node.kind == TaskReviewNodeKind::EmptyAction
+        && field.role == TaskReviewFieldRole::Action)
+    {
+        return metrics::TypeStep::Emphasis;
+    }
     metrics::TypeStep::Body
+}
+
+/// Structured values extracted from BEAM `:task` and `:summary` nodes (`ReviewSummaryData` in `TaskReviewPaneView.swift`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewSummaryData {
+    pub state: Option<SpineState>,
+    pub title: String,
+    pub celebration_word: Option<String>,
+    pub meta_summary: String,
+    pub added_text: Option<String>,
+    pub removed_text: Option<String>,
+    pub kept: usize,
+    pub rejected: usize,
+    pub total: usize,
+}
+
+impl ReviewSummaryData {
+    pub fn from_nodes(
+        task_node: Option<&TaskReviewNode>,
+        summary_node: Option<&TaskReviewNode>,
+    ) -> Option<Self> {
+        if task_node.is_none() && summary_node.is_none() {
+            return None;
+        }
+        let state = task_node.and_then(|t| {
+            t.fields
+                .iter()
+                .find(|f| f.role == TaskReviewFieldRole::State)
+                .and_then(|f| SpineState::from_wire(f.state))
+        });
+        let title = task_node
+            .and_then(|t| {
+                t.fields
+                    .iter()
+                    .find(|f| f.role == TaskReviewFieldRole::Title)
+            })
+            .map(|f| checked_text(&f.text).trim().to_string())
+            .unwrap_or_default();
+        let celebration_word = task_node
+            .and_then(|t| {
+                t.fields
+                    .iter()
+                    .find(|f| f.role == TaskReviewFieldRole::Done)
+            })
+            .map(|f| checked_text(&f.text).trim().to_string());
+
+        let fields = summary_node.map(|s| s.fields.as_slice()).unwrap_or(&[]);
+        let added_text = fields
+            .iter()
+            .find(|f| f.role == TaskReviewFieldRole::Addition)
+            .map(|f| checked_text(&f.text).trim().to_string());
+        let removed_text = fields
+            .iter()
+            .find(|f| f.role == TaskReviewFieldRole::Removal)
+            .map(|f| checked_text(&f.text).trim().to_string());
+
+        let mut meta_head = String::new();
+        let mut kept = 0usize;
+        let mut total = 0usize;
+        let mut rejected = 0usize;
+
+        for field in fields {
+            if field.role != TaskReviewFieldRole::Meta {
+                continue;
+            }
+            let text = checked_text(&field.text).trim().to_string();
+            if text.is_empty() || text == "·" {
+                continue;
+            }
+            if let Some((k, t)) = Self::parse_kept_progress(&text) {
+                kept = k;
+                total = t;
+            } else if let Some(rej) = Self::parse_rejected_count(&text) {
+                rejected = rej;
+            } else if meta_head.is_empty() {
+                meta_head = text;
+            }
+        }
+
+        for state_case in SpineState::ALL {
+            let prefix = format!("{} ", state_case.token().word);
+            if meta_head
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+            {
+                meta_head = meta_head[prefix.len()..].to_string();
+                break;
+            }
+        }
+
+        Some(ReviewSummaryData {
+            state,
+            title,
+            celebration_word,
+            meta_summary: meta_head,
+            added_text,
+            removed_text,
+            kept,
+            rejected,
+            total,
+        })
+    }
+
+    pub fn decided(&self) -> usize {
+        self.kept.saturating_add(self.rejected)
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.total.saturating_sub(self.decided())
+    }
+
+    pub fn all_settled(&self) -> bool {
+        self.total > 0 && self.pending_count() == 0
+    }
+
+    fn parse_kept_progress(text: &str) -> Option<(usize, usize)> {
+        let stripped = text.trim_matches(|c: char| c == '·' || c.is_whitespace());
+        let parts: Vec<&str> = stripped.split_whitespace().collect();
+        if parts.len() >= 5
+            && parts[1] == "of"
+            && parts[3].starts_with("change")
+            && parts[4] == "kept"
+        {
+            let k = parts[0].parse().ok()?;
+            let t = parts[2].parse().ok()?;
+            return Some((k, t));
+        }
+        None
+    }
+
+    fn parse_rejected_count(text: &str) -> Option<usize> {
+        let stripped = text.trim_matches(|c: char| c == '·' || c.is_whitespace());
+        let parts: Vec<&str> = stripped.split_whitespace().collect();
+        if parts.len() == 2 && parts[1] == "rejected" {
+            return parts[0].parse().ok();
+        }
+        None
+    }
+}
+
+enum BodySegment<'a> {
+    Row(&'a BodyRow<'a>),
+    DiffBlock(&'a [BodyRow<'a>]),
+}
+
+fn group_body_rows<'a>(rows: &'a [BodyRow<'a>]) -> Vec<BodySegment<'a>> {
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    while idx < rows.len() {
+        if rows[idx].node.kind == TaskReviewNodeKind::Diff {
+            let start = idx;
+            while idx < rows.len() && rows[idx].node.kind == TaskReviewNodeKind::Diff {
+                idx += 1;
+            }
+            out.push(BodySegment::DiffBlock(&rows[start..idx]));
+        } else {
+            out.push(BodySegment::Row(&rows[idx]));
+            idx += 1;
+        }
+    }
+    out
+}
+
+fn is_settled_status_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed == "kept"
+        || trimmed == "rejected"
+        || trimmed.ends_with(" kept")
+        || trimmed.ends_with(" rejected")
+}
+
+#[derive(Clone, Debug)]
+struct ActionMatch {
+    line: u32,
+    key_index: usize,
+    key_action: u8,
+    key_role: TaskReviewFieldRole,
+    key_text: String,
+    label_text: String,
+}
+
+struct DecisionPillItem {
+    key: &'static str,
+    fallback_label: &'static str,
+    matched: Option<ActionMatch>,
+}
+
+fn action_match_for(node: &TaskReviewNode, key_index: usize) -> ActionMatch {
+    let key_field = &node.fields[key_index];
+    let key_text = checked_text(&key_field.text).into_owned();
+    let label_text = action_label_index(node, key_index)
+        .map(|i| checked_text(&node.fields[i].text).into_owned())
+        .unwrap_or_default();
+    ActionMatch {
+        line: node.line,
+        key_index,
+        key_action: key_field.action,
+        key_role: key_field.role,
+        key_text,
+        label_text,
+    }
+}
+
+fn find_action(key: &str, action_rows: &[&TaskReviewNode]) -> Option<ActionMatch> {
+    for &node in action_rows {
+        for idx in action_keys(node) {
+            if checked_text(&node.fields[idx].text) == key {
+                return Some(action_match_for(node, idx));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_decision_actions(action_rows: &[&TaskReviewNode]) -> Vec<DecisionPillItem> {
+    const SPECS: [(&str, &str); 4] = [
+        ("y", "Keep"),
+        ("n", "Reject"),
+        ("=", "Diff"),
+        ("Y", "Keep all"),
+    ];
+    let items: Vec<DecisionPillItem> = SPECS
+        .iter()
+        .map(|&(key, fallback_label)| DecisionPillItem {
+            key,
+            fallback_label,
+            matched: find_action(key, action_rows),
+        })
+        .collect();
+    if items.iter().any(|item| item.matched.is_some()) {
+        items
+    } else {
+        Vec::new()
+    }
+}
+
+fn action_match_available(matched: &ActionMatch, offer: u64, selection_visible: bool) -> bool {
+    if matched.key_action == ACTION_REQUIRES_SELECTION {
+        offer != 0 && selection_visible
+    } else if matched.key_action == ACTION_COMMAND
+        && matched.key_role == TaskReviewFieldRole::Key
+        && matched.key_text == "Y"
+    {
+        offer != 0
+    } else {
+        true
+    }
+}
+
+fn header_goal_suffix(header_node: Option<&TaskReviewNode>) -> Option<String> {
+    let node = header_node?;
+    for field in &node.fields {
+        if field.role == TaskReviewFieldRole::Title {
+            let text = checked_text(&field.text);
+            if text != "*minga-review*" && !text.trim().is_empty() {
+                return Some(text.trim_start().to_string());
+            }
+        }
+    }
+    None
 }
 
 fn role_class_for(field: &TaskReviewField, node: &TaskReviewNode) -> &'static str {
@@ -433,7 +711,7 @@ struct ViewState {
     has_bulk_decision: bool,
     has_empty_action: bool,
     last_fit_sent: Option<(u64, u16, u16)>,
-    header_rows: usize,
+    pinned_height: i32,
     column_width: f64,
     roles: RoleColors,
     scroll_remainder: f64,
@@ -443,7 +721,6 @@ struct ViewState {
 pub struct TaskReviewSurface {
     frame: TaskReviewFrame,
     pane_box: gtk::Box,
-    focus_bar: gtk::Box,
     header_box: gtk::Box,
     body_box: gtk::Box,
     sink: IntentSink,
@@ -488,11 +765,6 @@ impl TaskReviewSurface {
             }
         });
 
-        let focus_bar = gtk::Box::builder()
-            .hexpand(true)
-            .css_classes(["minga-review-focus-bar"])
-            .build();
-
         let header_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
@@ -510,7 +782,6 @@ impl TaskReviewSurface {
         body_box.set_overflow(gtk::Overflow::Hidden);
 
         pane_box.append(&header_box);
-        pane_box.append(&focus_bar);
         pane_box.append(&body_box);
 
         let frame = TaskReviewFrame::new(&pane_box.clone().upcast());
@@ -586,14 +857,18 @@ impl TaskReviewSurface {
         // Fit emission when allocated dimensions change (`TaskReviewPaneView.swift:89-94`).
         let state_alloc = Rc::clone(&state);
         let sink_alloc = sink.clone();
+        let header_alloc = header_box.clone();
         frame.connect_alloc(move |w, h| {
+            let (_, nat_h, _, _) = header_alloc.measure(gtk::Orientation::Vertical, w);
+            if nat_h > 0 {
+                state_alloc.borrow_mut().pinned_height = nat_h;
+            }
             emit_fit_if_needed(&state_alloc, &sink_alloc, w, h);
         });
 
         TaskReviewSurface {
             frame,
             pane_box,
-            focus_bar,
             header_box,
             body_box,
             sink,
@@ -706,7 +981,7 @@ fn emit_fit_if_needed(state: &Rc<RefCell<ViewState>>, sink: &IntentSink, width: 
         if width <= 0 || height <= 0 {
             return;
         }
-        let (cols, rows) = compute_fit(width, height, st.header_rows, st.column_width);
+        let (cols, rows) = compute_fit_pinned(width, height, st.pinned_height, st.column_width);
         if cols == 0 || rows == 0 {
             return;
         }
@@ -783,7 +1058,6 @@ impl Surface for TaskReviewSurface {
             self.pane_box.remove_css_class("minga-review-focused");
             self.pane_box.add_css_class("minga-review-unfocused");
         }
-        let _ = &self.focus_bar;
 
         let mut titles: Vec<&TaskReviewNode> = review
             .nodes
@@ -799,20 +1073,35 @@ impl Surface for TaskReviewSurface {
             .collect();
         action_rows.sort_by_key(|n| n.line);
 
-        let has_empty_action = review
+        let header_node = titles.first().copied();
+        let task_node = review
+            .nodes
+            .iter()
+            .find(|n| n.kind == TaskReviewNodeKind::Task && is_pinned(n))
+            .or_else(|| {
+                review
+                    .nodes
+                    .iter()
+                    .find(|n| n.kind == TaskReviewNodeKind::Task)
+            });
+        let summary_node = review
+            .nodes
+            .iter()
+            .find(|n| n.kind == TaskReviewNodeKind::Summary && is_pinned(n))
+            .or_else(|| {
+                review
+                    .nodes
+                    .iter()
+                    .find(|n| n.kind == TaskReviewNodeKind::Summary)
+            });
+        let summary_data = ReviewSummaryData::from_nodes(task_node, summary_node);
+        let is_empty_review = review
             .nodes
             .iter()
             .any(|n| n.kind == TaskReviewNodeKind::EmptyAction);
-        let inline_header = has_empty_action
-            || (titles.len() == 1
-                && action_rows.len() == 1
-                && action_keys(action_rows[0]).len() <= 2);
-        let header_rows = titles.len()
-            + if action_rows.is_empty() || inline_header {
-                0
-            } else {
-                1
-            };
+        let decision_actions = resolve_decision_actions(&action_rows);
+        let show_summary_card = summary_data.is_some() && !is_empty_review;
+        let show_pill_bar = show_summary_card || !decision_actions.is_empty();
 
         let (alloc_w, alloc_h) = self.frame.allocated_size();
         let pane_w = if alloc_w > 0 {
@@ -821,12 +1110,26 @@ impl Surface for TaskReviewSurface {
             self.frame.width().max(480)
         };
         let col_w = self.state.borrow().column_width;
-        let capacity = if alloc_h > 0 {
-            let (_, rows) = compute_fit(alloc_w, alloc_h, header_rows, col_w);
-            usize::from(rows).max(1)
+        let fallback_pinned = (metrics::pane_header::HEIGHT_PX
+            + if show_pill_bar {
+                metrics::task_review::ESTIMATED_PINNED_HEIGHT_PX
+            } else {
+                0
+            }) as i32;
+        let prior_pinned = self.state.borrow().pinned_height;
+        let est_pinned = if prior_pinned > 0 {
+            prior_pinned
         } else {
-            // Before first size allocation, render all non-pinned nodes (bounded sensibly).
-            review.nodes.len().max(1)
+            fallback_pinned
+        };
+
+        let capacity_for = |pinned_h: i32| -> usize {
+            if alloc_h > 0 {
+                let (_, rows) = compute_fit_pinned(alloc_w, alloc_h, pinned_h, col_w);
+                usize::from(rows).max(1)
+            } else {
+                review.nodes.len().max(1)
+            }
         };
 
         let closed_groups: HashSet<u32> = review.closed_groups.iter().map(|g| g.line).collect();
@@ -838,12 +1141,54 @@ impl Surface for TaskReviewSurface {
             .collect();
 
         let source = window.map(|w| ModelSource::new(w, model.chrome.window(review.window_id)));
-        let (body_rows, cursor_viewport_row) =
-            resolve_body_rows(review, source.as_ref(), &closed_groups, capacity);
+        let est_capacity = capacity_for(est_pinned);
+        let (mut body_rows, mut cursor_viewport_row) =
+            resolve_body_rows(review, source.as_ref(), &closed_groups, est_capacity);
 
         let selected_line = (review.selected_line != NO_SELECTION).then_some(review.selected_line);
-        let selection_visible =
+        let mut selection_visible =
             selected_line.is_some_and(|line| body_rows.iter().any(|row| row.node.line == line));
+
+        let roles = self.state.borrow().roles.clone();
+        self.rebuild_header(
+            review,
+            header_node,
+            &action_rows,
+            summary_data.as_ref(),
+            is_empty_review,
+            &decision_actions,
+            show_summary_card,
+            show_pill_bar,
+            selection_visible,
+            focused,
+            &roles,
+        );
+
+        let (_, nat_h, _, _) = self.header_box.measure(gtk::Orientation::Vertical, pane_w);
+        let measured_pinned = nat_h.max(metrics::pane_header::HEIGHT_PX as i32);
+        let actual_capacity = capacity_for(measured_pinned);
+        if actual_capacity != est_capacity {
+            (body_rows, cursor_viewport_row) =
+                resolve_body_rows(review, source.as_ref(), &closed_groups, actual_capacity);
+            let new_selection_visible =
+                selected_line.is_some_and(|line| body_rows.iter().any(|row| row.node.line == line));
+            if new_selection_visible != selection_visible {
+                selection_visible = new_selection_visible;
+                self.rebuild_header(
+                    review,
+                    header_node,
+                    &action_rows,
+                    summary_data.as_ref(),
+                    is_empty_review,
+                    &decision_actions,
+                    show_summary_card,
+                    show_pill_bar,
+                    selection_visible,
+                    focused,
+                    &roles,
+                );
+            }
+        }
 
         let selected_file_id: Option<&[u8]> = if let Some(line) = selected_line {
             review.nodes.iter().find(|n| n.line == line).and_then(|n| {
@@ -874,20 +1219,10 @@ impl Surface for TaskReviewSurface {
             st.focused = focused;
             st.selection_visible = selection_visible;
             st.has_bulk_decision = has_bulk_decision;
-            st.has_empty_action = has_empty_action;
-            st.header_rows = header_rows;
+            st.has_empty_action = is_empty_review;
+            st.pinned_height = measured_pinned;
         }
 
-        // Rebuild header & body.
-        let roles = self.state.borrow().roles.clone();
-        self.rebuild_header(
-            review,
-            &titles,
-            &action_rows,
-            inline_header,
-            selection_visible,
-            pane_w,
-        );
         self.rebuild_body(
             review,
             &body_rows,
@@ -978,16 +1313,29 @@ fn resolve_body_rows<'a>(
     let mut body: Vec<&'a TaskReviewNode> = review.nodes.iter().filter(|n| !is_pinned(n)).collect();
     body.sort_by_key(|n| n.line);
 
-    let closed_file_ids: HashSet<&[u8]> = body
+    let closed_section_ids: HashSet<&[u8]> = body
+        .iter()
+        .filter(|n| n.kind == TaskReviewNodeKind::Section && closed_groups.contains(&n.line))
+        .map(|n| n.id.as_slice())
+        .collect();
+
+    let mut hidden_file_ids: HashSet<&[u8]> = body
         .iter()
         .filter(|n| n.kind == TaskReviewNodeKind::File && closed_groups.contains(&n.line))
         .map(|n| n.id.as_slice())
         .collect();
+    for node in &body {
+        if node.kind == TaskReviewNodeKind::File
+            && closed_section_ids.contains(node.parent_id.as_slice())
+        {
+            hidden_file_ids.insert(node.id.as_slice());
+        }
+    }
 
     let mut hidden_change_ids: HashSet<&[u8]> = HashSet::new();
     for node in &body {
         if node.kind == TaskReviewNodeKind::Change
-            && closed_file_ids.contains(node.parent_id.as_slice())
+            && hidden_file_ids.contains(node.parent_id.as_slice())
         {
             hidden_change_ids.insert(node.id.as_slice());
         }
@@ -999,8 +1347,10 @@ fn resolve_body_rows<'a>(
         if out.len() >= capacity {
             break;
         }
-        if (node.kind == TaskReviewNodeKind::Change
-            && closed_file_ids.contains(node.parent_id.as_slice()))
+        if (node.kind == TaskReviewNodeKind::File
+            && closed_section_ids.contains(node.parent_id.as_slice()))
+            || (node.kind == TaskReviewNodeKind::Change
+                && hidden_file_ids.contains(node.parent_id.as_slice()))
             || (node.kind == TaskReviewNodeKind::Diff
                 && hidden_change_ids.contains(node.parent_id.as_slice()))
         {
@@ -1027,275 +1377,146 @@ fn resolve_body_rows<'a>(
 }
 
 impl TaskReviewSurface {
+    #[allow(clippy::too_many_arguments)]
     fn rebuild_header(
         &self,
         review: &GuiTaskReview,
-        titles: &[&TaskReviewNode],
+        header_node: Option<&TaskReviewNode>,
         action_rows: &[&TaskReviewNode],
-        inline_header: bool,
+        summary_data: Option<&ReviewSummaryData>,
+        is_empty_review: bool,
+        decision_actions: &[DecisionPillItem],
+        show_summary_card: bool,
+        show_pill_bar: bool,
         selection_visible: bool,
-        pane_width: i32,
+        focused: bool,
+        roles: &RoleColors,
     ) {
         clear_box(&self.header_box);
 
-        if inline_header && let Some(&primary) = action_rows.first() {
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::MD as i32)
-                .hexpand(true)
-                .css_classes(["minga-review-inline-header"])
-                .build();
-            let title_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::XS as i32)
-                .hexpand(true)
-                .valign(gtk::Align::Center)
-                .build();
-            for &node in titles {
-                for field in &node.fields {
-                    title_box.append(&self.build_plain_field_label(node, field, None));
-                }
-            }
-            row.append(&title_box);
-            let actions_widget = self.build_header_actions(
-                review,
-                primary,
-                &action_rows[1..],
-                selection_visible,
-                pane_width,
-                false,
-            );
-            actions_widget.set_hexpand(false);
-            row.append(&actions_widget);
-            self.header_box.append(&row);
-            return;
+        let rail = self.build_header_rail(
+            review,
+            header_node,
+            action_rows,
+            summary_data,
+            is_empty_review,
+            focused,
+        );
+        self.header_box.append(&rail);
+
+        if show_summary_card && let Some(data) = summary_data {
+            self.header_box.append(&build_summary_card(data, roles));
         }
 
-        for &node in titles {
-            let title_row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::XS as i32)
-                .hexpand(true)
-                .css_classes(["minga-review-header-title-row"])
-                .build();
-            for field in &node.fields {
-                title_row.append(&self.build_plain_field_label(node, field, None));
-            }
-            self.header_box.append(&title_row);
-        }
-
-        if let Some(&primary) = action_rows.first() {
-            let actions_widget = self.build_header_actions(
+        if show_pill_bar {
+            let pill_bar = self.build_decision_pill_bar(
                 review,
-                primary,
-                &action_rows[1..],
+                decision_actions,
                 selection_visible,
-                pane_width,
-                true,
+                summary_data.is_some_and(ReviewSummaryData::all_settled),
             );
-            self.header_box.append(&actions_widget);
+            self.header_box.append(&pill_bar);
+
+            let divider = gtk::Box::builder()
+                .hexpand(true)
+                .css_classes(["minga-review-pinned-divider"])
+                .build();
+            self.header_box.append(&divider);
         }
     }
 
-    fn build_header_actions(
+    fn build_header_rail(
         &self,
         review: &GuiTaskReview,
-        primary: &TaskReviewNode,
-        secondary: &[&TaskReviewNode],
-        selection_visible: bool,
-        pane_width: i32,
-        allow_expand: bool,
-    ) -> gtk::Box {
-        let budget = (pane_width - 2 * metrics::spacing::LG as i32).max(1);
-        let candidates = [(false, false), (true, false), (true, true)];
-        for &(compact, minimal) in &candidates {
-            let row = self.build_header_actions_variant(
-                review,
-                primary,
-                secondary,
-                selection_visible,
-                compact,
-                minimal,
-                allow_expand,
-            );
-            let (_, nat_w, _, _) = row.measure(gtk::Orientation::Horizontal, -1);
-            if nat_w <= budget || (compact && minimal) {
-                return row;
-            }
-        }
-        unreachable!("final minimal candidate always returns")
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_header_actions_variant(
-        &self,
-        review: &GuiTaskReview,
-        primary: &TaskReviewNode,
-        secondary: &[&TaskReviewNode],
-        selection_visible: bool,
-        compact: bool,
-        minimal: bool,
-        allow_expand: bool,
-    ) -> gtk::Box {
-        let spacing = if compact {
-            metrics::spacing::XS
-        } else {
-            metrics::spacing::SM
-        };
-        let row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(spacing as i32)
-            .hexpand(allow_expand)
-            .css_classes(["minga-review-header-actions-row"])
+        header_node: Option<&TaskReviewNode>,
+        action_rows: &[&TaskReviewNode],
+        summary_data: Option<&ReviewSummaryData>,
+        is_empty_review: bool,
+        focused: bool,
+    ) -> gtk::Overlay {
+        let overlay = gtk::Overlay::builder()
+            .hexpand(true)
+            .css_classes(["minga-review-header-rail"])
             .build();
-
-        let all_keys = action_keys(primary);
-        let shown_keys: Vec<usize> = if minimal {
-            all_keys
-                .iter()
-                .copied()
-                .filter(|&idx| {
-                    let field = &primary.fields[idx];
-                    is_essential_hint(field) || is_bulk_decision(field)
-                })
-                .collect()
-        } else {
-            all_keys.clone()
-        };
-        let overflow_keys: Vec<usize> = all_keys
-            .iter()
-            .copied()
-            .filter(|idx| !shown_keys.contains(idx))
-            .collect();
-
-        for &key_idx in &shown_keys {
-            let key_field = &primary.fields[key_idx];
-            let label_field = action_label_index(primary, key_idx).map(|i| &primary.fields[i]);
-            let btn = self.build_action_button(
-                review,
-                primary,
-                key_idx,
-                key_field,
-                label_field,
-                compact && !is_essential_hint(key_field),
-                selection_visible,
-            );
-            row.append(&btn);
-        }
-
-        if !secondary.is_empty() || !overflow_keys.is_empty() {
-            let menu_btn = self.build_overflow_menu(
-                review,
-                primary,
-                &overflow_keys,
-                secondary,
-                selection_visible,
-            );
-            row.append(&menu_btn);
-        }
-
-        if allow_expand {
-            let spacer = gtk::Box::builder().hexpand(true).build();
-            row.append(&spacer);
-        }
-        row
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_action_button(
-        &self,
-        review: &GuiTaskReview,
-        node: &TaskReviewNode,
-        key_idx: usize,
-        key_field: &TaskReviewField,
-        label_field: Option<&TaskReviewField>,
-        hide_label: bool,
-        selection_visible: bool,
-    ) -> gtk::Button {
-        let key_text = checked_text(&key_field.text).into_owned();
-        let label_text = label_field
-            .map(|f| checked_text(&f.text).trim().to_string())
-            .unwrap_or_default();
+        overlay.set_overflow(gtk::Overflow::Hidden);
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing(metrics::pane_header::ICON_TO_TITLE_GAP_PX as i32)
+            .hexpand(true)
             .valign(gtk::Align::Center)
+            .css_classes(["minga-review-header-rail-content"])
             .build();
 
-        let key_lbl = gtk::Label::builder()
-            .label(&key_text)
+        let icon = build_header_check_square_icon();
+        content.append(&icon);
+
+        let title = gtk::Label::builder()
+            .label("Review")
             .single_line_mode(true)
             .valign(gtk::Align::Center)
             .css_classes([
-                "minga-text-small",
-                "monospace",
-                role_class_for(key_field, node),
+                "minga-text-emphasis",
+                "minga-semibold",
+                "minga-review-header-title",
             ])
             .build();
-        content.append(&key_lbl);
+        content.append(&title);
 
-        if !hide_label && !label_text.is_empty() {
-            let lbl_role = label_field.map_or("minga-muted", |f| role_class_for(f, node));
-            let text_lbl = gtk::Label::builder()
-                .label(&label_text)
+        if let Some(goal_suffix) = header_goal_suffix(header_node) {
+            let suffix = gtk::Label::builder()
+                .label(&goal_suffix)
+                .xalign(0.0)
                 .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
                 .valign(gtk::Align::Center)
-                .css_classes(["minga-text-small", lbl_role])
+                .css_classes(["minga-text-small", "minga-muted"])
                 .build();
-            content.append(&text_lbl);
+            content.append(&suffix);
         }
 
-        let enabled = field_available(key_field, review.offer, selection_visible);
-        let btn = gtk::Button::builder()
-            .child(&content)
-            .sensitive(enabled)
-            .can_focus(false)
-            .focus_on_click(false)
-            .css_classes(["flat", "minga-review-action-btn"])
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        content.append(&spacer);
+
+        let trailing = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::task_review::PILL_GAP_PX as i32)
+            .valign(gtk::Align::Center)
             .build();
-        btn.set_cursor_from_name(Some("pointer"));
-        let a11y_label = if label_text.is_empty() {
-            key_text.clone()
-        } else {
-            label_text.clone()
-        };
-        btn.update_property(&[
-            gtk::accessible::Property::Label(&a11y_label),
-            gtk::accessible::Property::Description(&format!("Shortcut: {key_text}")),
-        ]);
-        if !label_text.is_empty() {
-            btn.set_tooltip_text(Some(&format!("{label_text} ({key_text})")));
+
+        if !is_empty_review {
+            let pending_count = summary_data.map_or(0, ReviewSummaryData::pending_count);
+            trailing.append(&self.build_overflow_menu(pending_count));
         }
 
-        let sink = self.sink.clone();
-        let window_id = review.window_id;
-        let generation = review.generation;
-        let offer = review.offer;
-        let line = node.line;
-        let field_index = u16::try_from(key_idx).unwrap_or(u16::MAX);
-        btn.connect_clicked(move |_| {
-            sink.action(GuiAction::TaskReviewAction {
-                window_id,
-                generation,
-                command: TaskReviewCommand::Press {
-                    offer,
-                    line,
-                    field_index,
-                },
+        let close_match = find_action("q", action_rows);
+        trailing.append(&self.build_close_pill(review, close_match.as_ref()));
+        content.append(&trailing);
+
+        let underline = gtk::Box::builder()
+            .hexpand(true)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .css_classes(["minga-review-rail-underline"])
+            .build();
+
+        if !focused {
+            let click = gtk::GestureClick::new();
+            let sink = self.sink.clone();
+            click.connect_released(move |_, _, _, _| {
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"task_review_focus".to_vec(),
+                });
             });
-        });
-        btn
+            overlay.add_controller(click);
+        }
+
+        overlay.set_child(Some(&content));
+        overlay.add_overlay(&underline);
+        overlay
     }
 
-    fn build_overflow_menu(
-        &self,
-        review: &GuiTaskReview,
-        primary: &TaskReviewNode,
-        overflow_keys: &[usize],
-        secondary: &[&TaskReviewNode],
-        selection_visible: bool,
-    ) -> gtk::MenuButton {
+    fn build_overflow_menu(&self, pending_count: usize) -> gtk::MenuButton {
         let menu_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::HAIRLINE as i32)
@@ -1308,93 +1529,72 @@ impl TaskReviewSurface {
             .autohide(true)
             .build();
 
-        let append_group = |group: &TaskReviewNode, indices: &[usize]| {
-            for &idx in indices {
-                let key_field = &group.fields[idx];
-                let key_text = checked_text(&key_field.text).into_owned();
-                let label_text = action_label_index(group, idx)
-                    .map(|i| checked_text(&group.fields[i].text).trim().to_string())
-                    .unwrap_or_default();
-
-                let item_box = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(metrics::spacing::MD as i32)
-                    .build();
-                let lbl = gtk::Label::builder()
-                    .label(if label_text.is_empty() {
-                        &key_text
-                    } else {
-                        &label_text
-                    })
-                    .xalign(0.0)
-                    .hexpand(true)
-                    .single_line_mode(true)
-                    .css_classes(["minga-text-body"])
-                    .build();
-                let key_lbl = gtk::Label::builder()
-                    .label(&key_text)
-                    .single_line_mode(true)
-                    .css_classes(["minga-text-small", "monospace", "minga-muted"])
-                    .build();
-                item_box.append(&lbl);
-                item_box.append(&key_lbl);
-
-                let enabled = field_available(key_field, review.offer, selection_visible);
-                let item_btn = gtk::Button::builder()
-                    .child(&item_box)
-                    .sensitive(enabled)
-                    .can_focus(false)
-                    .focus_on_click(false)
-                    .css_classes(["flat", "minga-review-overflow-item"])
-                    .build();
-                item_btn.set_cursor_from_name(Some("pointer"));
-                let a11y = if label_text.is_empty() {
-                    key_text.clone()
-                } else {
-                    format!("{label_text}, {key_text}")
-                };
-                item_btn.update_property(&[gtk::accessible::Property::Label(&a11y)]);
-
-                let sink = self.sink.clone();
-                let window_id = review.window_id;
-                let generation = review.generation;
-                let offer = review.offer;
-                let line = group.line;
-                let field_index = u16::try_from(idx).unwrap_or(u16::MAX);
-                let pop_weak = popover.downgrade();
-                item_btn.connect_clicked(move |_| {
-                    if let Some(pop) = pop_weak.upgrade() {
-                        pop.popdown();
-                    }
-                    sink.action(GuiAction::TaskReviewAction {
-                        window_id,
-                        generation,
-                        command: TaskReviewCommand::Press {
-                            offer,
-                            line,
-                            field_index,
-                        },
-                    });
-                });
-                menu_box.append(&item_btn);
+        let add_cmd_item = |label: &str, cmd: &str, sensitive: bool, destructive: bool| {
+            let lbl = gtk::Label::builder()
+                .label(label)
+                .xalign(0.0)
+                .hexpand(true)
+                .single_line_mode(true)
+                .css_classes(["minga-text-body"])
+                .build();
+            let mut classes = vec!["flat", "minga-review-overflow-item"];
+            if destructive {
+                classes.push("minga-review-overflow-destructive");
             }
+            let btn = gtk::Button::builder()
+                .child(&lbl)
+                .sensitive(sensitive)
+                .can_focus(false)
+                .focus_on_click(false)
+                .css_classes(classes)
+                .build();
+            btn.set_cursor_from_name(Some("pointer"));
+            btn.update_property(&[gtk::accessible::Property::Label(label)]);
+
+            let sink = self.sink.clone();
+            let command = cmd.as_bytes().to_vec();
+            let pop_weak = popover.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(pop) = pop_weak.upgrade() {
+                    pop.popdown();
+                }
+                sink.action(GuiAction::ExecuteCommand {
+                    name: command.clone(),
+                });
+            });
+            menu_box.append(&btn);
         };
 
-        if !overflow_keys.is_empty() {
-            append_group(primary, overflow_keys);
-        }
-        for &sec in secondary {
-            let keys = action_keys(sec);
-            append_group(sec, &keys);
-        }
+        add_cmd_item("Expand all files", "task_review_expand_all", true, false);
+        add_cmd_item(
+            "Collapse settled",
+            "task_review_collapse_settled",
+            true,
+            false,
+        );
+        add_cmd_item(
+            "Open source session",
+            "task_review_conversation",
+            true,
+            false,
+        );
 
-        let ellipsis = gtk::Label::builder()
-            .label("⋯")
-            .single_line_mode(true)
-            .css_classes(["minga-text-small", "minga-muted"])
+        let sep = gtk::Separator::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .css_classes(["minga-review-overflow-sep"])
             .build();
+        menu_box.append(&sep);
+
+        add_cmd_item(
+            &format!("Reject remaining ({pending_count})"),
+            "task_review_reject_all",
+            pending_count > 0,
+            true,
+        );
+
+        let dots = build_overflow_dots_icon();
         let menu_btn = gtk::MenuButton::builder()
-            .child(&ellipsis)
+            .child(&dots)
             .popover(&popover)
             .can_focus(false)
             .focus_on_click(false)
@@ -1404,6 +1604,197 @@ impl TaskReviewSurface {
         menu_btn.set_cursor_from_name(Some("pointer"));
         menu_btn.update_property(&[gtk::accessible::Property::Label("More Review actions")]);
         menu_btn
+    }
+
+    fn build_close_pill(
+        &self,
+        review: &GuiTaskReview,
+        close_match: Option<&ActionMatch>,
+    ) -> gtk::Button {
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let text = gtk::Label::builder()
+            .label("Close")
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-text-small", "minga-medium", "minga-muted"])
+            .build();
+        content.append(&text);
+        content.append(&build_keycap("q"));
+
+        let btn = gtk::Button::builder()
+            .child(&content)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Close (q)")
+            .css_classes(["flat", "minga-review-close-pill"])
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        btn.update_property(&[
+            gtk::accessible::Property::Label("Close"),
+            gtk::accessible::Property::Description("Shortcut: q"),
+        ]);
+
+        let sink = self.sink.clone();
+        let match_info = close_match.map(|m| {
+            (
+                review.window_id,
+                review.generation,
+                review.offer,
+                m.line,
+                m.key_index,
+            )
+        });
+        btn.connect_clicked(move |_| {
+            if let Some((window_id, generation, offer, line, key_idx)) = match_info {
+                let field_index = u16::try_from(key_idx).unwrap_or(u16::MAX);
+                sink.action(GuiAction::TaskReviewAction {
+                    window_id,
+                    generation,
+                    command: TaskReviewCommand::Press {
+                        offer,
+                        line,
+                        field_index,
+                    },
+                });
+            } else {
+                sink.action(GuiAction::ExecuteCommand {
+                    name: b"task_review_close".to_vec(),
+                });
+            }
+        });
+        btn
+    }
+
+    fn build_decision_pill_bar(
+        &self,
+        review: &GuiTaskReview,
+        decision_actions: &[DecisionPillItem],
+        selection_visible: bool,
+        all_settled: bool,
+    ) -> super::tasks_drawer::ActionFlow {
+        let fallback_items;
+        let items: &[DecisionPillItem] = if decision_actions.is_empty() {
+            fallback_items = [
+                DecisionPillItem {
+                    key: "y",
+                    fallback_label: "Keep",
+                    matched: None,
+                },
+                DecisionPillItem {
+                    key: "n",
+                    fallback_label: "Reject",
+                    matched: None,
+                },
+                DecisionPillItem {
+                    key: "=",
+                    fallback_label: "Diff",
+                    matched: None,
+                },
+                DecisionPillItem {
+                    key: "Y",
+                    fallback_label: "Keep all",
+                    matched: None,
+                },
+            ];
+            &fallback_items
+        } else {
+            decision_actions
+        };
+
+        let gap = metrics::task_review::PILL_GAP_PX as i32;
+        let flow = super::tasks_drawer::ActionFlow::new(gap, gap);
+        flow.add_css_class("minga-review-pill-bar");
+        flow.set_hexpand(true);
+
+        for item in items {
+            let pill = self.build_decision_pill(review, item, selection_visible, all_settled);
+            flow.append(&pill);
+        }
+        flow
+    }
+
+    fn build_decision_pill(
+        &self,
+        review: &GuiTaskReview,
+        item: &DecisionPillItem,
+        selection_visible: bool,
+        all_settled: bool,
+    ) -> gtk::Button {
+        let enabled = !all_settled
+            && item
+                .matched
+                .as_ref()
+                .is_some_and(|m| action_match_available(m, review.offer, selection_visible));
+        let display_label = item
+            .matched
+            .as_ref()
+            .map(|m| m.label_text.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(item.fallback_label);
+        let is_diff_active = item.key == "=" && display_label == "Hide diff";
+        let is_keep_highlight = item.key == "y" && enabled;
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let text = gtk::Label::builder()
+            .label(display_label)
+            .single_line_mode(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["minga-text-body", "minga-medium"])
+            .build();
+        content.append(&text);
+        content.append(&build_keycap(item.key));
+
+        let mut classes = vec!["flat", "minga-review-decision-pill"];
+        if is_keep_highlight {
+            classes.push("minga-review-pill-keep");
+        } else if is_diff_active && enabled {
+            classes.push("minga-review-pill-diff-active");
+        }
+
+        let btn = gtk::Button::builder()
+            .child(&content)
+            .sensitive(enabled)
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text(format!("{display_label} ({})", item.key))
+            .css_classes(classes)
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        btn.update_property(&[
+            gtk::accessible::Property::Label(display_label),
+            gtk::accessible::Property::Description(&format!("Shortcut: {}", item.key)),
+        ]);
+
+        if let Some(m) = item.matched.as_ref() {
+            let sink = self.sink.clone();
+            let window_id = review.window_id;
+            let generation = review.generation;
+            let offer = review.offer;
+            let line = m.line;
+            let field_index = u16::try_from(m.key_index).unwrap_or(u16::MAX);
+            btn.connect_clicked(move |_| {
+                sink.action(GuiAction::TaskReviewAction {
+                    window_id,
+                    generation,
+                    command: TaskReviewCommand::Press {
+                        offer,
+                        line,
+                        field_index,
+                    },
+                });
+            });
+        }
+        btn
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1437,23 +1828,198 @@ impl TaskReviewSurface {
             .find(|r| r.node.kind == TaskReviewNodeKind::EmptyAction)
             .map(|r| r.viewport_row);
 
-        for body_row in body_rows {
-            let row_widget = self.build_body_row(
-                review,
-                body_row,
-                closed_groups,
-                section_ids,
-                selected_line,
-                selected_file_id,
-                cursor_viewport_row.or(first_empty_row),
-                selection_visible,
+        for segment in group_body_rows(body_rows) {
+            match segment {
+                BodySegment::DiffBlock(diff_rows) => {
+                    let block = self.build_inline_diff_box(
+                        diff_rows,
+                        focused,
+                        selected_line,
+                        cursor_viewport_row,
+                        source,
+                        window,
+                        roles,
+                    );
+                    self.body_box.append(&block);
+                }
+                BodySegment::Row(body_row) => {
+                    if body_row.node.kind == TaskReviewNodeKind::Space {
+                        let divider = gtk::Box::builder()
+                            .hexpand(true)
+                            .css_classes(["minga-review-space-divider"])
+                            .build();
+                        self.body_box.append(&divider);
+                    } else if body_row.node.kind == TaskReviewNodeKind::Hint {
+                        let hint_text: String = body_row
+                            .node
+                            .fields
+                            .iter()
+                            .map(|f| checked_text(&f.text))
+                            .collect::<Vec<_>>()
+                            .concat();
+                        let trimmed = hint_text.trim();
+                        if !trimmed.is_empty() {
+                            let lbl = gtk::Label::builder()
+                                .label(trimmed)
+                                .xalign(0.0)
+                                .wrap(true)
+                                .wrap_mode(pango::WrapMode::WordChar)
+                                .lines(2)
+                                .ellipsize(pango::EllipsizeMode::End)
+                                .css_classes([
+                                    "minga-text-small",
+                                    "minga-muted",
+                                    "minga-review-hint",
+                                ])
+                                .build();
+                            self.body_box.append(&lbl);
+                        }
+                    } else {
+                        let row_widget = self.build_body_row(
+                            review,
+                            body_row,
+                            closed_groups,
+                            section_ids,
+                            selected_line,
+                            selected_file_id,
+                            cursor_viewport_row.or(first_empty_row),
+                            selection_visible,
+                            focused,
+                            source,
+                            window,
+                            roles,
+                        );
+                        self.body_box.append(&row_widget);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_inline_diff_box(
+        &self,
+        diff_rows: &[BodyRow<'_>],
+        focused: bool,
+        selected_line: Option<u32>,
+        cursor_viewport_row: Option<usize>,
+        source: Option<&ModelSource>,
+        window: Option<&Window>,
+        roles: &RoleColors,
+    ) -> gtk::Box {
+        let frame = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .css_classes(["minga-review-diff-box"])
+            .build();
+        frame.set_overflow(gtk::Overflow::Hidden);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .hexpand(true)
+            .build();
+
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .css_classes(["minga-review-diff-inner"])
+            .build();
+
+        for diff_row in diff_rows {
+            inner.append(&self.build_diff_line_row(
+                diff_row,
                 focused,
+                selected_line,
+                cursor_viewport_row,
                 source,
                 window,
                 roles,
-            );
-            self.body_box.append(&row_widget);
+            ));
         }
+
+        scroller.set_child(Some(&inner));
+        frame.append(&scroller);
+        frame
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_diff_line_row(
+        &self,
+        body_row: &BodyRow<'_>,
+        focused: bool,
+        selected_line: Option<u32>,
+        cursor_viewport_row: Option<usize>,
+        source: Option<&ModelSource>,
+        window: Option<&Window>,
+        roles: &RoleColors,
+    ) -> gtk::Box {
+        let node = body_row.node;
+        let has_added = node
+            .fields
+            .iter()
+            .any(|f| f.role == TaskReviewFieldRole::Added);
+        let has_removed = node
+            .fields
+            .iter()
+            .any(|f| f.role == TaskReviewFieldRole::Removed);
+        let has_hunk = node
+            .fields
+            .iter()
+            .any(|f| f.role == TaskReviewFieldRole::Hunk);
+
+        let mut classes = vec!["minga-review-diff-line"];
+        if has_added {
+            classes.push("minga-review-diff-added");
+        } else if has_removed {
+            classes.push("minga-review-diff-removed");
+        } else if has_hunk {
+            classes.push("minga-review-diff-hunk");
+        }
+
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .hexpand(true)
+            .css_classes(classes)
+            .build();
+
+        let hl_ctx = HighlightContext {
+            body_row,
+            focused,
+            selected_line,
+            cursor_viewport_row,
+            source,
+            window,
+            roles,
+        };
+
+        for field in &node.fields {
+            let raw = checked_text(&field.text);
+            if field.role == TaskReviewFieldRole::Plain && raw.trim().is_empty() {
+                continue;
+            }
+            let role_class = role_class_for(field, node);
+            let mut lbl_classes = vec!["minga-text-small", "monospace", role_class];
+            if field.role == TaskReviewFieldRole::Hunk {
+                lbl_classes.push("minga-medium");
+            }
+            let lbl = gtk::Label::builder()
+                .label(raw.as_ref())
+                .xalign(0.0)
+                .valign(gtk::Align::Center)
+                .single_line_mode(true)
+                .css_classes(lbl_classes)
+                .build();
+            if let Some(attrs) = build_field_highlights(field, raw.as_ref(), 0, &hl_ctx) {
+                lbl.set_attributes(Some(&attrs));
+            }
+            row.append(&lbl);
+        }
+
+        row
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1479,43 +2045,14 @@ impl TaskReviewSurface {
             node.kind == TaskReviewNodeKind::Change && selected_line == Some(node.line);
         let is_selected_empty = node.kind == TaskReviewNodeKind::EmptyAction
             && cursor_viewport_row == Some(body_row.viewport_row);
+        let is_settled_file = node.kind == TaskReviewNodeKind::File && !is_expandable(node);
 
         let mut row_classes = vec!["minga-review-row"];
-        if is_selected_file || is_selected_empty {
+        if is_selected_file || is_selected_change || is_selected_empty {
             row_classes.push("minga-review-row-selected");
-        } else if node.kind == TaskReviewNodeKind::Diff {
-            if node
-                .fields
-                .iter()
-                .any(|f| f.role == TaskReviewFieldRole::Added)
-            {
-                row_classes.push("minga-review-diff-added");
-            } else if node
-                .fields
-                .iter()
-                .any(|f| f.role == TaskReviewFieldRole::Removed)
-            {
-                row_classes.push("minga-review-diff-removed");
-            }
         }
-
-        let lead_pad = if matches!(
-            node.kind,
-            TaskReviewNodeKind::Change | TaskReviewNodeKind::Diff | TaskReviewNodeKind::Summary
-        ) {
-            (metrics::spacing::SECTION - metrics::spacing::XS) as i32
-        } else {
-            (metrics::spacing::LG - metrics::spacing::XS) as i32
-        };
-
-        if matches!(
-            node.kind,
-            TaskReviewNodeKind::Change
-                | TaskReviewNodeKind::Diff
-                | TaskReviewNodeKind::Summary
-                | TaskReviewNodeKind::Outcome
-        ) {
-            row_classes.push("minga-review-row-indented");
+        if node.kind == TaskReviewNodeKind::Change {
+            row_classes.push("minga-review-row-change");
         }
 
         let row = gtk::Box::builder()
@@ -1524,13 +2061,11 @@ impl TaskReviewSurface {
             .hexpand(true)
             .css_classes(row_classes)
             .build();
-        let _ = lead_pad;
 
         if is_selected_file || is_selected_change || is_selected_empty {
             row.update_state(&[gtk::accessible::State::Selected(Some(true))]);
         }
 
-        // Filter out whitespace-only plain fields, connector in Change rows, and action labels in EmptyAction rows (which fold into the key button).
         let field_indices: Vec<usize> = node
             .fields
             .iter()
@@ -1538,6 +2073,11 @@ impl TaskReviewSurface {
             .filter_map(|(idx, field)| {
                 let text = checked_text(&field.text);
                 if field.role == TaskReviewFieldRole::Plain && text.trim().is_empty() {
+                    return None;
+                }
+                if node.kind == TaskReviewNodeKind::Section
+                    && field.role == TaskReviewFieldRole::Meta
+                {
                     return None;
                 }
                 if node.kind == TaskReviewNodeKind::Change
@@ -1553,19 +2093,15 @@ impl TaskReviewSurface {
                 {
                     return None;
                 }
+                if is_settled_file && is_settled_status_text(&text) {
+                    return None;
+                }
                 Some(idx)
             })
             .collect();
 
         if node.kind == TaskReviewNodeKind::Change {
-            let marker = gtk::Label::builder()
-                .label(if is_selected_change { "›" } else { " " })
-                .single_line_mode(true)
-                .valign(gtk::Align::Center)
-                .css_classes(["minga-text-body", "monospace", "minga-review-marker"])
-                .build();
-            marker.set_accessible_role(gtk::AccessibleRole::Presentation);
-            row.append(&marker);
+            row.append(&build_pending_dot());
         }
 
         let path_pos = field_indices
@@ -1602,6 +2138,7 @@ impl TaskReviewSurface {
                 closed_groups,
                 section_ids,
                 selection_visible,
+                is_settled_file,
                 Some(&hl_ctx),
             );
             row.append(&widget);
@@ -1610,12 +2147,37 @@ impl TaskReviewSurface {
         let spacer = gtk::Box::builder().hexpand(true).build();
         row.append(&spacer);
 
-        if !trailing.is_empty() || is_selected_change {
+        let section_count = if node.kind == TaskReviewNodeKind::Section {
+            section_file_count_label(review, node)
+        } else {
+            None
+        };
+        let show_new_badge = node.kind == TaskReviewNodeKind::File && is_new_file(node);
+
+        if section_count.is_some() || show_new_badge || !trailing.is_empty() || is_selected_change {
             let trail_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
                 .valign(gtk::Align::Center)
                 .build();
+            if let Some(count_label) = section_count {
+                let count_lbl = gtk::Label::builder()
+                    .label(&count_label)
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-text-small", "minga-muted"])
+                    .build();
+                trail_box.append(&count_lbl);
+            }
+            if show_new_badge {
+                let new_badge = gtk::Label::builder()
+                    .label("new")
+                    .single_line_mode(true)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["minga-review-file-badge"])
+                    .build();
+                trail_box.append(&new_badge);
+            }
             for &idx in trailing {
                 let widget = self.build_row_field(
                     review,
@@ -1624,6 +2186,7 @@ impl TaskReviewSurface {
                     closed_groups,
                     section_ids,
                     selection_visible,
+                    is_settled_file,
                     Some(&hl_ctx),
                 );
                 trail_box.append(&widget);
@@ -1633,7 +2196,11 @@ impl TaskReviewSurface {
                     .label("current")
                     .single_line_mode(true)
                     .valign(gtk::Align::Center)
-                    .css_classes(["minga-text-small", "minga-review-current-badge"])
+                    .css_classes([
+                        "minga-text-small",
+                        "minga-medium",
+                        "minga-review-current-badge",
+                    ])
                     .build();
                 trail_box.append(&badge);
             }
@@ -1652,9 +2219,15 @@ impl TaskReviewSurface {
         closed_groups: &HashSet<u32>,
         section_ids: &HashSet<&[u8]>,
         selection_visible: bool,
+        settled_file: bool,
         hl: Option<&HighlightContext<'_>>,
     ) -> gtk::Widget {
         let field = &node.fields[index];
+        if node.kind == TaskReviewNodeKind::Section && is_expandable(node) {
+            return self
+                .build_section_toggle(review, node, index, closed_groups, hl)
+                .upcast();
+        }
         let disclosure_idx =
             if node.kind == TaskReviewNodeKind::File && field.role == TaskReviewFieldRole::File {
                 node.fields.iter().position(|f| f.action == ACTION_DISCLOSE)
@@ -1673,16 +2246,26 @@ impl TaskReviewSurface {
                 .spacing(metrics::spacing::XS as i32)
                 .valign(gtk::Align::Center)
                 .build();
-            content.append(&self.build_field_visual(node, index, closed_groups, section_ids, hl));
+            content.append(&self.build_field_visual(
+                review,
+                node,
+                index,
+                closed_groups,
+                section_ids,
+                settled_file,
+                hl,
+            ));
             if node.kind == TaskReviewNodeKind::EmptyAction
                 && is_key_role(field.role)
                 && let Some(label_idx) = action_label_index(node, index)
             {
                 content.append(&self.build_field_visual(
+                    review,
                     node,
                     label_idx,
                     closed_groups,
                     section_ids,
+                    settled_file,
                     hl,
                 ));
             }
@@ -1747,16 +2330,85 @@ impl TaskReviewSurface {
             });
             btn.upcast()
         } else {
-            self.build_field_visual(node, index, closed_groups, section_ids, hl)
+            self.build_field_visual(
+                review,
+                node,
+                index,
+                closed_groups,
+                section_ids,
+                settled_file,
+                hl,
+            )
         }
     }
 
+    fn build_section_toggle(
+        &self,
+        review: &GuiTaskReview,
+        node: &TaskReviewNode,
+        index: usize,
+        closed_groups: &HashSet<u32>,
+        hl: Option<&HighlightContext<'_>>,
+    ) -> gtk::Button {
+        let collapsed = closed_groups.contains(&node.line);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        content.append(&build_chevron(collapsed));
+        content.append(&self.build_plain_field_label(node, &node.fields[index], false, hl));
+
+        let btn = gtk::Button::builder()
+            .child(&content)
+            .can_focus(false)
+            .focus_on_click(false)
+            .css_classes(["flat", "minga-review-row-btn"])
+            .build();
+        btn.set_cursor_from_name(Some("pointer"));
+        let label = checked_text(&node.fields[index].text);
+        let verb = if collapsed { "Expand" } else { "Collapse" };
+        btn.update_property(&[gtk::accessible::Property::Label(&format!("{verb} {label}"))]);
+
+        let sink = self.sink.clone();
+        let action_idx = node.fields.iter().position(|f| f.action != 0);
+        let window_id = review.window_id;
+        let generation = review.generation;
+        let offer = review.offer;
+        let line = node.line;
+        btn.connect_clicked(move |_| {
+            if let Some(idx) = action_idx {
+                let field_index = u16::try_from(idx).unwrap_or(u16::MAX);
+                sink.action(GuiAction::TaskReviewAction {
+                    window_id,
+                    generation,
+                    command: TaskReviewCommand::Press {
+                        offer,
+                        line,
+                        field_index,
+                    },
+                });
+            } else {
+                let cmd: &[u8] = if collapsed {
+                    b"task_review_expand_all"
+                } else {
+                    b"task_review_collapse_settled"
+                };
+                sink.action(GuiAction::ExecuteCommand { name: cmd.to_vec() });
+            }
+        });
+        btn
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build_field_visual(
         &self,
+        review: &GuiTaskReview,
         node: &TaskReviewNode,
         index: usize,
         closed_groups: &HashSet<u32>,
         section_ids: &HashSet<&[u8]>,
+        settled_file: bool,
         hl: Option<&HighlightContext<'_>>,
     ) -> gtk::Widget {
         let field = &node.fields[index];
@@ -1766,14 +2418,26 @@ impl TaskReviewSurface {
             chevron.set_margin_end(metrics::spacing::XS as i32);
             return chevron.upcast();
         }
+        if node.kind == TaskReviewNodeKind::File && field.role == TaskReviewFieldRole::Connector {
+            if section_ids.contains(node.parent_id.as_slice()) && is_expandable(node) {
+                let chevron = build_chevron(true);
+                chevron.set_margin_end(metrics::spacing::XS as i32);
+                return chevron.upcast();
+            }
+            let kind = settled_mark_for_file(review, node);
+            return build_settled_file_mark(kind).upcast();
+        }
         if node.kind == TaskReviewNodeKind::File
-            && field.role == TaskReviewFieldRole::Connector
-            && section_ids.contains(node.parent_id.as_slice())
-            && is_expandable(node)
+            && field.role == TaskReviewFieldRole::Addition
+            && checked_text(&field.text) == "✓ "
         {
-            let chevron = build_chevron(true);
-            chevron.set_margin_end(metrics::spacing::XS as i32);
-            return chevron.upcast();
+            return build_settled_file_mark(SettledMark::Check).upcast();
+        }
+        if node.kind == TaskReviewNodeKind::EmptyAction && is_key_role(field.role) {
+            let key = checked_text(&field.text);
+            let cap = build_keycap(key.as_ref());
+            cap.set_margin_end(metrics::spacing::XS as i32);
+            return cap.upcast();
         }
         if (field.role == TaskReviewFieldRole::Done && node.kind == TaskReviewNodeKind::Task)
             || (field.role == TaskReviewFieldRole::State && node.kind == TaskReviewNodeKind::Task)
@@ -1785,13 +2449,15 @@ impl TaskReviewSurface {
             };
             return build_state_mark(state, MARK_SIZE_PX).upcast();
         }
-        self.build_plain_field_label(node, field, hl).upcast()
+        self.build_plain_field_label(node, field, settled_file, hl)
+            .upcast()
     }
 
     fn build_plain_field_label(
         &self,
         node: &TaskReviewNode,
         field: &TaskReviewField,
+        settled_file: bool,
         hl: Option<&HighlightContext<'_>>,
     ) -> gtk::Label {
         let raw_text = checked_text(&field.text);
@@ -1801,23 +2467,69 @@ impl TaskReviewSurface {
             } else {
                 (raw_text, 0usize)
             }
+        } else if node.kind == TaskReviewNodeKind::EmptyAction
+            && matches!(
+                field.role,
+                TaskReviewFieldRole::Action | TaskReviewFieldRole::PrimaryAction
+            )
+        {
+            let trimmed = raw_text.as_ref().trim();
+            (std::borrow::Cow::Owned(trimmed.to_string()), 0usize)
+        } else if settled_file && field.role == TaskReviewFieldRole::Meta {
+            let trimmed = raw_text.as_ref().trim();
+            let cleaned = if trimmed == "new · 1" || trimmed == "·" {
+                ""
+            } else if let Some(rest) = trimmed.strip_prefix("new · ") {
+                rest
+            } else {
+                raw_text.as_ref()
+            };
+            (std::borrow::Cow::Owned(cleaned.to_string()), 0usize)
+        } else if node.kind == TaskReviewNodeKind::File
+            && is_new_file(node)
+            && field.role == TaskReviewFieldRole::Addition
+            && let Some(suffix) = raw_text.as_ref().strip_prefix("new · ")
+        {
+            (std::borrow::Cow::Owned(suffix.to_string()), 0usize)
         } else {
             (raw_text, 0usize)
         };
-        let step = font_step_for(field, node);
+
+        let is_cleaned_new = (settled_file && field.role == TaskReviewFieldRole::Meta)
+            || (node.kind == TaskReviewNodeKind::File
+                && is_new_file(node)
+                && field.role == TaskReviewFieldRole::Addition);
+        let step = if is_cleaned_new {
+            metrics::TypeStep::Small
+        } else {
+            font_step_for(field, node)
+        };
         let size_class = format!("minga-text-{}", step.name());
-        let role_class = role_class_for(field, node);
+        let role_class = if is_cleaned_new {
+            "minga-muted"
+        } else {
+            role_class_for(field, node)
+        };
 
         let mut classes: Vec<&str> = vec![size_class.as_str(), role_class];
         if node.kind == TaskReviewNodeKind::Outcome && field.role == TaskReviewFieldRole::Done {
             classes.push("minga-review-completion");
         } else {
-            if is_mono_field(field, node) {
+            if is_mono_field(field, node) || is_cleaned_new {
                 classes.push("monospace");
             }
-            if matches!(
+            if node.kind == TaskReviewNodeKind::EmptyAction
+                && matches!(
+                    field.role,
+                    TaskReviewFieldRole::Action | TaskReviewFieldRole::PrimaryAction
+                )
+            {
+                classes.push("minga-medium");
+            } else if matches!(
                 field.role,
-                TaskReviewFieldRole::Title | TaskReviewFieldRole::Section
+                TaskReviewFieldRole::Title
+                    | TaskReviewFieldRole::Section
+                    | TaskReviewFieldRole::File
             ) || is_key_role(field.role)
             {
                 classes.push("minga-semibold");
@@ -1856,6 +2568,519 @@ impl TaskReviewSurface {
 
         lbl
     }
+}
+
+fn build_summary_card(data: &ReviewSummaryData, roles: &RoleColors) -> gtk::Box {
+    let card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(metrics::spacing::SM as i32)
+        .hexpand(true)
+        .css_classes(["minga-review-summary-card"])
+        .build();
+
+    let kicker_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .hexpand(true)
+        .build();
+    kicker_row.append(&build_kicker(data));
+    let k_spacer = gtk::Box::builder().hexpand(true).build();
+    kicker_row.append(&k_spacer);
+    if !data.meta_summary.is_empty() {
+        let meta = gtk::Label::builder()
+            .label(&data.meta_summary)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["minga-text-small", "minga-muted"])
+            .build();
+        kicker_row.append(&meta);
+    }
+    card.append(&kicker_row);
+
+    if !data.title.is_empty() {
+        let title = gtk::Label::builder()
+            .label(&data.title)
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes([
+                "minga-text-emphasis",
+                "minga-semibold",
+                "minga-review-title",
+            ])
+            .build();
+        card.append(&title);
+    }
+
+    if data.total > 0 || data.added_text.is_some() || data.removed_text.is_some() {
+        let stats_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .hexpand(true)
+            .build();
+        if data.total > 0 {
+            let decided_lbl = gtk::Label::builder()
+                .label(format!("{} of {} decided", data.decided(), data.total))
+                .single_line_mode(true)
+                .css_classes(["minga-text-small", "minga-semibold", "minga-review-fg"])
+                .build();
+            let breakdown_lbl = gtk::Label::builder()
+                .label(format!("({} kept · {} rejected)", data.kept, data.rejected))
+                .single_line_mode(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["minga-text-small", "minga-muted"])
+                .build();
+            stats_row.append(&decided_lbl);
+            stats_row.append(&breakdown_lbl);
+        }
+        let s_spacer = gtk::Box::builder().hexpand(true).build();
+        stats_row.append(&s_spacer);
+
+        let diff_counts = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::XS as i32)
+            .build();
+        if let Some(added) = &data.added_text {
+            let add_lbl = gtk::Label::builder()
+                .label(added)
+                .single_line_mode(true)
+                .css_classes([
+                    "minga-text-small",
+                    "minga-medium",
+                    "monospace",
+                    "minga-role-done",
+                ])
+                .build();
+            diff_counts.append(&add_lbl);
+        }
+        if let Some(removed) = &data.removed_text {
+            let rem_lbl = gtk::Label::builder()
+                .label(removed)
+                .single_line_mode(true)
+                .css_classes([
+                    "minga-text-small",
+                    "minga-medium",
+                    "monospace",
+                    "minga-role-failure",
+                ])
+                .build();
+            diff_counts.append(&rem_lbl);
+        }
+        stats_row.append(&diff_counts);
+        card.append(&stats_row);
+    }
+
+    if data.total > 0 {
+        card.append(&build_segmented_progress_bar(
+            data.kept,
+            data.rejected,
+            data.total,
+            roles.clone(),
+        ));
+    }
+
+    card
+}
+
+fn build_kicker(data: &ReviewSummaryData) -> gtk::Box {
+    let box_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .build();
+
+    if data.all_settled() {
+        let label = match data.celebration_word.as_deref() {
+            Some(word) if !word.is_empty() => format!("{word} · All changes reviewed"),
+            _ => "All changes reviewed".to_string(),
+        };
+        box_row.append(&build_checkmark_circle_icon());
+        let lbl = gtk::Label::builder()
+            .label(&label)
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-role-done"])
+            .build();
+        box_row.append(&lbl);
+    } else if let Some(state) = data.state
+        && state != SpineState::Done
+    {
+        box_row.append(&build_state_mark(state, metrics::spacing::MD as i32));
+        let role_class = match state {
+            SpineState::Working => "minga-role-minga",
+            SpineState::NeedsYou => "minga-role-needs_you",
+            SpineState::Waiting | SpineState::Stopped => "minga-role-waiting",
+            SpineState::Failed => "minga-role-failure",
+            SpineState::Done => "minga-role-done",
+        };
+        let lbl = gtk::Label::builder()
+            .label(state.token().word)
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", role_class])
+            .build();
+        box_row.append(&lbl);
+    } else {
+        box_row.append(&build_checkmark_circle_icon());
+        let lbl = gtk::Label::builder()
+            .label("Completed task")
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-semibold", "minga-role-done"])
+            .build();
+        box_row.append(&lbl);
+    }
+    box_row
+}
+
+fn build_keycap(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.5)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .single_line_mode(true)
+        .css_classes(["minga-review-keycap", "monospace"])
+        .build()
+}
+
+fn build_header_check_square_icon() -> gtk::DrawingArea {
+    let size = metrics::pane_header::ICON_SIZE_PX as i32;
+    let area = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-review-header-icon"])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(w) / 14.0, f64::from(h) / 14.0);
+        cr.set_line_width(1.3);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+
+        // Rounded 11x11 square centered in 14x14 box
+        let (x, y, side, r) = (1.5, 1.5, 11.0, 2.5);
+        cr.new_sub_path();
+        cr.arc(x + side - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+        cr.arc(
+            x + side - r,
+            y + side - r,
+            r,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        );
+        cr.arc(
+            x + r,
+            y + side - r,
+            r,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        );
+        cr.arc(
+            x + r,
+            y + r,
+            r,
+            std::f64::consts::PI,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        );
+        cr.close_path();
+        let _ = cr.stroke();
+
+        // Checkmark inside
+        cr.move_to(4.2, 7.2);
+        cr.line_to(6.2, 9.2);
+        cr.line_to(9.8, 5.0);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn build_overflow_dots_icon() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(14)
+        .content_height(14)
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-muted"])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let cy = f64::from(h) / 2.0;
+        let cx = f64::from(w) / 2.0;
+        let r = 1.25;
+        for dx in [-4.0, 0.0, 4.0] {
+            cr.arc(cx + dx, cy, r, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+    });
+    area
+}
+
+fn build_checkmark_circle_icon() -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder()
+        .content_width(12)
+        .content_height(12)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-role-done"])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(w) / 12.0, f64::from(h) / 12.0);
+        cr.arc(6.0, 6.0, 5.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+
+        // Carve checkmark using destination-out so the card background shows crisply
+        cr.set_operator(cairo::Operator::DestOut);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.move_to(3.4, 6.2);
+        cr.line_to(5.2, 8.0);
+        cr.line_to(8.6, 4.2);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
+}
+
+#[derive(Clone, Copy)]
+enum SettledMark {
+    Check,
+    Cross,
+    Minus,
+}
+
+fn settled_mark_for_file(review: &GuiTaskReview, node: &TaskReviewNode) -> SettledMark {
+    let parent_section = review.nodes.iter().find(|n| n.id == node.parent_id);
+    let section_text = parent_section
+        .and_then(|s| {
+            s.fields
+                .iter()
+                .find(|f| f.role == TaskReviewFieldRole::Section)
+        })
+        .map(|f| checked_text(&f.text).into_owned())
+        .unwrap_or_default();
+    if section_text.starts_with("Kept") {
+        SettledMark::Check
+    } else if section_text.starts_with("Rejected") {
+        SettledMark::Cross
+    } else {
+        SettledMark::Minus
+    }
+}
+
+fn build_settled_file_mark(kind: SettledMark) -> gtk::DrawingArea {
+    let role_class = match kind {
+        SettledMark::Check => "minga-role-done",
+        SettledMark::Cross => "minga-role-failure",
+        SettledMark::Minus => "minga-muted",
+    };
+    let area = gtk::DrawingArea::builder()
+        .content_width(12)
+        .content_height(12)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes([role_class])
+        .build();
+    area.set_draw_func(move |widget, cr, w, h| {
+        let rgba = widget.color();
+        let alpha = match kind {
+            SettledMark::Cross => f64::from(rgba.alpha()) * 0.8,
+            _ => f64::from(rgba.alpha()),
+        };
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            alpha,
+        );
+        let _ = cr.save();
+        cr.scale(f64::from(w) / 12.0, f64::from(h) / 12.0);
+        cr.set_line_width(1.5);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_line_join(cairo::LineJoin::Round);
+        match kind {
+            SettledMark::Check => {
+                cr.move_to(2.5, 6.2);
+                cr.line_to(4.8, 8.6);
+                cr.line_to(9.5, 3.6);
+            }
+            SettledMark::Cross => {
+                cr.move_to(3.2, 3.2);
+                cr.line_to(8.8, 8.8);
+                cr.move_to(8.8, 3.2);
+                cr.line_to(3.2, 8.8);
+            }
+            SettledMark::Minus => {
+                cr.move_to(2.8, 6.0);
+                cr.line_to(9.2, 6.0);
+            }
+        }
+        let _ = cr.stroke();
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn build_pending_dot() -> gtk::DrawingArea {
+    let size = metrics::task_review::PENDING_DOT_SIZE_PX as i32;
+    let area = gtk::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .css_classes(["minga-review-pending-dot"])
+        .build();
+    area.set_draw_func(|widget, cr, w, h| {
+        let rgba = widget.color();
+        cr.set_source_rgba(
+            f64::from(rgba.red()),
+            f64::from(rgba.green()),
+            f64::from(rgba.blue()),
+            f64::from(rgba.alpha()),
+        );
+        let r = f64::from(w.min(h)) / 2.0;
+        cr.arc(
+            f64::from(w) / 2.0,
+            f64::from(h) / 2.0,
+            r,
+            0.0,
+            std::f64::consts::TAU,
+        );
+        let _ = cr.fill();
+    });
+    area
+}
+
+fn build_segmented_progress_bar(
+    kept: usize,
+    rejected: usize,
+    total: usize,
+    roles: RoleColors,
+) -> gtk::DrawingArea {
+    let h = metrics::task_review::PROGRESS_BAR_HEIGHT_PX as i32;
+    let area = gtk::DrawingArea::builder()
+        .content_height(h)
+        .hexpand(true)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    area.set_draw_func(move |_widget, cr, width, height| {
+        let w = f64::from(width);
+        let h = f64::from(height);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = h / 2.0;
+        let _ = cr.save();
+
+        // Clip to capsule
+        cr.new_sub_path();
+        cr.arc(
+            w - r,
+            r,
+            r,
+            -std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
+        );
+        cr.arc(
+            r,
+            r,
+            r,
+            std::f64::consts::FRAC_PI_2,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        );
+        cr.close_path();
+        cr.clip();
+
+        // Track fill
+        let border = roles.get(ColorRole::Border);
+        cr.set_source_rgba(
+            f64::from(border.0) / 255.0,
+            f64::from(border.1) / 255.0,
+            f64::from(border.2) / 255.0,
+            0.35,
+        );
+        cr.paint().ok();
+
+        let safe_total = total.max(1) as f64;
+        let min_seg = f64::from(metrics::spacing::HAIRLINE);
+        let mut x = 0.0;
+        if kept > 0 {
+            let seg_w = (w * (kept as f64) / safe_total).max(min_seg);
+            let done = roles.get(ColorRole::Done);
+            cr.set_source_rgba(
+                f64::from(done.0) / 255.0,
+                f64::from(done.1) / 255.0,
+                f64::from(done.2) / 255.0,
+                1.0,
+            );
+            cr.rectangle(x, 0.0, seg_w, h);
+            let _ = cr.fill();
+            x += seg_w + f64::from(metrics::spacing::PIXEL);
+        }
+        if rejected > 0 && x < w {
+            let seg_w = (w * (rejected as f64) / safe_total).max(min_seg).min(w - x);
+            let fail = roles.get(ColorRole::Failure);
+            cr.set_source_rgba(
+                f64::from(fail.0) / 255.0,
+                f64::from(fail.1) / 255.0,
+                f64::from(fail.2) / 255.0,
+                0.75,
+            );
+            cr.rectangle(x, 0.0, seg_w, h);
+            let _ = cr.fill();
+        }
+        let _ = cr.restore();
+    });
+    area
+}
+
+fn section_file_count_label(review: &GuiTaskReview, node: &TaskReviewNode) -> Option<String> {
+    let count = review
+        .nodes
+        .iter()
+        .filter(|n| n.parent_id == node.id && n.kind == TaskReviewNodeKind::File)
+        .count();
+    if count > 0 {
+        return Some(if count == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{count} files")
+        });
+    }
+    node.fields
+        .iter()
+        .find(|f| f.role == TaskReviewFieldRole::Meta)
+        .and_then(|f| {
+            let trimmed = checked_text(&f.text).replace(" / ", "");
+            let trimmed = trimmed.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
 }
 
 struct HighlightContext<'a> {
@@ -1914,13 +3139,19 @@ fn build_field_highlights(
         any = true;
     };
 
+    let surface_bg = ctx.roles.get(ColorRole::Surface);
     if let Some(win) = ctx.window {
         for m in win.search_matches() {
             if usize::from(m.row) == vrow {
+                let amount = if m.is_current != 0 { 0.45 } else { 0.25 };
                 add_col_range(
                     u32::from(m.start_col),
                     u32::from(m.end_col),
-                    ctx.roles.get(ColorRole::NeedsYou),
+                    crate::editor::theme::mix(
+                        surface_bg,
+                        ctx.roles.get(ColorRole::NeedsYou),
+                        amount,
+                    ),
                 );
             }
         }
@@ -1965,7 +3196,11 @@ fn build_field_highlights(
         && (ctx.selected_line != Some(ctx.body_row.node.line) || caret.col > 0)
     {
         let col = u32::from(caret.col);
-        add_col_range(col, col + 1, ctx.roles.get(ColorRole::Focus));
+        add_col_range(
+            col,
+            col + 1,
+            crate::editor::theme::mix(surface_bg, ctx.roles.get(ColorRole::Focus), 0.35),
+        );
     }
 
     any.then_some(attrs)
@@ -1984,9 +3219,174 @@ mod tests {
 
     #[test]
     fn compute_fit_reserves_header_and_horizontal_insets() {
-        assert_eq!(compute_fit(264, 121, 2, 8.0), (30, 3));
-        assert_eq!(compute_fit(264, 119, 2, 8.0), (30, 2));
-        assert_eq!(compute_fit(20, 20, 2, 8.0), (0, 0));
+        assert_eq!(compute_fit(272, 140, 2, 8.0), (30, 3));
+        assert_eq!(compute_fit(272, 139, 2, 8.0), (30, 2));
+        assert_eq!(compute_fit_pinned(272, 260, 176, 8.0), (30, 3));
+        assert_eq!(compute_fit_pinned(20, 20, 176, 8.0), (0, 0));
+    }
+
+    #[test]
+    fn review_summary_data_parses_active_settled_and_state_prefix() {
+        let task_node = TaskReviewNode {
+            id: b"task".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::Task,
+            line: CHROME_FIRST + 3,
+            flags: 0,
+            fields: vec![
+                TaskReviewField {
+                    role: TaskReviewFieldRole::State,
+                    state: 6, // Done
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 2,
+                    text: b"\xE2\x97\x8F ".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Title,
+                    state: 0,
+                    action: 0,
+                    first_byte: 2,
+                    last_byte: 15,
+                    text: b"Fix rate limit".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Done,
+                    state: 0,
+                    action: 0,
+                    first_byte: 15,
+                    last_byte: 21,
+                    text: b"Passt.".to_vec(),
+                },
+            ],
+        };
+        let summary_node = TaskReviewNode {
+            id: b"summary".to_vec(),
+            parent_id: b"task".to_vec(),
+            kind: TaskReviewNodeKind::Summary,
+            line: CHROME_FIRST + 4,
+            flags: 0,
+            fields: vec![
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Meta,
+                    state: 0,
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 0,
+                    text: b"  Done 3 min ago \xC2\xB7 2 files".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Addition,
+                    state: 0,
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 0,
+                    text: b"+40".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Removal,
+                    state: 0,
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 0,
+                    text: b" \xE2\x88\x9212".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Meta,
+                    state: 0,
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 0,
+                    text: b" \xC2\xB7 3 of 4 changes kept".to_vec(),
+                },
+                TaskReviewField {
+                    role: TaskReviewFieldRole::Meta,
+                    state: 0,
+                    action: 0,
+                    first_byte: 0,
+                    last_byte: 0,
+                    text: b" \xC2\xB7 1 rejected".to_vec(),
+                },
+            ],
+        };
+        let data =
+            ReviewSummaryData::from_nodes(Some(&task_node), Some(&summary_node)).expect("summary");
+        assert_eq!(data.state, Some(SpineState::Done));
+        assert_eq!(data.title, "Fix rate limit");
+        assert_eq!(data.celebration_word.as_deref(), Some("Passt."));
+        assert_eq!(data.meta_summary, "3 min ago \u{00B7} 2 files");
+        assert_eq!(data.added_text.as_deref(), Some("+40"));
+        assert_eq!(data.removed_text.as_deref(), Some("\u{2212}12"));
+        assert_eq!((data.kept, data.rejected, data.total), (3, 1, 4));
+        assert_eq!(data.decided(), 4);
+        assert_eq!(data.pending_count(), 0);
+        assert!(data.all_settled());
+        assert!(ReviewSummaryData::from_nodes(None, None).is_none());
+    }
+
+    #[test]
+    fn group_body_rows_groups_contiguous_diff_rows_only() {
+        let file_node = TaskReviewNode {
+            id: b"f".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::File,
+            line: 0,
+            flags: FLAG_EXPANDABLE | FLAG_NEW_FILE,
+            fields: vec![],
+        };
+        let diff_a = TaskReviewNode {
+            id: b"da".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::Diff,
+            line: 1,
+            flags: 0,
+            fields: vec![],
+        };
+        let diff_b = TaskReviewNode {
+            id: b"db".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::Diff,
+            line: 2,
+            flags: 0,
+            fields: vec![],
+        };
+        let change_node = TaskReviewNode {
+            id: b"c".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::Change,
+            line: 3,
+            flags: 0,
+            fields: vec![],
+        };
+        assert!(is_new_file(&file_node));
+        assert!(is_expandable(&file_node));
+        let rows = vec![
+            BodyRow {
+                node: &file_node,
+                logical_text: String::new(),
+                viewport_row: 0,
+            },
+            BodyRow {
+                node: &diff_a,
+                logical_text: String::new(),
+                viewport_row: 1,
+            },
+            BodyRow {
+                node: &diff_b,
+                logical_text: String::new(),
+                viewport_row: 2,
+            },
+            BodyRow {
+                node: &change_node,
+                logical_text: String::new(),
+                viewport_row: 3,
+            },
+        ];
+        let segments = group_body_rows(&rows);
+        assert_eq!(segments.len(), 3);
+        assert!(matches!(segments[0], BodySegment::Row(_)));
+        assert!(matches!(segments[1], BodySegment::DiffBlock(slice) if slice.len() == 2));
+        assert!(matches!(segments[2], BodySegment::Row(_)));
     }
 
     #[test]
