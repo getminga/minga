@@ -1252,7 +1252,9 @@ fn agent_conversation() -> String {
 .minga-agent-speaker-minga {{ font-size: {emphasis}px; font-weight: 600; color: @minga_minga; }}
 .minga-agent-speaker-you:backdrop, .minga-agent-speaker-minga:backdrop {{ color: @minga_text_muted; }}
 .minga-agent-user-text, .minga-agent-prose {{ font-size: {title}px; color: @minga_text; }}
-.minga-agent-user-text, .minga-agent-prose-line {{ line-height: 21px; }}
+.minga-agent-user-text, .minga-agent-prose-line {{ line-height: 21px; color: @minga_text; }}
+.minga-agent-chat:backdrop .minga-agent-prose-line,
+.minga-subagent-peek:backdrop .minga-agent-prose-line {{ color: alpha(@minga_text, 0.82); }}
 .minga-agent-sent-now {{
   margin: {xs}px 0;
   color: @minga_you;
@@ -1562,9 +1564,11 @@ button.minga-agent-queue-hint-btn {{
 button.minga-agent-queue-hint-btn:hover .minga-agent-queue-hint-label {{ color: @minga_text; }}
 button.minga-agent-queue-hint-btn:disabled {{ opacity: 0.45; }}
 .minga-agent-queue-removed-note {{ color: alpha(@minga_text, 0.78); }}
+.minga-agent-queue-removed-text {{ text-decoration-line: line-through; }}
 button.minga-agent-queue-empty-action {{
   min-height: {pitch}px;
-  padding: 0 {lg}px;
+  margin: 0 -{sm}px;
+  padding: 0 {sm}px;
   border-radius: {radius_sm}px;
   background-image: none;
   border: none;
@@ -1580,8 +1584,8 @@ button.minga-agent-queue-empty-action.minga-agent-queue-empty-action-selected {{
 .minga-agent-queue:backdrop .minga-agent-queue-hint-key {{ color: alpha(@minga_focus, 0.72); }}
 
 .minga-agent-help-card {{
-  background-color: alpha({raised_card}, 0.98);
-  border: 1px solid alpha(@minga_border, 0.30);
+  background-color: {raised_card};
+  border: 1px solid alpha(@minga_border, 0.38);
   border-radius: {card_radius}px;
   color: @minga_text;
 }}
@@ -1603,9 +1607,9 @@ button.minga-agent-help-close-btn:hover {{ background-color: alpha(@minga_text, 
 .minga-agent-help-close-ink {{ color: @minga_text_muted; }}
 .minga-agent-help-group-title {{ color: @minga_focus; }}
 .minga-agent-help-card:backdrop .minga-agent-help-group-title {{ color: alpha(@minga_focus, 0.72); }}
-.minga-agent-help-key {{ color: @minga_text; }}
+.minga-agent-help-key {{ color: @minga_focus; }}
 .minga-agent-help-desc {{ color: @minga_text; }}
-.minga-agent-help-card:backdrop .minga-agent-help-key,
+.minga-agent-help-card:backdrop .minga-agent-help-key {{ color: alpha(@minga_focus, 0.72); }}
 .minga-agent-help-card:backdrop .minga-agent-help-desc {{ color: alpha(@minga_text, 0.80); }}
 
 .minga-subagent-peek {{
@@ -1650,11 +1654,12 @@ button.minga-subagent-sibling-btn:hover {{
   background-color: alpha(@minga_surface_bar, 0.65);
 }}
 button.minga-subagent-sibling-btn.minga-subagent-sibling-active {{
-  background-color: @minga_surface_bar;
-  border-bottom: {hairline}px solid @minga_focus;
+  background-color: alpha(@minga_focus, 0.14);
+  border: 1px solid alpha(@minga_focus, 0.35);
 }}
 .minga-subagent-peek:backdrop button.minga-subagent-sibling-btn.minga-subagent-sibling-active {{
-  border-bottom-color: alpha(@minga_focus, 0.55);
+  background-color: alpha(@minga_focus, 0.08);
+  border-color: alpha(@minga_focus, 0.22);
 }}
 button.minga-subagent-section-btn {{
   min-height: 0;
@@ -1673,11 +1678,18 @@ button.minga-subagent-section-btn:hover {{ background-color: alpha(@minga_text, 
   background-color: alpha(@minga_done, 0.12);
   border-left: {hairline}px solid alpha(@minga_done, 0.60);
 }}
+.minga-subagent-result-text {{
+  color: @minga_text;
+  line-height: 19px;
+}}
+.minga-subagent-peek:backdrop .minga-subagent-result-text {{
+  color: alpha(@minga_text, 0.82);
+}}
 .minga-subagent-composer {{
   padding: {md}px;
   border-radius: {radius_sm}px;
   background-color: @minga_surface_bar;
-  border: 1px solid @minga_border;
+  border: 1px solid alpha(@minga_border, 0.45);
 }}
 .minga-subagent-composer.minga-subagent-composer-editing {{
   border-color: @minga_focus;
@@ -1719,9 +1731,10 @@ button.minga-subagent-send-btn:disabled {{
 
 fn task_review() -> String {
     let pitch = metrics::ROW_PITCH;
-    let (hairline, xs, md, lg, section) = (
+    let (hairline, xs, sm, md, lg, section) = (
         spacing::HAIRLINE,
         spacing::XS,
+        spacing::SM,
         spacing::MD,
         spacing::LG,
         spacing::SECTION,
@@ -1747,7 +1760,7 @@ fn task_review() -> String {
   color: @minga_text_muted;
 }}
 .minga-review-focus-bar {{
-  min-height: 1px;
+  min-height: 2px;
   background-color: transparent;
 }}
 .minga-review-focused .minga-review-focus-bar {{
@@ -1758,11 +1771,15 @@ fn task_review() -> String {
 }}
 .minga-review-header {{
   background-color: @minga_surface_raised;
-  border-bottom: 1px solid alpha(@minga_border, 0.55);
 }}
 .minga-review-header:backdrop {{
   background-color: @minga_surface;
-  border-bottom-color: alpha(@minga_border, 0.30);
+}}
+.minga-review-body {{
+  padding: {sm}px 0;
+}}
+.minga-review-body.minga-review-body-empty {{
+  padding: {lg}px {lg}px;
 }}
 .minga-review-header-title-row,
 .minga-review-header-actions-row,
@@ -1920,6 +1937,15 @@ fn tasks_drawer() -> String {
   padding: 0 {lg}px;
   border-bottom: {pixel}px solid alpha(@minga_border, 0.28);
 }}
+.minga-tasks-header.minga-tasks-header-compact {{
+  padding-top: {xs}px;
+  padding-bottom: {xs}px;
+}}
+.minga-tasks-header-hints-flow flowboxchild {{
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+}}
 .minga-tasks-drawer:backdrop .minga-tasks-header {{
   border-bottom-color: alpha(@minga_border, 0.18);
 }}
@@ -2009,13 +2035,17 @@ button.minga-tasks-action-btn {{
 }}
 button.minga-tasks-action-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
 button.minga-tasks-action-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
-.minga-tasks-action-key {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-action-key {{ font-size: {small}px; font-weight: 600; }}
+.minga-tasks-action-key-focus {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-action-key-failure {{ font-size: {small}px; font-weight: 600; color: @minga_failure; }}
+.minga-tasks-action-key.minga-tasks-readable {{ color: @minga_text; }}
 .minga-tasks-action-label {{ font-size: {small}px; color: @minga_text_muted; }}
-.minga-tasks-row-selected .minga-tasks-action-key,
-.minga-tasks-row-unfocused .minga-tasks-action-key,
 .minga-tasks-row-selected .minga-tasks-action-label,
 .minga-tasks-row-unfocused .minga-tasks-action-label {{ color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-action-key,
+.minga-tasks-drawer:backdrop .minga-tasks-action-key-focus,
+.minga-tasks-drawer:backdrop .minga-tasks-action-key-failure,
+.minga-tasks-drawer:backdrop .minga-tasks-action-key.minga-tasks-readable,
 .minga-tasks-drawer:backdrop .minga-tasks-action-label {{ color: @minga_text_muted; }}
 
 .minga-tasks-empty {{ padding: {panel}px {lg}px {lg}px {panel}px; }}
@@ -2024,7 +2054,8 @@ button.minga-tasks-action-btn:active {{ background-color: alpha(@minga_text, 0.1
 .minga-tasks-empty-actions {{ margin-top: {xxl}px; }}
 button.minga-tasks-empty-btn {{
   min-height: {pitch}px;
-  padding: 0 {lg}px 0 {panel}px;
+  margin: 0 -{sm}px;
+  padding: 0 {sm}px;
   border-radius: {radius_sm}px;
   background-color: transparent;
   background-image: none;
@@ -2059,7 +2090,7 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
 
 .minga-tasks-prompt {{
   min-height: {pitch}px;
-  padding: {xs}px {lg}px;
+  padding: {md}px {lg}px;
   border-top: {pixel}px solid alpha(@minga_needs_you, 0.45);
   font-size: {body}px;
   font-weight: 600;

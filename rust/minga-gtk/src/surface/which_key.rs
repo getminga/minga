@@ -1388,7 +1388,7 @@ impl WhichKeyInner {
                     row_box.append(&build_count_widget(count_str.as_ref(), entry.count_tone));
                 }
 
-                if !platform_str.is_empty() {
+                if !platform_str.is_empty() && !platform_str.contains('\u{2318}') {
                     let plat_widget = gtk::Label::builder()
                         .label(platform_str.as_ref())
                         .valign(gtk::Align::Baseline)

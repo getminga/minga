@@ -108,16 +108,17 @@ mod frame_imp {
                         let _ = cr.stroke();
                     }
                     FrameKind::PeekEdge => {
+                        let peek_h = (h - 0.5).max(1.0);
                         let r = f64::from(metrics::radius::MD + metrics::radius::SM)
                             .min(w / 2.0)
-                            .min(h);
-                        peek_shape_path(&cr, 0.5, 0.0, w - 1.0, h - 0.5, r);
+                            .min(peek_h);
+                        peek_shape_path(&cr, 0.5, 0.0, w - 1.0, peek_h, r);
                         set_rgb(&cr, surface, 1.0);
                         let _ = cr.fill_preserve();
                         set_rgb(&cr, text, 0.03 * dim);
                         let _ = cr.fill_preserve();
                         cr.new_path();
-                        peek_border_path(&cr, 0.5, 0.0, w - 1.0, h - 0.5, r);
+                        peek_border_path(&cr, 0.5, 0.0, w - 1.0, peek_h, r);
                         set_rgb(&cr, border, 0.55 * dim);
                         cr.set_line_width(1.0);
                         cr.set_dash(&[4.0, 3.0], 0.0);
@@ -651,7 +652,7 @@ impl AgentQueueView {
 
         if extra_count > 0 {
             let peek_frame = self.make_frame(FrameKind::PeekEdge);
-            peek_frame.set_height_request(5);
+            peek_frame.set_height_request(7);
             peek_frame.set_margin_start((metrics::spacing::XL + metrics::spacing::HAIRLINE) as i32);
             peek_frame.set_margin_end((metrics::spacing::XL + metrics::spacing::HAIRLINE) as i32);
             peek_frame.add_css_class("minga-agent-queue-peek");
@@ -1154,7 +1155,11 @@ impl AgentQueueView {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["minga-text-body", "minga-muted"])
+            .css_classes([
+                "minga-text-body",
+                "minga-muted",
+                "minga-agent-queue-removed-text",
+            ])
             .build();
         preview_lbl.set_markup(&format!("<span strikethrough=\"true\">{escaped}</span>"));
         strip.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -1383,33 +1388,25 @@ pub(crate) fn build_queue_icon(icon: QueueIcon, box_px: i32, classes: &[&str]) -
                 let _ = cr.stroke();
             }
             QueueIcon::Paperclip => {
-                cr.set_line_width(1.45);
-                cr.move_to(10.0, 5.386);
-                cr.line_to(6.293, 9.093);
+                cr.set_line_width(1.3);
+                cr.move_to(9.6, 6.6);
+                cr.line_to(6.0, 10.2);
                 cr.arc_negative(
-                    7.0,
-                    9.8,
-                    1.0,
+                    7.061,
+                    11.261,
+                    1.5,
                     std::f64::consts::FRAC_PI_4 * 5.0,
                     std::f64::consts::FRAC_PI_4,
                 );
-                cr.line_to(11.414, 6.8);
+                cr.line_to(12.621, 7.821);
                 cr.arc_negative(
-                    10.0,
-                    5.386,
-                    2.0,
+                    10.359,
+                    5.559,
+                    3.2,
                     std::f64::consts::FRAC_PI_4,
                     std::f64::consts::FRAC_PI_4 * 5.0,
                 );
-                cr.line_to(4.879, 7.679);
-                cr.arc_negative(
-                    7.0,
-                    9.8,
-                    3.0,
-                    std::f64::consts::FRAC_PI_4 * 5.0,
-                    std::f64::consts::FRAC_PI_4,
-                );
-                cr.line_to(11.221, 9.821);
+                cr.line_to(3.7, 7.7);
                 let _ = cr.stroke();
             }
             QueueIcon::ArrowUp => {

@@ -207,6 +207,14 @@ fn font_step_for(field: &TaskReviewField, node: &TaskReviewNode) -> metrics::Typ
     if node.kind == TaskReviewNodeKind::Outcome && field.role == TaskReviewFieldRole::Done {
         return metrics::TypeStep::Completion;
     }
+    if node.kind == TaskReviewNodeKind::EmptyAction
+        && matches!(
+            field.role,
+            TaskReviewFieldRole::Action | TaskReviewFieldRole::PrimaryAction
+        )
+    {
+        return metrics::TypeStep::Body;
+    }
     if matches!(
         node.kind,
         TaskReviewNodeKind::Task | TaskReviewNodeKind::Outcome
@@ -242,10 +250,16 @@ fn role_class_for(field: &TaskReviewField, node: &TaskReviewNode) -> &'static st
         TaskReviewFieldRole::Key
         | TaskReviewFieldRole::PrimaryKey
         | TaskReviewFieldRole::PrimaryAction => "minga-review-key",
+        TaskReviewFieldRole::Action => {
+            if node.kind == TaskReviewNodeKind::EmptyAction {
+                "minga-review-fg"
+            } else {
+                "minga-muted"
+            }
+        }
         TaskReviewFieldRole::Meta
         | TaskReviewFieldRole::Connector
-        | TaskReviewFieldRole::Position
-        | TaskReviewFieldRole::Action => "minga-muted",
+        | TaskReviewFieldRole::Position => "minga-muted",
         TaskReviewFieldRole::Section => "minga-review-section",
         TaskReviewFieldRole::Title => "minga-review-title",
         TaskReviewFieldRole::State => match SpineState::from_wire(field.state) {
@@ -495,8 +509,8 @@ impl TaskReviewSurface {
             .build();
         body_box.set_overflow(gtk::Overflow::Hidden);
 
-        pane_box.append(&focus_bar);
         pane_box.append(&header_box);
+        pane_box.append(&focus_bar);
         pane_box.append(&body_box);
 
         let frame = TaskReviewFrame::new(&pane_box.clone().upcast());
@@ -789,8 +803,12 @@ impl Surface for TaskReviewSurface {
             .nodes
             .iter()
             .any(|n| n.kind == TaskReviewNodeKind::EmptyAction);
+        let inline_header = has_empty_action
+            || (titles.len() == 1
+                && action_rows.len() == 1
+                && action_keys(action_rows[0]).len() <= 2);
         let header_rows = titles.len()
-            + if action_rows.is_empty() || has_empty_action {
+            + if action_rows.is_empty() || inline_header {
                 0
             } else {
                 1
@@ -866,7 +884,7 @@ impl Surface for TaskReviewSurface {
             review,
             &titles,
             &action_rows,
-            has_empty_action,
+            inline_header,
             selection_visible,
             pane_w,
         );
@@ -1405,6 +1423,19 @@ impl TaskReviewSurface {
         roles: &RoleColors,
     ) {
         clear_box(&self.body_box);
+        if body_rows
+            .iter()
+            .any(|r| r.node.kind == TaskReviewNodeKind::EmptyAction)
+        {
+            self.body_box.add_css_class("minga-review-body-empty");
+        } else {
+            self.body_box.remove_css_class("minga-review-body-empty");
+        }
+
+        let first_empty_row = body_rows
+            .iter()
+            .find(|r| r.node.kind == TaskReviewNodeKind::EmptyAction)
+            .map(|r| r.viewport_row);
 
         for body_row in body_rows {
             let row_widget = self.build_body_row(
@@ -1414,7 +1445,7 @@ impl TaskReviewSurface {
                 section_ids,
                 selected_line,
                 selected_file_id,
-                cursor_viewport_row,
+                cursor_viewport_row.or(first_empty_row),
                 selection_visible,
                 focused,
                 source,
@@ -1479,7 +1510,10 @@ impl TaskReviewSurface {
 
         if matches!(
             node.kind,
-            TaskReviewNodeKind::Change | TaskReviewNodeKind::Diff | TaskReviewNodeKind::Summary
+            TaskReviewNodeKind::Change
+                | TaskReviewNodeKind::Diff
+                | TaskReviewNodeKind::Summary
+                | TaskReviewNodeKind::Outcome
         ) {
             row_classes.push("minga-review-row-indented");
         }
@@ -1735,6 +1769,7 @@ impl TaskReviewSurface {
         if node.kind == TaskReviewNodeKind::File
             && field.role == TaskReviewFieldRole::Connector
             && section_ids.contains(node.parent_id.as_slice())
+            && is_expandable(node)
         {
             let chevron = build_chevron(true);
             chevron.set_margin_end(metrics::spacing::XS as i32);
@@ -1759,7 +1794,16 @@ impl TaskReviewSurface {
         field: &TaskReviewField,
         hl: Option<&HighlightContext<'_>>,
     ) -> gtk::Label {
-        let text = checked_text(&field.text);
+        let raw_text = checked_text(&field.text);
+        let (text, stripped_bytes) = if node.kind == TaskReviewNodeKind::Outcome {
+            if let Some(stripped) = raw_text.as_ref().strip_prefix("  ") {
+                (std::borrow::Cow::Borrowed(stripped), 2usize)
+            } else {
+                (raw_text, 0usize)
+            }
+        } else {
+            (raw_text, 0usize)
+        };
         let step = font_step_for(field, node);
         let size_class = format!("minga-text-{}", step.name());
         let role_class = role_class_for(field, node);
@@ -1805,7 +1849,7 @@ impl TaskReviewSurface {
             .build();
 
         if let Some(ctx) = hl
-            && let Some(attrs) = build_field_highlights(field, text.as_ref(), ctx)
+            && let Some(attrs) = build_field_highlights(field, text.as_ref(), stripped_bytes, ctx)
         {
             lbl.set_attributes(Some(&attrs));
         }
@@ -1827,9 +1871,10 @@ struct HighlightContext<'a> {
 fn build_field_highlights(
     field: &TaskReviewField,
     field_text: &str,
+    stripped_bytes: usize,
     ctx: &HighlightContext<'_>,
 ) -> Option<pango::AttrList> {
-    let f_start = field.first_byte as usize;
+    let f_start = (field.first_byte as usize).saturating_add(stripped_bytes);
     let f_end = field.last_byte as usize;
     if f_end <= f_start {
         return None;
@@ -2083,5 +2128,84 @@ mod tests {
         let (rows, _) = resolve_body_rows(&review, None, &HashSet::from([0]), 10);
         let lines: Vec<u32> = rows.iter().map(|r| r.node.line).collect();
         assert_eq!(lines, vec![0, 3]);
+    }
+
+    #[test]
+    fn outcome_stripped_prefix_keeps_search_highlight_aligned() {
+        let mut neutral = minga_reference::bugs::text_window(
+            1,
+            1,
+            minga_reference::state::StoreMode::Windowed,
+            &["  Kept 3 · Rejected 1"],
+        );
+        neutral.search_matches = vec![minga_wire::generated::messages::SearchMatch {
+            row: 0,
+            start_col: 2,
+            end_col: 6,
+            is_current: 0,
+        }];
+        let frame = minga_reference::frame::Frame::committed(
+            1,
+            1,
+            0,
+            vec![
+                minga_reference::build::theme(1),
+                minga_reference::generate::full_window(&neutral),
+            ],
+        );
+        let minga_reference::FrameEnd::Commit(commit) = frame.end() else {
+            panic!("not committed: {:?}", frame.end());
+        };
+        let mut model = minga_model::Model::new();
+        let _ = model.apply(&minga_model::Frame {
+            begin: frame.begin(),
+            commands: frame.commands(),
+            end: minga_model::FrameEnd::Commit(commit),
+        });
+        let win = model.committed().window(1).expect("committed window");
+
+        let field = TaskReviewField {
+            role: TaskReviewFieldRole::Addition,
+            action: 0,
+            state: 0,
+            first_byte: 0,
+            last_byte: 8,
+            text: b"  Kept 3".to_vec(),
+        };
+        let outcome_node = TaskReviewNode {
+            id: b"outcome:tally".to_vec(),
+            parent_id: vec![],
+            kind: TaskReviewNodeKind::Outcome,
+            line: 0,
+            flags: 0,
+            fields: vec![field.clone()],
+        };
+        let body_row = BodyRow {
+            node: &outcome_node,
+            viewport_row: 0,
+            logical_text: "  Kept 3 · Rejected 1".to_string(),
+        };
+        let roles = RoleColors::default();
+        let ctx = HighlightContext {
+            body_row: &body_row,
+            focused: true,
+            selected_line: None,
+            cursor_viewport_row: None,
+            source: None,
+            window: Some(win),
+            roles: &roles,
+        };
+
+        let attrs = build_field_highlights(&field, "Kept 3", 2, &ctx)
+            .expect("search highlight attributes should exist");
+        let mut ranges = Vec::new();
+        for slice in attrs.iterator() {
+            for attr in slice {
+                if attr.type_() == pango::AttrType::Background {
+                    ranges.push((attr.start_index(), attr.end_index()));
+                }
+            }
+        }
+        assert_eq!(ranges, vec![(0, 4)]);
     }
 }

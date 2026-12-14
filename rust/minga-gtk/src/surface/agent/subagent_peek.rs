@@ -2,7 +2,7 @@
 //!
 //! Renders an active child subagent alongside the parent conversation at `pane.peek_rect`, reusing `TranscriptView`, `build_state_mark`, and `build_chevron`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -32,7 +32,7 @@ const FLAG_SENDING: u8 = 0x08;
 const FLAG_HAS_RESULT: u8 = 0x10;
 
 const DETAIL_MIN_HEIGHT_PX: i32 = 44;
-const DETAIL_MAX_HEIGHT_PX: i32 = 120;
+const DETAIL_MAX_HEIGHT_PX: i32 = 180;
 const DRAFT_MAX_HEIGHT_PX: i32 = 80;
 const DRAFT_LINE_PAD_PX: i32 = 8;
 
@@ -337,13 +337,25 @@ impl SubagentPeekSurface {
             .build();
         body_box.append(&brief_box);
 
+        let so_far_chevron_slot = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .valign(gtk::Align::Center)
+            .build();
+        so_far_chevron_slot.append(&build_chevron(false));
         let so_far_lbl = gtk::Label::builder()
             .label("So far")
             .xalign(0.0)
             .css_classes(["minga-text-body", "minga-semibold"])
             .build();
+        let so_far_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .valign(gtk::Align::Center)
+            .build();
+        so_far_content.append(&so_far_chevron_slot);
+        so_far_content.append(&so_far_lbl);
         let so_far_btn = gtk::Button::builder()
-            .child(&so_far_lbl)
+            .child(&so_far_content)
             .halign(gtk::Align::Start)
             .focus_on_click(false)
             .can_focus(false)
@@ -355,7 +367,20 @@ impl SubagentPeekSurface {
 
         let transcript = TranscriptView::new(sink.clone());
         transcript.set_compact(true);
-        body_box.append(&transcript.widget());
+        let transcript_widget = transcript.widget();
+        {
+            let so_far_open = Rc::new(Cell::new(true));
+            let slot = so_far_chevron_slot.clone();
+            let widget = transcript_widget.clone();
+            so_far_btn.connect_clicked(move |_| {
+                let next = !so_far_open.get();
+                so_far_open.set(next);
+                clear_box(&slot);
+                slot.append(&build_chevron(!next));
+                widget.set_visible(next);
+            });
+        }
+        body_box.append(&transcript_widget);
 
         let result_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -627,12 +652,7 @@ impl SubagentPeekSurface {
             .css_classes(["minga-subagent-close-btn"])
             .build();
         if inspecting {
-            let lbl = gtk::Label::builder()
-                .label("q Close")
-                .single_line_mode(true)
-                .css_classes(["minga-text-small", "monospace"])
-                .build();
-            close_btn.set_child(Some(&lbl));
+            close_btn.set_child(Some(&build_hint_pair("q", "Close")));
         } else {
             close_btn.set_child(Some(&build_queue_icon(
                 QueueIcon::Xmark,
@@ -679,13 +699,8 @@ impl SubagentPeekSurface {
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::LG as i32)
                 .build();
-            for hint in ["]] Next", "[[ Prev"] {
-                let lbl = gtk::Label::builder()
-                    .label(hint)
-                    .single_line_mode(true)
-                    .css_classes(["minga-text-small", "monospace", "minga-muted"])
-                    .build();
-                nav_box.append(&lbl);
+            for (key, label) in [("]]", "Next"), ("[[", "Prev")] {
+                nav_box.append(&build_hint_pair(key, label));
             }
             status_row.append(&nav_box);
         }
@@ -775,7 +790,12 @@ impl SubagentPeekSurface {
             let za_lbl = gtk::Label::builder()
                 .label("za")
                 .single_line_mode(true)
-                .css_classes(["minga-text-small", "monospace", "minga-muted"])
+                .css_classes([
+                    "minga-text-small",
+                    "monospace",
+                    "minga-semibold",
+                    "minga-subagent-accent-ink",
+                ])
                 .build();
             brief_content.append(&za_lbl);
         }
@@ -806,8 +826,9 @@ impl SubagentPeekSurface {
         }
         self.brief_box.append(&brief_btn);
         if flags.brief_open {
-            self.brief_box
-                .append(&build_detail_scroller(&checked_text(&pane.brief), false));
+            let brief_scroller = build_detail_scroller(&checked_text(&pane.brief), false);
+            brief_scroller.set_margin_start(metrics::spacing::XL as i32);
+            self.brief_box.append(&brief_scroller);
         }
 
         // Result
@@ -827,6 +848,7 @@ impl SubagentPeekSurface {
                 .hexpand(true)
                 .css_classes(["minga-subagent-result-card"])
                 .build();
+            card.set_margin_start(metrics::spacing::XL as i32);
             card.append(&build_detail_scroller(&checked_text(&pane.result), true));
             self.result_box.append(&card);
             self.result_box.set_visible(true);
@@ -1004,12 +1026,7 @@ impl SubagentPeekSurface {
             }
             footer.append(&send_btn);
 
-            let hint_lbl = gtk::Label::builder()
-                .label("Esc \u{00b7} inspect")
-                .single_line_mode(true)
-                .css_classes(["minga-text-small", "monospace", "minga-muted"])
-                .build();
-            footer.append(&hint_lbl);
+            footer.append(&build_hint_pair("Esc", "\u{00b7} inspect"));
             self.composer_box.append(&footer);
         }
     }
@@ -1038,7 +1055,40 @@ impl Surface for SubagentPeekSurface {
     }
 }
 
+fn build_hint_pair(key: &str, label: &str) -> gtk::Box {
+    let pair = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    let key_lbl = gtk::Label::builder()
+        .label(key)
+        .single_line_mode(true)
+        .css_classes([
+            "minga-text-small",
+            "monospace",
+            "minga-semibold",
+            "minga-subagent-accent-ink",
+        ])
+        .build();
+    pair.append(&key_lbl);
+    if !label.is_empty() {
+        let text_lbl = gtk::Label::builder()
+            .label(label)
+            .single_line_mode(true)
+            .css_classes(["minga-text-small", "minga-muted"])
+            .build();
+        pair.append(&text_lbl);
+    }
+    pair
+}
+
 fn build_detail_scroller(text: &str, padded: bool) -> gtk::ScrolledWindow {
+    let classes = if padded {
+        ["minga-text-emphasis", "minga-subagent-result-text"]
+    } else {
+        ["minga-text-small", "minga-subagent-secondary"]
+    };
     let lbl = gtk::Label::builder()
         .label(text)
         .xalign(0.0)
@@ -1047,13 +1097,15 @@ fn build_detail_scroller(text: &str, padded: bool) -> gtk::ScrolledWindow {
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
         .selectable(true)
-        .css_classes(["minga-text-small", "minga-subagent-secondary"])
+        .css_classes(classes)
         .build();
     if padded {
-        lbl.set_margin_top(metrics::spacing::SM as i32);
-        lbl.set_margin_bottom(metrics::spacing::SM as i32);
-        lbl.set_margin_start(metrics::spacing::MD as i32);
-        lbl.set_margin_end(metrics::spacing::MD as i32);
+        let h_pad = (metrics::spacing::LG + metrics::spacing::HAIRLINE) as i32;
+        let v_pad = metrics::spacing::MD as i32;
+        lbl.set_margin_top(v_pad);
+        lbl.set_margin_bottom(v_pad);
+        lbl.set_margin_start(h_pad);
+        lbl.set_margin_end(h_pad);
     }
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
