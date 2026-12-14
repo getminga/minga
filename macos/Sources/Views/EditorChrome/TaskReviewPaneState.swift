@@ -161,9 +161,13 @@ public struct TaskReviewFit: Equatable, Sendable {
     public let columns: UInt16
     public let rows: UInt16
 
-    public init(size: CGSize, headerRows: Int, columnWidth: CGFloat) {
-        let bodyHeight = size.height - CGFloat(headerRows) * Self.rowPitch
-        rows = UInt16(clamping: Int(floor(max(0, bodyHeight) / Self.rowPitch)))
+    public init(size: CGSize, pinnedHeight: CGFloat, columnWidth: CGFloat) {
+        let bodyHeight = max(0, size.height - pinnedHeight)
+        rows = UInt16(clamping: Int(floor(bodyHeight / Self.rowPitch)))
         columns = UInt16(clamping: Int(floor(max(0, size.width - 2 * Spacing.xl) / max(columnWidth, 1))))
+    }
+
+    public init(size: CGSize, headerRows: Int, columnWidth: CGFloat) {
+        self.init(size: size, pinnedHeight: CGFloat(headerRows) * Self.rowPitch, columnWidth: columnWidth)
     }
 }

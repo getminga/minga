@@ -1477,4 +1477,77 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
              " · SPC a r"
            ]
   end
+
+  test "j/k step through selectable tree rows, C/E collapse settled and expand all, and N confirms reject remaining",
+       %{state: state, buffer: buffer} do
+    change(buffer, @first, "one")
+    change(buffer, @both, "two")
+    {opened, review, _win, _view} = open_review(state)
+
+    {_task_review, {_buf, win_id, _, _, _}, _ver, view, _source} =
+      SessionState.get_feature_state(opened.workspace, :builtin, :task_review)
+
+    first_file_line = Enum.find(view.nodes, &(&1.kind == :file)).line
+    change_lines = for %{kind: :change, line: l} <- view.nodes, do: l
+    assert [c1, c2] = change_lines
+
+    stepped_up = TaskReviewWorkflow.step_row(opened, :previous)
+    assert Buffer.cursor(review) == {first_file_line, 0}
+
+    refute elem(SessionState.get_feature_state(stepped_up.workspace, :builtin, :task_review), 0).selected
+
+    stepped_down = TaskReviewWorkflow.step_row(stepped_up, :next)
+    assert Buffer.cursor(review) == {c1, 0}
+
+    assert elem(SessionState.get_feature_state(stepped_down.workspace, :builtin, :task_review), 0).selected
+
+    stepped_down2 = TaskReviewWorkflow.step_row(stepped_down, :next)
+    assert Buffer.cursor(review) == {c2, 0}
+
+    {_rev2, _, _, view2, _} =
+      SessionState.get_feature_state(stepped_down2.workspace, :builtin, :task_review)
+
+    kept =
+      stepped_down2
+      |> TaskReviewWorkflow.decide_presented(
+        win_id,
+        view2.generation,
+        view2.offer,
+        :task_review_keep
+      )
+      |> finish(:decide)
+      |> settle()
+
+    collapsed = TaskReviewWorkflow.collapse_settled(kept)
+    {:ok, col_win} = Windows.fetch(collapsed.workspace.windows, win_id)
+
+    {_rev, _, _, kept_view, _} =
+      SessionState.get_feature_state(collapsed.workspace, :builtin, :task_review)
+
+    kept_section = kept_view.groups[{:section, :kept}]
+    assert MingaEditor.FoldMap.fold_start?(col_win.fold_map, kept_section.start_line)
+
+    expanded = TaskReviewWorkflow.expand_all(collapsed)
+    {:ok, exp_win} = Windows.fetch(expanded.workspace.windows, win_id)
+    refute MingaEditor.FoldMap.fold_start?(exp_win.fold_map, kept_section.start_line)
+
+    prompted = TaskReviewWorkflow.confirm_reject_all(expanded)
+    assert PromptUI.open?(prompted)
+    %{shell_runtime: %{state: %{modal: {:prompt, %{prompt_ui: prompt}}}}} = prompted
+    assert prompt.label =~ "Reject remaining"
+
+    rejected =
+      prompted
+      |> GuiActionHandler.dispatch(%MingaEditor.Target{
+        surface: :command_completion,
+        intent: :accept,
+        generation: prompt.generation,
+        item_id: "Yes"
+      })
+      |> finish(:decide)
+      |> settle()
+
+    {final_review, _} = TaskReviewWorkflow.focused(rejected)
+    assert final_review.pending == []
+  end
 end

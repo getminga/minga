@@ -13,7 +13,9 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
   @chrome_first 0xFFFFFFF0
 
-  @type group_id :: {:file, :unreviewed | :kept | :rejected | :unavailable | :outcome, Path.t()}
+  @type group_id ::
+          {:file, :unreviewed | :kept | :rejected | :unavailable | :outcome, Path.t()}
+          | {:section, :kept | :rejected}
   @type node_id :: tuple()
   @type action :: {:select, TaskReview.key()} | {:disclose, group_id()} | {:command, atom()}
   @type targets :: %{
@@ -100,8 +102,9 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
           offer: non_neg_integer() | nil
         }
 
-  @spec build(TaskReview.t()) :: t()
-  def build(%TaskReview{} = review) do
+  @spec build(TaskReview.t(), keyword()) :: t()
+  def build(%TaskReview{} = review, opts \\ []) do
+    pin_summary? = Keyword.get(opts, :pin_summary?, false)
     pending_files = Enum.chunk_by(review.pending, &elem(&1, 1))
     paths = inventory(review, pending_files)
     outcomes = decisions(review.decisions)
@@ -117,30 +120,34 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
         [{"*minga-review*", :title}, {" · SPC a r", :meta}]
       end
 
-    chrome_rows = [
-      tag(
-        {:header},
-        nil,
-        :header,
-        {header_fields, false, :header}
-      )
-      | shortcuts(review)
-    ]
+    task_chrome = task_rows(review, paths)
+
+    chrome_rows =
+      [
+        tag(
+          {:header},
+          nil,
+          :header,
+          {header_fields, false, :header}
+        )
+        | shortcuts(review)
+      ] ++ if(pin_summary?, do: task_chrome, else: [])
 
     {_chrome_text, {_, _, _, _, _, chrome_nodes}} =
       Enum.map_reduce(chrome_rows, {@chrome_first, 0, [], %{}, %{}, []}, &emit_row/2)
 
     chrome_nodes = Enum.reverse(chrome_nodes)
 
-    rows =
+    body_rows =
       List.flatten([
-        task_rows(review, paths),
+        if(pin_summary?, do: [], else: task_chrome),
         tag_rows({:outcome}, nil, :outcome, outcome(review, outcomes)),
         pending_rows(review, pending_files),
         unavailable_rows(review),
-        decision_rows(review, outcomes),
-        tag_rows({:hint}, nil, :hint, in_file_hints(review))
+        decision_rows(review, outcomes)
       ])
+
+    rows = if pin_summary?, do: drop_leading_blank(body_rows), else: body_rows
 
     {text, {_line, cursor, spans, targets, bands, nodes}} =
       Enum.map_reduce(rows, {0, 0, [], %{}, %{}, []}, &emit_row/2)
@@ -222,6 +229,15 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
   defp index_nodes(nodes) do
     {groups, changes, _group} =
       Enum.reduce(nodes, {%{}, %{}, nil}, fn
+        %{kind: :section, id: {:section, section} = id, line: line}, {groups, changes, _}
+        when section in [:kept, :rejected] ->
+          {groups, changes, {id, line}}
+
+        %{kind: :file, parent: {:section, section} = id, line: line},
+        {groups, changes, {id, first} = group}
+        when section in [:kept, :rejected] ->
+          {Map.put(groups, id, FoldRange.new!(first, line)), changes, group}
+
         %{kind: :file, id: {:file, :unreviewed, _} = id, line: line}, {groups, changes, _} ->
           {groups, changes, {id, line}}
 
@@ -347,11 +363,25 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
     ]
   end
 
+  @spec drop_leading_blank([row()]) :: [row()]
+  defp drop_leading_blank([{[], _, nil} | rest]), do: drop_leading_blank(rest)
+  defp drop_leading_blank(rows), do: rows
+
   @spec progress(TaskReview.t()) :: [part()]
   defp progress(review) do
     {kept, rejected} = decisions(review.decisions)
     total = length(review.pending) + kept + rejected
-    if total > 0, do: [{" · #{kept} of #{total} changes kept", :meta}], else: []
+
+    cond do
+      total == 0 ->
+        []
+
+      rejected > 0 ->
+        [{" · #{kept} of #{total} changes kept", :meta}, {" · #{rejected} rejected", :meta}]
+
+      true ->
+        [{" · #{kept} of #{total} changes kept", :meta}]
+    end
   end
 
   @spec age(non_neg_integer()) :: String.t()
@@ -505,19 +535,6 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
     quickfix = {":Minga review", "Quickfix", :key, :task_review_quickfix, false}
     [decisions ++ next ++ locations, previous ++ [talk, quickfix]]
-  end
-
-  @spec in_file_hints(TaskReview.t()) :: [row()]
-  defp in_file_hints(%TaskReview{pending: []}), do: []
-
-  defp in_file_hints(%TaskReview{}) do
-    [
-      blank(),
-      row("In a file: ]h next change", :meta),
-      row("SPC a y keep", :meta),
-      row("SPC a d reject", :meta),
-      row(":copen reopens quickfix", :meta)
-    ]
   end
 
   @spec close_shortcut() :: shortcut()
@@ -702,10 +719,18 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
 
   defp decision_rows(%TaskReview{pending: [], unavailable: []} = review, {kept, _}) do
     outcomes =
-      Enum.flat_map(review.decisions, fn {path, kept, rejected, _} ->
+      Enum.flat_map(review.decisions, fn {path, kept, rejected,
+                                          {kept_lines, {known, rej_added, rej_removed}}} ->
         {mark, role} = if kept > 0, do: {"✓ ", :addition}, else: {"– ", :meta}
+        totals = outcome_line_totals(kept, rejected, kept_lines, known, rej_added, rej_removed)
 
-        file_header_rows(mark, path, review.root, [{file_outcome(kept, rejected), role}], role)
+        file_header_rows(
+          mark,
+          path,
+          review.root,
+          [{file_outcome(kept, rejected), role} | totals],
+          role
+        )
         |> Enum.map(&tag({:file, :outcome, path}, {:task}, :file, &1))
       end)
 
@@ -724,12 +749,33 @@ defmodule MingaEditor.Agent.TaskReview.Presentation do
       end
 
     rejected_rows =
-      for {path, _, n, _} <- review.decisions, n > 0 do
-        {path, [{Integer.to_string(n), :meta}]}
+      for {path, _, n, {_, {known, added, removed}}} <- review.decisions, n > 0 do
+        totals = if known == n, do: line_totals({added, removed}, " · "), else: []
+        {path, [{Integer.to_string(n), :meta} | totals]}
       end
 
     decision_group("Kept", kept, kept_rows, review.root) ++
       decision_group("Rejected", rejected, rejected_rows, review.root)
+  end
+
+  @spec outcome_line_totals(
+          non_neg_integer(),
+          non_neg_integer(),
+          counts() | nil,
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: [part()]
+  defp outcome_line_totals(kept, rejected, kept_lines, known, rej_added, rej_removed) do
+    kept_counts = if kept > 0, do: kept_lines
+    rej_counts = if rejected > 0 and known == rejected, do: {rej_added, rej_removed}
+
+    case {kept_counts, rej_counts} do
+      {{ka, kr}, {ra, rr}} -> line_totals({ka + ra, kr + rr}, " · ")
+      {{ka, kr}, nil} when rejected == 0 -> line_totals({ka, kr}, " · ")
+      {nil, {ra, rr}} when kept == 0 -> line_totals({ra, rr}, " · ")
+      _ -> []
+    end
   end
 
   @spec file_outcome(non_neg_integer(), non_neg_integer()) :: String.t()

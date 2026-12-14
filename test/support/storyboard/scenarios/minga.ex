@@ -1690,8 +1690,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     assert review_text_has?(model, "usage_limit.ex  new · 1")
     assert review_text_has?(model, "Done just now · 3 files · +4 −3")
     assert review_text_has?(model, "2 of 4 changes kept")
-    assert review_text_has?(model, "In a file: ]h next change")
-    assert review_text_has?(model, ":copen reopens quickfix")
+    refute review_text_has?(model, "In a file:")
     segments = Model.modeline_segments(model)
 
     case Enum.find(segments, &(&1.id == :filename)) do

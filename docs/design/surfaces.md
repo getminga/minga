@@ -163,12 +163,10 @@ Two ways to review, for two situations.
 
 **In `*minga-review*`**, when Minga is done and you want to go through everything. `SPC a r` opens it in a sidebar beside the file, the same place whether or not there is anything to review, so it never moves when work arrives or the last change is decided:
 
-- The task with its state and summary ("Done 3 min ago · 3 files · +40 −12"). When multiple agents have reviewable changes, the `*minga-review*` header names the reviewed task's short goal (`*minga-review* · Fix auth lookup · SPC a r`); single-agent reviews keep the quiet `*minga-review*` header.
-- "Unreviewed" and "Kept" sections as a tree of files and changes, each change described in words ("@@ 231 replaced 1 line with 3").
-- Keys in the header: `y` keep, `n` reject, `=` diff, `Y` keep all, `]h` next, `↩` go to, `q` close.
-- In the terminal, the Review keys live in the bottom border. When all offered key and label pairs cannot fit there, `? More` (or `?…` in a compact split) opens a temporary list of clickable hints inside the Review pane. When the list needs more than one page, press `>` or click **Next** (shown as `>` at very narrow widths) to cycle through the pages. Press `esc` or `?` to dismiss the list without moving the selected change.
-- `:Minga review` also fills the quickfix list with unreviewed changes, so `]q` and `:cdo` work.
-- On macOS, the pane header names `*minga-review*`, the title says `chrome_state.ex review · lib/minga_editor/session`, and the modeline names the selected source file and change position. The source facts disappear when no change is selected.
+- On macOS, Review opens in the Direction A layout: a flat `32 pt` header rail matching `SplitPaneHeaderView` (`Review`, `···` overflow menu with `Expand all files`, `Collapse settled`, `Open source session`, and `Reject remaining`, plus a `Close` pill with a neutral recessed `q` keycap, and a `2 pt` `minga` bottom focus underline when focused) with an unbroken `1 px` split divider beside the code pane. Beneath the rail sit a non-scrolling Task Summary card (completed state or live `StateMark`, relative timestamp, file count, wrapping goal title, decided-vs-total counts, `+N −M` totals, and slim segmented progress bar) and a pinned clickable decision pill bar (`Keep`, `Reject`, `Diff`, `Keep all`, disabling `Keep` and `Reject` when settled, each with a neutral recessed monospaced keycap).
+- In the tree below, empty buckets stay hidden, file paths middle-truncate while preserving the trailing `/` before the leaf filename, settled rows show muted `✓` / `✕` marks with quiet `+N −M` counts instead of repeated text labels, `j` / `k` (and `↓` / `↑`) step cleanly through selectable tree rows (`]h` / `[h` remain hunk-jump aliases), and expanded inline diffs (`=`) sit in a recessed container with a single bottom-edge horizontal scrollbar.
+- In the terminal, the summary and task rows live in the buffer body and the Review keys live in the bottom border (`? More` reveals overflowing pairs). `:Minga review` still populates quickfix (`]q` and `:cdo`), and the `"In a file:"` footer block is removed everywhere.
+- On macOS, the code pane's split header names the edited file (`chrome_state.ex`), and the modeline names the selected source file and change position; source facts disappear when no change is selected.
 
 ## Conversation and composer
 

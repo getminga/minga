@@ -982,6 +982,8 @@ public struct ContentView<EditorSurface: View>: View {
                                 .taskReviewAction(windowID: windowID, generation: generation, offer: offer, intent: intent)
                             case .scroll(let windowID, let rows):
                                 .scrollBatch(windowID: windowID, deltaLines: rows, direction: rows > 0 ? 0 : 1)
+                            case .executeCommand(let name):
+                                .executeCommand(name: name)
                             }
                         }
                     )
