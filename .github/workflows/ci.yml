@@ -115,7 +115,7 @@ jobs:
               "scripts/dev_profile.py",
               # The Rust GTK app's end-to-end smoke builds these crates and runs them against the BEAM.
               "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**",
-              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-gtk/**", "scripts/smoke-rust-gtk",
+              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-gtk/**", "rust/minga-helpers/**", "scripts/smoke-rust-gtk",
           ]
 
           # Swift correctness and protocol integration: native sources plus every BEAM input they build or replay (protocol codegen, GUI encoders, render model, native IPC, renderer recovery, conformance corpus).
@@ -123,7 +123,10 @@ jobs:
               ".github/actions/setup-macos-beam/**",
               ".github/actions/swift-correctness/**",
               ".github/actions/swift-integration/**",
-              "zig/src/lsp_guard.c",
+              "rust/Cargo.toml",
+              "rust/Cargo.lock",
+              "rust/rust-toolchain.toml",
+              "rust/minga-helpers/**",
               "lib/minga/lsp/**",
               "test/scripts/lsp_process_cleanup_test.py",
               "macos/**",
@@ -151,7 +154,6 @@ jobs:
               "lib/minga/clipboard.ex",
               "lib/minga/clipboard/**",
               "test/minga/clipboard/system_test.exs",
-              "zig/src/hook_runner_main.zig",
           ]
 
           RECOVERY = ALWAYS + [
@@ -230,6 +232,7 @@ jobs:
               "bin/minga*",
               "scripts/dev_profile.py",
               "rust/minga-mcp/**",
+              "rust/minga-helpers/**",
               "rust/Cargo.toml",
               "rust/Cargo.lock",
               "rust/rust-toolchain.toml",
@@ -772,6 +775,10 @@ jobs:
         with:
           version: 0.17.1
 
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+
       - name: Install Neovim
         env:
           NEOVIM_VERSION: v0.12.2
@@ -802,11 +809,6 @@ jobs:
 
       - name: Run Zig tests
         run: cd zig && zig build test
-
-      - name: Verify native run helper protocol and process cleanup
-        run: |
-          (cd zig && zig build run-install -Doptimize=ReleaseSafe -Dcpu=baseline)
-          python3 test/zig/run_protocol_test.py zig/zig-out/bin/minga-run
 
       - name: Check tree-sitter queries compile against grammars
         run: cd zig && zig build query-check
@@ -859,9 +861,6 @@ jobs:
         if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *linux-dev-deps-cache
-      - run: mix native.build.support
-        env:
-          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
       # The Rust GTK app (rust/minga-gtk) against the BEAM, drawn with Cairo under Xvfb, so no GPU is needed.
       - name: Install the pinned Rust toolchain
         working-directory: rust
@@ -870,6 +869,9 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           "$HOME/.cargo/bin/rustup" toolchain install
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: mix native.build.support
+        env:
+          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
       - run: make native.gtk
       - run: mix compile --warnings-as-errors
       - run: bash scripts/smoke-rust-gtk priv/minga-renderer-gtk
@@ -1281,6 +1283,11 @@ jobs:
 
       - name: Test
         run: cargo test --locked --workspace
+
+      - name: Verify native run helper protocol and process cleanup
+        run: |
+          cargo build --locked --release -p minga-helpers --bin minga-run
+          python3 ../test/zig/run_protocol_test.py target/release/minga-run
 
       # The connection's reader, slot and writer threads under every interleaving loom explores. Its own target directory keeps the `--cfg loom` build from replacing the normal one.
       - name: Test the connection under loom

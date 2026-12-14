@@ -23,7 +23,7 @@ defmodule MingaAgent.Tools.Shell.Operation do
   # The runner allows the group one second between TERM and KILL, so the BEAM waits longer than that.
   @cancel_wait_ms 3_000
 
-  # Control bytes of the runner's stdin protocol (`zig/src/hook_runner_main.zig`).
+  # Control bytes of the runner's stdin protocol (`rust/minga-helpers/src/bin/minga_hook_runner.rs`).
   @control_input 3
   @control_close_input 4
   @max_input_frame 65_536
@@ -71,7 +71,7 @@ defmodule MingaAgent.Tools.Shell.Operation do
 
         :closed ->
           # Port already closed. The hook runner exited on its own and already
-          # killed the process group (normal-exit cleanup in the Zig code).
+          # killed the process group (normal-exit cleanup in the helper).
           :ok
       end
     after

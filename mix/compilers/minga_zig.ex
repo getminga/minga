@@ -1,10 +1,6 @@
 defmodule Mix.Tasks.Compile.MingaZig do
   @moduledoc """
-  Opt-in Mix task that builds the Zig parser support binaries.
-
-  Builds the tree-sitter parser (`minga-parser`), hook runner
-  (`minga-hook-runner`), shell output reader (`minga-shell-output-reader`),
-  language server guard (`minga-lsp-guard`), and PTY run helper (`minga-run`).
+  Opt-in Mix task that builds the Zig parser support binary (`minga-parser`).
 
   This task is intentionally not registered in the project's compiler list. Native binaries are built by explicit Makefile and CI steps, not by every `mix compile`.
 
@@ -17,7 +13,7 @@ defmodule Mix.Tasks.Compile.MingaZig do
 
   @zig_dir "zig"
   @priv_dir "priv"
-  @native_names ~w(minga-parser minga-hook-runner minga-shell-output-reader minga-lsp-guard minga-run)
+  @native_names ~w(minga-parser)
   @optimize if Mix.env() == :prod, do: "ReleaseSafe", else: "Debug"
 
   @impl true

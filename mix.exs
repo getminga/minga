@@ -575,6 +575,7 @@ defmodule Minga.MixProject do
     protocol = ~w(mix/protocol_generator.ex)
     language = ~w(mix/language_alias_generator.ex)
     zig = ~w(mix/compilers/minga_zig.ex)
+    rust_helpers = ~w(mix/compilers/minga_rust_helpers.ex)
     rust_mcp = ~w(mix/compilers/minga_rust_mcp.ex)
     native = ~w(mix/tasks/native_build/result.ex)
     apple = ~w(mix/tasks/native_build_apple.ex)
@@ -600,12 +601,13 @@ defmodule Minga.MixProject do
         ),
       "compile.minga_zig": build_task(Mix.Tasks.Compile.MingaZig, zig),
       "zig.lint": build_task(Mix.Tasks.Zig.Lint, zig ++ ~w(mix/tasks/zig.lint.ex)),
+      "compile.minga_rust_helpers": build_task(Mix.Tasks.Compile.MingaRustHelpers, rust_helpers),
       "compile.minga_mcp": build_task(Mix.Tasks.Compile.MingaRustMcp, rust_mcp),
       "native.build.apple": build_task(Mix.Tasks.Native.Build.Apple, apple),
       "native.build.support":
         build_task(
           Mix.Tasks.Native.Build.Support,
-          native ++ zig ++ apple ++ ~w(mix/tasks/native_build_support.ex)
+          native ++ zig ++ rust_helpers ++ apple ++ ~w(mix/tasks/native_build_support.ex)
         ),
       "native.build.mcp":
         build_task(
@@ -615,7 +617,8 @@ defmodule Minga.MixProject do
       "native.build.headless":
         build_task(
           Mix.Tasks.Native.Build.Headless,
-          native ++ zig ++ rust_mcp ++ apple ++ ~w(mix/tasks/native_build_headless.ex)
+          native ++
+            zig ++ rust_helpers ++ rust_mcp ++ apple ++ ~w(mix/tasks/native_build_headless.ex)
         ),
       "release.headless": build_task(Mix.Tasks.Release.Headless, @headless_release_files),
       "dialyzer.incremental": [

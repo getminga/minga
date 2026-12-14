@@ -551,6 +551,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "minga-helpers"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "minga-mcp"
 version = "0.0.0"
 dependencies = [

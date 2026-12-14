@@ -5,9 +5,9 @@ defmodule Mix.Tasks.Native.Build.Headless do
   The packaged headless release ships:
 
     - the Rust MCP stdio bridge (`minga-mcp`);
-    - the Zig parser (`minga-parser`), hook runner (`minga-hook-runner`),
-      demand-driven shell output reader (`minga-shell-output-reader`),
-      language server guard (`minga-lsp-guard`), and PTY run helper (`minga-run`);
+    - the Rust POSIX helpers (`minga-hook-runner`, `minga-shell-output-reader`,
+      `minga-lsp-guard`, and `minga-run`);
+    - the Zig parser (`minga-parser`);
     - the macOS Apple inference helper (`minga-apple-inference`, on macOS).
   """
 
@@ -23,6 +23,11 @@ defmodule Mix.Tasks.Native.Build.Headless do
     Result.raise_on_error(
       Mix.Tasks.Compile.MingaZig.run([]),
       "native headless build failed"
+    )
+
+    Result.raise_on_error(
+      Mix.Tasks.Compile.MingaRustHelpers.run([]),
+      "Rust POSIX helpers build failed"
     )
 
     Result.raise_on_error(
