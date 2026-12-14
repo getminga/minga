@@ -1,4 +1,4 @@
-//! The bottom drawers: diagnostics, quickfix, output and tasks (`gui_diagnostics_drawer`, `gui_quickfix_drawer`, `gui_output_drawer`, `gui_tasks_drawer`). Not drawn yet: each shows its fallback while the BEAM offers it, and its keys still go to the BEAM.
+//! The remaining placeholder bottom drawers: diagnostics, quickfix, and output (`gui_diagnostics_drawer`, `gui_quickfix_drawer`, `gui_output_drawer`). Not drawn yet: each shows its fallback while the BEAM offers it, and its keys still go to the BEAM.
 
 use gtk4 as gtk;
 
@@ -6,11 +6,10 @@ use super::fallback::Placeholder;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 
 /// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 4] = [
+pub const KINDS: [SurfaceKind; 3] = [
     SurfaceKind::DiagnosticsDrawer,
     SurfaceKind::QuickfixDrawer,
     SurfaceKind::OutputDrawer,
-    SurfaceKind::TasksDrawer,
 ];
 
 pub struct Drawer {

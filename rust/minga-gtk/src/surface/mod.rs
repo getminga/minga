@@ -18,6 +18,7 @@ pub mod modeline;
 pub mod panels;
 pub mod picker;
 pub mod popups;
+pub mod tasks_drawer;
 pub mod which_key;
 
 use gtk4 as gtk;
@@ -62,6 +63,8 @@ pub trait Surface {
 pub enum Placement {
     /// The editor panes, filling the area between the window's top and the modeline.
     Editor,
+    /// A bottom drawer split between the editor panes and the modeline.
+    Drawer,
     /// The bar along the bottom of the window.
     Bottom,
     /// Over the editor, anchored as given.
@@ -262,11 +265,10 @@ impl SurfaceKind {
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat => over(A::Fill, A::Fill),
             K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
-            K::DiagnosticsDrawer
-            | K::QuickfixDrawer
-            | K::OutputDrawer
-            | K::TasksDrawer
-            | K::Minibuffer => over(A::Fill, A::End),
+            K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer | K::Minibuffer => {
+                over(A::Fill, A::End)
+            }
+            K::TasksDrawer => Placement::Drawer,
             K::WhichKey => over(A::Fill, A::Fill),
             K::Notifications => over(A::End, A::Start),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion | K::ActMenu => {
