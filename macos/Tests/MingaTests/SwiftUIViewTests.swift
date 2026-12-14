@@ -1849,7 +1849,7 @@ struct AgentChatViewTests {
         #expect(strings.contains("Hello world"))
     }
 
-    @Test("System message renders centered")
+    @Test("System milestone renders centered without Minga header")
     @MainActor func systemMessage() throws {
         let state = AgentChatState()
         state.visible = true
@@ -1863,6 +1863,7 @@ struct AgentChatViewTests {
         let strings = texts.compactMap { try? $0.string() }
 
         #expect(strings.contains("Session started"))
+        #expect(!strings.contains("Minga"))
     }
 
     @Test("Insert mode shows typing placeholder")
@@ -2018,6 +2019,59 @@ struct AgentChatViewTests {
         let bgShape = try? row.background().find(ViewType.Shape.self)
         #expect((try? bgShape?.padding(.leading)) == -Spacing.sm)
         #expect((try? bgShape?.padding(.trailing)) == -Spacing.sm)
+    }
+
+    @Test("System entries stay unboxed as Speaker.system, merge consecutive short milestones, and keep leading gap compact")
+    @MainActor func systemSegmentationAndMilestones() throws {
+        let storeState = chatState(messages: [
+            .system(id: 1, text: "Stopped", isError: false),
+            .system(id: 2, text: "── Switched agent provider to Antigravity ──", isError: false),
+            .user(id: 3, text: "Explain the failure"),
+            .assistant(id: 4, text: "Looking into it."),
+            .system(id: 5, text: "Tool execution failed because the staging endpoint returned 503 after three retries.", isError: true),
+            .user(id: 6, text: "Try again")
+        ])
+
+        let result = AgentTranscriptSegmentation.build(storeState.messages, peekState: nil, showWorkingTail: false)
+        #expect(result.segments.count == 5)
+        #expect(result.segments.map(\.placement.speaker) == [.system, .you, .minga, .system, .you])
+
+        if case .milestoneGroup(let firstID, let labels) = result.segments[0].kind {
+            #expect(firstID == 1)
+            #expect(labels == ["Stopped", "Switched agent provider to Antigravity"])
+        } else {
+            Issue.record("Expected merged .milestoneGroup for consecutive short milestones")
+        }
+
+        // Leading system milestone before opening You uses compact 8 pt gap; spoken Minga before second You keeps 20 pt exchange separation.
+        #expect(result.segments[0].placement.gap == .none)
+        #expect(result.segments[1].placement.gap == .withinExchange)
+        #expect(result.segments[1].placement.gap.height == Spacing.md)
+        #expect(result.segments[2].placement.gap == .withinExchange)
+        #expect(result.segments[3].placement.gap == .withinExchange)
+        #expect(result.segments[4].placement.gap == .betweenExchanges)
+
+        // Render check: merged middot text, unboxed error callout with warning icon, and no synthetic dashes.
+        let state = chatState(messages: [
+            .system(id: 1, text: "Stopped", isError: false),
+            .system(id: 2, text: "── Switched agent provider to Antigravity ──", isError: false),
+            .system(id: 3, text: "This longer informational notice explains where the retry log was written on disk for inspection.", isError: false),
+            .system(id: 4, text: "Connection timed out", isError: true)
+        ])
+        state.status = .idle
+
+        let view = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = view.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let icons = view.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+
+        #expect(strings.contains("Stopped · Switched agent provider to Antigravity"))
+        #expect(!strings.contains { $0.contains("──") })
+        #expect(strings.contains("Connection timed out"))
+        #expect(!strings.contains("Minga"))
+        #expect(icons.contains("info.circle"))
+        #expect(icons.contains("exclamationmark.triangle"))
     }
 
     @Test("Tool step state falls back to legacy status and isError when step.state is 0")

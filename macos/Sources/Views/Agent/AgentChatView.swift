@@ -404,74 +404,119 @@ struct AgentConversationList: View {
         animateIncremental: Bool
     ) -> some View {
         let placement = segment.placement
-        let role: ColorRole = placement.speaker == .you ? .you : .minga
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: placement.opens ? ConversationMetrics.cardRadius : 0,
-            bottomLeadingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
-            bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
-            topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
-        )
-        let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
-            if placement.opens {
-                turnSpeaker(placement.speaker)
-            }
-            switch segment.kind {
-            case .message(let offset):
-                messageView(messages[offset], index: offset)
-            case .rail(let range, let isActivePhase, let followedByProse):
-                let railEntries = range.map { messages[$0] }
-                AgentActivityRailView(
-                    entries: railEntries,
-                    isActivePhase: isActivePhase,
-                    followedByProse: followedByProse,
-                    animateIncremental: animateIncremental,
-                    sendAction: toolCallAction
-                )
-            case .workingPlaceholder:
-                AgentActivityRailView(
-                    entries: [],
-                    isActivePhase: true,
-                    followedByProse: false,
-                    animateIncremental: animateIncremental,
-                    sendAction: nil
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, ConversationMetrics.turnPaddingH + Self.turnEdgeWidth)
-        .padding(.trailing, ConversationMetrics.turnPaddingH)
-        .padding(.top, placement.opens ? ConversationMetrics.turnPaddingTop : Spacing.xs)
-        .padding(.bottom, placement.closes ? ConversationMetrics.turnPaddingBottom : Spacing.xs)
-        .background {
-            shape.fill(theme.roleColor(role).opacity(placement.speaker == .you ? Self.youFill : Self.mingaFill))
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(theme.roleColor(role)).frame(width: Self.turnEdgeWidth)
-                }
-                .clipShape(shape)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .padding(.top, placement.gap.height)
-
-        if case .message(let offset) = segment.kind,
-           let activeUserID,
-           messages[offset].id == activeUserID {
-            baseRow
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.frame(in: .named("transcriptScroll")).maxY
-                } action: { _, maxY in
-                    activePromptLastMaxY = maxY
-                    activePromptScrolledPastTop = maxY < Spacing.lg
-                }
-                .onDisappear {
-                    if let lastMaxY = activePromptLastMaxY {
-                        let midpoint = max(transcriptViewportHeight / 2, Spacing.section)
-                        activePromptScrolledPastTop = lastMaxY < midpoint
-                    }
-                }
+        if placement.speaker == .system {
+            systemSegmentView(segment, messages: messages)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, placement.gap.height)
         } else {
-            baseRow
+            let role: ColorRole = placement.speaker == .you ? .you : .minga
+            let shape = UnevenRoundedRectangle(
+                topLeadingRadius: placement.opens ? ConversationMetrics.cardRadius : 0,
+                bottomLeadingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
+                bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
+                topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
+            )
+            let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
+                if placement.opens {
+                    turnSpeaker(placement.speaker)
+                }
+                switch segment.kind {
+                case .message(let offset):
+                    messageView(messages[offset], index: offset)
+                case .rail(let range, let isActivePhase, let followedByProse):
+                    let railEntries = range.map { messages[$0] }
+                    AgentActivityRailView(
+                        entries: railEntries,
+                        isActivePhase: isActivePhase,
+                        followedByProse: followedByProse,
+                        animateIncremental: animateIncremental,
+                        sendAction: toolCallAction
+                    )
+                case .milestoneGroup(_, let labels):
+                    milestoneDivider(labels: labels)
+                case .workingPlaceholder:
+                    AgentActivityRailView(
+                        entries: [],
+                        isActivePhase: true,
+                        followedByProse: false,
+                        animateIncremental: animateIncremental,
+                        sendAction: nil
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, ConversationMetrics.turnPaddingH + Self.turnEdgeWidth)
+            .padding(.trailing, ConversationMetrics.turnPaddingH)
+            .padding(.top, placement.opens ? ConversationMetrics.turnPaddingTop : Spacing.xs)
+            .padding(.bottom, placement.closes ? ConversationMetrics.turnPaddingBottom : Spacing.xs)
+            .background {
+                shape.fill(theme.roleColor(role).opacity(placement.speaker == .you ? Self.youFill : Self.mingaFill))
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(theme.roleColor(role)).frame(width: Self.turnEdgeWidth)
+                    }
+                    .clipShape(shape)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .padding(.top, placement.gap.height)
+
+            if case .message(let offset) = segment.kind,
+               let activeUserID,
+               messages[offset].id == activeUserID {
+                baseRow
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("transcriptScroll")).maxY
+                    } action: { _, maxY in
+                        activePromptLastMaxY = maxY
+                        activePromptScrolledPastTop = maxY < Spacing.lg
+                    }
+                    .onDisappear {
+                        if let lastMaxY = activePromptLastMaxY {
+                            let midpoint = max(transcriptViewportHeight / 2, Spacing.section)
+                            activePromptScrolledPastTop = lastMaxY < midpoint
+                        }
+                    }
+            } else {
+                baseRow
+            }
         }
+    }
+
+    @ViewBuilder
+    private func systemSegmentView(_ segment: AgentTranscriptSegment, messages: AgentTranscriptMessages) -> some View {
+        switch segment.kind {
+        case .milestoneGroup(_, let labels):
+            milestoneDivider(labels: labels)
+        case .message(let offset):
+            if case .system(_, let text, let isError) = messages[offset] {
+                systemMessage(text, isError: isError)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func milestoneDivider(labels: [String]) -> some View {
+        HStack(spacing: Spacing.md) {
+            milestoneRule
+            Text(labels.joined(separator: " · "))
+                .font(Typography.font(.small))
+                .foregroundStyle(theme.roleColor(.textMuted))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+                .textSelection(.enabled)
+            milestoneRule
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, Spacing.xs)
+    }
+
+    private var milestoneRule: some View {
+        Rectangle()
+            .fill(theme.agentTextFg.opacity(0.11))
+            .frame(height: Spacing.pixel)
+            .frame(minWidth: Spacing.lg, maxWidth: .infinity)
     }
 
     private func stickyPromptBar(id: Int, text: String) -> some View {
@@ -838,17 +883,35 @@ struct AgentConversationList: View {
 
     @ViewBuilder
     private func systemMessage(_ text: String, isError: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-            Image(systemName: isError ? "exclamationmark.triangle" : "info.circle")
-                .font(Typography.font(.caption))
-            Text(text)
-                .font(Typography.font(.small))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+        if isError {
+            let shape = RoundedRectangle(cornerRadius: Radius.md)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(Typography.font(.caption))
+                Text(text)
+                    .font(Typography.font(.small))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(theme.roleColor(.failure))
+            .padding(.horizontal, Spacing.lg)
+            .padding(.vertical, Spacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.roleColor(.failure).opacity(0.075), in: shape)
+            .overlay(shape.strokeBorder(theme.roleColor(.failure).opacity(0.28), lineWidth: Spacing.pixel))
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                Image(systemName: "info.circle")
+                    .font(Typography.font(.caption))
+                Text(text)
+                    .font(Typography.font(.small))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(theme.roleColor(.textMuted))
+            .padding(.horizontal, Spacing.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // A notice is quiet, not faint: "Stopped" and a notice that names the next step are read, so it draws in the theme's muted text role. At 40% of the text colour it drew at about 2:1.
-        .foregroundStyle(theme.roleColor(isError ? .failure : .textMuted))
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -1032,7 +1095,7 @@ struct AgentTranscriptRows: @MainActor RandomAccessCollection {
 
 /// One transcript row's place in the turn boxes: whose box it is, whether it opens or closes that box, and the space above it.
 struct AgentTurnPlacement: Equatable {
-    enum Speaker: Equatable { case you, minga }
+    enum Speaker: Equatable { case you, minga, system }
     enum Gap: Equatable {
         /// Inside a reply box, or the first row.
         case none
@@ -1062,12 +1125,14 @@ struct AgentTranscriptSegment: Identifiable {
     nonisolated enum ID: Hashable, Sendable {
         case message(Int)
         case rail(Int)
+        case milestoneGroup(Int)
         case workingPlaceholder
     }
 
     enum Kind {
         case message(offset: Int)
         case rail(range: Range<Int>, isActivePhase: Bool, followedByProse: Bool)
+        case milestoneGroup(firstID: Int, labels: [String])
         case workingPlaceholder
     }
 
@@ -1103,6 +1168,8 @@ enum AgentTranscriptSegmentation {
 
         var railStartOffset: Int?
         var railFirstID: Int?
+        var milestoneFirstID: Int?
+        var milestoneLabels: [String] = []
         var lastMessage: ChatMessageEntry?
 
         func flushRail(endingAt endOffset: Int, followedByProse: Bool, isActivePhase: Bool) {
@@ -1114,6 +1181,17 @@ enum AgentTranscriptSegmentation {
             ))
             railStartOffset = nil
             railFirstID = nil
+        }
+
+        func flushMilestones() {
+            guard let firstID = milestoneFirstID, !milestoneLabels.isEmpty else { return }
+            raw.append(RawSegment(
+                id: .milestoneGroup(firstID),
+                speaker: .system,
+                kind: .milestoneGroup(firstID: firstID, labels: milestoneLabels)
+            ))
+            milestoneFirstID = nil
+            milestoneLabels = []
         }
 
         var offset = 0
@@ -1137,6 +1215,7 @@ enum AgentTranscriptSegmentation {
             }()
 
             if isRailActivity {
+                flushMilestones()
                 if railStartOffset == nil {
                     railStartOffset = offset
                     railFirstID = msg.id
@@ -1145,15 +1224,30 @@ enum AgentTranscriptSegmentation {
                 let isProse = isNarrativeProse(msg)
                 flushRail(endingAt: offset, followedByProse: isProse, isActivePhase: false)
 
-                let speaker: AgentTurnPlacement.Speaker = {
-                    if case .user = msg { return .you }
-                    return .minga
-                }()
-                raw.append(RawSegment(
-                    id: .message(msg.id),
-                    speaker: speaker,
-                    kind: .message(offset: offset)
-                ))
+                if case .system(let id, let text, let isError) = msg {
+                    if let label = shortMilestoneLabel(for: text, isError: isError) {
+                        milestoneFirstID = milestoneFirstID ?? id
+                        milestoneLabels.append(label)
+                    } else {
+                        flushMilestones()
+                        raw.append(RawSegment(
+                            id: .message(id),
+                            speaker: .system,
+                            kind: .message(offset: offset)
+                        ))
+                    }
+                } else {
+                    flushMilestones()
+                    let speaker: AgentTurnPlacement.Speaker = {
+                        if case .user = msg { return .you }
+                        return .minga
+                    }()
+                    raw.append(RawSegment(
+                        id: .message(msg.id),
+                        speaker: speaker,
+                        kind: .message(offset: offset)
+                    ))
+                }
             }
             offset += 1
         }
@@ -1161,6 +1255,7 @@ enum AgentTranscriptSegmentation {
         // Flush any trailing activity rail. If the turn is actively working, this rail is live.
         let hasTrailingRail = railStartOffset != nil
         flushRail(endingAt: offset, followedByProse: false, isActivePhase: showWorkingTail)
+        flushMilestones()
 
         if showWorkingTail, !hasTrailingRail, needsImmediateWorkingPlaceholder(lastMessage: lastMessage) {
             raw.append(RawSegment(
@@ -1172,6 +1267,7 @@ enum AgentTranscriptSegmentation {
 
         var segments: [AgentTranscriptSegment] = []
         segments.reserveCapacity(raw.count)
+        var hasSpokenMingaSinceLastYou = false
 
         for index in raw.indices {
             let item = raw[index]
@@ -1181,20 +1277,30 @@ enum AgentTranscriptSegmentation {
             let gap: AgentTurnPlacement.Gap
             if index == 0 {
                 gap = .none
-            } else if item.speaker == .you {
-                gap = prevSpeaker == .you ? .withinExchange : .betweenExchanges
             } else {
-                gap = prevSpeaker == .you ? .withinExchange : .none
+                switch item.speaker {
+                case .system:
+                    gap = .withinExchange
+                case .you:
+                    gap = hasSpokenMingaSinceLastYou ? .betweenExchanges : .withinExchange
+                case .minga:
+                    gap = prevSpeaker == .minga ? .none : .withinExchange
+                }
             }
 
             let placement: AgentTurnPlacement
-            if item.speaker == .you {
+            switch item.speaker {
+            case .you:
+                hasSpokenMingaSinceLastYou = false
                 placement = AgentTurnPlacement(speaker: .you, opens: true, closes: true, gap: gap)
-            } else {
+            case .system:
+                placement = AgentTurnPlacement(speaker: .system, opens: true, closes: true, gap: gap)
+            case .minga:
+                hasSpokenMingaSinceLastYou = true
                 placement = AgentTurnPlacement(
                     speaker: .minga,
-                    opens: index == 0 || prevSpeaker == .you,
-                    closes: index + 1 == raw.count || nextSpeaker == .you,
+                    opens: prevSpeaker != .minga,
+                    closes: nextSpeaker != .minga,
                     gap: gap
                 )
             }
@@ -1203,6 +1309,19 @@ enum AgentTranscriptSegmentation {
         }
 
         return Result(segments: segments, activeUserID: activeUserID, activeUserText: activeUserText)
+    }
+
+    static func shortMilestoneLabel(for text: String, isError: Bool) -> String? {
+        guard !isError, !text.contains("\n"), !text.contains("\r") else { return nil }
+        var stripped = text.trimmingCharacters(in: .whitespaces)
+        while stripped.hasPrefix("──") {
+            stripped = String(stripped.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        }
+        while stripped.hasSuffix("──") {
+            stripped = String(stripped.dropLast(2)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !stripped.isEmpty, stripped.count <= ConversationMetrics.milestoneMaxLength else { return nil }
+        return stripped
     }
 
     private static func isNarrativeProse(_ message: ChatMessageEntry) -> Bool {

@@ -241,6 +241,8 @@ public enum ConversationMetrics {
     public static let stickyBarPaddingV: CGFloat = Spacing.sm
     /// 12pt: horizontal padding inside the sticky prompt anchor bar.
     public static let stickyBarPaddingH: CGFloat = Spacing.lg
+    /// 72 chars: maximum stripped length for short single-line system milestones grouped as centered hairlines.
+    public static let milestoneMaxLength: Int = 72
 
     private static func lineSpacing(for font: NSFont, lineHeight: CGFloat) -> CGFloat {
         max(0, lineHeight - (font.ascender - font.descender + font.leading))
