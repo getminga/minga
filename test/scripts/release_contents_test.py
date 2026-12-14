@@ -18,7 +18,8 @@ import unittest
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/check-release-contents"
-CHECK = runpy.run_path(str(SCRIPT))["main"]
+CHECKER = runpy.run_path(str(SCRIPT))
+CHECK = CHECKER["main"]
 
 
 def header(target):
@@ -545,6 +546,29 @@ class ReleaseContentsTest(unittest.TestCase):
     def test_malformed_source_receipt_is_an_explicit_failure(self):
         path = self.put(self.root / "invalid-receipt.json", b"[]\n")
         self.run_checker("--runtime-receipt", path, success=False)
+
+    def test_linux_rust_binaries_may_depend_on_libgcc_s(self):
+        pins = json.loads((Path(__file__).resolve().parents[2] / "scripts/release_erts_sources.json").read_text())
+        baseline = pins["linux_build_environment"]
+        interpreter = baseline["interpreters"]["x86_64"]
+        libraries = set(baseline["libraries"]) | {Path(interpreter).name}
+        glibc = CHECKER["_version_triplet"](baseline["glibc_version"])
+        rust_elf = (
+            f"[Requesting program interpreter: {interpreter}]\n"
+            " (NEEDED) Shared library: [libgcc_s.so.1]\n"
+            " (NEEDED) Shared library: [libc.so.6]\n"
+            "  Name: GLIBC_2.34\n"
+        )
+        unqualified_elf = rust_elf + " (NEEDED) Shared library: [libcrypto.so.3]\n"
+        with patch.object(subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=rust_elf, stderr="")
+            self.assertEqual(
+                CHECKER["_check_elf_runtime"](self.priv / "minga-mcp", interpreter, libraries, glibc, 1e18),
+                ["libc.so.6", "libgcc_s.so.1"],
+            )
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=unqualified_elf, stderr="")
+            with self.assertRaisesRegex(ValueError, "unqualified glibc dependency"):
+                CHECKER["_check_elf_runtime"](self.priv / "minga-mcp", interpreter, libraries, glibc, 1e18)
 
 
 if __name__ == "__main__":
