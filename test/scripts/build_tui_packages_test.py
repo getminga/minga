@@ -179,16 +179,22 @@ class BuildTuiPackagesTest(unittest.TestCase):
         self.assertFalse(any(line.startswith(("libc6", "libpango-1.0-0")) for line in requires))
 
         binary = f"usr/lib/minga/lib/minga-{release_version}/priv/minga-renderer-gtk"
-        desktop = "usr/share/applications/minga-gtk.desktop"
+        desktop = "usr/share/applications/dev.mingacode.Minga.desktop"
         license_file = "usr/share/licenses/minga-gtk/LICENSE"
+        icons = {
+            "usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg",
+            *(f"usr/share/icons/hicolor/{size}x{size}/apps/dev.mingacode.Minga.png" for size in (48, 64, 128, 256, 512)),
+        }
         self.assertEqual(set(self.rpm_query(gtk, "[%{FILENAMES}\n]").splitlines()),
-                         {f"/{path}" for path in (binary, desktop, license_file)})
+                         {f"/{path}" for path in (binary, desktop, license_file, *icons)})
         extracted = self.root / "gtk rpm"
         self.extract_rpm(gtk, extracted)
         self.assertEqual((extracted / binary).read_bytes(), renderer.read_bytes())
         self.assertEqual((extracted / binary).stat().st_mode & 0o777, 0o755)
         self.assertEqual((extracted / desktop).read_bytes(),
-                         (REPO / "packaging/linux/minga-gtk.desktop").read_bytes())
+                         (REPO / "packaging/linux/dev.mingacode.Minga.desktop").read_bytes())
+        self.assertEqual((extracted / "usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg").read_bytes(),
+                         (REPO / "packaging/linux/dev.mingacode.Minga/dev.mingacode.Minga.svg").read_bytes())
 
     @unittest.skipUnless(TOOLS, "dpkg-deb, rpmbuild and rpm are required for package inspection")
     def test_rolling_versions_sort_before_the_stable_release(self):
@@ -221,13 +227,13 @@ class BuildTuiPackagesTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("desktop-file-validate"), "desktop-file-validate is required")
     def test_desktop_entries_request_their_frontends(self):
-        for name, command, terminal in (("minga", "minga --tui %f", "true"),
-                                        ("minga-gtk", "minga +gui %f", "false")):
+        for name, command, icon, terminal in (("minga", "minga --tui %f", "minga", "true"),
+                                              ("dev.mingacode.Minga", "minga +gui %f", "dev.mingacode.Minga", "false")):
             with self.subTest(name=name):
                 entry = REPO / "packaging/linux" / (name + ".desktop")
                 subprocess.run(["desktop-file-validate", entry], check=True)
                 fields = dict(line.split("=", 1) for line in entry.read_text().splitlines() if "=" in line)
-                self.assertEqual((fields["Exec"], fields["Icon"], fields["Terminal"]), (command, "minga", terminal))
+                self.assertEqual((fields["Exec"], fields["Icon"], fields["Terminal"]), (command, icon, terminal))
                 self.assertEqual(fields["MimeType"], "text/plain;")
 
     def test_rejects_wrong_version_architecture_and_damaged_release(self):

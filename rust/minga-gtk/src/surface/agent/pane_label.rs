@@ -111,43 +111,6 @@ pub fn build_state_mark(state: SpineState, box_px: i32) -> gtk::DrawingArea {
     area
 }
 
-/// Crisp vector warning triangle for failed/unavailable lifecycle notices.
-fn build_warning_triangle(box_px: i32, role_class: &str) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder()
-        .content_width(box_px)
-        .content_height(box_px)
-        .valign(gtk::Align::Center)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .css_classes([role_class])
-        .build();
-    area.set_draw_func(|widget, cr, width, height| {
-        let rgba = widget.color();
-        cr.set_source_rgba(
-            f64::from(rgba.red()),
-            f64::from(rgba.green()),
-            f64::from(rgba.blue()),
-            f64::from(rgba.alpha()),
-        );
-        let _ = cr.save();
-        cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
-        cr.set_line_width(1.5);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_join(cairo::LineJoin::Round);
-        cr.move_to(8.0, 2.2);
-        cr.line_to(14.0, 13.2);
-        cr.line_to(2.0, 13.2);
-        cr.close_path();
-        let _ = cr.stroke();
-        cr.move_to(8.0, 6.2);
-        cr.line_to(8.0, 9.5);
-        let _ = cr.stroke();
-        cr.arc(8.0, 11.4, 0.75, 0.0, TAU);
-        let _ = cr.fill();
-        let _ = cr.restore();
-    });
-    area
-}
-
 /// One-row window label drawn above the conversation when sharing the window with another pane.
 pub struct PaneLabel {
     root: gtk::Box,
@@ -161,7 +124,7 @@ impl PaneLabel {
     pub fn new() -> PaneLabel {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::spacing::MD as i32)
             .valign(gtk::Align::Fill)
             .hexpand(true)
             .can_target(false)
@@ -319,14 +282,10 @@ impl LifecycleBanner {
         };
 
         let glyph: gtk::Widget = match lc.kind {
-            LifecycleKind::Starting => {
-                build_state_mark(SpineState::Working, metrics::TypeStep::Title.px() as i32).upcast()
+            LifecycleKind::Starting => build_state_mark(SpineState::Working, MARK_SIZE_PX).upcast(),
+            LifecycleKind::Failed | LifecycleKind::Unavailable => {
+                build_state_mark(SpineState::Failed, MARK_SIZE_PX).upcast()
             }
-            LifecycleKind::Failed | LifecycleKind::Unavailable => build_warning_triangle(
-                metrics::TypeStep::Emphasis.px() as i32,
-                "minga-role-needs_you",
-            )
-            .upcast(),
         };
         glyph.set_valign(gtk::Align::Start);
         glyph.set_margin_top(2);
@@ -383,12 +342,38 @@ impl LifecycleBanner {
             } else {
                 action_label.as_ref()
             };
-            let btn = gtk::Button::builder()
+            let key_hint = checked_text(&lc.key_hint);
+            let pill_content = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing((metrics::spacing::MD - metrics::spacing::PIXEL) as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            let lbl = gtk::Label::builder()
                 .label(label_text)
+                .single_line_mode(true)
+                .css_classes(["minga-agent-remedy-label"])
+                .build();
+            pill_content.append(&lbl);
+            if !key_hint.is_empty() {
+                let hint_lbl = gtk::Label::builder()
+                    .label(key_hint.as_ref())
+                    .single_line_mode(true)
+                    .css_classes(["minga-agent-remedy-hint", "monospace"])
+                    .build();
+                pill_content.append(&hint_lbl);
+            }
+            let btn = gtk::Button::builder()
+                .child(&pill_content)
                 .focus_on_click(false)
                 .can_focus(false)
                 .css_classes(["minga-agent-remedy-btn"])
                 .build();
+            let accessible = if key_hint.is_empty() {
+                label_text.to_string()
+            } else {
+                format!("[{key_hint}] {label_text}")
+            };
+            btn.update_property(&[gtk::accessible::Property::Label(&accessible)]);
             btn.set_cursor_from_name(Some("pointer"));
             let sink = self.sink.clone();
             btn.connect_clicked(move |_| {
@@ -397,16 +382,6 @@ impl LifecycleBanner {
                 });
             });
             action_row.append(&btn);
-
-            let key_hint = checked_text(&lc.key_hint);
-            if !key_hint.is_empty() {
-                let hint_lbl = gtk::Label::builder()
-                    .label(key_hint.as_ref())
-                    .valign(gtk::Align::Center)
-                    .css_classes(["minga-agent-remedy-hint"])
-                    .build();
-                action_row.append(&hint_lbl);
-            }
             col.append(&action_row);
         }
 

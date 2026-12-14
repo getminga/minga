@@ -18,12 +18,14 @@ install -d -m 700 "$XDG_RUNTIME_DIR" "$TMPDIR"
 cd "$home"
 
 renderer="/usr/lib/minga/lib/minga-$version/priv/minga-renderer-gtk"
-desktop=/usr/share/applications/minga-gtk.desktop
+desktop=/usr/share/applications/dev.mingacode.Minga.desktop
 [[ -x $renderer ]] || { echo "Missing installed GTK renderer: $renderer" >&2; exit 1; }
 [[ $(minga --version) == "minga $version" ]]
 desktop-file-validate "$desktop"
 grep -Fx 'Exec=minga +gui %f' "$desktop"
+grep -Fx 'Icon=dev.mingacode.Minga' "$desktop"
 grep -Fx 'Terminal=false' "$desktop"
+[[ -f /usr/share/icons/hicolor/scalable/apps/dev.mingacode.Minga.svg ]]
 
 if env -u DISPLAY -u WAYLAND_DISPLAY minga +gui > no-environment.log 2>&1; then
   echo 'Explicit GUI launch accepted a missing display' >&2

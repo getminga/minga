@@ -33,8 +33,6 @@ public struct FileTreeRowView: View {
     @Environment(\.displayScale) private var displayScale
     @State private var isLocallyHovered = false
 
-    private let statusColumnWidth: CGFloat = 30
-
     private var effectiveHovered: Bool {
         isHovered || isLocallyHovered
     }
@@ -42,7 +40,7 @@ public struct FileTreeRowView: View {
     public var body: some View {
         let row = rowContent
             .padding(.leading, leadingPadding)
-            .padding(.trailing, Spacing.md)
+            .padding(.trailing, Spacing.lg)
             .frame(height: rowHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground)
@@ -80,12 +78,12 @@ public struct FileTreeRowView: View {
                 .accessibilityHidden(entry.isEditing)
 
             Text(entry.icon)
-                .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.body.rawValue))
+                .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.emphasis.rawValue))
                 .foregroundStyle(iconColor)
-                .frame(width: 16, alignment: .center)
+                .frame(width: 18, alignment: .center)
                 .accessibilityHidden(entry.isEditing)
 
-            Spacer().frame(width: 4)
+            Spacer().frame(width: Spacing.sm)
 
             if entry.isEditing {
                 InlineEditField(
@@ -95,28 +93,36 @@ public struct FileTreeRowView: View {
                     onCommit: onEditCommit,
                     onCancel: onEditCancel
                 )
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(height: rowHeight)
             } else {
                 Text(entry.name)
-                    .font(Typography.font(.body, weight: entry.showsActiveAccent ? .semibold : .regular))
+                    .font(Typography.font(.emphasis, weight: entry.showsActiveAccent ? .semibold : .regular))
                     .foregroundStyle(nameColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(1)
 
-                statusCluster
-                    .frame(width: statusColumnWidth, alignment: .trailing)
-                    .layoutPriority(2)
+                if showsStatusCluster {
+                    statusCluster
+                        .padding(.leading, Spacing.sm)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(2)
+                }
             }
         }
+    }
+
+    private var showsStatusCluster: Bool {
+        entry.highestDiagnosticSeverity != nil || entry.showsDirtyMarker || gitDotColor != nil
     }
 
     @ViewBuilder
     private var disclosureChevron: some View {
         if entry.isDir {
             Image(systemName: "chevron.right")
-                .font(Typography.font(.micro, weight: .medium))
+                .font(Typography.font(.caption, weight: .semibold))
                 .foregroundStyle(theme.treeFg.opacity(0.5))
                 .rotationEffect(.degrees(entry.isExpanded ? 90 : 0))
                 .animation(.easeInOut(duration: animDuration), value: entry.isExpanded)
@@ -139,7 +145,7 @@ public struct FileTreeRowView: View {
     private var diagnosticMarker: some View {
         if let text = diagnosticMarkerText, let color = diagnosticMarkerColor {
             Text(text)
-                .font(Typography.font(.micro, weight: entry.highestDiagnosticSeverity == .hint ? .medium : .bold))
+                .font(Typography.font(.body, weight: entry.highestDiagnosticSeverity == .hint ? .medium : .bold))
                 .foregroundStyle(color)
         }
     }
@@ -180,7 +186,7 @@ public struct FileTreeRowView: View {
     private var dirtyMarker: some View {
         if entry.showsDirtyMarker {
             Text("●")
-                .font(Typography.font(.micro, weight: .bold))
+                .font(Typography.font(.small, weight: .bold))
                 .foregroundStyle(theme.treeGitModified)
         }
     }
@@ -190,7 +196,7 @@ public struct FileTreeRowView: View {
         if let color = gitDotColor {
             Circle()
                 .fill(color)
-                .frame(width: entry.hasConflictStatus ? 7 : 6, height: entry.hasConflictStatus ? 7 : 6)
+                .frame(width: entry.hasConflictStatus ? 8 : 7, height: entry.hasConflictStatus ? 8 : 7)
         }
     }
 
@@ -260,7 +266,7 @@ public struct FileTreeRowView: View {
     }
 
     public var leadingPadding: CGFloat {
-        Spacing.md + depthOffset(for: entry.depth)
+        Spacing.lg + depthOffset(for: entry.depth)
     }
 
     public var indentGuideOpacity: Double {
@@ -269,7 +275,7 @@ public struct FileTreeRowView: View {
     }
 
     private func guideX(for level: Int) -> CGFloat {
-        8 + depthOffset(for: level) + chevronWidth / 2
+        Spacing.lg + depthOffset(for: level) + chevronWidth / 2
     }
 
     private func depthOffset(for depth: Int) -> CGFloat {

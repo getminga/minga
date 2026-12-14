@@ -205,9 +205,7 @@ mod frame_imp {
             );
 
             if let Some(label_widget) = self.pane_label.borrow().as_ref() {
-                if layout.is_split {
-                    label_widget.add_css_class("minga-agent-split-pane");
-                } else {
+                if label_widget.has_css_class("minga-agent-split-pane") {
                     label_widget.remove_css_class("minga-agent-split-pane");
                 }
                 if let Some((lx, ly, lw, lh)) = layout.label {
@@ -221,9 +219,9 @@ mod frame_imp {
 
             if let Some(body) = self.body_box.borrow().as_ref() {
                 let (bx, by, bw, bh) = layout.body;
-                if layout.is_split {
+                if layout.is_split && !body.has_css_class("minga-agent-split-pane") {
                     body.add_css_class("minga-agent-split-pane");
-                } else {
+                } else if !layout.is_split && body.has_css_class("minga-agent-split-pane") {
                     body.remove_css_class("minga-agent-split-pane");
                 }
                 let _ = body.measure(gtk::Orientation::Horizontal, -1);
@@ -323,8 +321,8 @@ impl AgentChatSurface {
         let question_slot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .vexpand(false)
-            .margin_start(metrics::spacing::LG as i32)
-            .margin_end(metrics::spacing::LG as i32)
+            .margin_start(metrics::spacing::XL as i32)
+            .margin_end(metrics::spacing::XL as i32)
             .margin_bottom(metrics::spacing::XS as i32)
             .visible(false)
             .build();
@@ -359,9 +357,9 @@ impl AgentChatSurface {
         let completion_widget = completion.widget();
         completion_widget.set_valign(gtk::Align::End);
         completion_widget.set_halign(gtk::Align::Fill);
-        completion_widget.set_margin_start(metrics::spacing::LG as i32);
-        completion_widget.set_margin_end(metrics::spacing::LG as i32);
-        completion_widget.set_margin_bottom(metrics::spacing::XS as i32);
+        completion_widget.set_margin_start(metrics::spacing::XL as i32);
+        completion_widget.set_margin_end(metrics::spacing::XL as i32);
+        completion_widget.set_margin_bottom(metrics::spacing::SM as i32);
         upper_overlay.add_overlay(&completion_widget);
 
         body_box.append(&upper_overlay);
@@ -492,6 +490,17 @@ impl AgentChatSurface {
 
     /// Presents a full published `Presented` frame (conversation, composer, completion, and focus).
     pub fn present_model(&self, model: Presented<'_>) {
+        let theme = model.committed.theme();
+        if !theme.colors().is_empty() {
+            let fallback = RoleColors::default();
+            let roles = RoleColors::from_fn(|role| {
+                theme
+                    .color(role.slot())
+                    .map(crate::editor::theme::rgb24)
+                    .unwrap_or_else(|| fallback.get(role))
+            });
+            self.question.set_theme(&roles);
+        }
         let conv = model.committed.conversation();
         let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
         self.present_conversation(conv.chat(), conv.transcript(), placement);

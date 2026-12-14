@@ -60,7 +60,7 @@ public struct InlineEditField: NSViewRepresentable {
         field.setAccessibilityIdentifier("minga.file-tree.inline-edit")
         field.isBezeled = false
         field.drawsBackground = false
-        field.font = .systemFont(ofSize: 12)
+        field.font = .systemFont(ofSize: Typography.Step.emphasis.rawValue)
         field.focusRingType = .none
         field.stringValue = initialText
         field.delegate = context.coordinator

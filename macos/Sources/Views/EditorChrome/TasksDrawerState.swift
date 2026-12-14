@@ -15,11 +15,11 @@ public final class TasksDrawerState {
     @ObservationIgnored public let requestPresentation = ApprovalKeyboardPresentation()
     @ObservationIgnored let viewport = ListDrawerViewport()
     /// A presentation preference, retained while another drawer covers Tasks.
-    public private(set) var heightShare: CGFloat = TasksDrawerMetrics.defaultShare
+    public private(set) var heightShare: CGFloat = ListDrawerMetrics.defaultShare
 
     /// Resize or reset the native drawer without changing its committed model.
     public func resizePresentation(to share: CGFloat) {
-        heightShare = min(max(share, TasksDrawerMetrics.minimumShare), TasksDrawerMetrics.maximumShare)
+        heightShare = min(max(share, ListDrawerMetrics.minimumShare), ListDrawerMetrics.maximumShare)
     }
 
     public var visible: Bool { drawer.visible }

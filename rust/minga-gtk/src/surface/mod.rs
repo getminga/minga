@@ -18,6 +18,7 @@ pub mod modeline;
 pub mod panels;
 pub mod picker;
 pub mod popups;
+pub mod tasks_drawer;
 pub mod which_key;
 
 use gtk4 as gtk;
@@ -62,6 +63,8 @@ pub trait Surface {
 pub enum Placement {
     /// The editor panes, filling the area between the window's top and the modeline.
     Editor,
+    /// A bottom drawer split between the editor panes and the modeline.
+    Drawer,
     /// The bar along the bottom of the window.
     Bottom,
     /// Over the editor, anchored as given.
@@ -122,7 +125,7 @@ pub enum SurfaceKind {
     ActMenu,
     /// The picker (`gui_picker`, `gui_picker_preview`, `gui_picker_selection`).
     Picker,
-    /// Which-key (`gui_which_key`).
+    /// Which-key (`gui_which_key_panel`, `gui_which_key`).
     WhichKey,
     /// The command line and prompts (`gui_minibuffer`).
     Minibuffer,
@@ -208,6 +211,7 @@ impl SurfaceKind {
             ),
             Command::GuiPickerPreview(_) | Command::GuiPickerSelection(_) => (K::Picker, None),
             Command::GuiWhichKey(w) => (K::WhichKey, Some(!matches!(w, GuiWhichKey::Hidden))),
+            Command::GuiWhichKeyPanel(w) => (K::WhichKey, Some(w.visible != 0)),
             Command::GuiMinibuffer(m) => (K::Minibuffer, Some(!matches!(m, GuiMinibuffer::Hidden))),
             _ => return None,
         };
@@ -261,11 +265,10 @@ impl SurfaceKind {
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat => over(A::Fill, A::Fill),
             K::AgentQueue | K::AgentHelp | K::SubagentPeek | K::Extension => over(A::End, A::Fill),
-            K::DiagnosticsDrawer
-            | K::QuickfixDrawer
-            | K::OutputDrawer
-            | K::TasksDrawer
-            | K::Minibuffer => over(A::Fill, A::End),
+            K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer | K::Minibuffer => {
+                over(A::Fill, A::End)
+            }
+            K::TasksDrawer => Placement::Drawer,
             K::WhichKey => over(A::Fill, A::Fill),
             K::Notifications => over(A::End, A::Start),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion | K::ActMenu => {
@@ -277,7 +280,7 @@ impl SurfaceKind {
 
 #[cfg(test)]
 mod tests {
-    use minga_wire::generated::messages::GuiPicker;
+    use minga_wire::generated::messages::{GuiPicker, GuiWhichKeyPanel};
 
     use super::*;
 
@@ -290,8 +293,29 @@ mod tests {
             Some((SurfaceKind::WhichKey, Some(true)))
         );
         assert_eq!(
+            SurfaceKind::of(&Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 1,
+                ..GuiWhichKeyPanel::default()
+            })),
+            Some((SurfaceKind::WhichKey, Some(true)))
+        );
+        assert_eq!(
+            SurfaceKind::of(&Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 0,
+                ..GuiWhichKeyPanel::default()
+            })),
+            Some((SurfaceKind::WhichKey, Some(false)))
+        );
+        assert_eq!(
             SurfaceKind::of(&Command::GuiMinibuffer(GuiMinibuffer::Hidden)),
             Some((SurfaceKind::Minibuffer, Some(false)))
+        );
+        assert_eq!(
+            SurfaceKind::WhichKey.placement(),
+            Placement::Over {
+                halign: gtk::Align::Fill,
+                valign: gtk::Align::Fill,
+            }
         );
     }
 

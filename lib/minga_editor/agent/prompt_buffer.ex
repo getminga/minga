@@ -106,16 +106,13 @@ defmodule MingaEditor.Agent.PromptBuffer do
       when is_pid(pid) do
     document = Buffer.snapshot(pid)
 
-    with {:ok, %DraftSnapshot{} = draft} <-
-           snapshot_draft(
-             Document.content(document),
-             Document.cursor(document),
-             blocks,
-             attachments,
-             images
-           ) do
-      {:ok, %{draft | images: images}}
-    end
+    snapshot_draft(
+      Document.content(document),
+      Document.cursor(document),
+      blocks,
+      attachments,
+      images
+    )
   catch
     :exit, _reason -> {:error, :composer_unavailable}
   end
@@ -142,14 +139,25 @@ defmodule MingaEditor.Agent.PromptBuffer do
           DraftSnapshot.position(),
           [Panel.paste_block()],
           [DraftSnapshot.attachment()],
-          DraftImages.t() | nil
+          DraftImages.t()
         ) :: {:ok, DraftSnapshot.t() | nil} | {:error, :private_input}
   # An empty composer with images still saves them: undo can bring a marker back.
-  defp snapshot_draft("", _cursor, _blocks, [], images) do
-    if DraftImages.empty?(images), do: {:ok, nil}, else: snapshot_draft("", {0, 0}, [], [], nil)
+  defp snapshot_draft("", _cursor, _blocks, [], %DraftImages{} = images) do
+    if DraftImages.empty?(images) do
+      {:ok, nil}
+    else
+      {:ok,
+       %DraftSnapshot{
+         text: "",
+         cursor: {0, 0},
+         paste_blocks: [],
+         attachments: [],
+         images: images
+       }}
+    end
   end
 
-  defp snapshot_draft(text, cursor, blocks, attachments, _images) do
+  defp snapshot_draft(text, cursor, blocks, attachments, %DraftImages{} = images) do
     visible = if blocks == [], do: text, else: substitute_placeholders(text, blocks)
 
     if SlashCommand.sensitive_command?(visible) or
@@ -161,7 +169,8 @@ defmodule MingaEditor.Agent.PromptBuffer do
          text: text,
          cursor: cursor,
          paste_blocks: retained_draft_pastes(text, blocks),
-         attachments: attachments
+         attachments: attachments,
+         images: images
        }}
     end
   end

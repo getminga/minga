@@ -6,7 +6,7 @@ Minga is a BEAM-powered modal text editor with native GUI frontends. The editor 
 
 ## Strategic Direction: GUI-First
 
-Native GUI experiences lead the design. The macOS frontend (Swift/Metal) is the most mature and sets the quality bar. A Linux frontend (GTK4) is planned. The TUI frontend (Go/Bubble Tea) continues to ship features, but new work is designed for GUI frontends first. Think Emacs: the GUI is the primary experience, the terminal mode is a capable fallback that benefits from the same core improvements.
+Native GUI experiences lead the design. The macOS frontend (Swift/Metal) is the most mature and sets the quality bar, and the Linux frontend (Rust/GTK4) brings the same native GUI experience to Linux. The TUI frontend (Go/Bubble Tea) continues to ship features, but new work is designed for GUI frontends first. Think Emacs: the GUI is the primary experience, the terminal mode is a capable fallback that benefits from the same core improvements.
 
 When building new features, design for the GUI rendering path first, then ensure the TUI has a reasonable equivalent.
 
@@ -33,7 +33,7 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **Elixir 1.20 / OTP 29**: editor core (buffers, modes, commands, orchestration)
 - **Swift 6 / Metal 3.1** — macOS native GUI frontend (primary)
-- **GTK4** — Linux native GUI frontend (planned)
+- **Rust + GTK4:** Linux native GUI frontend (`rust/minga-gtk`)
 - **Go 1.27 / Bubble Tea**: terminal frontend (the only TUI)
 - **Zig 0.17**: tree-sitter parser infrastructure (`minga-parser`)
 - **ExUnit** + **StreamData** — testing
@@ -152,7 +152,7 @@ Examples:
 
 ## Port Protocol
 
-BEAM ↔ frontend communication uses length-prefixed binary messages over stdin/stdout of the frontend process. Both live frontends (Swift and Go) speak the same protocol; GTK4 is planned. The Go TUI uses `/dev/tty` for terminal I/O, not stdout.
+BEAM <-> frontend communication uses length-prefixed binary messages over stdin/stdout of the frontend process. All live frontends (Swift, Rust/GTK4, and Go) speak the same protocol. The Go TUI uses `/dev/tty` for terminal I/O, not stdout.
 
 See `docs/PROTOCOL.md` for the full message specification and `docs/GUI_PROTOCOL.md` for Semantic UI opcodes shared by the native GUI and Go TUI.
 
@@ -188,7 +188,7 @@ Every built-in binding follows the key grammar, which `test/minga/keymap/grammar
 ## Mouse Support (first-class citizen)
 
 
-Mouse support is not optional or secondary to keyboard input. Minga ships multiple frontends (macOS GUI via Swift/Metal, TUI via Go/Bubble Tea, Linux GUI via GTK4 planned), and all must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
+Mouse support is not optional or secondary to keyboard input. Minga ships multiple frontends (macOS GUI via Swift/Metal, Linux GUI via Rust/GTK4, TUI via Go/Bubble Tea), and all must handle mouse interactions properly. The bar is **Doom Emacs**: if Doom supports a mouse interaction, Minga should too.
 
 Mouse events route through `MingaEditor.Input.Router.dispatch_mouse/7` and the `MingaEditor.FocusTree` hit path. When you add a clickable UI element, add mouse interaction in the same change. Read `docs/agents/keymap-mouse.md` for the routing rules and the Doom Emacs baseline.
 

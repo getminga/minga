@@ -34,7 +34,7 @@ public enum WhichKeyMetrics {
     public static let sideInset: CGFloat = Spacing.xl
     /// 8 pt: gap between icon, label, and trailing elements inside each row pill.
     public static let iconToLabelGap: CGFloat = Spacing.md
-    /// 11 pt: horizontal padding inside header capsule pills (`OutputDrawerMetrics.pillSide`).
+    /// 11 pt: horizontal padding inside header capsule pills (`ListDrawerMetrics.pillSide`).
     public static let pillSidePadding: CGFloat = Spacing.lg - Spacing.pixel
     /// 6 pt: diameter of the needs-you status dot beside live counts.
     public static let statusDotSize: CGFloat = 6
@@ -325,7 +325,7 @@ public struct WhichKeyOverlay: View {
             Capsule()
                 .fill(
                     isCurrent
-                        ? theme.roleColor(.focus).opacity(OutputDrawerFill.tint)
+                        ? theme.roleColor(.focus).opacity(ListDrawerFill.tint)
                         : (isLightTheme ? theme.editorBg.opacity(0.80) : theme.editorFg.opacity(0.09))
                 )
         )

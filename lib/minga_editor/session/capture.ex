@@ -103,19 +103,28 @@ defmodule MingaEditor.Session.Capture do
           EditorState.t(),
           non_neg_integer() | nil
         ) :: Pane.t() | nil
-  defp pane(%Window{content: {:agent_chat, id}}, _paths, _active?, state, launcher)
+  defp pane(
+         %Window{content: {:agent_chat, id}, fills_editor: fills_editor},
+         _paths,
+         active?,
+         state,
+         launcher
+       )
        when is_binary(id) do
+    fills? = active? and fills_editor
+
     case Conversations.fetch(state, id) do
       {:ok, %Conversation{remote_session: %{server_name: server, last_seen_event_id: cursor}}} ->
         %Pane{
           session_id: id,
           server_name: server,
           last_seen_event_id: cursor,
-          launcher_pane: launcher
+          launcher_pane: launcher,
+          fills_editor: fills?
         }
 
       {:ok, %Conversation{}} ->
-        %Pane{session_id: id, launcher_pane: launcher}
+        %Pane{session_id: id, launcher_pane: launcher, fills_editor: fills?}
 
       :error ->
         nil
@@ -129,7 +138,14 @@ defmodule MingaEditor.Session.Capture do
 
       path ->
         {line, col} = pane_cursor(window, active?)
-        %Pane{file: path, cursor_line: line, cursor_col: col, top: window.viewport.top}
+
+        %Pane{
+          file: path,
+          fills_editor: active? and window.fills_editor,
+          cursor_line: line,
+          cursor_col: col,
+          top: window.viewport.top
+        }
     end
   end
 

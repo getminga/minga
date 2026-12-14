@@ -7,12 +7,14 @@ public struct ExtensionPanelView: View {
         self.panel = panel
     }
     public let panel: Wire.ExtensionPanelEntry
+    @Environment(\.themeColors) private var theme
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
             if !panel.title.isEmpty {
                 Text(panel.title)
-                    .font(.headline)
+                    .font(Typography.font(.emphasis, weight: .semibold))
+                    .foregroundStyle(theme.treeFg)
                     .padding(.bottom, Spacing.xs)
             }
 
@@ -28,7 +30,8 @@ public struct ExtensionPanelView: View {
         switch block {
         case .text(let text):
             Text(text)
-                .font(.system(.body, design: .monospaced))
+                .font(Typography.font(.emphasis, design: .monospaced))
+                .foregroundStyle(theme.treeFg)
 
         case .styledText(let runs):
             HStack(spacing: 0) {
@@ -43,59 +46,66 @@ public struct ExtensionPanelView: View {
                         .italic(run.italic)
                 }
             }
-            .font(.system(.body, design: .monospaced))
+            .font(Typography.font(.emphasis, design: .monospaced))
 
         case .table(let columns, let rows, let selected):
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
                     ForEach(columns, id: \.self) { col in
                         Text(col)
-                            .font(.system(.caption, weight: .semibold))
+                            .font(Typography.font(.body, weight: .semibold))
+                            .foregroundStyle(theme.treeSecondaryFg)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, Spacing.xs)
                             .padding(.horizontal, Spacing.sm)
                     }
                 }
-                .background(Color.primary.opacity(0.05))
+                .background(theme.treeFg.opacity(0.06))
 
                 ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                     HStack(spacing: 0) {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                             Text(cell)
-                                .font(.system(.body, design: .monospaced))
+                                .font(Typography.font(.emphasis, design: .monospaced))
+                                .foregroundStyle(theme.treeFg)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, Spacing.xs)
                                 .padding(.horizontal, Spacing.sm)
                         }
                     }
-                    .background(rowIdx == Int(selected) ? Color.accentColor.opacity(0.15) : Color.clear)
+                    .background(rowIdx == Int(selected) ? theme.accent.opacity(0.15) : Color.clear)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Radius.md))
-            .overlay(RoundedRectangle(cornerRadius: Radius.md).stroke(Color.primary.opacity(0.1)))
+            .overlay(RoundedRectangle(cornerRadius: Radius.md).stroke(theme.treeSeparatorFg.opacity(0.45), lineWidth: Spacing.pixel))
 
         case .keyValue(let pairs):
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 ForEach(Array(pairs.enumerated()), id: \.offset) { _, pair in
                     HStack {
                         Text(pair.key)
-                            .font(.system(.caption, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(theme.treeMutedFg)
                         Spacer()
                         Text(pair.value)
-                            .font(.system(.body, design: .monospaced))
+                            .font(Typography.font(.emphasis, design: .monospaced))
+                            .foregroundStyle(theme.treeFg)
                     }
                 }
             }
 
         case .separator:
-            Divider()
+            Rectangle()
+                .fill(theme.treeSeparatorFg.opacity(0.4))
+                .frame(height: Spacing.pixel)
 
         case .progress(let label, let percent):
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 Text(label)
-                    .font(.caption)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.treeSecondaryFg)
                 ProgressView(value: Double(percent))
+                    .tint(theme.accent)
             }
 
         case .tree(let nodes):
@@ -116,11 +126,12 @@ public struct ExtensionPanelView: View {
                 if !node.children.isEmpty {
                     Image(systemName: node.expanded ? "chevron.down" : "chevron.right")
                         .font(Typography.font(.micro))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.treeMutedFg)
                 }
 
                 Text(node.label)
-                    .font(.system(.body, design: .monospaced))
+                    .font(Typography.font(.emphasis, design: .monospaced))
+                    .foregroundStyle(theme.treeFg)
             }
             .padding(.leading, CGFloat(depth) * Spacing.xl)
 
