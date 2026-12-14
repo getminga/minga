@@ -54,8 +54,6 @@ jobs:
   build-and-preview:
     name: Build & Preview Site
     runs-on: ubuntu-latest
-    env:
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
 

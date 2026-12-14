@@ -225,7 +225,7 @@ defmodule Minga.Session do
   @spec interactive_editor?() :: boolean()
   defp interactive_editor? do
     Application.get_env(:minga, :start_editor, false) and
-      Application.get_env(:minga, :backend, :tui) != :headless
+      Application.get_env(:minga, :backend, :headless) != :headless
   end
 
   @doc "Recovers content from a swap file. Returns `{:ok, original_path, content}`."

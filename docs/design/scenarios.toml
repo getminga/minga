@@ -287,9 +287,9 @@ journey = "edit"
 title = "Editing while Minga works in the same file"
 surfaces = ["title_bar", "editor", "gutter", "modeline"]
 states = ["working", "needs_you"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+boards = { macos = "V41Edit.dc.html" }
 home = true
 exits = [
   { key = "SPC (pause)", click = "", to = "edit.whichkey.leader" },
@@ -311,9 +311,9 @@ journey = "edit"
 title = "Two agents working in the same file"
 surfaces = ["title_bar", "editor", "gutter", "modeline"]
 states = ["working", "needs_you"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+boards = { macos = "V41Edit.dc.html" }
 home = true
 reached_by = "two or more agents are active or have pending edits in the same buffer"
 exits = [
@@ -330,9 +330,9 @@ journey = "edit"
 title = "Working with a full modeline and a duplicate filename"
 surfaces = ["title_bar", "editor", "gutter", "modeline"]
 states = ["working", "needs_you", "failed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+boards = { macos = "V41Edit.dc.html" }
 home = true
 reached_by = "editing a pending Minga change with a plan, another task needing you, diagnostics, Git changes and a config failure"
 exits = [
@@ -349,9 +349,9 @@ journey = "edit"
 title = "Recovery on a full editing modeline"
 surfaces = ["editor", "modeline", "echo"]
 states = ["working", "needs_you", "failed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html" }
+boards = { macos = "V41Edit.dc.html" }
 reached_by = "a buffer search with no matches while editing pending changes with diagnostics and another task needing you"
 transient = true
 exits = [
@@ -403,9 +403,9 @@ journey = "edit"
 title = "Editing a file, nothing else happening"
 surfaces = ["title_bar", "editor", "gutter", "modeline"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Edit.dc.html", tui = "V41TuiEdit.dc.html", mouse = "Mouse_ModelineChips.dc.html" }
+boards = { macos = "V41Edit.dc.html", mouse = "Mouse_ModelineChips.dc.html" }
 home = true
 exits = [
   { key = "SPC (pause)", click = "mode pill", to = "edit.whichkey.leader" },
@@ -483,9 +483,9 @@ journey = "edit"
 title = "SPC and a pause: top-level which-key"
 surfaces = ["editor", "whichkey", "modeline"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41WhichKey.dc.html", tui = "V41TuiEdit.dc.html", mouse = "Mouse_Video_ModePill.dc.html", mouse_tui = "Mouse_Video_TUI.dc.html" }
+boards = { macos = "V41WhichKey.dc.html", mouse = "Mouse_Video_ModePill.dc.html", mouse_tui = "Mouse_Video_TUI.dc.html" }
 transient = true
 exits = [
   { key = "a", click = "Minga row", to = "minga.whichkey" },
@@ -937,9 +937,9 @@ journey = "code"
 title = "Errors and warnings in a file, cursor on the error"
 surfaces = ["editor", "gutter", "scrollbar", "modeline"]
 states = ["error", "warning"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V3Diagnostics.dc.html", tui = "V41TuiEdit.dc.html" }
+boards = { macos = "V3Diagnostics.dc.html" }
 home = true
 reached_by = "the language server reports diagnostics"
 exits = [
@@ -1417,9 +1417,9 @@ journey = "minga"
 title = "SPC a and a pause: which-key for Minga"
 surfaces = ["editor", "whichkey", "modeline"]
 states = ["working", "needs_you"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41WhichKey.dc.html", tui = "V41TuiEdit.dc.html", mouse = "Mouse_Video_ModePill.dc.html" }
+boards = { macos = "V41WhichKey.dc.html", mouse = "Mouse_Video_ModePill.dc.html" }
 transient = true
 exits = [
   { key = "l", click = "Agents row", to = "minga.tasks.needs_you", note = "the seeded agent is waiting for an answer" },
@@ -1440,9 +1440,9 @@ journey = "minga"
 title = "Agents drawer with one agent that needs you"
 surfaces = ["editor", "drawer:tasks", "modeline"]
 states = ["needs_you", "working", "waiting", "stopped", "failed", "done"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", mouse = "Mouse_Video_ModePill.dc.html", mouse_tui = "Mouse_Video_TUI.dc.html" }
+boards = { macos = "V41Tasks.dc.html", mouse = "Mouse_Video_ModePill.dc.html", mouse_tui = "Mouse_Video_TUI.dc.html" }
 transient = true
 list = true
 empty_state = "minga.tasks.empty"
@@ -1487,9 +1487,9 @@ journey = "minga"
 title = "*minga-review* beside the file, change 1 of 2"
 surfaces = ["split:review", "editor", "gutter", "modeline"]
 states = ["done"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Review.dc.html", tui = "V41TuiReview.dc.html", mouse = "Mouse_Video_Modeline_MenuBar.dc.html" }
+boards = { macos = "V41Review.dc.html", mouse = "Mouse_Video_Modeline_MenuBar.dc.html" }
 list = true
 empty_state = "minga.review.empty"
 exits = [
@@ -1515,9 +1515,9 @@ journey = "minga"
 title = "Cursor inside one of Minga's changes in a file"
 surfaces = ["editor", "gutter", "modeline"]
 states = ["unreviewed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Review.dc.html", tui = "V41TuiReview.dc.html" }
+boards = { macos = "V41Review.dc.html" }
 home = true
 exits = [
   { key = "SPC a y", click = "twist head › Keep or Inspect modeline › Keep", to = "edit.working" },
@@ -1534,9 +1534,9 @@ journey = "minga"
 title = "Agent split beside code, Minga working"
 surfaces = ["editor", "split:conversation", "composer", "modeline"]
 states = ["working", "failed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "V41Talk.dc.html" }
 exits = [
   { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation" },
   { key = "↩ after asking to list files (no working folder)", click = "Send (no working folder)", to = "minga.conversation.folder_recovery" },
@@ -1809,9 +1809,9 @@ journey = "minga"
 title = "A new agent opened from the project home fills the window"
 surfaces = ["conversation", "composer", "modeline"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "V41Talk.dc.html" }
 exits = [
   { key = "↩ (Normal) or ⌘↩", click = "Send", to = "minga.conversation.whole_window" },
   { key = "esc esc SPC a v", click = "Close in the More menu at the composer's foot", to = "start.open_dir.home" },
@@ -1826,9 +1826,9 @@ journey = "minga"
 title = "Completed verified edit offers its exact local filename"
 surfaces = ["editor", "split:conversation", "composer", "modeline"]
 states = ["done"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "V41Talk.dc.html" }
 reached_by = "Minga completes a verified local edit in Talk"
 exits = [
   { key = "gf ↩", click = "underlined edited filename", to = "edit.plain", note = "In transcript Normal mode, gf opens the completed-step source picker; confirm the chosen step with Return. Clicking its filename opens that same source directly." },
@@ -1896,9 +1896,9 @@ journey = "minga"
 title = "Agents drawer with nothing waiting on you"
 surfaces = ["editor", "drawer:tasks", "modeline"]
 states = ["working", "waiting", "stopped", "failed", "done"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html" }
+boards = { macos = "V41Tasks.dc.html" }
 transient = true
 list = true
 empty_state = "minga.tasks.empty"
@@ -1978,9 +1978,9 @@ journey = "minga"
 title = "Agents drawer with a working agent focused (after answering an approval, or right after starting an agent)"
 surfaces = ["editor", "drawer:tasks", "modeline"]
 states = ["working", "waiting", "stopped", "failed", "done"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", new_task = "Batch1_minga_task_new_started.dc.html" }
+boards = { macos = "V41Tasks.dc.html", new_task = "Batch1_minga_task_new_started.dc.html" }
 transient = true
 exits = [
   { key = "↩ on a task with a conversation in this window", click = "row title", to = "minga.conversation" },
@@ -1997,9 +1997,9 @@ journey = "minga"
 title = "Agents drawer with a foreground child selected"
 surfaces = ["drawer:tasks", "modeline"]
 states = ["working", "done"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html" }
+boards = { macos = "V41Tasks.dc.html" }
 transient = true
 exits = [
   { key = "i", click = "Inspect", to = "minga.subagent.peek" },
@@ -2033,9 +2033,9 @@ journey = "minga"
 title = "Filter agents by goal, file or state"
 surfaces = ["drawer:tasks", "minibuffer"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", prompt = "Batch1_minga_task_new.dc.html" }
+boards = { macos = "V41Tasks.dc.html", prompt = "Batch1_minga_task_new.dc.html" }
 transient = true
 exits = [
   { key = "⌃u Fact-check ↩ j", click = "replace query with Fact-check, Submit, child row title", to = "minga.tasks.filter_child" },
@@ -2049,9 +2049,9 @@ journey = "minga"
 title = "Filtered task tree with a matching child"
 surfaces = ["drawer:tasks"]
 states = ["working"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html" }
+boards = { macos = "V41Tasks.dc.html" }
 transient = true
 exits = [
   { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
@@ -2065,9 +2065,9 @@ journey = "minga"
 title = "No matching agents; clear the query without closing"
 surfaces = ["drawer:tasks"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Tasks.dc.html", tui = "V41TuiTasks.dc.html", empty = "Batch1_minga_tasks_empty.dc.html" }
+boards = { macos = "V41Tasks.dc.html", empty = "Batch1_minga_tasks_empty.dc.html" }
 transient = true
 exits = [
   { key = "/", click = "Filter", to = "minga.tasks.filter_prompt" },
@@ -2272,9 +2272,9 @@ journey = "minga"
 title = "Conversation tool step stopped without a working folder"
 surfaces = ["split:conversation", "composer"]
 states = ["stopped"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Talk.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "V41Talk.dc.html" }
 exits = [
   { key = "esc esc", click = "close split", to = "edit.plain" },
 ]
@@ -2450,9 +2450,9 @@ journey = "minga"
 title = "Background notification when Minga needs you"
 surfaces = ["os_notification"]
 states = ["needs_you"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V3NeedsYou.dc.html", tui = "V41TuiTerminalPowers.dc.html" }
+boards = { macos = "V3NeedsYou.dc.html" }
 reached_by = "Minga needs you while the app is in the background"
 outside_app = true
 exits = [
@@ -2527,8 +2527,7 @@ surfaces = ["buffer:checkhealth"]
 states = []
 frontends = ["tui"]
 platform_only_reason = "Reports terminal features; macOS has no host terminal."
-status = "designed"
-boards = { tui = "V41TuiTerminalPowers.dc.html" }
+status = "deferred"
 exits = [
   { key = "q", click = "close", to = "edit.plain" },
   { key = "esc", click = "close", to = "edit.plain" },
@@ -2654,9 +2653,9 @@ journey = "files"
 title = "SPC , find file with pinned, changed and recent"
 surfaces = ["editor", "drawer:switcher", "modeline"]
 states = ["working"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Open.dc.html", tui = "V41TuiTalkOpen.dc.html" }
+boards = { macos = "V41Open.dc.html" }
 transient = true
 list = true
 empty_state = "files.switcher.no_match"
@@ -2863,9 +2862,9 @@ journey = "windows"
 title = "The app or terminal lost focus"
 surfaces = ["editor", "modeline"]
 states = []
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "Batch8_windows_focus_lost.dc.html", tui = "V41TuiTerminalPowers.dc.html" }
+boards = { macos = "Batch8_windows_focus_lost.dc.html" }
 exits = []
 notes = "A state, not a place. Focus leaves for another window and returns to the same pane, selection, cursor and draft. The terminal's own cursor becomes hollow while its focused borders take their quiet colour; a terminal that never reports focus keeps the foreground appearance. This needs a live frontend focus transition, not a headless editor reach."
 
@@ -3308,9 +3307,9 @@ journey = "minga"
 title = "Expanded signed diff beneath the selected Review change"
 surfaces = ["split:review", "editor", "gutter", "modeline"]
 states = ["unreviewed"]
-frontends = ["macos", "tui"]
+frontends = ["macos"]
 status = "designed"
-boards = { macos = "V41Review.dc.html", tui = "V41TuiReview.dc.html" }
+boards = { macos = "V41Review.dc.html" }
 exits = [
   { key = "=", click = "Hide diff", to = "minga.review.buffer" },
   { key = "esc", click = "", to = "minga.review.buffer", keyboard_only = "Hide diff is the pointer action for dismissing the inline preview" },

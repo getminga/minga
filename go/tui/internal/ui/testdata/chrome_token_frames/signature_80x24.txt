@@ -1,3 +1,0 @@
-Println(a ...any)
-Println formats.
-1 > a  values

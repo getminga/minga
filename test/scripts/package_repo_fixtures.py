@@ -11,14 +11,14 @@ from pathlib import Path
 import shutil
 import sys
 
-from build_tui_packages_test import BuildTuiPackagesTest
+from build_linux_packages_test import BuildLinuxPackagesTest
 
 
 def main():
     output, version = Path(sys.argv[1]), sys.argv[2]
     output.mkdir(parents=True, exist_ok=True)
     for arch in ("x86_64", "aarch64"):
-        case = BuildTuiPackagesTest("test_rolling_versions_sort_before_the_stable_release")
+        case = BuildLinuxPackagesTest("test_rolling_versions_sort_before_the_stable_release")
         case.setUp()
         try:
             case.make_fixture(arch, version=version)

@@ -4,7 +4,7 @@ defmodule Minga.Mix.ProtocolGenerator do
   @moduledoc """
   Generates protocol opcode artifacts from `docs/protocol_schema.toml`.
 
-  The schema is the source of truth. Elixir, Go, Zig and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand. The generator also refreshes the public export block in `zig/src/protocol.zig`.
+  The schema is the source of truth. Elixir, Zig and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand. The generator also refreshes the public export block in `zig/src/protocol.zig`.
   """
 
   @schema_path "docs/protocol_schema.toml"
@@ -16,15 +16,9 @@ defmodule Minga.Mix.ProtocolGenerator do
   @generated_swift_consumers_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift"
   @generated_zig_opcodes_path "zig/src/generated/protocol_opcodes.zig"
   @generated_zig_schema_test_path "zig/src/generated/protocol_schema_test.zig"
-  @generated_go_opcodes_path "go/internal/generated/opcodes.go"
-  @generated_go_consumers_path "go/internal/generated/consumers.go"
-  @generated_go_command_size_path "go/internal/generated/command_size.go"
   @generated_zig_command_size_path "zig/src/generated/protocol_command_size.zig"
   @generated_swift_command_size_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift"
   @generated_swift_semantic_decode_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift"
-  @generated_go_semantic_types_path "go/internal/generated/semantic_types.go"
-  @generated_go_semantic_decode_path "go/internal/generated/semantic_decode.go"
-  @generated_go_golden_path "go/internal/generated/golden_decode.go"
   @protocol_zig_path "zig/src/protocol.zig"
   @allowed_opcode_categories [
     "input",
@@ -46,18 +40,14 @@ defmodule Minga.Mix.ProtocolGenerator do
   @type gui_action :: %{String.t() => term()}
   @type schema :: %{String.t() => term()}
   @type generated_file :: {Path.t(), String.t()}
-  @type run_option :: {:format_generated_go, boolean()}
 
   @spec run([String.t()]) :: :ok
-  def run(args), do: run(args, [])
-
-  @spec run([String.t()], [run_option()]) :: :ok
-  def run(args, options) do
+  def run(args) do
     ensure_generator_deps_loaded!()
 
     {opts, _argv, _invalid} = OptionParser.parse(args, strict: [check: :boolean])
     schema = load_schema!()
-    files = generated_files(schema, Keyword.get(options, :format_generated_go, true))
+    files = generated_files(schema)
 
     if Keyword.get(opts, :check, false) do
       check_files!(files)
@@ -68,9 +58,9 @@ defmodule Minga.Mix.ProtocolGenerator do
     end
   end
 
-  @doc "Every artifact written by `run/2`, excluding the in-place `protocol.zig` export block."
+  @doc "Every artifact written by `run/1`, excluding the in-place `protocol.zig` export block."
   @spec generated_paths() :: [Path.t()]
-  def generated_paths, do: Enum.map(renderers(true), &elem(&1, 0))
+  def generated_paths, do: Enum.map(renderers(), &elem(&1, 0))
 
   @spec ensure_generator_deps_loaded!() :: :ok
   defp ensure_generator_deps_loaded! do
@@ -207,14 +197,14 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> List.flatten()
   end
 
-  @spec generated_files(schema(), boolean()) :: [generated_file()]
-  defp generated_files(schema, format_generated_go) do
-    Enum.map(renderers(format_generated_go), fn {path, render} -> {path, render.(schema)} end)
+  @spec generated_files(schema()) :: [generated_file()]
+  defp generated_files(schema) do
+    Enum.map(renderers(), fn {path, render} -> {path, render.(schema)} end)
   end
 
   # The single table of output paths and their renderers; `generated_paths/0` projects it.
-  @spec renderers(boolean()) :: [{Path.t(), (schema() -> String.t())}]
-  defp renderers(format_generated_go) do
+  @spec renderers() :: [{Path.t(), (schema() -> String.t())}]
+  defp renderers do
     [
       {@generated_elixir_path, &elixir_file/1},
       {@generated_golden_fields_path, &golden_fields_elixir_file/1},
@@ -223,15 +213,9 @@ defmodule Minga.Mix.ProtocolGenerator do
       {@generated_swift_consumers_path, &swift_consumers_file/1},
       {@generated_zig_opcodes_path, &zig_opcodes_file/1},
       {@generated_zig_schema_test_path, &zig_schema_test_file/1},
-      {@generated_go_opcodes_path, &go_opcodes_file(&1, format_generated_go)},
-      {@generated_go_consumers_path, &go_consumers_file(&1, format_generated_go)},
-      {@generated_go_command_size_path, &go_command_size_file(&1, format_generated_go)},
       {@generated_zig_command_size_path, &zig_command_size_file/1},
       {@generated_swift_command_size_path, &swift_command_size_file/1},
-      {@generated_swift_semantic_decode_path, &swift_semantic_decode_file/1},
-      {@generated_go_semantic_types_path, &go_semantic_types_file(&1, format_generated_go)},
-      {@generated_go_semantic_decode_path, &go_semantic_decode_file(&1, format_generated_go)},
-      {@generated_go_golden_path, &go_golden_decode_file(&1, format_generated_go)}
+      {@generated_swift_semantic_decode_path, &swift_semantic_decode_file/1}
     ] ++
       Enum.map(Minga.Mix.ProtocolGenerator.Rust.paths(), fn path ->
         {path, &Minga.Mix.ProtocolGenerator.Rust.render(path, &1)}
@@ -251,33 +235,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     case File.read(path) do
       {:ok, ^content} -> :ok
       _other -> File.write!(path, content)
-    end
-  end
-
-  @spec maybe_format_generated_go_file(String.t(), boolean()) :: String.t()
-  defp maybe_format_generated_go_file(binary, false), do: binary
-  defp maybe_format_generated_go_file(binary, true), do: format_generated_go_file(binary)
-
-  @spec format_generated_go_file(String.t()) :: String.t()
-  defp format_generated_go_file(binary) do
-    case System.find_executable("gofmt") do
-      nil ->
-        binary
-
-      _path ->
-        path =
-          Path.join(System.tmp_dir!(), "minga_protocol_#{System.unique_integer([:positive])}.go")
-
-        File.write!(path, binary)
-
-        try do
-          case System.cmd("gofmt", ["-w", path]) do
-            {_output, 0} -> File.read!(path)
-            {_output, _code} -> binary
-          end
-        after
-          File.rm(path)
-        end
     end
   end
 
@@ -461,26 +418,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     IO.iodata_to_binary(["\"", escaped, "\""])
   end
 
-  @spec go_consumers_file(schema(), boolean()) :: String.t()
-  defp go_consumers_file(schema, format_generated_go) do
-    opcodes = framing_opcodes(schema)
-
-    [
-      "// Code generated by mix protocol.gen. DO NOT EDIT.\n\npackage generated\n\n",
-      "var GoRequiredOpcodes = map[byte]string{\n",
-      for opcode <- opcodes, "go" in Map.get(opcode, "consumers", []) do
-        "\t#{go_opcode_const_name(opcode)}: #{JSON.encode!(opcode["name"])},\n"
-      end,
-      "}\n\nvar GoSkippedOpcodes = map[byte]string{\n",
-      for opcode <- opcodes, reason = get_in(opcode, ["skip", "go"]) do
-        "\t#{go_opcode_const_name(opcode)}: #{JSON.encode!(reason)},\n"
-      end,
-      "}\n"
-    ]
-    |> IO.iodata_to_binary()
-    |> maybe_format_generated_go_file(format_generated_go)
-  end
-
   @spec swift_structure_sizes([map()]) :: iodata()
   defp swift_structure_sizes([]), do: []
 
@@ -603,76 +540,6 @@ defmodule Minga.Mix.ProtocolGenerator do
   @spec zig_gui_action_line(gui_action()) :: String.t()
   defp zig_gui_action_line(%{"name" => name, "value" => value}) do
     "pub const GUI_ACTION_#{constant_name(name)}: u8 = #{hex(value)};\n"
-  end
-
-  @spec go_opcodes_file(schema(), boolean()) :: String.t()
-  defp go_opcodes_file(schema, format_generated_go) do
-    opcodes = Map.fetch!(schema, "opcodes")
-    actions = Map.fetch!(schema, "gui_actions")
-
-    [
-      "// Code generated by mix protocol.gen. DO NOT EDIT.\n\n",
-      "package generated\n\n",
-      "// ProtocolVersion is the wire-contract version the frontend exchanges with\n",
-      "// the BEAM in the ready handshake. A mismatch yields an explicit protocol_error.\n",
-      "const ProtocolVersion uint16 = #{protocol_version(schema)}\n\n",
-      "const (\n",
-      go_opcodes(opcodes),
-      go_gui_actions(actions),
-      ")\n"
-    ]
-    |> IO.iodata_to_binary()
-    |> maybe_format_generated_go_file(format_generated_go)
-  end
-
-  @spec go_opcodes([opcode()]) :: iodata()
-  defp go_opcodes(opcodes) do
-    opcodes
-    |> group_by_category()
-    |> Enum.map(fn {category, entries} ->
-      width = go_const_width(entries, &go_opcode_const_name/1)
-
-      [
-        "\t// ",
-        category_title(category),
-        "\n",
-        Enum.map(entries, &go_opcode_line(&1, width)),
-        "\n"
-      ]
-    end)
-  end
-
-  @spec go_opcode_line(opcode(), non_neg_integer()) :: String.t()
-  defp go_opcode_line(%{"value" => value} = opcode, width) do
-    "\t#{String.pad_trailing(go_opcode_const_name(opcode), width)} byte = #{hex(value)}\n"
-  end
-
-  @spec go_gui_actions([gui_action()]) :: iodata()
-  defp go_gui_actions(actions) do
-    width = go_const_width(actions, &go_gui_action_const_name/1)
-    Enum.map(actions, &go_gui_action_line(&1, width))
-  end
-
-  @spec go_gui_action_line(gui_action(), non_neg_integer()) :: String.t()
-  defp go_gui_action_line(%{"value" => value} = action, width) do
-    "\t#{String.pad_trailing(go_gui_action_const_name(action), width)} byte = #{hex(value)}\n"
-  end
-
-  @spec go_opcode_const_name(opcode()) :: String.t()
-  defp go_opcode_const_name(%{"name" => name}) do
-    "OP#{go_constant_name(name)}"
-  end
-
-  @spec go_gui_action_const_name(gui_action()) :: String.t()
-  defp go_gui_action_const_name(%{"name" => name}) do
-    "GUIAction#{go_constant_name(name)}"
-  end
-
-  @spec go_const_width([map()], (map() -> String.t())) :: non_neg_integer()
-  defp go_const_width(entries, name_fun) do
-    entries
-    |> Enum.map(fn entry -> String.length(name_fun.(entry)) end)
-    |> Enum.max(fn -> 0 end)
   end
 
   @spec zig_schema_test_file(schema()) :: String.t()
@@ -1096,124 +963,6 @@ defmodule Minga.Mix.ProtocolGenerator do
 
   @spec swift_zig_const_name(opcode()) :: String.t()
   defp swift_zig_const_name(%{"name" => name}), do: "OP_#{constant_name(name)}"
-
-  # ── Go: command_size.go ───────────────────────────────────────────────────
-
-  @spec go_command_size_file(schema(), boolean()) :: String.t()
-  defp go_command_size_file(schema, format_generated_go) do
-    ops = framing_opcodes(schema)
-    cn = &go_opcode_const_name/1
-
-    fixed_cases =
-      Enum.map(fixed_sizes(ops), fn n ->
-        names = ops |> opcodes_of_kind({:fixed, n}) |> Enum.map_join(", ", cn)
-        "\tcase #{names}:\n\t\treturn fixedCommandSize(payload, #{n})\n"
-      end)
-
-    ("// Code generated by mix protocol.gen. DO NOT EDIT.\n\n" <>
-       "package generated\n\n" <>
-       "// CommandSizeStatus classifies the result of CommandSize.\n" <>
-       "type CommandSizeStatus int\n\n" <>
-       "const (\n" <>
-       "\t// CommandSizeOK means the returned size is authoritative.\n" <>
-       "\tCommandSizeOK CommandSizeStatus = iota\n" <>
-       "\t// CommandSizeCustom means the opcode uses bespoke framing; size it with a decoder.\n" <>
-       "\tCommandSizeCustom\n" <>
-       "\t// CommandSizeIncomplete means payload is truncated; read more bytes.\n" <>
-       "\tCommandSizeIncomplete\n" <>
-       "\t// CommandSizeUnknown means the opcode is unknown and cannot be sized.\n" <>
-       "\tCommandSizeUnknown\n" <>
-       ")\n\n" <>
-       "// CommandSize returns the on-wire byte length of the first command in\n" <>
-       "// payload, derived from each opcode's schema framing. It is the single\n" <>
-       "// authority a batch reader uses to advance between concatenated commands.\n" <>
-       "func CommandSize(payload []byte) (int, CommandSizeStatus) {\n" <>
-       "\tif len(payload) == 0 {\n\t\treturn 0, CommandSizeIncomplete\n\t}\n" <>
-       "\tswitch payload[0] {\n" <>
-       IO.iodata_to_binary(fixed_cases) <>
-       "\tcase #{ops |> opcodes_of_kind(:len16) |> Enum.map_join(", ", cn)}:\n\t\treturn len16CommandSize(payload)\n" <>
-       "\tcase #{ops |> opcodes_of_kind(:len32) |> Enum.map_join(", ", cn)}:\n\t\treturn len32CommandSize(payload)\n" <>
-       "\tcase #{ops |> opcodes_of_kind(:sectioned) |> Enum.map_join(", ", cn)}:\n\t\treturn sectionedCommandSize(payload)\n" <>
-       "\tcase #{ops |> opcodes_of_kind(:sectioned32) |> Enum.map_join(", ", cn)}:\n\t\treturn sectioned32CommandSize(payload)\n" <>
-       "\tcase #{ops |> opcodes_of_kind(:custom) |> Enum.map_join(", ", cn)}:\n\t\treturn 0, CommandSizeCustom\n" <>
-       "\tdefault:\n" <>
-       "\t\t// Forward-compatibility: opcodes >= 0x90 carry a u16 length prefix.\n" <>
-       "\t\tif payload[0] >= 0x90 {\n\t\t\treturn len16CommandSize(payload)\n\t\t}\n" <>
-       "\t\treturn 0, CommandSizeUnknown\n" <>
-       "\t}\n}\n\n" <>
-       go_command_size_helpers())
-    |> maybe_format_generated_go_file(format_generated_go)
-  end
-
-  @spec go_command_size_helpers() :: String.t()
-  defp go_command_size_helpers do
-    """
-    func fixedCommandSize(payload []byte, size int) (int, CommandSizeStatus) {
-    \tif len(payload) < size {
-    \t\treturn 0, CommandSizeIncomplete
-    \t}
-    \treturn size, CommandSizeOK
-    }
-
-    func len16CommandSize(payload []byte) (int, CommandSizeStatus) {
-    \tif len(payload) < 3 {
-    \t\treturn 0, CommandSizeIncomplete
-    \t}
-    \tsize := 3 + int(payload[1])<<8 + int(payload[2])
-    \tif len(payload) < size {
-    \t\treturn 0, CommandSizeIncomplete
-    \t}
-    \treturn size, CommandSizeOK
-    }
-
-    func len32CommandSize(payload []byte) (int, CommandSizeStatus) {
-    \tif len(payload) < 5 {
-    \t\treturn 0, CommandSizeIncomplete
-    \t}
-    \tsize := 5 + int(payload[1])<<24 + int(payload[2])<<16 + int(payload[3])<<8 + int(payload[4])
-    \tif len(payload) < size {
-    \t\treturn 0, CommandSizeIncomplete
-    \t}
-    \treturn size, CommandSizeOK
-    }
-
-        func sectioned32CommandSize(payload []byte) (int, CommandSizeStatus) {
-        if len(payload) < 2 {
-        return 0, CommandSizeIncomplete
-        }
-        offset := 2
-        count := int(payload[1])
-        for i := 0; i < count; i++ {
-        if len(payload) < offset+5 {
-        return 0, CommandSizeIncomplete
-        }
-        offset += 5 + int(payload[offset+1])<<24 + int(payload[offset+2])<<16 + int(payload[offset+3])<<8 + int(payload[offset+4])
-        if len(payload) < offset {
-        return 0, CommandSizeIncomplete
-        }
-        }
-        return offset, CommandSizeOK
-        }
-
-        func sectionedCommandSize(payload []byte) (int, CommandSizeStatus) {
-    \tif len(payload) < 2 {
-    \t\treturn 0, CommandSizeIncomplete
-    \t}
-    \toffset := 2
-    \tcount := int(payload[1])
-    \tfor i := 0; i < count; i++ {
-    \t\tif len(payload) < offset+3 {
-    \t\t\treturn 0, CommandSizeIncomplete
-    \t\t}
-    \t\toffset += 3 + int(payload[offset+1])<<8 + int(payload[offset+2])
-    \t\tif len(payload) < offset {
-    \t\t\treturn 0, CommandSizeIncomplete
-    \t\t}
-    \t}
-    \treturn offset, CommandSizeOK
-    }
-    """
-  end
 
   # ── Zig: protocol_command_size.zig ────────────────────────────────────────
 
@@ -1729,26 +1478,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     "rgb" => 3
   }
 
-  # Single source of truth for how each primitive wire type is read, shared by
-  # the scalar-field, conditional-tail, and counted_array-element decoders. Byte
-  # sizes come from @primitive_sizes so a width lives in exactly one place.
-  @go_primitive_reads %{
-    "u8" => "data[pos]",
-    "u16" => "decodeU16(data, pos)",
-    "u24" => "decodeU24(data, pos)",
-    "rgb" => "decodeU24(data, pos)",
-    "u32" => "decodeU32(data, pos)",
-    "u64" => "decodeU64(data, pos)"
-  }
-
-  # Window-bounded string readers, used inside generated record decoders so every
-  # read bounds against the section window end instead of the whole buffer.
-  @go_string_window_decoders %{
-    "string8" => "decodeString8Window",
-    "string16" => "decodeString16Window",
-    "string32" => "decodeString32Window"
-  }
-
   @spec fixed_type_size(String.t(), %{String.t() => structure()}) :: non_neg_integer() | nil
   defp fixed_type_size(type_name, _smap) when is_map_key(@primitive_sizes, type_name) do
     Map.fetch!(@primitive_sizes, type_name)
@@ -1777,23 +1506,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     do: fixed_type_size(repr, smap)
 
   defp fixed_field_size(%{"type" => type_name}, smap), do: fixed_type_size(type_name, smap)
-
-  # Variable-size values still have mandatory bytes before their payload.
-  @spec minimum_field_size(map(), %{String.t() => structure()}) :: non_neg_integer()
-  defp minimum_field_size(%{"type" => "struct", "element" => element}, smap) do
-    smap
-    |> Map.fetch!(element)
-    |> Map.fetch!("fields")
-    |> Enum.reduce(0, fn field, total -> total + minimum_field_size(field, smap) end)
-  end
-
-  defp minimum_field_size(%{"type" => "counted_array", "count_type" => count_type}, _smap),
-    do: count_type |> go_count_read() |> elem(1)
-
-  defp minimum_field_size(%{"type" => "string8"}, _smap), do: 1
-  defp minimum_field_size(%{"type" => "string16"}, _smap), do: 2
-  defp minimum_field_size(%{"type" => "string32"}, _smap), do: 4
-  defp minimum_field_size(field, smap), do: fixed_field_size(field, smap) || 0
 
   @spec fixed_structure_size(String.t(), %{String.t() => structure()}) :: non_neg_integer() | nil
   defp fixed_structure_size(name, smap) do
@@ -1827,168 +1539,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     end)
   end
 
-  @spec go_guard_expression(map()) :: String.t()
-  defp go_guard_expression(entry) do
-    guard = conditional_tail_guard(entry) || "true"
-
-    translate_guard(
-      guard,
-      Enum.map(Map.get(entry, "fields", []), fn field ->
-        {field["name"], go_local_name(field["name"])}
-      end)
-    )
-  end
-
-  # Only fields whose conditional-tail assignment statement reuses the outer
-  # `err` variable (via `local, pos, err = ...`) need it declared. string/struct
-  # do; counted_array scopes its own `err :=` in the decode loop, and primitives
-  # scope theirs in `if err := decodeRequireLen(...)`. Listing counted_array here
-  # would emit an unused `var err error` for a counted_array-only tail, which is
-  # a Go compile error.
-  @spec go_field_needs_error?(map()) :: boolean()
-  defp go_field_needs_error?(%{"type" => type})
-       when type in ["string8", "string16", "string32", "struct"], do: true
-
-  defp go_field_needs_error?(_field), do: false
-
-  @spec go_decode_conditional_tail_block(map(), %{String.t() => structure()}, String.t()) ::
-          iodata()
-  defp go_decode_conditional_tail_block(entry, smap, zero) do
-    tail_fields = conditional_tail_fields(entry)
-
-    case tail_fields do
-      [] ->
-        []
-
-      _ ->
-        needs_err = Enum.any?(tail_fields, &go_field_needs_error?/1)
-
-        [
-          Enum.map(tail_fields, fn field ->
-            "\tvar #{go_local_name(field["name"])} #{go_type(field, smap)}\n"
-          end),
-          "\tif #{go_guard_expression(entry)} {\n",
-          if(needs_err, do: "\t\tvar err error\n", else: ""),
-          Enum.map(tail_fields, fn field ->
-            go_decode_field_assignment_statement(field, smap, zero)
-          end),
-          "\t}\n"
-        ]
-    end
-  end
-
-  # Go advances the cursor with `pos++` for a single byte and `pos += N`
-  # otherwise; preserved so single-byte reads regenerate byte-for-byte.
-  @spec go_pos_advance(non_neg_integer(), String.t()) :: String.t()
-  defp go_pos_advance(1, indent), do: "#{indent}pos++\n"
-  defp go_pos_advance(size, indent), do: "#{indent}pos += #{size}\n"
-
-  @spec go_decode_field_assignment_statement(map(), %{String.t() => structure()}, String.t()) ::
-          iodata()
-  defp go_decode_field_assignment_statement(
-         %{"name" => name, "type" => "enum", "enum" => enum_name, "repr" => repr},
-         _smap,
-         zero
-       ) do
-    local = go_local_name(name)
-    size = @primitive_sizes[repr]
-
-    [
-      "\t\tif err := decodeRequireWindow(windowEnd, pos+#{size}, \"#{name}\"); err != nil {\n",
-      "\t\t\treturn #{zero}, offset, err\n",
-      "\t\t}\n",
-      "\t\t#{local} = #{go_struct_name(enum_name)}(#{@go_primitive_reads[repr]})\n",
-      go_pos_advance(size, "\t\t")
-    ]
-  end
-
-  defp go_decode_field_assignment_statement(%{"name" => name, "type" => type}, _smap, zero)
-       when is_map_key(@go_primitive_reads, type) do
-    local = go_local_name(name)
-    size = @primitive_sizes[type]
-
-    [
-      "\t\tif err := decodeRequireWindow(windowEnd, pos+#{size}, \"#{name}\"); err != nil {\n",
-      "\t\t\treturn #{zero}, offset, err\n",
-      "\t\t}\n",
-      "\t\t#{local} = #{@go_primitive_reads[type]}\n",
-      go_pos_advance(size, "\t\t")
-    ]
-  end
-
-  defp go_decode_field_assignment_statement(%{"name" => name, "type" => str}, _smap, zero)
-       when is_map_key(@go_string_window_decoders, str) do
-    local = go_local_name(name)
-
-    [
-      "\t\t#{local}, pos, err = #{@go_string_window_decoders[str]}(data, pos, windowEnd)\n",
-      "\t\tif err != nil {\n",
-      "\t\t\treturn #{zero}, offset, err\n",
-      "\t\t}\n"
-    ]
-  end
-
-  defp go_decode_field_assignment_statement(
-         %{"name" => name, "type" => "struct", "element" => element},
-         _smap,
-         zero
-       ) do
-    local = go_local_name(name)
-
-    [
-      "\t\t#{local}, pos, err = Decode#{go_struct_name(element)}(data, pos, windowEnd)\n",
-      "\t\tif err != nil {\n",
-      "\t\t\treturn #{zero}, offset, err\n",
-      "\t\t}\n"
-    ]
-  end
-
-  defp go_decode_field_assignment_statement(
-         %{
-           "name" => name,
-           "type" => "counted_array",
-           "count_type" => count_type,
-           "element" => element
-         },
-         smap,
-         zero
-       ) do
-    local = go_local_name(name)
-    {count_read, count_size} = go_count_read(count_type)
-
-    stride_check =
-      case element_fixed_byte_size(element, smap) do
-        nil ->
-          []
-
-        stride ->
-          [
-            "\t\tif err := decodeRequireWindow(windowEnd, pos+#{local}Count*#{stride}, \"#{name}\"); err != nil {\n",
-            "\t\t\treturn #{zero}, offset, err\n",
-            "\t\t}\n"
-          ]
-      end
-
-    [
-      "\t\tif err := decodeRequireWindow(windowEnd, pos+#{count_size}, \"#{name} count\"); err != nil {\n",
-      "\t\t\treturn #{zero}, offset, err\n",
-      "\t\t}\n",
-      "\t\t#{local}Count := int(#{count_read})\n",
-      "\t\tpos += #{count_size}\n",
-      stride_check,
-      "\t\t#{local} = make([]#{go_type(element_field(element), smap)}, 0, #{go_prealloc("#{local}Count", element, smap)})\n",
-      "\t\tfor i := 0; i < #{local}Count; i++ {\n",
-      go_decode_array_element(element, local, "\t\t\t", zero),
-      "\t\t}\n"
-    ]
-  end
-
-  # Locals the generated decoders introduce themselves. A schema field whose
-  # name matches one of these would shadow the byte cursor, input slice, or loop
-  # temp and silently corrupt decoding (or fail to compile in Go), so field names
-  # that collide are suffixed. Kept in sync with the decode templates below.
-  @reserved_decoder_locals ~w(pos offset data bytes err item consumed next_pos count)
-
   # A counted_array element is either a named structure or a bare wire type
   # (primitive or string). This normalizes it to a field-shaped map so the
   # existing type/size helpers apply, which lets counted_array hold primitives
@@ -2013,44 +1563,6 @@ defmodule Minga.Mix.ProtocolGenerator do
 
   defp element_resolves?(_type, element, smap), do: Map.has_key?(smap, element)
 
-  # Upper bound on the capacity we pre-allocate from a wire-supplied count.
-  # Fixed-size element arrays are already bounded by their `count * stride`
-  # length check, so only variable-size element arrays (strings / structs with
-  # strings) need a clamp to stop a bogus count from forcing a large speculative
-  # allocation before any element bytes are validated. Every element occupies at
-  # least one byte, so the remaining buffer length is a safe, self-scaling upper
-  # bound: tight for small buffers (DoS-safe) and unbounded for genuinely large
-  # payloads (no needless regrowth).
-  @spec go_prealloc(String.t(), String.t(), %{String.t() => structure()}) :: String.t()
-  defp go_prealloc(count_var, element, smap) do
-    case element_fixed_byte_size(element, smap) do
-      nil -> "min(#{count_var}, len(data)-pos)"
-      _ -> count_var
-    end
-  end
-
-  # ── Go type mapping helpers ───────────────────────────────────────────────
-
-  @spec go_type(map(), %{String.t() => structure()}) :: String.t()
-  defp go_type(%{"type" => "enum", "enum" => name}, _smap), do: go_struct_name(name)
-  defp go_type(%{"type" => "u8"}, _smap), do: "uint8"
-  defp go_type(%{"type" => "u16"}, _smap), do: "uint16"
-  defp go_type(%{"type" => "u24"}, _smap), do: "uint32"
-  defp go_type(%{"type" => "u32"}, _smap), do: "uint32"
-  defp go_type(%{"type" => "u64"}, _smap), do: "uint64"
-  defp go_type(%{"type" => "rgb"}, _smap), do: "uint32"
-  defp go_type(%{"type" => "string8"}, _smap), do: "string"
-  defp go_type(%{"type" => "string16"}, _smap), do: "string"
-  defp go_type(%{"type" => "string32"}, _smap), do: "string"
-
-  defp go_type(%{"type" => "struct", "element" => element}, _smap) do
-    go_struct_name(element)
-  end
-
-  defp go_type(%{"type" => "counted_array", "element" => element}, smap) do
-    "[]#{go_type(element_field(element), smap)}"
-  end
-
   @spec go_struct_name(String.t()) :: String.t()
   defp go_struct_name(name) do
     name
@@ -2058,7 +1570,7 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> Enum.map_join("", &String.capitalize/1)
   end
 
-  # Go convention: common acronyms are fully uppercased (ID, FG, BG, URL, etc.)
+  # Golden manifest convention: common acronyms are fully uppercased (ID, FG, BG, URL, etc.)
   @go_acronyms %{
     "id" => "ID",
     "fg" => "FG",
@@ -2074,611 +1586,6 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> String.split("_")
     |> Enum.map_join("", fn part ->
       Map.get(@go_acronyms, part, String.capitalize(part))
-    end)
-  end
-
-  @go_keywords ~w(type break default func interface select case defer go map struct chan else goto package switch const fallthrough if range var continue for import return)
-  @spec go_local_name(String.t()) :: String.t()
-  defp go_local_name(name) do
-    camel = go_camel_case(name)
-
-    if camel in @go_keywords or name in @reserved_decoder_locals,
-      do: camel <> "Val",
-      else: camel
-  end
-
-  @spec go_camel_case(String.t()) :: String.t()
-  defp go_camel_case(name) do
-    case String.split(name, "_") do
-      [first | rest] ->
-        first <>
-          Enum.map_join(rest, "", fn part ->
-            Map.get(@go_acronyms, part, String.capitalize(part))
-          end)
-
-      _ ->
-        name
-    end
-  end
-
-  @spec go_section_struct_name(section()) :: String.t()
-  defp go_section_struct_name(section) do
-    opcode_part = go_struct_name(section["opcode"])
-    section_part = go_struct_name(section["name"])
-    "#{opcode_part}#{section_part}"
-  end
-
-  # ── Go: semantic_types.go ───────────────────────────────────────────────
-
-  @spec go_semantic_types_file(schema(), boolean()) :: String.t()
-  defp go_semantic_types_file(schema, format_generated_go) do
-    structures = Map.get(schema, "structures", [])
-    sections = sections_list(schema)
-    command_fields = command_fields_list(schema)
-    smap = structures_map(schema)
-
-    [
-      "// Code generated by mix protocol.gen. DO NOT EDIT.\n\n",
-      "package generated\n\n",
-      go_enum_definitions(enums_list(schema)),
-      go_structure_definitions(structures, smap),
-      go_size_constants(structures, smap),
-      go_section_struct_definitions(sections, smap),
-      go_command_fields_struct_definitions(command_fields, smap)
-    ]
-    |> IO.iodata_to_binary()
-    |> maybe_format_generated_go_file(format_generated_go)
-  end
-
-  # Emit one named uint type per enum plus a typed constant for each value, so a
-  # decoded enum field surfaces as a self-documenting constant instead of a bare
-  # byte while still marshaling to its integer value.
-  @spec go_enum_definitions([enum()]) :: iodata()
-  defp go_enum_definitions([]), do: []
-
-  defp go_enum_definitions(enums) do
-    Enum.map(enums, fn enum ->
-      type_name = go_struct_name(enum["name"])
-      values = Map.get(enum, "values", [])
-
-      width =
-        values
-        |> Enum.map(fn v -> String.length("#{type_name}#{go_struct_name(v["name"])}") end)
-        |> Enum.max(fn -> 0 end)
-
-      [
-        "// #{type_name} is a generated enum (repr #{enum["repr"]}).\n",
-        "type #{type_name} #{go_type(%{"type" => enum["repr"]}, %{})}\n\n",
-        "const (\n",
-        Enum.map(values, fn v ->
-          cname = "#{type_name}#{go_struct_name(v["name"])}"
-          "\t#{String.pad_trailing(cname, width)} #{type_name} = #{v["value"]}\n"
-        end),
-        ")\n\n"
-      ]
-    end)
-  end
-
-  @spec go_structure_definitions([structure()], %{String.t() => structure()}) :: iodata()
-  defp go_structure_definitions(structures, smap) do
-    Enum.map(structures, fn s ->
-      name = go_struct_name(s["name"])
-      fields = entry_fields(s)
-      go_struct_block(name, fields, smap)
-    end)
-  end
-
-  @spec go_struct_block(String.t(), [map()], %{String.t() => structure()}) :: iodata()
-  defp go_struct_block(name, fields, smap) do
-    max_name_len =
-      fields
-      |> Enum.map(fn f -> String.length(go_field_name(f["name"])) end)
-      |> Enum.max(fn -> 0 end)
-
-    [
-      "type #{name} struct {\n",
-      Enum.map(fields, fn field ->
-        fname = go_field_name(field["name"])
-        padded = String.pad_trailing(fname, max_name_len)
-        "\t#{padded} #{go_type(field, smap)}\n"
-      end),
-      "}\n\n"
-    ]
-  end
-
-  @spec go_size_constants([structure()], %{String.t() => structure()}) :: iodata()
-  defp go_size_constants(structures, smap) do
-    constants =
-      structures
-      |> Enum.flat_map(fn s ->
-        case fixed_structure_size(s["name"], smap) do
-          nil -> []
-          size -> [{s["name"], size}]
-        end
-      end)
-
-    case constants do
-      [] ->
-        []
-
-      _ ->
-        max_len =
-          constants
-          |> Enum.map(fn {name, _} -> String.length("#{go_struct_name(name)}Size") end)
-          |> Enum.max()
-
-        [
-          "const (\n",
-          Enum.map(constants, fn {name, size} ->
-            cname = "#{go_struct_name(name)}Size"
-            "\t#{String.pad_trailing(cname, max_len)} = #{size}\n"
-          end),
-          ")\n\n"
-        ]
-    end
-  end
-
-  @spec go_section_struct_definitions([section()], %{String.t() => structure()}) :: iodata()
-  defp go_section_struct_definitions(sections, smap) do
-    sections
-    |> Enum.reject(&entry_custom_layout?/1)
-    |> Enum.filter(&(Map.has_key?(&1, "fields") or Map.has_key?(&1, "conditional_tail")))
-    |> Enum.map(fn s ->
-      name = go_section_struct_name(s)
-      fields = entry_fields(s)
-      go_struct_block(name, fields, smap)
-    end)
-  end
-
-  # ── Go: semantic_decode.go ──────────────────────────────────────────────
-
-  @spec go_semantic_decode_file(schema(), boolean()) :: String.t()
-  defp go_semantic_decode_file(schema, format_generated_go) do
-    structures = Map.get(schema, "structures", [])
-    sections = sections_list(schema)
-    command_fields = command_fields_list(schema)
-    smap = structures_map(schema)
-
-    [
-      "// Code generated by mix protocol.gen. DO NOT EDIT.\n\n",
-      "package generated\n\n",
-      "import (\n\t\"encoding/binary\"\n\t\"fmt\"\n)\n\n",
-      go_decode_helpers(),
-      "\n",
-      Enum.map(structures, &go_decode_structure(&1, smap)),
-      "\n",
-      go_decode_section_functions(sections, smap),
-      go_decode_command_fields_functions(command_fields, smap)
-    ]
-    |> IO.iodata_to_binary()
-    |> maybe_format_generated_go_file(format_generated_go)
-  end
-
-  @spec go_decode_helpers() :: String.t()
-  defp go_decode_helpers do
-    """
-    // decodeRequireWindow bounds a section read against the section window end
-    // (sectionStart + sectionLen) so a section decoder never reads past its own
-    // section even when the underlying buffer carries more bytes.
-    func decodeRequireWindow(windowEnd, needed int, label string) error {
-    \tif needed > windowEnd {
-    \t\treturn fmt.Errorf("short %s", label)
-    \t}
-    \treturn nil
-    }
-
-    // decodeString8Window/16/32 decode a length-prefixed UTF-8 string but bound
-    // both the length header and the body against the section window end, so a
-    // section decoder never reads past its own section.
-    func decodeString8Window(data []byte, offset, windowEnd int) (string, int, error) {
-    \tif err := decodeRequireWindow(windowEnd, offset+1, "string8 header"); err != nil {
-    \t\treturn "", offset, err
-    \t}
-    \tl := int(data[offset])
-    \toffset++
-    \tif err := decodeRequireWindow(windowEnd, offset+l, "string8 body"); err != nil {
-    \t\treturn "", offset, err
-    \t}
-    \ts := string(data[offset : offset+l])
-    \treturn s, offset + l, nil
-    }
-
-    func decodeString16Window(data []byte, offset, windowEnd int) (string, int, error) {
-    \tif err := decodeRequireWindow(windowEnd, offset+2, "string16 header"); err != nil {
-    \t\treturn "", offset, err
-    \t}
-    \tl := int(decodeU16(data, offset))
-    \toffset += 2
-    \tif err := decodeRequireWindow(windowEnd, offset+l, "string16 body"); err != nil {
-    \t\treturn "", offset, err
-    \t}
-    \ts := string(data[offset : offset+l])
-    \treturn s, offset + l, nil
-    }
-
-    func decodeString32Window(data []byte, offset, windowEnd int) (string, int, error) {
-    \tif err := decodeRequireWindow(windowEnd, offset+4, "string32 header"); err != nil {
-    \t\treturn "", offset, err
-    \t}
-    \tl := int(decodeU32(data, offset))
-    \toffset += 4
-    \tif err := decodeRequireWindow(windowEnd, offset+l, "string32 body"); err != nil {
-    \t\treturn "", offset, err
-    \t}
-    \ts := string(data[offset : offset+l])
-    \treturn s, offset + l, nil
-    }
-
-    func decodeU16(data []byte, offset int) uint16 {
-    \treturn binary.BigEndian.Uint16(data[offset : offset+2])
-    }
-
-    func decodeU24(data []byte, offset int) uint32 {
-    \treturn uint32(data[offset])<<16 | uint32(data[offset+1])<<8 | uint32(data[offset+2])
-    }
-
-    func decodeU32(data []byte, offset int) uint32 {
-    \treturn binary.BigEndian.Uint32(data[offset : offset+4])
-    }
-
-    func decodeU64(data []byte, offset int) uint64 {
-    \treturn binary.BigEndian.Uint64(data[offset : offset+8])
-    }
-    """
-  end
-
-  @spec go_decode_structure(structure(), %{String.t() => structure()}) :: iodata()
-  defp go_decode_structure(structure, smap) do
-    struct_name = go_struct_name(structure["name"])
-    go_record_decoder("Decode#{struct_name}", struct_name, structure, smap)
-  end
-
-  # Emit a Go decode function for any record (structure, inline section, or
-  # command_fields). Every read bounds against `windowEnd` (sectionStart +
-  # sectionLen). Callers without a real section window (structures, command_fields)
-  # pass `len(data)`, so their bound is unchanged. Trailing fields marked
-  # `optional = true` are read only when the window has room; otherwise they keep
-  # their Go zero value and the tail stops.
-  @spec go_record_decoder(String.t(), String.t(), map(), %{String.t() => structure()}) :: iodata()
-  defp go_record_decoder(fn_name, struct_name, entry, smap) do
-    zero = "#{struct_name}{}"
-    fields = entry["fields"] || []
-    {required, optional} = Enum.split_with(fields, &(not field_optional?(&1)))
-
-    optional_decls =
-      Enum.map(optional, fn field ->
-        "\tvar #{go_local_name(field["name"])} #{go_type(field, smap)}\n"
-      end)
-
-    [
-      "func #{fn_name}(data []byte, offset int, windowEnd int) (#{struct_name}, int, error) {\n",
-      "\tpos := offset\n",
-      Enum.map(required, &go_decode_field_statement(&1, smap, zero)),
-      optional_decls,
-      go_optional_cascade(optional, smap, "\t"),
-      go_decode_conditional_tail_block(entry, smap, zero),
-      "\treturn #{struct_name}{\n",
-      Enum.map(entry_fields(entry), fn field ->
-        "\t\t#{go_field_name(field["name"])}: #{go_local_name(field["name"])},\n"
-      end),
-      "\t}, pos, nil\n",
-      "}\n\n"
-    ]
-  end
-
-  # Optional trailing fields decode in order as a nested if-cascade: each field is
-  # read only when the window has room, and a missing field stops the tail so it
-  # and every field after it keep their pre-declared zero value. A string body
-  # that would exceed the window also stops the tail (the field stays empty).
-  # Subsequent fields are emitted inside the deepest success branch so they run
-  # only when this field fully decoded.
-  @spec go_optional_cascade([map()], %{String.t() => structure()}, String.t()) :: iodata()
-  defp go_optional_cascade([], _smap, _indent), do: []
-
-  defp go_optional_cascade([%{"type" => str} = field | rest], smap, indent)
-       when str in ["string8", "string16", "string32"] do
-    local = go_local_name(field["name"])
-    {count_read, count_size} = go_string_count_read(str)
-    inner = indent <> "\t"
-    inner2 = inner <> "\t"
-
-    [
-      "#{indent}if pos+#{count_size} <= windowEnd {\n",
-      "#{inner}#{local}Len := int(#{count_read})\n",
-      "#{inner}if pos+#{count_size}+#{local}Len <= windowEnd {\n",
-      "#{inner2}#{local} = string(data[pos+#{count_size} : pos+#{count_size}+#{local}Len])\n",
-      "#{inner2}pos += #{count_size} + #{local}Len\n",
-      go_optional_cascade(rest, smap, inner2),
-      "#{inner}}\n",
-      "#{indent}}\n"
-    ]
-  end
-
-  defp go_optional_cascade([%{"type" => "enum", "repr" => repr} = field | rest], smap, indent) do
-    local = go_local_name(field["name"])
-    size = @primitive_sizes[repr]
-    inner = indent <> "\t"
-
-    [
-      "#{indent}if pos+#{size} <= windowEnd {\n",
-      "#{inner}#{local} = #{go_struct_name(field["enum"])}(#{@go_primitive_reads[repr]})\n",
-      go_pos_advance(size, inner),
-      go_optional_cascade(rest, smap, inner),
-      "#{indent}}\n"
-    ]
-  end
-
-  defp go_optional_cascade([%{"type" => type} = field | rest], smap, indent)
-       when is_map_key(@go_primitive_reads, type) do
-    local = go_local_name(field["name"])
-    size = @primitive_sizes[type]
-    inner = indent <> "\t"
-
-    [
-      "#{indent}if pos+#{size} <= windowEnd {\n",
-      "#{inner}#{local} = #{@go_primitive_reads[type]}\n",
-      go_pos_advance(size, inner),
-      go_optional_cascade(rest, smap, inner),
-      "#{indent}}\n"
-    ]
-  end
-
-  @spec go_string_count_read(String.t()) :: {String.t(), non_neg_integer()}
-  defp go_string_count_read("string8"), do: {"data[pos]", 1}
-  defp go_string_count_read("string16"), do: {"decodeU16(data, pos)", 2}
-  defp go_string_count_read("string32"), do: {"decodeU32(data, pos)", 4}
-
-  @spec go_decode_field_statement(map(), %{String.t() => structure()}, String.t()) :: iodata()
-  defp go_decode_field_statement(
-         %{"name" => name, "type" => "enum", "enum" => enum_name, "repr" => repr},
-         _smap,
-         zero
-       ) do
-    local = go_local_name(name)
-    size = @primitive_sizes[repr]
-
-    [
-      "\tif err := decodeRequireWindow(windowEnd, pos+#{size}, \"#{name}\"); err != nil {\n",
-      "\t\treturn #{zero}, offset, err\n",
-      "\t}\n",
-      "\t#{local} := #{go_struct_name(enum_name)}(#{@go_primitive_reads[repr]})\n",
-      go_pos_advance(size, "\t")
-    ]
-  end
-
-  defp go_decode_field_statement(%{"name" => name, "type" => type}, _smap, zero)
-       when is_map_key(@go_primitive_reads, type) do
-    local = go_local_name(name)
-    size = @primitive_sizes[type]
-
-    [
-      "\tif err := decodeRequireWindow(windowEnd, pos+#{size}, \"#{name}\"); err != nil {\n",
-      "\t\treturn #{zero}, offset, err\n",
-      "\t}\n",
-      "\t#{local} := #{@go_primitive_reads[type]}\n",
-      go_pos_advance(size, "\t")
-    ]
-  end
-
-  defp go_decode_field_statement(%{"name" => name, "type" => str}, _smap, zero)
-       when is_map_key(@go_string_window_decoders, str) do
-    local = go_local_name(name)
-
-    [
-      "\t#{local}, pos, err := #{@go_string_window_decoders[str]}(data, pos, windowEnd)\n",
-      "\tif err != nil {\n",
-      "\t\treturn #{zero}, offset, err\n",
-      "\t}\n"
-    ]
-  end
-
-  defp go_decode_field_statement(
-         %{"name" => name, "type" => "struct", "element" => element},
-         _smap,
-         zero
-       ) do
-    local = go_local_name(name)
-
-    [
-      "\t#{local}, pos, err := Decode#{go_struct_name(element)}(data, pos, windowEnd)\n",
-      "\tif err != nil {\n",
-      "\t\treturn #{zero}, offset, err\n",
-      "\t}\n"
-    ]
-  end
-
-  defp go_decode_field_statement(
-         %{
-           "name" => name,
-           "type" => "counted_array",
-           "count_type" => count_type,
-           "element" => element
-         },
-         smap,
-         zero
-       ) do
-    local = go_local_name(name)
-    {count_read, count_size} = go_count_read(count_type)
-
-    minimum = minimum_field_size(element_field(element), smap)
-
-    count_check =
-      if minimum > 0 do
-        [
-          "\tif #{local}Count < 0 || #{local}Count > (windowEnd-pos)/#{minimum} {\n",
-          "\t\treturn #{zero}, offset, fmt.Errorf(\"#{name} count exceeds decode window\")\n",
-          "\t}\n"
-        ]
-      else
-        []
-      end
-
-    capacity = if minimum > 0, do: "#{local}Count", else: "0"
-
-    [
-      "\tif err := decodeRequireWindow(windowEnd, pos+#{count_size}, \"#{name} count\"); err != nil {\n",
-      "\t\treturn #{zero}, offset, err\n",
-      "\t}\n",
-      "\t#{local}Count := int(#{count_read})\n",
-      "\tpos += #{count_size}\n",
-      count_check,
-      "\t#{local} := make([]#{go_type(element_field(element), smap)}, 0, #{capacity})\n",
-      "\tfor i := 0; i < #{local}Count; i++ {\n",
-      go_decode_array_element(element, local, "\t\t", zero),
-      "\t}\n"
-    ]
-  end
-
-  # Decode one counted_array element at `pos`, append it onto `vec`, advance
-  # `pos`. Reads bound against `windowEnd`: struct elements thread it down, string
-  # elements use the window-aware reader, primitives are stride-checked by the
-  # caller's window guard.
-  @spec go_decode_array_element(String.t(), String.t(), String.t(), String.t()) :: iodata()
-  defp go_decode_array_element(element, vec, indent, zero) do
-    case element_field(element) do
-      %{"type" => "struct", "element" => el} ->
-        go_decode_array_element_via(
-          "Decode#{go_struct_name(el)}(data, pos, windowEnd)",
-          vec,
-          indent,
-          zero
-        )
-
-      %{"type" => str} when is_map_key(@go_string_window_decoders, str) ->
-        go_decode_array_element_via(
-          "#{@go_string_window_decoders[str]}(data, pos, windowEnd)",
-          vec,
-          indent,
-          zero
-        )
-
-      %{"type" => prim} ->
-        [
-          "#{indent}#{vec} = append(#{vec}, #{@go_primitive_reads[prim]})\n",
-          "#{indent}pos += #{@primitive_sizes[prim]}\n"
-        ]
-    end
-  end
-
-  @spec go_decode_array_element_via(String.t(), String.t(), String.t(), String.t()) :: iodata()
-  defp go_decode_array_element_via(call, vec, indent, zero) do
-    [
-      "#{indent}item, nextPos, err := #{call}\n",
-      "#{indent}if err != nil {\n",
-      "#{indent}\treturn #{zero}, offset, err\n",
-      "#{indent}}\n",
-      "#{indent}pos = nextPos\n",
-      "#{indent}#{vec} = append(#{vec}, item)\n"
-    ]
-  end
-
-  @spec go_count_read(String.t()) :: {String.t(), non_neg_integer()}
-  defp go_count_read("u8"), do: {"data[pos]", 1}
-  defp go_count_read("u16"), do: {"decodeU16(data, pos)", 2}
-  defp go_count_read("u32"), do: {"decodeU32(data, pos)", 4}
-
-  @spec go_decode_section_functions([section()], %{String.t() => structure()}) :: iodata()
-  defp go_decode_section_functions(sections, smap) do
-    sections
-    |> Enum.group_by(& &1["opcode"])
-    |> Enum.sort_by(fn {opcode, _} -> opcode end)
-    |> Enum.map(fn {opcode, secs} ->
-      go_decode_opcode_sections(opcode, Enum.sort_by(secs, & &1["id"]), smap)
-    end)
-  end
-
-  @spec go_decode_opcode_sections(String.t(), [section()], %{String.t() => structure()}) ::
-          iodata()
-  defp go_decode_opcode_sections(opcode, secs, smap) do
-    [
-      "// Section decoders for #{opcode}\n\n",
-      Enum.map(secs, fn sec ->
-        cond do
-          entry_custom_layout?(sec) -> []
-          sec["layout"] == "counted_array" -> go_decode_counted_array_section(opcode, sec, smap)
-          true -> go_decode_inline_section(opcode, sec, smap)
-        end
-      end)
-    ]
-  end
-
-  @spec go_decode_inline_section(String.t(), section(), %{String.t() => structure()}) :: iodata()
-  defp go_decode_inline_section(_opcode, section, smap) do
-    fn_name = "Decode#{go_struct_name(section["opcode"])}#{go_struct_name(section["name"])}"
-    go_record_decoder(fn_name, go_section_struct_name(section), section, smap)
-  end
-
-  @spec go_decode_counted_array_section(String.t(), section(), %{String.t() => structure()}) ::
-          iodata()
-  defp go_decode_counted_array_section(_opcode, section, smap) do
-    element = section["element"]
-    element_type = go_type(element_field(element), smap)
-    fn_name = "Decode#{go_struct_name(section["opcode"])}#{go_struct_name(section["name"])}"
-    count_type = section["count_type"] || "u16"
-    {count_read, count_size} = go_count_read(count_type)
-
-    stride_check =
-      case element_fixed_byte_size(element, smap) do
-        nil ->
-          []
-
-        stride ->
-          [
-            "\tif err := decodeRequireWindow(windowEnd, pos+count*#{stride}, \"#{section["name"]}\"); err != nil {\n",
-            "\t\treturn nil, offset, err\n",
-            "\t}\n"
-          ]
-      end
-
-    [
-      "func #{fn_name}(data []byte, offset int, windowEnd int) ([]#{element_type}, int, error) {\n",
-      "\tpos := offset\n",
-      "\tif err := decodeRequireWindow(windowEnd, pos+#{count_size}, \"#{section["name"]} count\"); err != nil {\n",
-      "\t\treturn nil, offset, err\n",
-      "\t}\n",
-      "\tcount := int(#{count_read})\n",
-      "\tpos += #{count_size}\n",
-      stride_check,
-      "\titems := make([]#{element_type}, 0, #{go_prealloc("count", element, smap)})\n",
-      "\tfor i := 0; i < count; i++ {\n",
-      go_decode_array_element(element, "items", "\t\t", "nil"),
-      "\t}\n",
-      "\treturn items, pos, nil\n",
-      "}\n\n"
-    ]
-  end
-
-  # ── Go: command_fields types & decode ──────────────────────────────────
-
-  @spec go_command_fields_struct_definitions([command_fields()], %{String.t() => structure()}) ::
-          iodata()
-  defp go_command_fields_struct_definitions(command_fields, smap) do
-    command_fields
-    |> Enum.map(fn cf ->
-      name = go_struct_name(cf["opcode"]) <> "Fields"
-      fields = entry_fields(cf)
-
-      [
-        "type #{name} struct {\n",
-        Enum.map(fields, fn field ->
-          "\t#{go_field_name(field["name"])} #{go_type(field, smap)}\n"
-        end),
-        "}\n\n"
-      ]
-    end)
-  end
-
-  @spec go_decode_command_fields_functions([command_fields()], %{String.t() => structure()}) ::
-          iodata()
-  defp go_decode_command_fields_functions(command_fields, smap) do
-    command_fields
-    |> Enum.map(fn cf ->
-      struct_name = go_struct_name(cf["opcode"]) <> "Fields"
-
-      [
-        "// Command field decoder for #{cf["opcode"]}\n\n",
-        go_record_decoder("Decode#{struct_name}", struct_name, cf, smap)
-      ]
     end)
   end
 
@@ -2795,73 +1702,6 @@ defmodule Minga.Mix.ProtocolGenerator do
 
   @spec golden_fields_inspect([tuple()]) :: String.t()
   defp golden_fields_inspect(fields), do: inspect(fields, limit: :infinity)
-
-  # ── Go: golden_decode.go (cross-language golden test dispatcher) ──────────
-  #
-  # Emits a single `GoldenDecode(name, payload)` entry point that maps a golden
-  # fixture's decoder name to the matching generated decoder and returns the
-  # decoded value as `any`. The cross-language golden test (golden_cross_lang_test.go)
-  # marshals that value to JSON and compares it to the expected JSON produced by
-  # the Elixir fixture builder, so encoder/decoder field drift fails CI. The set
-  # of dispatchable units is exactly the on-wire payload units a frontend decodes:
-  # non-custom sections and command_fields entries. Custom-layout sections own
-  # their framing and are excluded.
-
-  @type golden_unit :: %{name: String.t(), fn: String.t()}
-
-  @spec golden_units(schema()) :: [golden_unit()]
-  defp golden_units(schema) do
-    section_units =
-      schema
-      |> sections_list()
-      |> Enum.reject(&entry_custom_layout?/1)
-      |> Enum.map(fn s ->
-        %{
-          name: "#{go_struct_name(s["opcode"])}#{go_struct_name(s["name"])}",
-          fn: "Decode#{go_struct_name(s["opcode"])}#{go_struct_name(s["name"])}"
-        }
-      end)
-
-    command_field_units =
-      schema
-      |> command_fields_list()
-      |> Enum.map(fn cf ->
-        struct_name = go_struct_name(cf["opcode"]) <> "Fields"
-        %{name: struct_name, fn: "Decode#{struct_name}"}
-      end)
-
-    Enum.sort_by(section_units ++ command_field_units, & &1.name)
-  end
-
-  @spec go_golden_decode_file(schema(), boolean()) :: String.t()
-  defp go_golden_decode_file(schema, format_generated_go) do
-    units = golden_units(schema)
-
-    [
-      "// Code generated by mix protocol.gen. DO NOT EDIT.\n\n",
-      "package generated\n\n",
-      "import \"fmt\"\n\n",
-      "// GoldenDecode dispatches a cross-language golden fixture's decoder name to\n",
-      "// the matching generated decoder and returns the decoded value. The golden\n",
-      "// test marshals the result to JSON and compares it field-by-field against the\n",
-      "// expected JSON the Elixir fixture builder produced from the same model.\n",
-      "func GoldenDecode(name string, payload []byte) (any, int, error) {\n",
-      "\tswitch name {\n",
-      Enum.map(units, fn %{name: name, fn: fn_name} ->
-        [
-          "\tcase \"#{name}\":\n",
-          "\t\tv, n, err := #{fn_name}(payload, 0, len(payload))\n",
-          "\t\treturn v, n, err\n"
-        ]
-      end),
-      "\tdefault:\n",
-      "\t\treturn nil, 0, fmt.Errorf(\"unknown golden decoder %q\", name)\n",
-      "\t}\n",
-      "}\n"
-    ]
-    |> IO.iodata_to_binary()
-    |> maybe_format_generated_go_file(format_generated_go)
-  end
 
   # ── Swift: ProtocolSemanticDecode.generated.swift ────────────────────────
   #
@@ -4009,13 +2849,6 @@ defmodule Minga.Mix.ProtocolGenerator do
 
   @spec constant_name(String.t()) :: String.t()
   defp constant_name(name), do: String.upcase(name)
-
-  @spec go_constant_name(String.t()) :: String.t()
-  defp go_constant_name(name) do
-    name
-    |> String.split("_")
-    |> Enum.map_join("", &String.capitalize/1)
-  end
 
   @spec hex(non_neg_integer()) :: String.t()
   defp hex(value),

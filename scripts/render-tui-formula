@@ -41,7 +41,7 @@ def render_formula(display_version, package_version, arm64_sha):
     return f'''# frozen_string_literal: true
 
 class Minga < Formula
-  desc "BEAM-powered modal text editor for the terminal"
+  desc "BEAM-powered headless modal text editor and MCP bridge"
   homepage "{REPOSITORY}"
   version "{package_version}"
   license "MIT"

@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # Primary macOS CLI for Minga.app. GUI-appropriate opens go through Launch
-# Services so an existing app is reused. Terminal-only commands and --tui are
-# delegated to the bundled standalone runtime without recursively invoking this
-# launcher.
+# Services so an existing app is reused. Headless, remote, and CLI commands
+# are delegated to the bundled standalone runtime without recursively invoking
+# this launcher.
 
 set -euo pipefail
 
@@ -138,11 +138,11 @@ resolve_standalone() {
 
   bundle_app=$(bundle_app_from_script 2>/dev/null) || true
   for candidate in \
-    "${MINGA_APP_PATH:+$MINGA_APP_PATH/Contents/Resources/bin/minga-tui}" \
-    "${bundle_app:+$bundle_app/Contents/Resources/bin/minga-tui}" \
-    "/Applications/Minga.app/Contents/Resources/bin/minga-tui" \
-    "$HOME/Applications/Minga.app/Contents/Resources/bin/minga-tui" \
-    "$SCRIPT_DIR/minga-tui"
+    "${MINGA_APP_PATH:+$MINGA_APP_PATH/Contents/Resources/bin/minga-headless}" \
+    "${bundle_app:+$bundle_app/Contents/Resources/bin/minga-headless}" \
+    "/Applications/Minga.app/Contents/Resources/bin/minga-headless" \
+    "$HOME/Applications/Minga.app/Contents/Resources/bin/minga-headless" \
+    "$SCRIPT_DIR/minga-headless"
   do
     if [ -n "$candidate" ] && [ -x "$candidate" ]; then
       printf '%s\n' "$candidate"
@@ -150,7 +150,7 @@ resolve_standalone() {
     fi
   done
 
-  candidate=$(command -v minga-tui 2>/dev/null || true)
+  candidate=$(command -v minga-headless 2>/dev/null || true)
   if [ -n "$candidate" ] && [ -x "$candidate" ]; then
     printf '%s\n' "$candidate"
     return
@@ -164,7 +164,6 @@ show_help() {
 minga - BEAM-powered modal text editor
 
 Usage: minga [options] [file|directory]
-       minga --tui [options] [file|directory]
        minga mcp [options]
        minga mcp setup [harnesses...] [options]
        minga mcp doctor [options]
@@ -173,7 +172,6 @@ Options:
   -h, --help             Show this help message
   -v, --version          Show version
   +gui                   Open in Minga.app (the default)
-  --tui, --standalone    Run the standalone terminal UI instead of Minga.app
   --editor               Open files in the traditional editor view
   --minimal              Editor-only startup (recommended for GIT_EDITOR)
   --wait                 Wait for the target to be saved or cleanly closed
@@ -182,15 +180,15 @@ Options:
   --config <path>        Use a custom config file
   -D, --debug-log <path> Append messages and warnings to a debug log
 
-Terminal-only invocations (`--headless`, `attach`, `sessions`, `detach`,
-`kill-session`, and `login --manual`) automatically use the standalone runtime
-and never launch Minga.app.
+Headless and CLI invocations (`--headless`, `attach`, `sessions`, `detach`,
+`kill-session`, `remote`, and `login --manual`) automatically use the
+standalone runtime and never launch Minga.app.
 
 Examples:
   minga .
   minga README.md
   minga --editor README.md
-  minga --tui README.md
+  minga --headless --port 4821
   minga --wait --minimal .git/COMMIT_EDITMSG
   GIT_EDITOR='minga --wait --minimal' git commit
 
@@ -233,7 +231,6 @@ absolute_path() {
   fi
 }
 
-force_standalone=false
 terminal_only=false
 after_double_dash=false
 expects_value=false
@@ -251,9 +248,6 @@ for arg in "$@"; do
   case "$arg" in
     --)
       after_double_dash=true
-      ;;
-    --tui|--standalone)
-      force_standalone=true
       ;;
     --headless)
       terminal_only=true
@@ -301,16 +295,16 @@ case "$first_command" in
     ;;
 esac
 
-if $force_standalone || $terminal_only; then
+if $terminal_only; then
   standalone=$(resolve_standalone) || {
-    echo "error: Minga standalone/TUI runtime not found. Install Minga.app or install the standalone minga formula." >&2
+    echo "error: Minga standalone runtime not found. Install Minga.app or install the minga formula." >&2
     exit 1
   }
 
   standalone_args=()
   after_double_dash=false
   for arg in "$@"; do
-    if ! $after_double_dash && { [ "$arg" = "--tui" ] || [ "$arg" = "--standalone" ] || [ "$arg" = "+gui" ]; }; then
+    if ! $after_double_dash && [ "$arg" = "+gui" ]; then
       continue
     fi
     standalone_args+=("$arg")
@@ -339,7 +333,7 @@ APP_PATH=$(resolve_app) || {
   else
     echo "error: Minga.app not found or damaged in its bundle, /Applications, or ~/Applications." >&2
   fi
-  echo "Use 'minga --tui' for standalone terminal mode." >&2
+  echo "Use 'minga --headless' for headless daemon mode." >&2
   exit 1
 }
 

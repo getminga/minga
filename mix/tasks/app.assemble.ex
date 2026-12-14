@@ -39,12 +39,12 @@ defmodule Mix.Tasks.App.Assemble do
           Resources/
             bin/
               minga                  # Launch Services-aware primary CLI
-              minga-tui              # Explicit standalone/TUI wrapper
+              minga-headless         # Standalone headless/remote/MCP CLI wrapper
               minga-ipc              # Authenticated AF_UNIX CLI helper
               minga-mcp              # Lightweight Rust MCP stdio bridge
             release/                 # Self-contained BEAM release
               bin/minga_macos        # Release entry script
-              lib/                   # BEAM modules and native support/TUI binaries
+              lib/                   # BEAM modules and native support binaries
               releases/              # Release metadata
               erts-*/                # Embedded Erlang runtime
             default.metallib         # Metal shaders (from Xcode)
@@ -110,7 +110,7 @@ defmodule Mix.Tasks.App.Assemble do
 
   defp build_inputs(false) do
     # The native tasks also request protocol.gen. Mix runs the alias once, here,
-    # before either branch starts reading its Swift, Elixir, Go or Zig outputs.
+    # before either branch starts reading its Swift, Elixir, or Zig outputs.
     timed("Protocol generation", fn -> Mix.Task.run("protocol.gen", []) end)
 
     xcode = Task.async(fn -> build_branch("Xcode", &build_xcode_project/0) end)
@@ -161,8 +161,8 @@ defmodule Mix.Tasks.App.Assemble do
 
   @spec build_beam_release() :: String.t()
   defp build_beam_release do
-    Mix.shell().info("Building native support and TUI binaries for the macOS release...")
-    Mix.Task.run("native.build.tui", [])
+    Mix.shell().info("Building native support binaries for the macOS release...")
+    Mix.Task.run("native.build.headless", [])
     Mix.shell().info("Building BEAM release (minga_macos)...")
     Mix.Task.run("release", ["minga_macos", "--overwrite"])
     Path.join([Mix.Project.build_path(), "rel", "minga_macos"])
@@ -290,7 +290,7 @@ defmodule Mix.Tasks.App.Assemble do
     target_dir = Path.join([app_bundle_path, "Contents", "Resources", "bin"])
     File.mkdir_p!(target_dir)
 
-    Enum.each(["minga", "minga-tui"], fn launcher ->
+    Enum.each(["minga", "minga-headless"], fn launcher ->
       source = Path.join(source_dir, launcher)
       target = Path.join(target_dir, launcher)
       File.cp!(source, target)

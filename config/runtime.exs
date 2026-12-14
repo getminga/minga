@@ -17,26 +17,11 @@ port_mode =
 
 config :minga, port_mode: port_mode
 
-# The default Erlang logger handler writes to :standard_io (stdout). For
-# both of these modes, stdout is NOT a safe place for log text, so we redirect
-# the default handler to the Minga log file from the very start of boot:
-#
-#   - connected mode: stdout is the {:packet, 4} binary protocol pipe to the
-#     Swift GUI. Unframed log text corrupts the stream (unknownOpcode errors).
-#   - standalone TUI: stdout is the user's terminal. Boot logs (EventRecorder,
-#     extensions, watchdog, ...) would print over the editor UI.
-#
-# This matches what LoggerHandler.install/0 does later during Editor.init, but
-# covers the startup window before the Editor is running. Headless and `mix`
-# invocations are intentionally excluded so they keep stdout/stderr logging.
-standalone_release? = System.get_env("MINGA_STANDALONE_TUI") == "1"
-
-standalone_gui? = standalone_release? and System.get_env("MINGA_LAUNCH_BACKEND") == "gtk"
-
-standalone_tui? =
-  standalone_release? and not standalone_gui? and System.get_env("MINGA_STANDALONE_EDITOR") == "1"
-
-if port_mode == :connected or standalone_tui? do
+# The default Erlang logger handler writes to :standard_io (stdout). In connected
+# mode stdout is the {:packet, 4} binary protocol pipe to the Swift GUI, so
+# unframed log text corrupts the stream. Redirect to the Minga log file from
+# the very start of boot. Headless and `mix` invocations keep stdout/stderr logging.
+if port_mode == :connected do
   log_dir = Minga.UserPaths.data_dir()
   File.mkdir_p!(log_dir)
   log_path = Path.join(log_dir, "minga.log")
@@ -48,17 +33,15 @@ end
 # and the parser. Without this, the BEAM process sits idle and the
 # Swift frontend sees only its default (empty) SwiftUI state.
 if port_mode == :connected do
-  connected_backend =
-    case System.get_env("MINGA_CONNECTED_BACKEND") do
-      "tui" -> :tui
-      _ -> :gui
-    end
-
-  config :minga, start_editor: true, backend: connected_backend
+  config :minga, start_editor: true, backend: :gui
 end
 
+standalone_release? = System.get_env("MINGA_STANDALONE_RELEASE") == "1"
+
 if standalone_release? do
+  standalone_gui? = System.get_env("MINGA_LAUNCH_BACKEND") == "gtk"
+
   config :minga,
     start_editor: System.get_env("MINGA_STANDALONE_EDITOR") == "1",
-    backend: if(standalone_gui?, do: :gtk, else: :tui)
+    backend: if(standalone_gui?, do: :gtk, else: :headless)
 end

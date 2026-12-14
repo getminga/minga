@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       MIX_ENV: test
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
         with:

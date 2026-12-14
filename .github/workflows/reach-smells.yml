@@ -14,7 +14,6 @@ concurrency:
 
 env:
   MIX_ENV: test
-  MINGA_SKIP_GO_TUI_BUILD: "1"
 
 jobs:
   smells:

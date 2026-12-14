@@ -91,8 +91,8 @@ def release_assets(version):
     return (
         f"minga_{version}_macos_aarch64.tar.gz", f"Minga_{version}.dmg",
         f"minga_{version}_linux_x86_64.tar.gz", f"minga_{version}_linux_aarch64.tar.gz",
-        f"minga_{version}_amd64.deb", f"minga_{version}_arm64.deb",
-        f"minga-{version}.x86_64.rpm", f"minga-{version}.aarch64.rpm",
+        f"minga-headless_{version}_amd64.deb", f"minga-headless_{version}_arm64.deb",
+        f"minga-headless-{version}.x86_64.rpm", f"minga-headless-{version}.aarch64.rpm",
     )
 
 
@@ -100,8 +100,8 @@ def local_assets(bundle, version, with_gtk=False):
     assets = {}
     names = release_assets(version)
     if with_gtk:
-        names += tuple(f"minga-gtk_{version}_{arch}.deb" for arch in ("amd64", "arm64"))
-        names += tuple(f"minga-gtk-{version}.{arch}.rpm" for arch in ("x86_64", "aarch64"))
+        names += tuple(f"minga_{version}_{arch}.deb" for arch in ("amd64", "arm64"))
+        names += tuple(f"minga-{version}.{arch}.rpm" for arch in ("x86_64", "aarch64"))
     for name in names:
         path = bundle / name
         require(path.is_file(), f"missing bundle asset: {path}")

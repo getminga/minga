@@ -332,7 +332,7 @@ defmodule Minga.Application do
   defp editor_children(minimal?) do
     cond do
       start_editor?() ->
-        backend = Application.get_env(:minga, :backend, :tui)
+        backend = Application.get_env(:minga, :backend, default_backend())
         mcp_server = if minimal?, do: :off, else: :from_config
 
         [
@@ -384,9 +384,17 @@ defmodule Minga.Application do
     standalone_cli?() or System.get_env("MINGA_PORT_MODE") == "connected"
   end
 
+  @spec default_backend() :: :gui | :gtk
+  defp default_backend do
+    case :os.type() do
+      {:unix, :darwin} -> :gui
+      _ -> :gtk
+    end
+  end
+
   @spec standalone_cli?() :: boolean()
   defp standalone_cli? do
-    System.get_env("MINGA_STANDALONE_TUI") == "1"
+    System.get_env("MINGA_STANDALONE_RELEASE") == "1"
   end
 
   @spec minimal_mode?() :: boolean()

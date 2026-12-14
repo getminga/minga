@@ -221,12 +221,12 @@ jobs:
               "scripts/fetch-run-artifact",
               "test/scripts/fetch_run_artifact_test.py",
               "mix/release_erts.ex",
-              "mix/tasks/release.tui.ex",
+              "mix/tasks/release.headless.ex",
               "rel/**",
               "bin/lib/**",
               "bin/minga*",
               "scripts/dev_profile.py",
-              "go/mcp/**",
+              "rust/minga-mcp/**",
               "rust/Cargo.toml",
               "rust/Cargo.lock",
               "rust/rust-toolchain.toml",
@@ -241,8 +241,8 @@ jobs:
               "test/scripts/release_ci_coverage_test.py",
               "scripts/render-tui-formula",
               "test/scripts/render_tui_formula_test.py",
-              "scripts/build-tui-packages",
-              "test/scripts/build_tui_packages_test.py",
+              "scripts/build-linux-packages",
+              "test/scripts/build_linux_packages_test.py",
               "scripts/render-aur-pkgbuild",
               "packaging/linux/**",
               "test/scripts/render_aur_pkgbuild_test.py",
@@ -408,10 +408,6 @@ jobs:
     # A Rust-only pull request cannot affect this job. If path detection fails, the job runs.
     if: &not-rust-only ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      # Lint does not exercise the Go renderer; skip its build so this job
-      # does not depend on the runner's ambient unpinned Go toolchain.
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -452,7 +448,7 @@ jobs:
           python3 -m unittest discover -s test/scripts -p macos_document_types_test.py
           python3 -m unittest discover -s test/scripts -p xcode_build_settings_test.py
 
-      # site_check.py reads lib/, macos/Sources, go/tui and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
+      # site_check.py reads lib/, macos/Sources, and this workflow (see design/tools/site_claims.toml). site.yml's path filter misses most of those, so the check runs here on every change.
       - name: Check site copy against the keymap and design docs
         run: python3 design/tools/site_check.py
 
@@ -468,10 +464,6 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      # The Elixir suite does not exercise the Go renderer binary; the
-      # dedicated go-tui jobs build it with a pinned toolchain.
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     outputs:
       conformance_sha: ${{ steps.conformance.outputs.sha }}
     steps:
@@ -500,7 +492,7 @@ jobs:
       - name: Reject stale or uncommitted generated sources
         run: |
           mix codegen
-          changes=$(git status --porcelain --untracked-files=all -- generated/elixir go/internal/generated zig/src/generated zig/src/protocol.zig macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
+          changes=$(git status --porcelain --untracked-files=all -- generated/elixir zig/src/generated zig/src/protocol.zig macos/Packages/MingaProtocol/Sources/MingaProtocol/DesignTokens.generated.swift rust/minga-wire/src/generated rust/minga-model/src/generated)
           if [ -n "$changes" ]; then
             printf 'Run mix codegen and commit the generated source changes:\n%s\n' "$changes"
             exit 1
@@ -536,8 +528,6 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    env:
-      MINGA_SKIP_GO_TUI_BUILD: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -550,10 +540,6 @@ jobs:
         with:
           version: 0.17.1
           cache-key: elixir-native-support
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
       - name: Install the pinned Rust toolchain
         working-directory: rust
         run: rustup toolchain install
@@ -822,56 +808,6 @@ jobs:
       - name: Check tree-sitter queries compile against grammars
         run: cd zig && zig build query-check
 
-  test-go-tui:
-    name: Test (Go TUI)
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
-
-      - name: Check Go formatting
-        run: |
-          cd go
-          test -z "$(gofmt -l .)"
-
-      - name: Check Go module files
-        run: |
-          cd go
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum
-
-      - name: Run Go tests
-        run: cd go && go test ./...
-
-      - uses: erlef/setup-beam@v1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-
-      - name: Install the pinned Rust toolchain
-        working-directory: rust
-        run: rustup toolchain install
-
-      - *linux-deps-platform
-      - *restore-linux-test-deps
-
-      - run: mix deps.get
-
-      # Build the production Go renderer and Rust MCP bridge binaries into priv/.
-      - run: mix native.build.go_tui
-      - run: mix native.build.mcp
-
-      # Boot the default Go frontend under a real PTY (via MINGA_TTY) and assert its ready protocol packet.
-      # This proves startup and sizing, not rendered output; scripts/go_tui_capture.py supplies terminal-output evidence.
-      - name: Boot Go frontend and verify ready protocol packet
-        run: python3 scripts/go_tui_boot_smoke.py
-
   test-gtk4:
     name: GTK4 editor smoke
     needs: changes
@@ -887,7 +823,6 @@ jobs:
     timeout-minutes: 30
     env:
       MIX_ENV: dev
-      MINGA_SKIP_GO_TUI_BUILD: '1'
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v7
@@ -1119,7 +1054,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends rpm rpm2cpio cpio desktop-file-utils
-          python3 -B test/scripts/build_tui_packages_test.py
+          python3 -B test/scripts/build_linux_packages_test.py
           python3 -B test/scripts/frontend_launcher_test.py
       - name: Build signed package repositories and install from them
         if: runner.arch == 'X64'
@@ -1491,7 +1426,6 @@ jobs:
       - keystroke-latency-baseline
       - conformance
       - test-zig
-      - test-go-tui
       - test-gtk4
       - swift-tests
       - swift-performance
@@ -1531,7 +1465,7 @@ jobs:
           no_rust = native_valid and decisions.get("rust") == "false"
           rust_only = native_valid and decisions.get("rust_only") == "true"
           rust_only_skips = (
-              "lint", "test", "test-extensions", "keystroke-latency-baseline", "conformance", "test-zig", "test-go-tui", "dialyzer",
+              "lint", "test", "test-extensions", "keystroke-latency-baseline", "conformance", "test-zig", "dialyzer",
           )
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {

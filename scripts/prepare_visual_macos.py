@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def build():
     subprocess.run(["mix", "protocol.gen"], cwd=ROOT, check=True)
-    subprocess.run(["make", "xcodegen-generate", "native.tui"], cwd=ROOT, check=True)
+    subprocess.run(["make", "xcodegen-generate", "native.headless"], cwd=ROOT, check=True)
     subprocess.run(["mix", "release", "minga_macos", "--overwrite"], cwd=ROOT, check=True)
     subprocess.run([
         "mix", "swift.build", "--", "-project", "macos/Minga.xcodeproj",

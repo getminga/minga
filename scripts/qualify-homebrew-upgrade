@@ -130,7 +130,7 @@ check_installed() {
   codesign --verify --deep --strict "$app"
   spctl --assess --type execute "$app"
   actual=$(env "${smoke_env[@]}" HOME="$sandbox/home" MINGA_APP_PATH="$app" \
-    "$app/Contents/Resources/bin/minga-tui" --version)
+    "$app/Contents/Resources/bin/minga-headless" --version)
   [[ $actual == "minga $version" ]]
 }
 

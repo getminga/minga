@@ -206,7 +206,7 @@ defmodule MingaEditor.Frontend.Manager do
     result = {:ok, start_port(state, port_opener)}
 
     # The editor authorizes each needs-you alert; the frontend delivers its selected presentation.
-    if Keyword.get(opts, :backend) in [:gui, :tui] do
+    if Keyword.get(opts, :backend) in [:gui, :gtk] do
       Minga.Events.subscribe(:agent_desktop_notification)
     end
 

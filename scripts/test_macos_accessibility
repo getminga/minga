@@ -92,7 +92,7 @@ printf 'Artifacts: %s\n' "$artifact_dir"
 (
   cd "$repo_root"
   MIX_ENV=prod mix deps.get
-  MIX_ENV=prod mix native.build.tui
+  MIX_ENV=prod mix native.build.headless
   MIX_ENV=prod mix release minga_macos --overwrite
 ) 2>&1 | tee "$artifact_dir/release-build.log"
 

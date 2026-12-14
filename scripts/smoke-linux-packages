@@ -5,9 +5,9 @@
 # Usage: scripts/smoke-linux-packages DIR VERSION
 #
 # DIR must hold, for release VERSION:
-#   minga_VERSION_amd64.deb, minga-VERSION.x86_64.rpm,
+#   minga-headless_VERSION_amd64.deb, minga-headless-VERSION.x86_64.rpm,
 #   minga_VERSION_linux_x86_64.tar.gz, the rendered PKGBUILD and the files that
-#   scripts/render-aur-pkgbuild --sources writes (LICENSE, desktop entry, icon).
+#   scripts/render-aur-pkgbuild --sources writes (LICENSE).
 # The Arch case builds the PKGBUILD with makepkg, which uses these local files
 # instead of downloading them and still checks their SHA-256.
 set -euo pipefail
@@ -19,8 +19,7 @@ fi
 dir=$(cd "$1" && pwd)
 version=$2
 
-check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }
-[ -f /usr/share/applications/minga.desktop ] && [ -f /usr/share/icons/hicolor/512x512/apps/minga.png ] || { echo "missing desktop entry or icon" >&2; exit 1; }'
+check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }'
 removed='if [ -e /usr/lib/minga ] || [ -e /usr/bin/minga ]; then echo "package removal left files behind" >&2; exit 1; fi'
 
 run() {
@@ -35,22 +34,22 @@ run() {
 for image in ubuntu:24.04 debian:13; do
   run "$image" "
     apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/minga_\${VERSION}_amd64.deb
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /packages/minga-headless_\${VERSION}_amd64.deb
     $check
-    apt-get remove -y -qq minga
+    apt-get remove -y -qq minga-headless
     $removed"
 done
 
 run fedora:latest "
-  dnf install -y -q /packages/minga-\${VERSION}.x86_64.rpm
+  dnf install -y -q /packages/minga-headless-\${VERSION}.x86_64.rpm
   $check
-  dnf remove -y -q minga
+  dnf remove -y -q minga-headless
   $removed"
 
 run archlinux:base-devel "
   useradd -m builder
   install -d -o builder /home/builder/build
-  cp /packages/PKGBUILD /packages/LICENSE-\$VERSION /packages/minga-\$VERSION.desktop /packages/minga-\$VERSION.png \
+  cp /packages/PKGBUILD /packages/LICENSE-\$VERSION \
     /packages/minga_\${VERSION}_linux_x86_64.tar.gz /home/builder/build/
   chown -R builder /home/builder/build
   cd /home/builder/build

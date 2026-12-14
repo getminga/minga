@@ -1,4 +1,0 @@
-╭ Running...                                                                   ╮
-│ ❯ NORMAL                                                                     │
-│Send · Steer · Queue Next · Stop · Attachments · ↩ send · i insert            │
-╰──────────────────────────────────────────────────────────────────────────────╯
