@@ -142,7 +142,7 @@ defmodule MingaAgent.Session.ChildLedger.Record do
   @doc "Queues a follow-up for an ended child that still has its session."
   @spec follow_up(t(), String.t()) :: t()
   def follow_up(%__MODULE__{status: {:ended, _outcome}} = record, prompt) when is_binary(prompt),
-    do: %{record | status: :queued, prompt: prompt, finished_at: nil}
+    do: %{record | status: :queued, prompt: prompt, finished_at: nil, notice: :none}
 
   @doc "Marks a pending notice delivered. Other notice states are unchanged."
   @spec deliver_notice(t()) :: t()

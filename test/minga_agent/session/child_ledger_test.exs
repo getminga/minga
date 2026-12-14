@@ -74,6 +74,34 @@ defmodule MingaAgent.Session.ChildLedgerTest do
     assert {:error, :child_session_gone} = ChildLedger.follow_up(ledger, "agent-2", "more")
   end
 
+  test "follow_up clears any pending notice and pending_notices ignores non-ended records" do
+    {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(2), @now)
+    {_started, ledger} = ChildLedger.start_ready(ledger)
+    [first, second] = [runner(), runner()]
+
+    ledger =
+      ledger
+      |> ChildLedger.bind_runner("agent-1", first)
+      |> ChildLedger.bind_runner("agent-2", second)
+      |> ChildLedger.settle("agent-1", first, :completed, "done", @now)
+
+    assert [%Record{id: "agent-1", notice: :pending}] = ChildLedger.pending_notices(ledger)
+
+    assert {:ok, followed} = ChildLedger.follow_up(ledger, "agent-1", "more")
+    assert {:ok, %Record{status: :queued, notice: :none}} = ChildLedger.fetch(followed, "agent-1")
+    assert ChildLedger.pending_notices(followed) == []
+
+    # Even if a non-ended record carries notice: :pending, pending_notices excludes it.
+    {seq, non_ended} = Map.fetch!(followed.records, "agent-2")
+
+    tainted = %{
+      followed
+      | records: Map.put(followed.records, "agent-2", {seq, %{non_ended | notice: :pending}})
+    }
+
+    assert ChildLedger.pending_notices(tainted) == []
+  end
+
   test "a queued child can be cancelled before it starts" do
     {:ok, _records, ledger} = ChildLedger.admit(ChildLedger.new(), specs(1), @now)
     assert {:ok, ledger} = ChildLedger.cancel_queued(ledger, "agent-1", @now)
