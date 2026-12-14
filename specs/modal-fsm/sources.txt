@@ -1,0 +1,15 @@
+# Vim modal FSM, mode_state normalization, modal overlay lifecycle, and keyboard focus owners.
+lib/minga/mode.ex
+lib/minga/mode/normal.ex
+lib/minga/mode/visual.ex
+lib/minga/mode/operator_pending.ex
+lib/minga/mode/operator_pending_state.ex
+lib/minga/mode/insert.ex
+lib/minga/mode/replace.ex
+lib/minga/mode/delete_confirm.ex
+lib/minga/mode/command.ex
+lib/minga/mode/search.ex
+lib/minga_editor/vim_state.ex
+lib/minga_editor/mode_transitions.ex
+lib/minga_editor/state/modal_overlay.ex
+lib/minga_editor/focus_owner.ex
