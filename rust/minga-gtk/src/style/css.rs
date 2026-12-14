@@ -839,10 +839,6 @@ fn agent_approvals_questions() -> String {
   border-radius: {radius_lg}px;
   padding: {lg}px;
 }}
-.minga-approval-card.minga-approval-resolved {{
-  background-color: {raised_card};
-  border-color: alpha(@minga_border, 0.60);
-}}
 .minga-approval-card:backdrop {{
   background-color: {raised_card};
   border-color: alpha(@minga_border, 0.50);
@@ -947,24 +943,6 @@ button.minga-approval-btn.minga-approval-btn-deny:disabled {{
   background-color: alpha(@minga_focus, 0.45);
   border-color: alpha(@minga_focus, 0.45);
   color: @minga_text;
-}}
-.minga-approval-badge {{
-  font-size: {small}px;
-  font-weight: 600;
-  padding: {hairline}px {sm}px;
-  border-radius: {radius_sm}px;
-}}
-.minga-approval-badge-approved {{
-  color: @minga_done;
-  background-color: alpha(@minga_done, 0.14);
-}}
-.minga-approval-badge-denied {{
-  color: @minga_failure;
-  background-color: alpha(@minga_failure, 0.14);
-}}
-.minga-approval-badge-answered {{
-  color: @minga_text_muted;
-  background-color: alpha(@minga_text, 0.08);
 }}
 .minga-approval-hint-keys {{
   font-size: {caption}px;
@@ -2769,7 +2747,6 @@ mod tests {
         let rules = rules();
         for selector in [
             ".minga-approval-card {",
-            ".minga-approval-card.minga-approval-resolved {",
             ".minga-diff-added {",
             ".minga-diff-removed {",
             "button.minga-approval-btn.minga-approval-btn-primary {",
@@ -2781,6 +2758,10 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
+        assert!(
+            !rules.contains(".minga-approval-resolved") && !rules.contains(".minga-approval-badge"),
+            "approval card must not define frontend status badge or resolved card rules"
+        );
         // Recommended pill must never use accent, needs-you, or mode-pill colours.
         let (_, rec_after) = rules
             .split_once(".minga-question-recommended {")
