@@ -414,7 +414,7 @@ struct AgentActivityRailView: View {
             StateMark(state: .working)
                 .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
                 .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
-            Text("Working…")
+            Text("\(SpineState.working.word)…")
                 .font(Typography.font(.emphasis, weight: .medium))
                 .foregroundStyle(theme.roleColor(.minga))
             Spacer(minLength: 0)
@@ -451,7 +451,7 @@ enum AgentActivityRailSummary {
         hasStopped: Bool
     ) -> Header {
         if entries.isEmpty {
-            return Header(title: "Working…", trailing: "", state: .working)
+            return Header(title: "\(SpineState.working.word)…", trailing: "", state: .working)
         }
 
         if isWorking {
@@ -464,7 +464,7 @@ enum AgentActivityRailSummary {
                 let sentence = activePhrase(for: runningTool)
                 return Header(title: sentence, trailing: trailing, state: .working)
             }
-            return Header(title: "Working…", trailing: trailing, state: .working)
+            return Header(title: "\(SpineState.working.word)…", trailing: trailing, state: .working)
         }
 
         if toolEntries.isEmpty {
@@ -513,10 +513,16 @@ enum AgentActivityRailSummary {
             parts.append(phrase(first: parts.isEmpty, cap: "Ran", low: "ran", count: commands, singular: "command", plural: "commands"))
         }
         if failures > 0 {
-            parts.append(parts.isEmpty ? "Failed \(failures) \(failures == 1 ? "step" : "steps")" : "\(failures) failed")
+            let word = SpineState.failed.word
+            let lower = word.lowercased()
+            let unit = failures == 1 ? "step" : "steps"
+            parts.append(parts.isEmpty ? "\(word) \(failures) \(unit)" : "\(failures) \(lower)")
         }
         if stopped > 0 {
-            parts.append(parts.isEmpty ? "Stopped \(stopped) \(stopped == 1 ? "step" : "steps")" : "\(stopped) stopped")
+            let word = SpineState.stopped.word
+            let lower = word.lowercased()
+            let unit = stopped == 1 ? "step" : "steps"
+            parts.append(parts.isEmpty ? "\(word) \(stopped) \(unit)" : "\(stopped) \(lower)")
         }
 
         let title = parts.isEmpty ? "Ran \(toolEntries.count) \(toolEntries.count == 1 ? "step" : "steps")" : parts.joined(separator: ", ")

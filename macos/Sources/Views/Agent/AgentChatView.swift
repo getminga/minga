@@ -508,7 +508,6 @@ struct AgentConversationList: View {
             .padding(.vertical, ConversationMetrics.stickyBarPaddingV)
             .background(theme.roleColor(.surfaceBar).opacity(0.95), in: shape)
             .overlay(shape.strokeBorder(theme.roleColor(.border).opacity(0.75), lineWidth: Spacing.pixel))
-            .shadow(color: .black.opacity(0.16), radius: Radius.sm, y: Spacing.hairline)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
