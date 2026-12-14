@@ -53,5 +53,9 @@ harness = false
 name = "tasks_drawer"
 harness = false
 
+[[test]]
+name = "split_pane_header"
+harness = false
+
 [lints]
 workspace = true

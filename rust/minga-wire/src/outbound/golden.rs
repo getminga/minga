@@ -565,6 +565,11 @@ fn build_action(action: &str, v: &Json) -> Option<GuiAction> {
             window_id: u16_of(v, "WindowID"),
             generation: uint(v, "Generation"),
         },
+        "pane_row_fit" => GuiAction::PaneRowFit {
+            window_id: u16_of(v, "WindowID"),
+            generation: uint(v, "Generation"),
+            rows: u16_of(v, "Rows"),
+        },
         "semantic_item_activate" => GuiAction::SemanticItemActivate {
             activation: semantic_activation(v),
             generation: u32_of(v, "Generation"),

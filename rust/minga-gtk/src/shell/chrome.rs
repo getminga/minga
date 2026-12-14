@@ -12,18 +12,22 @@ use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSubagentPeek,
-    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GutterEntry, Rect,
+    GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
+    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
+    GuiWhichKeyPanel, GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
+use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::set_font::SetFont;
+use minga_wire::hand::window_rows::WindowSections;
 
 use crate::editor::authorship::Authorship;
 use crate::editor::columns::checked_text;
@@ -57,6 +61,11 @@ pub struct WindowChrome {
     pub guides: Option<Rc<GuiIndentGuides>>,
     /// The last `gui_text_presentation` identity, which pointer and input method intents name.
     pub presentation_id: Option<u64>,
+    pub file_identity: Option<PaneFileIdentity>,
+    pub file_icon: Option<PaneFileIcon>,
+    pub review_source: Option<PaneReviewSource>,
+    /// Generation of the last `accessibility` section (0x0C), mirrored in `PaneRowFit` / geometry tracking.
+    pub accessibility_generation: u64,
 }
 
 /// The chrome a published frame left.
@@ -80,6 +89,8 @@ pub struct Chrome {
     agent_help: Option<Rc<GuiAgentHelp>>,
     subagent_peek: Option<Rc<GuiSubagentPeek>>,
     task_review: Option<Rc<GuiTaskReview>>,
+    agent_pane_target: Option<GuiAgentChatPaneTarget>,
+    split_separators: Option<Rc<GuiSplitSeparators>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -180,6 +191,14 @@ impl Chrome {
 
     pub fn subagent_peek(&self) -> Option<&GuiSubagentPeek> {
         self.subagent_peek.as_deref()
+    }
+
+    pub fn agent_pane_target(&self) -> Option<GuiAgentChatPaneTarget> {
+        self.agent_pane_target.clone()
+    }
+
+    pub fn split_separators(&self) -> Option<&GuiSplitSeparators> {
+        self.split_separators.as_deref()
     }
 
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
@@ -387,6 +406,55 @@ impl Chrome {
                         chrome.task_review = Some(Rc::new(merged));
                     }
                 }
+                Command::GuiWindowContent(content) => {
+                    if let Some(header) = content.header.as_ref() {
+                        apply_window_sections(
+                            chrome.windows.entry(header.window_id).or_default(),
+                            &content.sections,
+                            true,
+                        );
+                    }
+                }
+                Command::GuiWindowViewportDelta(delta) => {
+                    if let Some(header) = delta.header.as_ref() {
+                        apply_window_sections(
+                            chrome.windows.entry(header.window_id).or_default(),
+                            &delta.sections,
+                            false,
+                        );
+                    }
+                }
+                Command::GuiWindowRowsDelta(delta) => {
+                    if let Some(header) = delta.header.as_ref() {
+                        apply_window_sections(
+                            chrome.windows.entry(header.window_id).or_default(),
+                            &delta.sections,
+                            false,
+                        );
+                    }
+                }
+                Command::GuiAgentChat(chat) => {
+                    let mut pane_target = None;
+                    let mut visible = false;
+                    for section in &chat.sections {
+                        match section {
+                            AgentChatSection::Header(h) => visible = h.visible != 0,
+                            AgentChatSection::PaneTarget(target) => {
+                                pane_target = Some(target.clone())
+                            }
+                            _ => {}
+                        }
+                    }
+                    chrome.agent_pane_target = if visible { pane_target } else { None };
+                    if let Some((kind, open)) = SurfaceKind::of(command)
+                        && let Some(open) = open
+                    {
+                        chrome.open.insert(kind, open);
+                    }
+                }
+                Command::GuiSplitSeparators(separators) => {
+                    chrome.split_separators = Some(Rc::new(separators.clone()));
+                }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {
                         if let Some(open) = open {
@@ -574,3 +642,55 @@ fn stage_gutter(
 
 #[cfg(test)]
 mod tests;
+
+fn is_empty_file_identity(identity: &PaneFileIdentity) -> bool {
+    identity.flags == 0
+        && identity.basename.is_empty()
+        && identity.directory.is_empty()
+        && identity.qualifier.is_empty()
+}
+
+fn is_empty_file_icon(icon: &PaneFileIcon) -> bool {
+    icon.icon.is_empty() && icon.color == 0
+}
+
+fn is_empty_review_source(source: &PaneReviewSource) -> bool {
+    source.ordinal == 0 && source.total == 0 && source.path.is_empty()
+}
+
+fn apply_window_sections(
+    window: &mut WindowChrome,
+    sections: &WindowSections,
+    is_full_content: bool,
+) {
+    if is_full_content {
+        window.file_identity = sections
+            .file_identity
+            .as_ref()
+            .and_then(|s| (!is_empty_file_identity(&s.identity)).then(|| s.identity.clone()));
+        window.file_icon = sections
+            .file_icon
+            .as_ref()
+            .and_then(|s| (!is_empty_file_icon(&s.icon)).then(|| s.icon.clone()));
+        window.review_source = sections
+            .review_source
+            .as_ref()
+            .and_then(|s| (!is_empty_review_source(&s.source)).then(|| s.source.clone()));
+        window.accessibility_generation =
+            sections.accessibility.as_ref().map_or(0, |a| a.generation);
+    } else {
+        if let Some(s) = sections.file_identity.as_ref() {
+            window.file_identity =
+                (!is_empty_file_identity(&s.identity)).then(|| s.identity.clone());
+        }
+        if let Some(s) = sections.file_icon.as_ref() {
+            window.file_icon = (!is_empty_file_icon(&s.icon)).then(|| s.icon.clone());
+        }
+        if let Some(s) = sections.review_source.as_ref() {
+            window.review_source = (!is_empty_review_source(&s.source)).then(|| s.source.clone());
+        }
+        if let Some(a) = sections.accessibility.as_ref() {
+            window.accessibility_generation = a.generation;
+        }
+    }
+}

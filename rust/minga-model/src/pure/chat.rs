@@ -159,6 +159,7 @@ fn read_section(chat: &mut Chat, section: &AgentChatSection) {
         AgentChatSection::ModelPill(pill) => {
             chat.model_pill = utf8_or_empty(&pill.label);
         }
+        AgentChatSection::PaneTarget(_) => {}
     }
 }
 

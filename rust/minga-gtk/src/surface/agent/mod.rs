@@ -20,7 +20,8 @@ use gtk::{glib, graphene};
 use gtk4 as gtk;
 use minga_model::conversation::{Chat, HeldTranscript};
 use minga_model::design_tokens::ColorRole;
-use minga_wire::generated::messages::Rect;
+use minga_wire::generated::messages::{GuiAgentChatPaneTarget, Rect};
+use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::outbound::GuiAction;
 
 use crate::editor::columns::checked_text;
@@ -70,22 +71,63 @@ pub fn compute_layout(
     avail_w: i32,
     avail_h: i32,
 ) -> ChatLayout {
+    compute_layout_with_separators(
+        placement,
+        has_label_row,
+        metrics,
+        grid,
+        avail_w,
+        avail_h,
+        None,
+    )
+}
+
+/// Variant of [`compute_layout`] that also applies horizontal split-separator half-row adjustments.
+pub fn compute_layout_with_separators(
+    placement: Option<Rect>,
+    has_label_row: bool,
+    metrics: CellMetrics,
+    grid: GridSize,
+    avail_w: i32,
+    avail_h: i32,
+    separators: Option<&GuiSplitSeparators>,
+) -> ChatLayout {
     let avail_w = avail_w.max(1);
     let avail_h = avail_h.max(1);
-    let pitch_i = (metrics.pitch.round() as i32).max(metrics::ROW_PITCH as i32);
+    let header_cap = metrics::pane_header::HEIGHT_PX as i32;
 
     match placement {
         Some(r) if r.width > 0 && r.height > 0 => {
             let x = (f64::from(r.col) * metrics.cell_w).round() as i32;
-            let y = (f64::from(r.row) * metrics.pitch).round() as i32;
             let end_col = u32::from(r.col) + u32::from(r.width);
             let end_row = u32::from(r.row) + u32::from(r.height);
+            let has_top_sep = separators.is_some_and(|seps| {
+                seps.horizontals.iter().any(|h| {
+                    u32::from(h.row) + 1 == u32::from(r.row)
+                        && h.col <= r.col
+                        && u32::from(h.col) + u32::from(h.width) >= end_col
+                })
+            });
+            let y = if has_top_sep {
+                ((f64::from(r.row) - 0.5) * metrics.pitch).round() as i32
+            } else {
+                (f64::from(r.row) * metrics.pitch).round() as i32
+            };
             let right = if end_col >= u32::from(grid.cols) {
                 avail_w
             } else {
                 (f64::from(end_col) * metrics.cell_w).round() as i32
             };
-            let bottom = if end_row >= u32::from(grid.rows) {
+            let has_bottom_sep = separators.is_some_and(|seps| {
+                seps.horizontals.iter().any(|h| {
+                    u32::from(h.row) == end_row
+                        && h.col <= r.col
+                        && u32::from(h.col) + u32::from(h.width) >= end_col
+                })
+            });
+            let bottom = if has_bottom_sep {
+                ((f64::from(end_row) + 0.5) * metrics.pitch).round() as i32
+            } else if end_row >= u32::from(grid.rows) {
                 avail_h
             } else {
                 (f64::from(end_row) * metrics.pitch).round() as i32
@@ -95,21 +137,11 @@ pub fn compute_layout(
             let is_split = r.col > 0;
 
             if has_label_row {
-                if r.row > 0 {
-                    let label_y = (f64::from(r.row - 1) * metrics.pitch).round() as i32;
-                    let label_h = (y - label_y).max(1);
-                    ChatLayout {
-                        label: Some((x, label_y, w, label_h)),
-                        body: (x, y, w, h),
-                        is_split,
-                    }
-                } else {
-                    let label_h = pitch_i.min(h);
-                    ChatLayout {
-                        label: Some((x, y, w, label_h)),
-                        body: (x, y + label_h, w, (h - label_h).max(1)),
-                        is_split,
-                    }
+                let label_h = header_cap.min(h);
+                ChatLayout {
+                    label: Some((x, y, w, label_h)),
+                    body: (x, y + label_h, w, (h - label_h).max(1)),
+                    is_split,
                 }
             } else {
                 ChatLayout {
@@ -121,7 +153,7 @@ pub fn compute_layout(
         }
         _ => {
             if has_label_row {
-                let label_h = pitch_i.min(avail_h);
+                let label_h = header_cap.min(avail_h);
                 ChatLayout {
                     label: Some((0, 0, avail_w, label_h)),
                     body: (0, label_h, avail_w, (avail_h - label_h).max(1)),
@@ -146,6 +178,7 @@ mod frame_imp {
         pub(super) pane_label: RefCell<Option<gtk::Widget>>,
         pub(super) body_box: RefCell<Option<gtk::Widget>>,
         pub(super) placement: RefCell<Option<Rect>>,
+        pub(super) split_separators: RefCell<Option<GuiSplitSeparators>>,
         pub(super) pane_metrics: RefCell<Option<(CellMetrics, Option<GridSize>)>>,
         pub(super) has_label_row: Cell<bool>,
     }
@@ -179,15 +212,23 @@ mod frame_imp {
         }
 
         fn contains(&self, x: f64, y: f64) -> bool {
+            let point = graphene::Point::new(x as f32, y as f32);
+            if let Some(label) = self.pane_label.borrow().as_ref()
+                && label.is_visible()
+                && label
+                    .compute_bounds(&*self.obj())
+                    .is_some_and(|bounds| bounds.contains_point(&point))
+            {
+                return true;
+            }
             let Some(body) = self.body_box.borrow().clone() else {
                 return false;
             };
             if !body.is_visible() {
                 return false;
             }
-            body.compute_bounds(&*self.obj()).is_some_and(|bounds| {
-                bounds.contains_point(&graphene::Point::new(x as f32, y as f32))
-            })
+            body.compute_bounds(&*self.obj())
+                .is_some_and(|bounds| bounds.contains_point(&point))
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -202,13 +243,14 @@ mod frame_imp {
             let grid = grid_opt
                 .unwrap_or_else(|| fit_editor_grid(f64::from(width), f64::from(height), &metrics));
 
-            let layout = compute_layout(
+            let layout = compute_layout_with_separators(
                 self.placement.borrow().clone(),
                 self.has_label_row.get(),
                 metrics,
                 grid,
                 width,
                 height,
+                self.split_separators.borrow().as_ref(),
             );
 
             if let Some(label_widget) = self.pane_label.borrow().as_ref() {
@@ -256,15 +298,38 @@ impl AgentChatFrame {
         obj
     }
 
-    pub fn set_placement(&self, placement: Option<Rect>, has_label_row: bool) {
+    pub fn set_placement(
+        &self,
+        placement: Option<Rect>,
+        has_label_row: bool,
+        split_separators: Option<&GuiSplitSeparators>,
+    ) {
         let imp = self.imp();
-        let changed =
-            *imp.placement.borrow() != placement || imp.has_label_row.get() != has_label_row;
+        let next_seps = split_separators.cloned();
+        let changed = *imp.placement.borrow() != placement
+            || imp.has_label_row.get() != has_label_row
+            || *imp.split_separators.borrow() != next_seps;
         *imp.placement.borrow_mut() = placement;
+        *imp.split_separators.borrow_mut() = next_seps;
         imp.has_label_row.set(has_label_row);
         if changed {
             self.queue_allocate();
         }
+    }
+
+    pub fn pane_width_px(&self, placement: Option<&Rect>) -> i32 {
+        let Some(r) = placement else {
+            return self.width();
+        };
+        if r.width == 0 {
+            return self.width();
+        }
+        let imp = self.imp();
+        let cell_w = imp.pane_metrics.borrow().map_or_else(
+            || CellMetrics::measure(&self.pango_context(), &FontSpec::default()).cell_w,
+            |(m, _)| m.cell_w,
+        );
+        (f64::from(r.width) * cell_w).round() as i32
     }
 
     pub fn set_pane_metrics(&self, metrics: CellMetrics, grid: Option<GridSize>) {
@@ -302,7 +367,7 @@ pub struct AgentChatSurface {
 
 impl AgentChatSurface {
     pub fn new(sink: IntentSink) -> AgentChatSurface {
-        let pane_label = PaneLabel::new();
+        let pane_label = PaneLabel::new(sink.clone());
         let body_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
@@ -523,7 +588,13 @@ impl AgentChatSurface {
         let conv = model.committed.conversation();
         self.transcript.set_peek_steps(model.chrome.subagent_peek());
         let placement = model.chrome.surface_rect(SURFACE_ID_AGENT_CHAT_CONTENT);
-        self.present_conversation(conv.chat(), conv.transcript(), placement);
+        self.present_conversation_with_chrome(
+            conv.chat(),
+            conv.transcript(),
+            placement,
+            model.chrome.agent_pane_target(),
+            model.chrome.split_separators(),
+        );
 
         let show_queue = conv.chat().visible && conv.chat().lifecycle.is_none();
         if show_queue
@@ -578,12 +649,24 @@ impl AgentChatSurface {
         transcript: &HeldTranscript,
         placement: Option<Rect>,
     ) {
+        self.present_conversation_with_chrome(chat, transcript, placement, None, None);
+    }
+
+    /// Presents committed conversation alongside BEAM `PaneTarget` and `GuiSplitSeparators`.
+    pub fn present_conversation_with_chrome(
+        &self,
+        chat: &Chat,
+        transcript: &HeldTranscript,
+        placement: Option<Rect>,
+        pane_target: Option<GuiAgentChatPaneTarget>,
+        split_separators: Option<&GuiSplitSeparators>,
+    ) {
         *self.last_chat.borrow_mut() = chat.clone();
         if !chat.visible {
             if self.frame.is_visible() {
                 self.frame.set_visible(false);
                 self.frame.set_can_target(false);
-                self.pane_label.update(0, "", None);
+                self.pane_label.update(0, "", None, None, 0);
                 self.lifecycle.update(None);
                 self.transcript.clear();
             }
@@ -596,8 +679,14 @@ impl AgentChatSurface {
         }
 
         let title = checked_text(&chat.title);
-        self.pane_label
-            .update(chat.status, title.as_ref(), chat.pane_label);
+        let available_width_px = self.frame.pane_width_px(placement.as_ref());
+        self.pane_label.update(
+            chat.status,
+            title.as_ref(),
+            chat.pane_label,
+            pane_target,
+            available_width_px,
+        );
         self.lifecycle.update(chat.lifecycle.as_ref());
 
         let turn_active = has_active_turn(chat.status);
@@ -611,10 +700,10 @@ impl AgentChatSurface {
         self.question_slot.set_sensitive(actions_enabled);
         self.question_slot.set_visible(chat.question.is_some());
 
-        self.frame
-            .set_placement(placement, chat.pane_label.is_some());
         self.frame.set_can_target(true);
         self.frame.set_visible(true);
+        self.frame
+            .set_placement(placement, chat.pane_label.is_some(), split_separators);
     }
 }
 
@@ -731,7 +820,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compute_layout_places_split_pane_with_reserved_label_row_above() {
+    fn compute_layout_places_split_pane_with_32px_jump_bar_inside_top() {
         let metrics = CellMetrics {
             cell_w: 8.0,
             cell_h: 18.0,
@@ -754,8 +843,8 @@ mod tests {
         };
         let layout = compute_layout(Some(placement), true, metrics, grid, 980, 600);
         assert!(layout.is_split);
-        assert_eq!(layout.label, Some((488, 0, 492, 20)));
-        assert_eq!(layout.body, (488, 20, 492, 580));
+        assert_eq!(layout.label, Some((488, 20, 492, 32)));
+        assert_eq!(layout.body, (488, 52, 492, 548));
     }
 
     #[test]

@@ -105,8 +105,16 @@ pub mod pane_header {
     pub const RAIL_PADDING_H_PX: u32 = spacing::XL;
     /// `PaneHeaderMetrics.iconSize`: 14 px header icon size.
     pub const ICON_SIZE_PX: u32 = TypeStep::Title.px();
+    /// `PaneHeaderMetrics.breadcrumbIconSize`: 12 px folder breadcrumb icon size.
+    pub const BREADCRUMB_ICON_SIZE_PX: u32 = TypeStep::Body.px();
+    /// `PaneHeaderMetrics.breadcrumbChevronSize`: 10 px breadcrumb chevron size.
+    pub const BREADCRUMB_CHEVRON_SIZE_PX: u32 = TypeStep::Caption.px();
+    /// `PaneHeaderMetrics.breadcrumbGap`: 4 px spacing between breadcrumb segments and chevrons.
+    pub const BREADCRUMB_GAP_PX: u32 = spacing::XS;
     /// `PaneHeaderMetrics.iconToTitleGap`: 8 px gap between icon and title.
     pub const ICON_TO_TITLE_GAP_PX: u32 = spacing::MD;
+    /// `PaneHeaderMetrics.secondaryToMetaGap`: 8 px gap between file identity and review badge.
+    pub const SECONDARY_TO_META_GAP_PX: u32 = spacing::MD;
     /// `PaneHeaderMetrics.modifiedDotSize`: 5 px dot diameter.
     pub const MODIFIED_DOT_SIZE_PX: u32 = 5;
     /// `PaneHeaderMetrics.hairlineHeight`: 1 px hairline divider height.
@@ -119,6 +127,8 @@ pub mod pane_header {
     pub const UNFOCUSED_REVIEW_OPACITY: f64 = 0.75;
     /// `PaneHeaderMetrics.unfocusedHairlineOpacity`: 35% border opacity for bottom hairlines.
     pub const UNFOCUSED_HAIRLINE_OPACITY: f64 = 0.35;
+    /// `PaneHeaderMetrics.breadcrumbChevronOpacity`: 55% chevron opacity between segments.
+    pub const BREADCRUMB_CHEVRON_OPACITY: f64 = 0.55;
 }
 
 /// Direction A Review sidebar measurements (`TaskReviewMetrics` in `ChromeTokens.swift` and `TaskReviewFit.rowPitch` in `TaskReviewPaneState.swift`).
@@ -417,7 +427,12 @@ mod tests {
             "static let height: CGFloat = Spacing.section\n".to_string(),
             "static let railPaddingH: CGFloat = Spacing.xl\n".to_string(),
             "static let iconSize: CGFloat = Typography.Step.title.rawValue\n".to_string(),
+            "static let breadcrumbIconSize: CGFloat = Typography.Step.body.rawValue\n".to_string(),
+            "static let breadcrumbChevronSize: CGFloat = Typography.Step.caption.rawValue\n"
+                .to_string(),
+            "static let breadcrumbGap: CGFloat = Spacing.xs\n".to_string(),
             "static let iconToTitleGap: CGFloat = Spacing.md\n".to_string(),
+            "static let secondaryToMetaGap: CGFloat = Spacing.md\n".to_string(),
             format!(
                 "static let modifiedDotSize: CGFloat = {}\n",
                 pane_header::MODIFIED_DOT_SIZE_PX
@@ -435,6 +450,10 @@ mod tests {
             format!(
                 "static let unfocusedHairlineOpacity = {:.2}\n",
                 pane_header::UNFOCUSED_HAIRLINE_OPACITY
+            ),
+            format!(
+                "static let breadcrumbChevronOpacity = {:.2}\n",
+                pane_header::BREADCRUMB_CHEVRON_OPACITY
             ),
         ] {
             assert!(

@@ -15,6 +15,7 @@ pub mod fallback;
 pub mod file_tree;
 pub mod minibuffer;
 pub mod modeline;
+pub mod pane_header;
 pub mod panels;
 pub mod picker;
 pub mod popups;

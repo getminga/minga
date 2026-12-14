@@ -7,14 +7,17 @@
 //! **Presentations.** Pointer input names the presentation the user saw. When a window's `gui_text_presentation` identity changes the surface reports the new one active and the old one discarded (`text_presentation_state`), in that order, and it discards a window's identity when the window goes.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
+use minga_wire::generated::messages::{PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect};
+use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::outbound::{GuiAction, PresentationLifetime};
 
 use super::agent_composer::PROMPT_WINDOW_ID;
+use super::pane_header::{PaneHeaderKind, SplitPaneHeader};
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::{
     CellMetrics, EditorTheme, EditorView, FontSpec, GUTTER_LEFT_MARGIN, GUTTER_RIGHT_GAP, GridSize,
@@ -22,13 +25,29 @@ use crate::editor::{
 };
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
 use crate::shell::source::ModelSource;
+use crate::style::metrics as style_metrics;
 
 type CaretCallback = dyn Fn(&EditorView, Option<gtk::gdk::Rectangle>);
+pub type PixelRect = (f64, f64, f64, f64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReportedPaneRowFit {
+    generation: u64,
+    cols: u16,
+    rows: u16,
+    shows_label: bool,
+    measured_rows: u16,
+}
 
 /// One window's pane.
 struct Pane {
     view: EditorView,
+    header: SplitPaneHeader,
     source: Option<Rc<ModelSource>>,
+    file_identity: Option<PaneFileIdentity>,
+    file_icon: Option<PaneFileIcon>,
+    review_source: Option<PaneReviewSource>,
+    accessibility_generation: u64,
     origin: PaneOrigin,
     remainder: ScrollRemainder,
     /// The presentation the BEAM was last told is active.
@@ -41,6 +60,8 @@ struct State {
     theme: Option<EditorTheme>,
     cursor_animation: Option<bool>,
     grid: Option<GridSize>,
+    split_separators: Option<Rc<GuiSplitSeparators>>,
+    last_pane_row_fits: HashMap<u16, ReportedPaneRowFit>,
     grid_callbacks: Vec<Box<dyn Fn(GridSize)>>,
     caret_callbacks: Vec<Rc<CaretCallback>>,
     /// The window the gutter or focus owner names as active.
@@ -97,6 +118,8 @@ impl EditorSurface {
                 theme: None,
                 cursor_animation: None,
                 grid: None,
+                split_separators: None,
+                last_pane_row_fits: HashMap::new(),
                 grid_callbacks: Vec::new(),
                 caret_callbacks: Vec::new(),
                 active: None,
@@ -275,10 +298,17 @@ impl EditorSurface {
                 surface.caret_moved(window_id, &view, rect);
             }
         });
+        let header = SplitPaneHeader::new(self.sink.clone());
         self.fixed.put(&view, 0.0, 0.0);
+        self.fixed.put(&header.widget(), 0.0, 0.0);
         Pane {
             view,
+            header,
             source: None,
+            file_identity: None,
+            file_icon: None,
+            review_source: None,
+            accessibility_generation: 0,
             origin: PaneOrigin::default(),
             remainder: ScrollRemainder::default(),
             presentation: None,
@@ -330,34 +360,220 @@ impl EditorSurface {
         }
     }
 
-    /// Puts each pane at its window's cell rectangle.
+    /// Puts each pane at its window's cell rectangle, places the 32 px Jump Bar when shown, and reports per-pane row fits.
     fn place_panes(&self) {
         let metrics = self.metrics();
-        let state = self.state.borrow();
-        for (&window_id, pane) in &state.panes {
-            if state.suppressed_review_window == Some(window_id) {
-                pane.view.set_visible(false);
-                continue;
+        let viewport_w = f64::from(self.sizer.width());
+        let viewport_h = f64::from(self.sizer.height());
+        let mut pending_fits: Vec<(u16, ReportedPaneRowFit)> = Vec::new();
+        let mut active_fit_ids = HashSet::new();
+
+        {
+            let mut state = self.state.borrow_mut();
+            let grid = state.grid;
+            let separators = state.split_separators.clone();
+
+            for (&window_id, pane) in &state.panes {
+                if state.suppressed_review_window == Some(window_id) {
+                    pane.view.set_visible(false);
+                    pane.header.hide();
+                    continue;
+                }
+                let Some(geometry) = pane
+                    .source
+                    .as_ref()
+                    .and_then(|s| s.window().geometry().cloned())
+                else {
+                    pane.view.set_visible(false);
+                    pane.header.hide();
+                    continue;
+                };
+
+                let rect = geometry.total_rect;
+                let (pane_x, pane_y, pane_w, pane_h) = adjusted_pane_frame(
+                    &rect,
+                    &metrics,
+                    viewport_w,
+                    viewport_h,
+                    grid,
+                    separators.as_deref(),
+                );
+                let shows_label = pane
+                    .file_identity
+                    .as_ref()
+                    .is_some_and(|id| (id.flags & 0x04) != 0);
+                let (header_frame, (cx, cy, _cw, ch)) =
+                    split_header_frames(pane_x, pane_y, pane_w, pane_h, shows_label);
+
+                if let (Some((hx, hy, hw, hh)), Some(identity)) =
+                    (header_frame, pane.file_identity.as_ref())
+                {
+                    let hw_i32 = hw.round().max(1.0) as i32;
+                    let hh_i32 = hh.round().max(1.0) as i32;
+                    pane.header.update(&PaneHeaderKind::File {
+                        window_id,
+                        generation: pane.accessibility_generation,
+                        identity: identity.clone(),
+                        icon: pane.file_icon.clone(),
+                        review_source: pane.review_source.clone(),
+                        available_width_px: hw_i32,
+                    });
+                    pane.header.set_width_cap(hw_i32);
+                    pane.header.widget().set_size_request(hw_i32, hh_i32);
+                    self.fixed
+                        .move_(&pane.header.widget(), hx.round(), hy.round());
+                } else {
+                    pane.header.hide();
+                }
+
+                // Preserve PANE_MARGINS allowance for the text canvas unless already clipped to the right edge.
+                let view_w = {
+                    let raw = (f64::from(rect.width) * metrics.cell_w + PANE_MARGINS).round();
+                    if viewport_w > 0.0 && pane_x + raw > viewport_w {
+                        (viewport_w - pane_x).round().max(1.0)
+                    } else {
+                        raw.max(pane_w.round()).max(1.0)
+                    }
+                };
+                pane.view
+                    .set_size_request(view_w as i32, ch.round().max(1.0) as i32);
+                self.fixed.move_(&pane.view, cx.round(), cy.round());
+                pane.view.set_visible(true);
+
+                if window_id != PROMPT_WINDOW_ID
+                    && pane.file_identity.is_some()
+                    && metrics.pitch > 0.0
+                {
+                    active_fit_ids.insert(window_id);
+                    let measured =
+                        (ch / metrics.pitch).floor().clamp(0.0, f64::from(u16::MAX)) as u16;
+                    if measured > 0 {
+                        let allocated_cols = geometry.content_rect.width;
+                        let allocated_rows = geometry.content_rect.height;
+                        let previous = state.last_pane_row_fits.get(&window_id).copied();
+                        let should_report = shows_label
+                            || measured != allocated_rows
+                            || previous.is_some_and(|p| p.shows_label);
+                        if should_report {
+                            let candidate = ReportedPaneRowFit {
+                                generation: pane.accessibility_generation,
+                                cols: allocated_cols,
+                                rows: allocated_rows,
+                                shows_label,
+                                measured_rows: measured,
+                            };
+                            if previous != Some(candidate) {
+                                pending_fits.push((window_id, candidate));
+                            }
+                        }
+                    }
+                }
             }
-            let Some(geometry) = pane
-                .source
-                .as_ref()
-                .and_then(|s| s.window().geometry().cloned())
-            else {
-                pane.view.set_visible(false);
-                continue;
-            };
-            let rect = geometry.total_rect;
-            let x = f64::from(rect.col) * metrics.cell_w;
-            let y = f64::from(rect.row) * metrics.pitch;
-            let width = (f64::from(rect.width) * metrics.cell_w + PANE_MARGINS).round();
-            let height = (f64::from(rect.height) * metrics.pitch).round();
-            pane.view
-                .set_size_request(width.max(1.0) as i32, height.max(1.0) as i32);
-            self.fixed.move_(&pane.view, x.round(), y.round());
-            pane.view.set_visible(true);
+
+            state
+                .last_pane_row_fits
+                .retain(|window_id, _| active_fit_ids.contains(window_id));
+        }
+
+        let mut accepted = Vec::new();
+        for (window_id, candidate) in pending_fits {
+            if self.sink.action(GuiAction::PaneRowFit {
+                window_id,
+                generation: candidate.generation,
+                rows: candidate.measured_rows,
+            }) {
+                accepted.push((window_id, candidate));
+            }
+        }
+        if !accepted.is_empty() {
+            let mut state = self.state.borrow_mut();
+            for (window_id, candidate) in accepted {
+                state.last_pane_row_fits.insert(window_id, candidate);
+            }
         }
     }
+}
+
+/// Projects `rect` into pixel bounds, expanding top/bottom edges by half a row when adjacent to horizontal split separators (`EditorGeometry.frame`).
+pub fn adjusted_pane_frame(
+    rect: &Rect,
+    metrics: &CellMetrics,
+    viewport_w: f64,
+    viewport_h: f64,
+    grid: Option<GridSize>,
+    separators: Option<&GuiSplitSeparators>,
+) -> (f64, f64, f64, f64) {
+    let end_col = u32::from(rect.col) + u32::from(rect.width);
+    let end_row = u32::from(rect.row) + u32::from(rect.height);
+    let left = f64::from(rect.col) * metrics.cell_w;
+
+    let has_top_sep = separators.is_some_and(|seps| {
+        seps.horizontals.iter().any(|h| {
+            u32::from(h.row) + 1 == u32::from(rect.row)
+                && h.col <= rect.col
+                && u32::from(h.col) + u32::from(h.width) >= end_col
+        })
+    });
+    let top = if has_top_sep {
+        (f64::from(rect.row) - 0.5) * metrics.pitch
+    } else {
+        f64::from(rect.row) * metrics.pitch
+    };
+
+    let right = if let Some(g) = grid
+        && end_col >= u32::from(g.cols)
+        && viewport_w > 0.0
+    {
+        viewport_w
+    } else {
+        f64::from(end_col) * metrics.cell_w
+    };
+
+    let has_bottom_sep = separators.is_some_and(|seps| {
+        seps.horizontals.iter().any(|h| {
+            u32::from(h.row) == end_row
+                && h.col <= rect.col
+                && u32::from(h.col) + u32::from(h.width) >= end_col
+        })
+    });
+    let bottom = if has_bottom_sep {
+        (f64::from(end_row) + 0.5) * metrics.pitch
+    } else if let Some(g) = grid
+        && end_row >= u32::from(g.rows)
+        && viewport_h > 0.0
+    {
+        viewport_h
+    } else {
+        f64::from(end_row) * metrics.pitch
+    };
+
+    let width = if viewport_w > 0.0 {
+        (right.min(viewport_w) - left).max(1.0)
+    } else {
+        (right - left).max(1.0)
+    };
+    let height = if viewport_h > 0.0 {
+        (bottom.min(viewport_h) - top).max(1.0)
+    } else {
+        (bottom - top).max(1.0)
+    };
+    (left, top, width, height)
+}
+
+/// Splits a pane rectangle into its optional 32 px Jump Bar frame and content frame below it.
+pub fn split_header_frames(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    shows_label: bool,
+) -> (Option<PixelRect>, PixelRect) {
+    if !shows_label || h <= 0.0 {
+        return (None, (x, y, w, h.max(1.0)));
+    }
+    let header_h = f64::from(style_metrics::pane_header::HEIGHT_PX).min(h);
+    let content_h = (h - header_h).max(1.0);
+    (Some((x, y, w, header_h)), (x, y + header_h, w, content_h))
 }
 
 /// The pixels the gutter adds beside its cells, which the grid leaves over (`GUTTER_LEFT_MARGIN + GUTTER_RIGHT_GAP`).
@@ -392,6 +608,7 @@ impl Surface for Rc<EditorSurface> {
         let review_focused;
         {
             let mut state = self.state.borrow_mut();
+            state.split_separators = chrome.split_separators().map(|s| Rc::new(s.clone()));
             state.suppressed_review_window = chrome
                 .task_review()
                 .filter(|r| r.generation != 0)
@@ -414,6 +631,8 @@ impl Surface for Rc<EditorSurface> {
             for window_id in gone {
                 if let Some(pane) = state.panes.remove(&window_id) {
                     self.fixed.remove(&pane.view);
+                    self.fixed.remove(&pane.header.widget());
+                    state.last_pane_row_fits.remove(&window_id);
                     if let Some(id) = pane.presentation {
                         leases.push((window_id, id, PresentationLifetime::Discarded));
                     }
@@ -430,6 +649,11 @@ impl Surface for Rc<EditorSurface> {
                 let window_chrome = chrome.window(*window_id);
                 let source = Rc::new(ModelSource::new(window, window_chrome));
                 let pane = state.panes.get_mut(window_id).expect("inserted above");
+                pane.file_identity = window_chrome.and_then(|wc| wc.file_identity.clone());
+                pane.file_icon = window_chrome.and_then(|wc| wc.file_icon.clone());
+                pane.review_source = window_chrome.and_then(|wc| wc.review_source.clone());
+                pane.accessibility_generation =
+                    window_chrome.map_or(0, |wc| wc.accessibility_generation);
                 if let Some(geometry) = window.geometry() {
                     pane.origin = PaneOrigin {
                         row: geometry.total_rect.row,
