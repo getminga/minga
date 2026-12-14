@@ -88,7 +88,7 @@ struct EmptyListActions: View {
                         if showsSelectionEdge && selected {
                             Rectangle()
                                 .fill(selectedInk ?? accentColor)
-                                .frame(width: TasksDrawerMetrics.selectionEdgeWidth)
+                                .frame(width: ListDrawerMetrics.selectionEdgeWidth)
                                 .anatomyPart("emptyState.actionSelection", text: action.label)
                                 .allowsHitTesting(false)
                         }
