@@ -164,12 +164,20 @@ fn button_has_label(btn: &gtk::Button, needle: &str) -> bool {
 }
 
 fn find_header_button(header_root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-    if let Some(btn) = find_descendant(header_root, |b: &gtk::Button| button_has_label(b, label)) {
+    let matches = |btn: &gtk::Button| {
+        if button_has_label(btn, label) {
+            return true;
+        }
+        let prefix = format!("{label} (");
+        btn.tooltip_text()
+            .is_some_and(|tip| tip.as_str().starts_with(&prefix))
+    };
+    if let Some(btn) = find_descendant(header_root, matches) {
         return Some(btn);
     }
     let menu_btn: gtk::MenuButton = find_descendant(header_root, |_: &gtk::MenuButton| true)?;
     let pop_child = menu_btn.popover()?.child()?;
-    find_descendant(&pop_child, |b: &gtk::Button| button_has_label(b, label))
+    find_descendant(&pop_child, matches)
 }
 
 fn field(
