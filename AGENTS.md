@@ -30,8 +30,7 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **Elixir 1.20 / OTP 29**: editor core (buffers, modes, commands, orchestration)
 - **Swift 6 / Metal 3.1** — macOS native GUI frontend (primary)
-- **Rust + GTK4:** Linux native GUI frontend (`rust/minga-gtk`)
-- **Go 1.27**: MCP stdio bridge (`go/mcp`)
+- **Rust:** Linux native GUI frontend (`rust/minga-gtk`) and MCP stdio bridge (`rust/minga-mcp`)
 - **Zig 0.17**: tree-sitter parser infrastructure (`minga-parser`)
 - **ExUnit** + **StreamData** — testing
 - Pinned versions in `.tool-versions`
