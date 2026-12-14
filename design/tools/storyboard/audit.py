@@ -383,7 +383,7 @@ def modeline(audit, frame, parts, mac):
 def queue_header(audit, frame, parts, mac):
     titles = by_part(parts, "queue.title")
     summaries = by_part(parts, "queue.summary")
-    if frame["scenario"] in {"minga.queue", "minga.queue.empty"}:
+    if frame["scenario"] == "minga.queue" or (frame["scenario"] == "minga.queue.empty" and not mac):
         for name, found in [("queue.title", titles), ("queue.summary", summaries)]:
             if not found:
                 audit.flag(frame, name, "part tagged", "shown in the focused queue header", "none")

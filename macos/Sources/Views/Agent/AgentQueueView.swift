@@ -22,11 +22,17 @@ struct AgentQueueView: View {
     private var isCollapsed: Bool {
         !queue.focused && !queue.pending.isEmpty && queue.removed.isEmpty && queue.empty == nil
     }
+    /// Empty queues with no pending or removed items render as a slim 1-line dashed capsule.
+    private var isEmptyCapsule: Bool {
+        queue.pending.isEmpty && queue.removed.isEmpty && queue.empty != nil
+    }
 
     var body: some View {
         Group {
             if isCollapsed, let first = queue.pending.first {
                 collapsedOutbox(first)
+            } else if isEmptyCapsule {
+                emptyCapsule
             } else {
                 expandedQueue
             }
@@ -37,11 +43,46 @@ struct AgentQueueView: View {
         .accessibilityLabel(Text(queue.title))
     }
 
+    // MARK: - Empty capsule
+
+    private var emptyCapsule: some View {
+        let emptyTitle = queue.empty?.title.trimmingCharacters(in: CharacterSet(charactersIn: ".")) ?? "Nothing queued"
+        let displayTitle = emptyTitle.isEmpty ? "Nothing queued" : emptyTitle
+
+        return HStack(spacing: Spacing.sm) {
+            Image(systemName: "clock")
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.agentMutedFg)
+            Text(displayTitle)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.agentMutedFg)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .anatomyPart("queue.summary", text: displayTitle, font: .body)
+
+            if !queue.hints.isEmpty {
+                HStack(spacing: Spacing.md) { hints }
+            }
+        }
+        .padding(.horizontal, Spacing.lg + Spacing.hairline)
+        .padding(.vertical, Spacing.sm)
+        .background {
+            Capsule().fill(theme.editorBg)
+            Capsule().fill(theme.agentTextFg.opacity(0.03))
+        }
+        .overlay {
+            Capsule()
+                .strokeBorder(theme.agentCodeBorder.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .allowsHitTesting(false)
+        }
+    }
+
     // MARK: - Collapsed outbox strip
 
     private func collapsedOutbox(_ first: Wire.AgentQueue.Row) -> some View {
         let expand = { _ = sendAction?(queue.select(first)) }
         let extraCount = max(queue.pending.count - 1, 0)
+        let preview = singleLinePreview(first.preview)
 
         return VStack(spacing: 0) {
             HStack(spacing: Spacing.sm) {
@@ -50,9 +91,7 @@ struct AgentQueueView: View {
                         Image(systemName: "clock")
                             .font(Typography.font(.body))
                             .foregroundStyle(theme.agentMutedFg)
-                        Text(singleLinePreview(first.preview))
-                            .font(Typography.font(.emphasis))
-                            .foregroundStyle(theme.agentTextFg)
+                        Text(AgentInlineCode.attributedString(preview, step: .emphasis, color: theme.agentSecondaryFg, theme: theme))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,10 +127,7 @@ struct AgentQueueView: View {
 
                 HStack(spacing: Spacing.xs) {
                     if first.sendNow {
-                        rowIconCircleButton(
-                            first, .sendNow, systemImage: "arrow.up",
-                            help: "Send now: Minga reads it after its current step", primary: true
-                        )
+                        sendNowPillButton(first)
                     }
                     rowIconCircleButton(
                         first, .edit, systemImage: "pencil",
@@ -105,7 +141,10 @@ struct AgentQueueView: View {
             }
             .padding(.horizontal, Spacing.lg + Spacing.hairline)
             .padding(.vertical, Spacing.sm)
-            .background(theme.editorBg, in: Capsule())
+            .background {
+                Capsule().fill(theme.editorBg)
+                Capsule().fill(theme.agentTextFg.opacity(0.03))
+            }
             .overlay {
                 Capsule()
                     .strokeBorder(theme.agentCodeBorder.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
@@ -306,7 +345,14 @@ struct AgentQueueView: View {
         }
         .padding(.horizontal, Spacing.lg + Spacing.hairline)
         .padding(.vertical, Spacing.md)
-        .background(selected ? accent.opacity(0.10) : theme.editorBg, in: cardShape)
+        .background {
+            if selected {
+                cardShape.fill(accent.opacity(0.10))
+            } else {
+                cardShape.fill(theme.editorBg)
+                cardShape.fill(theme.agentTextFg.opacity(0.03))
+            }
+        }
         .overlay {
             if selected {
                 cardShape
@@ -322,6 +368,7 @@ struct AgentQueueView: View {
 
     private func pendingCardBody(_ row: Wire.AgentQueue.Row, selected: Bool) -> some View {
         let isCodeLike = row.preview.contains("\n") || row.preview.hasPrefix("  ")
+        let previewColor = selected ? theme.agentTextFg : theme.agentSecondaryFg
         return HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
             Image(systemName: "clock")
                 .font(Typography.font(.body))
@@ -335,7 +382,7 @@ struct AgentQueueView: View {
                     Text(row.preview)
                         .font(Typography.font(.emphasis, design: .monospaced))
                         .lineSpacing(Spacing.xs)
-                        .foregroundStyle(theme.agentTextFg)
+                        .foregroundStyle(previewColor)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Spacing.sm)
@@ -343,10 +390,8 @@ struct AgentQueueView: View {
                         .background(theme.agentCodeBg.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.sm))
                         .anatomyPart("queue.rowPreview", text: row.preview, font: .emphasis, monospaced: true)
                 } else {
-                    Text(row.preview)
-                        .font(Typography.font(.emphasis))
+                    Text(AgentInlineCode.attributedString(row.preview, step: .emphasis, color: previewColor, theme: theme))
                         .lineSpacing(Spacing.xs)
-                        .foregroundStyle(theme.agentTextFg)
                         .fixedSize(horizontal: false, vertical: true)
                         .anatomyPart("queue.rowPreview", text: row.preview, font: .emphasis)
                 }
@@ -506,7 +551,7 @@ private struct QueueSendPillButton: View {
             HStack(spacing: Spacing.xs) {
                 Image(systemName: "arrow.up")
                     .font(Typography.font(.small, weight: .semibold))
-                Text("Send")
+                Text("Send now")
                     .font(Typography.font(.small, weight: .semibold))
             }
             .foregroundStyle(accent)

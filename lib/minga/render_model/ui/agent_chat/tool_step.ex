@@ -16,7 +16,7 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
   @type state :: :working | :done | :failed | :stopped
 
   # The longest target a sentence quotes; the frontends clip the whole line to their width.
-  @target_limit 96
+  @target_limit 240
 
   # {gerund, past tense, infinitive} for each tool the conversation names in words.
   @verbs %{
@@ -31,6 +31,8 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
     "grep" => {"Searching for", "Searched for", "search for"},
     "shell" => {"Running", "Ran", "run"},
     "bash" => {"Running", "Ran", "run"},
+    "run_command" => {"Running", "Ran", "run"},
+    "manage_task" => {"Managing task", "Managed task", "manage task"},
     "git_stage" => {"Staging", "Staged", "stage"},
     "git_commit" => {"Committing", "Committed", "commit"},
     "subagent" => {"Starting", "Started", "start"},
@@ -111,7 +113,7 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
   # A question names no target; the verb says it all.
   defp target("ask_user", _args), do: ""
 
-  defp target(name, args) when name in ["shell", "bash"] do
+  defp target(name, args) when name in ["shell", "bash", "run_command"] do
     command = name |> ToolArgSummary.summarize(args) |> String.trim()
 
     # A command of several lines is named by its first, marked so it never reads as the whole command.

@@ -279,7 +279,13 @@ struct AgentQueueTests {
         #expect(removedTexts.contains("Removed, not sent."))
         #expect(removedTexts.contains("second queued draft"))
 
-        for helpText in ["Send now: Minga reads it after its current step", "Edit in the composer", "Remove, not sent"] {
+        let sendNowBtn = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
+            (try? btn.accessibilityLabel().string()) == "Send now: Minga reads it after its current step"
+        }
+        let sendNowTexts = sendNowBtn.findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(sendNowTexts.contains("Send now"))
+
+        for helpText in ["Edit in the composer", "Remove, not sent"] {
             let button = try unfocusedView.inspect().find(ViewType.Button.self) { btn in
                 (try? btn.accessibilityLabel().string()) == helpText
             }
@@ -310,6 +316,40 @@ struct AgentQueueTests {
         let focusedTexts = try focusedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
         #expect(focusedTexts.contains("+3 more lines"))
         #expect(focusedTexts.contains("retry-graph.png"))
-        #expect(focusedTexts.contains("Send"))
+        #expect(focusedTexts.contains("Send now"))
+    }
+
+    @Test("Empty focused queue renders a slim 1-line dashed capsule without Back to the composer, and collapsed previews strip inline backticks")
+    func emptyCapsuleAndInlineBackticks() throws {
+        let empty = Wire.AgentQueue(
+            focused: true, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "0 queued", removedNote: "",
+            selectedID: nil, hints: [.init(action: .close, key: "q", label: "close")],
+            pending: [], removed: [],
+            empty: Wire.EmptyList(glyph: "", title: "Nothing queued", why: "", selected: 0, actions: [])
+        )
+        let emptyView = AgentQueueView(queue: empty, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let emptyTexts = try emptyView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(emptyTexts.contains("Nothing queued"))
+        #expect(emptyTexts.contains("q"))
+        #expect(emptyTexts.contains("close"))
+        #expect(!emptyTexts.contains("Back to the composer"))
+
+        let backtickRow = Wire.AgentQueue.Row(
+            identity: .init(id: 9, revision: 1), kind: .followUp, label: "1",
+            preview: "Check `AgentQueueView` and `tool_step.ex`", attachmentCount: 0,
+            moreLines: 0, sendNow: true, attachments: []
+        )
+        let collapsed = Wire.AgentQueue(
+            focused: false, origin: .init(workspaceID: 1, recordID: "c"),
+            title: "Queued", summary: "1 queued", removedNote: "",
+            selectedID: nil, hints: [], pending: [backtickRow], removed: [], empty: nil
+        )
+        let collapsedView = AgentQueueView(queue: collapsed, maximumHeight: 260, sendAction: { _ in })
+            .environment(\.themeColors, PreviewFixtures.theme())
+        let collapsedTexts = try collapsedView.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        #expect(collapsedTexts.contains("Check AgentQueueView and tool_step.ex"))
+        #expect(collapsedTexts.contains("Send now"))
     }
 }

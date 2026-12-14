@@ -1849,7 +1849,7 @@ struct AgentChatViewTests {
         #expect(strings.contains("Hello world"))
     }
 
-    @Test("System message renders centered")
+    @Test("System milestone renders centered without Minga header")
     @MainActor func systemMessage() throws {
         let state = AgentChatState()
         state.visible = true
@@ -1863,6 +1863,7 @@ struct AgentChatViewTests {
         let strings = texts.compactMap { try? $0.string() }
 
         #expect(strings.contains("Session started"))
+        #expect(!strings.contains("Minga"))
     }
 
     @Test("Insert mode shows typing placeholder")
@@ -1884,6 +1885,232 @@ struct AgentChatViewTests {
         #expect(!strings.contains("Ask anything..."))
         // Should NOT show NORMAL badge in insert mode
         #expect(!strings.contains("NORMAL"))
+    }
+
+    @Test("Submitting a prompt immediately shows a live Working rail before the first step arrives")
+    @MainActor func immediateWorkingRailAfterPrompt() throws {
+        let state = chatState(messages: [.user(id: 1, text: "Check `model_switch.ex`")])
+        state.status = .thinking
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Check model_switch.ex"))
+        #expect(strings.contains("Working…"))
+        #expect(!strings.contains("Agent UI registry online"))
+    }
+
+    @Test("Activity rail caps active steps to a 5-step rolling window, computes dynamic headers, and folds cleanly on reply")
+    @MainActor func activityRailRollingAndSummary() throws {
+        var entries: [ChatMessageEntry] = [.user(id: 1, text: "Audit `AgentChatView`")]
+        for index in 1...7 {
+            entries.append(.thinking(id: 100 + index, text: "Intermediate thought \(index)", collapsed: true))
+            let isLast = index == 7
+            entries.append(.toolCall(
+                id: 200 + index,
+                name: index <= 4 ? "read_file" : (index <= 6 ? "grep" : "edit_file"),
+                summary: "file_\(index).ex",
+                status: isLast ? 0 : 1,
+                isError: false,
+                collapsed: true,
+                autoApprovedScope: 1,
+                durationMs: isLast ? 0 : 120,
+                result: isLast ? "" : "ok",
+                previewKind: 0,
+                previewLines: [],
+                step: Wire.ToolStep(
+                    text: isLast ? "Editing file_7.ex" : (index <= 4 ? "Read file_\(index).ex" : "Searched for foo in file_\(index).ex"),
+                    state: isLast ? 1 : 6
+                )
+            ))
+        }
+
+        let activeState = chatState(messages: entries)
+        activeState.status = .executingTool
+
+        let activeBody = try AgentChatView(state: activeState, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let activeStrings = activeBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+
+        #expect(activeStrings.contains("Editing file_7.ex…"))
+        #expect(activeStrings.contains("Show all 7"))
+        #expect(!activeStrings.contains("Read file_1.ex"))
+        #expect(!activeStrings.contains("Read file_2.ex"))
+        #expect(activeStrings.contains("Read file_3.ex"))
+        #expect(activeStrings.contains("Editing file_7.ex"))
+        #expect(!activeStrings.contains { $0.contains("Intermediate thought") })
+
+        // Finish the last tool call and append narrative prose: the rail auto-folds with a category summary.
+        entries[entries.count - 1] = .toolCall(
+            id: 207, name: "edit_file", summary: "file_7.ex", status: 1, isError: false,
+            collapsed: true, autoApprovedScope: 1, durationMs: 250, result: "ok",
+            previewKind: 0, previewLines: [],
+            step: Wire.ToolStep(text: "Edited file_7.ex", state: 6)
+        )
+        entries.append(.assistant(id: 300, text: "Updated `file_7.ex`."))
+
+        let doneState = chatState(messages: entries)
+        doneState.status = .idle
+        let doneBody = try AgentChatView(state: doneState, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let doneStrings = doneBody.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+
+        #expect(doneStrings.contains("Read 4 files, edited 1 file, searched 2 times"))
+        #expect(!doneStrings.contains("Read file_3.ex"))
+    }
+
+    @Test("Failed rails stay open by default with failure details visible and plain xmark marks")
+    @MainActor func failedRailStaysOpen() throws {
+        let state = chatState(messages: [
+            .user(id: 1, text: "Run tests"),
+            .toolCall(
+                id: 2, name: "run_command", summary: "mix test", status: 2, isError: true,
+                collapsed: false, autoApprovedScope: 1, durationMs: 1400, result: "exit status 1",
+                previewKind: 0, previewLines: [],
+                step: Wire.ToolStep(text: "Could not run `mix test`", state: 5)
+            ),
+            .assistant(id: 3, text: "The test failed.")
+        ])
+        state.status = .idle
+
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("Could not run mix test"))
+        #expect(strings.contains("exit status 1"))
+
+        let rail = try body.find(AgentActivityRailView.self)
+        let imageNames = rail.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+        #expect(imageNames.filter { $0 == "xmark" }.count == 2)
+        #expect(rail.findAll(StateMark.self).isEmpty)
+
+        // Rail body uses asymmetric top (8 pt) and bottom (12 pt) padding for comfortable error box clearance.
+        #expect(ConversationMetrics.railBodyPaddingTop == Spacing.md)
+        #expect(ConversationMetrics.railBodyPaddingBottom == Spacing.lg)
+        let bodyContainer = try? body.find(ViewType.VStack.self) { view in
+            (try? view.padding(.bottom)) == ConversationMetrics.railBodyPaddingBottom &&
+            (try? view.padding(.top)) == ConversationMetrics.railBodyPaddingTop
+        }
+        #expect(bodyContainer != nil)
+    }
+
+    @Test("Working rail row keeps 0 pt horizontal text padding and offsets only its background pill")
+    @MainActor func workingRailRowAlignment() throws {
+        let card = AgentToolCallCard(
+            messageID: 10, name: "run_command", summary: "rg -n foo", status: 0, isError: false,
+            step: Wire.ToolStep(text: "Running `rg -n foo`", state: 1),
+            collapsed: true, autoApprovedScope: 1, previewLines: [],
+            insideRail: true, sendAction: nil
+        )
+        .environment(\.themeColors, ThemeColors())
+
+        let root = try card.inspect()
+        let row = try root.find(ViewType.HStack.self) { hstack in
+            (try? hstack.accessibilityLabel().string().contains("Running rg -n foo")) == true ||
+            !hstack.findAll(StateMark.self).isEmpty
+        }
+        // The row itself does not shift inward horizontally; only its background pill extends by -Spacing.sm.
+        #expect(((try? row.padding(.leading)) ?? 0) == 0)
+        #expect(((try? row.padding(.trailing)) ?? 0) == 0)
+        let bgShape = try? row.background().find(ViewType.Shape.self)
+        #expect((try? bgShape?.padding(.leading)) == -Spacing.sm)
+        #expect((try? bgShape?.padding(.trailing)) == -Spacing.sm)
+    }
+
+    @Test("System entries stay unboxed as Speaker.system, merge consecutive short milestones, and keep leading gap compact")
+    @MainActor func systemSegmentationAndMilestones() throws {
+        let storeState = chatState(messages: [
+            .system(id: 1, text: "Stopped", isError: false),
+            .system(id: 2, text: "── Switched agent provider to Antigravity ──", isError: false),
+            .user(id: 3, text: "Explain the failure"),
+            .assistant(id: 4, text: "Looking into it."),
+            .system(id: 5, text: "Tool execution failed because the staging endpoint returned 503 after three retries.", isError: true),
+            .user(id: 6, text: "Try again")
+        ])
+
+        let result = AgentTranscriptSegmentation.build(storeState.messages, peekState: nil, showWorkingTail: false)
+        #expect(result.segments.count == 5)
+        #expect(result.segments.map(\.placement.speaker) == [.system, .you, .minga, .system, .you])
+
+        if case .milestoneGroup(let firstID, let labels) = result.segments[0].kind {
+            #expect(firstID == 1)
+            #expect(labels == ["Stopped", "Switched agent provider to Antigravity"])
+        } else {
+            Issue.record("Expected merged .milestoneGroup for consecutive short milestones")
+        }
+
+        // Leading system milestone before opening You uses compact 8 pt gap; spoken Minga before second You keeps 20 pt exchange separation.
+        #expect(result.segments[0].placement.gap == .none)
+        #expect(result.segments[1].placement.gap == .withinExchange)
+        #expect(result.segments[1].placement.gap.height == Spacing.md)
+        #expect(result.segments[2].placement.gap == .withinExchange)
+        #expect(result.segments[3].placement.gap == .withinExchange)
+        #expect(result.segments[4].placement.gap == .betweenExchanges)
+
+        // Render check: merged middot text, unboxed error callout with warning icon, and no synthetic dashes.
+        let state = chatState(messages: [
+            .system(id: 1, text: "Stopped", isError: false),
+            .system(id: 2, text: "── Switched agent provider to Antigravity ──", isError: false),
+            .system(id: 3, text: "This longer informational notice explains where the retry log was written on disk for inspection.", isError: false),
+            .system(id: 4, text: "Connection timed out", isError: true)
+        ])
+        state.status = .idle
+
+        let view = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let strings = view.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        let icons = view.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+
+        #expect(strings.contains("Stopped · Switched agent provider to Antigravity"))
+        #expect(!strings.contains { $0.contains("──") })
+        #expect(strings.contains("Connection timed out"))
+        #expect(!strings.contains("Minga"))
+        #expect(icons.contains("info.circle"))
+        #expect(icons.contains("exclamationmark.triangle"))
+    }
+
+    @Test("Tool step state falls back to legacy status and isError when step.state is 0")
+    func toolStepStateFallback() {
+        #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 1, isError: false) == .done)
+        #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 2, isError: true) == .failed)
+        #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 0, isError: true) == .failed)
+        #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 0), status: 0, isError: false) == .working)
+        #expect(AgentToolCallCard.resolvedState(step: Wire.ToolStep(text: "", state: 4), status: 1, isError: false) == .stopped)
+    }
+
+    @Test("Incremental transcript tracking activates only for 1 to 3 row appends, never full replace")
+    @MainActor func incrementalTranscriptTracking() {
+        let state = AgentChatState()
+        #expect(!state.lastTranscriptWasIncremental)
+
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+            Wire.ChatMessage(beamId: 1, content: .user(text: "hi"))
+        ])
+        #expect(!state.lastTranscriptWasIncremental)
+
+        state.applyTranscript(mode: 1, epoch: 1, baseCount: 1, messages: [
+            Wire.ChatMessage(beamId: 2, content: .toolCall(name: "read_file", summary: "a.ex", status: 0, isError: false, collapsed: true, autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: []))
+        ])
+        #expect(state.lastTranscriptWasIncremental)
+
+        // Bulk append (> 3 rows) does not animate.
+        state.applyTranscript(mode: 1, epoch: 1, baseCount: 2, messages: [
+            Wire.ChatMessage(beamId: 3, content: .assistant(text: "1")),
+            Wire.ChatMessage(beamId: 4, content: .assistant(text: "2")),
+            Wire.ChatMessage(beamId: 5, content: .assistant(text: "3")),
+            Wire.ChatMessage(beamId: 6, content: .assistant(text: "4"))
+        ])
+        #expect(!state.lastTranscriptWasIncremental)
+
+        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
+            Wire.ChatMessage(beamId: 7, content: .user(text: "fresh"))
+        ])
+        #expect(!state.lastTranscriptWasIncremental)
     }
 }
 
@@ -2286,7 +2513,9 @@ struct AgentToolOutcomeViewTests {
         ).environment(\.themeColors, ThemeColors())
         let body = try card.inspect()
         let strings = body.findAll(ViewType.Text.self).compactMap { try? $0.string() }
-        #expect(strings.contains(sentence))
+        let expectedDisplay = sentence.replacingOccurrences(of: "`", with: "")
+        #expect(strings.contains(expectedDisplay))
+        #expect(!strings.contains { $0.contains("`") })
         #expect(strings.contains(output))
         // The sentence carries the state; no status word or raw tool name is added beside it.
         #expect(!strings.contains("error"))

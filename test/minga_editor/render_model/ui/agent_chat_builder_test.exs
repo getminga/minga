@@ -462,8 +462,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
              {101, :assistant, "old pinned"},
              {_, :system, "── pinned ──"},
              {_, :system, "── 2 earlier messages hidden ──"},
-             {103, :assistant, "visible"},
-             {_, :system, "Agent UI registry online"}
+             {103, :assistant, "visible"}
            ] = summaries
 
     refute {:user, "hidden"} in Enum.map(summaries, fn {_id, type, text} -> {type, text} end)
@@ -864,8 +863,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     assert [
              {1, :assistant, "first"},
              {2, :assistant, "second"},
-             {3, :assistant, "third"},
-             {_, :system, "Agent UI registry online"}
+             {3, :assistant, "third"}
            ] = Enum.map(model.resident_messages, &message_summary/1)
 
     # transcript_epoch is a stable, non-nil change token for the session.
@@ -885,7 +883,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     end)
 
     session = fake_session_pid()
-    panel = synced_panel([{:assistant, "first"}, {:assistant, "second"}])
+    panel = synced_panel([{:assistant, "first"}, {:assistant, "second"}, {:assistant, "third"}])
     uncapped = context(session, panel) |> AgentChatBuilder.build()
     retained = Enum.take(uncapped.resident_messages, -2)
 
@@ -914,7 +912,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       context(session, panel)
       |> AgentChatBuilder.build()
 
-    assert [{_, :system, text}, {_, :system, "Agent UI registry online"}] =
+    assert [{_, :system, text}] =
              Enum.map(model.resident_messages, &message_summary/1)
 
     assert text =~ "Connect a provider"
@@ -932,7 +930,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       context(session, panel)
       |> AgentChatBuilder.build()
 
-    assert [{_, :system, text}, {_, :system, "Agent UI registry online"}] =
+    assert [{_, :system, text}] =
              Enum.map(model.resident_messages, &message_summary/1)
 
     assert text =~ "Pick a model"
@@ -949,7 +947,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
       context(session, panel)
       |> AgentChatBuilder.build()
 
-    assert [{_, :system, "Session started"}, {_, :system, "Agent UI registry online"}] =
+    assert [{_, :system, "Session started"}] =
              Enum.map(model.resident_messages, &message_summary/1)
   end
 

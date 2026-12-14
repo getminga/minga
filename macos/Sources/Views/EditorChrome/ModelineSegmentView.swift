@@ -345,6 +345,7 @@ public struct StateMark: View {
                 Circle().fill(color)
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state)
         .accessibilityLabel(state.accessibilityLabel)
     }
 }

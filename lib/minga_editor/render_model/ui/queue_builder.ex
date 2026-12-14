@@ -42,14 +42,7 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilder do
     do: %{model | summary: "Queue unavailable", hints: [@close_hint]}
 
   defp present_contents(model, %{contents: %{pending: [], removed: []}}, _stopped) do
-    empty =
-      EmptyStateBuilder.empty_list(
-        "Nothing queued.",
-        "Messages queued while Minga works wait here.",
-        [
-          {:queue_return_to_composer, "Back to the composer", "↩"}
-        ]
-      )
+    empty = EmptyStateBuilder.empty_list("Nothing queued", "", [])
 
     %{model | summary: "0 queued", hints: [@close_hint], empty: empty}
   end

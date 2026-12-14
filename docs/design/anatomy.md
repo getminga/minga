@@ -234,7 +234,7 @@ A bounded outbox list inside the conversation, after the transcript and before t
 | Row action controls | frame | 24 pt `Send` pill on selected row (`24x24` `↑` circle otherwise), plus borderless `24x24` `✎` and `×` (`xs` apart) | hints in header |
 | Selection treatment | `accent` | 1 pt solid `accent` border on a ~10% `accent` tint (`1 pt` dashed border otherwise) | accent `›` marker on `AccentWash` |
 
-The ordinal is muted, and the removal note uses `small` on macOS and `body` in the TUI in the secondary text colour. Selected cards keep their text, chips, and action icons in normal readable colours in both light and dark themes rather than inverting to a solid foreground fill. The empty queue uses the [empty state](#empty-state) anatomy inside a `Radius.xl` dashed card.
+The ordinal is muted, and the removal note uses `small` on macOS and `body` in the TUI in the secondary text colour. Selected cards keep their text, chips, and action icons in normal readable colours in both light and dark themes rather than inverting to a solid foreground fill. When explicitly opened while empty, macOS renders a slim 1-line dashed capsule (`Nothing queued` with `q close`) instead of a tall empty box.
 
 Keep the composer visible at the narrowest size. Fit what remains inside the queue's block and scroll its rows there. Do not grow the block with the number of messages. A hint with no selected row cannot act.
 

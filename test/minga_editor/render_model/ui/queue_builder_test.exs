@@ -86,10 +86,18 @@ defmodule MingaEditor.RenderModel.UI.QueueBuilderTest do
              QueueBuilder.build(context(queue), true)
   end
 
-  test "empty queue uses the human visual title while QueueSurface retains its buffer identity" do
+  test "empty queue uses the human visual title and slim empty note without redundant composer button" do
     model = build([], [])
 
-    assert %Queue{visible?: true, focused?: true, title: "Queued", summary: "0 queued"} = model
+    assert %Queue{
+             visible?: true,
+             focused?: true,
+             title: "Queued",
+             summary: "0 queued",
+             hints: [@close],
+             empty: %Minga.RenderModel.UI.EmptyList{title: "Nothing queued", why: "", actions: []}
+           } = model
+
     assert QueueSurface.buffer_name() == "*minga-queue*"
   end
 

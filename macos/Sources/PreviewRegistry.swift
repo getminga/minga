@@ -40,7 +40,7 @@ enum PreviewRegistry {
         .environment(\.agentPromptSurface, appState.editorNSView.map { AgentPromptSurface(editor: $0) })
     }
     /// Standalone chrome captures still mount and draw the production canonical prompt.
-    static func productionAgentChatView(state: AgentChatState, width: CGFloat, height: CGFloat) -> AnyView {
+    static func productionAgentChatView(state: AgentChatState, queue: Wire.AgentQueue? = nil, width: CGFloat, height: CGFloat) -> AnyView {
         let appState = AppState()
         let encoder = PreviewFixtures.encoder()
         appState.encoder = encoder
@@ -56,12 +56,20 @@ enum PreviewRegistry {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
         }
         chat.publishTranscript(state.transcriptSnapshot)
+        if let queue {
+            appState.gui.agentQueueState.update(queue)
+        }
         appState.editorNSView = editor
         captureAppState = appState
         return AnyView(
             ZStack {
                 EditorView(editorNSView: editor)
-                AgentChatView(state: chat, isInsertMode: chat.isPromptInsertMode, sendAction: { _ in })
+                AgentChatView(
+                    state: chat,
+                    queueState: queue != nil ? appState.gui.agentQueueState : nil,
+                    isInsertMode: chat.isPromptInsertMode,
+                    sendAction: { _ in }
+                )
             }
             .frame(width: width, height: height)
             // Match the production window surface behind transparent Metal pixels.
@@ -133,6 +141,12 @@ enum PreviewRegistry {
             agentChatCompletionPreview()
         case "AgentChatSummary":
             agentChatSummaryPreview()
+        case "AgentChatRollingRail":
+            agentChatRollingRailPreview()
+        case "AgentChatEmptyQueue":
+            agentChatEmptyQueuePreview()
+        case "AgentChatStickyPrompt":
+            agentChatStickyPromptPreview()
         case "PickerOverlay":
             pickerPreview()
         case "PickerModelRows":
