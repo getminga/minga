@@ -8,13 +8,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use minga_model::{Committed, Frame};
+use minga_model::{Committed, Frame, FrameEnd};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
-    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect,
+    GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
+    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
+    GutterEntry, KeyHint, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, PickerKey,
+    Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -23,6 +25,7 @@ use minga_wire::hand::gui_agent_chat::AgentChatSection;
 use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
+use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
@@ -68,6 +71,21 @@ pub struct WindowChrome {
     pub accessibility_generation: u64,
 }
 
+/// The committed picker payload retained across deltas until closed or replaced by a keyframe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerChrome {
+    pub header: GuiPickerHeader,
+    pub query: GuiPickerQuery,
+    pub items: Vec<PickerItem>,
+    pub mode_prefix: Vec<u8>,
+    pub load_status: GuiPickerLoadStatus,
+    pub empty: Option<GuiPickerEmpty>,
+    pub keys: Vec<PickerKey>,
+    pub enter_selects: bool,
+    pub hints: Vec<KeyHint>,
+    pub selected_item_id: u32,
+}
+
 /// The chrome a published frame left.
 #[derive(Clone, Debug, Default)]
 pub struct Chrome {
@@ -83,6 +101,9 @@ pub struct Chrome {
     which_key: Option<Rc<WhichKeyPanel>>,
     which_key_panel: Option<Rc<GuiWhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
+    picker: Option<Rc<PickerChrome>>,
+    picker_preview: Option<Rc<Vec<PreviewLine>>>,
+    last_input_seq: u32,
     tasks_drawer: Option<Rc<GuiTasksDrawer>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
     agent_queue: Option<Rc<GuiAgentQueue>>,
@@ -168,6 +189,38 @@ impl Chrome {
 
     pub fn minibuffer(&self) -> Option<&MinibufferPanel> {
         self.minibuffer.as_deref()
+    }
+
+    pub fn picker(&self) -> Option<&PickerChrome> {
+        self.picker.as_deref()
+    }
+
+    pub fn picker_preview(&self) -> Option<&[PreviewLine]> {
+        self.picker_preview.as_deref().map(Vec::as_slice)
+    }
+
+    pub fn last_input_seq(&self) -> u32 {
+        self.last_input_seq
+    }
+
+    /// Whether the open picker uses the bottom Switcher drawer presentation (`presentation == 1`).
+    pub fn is_switcher_open(&self) -> bool {
+        self.is_open(SurfaceKind::Picker)
+            && self
+                .picker
+                .as_deref()
+                .is_some_and(|p| p.header.presentation == 1)
+    }
+
+    /// Whether the picker's editable query field owns keyboard input (`gui_focus_owner`: `surface == 8 && responder == 1`), not covered by which-key or act menu.
+    pub fn picker_query_owns_focus(&self) -> bool {
+        self.is_open(SurfaceKind::Picker)
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|f| f.surface == 8 && f.responder == 1)
+            && !self.is_open(SurfaceKind::WhichKey)
+            && !self.is_open(SurfaceKind::ActMenu)
     }
 
     pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
@@ -296,6 +349,9 @@ impl Chrome {
         } else {
             self.clone()
         };
+        if let FrameEnd::Commit(commit) = frame.end {
+            chrome.last_input_seq = commit.input_seq;
+        }
         let mut effects = Vec::new();
         let mut gutters_seen = HashSet::new();
         for command in frame.commands {
@@ -369,6 +425,73 @@ impl Chrome {
                     GuiMinibuffer::Visible(panel) => {
                         chrome.open.insert(SurfaceKind::Minibuffer, true);
                         chrome.minibuffer = Some(Rc::new(panel.clone()));
+                    }
+                },
+                Command::GuiPicker(picker) => {
+                    let open = picker.header.as_ref().is_some_and(|h| h.visible != 0);
+                    if !open {
+                        chrome.open.insert(SurfaceKind::Picker, false);
+                        chrome.picker = None;
+                        chrome.picker_preview = None;
+                    } else {
+                        let mut header = picker.header.clone().unwrap_or_default();
+                        let items = picker.items.clone().unwrap_or_default();
+                        if items.is_empty() {
+                            header.selected_index = 0;
+                        } else {
+                            let max_idx = items.len().saturating_sub(1) as u16;
+                            header.selected_index = header.selected_index.min(max_idx);
+                        }
+                        let selected_item_id = items
+                            .get(usize::from(header.selected_index))
+                            .map_or(0, |it| it.activation_id);
+                        let hints = picker
+                            .hints
+                            .clone()
+                            .or_else(|| picker.empty.as_ref().map(|e| e.hints.clone()))
+                            .unwrap_or_default();
+                        chrome.open.insert(SurfaceKind::Picker, true);
+                        chrome.picker = Some(Rc::new(PickerChrome {
+                            header,
+                            query: picker.query.clone().unwrap_or_default(),
+                            items,
+                            mode_prefix: picker
+                                .mode_prefix
+                                .as_ref()
+                                .map_or_else(Vec::new, |m| m.text.clone()),
+                            load_status: picker.load_status.clone().unwrap_or_default(),
+                            empty: picker.empty.clone(),
+                            keys: picker.keys.clone().unwrap_or_default(),
+                            enter_selects: picker
+                                .enter_selection
+                                .as_ref()
+                                .is_some_and(|e| e.selects != 0),
+                            hints,
+                            selected_item_id,
+                        }));
+                    }
+                }
+                Command::GuiPickerSelection(selection) => {
+                    if let Some(current) = chrome.picker.as_deref()
+                        && selection.activation_generation != 0
+                        && selection.activation_generation == current.header.activation_generation
+                        && let Some(idx) = current
+                            .items
+                            .iter()
+                            .position(|item| item.activation_id == selection.selected_item_id)
+                    {
+                        let mut updated = current.clone();
+                        updated.header.selected_index = idx as u16;
+                        updated.selected_item_id = selection.selected_item_id;
+                        chrome.picker = Some(Rc::new(updated));
+                    }
+                }
+                Command::GuiPickerPreview(preview) => match preview {
+                    GuiPickerPreview::Hidden => {
+                        chrome.picker_preview = None;
+                    }
+                    GuiPickerPreview::Visible(lines) => {
+                        chrome.picker_preview = Some(Rc::new(lines.clone()));
                     }
                 },
                 Command::GuiTasksDrawer(drawer) => {

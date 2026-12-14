@@ -54,6 +54,11 @@ impl IntentSink {
         }))
     }
 
+    /// The sequence number assigned to the most recent `key_press`.
+    pub fn last_key_seq(&self) -> u32 {
+        self.inner.key_seq.get()
+    }
+
     /// Text an input method committed (`gui_action` text_commit).
     pub fn text_commit(&self, commit: TextCommit) -> bool {
         self.send(&Outbound::GuiAction(GuiAction::TextCommit(commit)))

@@ -10,18 +10,21 @@ use minga_wire::Command;
 use minga_wire::generated::enums::{FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind};
 use minga_wire::generated::messages::{
     ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow,
-    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
-    GuiWindowContentAccessibility, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
-    GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader, GutterEntry, PaneFileIcon,
-    PaneFileIdentity, PaneReviewSource, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField,
-    TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GuiPicker,
+    GuiPickerHeader, GuiPickerQuery, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview,
+    GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
+    GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
+    GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, Rect,
+    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
+    WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
 use minga_wire::hand::gui_agent_help::{GuiAgentHelp, HelpBinding, HelpGroup};
 use minga_wire::hand::gui_line_spacing::GuiLineSpacing;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferMode, MinibufferPanel};
+use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine, PreviewSegment};
+use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
 };
@@ -1368,4 +1371,163 @@ fn act_menu_is_stored_retained_hidden_and_cleared_on_keyframe() {
     .unwrap();
     assert!(!chrome.is_open(SurfaceKind::ActMenu));
     assert_eq!(chrome.act_menu(), None);
+}
+
+#[test]
+fn picker_stages_selection_by_generation_and_item_id_and_clears_on_close_or_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let item = |id: u32, label: &[u8]| PickerItem {
+        activation_id: id,
+        label: label.to_vec(),
+        ..PickerItem::default()
+    };
+    let open_picker = GuiPicker {
+        header: Some(GuiPickerHeader {
+            visible: 1,
+            selected_index: 0,
+            filtered_count: 3,
+            total_count: 3,
+            has_preview: 1,
+            title: b"Find File".to_vec(),
+            activation_generation: 7,
+            list_revision: 1,
+            presentation: 0,
+        }),
+        query: Some(GuiPickerQuery {
+            text: b"ed".to_vec(),
+            generation: 2,
+            acknowledged_edit_seq: 1,
+        }),
+        items: Some(vec![
+            item(101, b"editor.ex"),
+            item(202, b"editor_test.exs"),
+            item(303, b"edit_mode.ex"),
+        ]),
+        ..GuiPicker::default()
+    };
+    let preview_lines = vec![PreviewLine {
+        segments: vec![PreviewSegment {
+            fg: 0xAABBCC,
+            flags: 1,
+            text: b"defmodule Editor".to_vec(),
+        }],
+    }];
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiPicker(open_picker),
+                Command::GuiPickerPreview(GuiPickerPreview::Visible(preview_lines.clone())),
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    responder: 1,
+                    surface: 8,
+                    window_id: 1,
+                    generation: 7,
+                }),
+            ],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::Picker));
+    assert!(chrome.picker_query_owns_focus());
+    assert!(!chrome.is_switcher_open());
+    assert_eq!(chrome.picker().unwrap().header.selected_index, 0);
+    assert_eq!(chrome.picker().unwrap().selected_item_id, 101);
+    assert_eq!(chrome.picker_preview(), Some(preview_lines.as_slice()));
+
+    // Selection update for matching generation resolves opaque activation_id to index 2.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            2,
+            vec![Command::GuiPickerSelection(GuiPickerSelection {
+                activation_generation: 7,
+                selected_item_id: 303,
+                reserved_zero: 0,
+            })],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.picker().unwrap().header.selected_index, 2);
+    assert_eq!(chrome.picker().unwrap().selected_item_id, 303);
+
+    // Stale generation or unknown item_id is ignored without disturbing selection.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![
+                Command::GuiPickerSelection(GuiPickerSelection {
+                    activation_generation: 6,
+                    selected_item_id: 202,
+                    reserved_zero: 0,
+                }),
+                Command::GuiPickerSelection(GuiPickerSelection {
+                    activation_generation: 7,
+                    selected_item_id: 999,
+                    reserved_zero: 0,
+                }),
+            ],
+        ),
+    )
+    .unwrap();
+    assert_eq!(chrome.picker().unwrap().header.selected_index, 2);
+    assert_eq!(chrome.picker().unwrap().selected_item_id, 303);
+
+    // Preview Hidden clears preview while picker remains open.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(4, vec![Command::GuiPickerPreview(GuiPickerPreview::Hidden)]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::Picker));
+    assert_eq!(chrome.picker_preview(), None);
+
+    // Empty GuiPicker closes the picker and clears preview.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(5, vec![Command::GuiPicker(GuiPicker::default())]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::Picker));
+    assert_eq!(chrome.picker(), None);
+    assert_eq!(chrome.picker_preview(), None);
+    assert!(!chrome.picker_query_owns_focus());
+
+    // Switcher presentation reports is_switcher_open and clears on a fresh keyframe without GuiPicker.
+    let switcher = GuiPicker {
+        header: Some(GuiPickerHeader {
+            visible: 1,
+            presentation: 1,
+            activation_generation: 8,
+            ..GuiPickerHeader::default()
+        }),
+        ..GuiPicker::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(6, vec![Command::GuiPicker(switcher)]),
+    )
+    .unwrap();
+    assert!(chrome.is_switcher_open());
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(7, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::Picker));
+    assert!(!chrome.is_switcher_open());
+    assert_eq!(chrome.picker(), None);
 }

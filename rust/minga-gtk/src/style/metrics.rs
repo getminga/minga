@@ -185,6 +185,9 @@ pub mod task_review {
 pub mod conversation {
     use super::{radius, spacing};
 
+    /// `ConversationMetrics.cardRadius`: 10 px corner radius for popup panels, cards, and modals.
+    pub const CARD_RADIUS_PX: u32 = spacing::MD + spacing::HAIRLINE;
+
     /// `ConversationMetrics.railRollingStepLimit`: maximum recent tool steps shown in an active rolling rail.
     pub const RAIL_ROLLING_STEP_LIMIT: usize = 5;
     /// `ConversationMetrics.railRollingMaxHeight`: 188 px maximum scroll height for the rolling activity rail body.
