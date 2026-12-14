@@ -158,7 +158,7 @@ class Verifier:
             (run.get("path") == WORKFLOW, f"run {run_id} is not {WORKFLOW}"),
             ((run.get("repository") or {}).get("full_name") == self.repository, f"run {run_id} is in another repository"),
             ((run.get("head_repository") or {}).get("full_name") == self.repository, f"run {run_id} built another repository's code"),
-            (run.get("event") in ("push", "schedule"), f"run {run_id} is a {run.get('event')} run, not main's"),
+            (run.get("event") in ("push", "schedule", "workflow_dispatch"), f"run {run_id} is a {run.get('event')} run, not main's"),
             (run.get("head_branch") == "main", f"run {run_id} is on {run.get('head_branch')}, not main"),
             (run.get("head_sha") == sha, f"run {run_id} built {run.get('head_sha')}, not {sha}"),
         ]

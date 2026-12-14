@@ -2,6 +2,7 @@
 """Stage the exact verified rolling candidate without executing its contents."""
 
 import argparse
+import concurrent.futures
 import os
 import re
 import shutil
@@ -45,6 +46,10 @@ def stage(recipes, output, manifest_id, manifest_sha, expected_context, download
         identity = artifact["id"]
         candidate.require(candidate.positive_int(identity) and artifact["name"] == candidate.artifact_name(context, name),
                           "wrong payload artifact identity")
+
+    def download_and_extract(payload):
+        name, artifact = payload["filename"], payload["artifact"]
+        identity = artifact["id"]
         with (downloads / f"{identity}.zip").open("xb") as transport:
             subprocess.run(["gh", "api", f"repos/{context['repository']}/actions/artifacts/{identity}/zip"],
                            stdout=transport, check=True)
@@ -54,6 +59,11 @@ def stage(recipes, output, manifest_id, manifest_sha, expected_context, download
                 shutil.copyfileobj(source, destination, length=1024 * 1024)
             candidate.require(candidate.digest_file(path) == (payload["size"], payload["sha256"]),
                               f"wrong payload bytes: {name}")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(payloads)) as pool:
+        futures = [pool.submit(download_and_extract, payload) for payload in payloads]
+        for future in futures:
+            future.result()
     subprocess.run([
         sys.executable, str(Path(__file__).with_name("render-tui-formula")),
         "--version", version, "--arm64", str(output / "minga_macos_aarch64.tar.gz"),

@@ -215,6 +215,9 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
     let mut pending = Vec::new();
     let mut close_input_when_written = false;
     let mut output_drained = args.len() == 1;
+    let mut child_exited = false;
+    #[cfg(target_os = "linux")]
+    let pidfd = sys::linux::pidfd_open(pid).ok();
 
     loop {
         let writing = input_pipe.1.is_some() && !pending.is_empty();
@@ -223,6 +226,14 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
         } else {
             -1
         };
+        #[cfg(target_os = "linux")]
+        let (wait_fd, poll_timeout) = match pidfd.as_ref() {
+            Some(fd) if !child_exited => (fd.as_raw_fd(), -1),
+            Some(_) => (-1, -1),
+            None => (-1, 10),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (wait_fd, poll_timeout) = (-1, 10);
         let mut pollfds = [
             libc::pollfd {
                 fd: sys::STDIN_FD,
@@ -234,8 +245,13 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
                 events: libc::POLLOUT,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: wait_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
-        let _ = sys::poll(&mut pollfds, 10)?;
+        let _ = sys::poll(&mut pollfds, poll_timeout)?;
 
         if pollfds[0].revents != 0 {
             match read_shell_control(
@@ -262,8 +278,12 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
             input_pipe.1 = None;
         }
 
-        let exited = sys::waitid_pid(pid, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG)?;
-        if output_drained && exited.is_some() {
+        if !child_exited
+            && sys::waitid_pid(pid, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG)?.is_some()
+        {
+            child_exited = true;
+        }
+        if output_drained && child_exited {
             break;
         }
     }
@@ -408,6 +428,8 @@ fn run_hook(command: &[u8], payload: &[u8], timeout_ms: u64) -> io::Result<HookR
     let mut payload_offset = 0usize;
     let mut timed_out = false;
     let mut zombie_wait_ms: u128 = 1;
+    #[cfg(target_os = "linux")]
+    let pidfd = sys::linux::pidfd_open(pid).ok();
     let status;
 
     loop {
@@ -433,6 +455,13 @@ fn run_hook(command: &[u8], payload: &[u8], timeout_ms: u64) -> io::Result<HookR
             _ => -1,
         };
         let stderr_fd = stderr_reader.as_ref().map_or(-1, AsRawFd::as_raw_fd);
+        #[cfg(target_os = "linux")]
+        let wait_pid_fd = match pidfd.as_ref() {
+            Some(fd) if !timed_out || now >= kill_deadline => fd.as_raw_fd(),
+            _ => -1,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let wait_pid_fd = -1;
         let mut pollfds = [
             libc::pollfd {
                 fd: stdin_fd,
@@ -444,13 +473,21 @@ fn run_hook(command: &[u8], payload: &[u8], timeout_ms: u64) -> io::Result<HookR
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: wait_pid_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
 
         let target = if timed_out { kill_deadline } else { deadline };
         let remaining_ms = if now >= target {
             0
         } else {
-            let cap = if stdin_writer.is_none() && stderr_reader.is_none() && !timed_out {
+            let cap = if wait_pid_fd >= 0 {
+                // With pidfd, poll wakes immediately on child exit; only wake for the deadline.
+                i32::MAX as u128
+            } else if stdin_writer.is_none() && stderr_reader.is_none() && !timed_out {
                 let current = zombie_wait_ms;
                 zombie_wait_ms = (zombie_wait_ms * 2).min(50);
                 current
@@ -484,7 +521,7 @@ fn run_hook(command: &[u8], payload: &[u8], timeout_ms: u64) -> io::Result<HookR
         if pollfds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
             && let Some(ref reader) = stderr_reader
         {
-            let mut read_buf = [0u8; 4096];
+            let mut read_buf = [0u8; 16384];
             match sys::read_fd(reader.as_raw_fd(), &mut read_buf) {
                 Ok(0) => stderr_reader = None,
                 Ok(n) => stderr_capture.append(&read_buf[..n]),
@@ -498,7 +535,7 @@ fn run_hook(command: &[u8], payload: &[u8], timeout_ms: u64) -> io::Result<HookR
 
     // Drain any buffered stderr written just before the child exited.
     if let Some(ref reader) = stderr_reader {
-        let mut read_buf = [0u8; 4096];
+        let mut read_buf = [0u8; 16384];
         loop {
             match sys::read_fd(reader.as_raw_fd(), &mut read_buf) {
                 Ok(0) => break,
@@ -549,7 +586,7 @@ fn forget_if_stdio(fd: OwnedFd) {
 }
 
 fn write_result(result: &HookResult) {
-    let mut out = String::new();
+    let mut out = String::with_capacity(result.stderr.len() + 128);
     match result.status {
         HookStatus::Allow => out.push_str("{\"status\":\"allow\",\"stderr\":"),
         HookStatus::Veto => out.push_str("{\"status\":\"veto\",\"stderr\":"),

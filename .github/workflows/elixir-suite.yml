@@ -53,7 +53,7 @@ jobs:
         run: tar -xf "$RUNNER_TEMP/elixir-test-build.tar"
       # The sandbox enforcement tests run the real Bubblewrap backend. Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor, which Bubblewrap needs.
       - name: Install Bubblewrap for sandbox enforcement tests
-        if: inputs.lane != 'highlight'
+        if: inputs.lane != 'highlight' && inputs.lane != 'isolated'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends bubblewrap
@@ -92,6 +92,15 @@ jobs:
       - name: Verify language server cleanup on quit and SIGKILL
         if: inputs.lane == 'isolated'
         run: python3 test/scripts/lsp_process_cleanup_test.py
+      - name: Restore Elan and Lynx cache
+        id: lynx-cache
+        if: inputs.lane == 'isolated'
+        uses: actions/cache/restore@v6
+        with:
+          path: &lynx-cache-paths |
+            ~/.elan
+            ~/.cache/mix/installs
+          key: &lynx-cache-key lynx-lean-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'lean-toolchain', 'scripts/lynx/check.exs') }}
       - name: Install Elan for the Lean proofs
         if: inputs.lane == 'isolated'
         run: |
@@ -100,6 +109,12 @@ jobs:
       - name: Verify Lynx laws against the test build
         if: inputs.lane == 'isolated'
         run: elixir scripts/lynx/check.exs
+      - name: Save Elan and Lynx cache
+        if: inputs.lane == 'isolated' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.lynx-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *lynx-cache-paths
+          key: *lynx-cache-key
 
       - name: Identify highlight benchmark build inputs
         if: inputs.lane == 'highlight'

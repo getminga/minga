@@ -133,14 +133,18 @@ class TlaResultsTest(unittest.TestCase):
         return run, out.getvalue()
 
     def test_a_model_main_proved_on_the_same_input_is_reused_with_its_run(self):
-        self.record()
-        self.write("lib/scroll.ex", "a source file the model describes changed\n")
-        self.commit()
-        run, out = self.select()
-        self.assertEqual(run, ["live-edits"])
-        self.assertIn("REUSE scroll", out)
-        self.assertIn("https://github.com/getminga/minga/actions/runs/100/attempts/1", out)
-        self.assertIn("PASS scroll/checks/slice.cfg (3 s)", out)
+        for event in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.git("reset", "-q", "--hard", self.main_sha)
+                self.github.add(100, self.main_sha, event=event)
+                self.record()
+                self.write("lib/scroll.ex", "a source file the model describes changed\n")
+                self.commit()
+                run, out = self.select()
+                self.assertEqual(run, ["live-edits"])
+                self.assertIn("REUSE scroll", out)
+                self.assertIn("https://github.com/getminga/minga/actions/runs/100/attempts/1", out)
+                self.assertIn("PASS scroll/checks/slice.cfg (3 s)", out)
 
     def test_the_run_a_record_names_must_be_mains_successful_ci_run_for_that_commit(self):
         cases = {
