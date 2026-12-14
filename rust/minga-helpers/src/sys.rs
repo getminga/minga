@@ -625,7 +625,7 @@ pub fn setup_pty_session(slave: RawFd) -> io::Result<()> {
         }
     }
     #[cfg(target_os = "linux")]
-    set_child_subreaper()?;
+    linux::set_child_subreaper()?;
     Ok(())
 }
 
@@ -748,12 +748,11 @@ pub mod linux {
     /// Sends `SIGKILL` to every direct adopted child currently listed in `/proc/self/task/<tid>/children`.
     pub fn kill_adopted_children() -> io::Result<()> {
         for pid in read_task_children()? {
-            if pid > 1 {
-                if let Err(err) = kill(pid, libc::SIGKILL) {
-                    if err.raw_os_error() != Some(libc::ESRCH) {
-                        return Err(err);
-                    }
-                }
+            if pid > 1
+                && let Err(err) = kill(pid, libc::SIGKILL)
+                && err.raw_os_error() != Some(libc::ESRCH)
+            {
+                return Err(err);
             }
         }
         Ok(())
