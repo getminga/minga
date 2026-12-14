@@ -1304,4 +1304,30 @@ mod tests {
         h.error = true;
         assert_eq!(resolved_state(&h), SpineState::Failed);
     }
+
+    #[test]
+    fn resolved_state_honors_beam_state_across_all_protocol_tool_statuses() {
+        let cases = [
+            (ToolStatus::Running, 1u8, SpineState::Working),
+            (ToolStatus::Complete, 6u8, SpineState::Done),
+            (ToolStatus::Error, 5u8, SpineState::Failed),
+            (ToolStatus::Denied, 5u8, SpineState::Failed),
+            (ToolStatus::Cancelled, 4u8, SpineState::Stopped),
+            (ToolStatus::ApprovalExpired, 5u8, SpineState::Failed),
+        ];
+        for (status, state_wire, expected) in cases {
+            let h = ToolCallHeader {
+                status,
+                error: false,
+                collapsed: true,
+                duration_ms: 0,
+                name: b"shell".to_vec(),
+                summary: Vec::new(),
+                state: state_wire,
+                step: b"BEAM-authored step".to_vec(),
+            };
+            assert_eq!(resolved_state(&h), expected);
+            assert_eq!(tool_sentence(&h), "BEAM-authored step");
+        }
+    }
 }

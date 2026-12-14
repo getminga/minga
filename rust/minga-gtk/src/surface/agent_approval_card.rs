@@ -1,6 +1,6 @@
 //! Inline agent tool-call approval card (`MessageBody::ApprovalToolCall`, `docs/design/surfaces.md`, "Conversation and composer", `macos/Sources/Views/Agent/AgentApprovalCard.swift`).
 //!
-//! Renders the BEAM-authored question headline (`summary`), up to 8 wrapped preview lines (shaded across the card width in `@minga_done` / `@minga_failure` for diffs, or plain lines for commands/targets), sandbox access lines, BEAM-ordered controls (`Allow once` primary first, additional allow options, `Deny` set apart), optional composer leave hint, and a resolved badge when already decided.
+//! Renders the BEAM-authored question headline (`summary`), up to 8 wrapped preview lines (shaded across the card width in `@minga_done` / `@minga_failure` for diffs, or plain lines for commands/targets), sandbox access lines, BEAM-ordered controls (`Allow once` primary first, additional allow options, `Deny` set apart) whenever the BEAM sends actions, and an optional composer leave hint. Never maps `status` to words or hides controls based on `status`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,6 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk4 as gtk;
+use minga_model::design_tokens::{SpineState, StateShape};
 use minga_wire::generated::enums::AgentApprovalDecision;
 use minga_wire::hand::agent_conversation::{ApprovalAction, ApprovalCard, PreviewKind};
 use minga_wire::outbound::{ActMenuTarget, ApprovalDecision, GuiAction};
@@ -65,13 +66,19 @@ pub fn control_label(action: &ApprovalAction, key_hint_empty: bool) -> String {
     }
 }
 
-/// Badge text and CSS class for a resolved approval (`status != 0`).
-pub fn resolved_badge(status: u8) -> (&'static str, &'static str) {
-    match status {
-        1 => ("Approved", "minga-approval-badge-approved"),
-        2 => ("Denied", "minga-approval-badge-denied"),
-        _ => ("Answered", "minga-approval-badge-answered"),
-    }
+/// Returns the CSS colour role class for a `SpineState` mark (`docs/design_tokens.toml`).
+pub fn state_mark_role_class(state: SpineState) -> String {
+    format!("minga-role-{}", state.token().role.id())
+}
+
+/// Whether the card should draw its action buttons (`AgentApprovalCard.swift:49`).
+pub fn controls_visible(card: &ApprovalCard) -> bool {
+    !card.actions.is_empty()
+}
+
+/// Whether the card should draw its composer leave key hint (`AgentApprovalCard.swift:54`).
+pub fn key_hint_visible(card: &ApprovalCard) -> bool {
+    !card.key_hint_keys.is_empty()
 }
 
 /// Draws the needs-you halo dot (`SpineState::NeedsYou`, `HaloDot`) using the widget's CSS `color`.
@@ -494,7 +501,7 @@ impl AgentApprovalCard {
         let target_ids = Rc::clone(&self.target_ids);
         gesture.connect_pressed(move |_, _, _, _| {
             if let Some(ids) = target_ids.borrow().as_ref()
-                && ids.pending
+                && ids.has_actions
                 && ids.actions_enabled
             {
                 sink.action(GuiAction::ActMenuTarget(ActMenuTarget::Approval {
@@ -509,15 +516,10 @@ impl AgentApprovalCard {
 
     fn rebuild(&self, card: &ApprovalCard, actions_enabled: bool) {
         clear_box(&self.root);
-        let pending = card.status == 0;
-        if pending {
-            self.root.remove_css_class("minga-approval-resolved");
-        } else {
-            self.root.add_css_class("minga-approval-resolved");
-        }
+        let has_actions = controls_visible(card);
 
         *self.target_ids.borrow_mut() = Some(ApprovalTargetIds {
-            pending,
+            has_actions,
             actions_enabled,
             session_id: card.session_id.clone(),
             request_id: card.request_id.clone(),
@@ -528,19 +530,16 @@ impl AgentApprovalCard {
         self.root
             .update_property(&[gtk::accessible::Property::Label(summary_text.as_ref())]);
 
-        // Header: needs-you mark + headline + resolved badge (when answered).
+        // Header: needs-you state mark (from `SpineState::NeedsYou`) + BEAM-authored headline (`AgentApprovalCard.swift:67-79`).
         let header = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(metrics::spacing::MD as i32)
             .hexpand(true)
             .build();
-        let dot_role = match card.status {
-            0 => "minga-role-needs_you",
-            1 => "minga-role-done",
-            2 => "minga-role-failure",
-            _ => "minga-muted",
-        };
-        header.append(&build_halo_dot(14, dot_role));
+        let state = SpineState::NeedsYou;
+        debug_assert_eq!(state.token().shape, StateShape::HaloDot);
+        let dot_role = state_mark_role_class(state);
+        header.append(&build_halo_dot(14, &dot_role));
 
         let summary_label = gtk::Label::builder()
             .label(summary_text.as_ref())
@@ -551,16 +550,6 @@ impl AgentApprovalCard {
             .css_classes(["minga-approval-summary"])
             .build();
         header.append(&summary_label);
-
-        if !pending {
-            let (badge_text, badge_class) = resolved_badge(card.status);
-            let badge = gtk::Label::builder()
-                .label(badge_text)
-                .valign(gtk::Align::Center)
-                .css_classes(["minga-approval-badge", badge_class])
-                .build();
-            header.append(&badge);
-        }
         self.root.append(&header);
 
         // Preview block: up to 8 lines, diff-shaded across the card width when PreviewKind::Diff.
@@ -619,16 +608,16 @@ impl AgentApprovalCard {
             self.root.append(&access_box);
         }
 
-        // BEAM-ordered controls when pending: allowing buttons first, Deny set apart after.
-        if pending && !card.actions.is_empty() {
+        // BEAM-ordered controls whenever the BEAM sends actions (`AgentApprovalCard.swift:49-52`).
+        if has_actions {
             self.root
                 .append(&self.build_controls(card, actions_enabled));
         }
 
-        // Composer leave key hint when the composer owns keys.
+        // Composer leave key hint when the composer owns keys (`AgentApprovalCard.swift:54-56`).
         let hint_keys = checked_text(&card.key_hint_keys);
         let hint_action = checked_text(&card.key_hint_action);
-        if pending && !hint_keys.is_empty() {
+        if key_hint_visible(card) {
             let hint_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(metrics::spacing::XS as i32)
@@ -755,7 +744,7 @@ impl AgentApprovalCard {
 }
 
 struct ApprovalTargetIds {
-    pending: bool,
+    has_actions: bool,
     actions_enabled: bool,
     session_id: Vec<u8>,
     request_id: Vec<u8>,
@@ -823,16 +812,64 @@ mod tests {
     }
 
     #[test]
-    fn resolved_badge_maps_status_values() {
+    fn approval_state_mark_uses_needs_you_spine_state_and_role() {
+        let token = SpineState::NeedsYou.token();
+        assert_eq!(token.shape, StateShape::HaloDot);
+        assert_eq!(token.role, minga_model::design_tokens::ColorRole::NeedsYou);
         assert_eq!(
-            resolved_badge(1),
-            ("Approved", "minga-approval-badge-approved")
+            state_mark_role_class(SpineState::NeedsYou),
+            "minga-role-needs_you"
         );
-        assert_eq!(resolved_badge(2), ("Denied", "minga-approval-badge-denied"));
-        assert_eq!(
-            resolved_badge(3),
-            ("Answered", "minga-approval-badge-answered")
-        );
+    }
+
+    #[test]
+    fn controls_and_key_hint_depend_only_on_beam_fields_across_all_statuses() {
+        let mut card = ApprovalCard {
+            status: 0,
+            name: b"shell".to_vec(),
+            summary: b"Run `mix test`?".to_vec(),
+            tool_call_id: b"tc-1".to_vec(),
+            session_id: b"sess-1".to_vec(),
+            request_id: b"req-1".to_vec(),
+            preview_kind: PreviewKind::Command,
+            preview_lines: vec![b"$ mix test".to_vec()],
+            access_lines: Vec::new(),
+            rule_text: Vec::new(),
+            actions: vec![ApprovalAction {
+                key: b"y".to_vec(),
+                decision: AgentApprovalDecision::Approve,
+                label: b"Allow once".to_vec(),
+            }],
+            key_hint_keys: b"esc esc".to_vec(),
+            key_hint_action: b"answer with keys".to_vec(),
+        };
+
+        for status in [0u8, 1, 2, 3, 4, 5, 255] {
+            card.status = status;
+            assert!(
+                controls_visible(&card),
+                "controls must show when actions are non-empty for status {status}"
+            );
+            assert!(
+                key_hint_visible(&card),
+                "key hint must show when key_hint_keys is non-empty for status {status}"
+            );
+        }
+
+        card.actions.clear();
+        card.key_hint_keys.clear();
+        card.key_hint_action.clear();
+        for status in [0u8, 1, 2, 3, 4, 5, 255] {
+            card.status = status;
+            assert!(
+                !controls_visible(&card),
+                "controls must stay hidden when actions are empty for status {status}"
+            );
+            assert!(
+                !key_hint_visible(&card),
+                "key hint must stay hidden when key_hint_keys is empty for status {status}"
+            );
+        }
     }
 
     #[test]
