@@ -1,0 +1,21 @@
+# Source files this model describes, one glob per line, relative to the repository root. A change to any of them runs this model in CI. "*" also matches "/" (Python fnmatch), so "dir/**" covers every file below dir. Keep it in step with the action table in ParserLifecycle.tla.
+docs/PROTOCOL.md
+lib/minga/buffer/process.ex
+lib/minga/buffer/syntax.ex
+lib/minga/parser/budgets.ex
+lib/minga/parser/buffer_lifecycle.ex
+lib/minga/parser/buffer_registration.ex
+lib/minga/parser/buffer_registry.ex
+lib/minga/parser/event_correlation.ex
+lib/minga/parser/event_router.ex
+lib/minga/parser/in_flight.ex
+lib/minga/parser/manager.ex
+lib/minga/parser/parse_scheduler.ex
+lib/minga/parser/parse_sync.ex
+lib/minga/parser/port_lifecycle.ex
+lib/minga/parser/port_state.ex
+lib/minga/parser/protocol.ex
+lib/minga/parser/request_handler.ex
+lib/minga/parser/request_state.ex
+lib/minga/parser/worker.ex
+zig/src/parser_main.zig
