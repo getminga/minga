@@ -13,6 +13,7 @@ A change to one of these protocols updates its model in a pull request of its ow
 | Frame transactions, acknowledgements, rejections, keyframe recovery and frontend output back-pressure | `specs/frame-protocol/` | `docs/PROTOCOL.md`, "Frame Transactions" |
 | Live agent edits: the buffer call, parked requests, stop, keep and reject, and the checkpoint record | `specs/live-edits/` | `docs/adr/0012-live-edits.md`, decisions 4 to 8 and 12 |
 | Agent turn admission, interruption, tool checkpoint reconciliation, compaction, branching and persistence | `specs/agent-turn/` | `MingaAgent.Session.Continuation`, boundary validation and recovery (#5236) |
+| Parser worker lifecycle, incremental edits, sequence barriers, budget isolation, crash/restart replay and buffer eviction | `specs/parser-lifecycle/` | `Minga.Parser.Worker`, `docs/PROTOCOL.md` |
 
 "Changes the protocol" means it changes what a message carries, when a party sends or accepts one, what state a crash or restart resets, or a check that decides whether a status is current. A refactor that keeps all of that the same leaves the model alone. If the code and the model disagree, one of them is wrong, so find out which before you merge.
 
