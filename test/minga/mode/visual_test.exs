@@ -136,4 +136,47 @@ defmodule Minga.Mode.VisualTest do
       end
     end
   end
+
+  describe "pending_g and text_object_modifier precedence and cancellation" do
+    test "g prefix completes gg, gc, g. and cancels cleanly on Escape or unrelated keys" do
+      {:continue, pending_g} = Visual.handle_key({?g, 0}, visual_state())
+      assert pending_g.pending_g == true
+
+      assert {:execute, :move_to_document_start, %VisualState{pending_g: false}} =
+               Visual.handle_key({?g, 0}, pending_g)
+
+      assert {:execute_then_transition, [:comment_visual_selection], :normal,
+              %VisualState{pending_g: false}} = Visual.handle_key({?c, 0}, pending_g)
+
+      assert {:execute, :act_menu, %VisualState{pending_g: false}} =
+               Visual.handle_key({?., 0}, pending_g)
+
+      assert {:transition, :normal, %VisualState{pending_g: false}} =
+               Visual.handle_key({27, 0}, pending_g)
+
+      for key <- [{?x, 0}, {?j, 0}, {?d, 0}, {?i, 0}, {?a, 0}, {?w, 0}] do
+        assert {:continue, %VisualState{pending_g: false} = cleared} =
+                 Visual.handle_key(key, pending_g)
+
+        assert {:execute, :move_down, _} = Visual.handle_key({?j, 0}, cleared)
+      end
+    end
+
+    test "text_object_modifier cancels cleanly on Escape or unrelated keys without leaking motions or operators" do
+      for prefix <- [?i, ?a] do
+        {:continue, pending_mod} = Visual.handle_key({prefix, 0}, visual_state())
+        assert pending_mod.text_object_modifier in [:inner, :around]
+
+        assert {:transition, :normal, %VisualState{text_object_modifier: nil}} =
+                 Visual.handle_key({27, 0}, pending_mod)
+
+        for key <- [{?x, 0}, {?j, 0}, {?d, 0}, {?y, 0}, {?g, 0}, {?i, 0}, {?z, 0}] do
+          assert {:continue, %VisualState{text_object_modifier: nil} = cleared} =
+                   Visual.handle_key(key, pending_mod)
+
+          assert {:execute, :move_down, _} = Visual.handle_key({?j, 0}, cleared)
+        end
+      end
+    end
+  end
 end

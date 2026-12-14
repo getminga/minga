@@ -46,12 +46,10 @@ defmodule Minga.Mode.VisualTextObjectTest do
       assert new_state.text_object_modifier == nil
     end
 
-    test "i with modifier already set is a no-op (falls through to catch-all)" do
+    test "i with modifier already set clears the pending modifier instead of leaving it stuck" do
       state = visual_state(modifier: :inner)
-      # i with modifier already :inner falls through to the unknown-key
-      # handler, which returns {:continue, state} unchanged. This is harmless.
       result = Visual.handle_key({?i, 0}, state)
-      assert {:continue, %VisualState{text_object_modifier: :inner}} = result
+      assert {:continue, %VisualState{text_object_modifier: nil}} = result
     end
   end
 

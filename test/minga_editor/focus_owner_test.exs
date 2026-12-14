@@ -213,6 +213,53 @@ defmodule MingaEditor.FocusOwnerTest do
     assert_owner_agrees(state, :editor_view, :editor, 27, :pending_completion)
   end
 
+  test "delete_confirm owns prompt input even with a pending completion trigger, while higher-priority modals still win" do
+    ctx = start_editor("hello")
+    base = editor_state(ctx)
+
+    delete_confirm_state = %{
+      base
+      | workspace:
+          SessionState.transition_mode(
+            base.workspace,
+            :delete_confirm,
+            Minga.Mode.DeleteConfirmState.new(
+              "/tmp/example.ex",
+              "example.ex",
+              false,
+              {1, 0, 123, :regular}
+            )
+          )
+    }
+
+    assert_owner_agrees(
+      delete_confirm_state,
+      :editor_view,
+      :prompt,
+      ?y,
+      :delete_confirm_no_modal
+    )
+
+    payload = ModalWorkflow.new_completion_payload(nil)
+    with_pending_completion = ModalWorkflow.open(delete_confirm_state, {:completion, payload})
+    assert ModalOverlay.tag(with_pending_completion.shell_runtime.state.modal) == :completion
+
+    assert_owner_agrees(
+      with_pending_completion,
+      :editor_view,
+      :prompt,
+      ?y,
+      :delete_confirm_with_pending_completion
+    )
+
+    with_prompt = PromptUI.open(delete_confirm_state, ProjectAdd)
+    {:prompt, %{prompt_ui: prompt}} = with_prompt.shell_runtime.state.modal
+    owner = FocusOwner.derive(with_prompt)
+    assert owner.responder == :editor_view
+    assert owner.surface == :prompt
+    assert owner.generation == prompt.generation
+  end
+
   @tag :tmp_dir
   test "file-tree rename admits the native field and confirm or cancel restores tree routing", %{
     tmp_dir: root

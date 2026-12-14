@@ -100,6 +100,32 @@ defmodule Minga.Mode.OperatorPendingTest do
       assert {:transition, :normal, %Mode.State{}} = OperatorPending.handle_key({27, 0}, state)
       assert {:continue, ^state} = OperatorPending.handle_key({?z, 0}, state)
     end
+
+    test "d2gg succeeds while dgx, dg2, dgi, did, and dix cancel cleanly back to :normal" do
+      {:continue, counted} = OperatorPending.handle_key({?2, 0}, op_state(:delete))
+      assert counted.count == 2
+      assert counted.pending_g == false
+
+      {:continue, counted_g} = OperatorPending.handle_key({?g, 0}, counted)
+      assert counted_g.count == 2
+      assert counted_g.pending_g == true
+
+      assert {:execute_then_transition, [{:delete_motion, {:goto_line, 2}}], :normal,
+              %Mode.State{}} = OperatorPending.handle_key({?g, 0}, counted_g)
+
+      {:continue, pending_g} = OperatorPending.handle_key({?g, 0}, op_state(:delete))
+
+      for key <- [{?x, 0}, {?2, 0}, {?i, 0}, {?a, 0}, {27, 0}] do
+        assert {:transition, :normal, %Mode.State{}} =
+                 OperatorPending.handle_key(key, pending_g)
+      end
+
+      {:continue, inner} = OperatorPending.handle_key({?i, 0}, op_state(:delete))
+
+      for key <- [{?d, 0}, {?x, 0}, {?2, 0}, {?g, 0}, {?i, 0}, {27, 0}] do
+        assert {:transition, :normal, %Mode.State{}} = OperatorPending.handle_key(key, inner)
+      end
+    end
   end
 
   describe "Mode.process integration" do

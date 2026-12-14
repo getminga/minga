@@ -115,6 +115,25 @@ defmodule MingaEditor.RenderModel.UI.WhichKeyBuilderTest do
     assert WhichKeyState.parent(back) == :top
   end
 
+  test "progress preserves the which-key owner across prefix transitions" do
+    root = Defaults.leader_trie()
+    sub = Bindings.bind(Bindings.new(), [{?g, 0}], :document_start, "Document start")
+
+    mode_prefix =
+      %WhichKeyState{}
+      |> WhichKeyState.begin(root, ["g"], :mode_prefix)
+      |> WhichKeyState.progress(sub, ["g", "a"])
+
+    assert mode_prefix.owner == :mode_prefix
+
+    leader =
+      %WhichKeyState{}
+      |> WhichKeyState.begin(root, ["SPC"], :leader)
+      |> WhichKeyState.progress(sub, ["SPC", "a"])
+
+    assert leader.owner == :leader
+  end
+
   test "a prefix without declared sections lists groups first in one unnamed section" do
     model = WhichKeyBuilder.build(shown([{?c, 0}]))
 
