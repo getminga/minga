@@ -597,12 +597,34 @@ impl EditDeltaRef<'_> {
     }
 }
 
+/// Validated zero-allocation view over serialized edit deltas in an `edit_buffer` (`0x26`) command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditDeltaSlice<'a> {
+    pub(crate) count: u16,
+    pub(crate) wire: &'a [u8],
+}
+
+impl<'a> EditDeltaSlice<'a> {
+    /// Creates a slice wrapper from a pre-validated entry count and wire payload slice.
+    #[inline]
+    pub(crate) fn from_validated(count: u16, wire: &'a [u8]) -> Self {
+        Self { count, wire }
+    }
+}
+
+/// Borrowing iterator over [`EditDeltaRef`] entries inside an [`EditDeltaSlice`].
+#[derive(Clone, Debug)]
+pub struct EditDeltaIter<'a> {
+    pub(crate) remaining: u16,
+    pub(crate) wire: &'a [u8],
+}
+
 /// Zero-copy borrowed `edit_buffer` (`0x26`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditBufferRef<'a> {
     pub buffer_id: u32,
     pub version: u32,
-    pub edits: Vec<EditDeltaRef<'a>>,
+    pub edits: EditDeltaSlice<'a>,
 }
 
 /// Zero-copy borrowed `set_fold_query` (`0x28`).
@@ -650,7 +672,7 @@ pub struct PrepareLanguageRef<'a> {
 }
 
 /// Zero-copy borrowed representation of every command the BEAM sends to `minga-parser`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParserCommandRef<'a> {
     SetLanguage(SetLanguageRef<'a>),
     ParseBuffer(ParseBufferRef<'a>),
@@ -727,21 +749,11 @@ impl ParserCommandRef<'_> {
                 query: c.query.to_vec(),
             }),
             Self::QueryLanguageAt(c) => ParserCommand::QueryLanguageAt(*c),
-            Self::EditBuffer(c) => {
-                let mut edits = Vec::with_capacity(c.edits.len());
-                let mut index = 0;
-                while index < c.edits.len() {
-                    if let Some(delta) = c.edits.get(index) {
-                        edits.push(delta.to_owned());
-                    }
-                    index += 1;
-                }
-                ParserCommand::EditBuffer(EditBuffer {
-                    buffer_id: c.buffer_id,
-                    version: c.version,
-                    edits,
-                })
-            }
+            Self::EditBuffer(c) => ParserCommand::EditBuffer(EditBuffer {
+                buffer_id: c.buffer_id,
+                version: c.version,
+                edits: c.edits.to_owned_vec(),
+            }),
             Self::SetFoldQuery(c) => ParserCommand::SetFoldQuery(SetFoldQuery {
                 buffer_id: c.buffer_id,
                 query: c.query.to_vec(),

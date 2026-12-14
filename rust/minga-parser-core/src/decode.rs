@@ -7,20 +7,20 @@
 
 use crate::codec::{Cursor, DecodeError, ErrorKind};
 use crate::types::{
-    CloseBuffer, EDIT_DELTA_MIN_BYTES, EditBuffer, EditBufferRef, EditDelta, EditDeltaRef,
-    LoadGrammar, LoadGrammarRef, OP_CLOSE_BUFFER, OP_EDIT_BUFFER, OP_LOAD_GRAMMAR, OP_PARSE_BUFFER,
-    OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT, OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT,
-    OP_REQUEST_MATCH_ITEM, OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT,
-    OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET, OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY,
-    OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY, OP_SET_LANGUAGE, OP_SET_TAGS_QUERY,
-    OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseBufferRef, ParserCommand, ParserCommandRef,
-    PrepareLanguage, PrepareLanguageRef, QueryLanguageAt, RequestDocumentSymbols, RequestIndent,
-    RequestMatchItem, RequestStructuralNav, RequestTextobject, RequestTextobjectRef,
-    RequestTextobjectTarget, SetBudget, SetFoldQuery, SetFoldQueryRef, SetHighlightQuery,
-    SetHighlightQueryRef, SetIndentQuery, SetIndentQueryRef, SetInjectionQuery,
-    SetInjectionQueryRef, SetLanguage, SetLanguageRef, SetTagsQuery, SetTagsQueryRef,
-    SetTextobjectQuery, SetTextobjectQueryRef, StructuralNavAction, TextobjectDirection,
-    TextobjectKind,
+    CloseBuffer, EDIT_DELTA_MIN_BYTES, EditBuffer, EditBufferRef, EditDelta, EditDeltaIter,
+    EditDeltaRef, EditDeltaSlice, LoadGrammar, LoadGrammarRef, OP_CLOSE_BUFFER, OP_EDIT_BUFFER,
+    OP_LOAD_GRAMMAR, OP_PARSE_BUFFER, OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT,
+    OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT, OP_REQUEST_MATCH_ITEM,
+    OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT, OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET,
+    OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY, OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY,
+    OP_SET_LANGUAGE, OP_SET_TAGS_QUERY, OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseBufferRef,
+    ParserCommand, ParserCommandRef, PrepareLanguage, PrepareLanguageRef, QueryLanguageAt,
+    RequestDocumentSymbols, RequestIndent, RequestMatchItem, RequestStructuralNav,
+    RequestTextobject, RequestTextobjectRef, RequestTextobjectTarget, SetBudget, SetFoldQuery,
+    SetFoldQueryRef, SetHighlightQuery, SetHighlightQueryRef, SetIndentQuery, SetIndentQueryRef,
+    SetInjectionQuery, SetInjectionQueryRef, SetLanguage, SetLanguageRef, SetTagsQuery,
+    SetTagsQueryRef, SetTextobjectQuery, SetTextobjectQueryRef, StructuralNavAction,
+    TextobjectDirection, TextobjectKind,
 };
 
 /// Decodes a single `beam_to_parser` command that must span the entire `packet`.
@@ -268,6 +268,22 @@ fn decode_query_language_at(cursor: &mut Cursor<'_>) -> Result<ParserCommand, Er
         request_id,
         byte_offset,
     }))
+}
+
+#[inline]
+fn read_be_u16(bytes: &[u8], off: usize) -> u16 {
+    u16::from_be_bytes([bytes[off], bytes[off + 1]])
+}
+
+#[cold]
+fn advance_rest_short(rest: &mut &[u8], widths: &[usize]) -> ErrorKind {
+    for &w in widths {
+        let Some((_, tail)) = rest.split_at_checked(w) else {
+            return ErrorKind::UnexpectedEnd;
+        };
+        *rest = tail;
+    }
+    ErrorKind::UnexpectedEnd
 }
 
 #[inline]
@@ -567,18 +583,30 @@ fn decode_prepare_language(cursor: &mut Cursor<'_>) -> Result<ParserCommand, Err
 /// Any unconsumed trailing byte is rejected with `ErrorKind::TrailingBytes`.
 #[inline]
 pub fn decode_command_ref<'a>(packet: &'a [u8]) -> Result<ParserCommandRef<'a>, DecodeError> {
-    let (cmd, end) = match decode_command_ref_at(packet, 0) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    if end != packet.len() {
+    let Some((&opcode, mut rest)) = packet.split_first() else {
         return Err(DecodeError {
-            opcode: Some(cmd.opcode()),
-            offset: end,
-            kind: ErrorKind::TrailingBytes,
+            opcode: None,
+            offset: 0,
+            kind: ErrorKind::UnexpectedEnd,
         });
+    };
+    match decode_command_ref_body(&mut rest, packet, opcode) {
+        Ok(cmd) => {
+            if !rest.is_empty() {
+                return Err(DecodeError {
+                    opcode: Some(cmd.opcode()),
+                    offset: packet.len() - rest.len(),
+                    kind: ErrorKind::TrailingBytes,
+                });
+            }
+            Ok(cmd)
+        }
+        Err(kind) => Err(DecodeError {
+            opcode: Some(opcode),
+            offset: packet.len() - rest.len(),
+            kind,
+        }),
     }
-    Ok(cmd)
 }
 
 /// Decodes one borrowed `beam_to_parser` command starting at `offset` in `packet`.
@@ -587,32 +615,25 @@ pub fn decode_command_ref_at<'a>(
     packet: &'a [u8],
     offset: usize,
 ) -> Result<(ParserCommandRef<'a>, usize), DecodeError> {
-    let opcode = match packet.get(offset) {
-        Some(&op) => op,
-        None => {
-            return Err(DecodeError {
-                opcode: None,
-                offset,
-                kind: ErrorKind::UnexpectedEnd,
-            });
-        }
-    };
-    if offset == usize::MAX {
+    let Some(at_offset) = packet.get(offset..) else {
         return Err(DecodeError {
-            opcode: Some(opcode),
+            opcode: None,
             offset,
             kind: ErrorKind::UnexpectedEnd,
         });
-    }
-    let mut cursor = Cursor {
-        bytes: packet,
-        pos: offset + 1,
     };
-    match decode_command_ref_body(&mut cursor, opcode) {
-        Ok(cmd) => Ok((cmd, cursor.pos)),
+    let Some((&opcode, mut rest)) = at_offset.split_first() else {
+        return Err(DecodeError {
+            opcode: None,
+            offset,
+            kind: ErrorKind::UnexpectedEnd,
+        });
+    };
+    match decode_command_ref_body(&mut rest, at_offset, opcode) {
+        Ok(cmd) => Ok((cmd, packet.len() - rest.len())),
         Err(kind) => Err(DecodeError {
             opcode: Some(opcode),
-            offset: cursor.pos,
+            offset: packet.len() - rest.len(),
             kind,
         }),
     }
@@ -640,66 +661,71 @@ pub fn decode_packet_ref<'a>(packet: &'a [u8]) -> Result<Vec<ParserCommandRef<'a
     Ok(commands)
 }
 
+#[inline]
 fn decode_command_ref_body<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
+    opcode_slice: &'a [u8],
     opcode: u8,
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
     match opcode {
-        OP_SET_LANGUAGE => decode_set_language_ref(cursor),
-        OP_PARSE_BUFFER => decode_parse_buffer_ref(cursor),
-        OP_SET_HIGHLIGHT_QUERY => decode_set_highlight_query_ref(cursor),
-        OP_LOAD_GRAMMAR => decode_load_grammar_ref(cursor),
-        OP_SET_INJECTION_QUERY => decode_set_injection_query_ref(cursor),
-        OP_QUERY_LANGUAGE_AT => decode_query_language_at_ref(cursor),
-        OP_EDIT_BUFFER => decode_edit_buffer_ref(cursor),
-        OP_SET_FOLD_QUERY => decode_set_fold_query_ref(cursor),
-        OP_SET_INDENT_QUERY => decode_set_indent_query_ref(cursor),
-        OP_REQUEST_INDENT => decode_request_indent_ref(cursor),
-        OP_SET_TEXTOBJECT_QUERY => decode_set_textobject_query_ref(cursor),
-        OP_REQUEST_TEXTOBJECT => decode_request_textobject_ref(cursor),
-        OP_CLOSE_BUFFER => decode_close_buffer_ref(cursor),
-        OP_REQUEST_MATCH_ITEM => decode_request_match_item_ref(cursor),
-        OP_REQUEST_STRUCTURAL_NAV => decode_request_structural_nav_ref(cursor),
-        OP_SET_TAGS_QUERY => decode_set_tags_query_ref(cursor),
-        OP_REQUEST_TEXTOBJECT_TARGET => decode_request_textobject_target_ref(cursor),
-        OP_REQUEST_DOCUMENT_SYMBOLS => decode_request_document_symbols_ref(cursor),
-        OP_SET_BUDGET => decode_set_budget_ref(cursor),
-        OP_PREPARE_LANGUAGE => decode_prepare_language_ref(cursor),
+        OP_SET_LANGUAGE => decode_set_language_ref(rest),
+        OP_PARSE_BUFFER => decode_parse_buffer_ref(rest),
+        OP_SET_HIGHLIGHT_QUERY => decode_set_highlight_query_ref(rest),
+        OP_LOAD_GRAMMAR => decode_load_grammar_ref(rest),
+        OP_SET_INJECTION_QUERY => decode_set_injection_query_ref(rest),
+        OP_QUERY_LANGUAGE_AT => decode_query_language_at_ref(rest),
+        OP_EDIT_BUFFER => decode_edit_buffer_ref(rest),
+        OP_SET_FOLD_QUERY => decode_set_fold_query_ref(rest),
+        OP_SET_INDENT_QUERY => decode_set_indent_query_ref(rest),
+        OP_REQUEST_INDENT => decode_request_indent_ref(rest),
+        OP_SET_TEXTOBJECT_QUERY => decode_set_textobject_query_ref(rest),
+        OP_REQUEST_TEXTOBJECT => decode_request_textobject_ref(rest),
+        OP_CLOSE_BUFFER => decode_close_buffer_ref(rest),
+        OP_REQUEST_MATCH_ITEM => decode_request_match_item_ref(rest),
+        OP_REQUEST_STRUCTURAL_NAV => decode_request_structural_nav_ref(rest),
+        OP_SET_TAGS_QUERY => decode_set_tags_query_ref(rest),
+        OP_REQUEST_TEXTOBJECT_TARGET => decode_request_textobject_target_ref(rest),
+        OP_REQUEST_DOCUMENT_SYMBOLS => decode_request_document_symbols_ref(rest),
+        OP_SET_BUDGET => decode_set_budget_ref(rest),
+        OP_PREPARE_LANGUAGE => decode_prepare_language_ref(rest),
         _ => {
-            cursor.pos -= 1;
+            *rest = opcode_slice;
             Err(ErrorKind::UnknownOpcode)
         }
     }
 }
 
-fn decode_set_language_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+#[inline]
+fn decode_set_language_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<6>() else {
+        return Err(advance_rest_short(rest, &[4, 2]));
     };
-    let name = match cursor.read_string16_slice() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let buffer_id = read_be_u32(hdr, 0);
+    let name_len = read_be_u16(hdr, 4) as usize;
+    let Some((name, tail2)) = tail.split_at_checked(name_len) else {
+        *rest = tail;
+        return Err(ErrorKind::UnexpectedEnd);
     };
+    *rest = tail2;
     Ok(ParserCommandRef::SetLanguage(SetLanguageRef {
         buffer_id,
         name,
     }))
 }
 
-fn decode_parse_buffer_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+#[inline]
+fn decode_parse_buffer_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<12>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4]));
     };
-    let version = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let buffer_id = read_be_u32(hdr, 0);
+    let version = read_be_u32(hdr, 4);
+    let source_len = read_be_u32(hdr, 8) as usize;
+    let Some((source, tail2)) = tail.split_at_checked(source_len) else {
+        *rest = tail;
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    let source = match cursor.read_string32_slice() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail2;
     Ok(ParserCommandRef::ParseBuffer(ParseBufferRef {
         buffer_id,
         version,
@@ -707,22 +733,26 @@ fn decode_parse_buffer_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandR
     }))
 }
 
-fn decode_buffer_query_ref<'a>(cursor: &mut Cursor<'a>) -> Result<(u32, &'a [u8]), ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+#[inline]
+fn decode_buffer_query_ref<'a>(rest: &mut &'a [u8]) -> Result<(u32, &'a [u8]), ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<8>() else {
+        return Err(advance_rest_short(rest, &[4, 4]));
     };
-    let query = match cursor.read_string32_slice() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let buffer_id = read_be_u32(hdr, 0);
+    let query_len = read_be_u32(hdr, 4) as usize;
+    let Some((query, tail2)) = tail.split_at_checked(query_len) else {
+        *rest = tail;
+        return Err(ErrorKind::UnexpectedEnd);
     };
+    *rest = tail2;
     Ok((buffer_id, query))
 }
 
+#[inline]
 fn decode_set_highlight_query_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let (buffer_id, query) = match decode_buffer_query_ref(cursor) {
+    let (buffer_id, query) = match decode_buffer_query_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -732,10 +762,11 @@ fn decode_set_highlight_query_ref<'a>(
     }))
 }
 
+#[inline]
 fn decode_set_injection_query_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let (buffer_id, query) = match decode_buffer_query_ref(cursor) {
+    let (buffer_id, query) = match decode_buffer_query_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -745,10 +776,9 @@ fn decode_set_injection_query_ref<'a>(
     }))
 }
 
-fn decode_set_fold_query_ref<'a>(
-    cursor: &mut Cursor<'a>,
-) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let (buffer_id, query) = match decode_buffer_query_ref(cursor) {
+#[inline]
+fn decode_set_fold_query_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let (buffer_id, query) = match decode_buffer_query_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -758,10 +788,9 @@ fn decode_set_fold_query_ref<'a>(
     }))
 }
 
-fn decode_set_indent_query_ref<'a>(
-    cursor: &mut Cursor<'a>,
-) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let (buffer_id, query) = match decode_buffer_query_ref(cursor) {
+#[inline]
+fn decode_set_indent_query_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let (buffer_id, query) = match decode_buffer_query_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -771,10 +800,11 @@ fn decode_set_indent_query_ref<'a>(
     }))
 }
 
+#[inline]
 fn decode_set_textobject_query_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let (buffer_id, query) = match decode_buffer_query_ref(cursor) {
+    let (buffer_id, query) = match decode_buffer_query_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -783,10 +813,9 @@ fn decode_set_textobject_query_ref<'a>(
     ))
 }
 
-fn decode_set_tags_query_ref<'a>(
-    cursor: &mut Cursor<'a>,
-) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let (buffer_id, query) = match decode_buffer_query_ref(cursor) {
+#[inline]
+fn decode_set_tags_query_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let (buffer_id, query) = match decode_buffer_query_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
@@ -796,88 +825,153 @@ fn decode_set_tags_query_ref<'a>(
     }))
 }
 
-fn decode_load_grammar_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let name = match cursor.read_string16_slice() {
+#[inline]
+fn decode_string16_ref<'a>(rest: &mut &'a [u8]) -> Result<&'a [u8], ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<2>() else {
+        return Err(ErrorKind::UnexpectedEnd);
+    };
+    let len = read_be_u16(hdr, 0) as usize;
+    let Some((s, tail2)) = tail.split_at_checked(len) else {
+        *rest = tail;
+        return Err(ErrorKind::UnexpectedEnd);
+    };
+    *rest = tail2;
+    Ok(s)
+}
+
+#[inline]
+fn decode_load_grammar_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let name = match decode_string16_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let path = match cursor.read_string16_slice() {
+    let path = match decode_string16_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
     Ok(ParserCommandRef::LoadGrammar(LoadGrammarRef { name, path }))
 }
 
+#[inline]
 fn decode_query_language_at_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((hdr, tail)) = rest.split_first_chunk::<12>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4]));
     };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let byte_offset = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail;
     Ok(ParserCommandRef::QueryLanguageAt(QueryLanguageAt {
-        buffer_id,
-        request_id,
-        byte_offset,
+        buffer_id: read_be_u32(hdr, 0),
+        request_id: read_be_u32(hdr, 4),
+        byte_offset: read_be_u32(hdr, 8),
     }))
 }
 
-fn decode_edit_delta_ref<'a>(cursor: &mut Cursor<'a>) -> Result<EditDeltaRef<'a>, ErrorKind> {
-    let hdr = match cursor.read_slice(36) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let text = match cursor.read_string32_slice() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(EditDeltaRef {
-        start_byte: read_be_u32(hdr, 0),
-        old_end_byte: read_be_u32(hdr, 4),
-        new_end_byte: read_be_u32(hdr, 8),
-        start_row: read_be_u32(hdr, 12),
-        start_col: read_be_u32(hdr, 16),
-        old_end_row: read_be_u32(hdr, 20),
-        old_end_col: read_be_u32(hdr, 24),
-        new_end_row: read_be_u32(hdr, 28),
-        new_end_col: read_be_u32(hdr, 32),
-        text,
-    })
+impl<'a> EditDeltaSlice<'a> {
+    /// Returns the number of edit deltas encoded in this slice.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// Returns `true` when there are no edit deltas.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Returns a zero-copy iterator yielding each [`EditDeltaRef`] in wire order.
+    #[inline]
+    pub fn iter(&self) -> EditDeltaIter<'a> {
+        EditDeltaIter {
+            remaining: self.count,
+            wire: self.wire,
+        }
+    }
+
+    /// Materializes every edit delta into an owned `Vec<EditDelta>`.
+    pub fn to_owned_vec(&self) -> Vec<EditDelta> {
+        let mut edits = Vec::with_capacity(self.count as usize);
+        for delta in self.iter() {
+            edits.push(delta.to_owned());
+        }
+        edits
+    }
 }
 
-fn decode_edit_buffer_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+impl<'a> Iterator for EditDeltaIter<'a> {
+    type Item = EditDeltaRef<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        let Some((hdr, after_hdr)) = self.wire.split_first_chunk::<40>() else {
+            self.remaining = 0;
+            return None;
+        };
+        let text_len = read_be_u32(hdr, 36) as usize;
+        let Some((text, tail)) = after_hdr.split_at_checked(text_len) else {
+            self.remaining = 0;
+            return None;
+        };
+        self.wire = tail;
+        self.remaining -= 1;
+        Some(EditDeltaRef {
+            start_byte: read_be_u32(hdr, 0),
+            old_end_byte: read_be_u32(hdr, 4),
+            new_end_byte: read_be_u32(hdr, 8),
+            start_row: read_be_u32(hdr, 12),
+            start_col: read_be_u32(hdr, 16),
+            old_end_row: read_be_u32(hdr, 20),
+            old_end_col: read_be_u32(hdr, 24),
+            new_end_row: read_be_u32(hdr, 28),
+            new_end_col: read_be_u32(hdr, 32),
+            text,
+        })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.remaining as usize;
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for EditDeltaIter<'_> {}
+
+#[inline]
+fn decode_edit_buffer_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, mut cur)) = rest.split_first_chunk::<10>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 2]));
     };
-    let version = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let count = match cursor.read_u16() {
-        Ok(v) => v as usize,
-        Err(e) => return Err(e),
-    };
-    if count > cursor.remaining() / EDIT_DELTA_MIN_BYTES {
+    let buffer_id = read_be_u32(hdr, 0);
+    let version = read_be_u32(hdr, 4);
+    let count = read_be_u16(hdr, 8);
+    let count_usize = count as usize;
+    if count_usize > 0 && cur.len() < count_usize * EDIT_DELTA_MIN_BYTES {
+        *rest = cur;
         return Err(ErrorKind::CountExceedsWindow);
     }
-    let mut edits = Vec::with_capacity(count);
-    let mut index = 0;
-    while index < count {
-        match decode_edit_delta_ref(cursor) {
-            Ok(delta) => edits.push(delta),
-            Err(e) => return Err(e),
-        }
+    let start = cur;
+    let mut index = 0usize;
+    while index < count_usize {
+        let Some((delta_hdr, after_hdr)) = cur.split_first_chunk::<40>() else {
+            *rest = cur;
+            return Err(advance_rest_short(rest, &[36, 4]));
+        };
+        let text_len = read_be_u32(delta_hdr, 36) as usize;
+        let Some((_, after_text)) = after_hdr.split_at_checked(text_len) else {
+            *rest = after_hdr;
+            return Err(ErrorKind::UnexpectedEnd);
+        };
+        cur = after_text;
         index += 1;
     }
+    let edits_len = start.len() - cur.len();
+    *rest = cur;
+    let edits = EditDeltaSlice::from_validated(count, &start[..edits_len]);
     Ok(ParserCommandRef::EditBuffer(EditBufferRef {
         buffer_id,
         version,
@@ -885,204 +979,166 @@ fn decode_edit_buffer_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRe
     }))
 }
 
-fn decode_request_indent_ref<'a>(
-    cursor: &mut Cursor<'a>,
-) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+#[inline]
+fn decode_request_indent_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<12>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4]));
     };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let line = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail;
     Ok(ParserCommandRef::RequestIndent(RequestIndent {
-        buffer_id,
-        request_id,
-        line,
+        buffer_id: read_be_u32(hdr, 0),
+        request_id: read_be_u32(hdr, 4),
+        line: read_be_u32(hdr, 8),
     }))
 }
 
+#[inline]
 fn decode_request_textobject_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((hdr, tail)) = rest.split_first_chunk::<18>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4, 4, 2]));
     };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let name_len = read_be_u16(hdr, 16) as usize;
+    let Some((capture_name, tail2)) = tail.split_at_checked(name_len) else {
+        *rest = tail;
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    let row = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let col = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let capture_name = match cursor.read_string16_slice() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail2;
     Ok(ParserCommandRef::RequestTextobject(RequestTextobjectRef {
-        buffer_id,
-        request_id,
-        row,
-        col,
+        buffer_id: read_be_u32(hdr, 0),
+        request_id: read_be_u32(hdr, 4),
+        row: read_be_u32(hdr, 8),
+        col: read_be_u32(hdr, 12),
         capture_name,
     }))
 }
 
-fn decode_close_buffer_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+#[inline]
+fn decode_close_buffer_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<4>() else {
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    Ok(ParserCommandRef::CloseBuffer(CloseBuffer { buffer_id }))
-}
-
-fn decode_request_match_item_ref<'a>(
-    cursor: &mut Cursor<'a>,
-) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let row = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    let col = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
-    Ok(ParserCommandRef::RequestMatchItem(RequestMatchItem {
-        buffer_id,
-        request_id,
-        row,
-        col,
+    *rest = tail;
+    Ok(ParserCommandRef::CloseBuffer(CloseBuffer {
+        buffer_id: read_be_u32(hdr, 0),
     }))
 }
 
-fn decode_request_structural_nav_ref<'a>(
-    cursor: &mut Cursor<'a>,
+#[inline]
+fn decode_request_match_item_ref<'a>(
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((hdr, tail)) = rest.split_first_chunk::<16>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4, 4]));
     };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    *rest = tail;
+    Ok(ParserCommandRef::RequestMatchItem(RequestMatchItem {
+        buffer_id: read_be_u32(hdr, 0),
+        request_id: read_be_u32(hdr, 4),
+        row: read_be_u32(hdr, 8),
+        col: read_be_u32(hdr, 12),
+    }))
+}
+
+#[inline]
+fn decode_request_structural_nav_ref<'a>(
+    rest: &mut &'a [u8],
+) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, after_hdr)) = rest.split_first_chunk::<16>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4, 4]));
     };
-    let row = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((&action_byte, tail)) = after_hdr.split_first() else {
+        *rest = after_hdr;
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    let col = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some(action) = StructuralNavAction::from_wire(action_byte) else {
+        *rest = after_hdr;
+        return Err(ErrorKind::UnknownEnumValue);
     };
-    let action = match decode_structural_nav_action(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail;
     Ok(ParserCommandRef::RequestStructuralNav(
         RequestStructuralNav {
-            buffer_id,
-            request_id,
-            row,
-            col,
+            buffer_id: read_be_u32(hdr, 0),
+            request_id: read_be_u32(hdr, 4),
+            row: read_be_u32(hdr, 8),
+            col: read_be_u32(hdr, 12),
             action,
         },
     ))
 }
 
+#[inline]
 fn decode_request_textobject_target_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((hdr, after_hdr)) = rest.split_first_chunk::<16>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4, 4]));
     };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((&kind_byte, after_kind)) = after_hdr.split_first() else {
+        *rest = after_hdr;
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    let row = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some(kind) = TextobjectKind::from_wire(kind_byte) else {
+        *rest = after_hdr;
+        return Err(ErrorKind::UnknownEnumValue);
     };
-    let col = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((&dir_byte, after_dir)) = after_kind.split_first() else {
+        *rest = after_kind;
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    let kind = match decode_textobject_kind(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some(direction) = TextobjectDirection::from_wire(dir_byte) else {
+        *rest = after_kind;
+        return Err(ErrorKind::UnknownEnumValue);
     };
-    let direction = match decode_textobject_direction(cursor) {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((cnt, tail)) = after_dir.split_first_chunk::<2>() else {
+        *rest = after_dir;
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    let count = match cursor.read_u16() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail;
     Ok(ParserCommandRef::RequestTextobjectTarget(
         RequestTextobjectTarget {
-            buffer_id,
-            request_id,
-            row,
-            col,
+            buffer_id: read_be_u32(hdr, 0),
+            request_id: read_be_u32(hdr, 4),
+            row: read_be_u32(hdr, 8),
+            col: read_be_u32(hdr, 12),
             kind,
             direction,
-            count,
+            count: read_be_u16(cnt, 0),
         },
     ))
 }
 
+#[inline]
 fn decode_request_document_symbols_ref<'a>(
-    cursor: &mut Cursor<'a>,
+    rest: &mut &'a [u8],
 ) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let buffer_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+    let Some((hdr, tail)) = rest.split_first_chunk::<8>() else {
+        return Err(advance_rest_short(rest, &[4, 4]));
     };
-    let request_id = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    *rest = tail;
     Ok(ParserCommandRef::RequestDocumentSymbols(
         RequestDocumentSymbols {
-            buffer_id,
-            request_id,
+            buffer_id: read_be_u32(hdr, 0),
+            request_id: read_be_u32(hdr, 4),
         },
     ))
 }
 
-fn decode_set_budget_ref<'a>(cursor: &mut Cursor<'a>) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let milliseconds = match cursor.read_u32() {
-        Ok(v) => v,
-        Err(e) => return Err(e),
+#[inline]
+fn decode_set_budget_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<4>() else {
+        return Err(ErrorKind::UnexpectedEnd);
     };
-    Ok(ParserCommandRef::SetBudget(SetBudget { milliseconds }))
+    *rest = tail;
+    Ok(ParserCommandRef::SetBudget(SetBudget {
+        milliseconds: read_be_u32(hdr, 0),
+    }))
 }
 
-fn decode_prepare_language_ref<'a>(
-    cursor: &mut Cursor<'a>,
-) -> Result<ParserCommandRef<'a>, ErrorKind> {
-    let name = match cursor.read_string16_slice() {
+#[inline]
+fn decode_prepare_language_ref<'a>(rest: &mut &'a [u8]) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let name = match decode_string16_ref(rest) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };

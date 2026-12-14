@@ -9,8 +9,8 @@ use crate::codec::{
 };
 use crate::framing::MAX_PACKET_BYTES;
 use crate::types::{
-    BudgetExceeded, ConcealSpan, ConcealSpans, DocumentSymbol, DocumentSymbolsResult, FoldRange,
-    FoldRanges, GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
+    BudgetExceeded, ConcealSpan, ConcealSpans, DocumentSymbol, DocumentSymbolsResult, FoldRanges,
+    GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
     InjectionRanges, LINE_SPAN_RECORD_SIZE, LanguageAtResponse, LineSpanRecord, LogMessage,
     MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_BUDGET_EXCEEDED,
     OP_INDENT_RESULT, OP_MATCH_ITEM_RESULT, OP_PARSE_COMPLETE, OP_REQUEST_REPARSE,
@@ -628,26 +628,24 @@ fn encode_injection_ranges(out: &mut Vec<u8>, ev: &InjectionRanges) -> Result<()
     Ok(())
 }
 
-#[inline]
-fn encode_fold_range(out: &mut Vec<u8>, range: &FoldRange) {
-    let s = range.start_line.to_be_bytes();
-    let e = range.end_line.to_be_bytes();
-    out.extend_from_slice(&[s[0], s[1], s[2], s[3], e[0], e[1], e[2], e[3]]);
-}
-
 fn encode_fold_ranges(out: &mut Vec<u8>, ev: &FoldRanges) -> Result<(), TooLarge> {
-    write_u32(out, ev.buffer_id);
-    write_u32(out, ev.version);
-    match write_count_u32(out, ev.ranges.len()) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
+    if ev.ranges.len() > 0xFFFF_FFFF {
+        return Err(TooLarge);
     }
-    let mut index = 0;
-    while index < ev.ranges.len() {
-        if let Some(range) = ev.ranges.get(index) {
-            encode_fold_range(out, range);
-        }
-        index += 1;
+    let bid = ev.buffer_id.to_be_bytes();
+    let ver = ev.version.to_be_bytes();
+    let cnt = (ev.ranges.len() as u32).to_be_bytes();
+    out.extend_from_slice(&[
+        bid[0], bid[1], bid[2], bid[3], ver[0], ver[1], ver[2], ver[3], cnt[0], cnt[1], cnt[2],
+        cnt[3],
+    ]);
+    let start = out.len();
+    out.resize(start + ev.ranges.len() * 8, 0);
+    let (slots, _) = out[start..].as_chunks_mut::<8>();
+    for (range, slot) in ev.ranges.iter().zip(slots.iter_mut()) {
+        let s = range.start_line.to_be_bytes();
+        let e = range.end_line.to_be_bytes();
+        *slot = [s[0], s[1], s[2], s[3], e[0], e[1], e[2], e[3]];
     }
     Ok(())
 }
