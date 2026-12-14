@@ -19,11 +19,13 @@ use gtk4 as gtk;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::minibuffer::{Minibuffer, grapheme_byte_offset, grapheme_char_offset};
-use minga_gtk::surface::which_key::{ColumnFlow, WhichKey};
-use minga_gtk::surface::{Surface, SurfaceKind};
+use minga_gtk::surface::which_key::{ColumnFlow, WhichKey, WhichKeyHeader, is_light_rgb};
+use minga_gtk::surface::{Placement, Surface, SurfaceKind};
 use minga_model::design_tokens::ColorRole;
+use minga_wire::generated::messages::{
+    GuiWhichKeyPanel, WhichKeyCrumb, WhichKeyHint, WhichKeyPanelEntry,
+};
 use minga_wire::hand::gui_minibuffer::{Candidate, MinibufferMode, MinibufferPanel};
-use minga_wire::hand::gui_which_key::{Crumb, Entry, EntryKind, Hint, WhichKeyPanel};
 use minga_wire::outbound::{GuiAction, Outbound, SemanticActivation};
 
 const CHILD: &str = "MINGA_WK_MB_CHILD";
@@ -81,21 +83,34 @@ fn settle(widget: &impl IsA<gtk::Widget>) {
 }
 
 fn render_png(window: &gtk::Window, content: &gtk::Widget, width: i32, height: i32) -> Vec<u8> {
-    settle(window);
-    let renderer = window
-        .native()
-        .and_then(|n| n.renderer())
-        .expect("window has renderer");
-    let snapshot = gtk::Snapshot::new();
-    gtk::WidgetPaintable::new(Some(content)).snapshot(
-        &snapshot,
-        f64::from(width),
-        f64::from(height),
-    );
-    let node = snapshot.to_node().expect("snapshot has node");
-    let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
-    let texture = renderer.render_texture(node, Some(&bounds));
-    texture.save_to_png_bytes().to_vec()
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        settle(window);
+        if content.is_mapped() && content.width() > 0 && content.height() > 0 {
+            let renderer = window
+                .native()
+                .and_then(|n| n.renderer())
+                .expect("window has renderer");
+            let snapshot = gtk::Snapshot::new();
+            gtk::WidgetPaintable::new(Some(content)).snapshot(
+                &snapshot,
+                f64::from(width),
+                f64::from(height),
+            );
+            if let Some(node) = snapshot.to_node() {
+                let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+                let texture = renderer.render_texture(node, Some(&bounds));
+                return texture.save_to_png_bytes().to_vec();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "snapshot has node (mapped={}, width={}, height={})",
+            content.is_mapped(),
+            content.width(),
+            content.height()
+        );
+    }
 }
 
 fn maybe_save(capture_dir: Option<&Path>, name: &str, bytes: &[u8]) {
@@ -105,16 +120,18 @@ fn maybe_save(capture_dir: Option<&Path>, name: &str, bytes: &[u8]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wk_entry(
-    kind: EntryKind,
+    kind: u8,
     key: &str,
     label: &str,
     section: &str,
     count: &str,
     count_tone: u8,
     platform_key: &str,
-) -> Entry {
-    Entry {
+    icon: &str,
+) -> WhichKeyPanelEntry {
+    WhichKeyPanelEntry {
         kind,
         key: key.as_bytes().to_vec(),
         codepoint: key.chars().next().unwrap_or(' ') as u32,
@@ -124,19 +141,21 @@ fn wk_entry(
         count: count.as_bytes().to_vec(),
         count_tone,
         platform_key: platform_key.as_bytes().to_vec(),
+        icon: icon.as_bytes().to_vec(),
     }
 }
 
-fn v41_which_key_panel() -> WhichKeyPanel {
-    WhichKeyPanel {
+fn v41_which_key_panel() -> GuiWhichKeyPanel {
+    GuiWhichKeyPanel {
+        visible: 1,
         path: b"SPC a".to_vec(),
         crumbs: vec![
-            Crumb {
+            WhichKeyCrumb {
                 key: b"SPC".to_vec(),
                 label: Vec::new(),
                 path: b"SPC".to_vec(),
             },
-            Crumb {
+            WhichKeyCrumb {
                 key: b"a".to_vec(),
                 label: b"Agent".to_vec(),
                 path: b"SPC a".to_vec(),
@@ -145,105 +164,83 @@ fn v41_which_key_panel() -> WhichKeyPanel {
         count: "· 1 needs you".as_bytes().to_vec(),
         count_tone: 1,
         hints: vec![
-            Hint {
+            WhichKeyHint {
                 key: "⌫".as_bytes().to_vec(),
                 label: b"back".to_vec(),
             },
-            Hint {
+            WhichKeyHint {
                 key: b"esc".to_vec(),
                 label: b"close".to_vec(),
             },
         ],
         entries: vec![
+            wk_entry(0, "l", "Agents", "Agents", "· 1 needs you", 1, "", "list"),
+            wk_entry(0, "t", "New background agent", "Agents", "", 0, "", "spark"),
+            wk_entry(0, "i", "Inspect subagent", "Agents", "", 0, "", "search"),
+            wk_entry(0, "s", "Stop", "Agents", "", 0, "⌘.", "stop"),
+            wk_entry(0, "n", "New agent", "Agent", "", 0, "", "spark"),
+            wk_entry(0, "v", "Agent split", "Agent", "", 0, "", "windows"),
+            wk_entry(0, "?", "Ask about this", "Agent", "", 0, "", "help"),
+            wk_entry(0, "e", "Rewrite selection", "Agent", "", 0, "", "edit"),
+            wk_entry(1, "q", "Queue ›", "Agent", "", 0, "", "queue"),
             wk_entry(
-                EntryKind::Command,
-                "l",
-                "Agents",
-                "Agents",
-                "· 1 needs you",
-                1,
-                "",
-            ),
-            wk_entry(
-                EntryKind::Command,
-                "t",
-                "New background agent",
-                "Agents",
-                "",
                 0,
-                "",
-            ),
-            wk_entry(
-                EntryKind::Command,
-                "i",
-                "Inspect subagent",
-                "Agents",
-                "",
-                0,
-                "",
-            ),
-            wk_entry(EntryKind::Command, "s", "Stop", "Agents", "", 0, "⌘."),
-            wk_entry(EntryKind::Command, "n", "New agent", "Agent", "", 0, ""),
-            wk_entry(EntryKind::Command, "v", "Agent split", "Agent", "", 0, ""),
-            wk_entry(
-                EntryKind::Command,
-                "?",
-                "Ask about this",
-                "Agent",
-                "",
-                0,
-                "",
-            ),
-            wk_entry(
-                EntryKind::Command,
-                "e",
-                "Rewrite selection",
-                "Agent",
-                "",
-                0,
-                "",
-            ),
-            wk_entry(EntryKind::Group, "q", "Queue ›", "Agent", "", 0, ""),
-            wk_entry(
-                EntryKind::Command,
                 "r",
                 "Review agent changes",
                 "Changes",
                 "· 2",
                 0,
                 "",
+                "check",
             ),
-            wk_entry(
-                EntryKind::Command,
-                "y",
-                "Keep Minga change",
-                "Changes",
-                "",
-                0,
-                "",
-            ),
-            wk_entry(
-                EntryKind::Command,
-                "d",
-                "Reject Minga change",
-                "Changes",
-                "",
-                0,
-                "",
-            ),
-            wk_entry(EntryKind::Command, "u", "Reject all…", "Changes", "", 0, ""),
-            wk_entry(EntryKind::Group, "x", "Context ›", "More", "", 0, ""),
-            wk_entry(EntryKind::Group, "S", "Agent ›", "More", "", 0, ""),
-            wk_entry(EntryKind::Command, "W", "Why this line", "More", "", 0, ""),
-            wk_entry(
-                EntryKind::Command,
-                "A",
-                "Code autobiography",
-                "More",
-                "",
-                0,
-                "",
-            ),
+            wk_entry(0, "y", "Keep Minga change", "Changes", "", 0, "", "check"),
+            wk_entry(0, "d", "Reject Minga change", "Changes", "", 0, "", "trash"),
+            wk_entry(0, "u", "Reject all…", "Changes", "", 0, "", "trash"),
+            wk_entry(1, "x", "Context ›", "More", "", 0, "", "copy"),
+            wk_entry(1, "S", "Agent ›", "More", "", 0, "", "agent"),
+            wk_entry(0, "W", "Why this line", "More", "", 0, "", "agent"),
+            wk_entry(0, "A", "Code autobiography", "More", "", 0, "", "code"),
+        ],
+    }
+}
+
+fn balanced_files_panel() -> GuiWhichKeyPanel {
+    GuiWhichKeyPanel {
+        visible: 1,
+        path: b"SPC f".to_vec(),
+        crumbs: vec![
+            WhichKeyCrumb {
+                key: b"SPC".to_vec(),
+                label: Vec::new(),
+                path: b"SPC".to_vec(),
+            },
+            WhichKeyCrumb {
+                key: b"f".to_vec(),
+                label: b"Files".to_vec(),
+                path: b"SPC f".to_vec(),
+            },
+        ],
+        count: Vec::new(),
+        count_tone: 0,
+        hints: vec![
+            WhichKeyHint {
+                key: "⌫".as_bytes().to_vec(),
+                label: b"back".to_vec(),
+            },
+            WhichKeyHint {
+                key: b"esc".to_vec(),
+                label: b"close".to_vec(),
+            },
+        ],
+        entries: vec![
+            wk_entry(0, "f", "Find file", "", "", 0, "", "file"),
+            wk_entry(0, "s", "Save", "", "", 0, "⌘S", "save"),
+            wk_entry(0, "r", "Recent files", "", "", 0, "", "list"),
+            wk_entry(0, "c", "Open config", "", "", 0, "", "edit"),
+            wk_entry(0, "n", "New file", "", "", 0, "", "file"),
+            wk_entry(0, "d", "Delete file", "", "", 0, "", "trash"),
+            wk_entry(0, "y", "Copy path", "", "", 0, "", "copy"),
+            wk_entry(0, "o", "Find other window", "", "", 0, "", "open"),
         ],
     }
 }
@@ -295,9 +292,24 @@ fn child() {
     assert!(style::reduce_motion());
 
     let themes = bundled_themes().expect("bundled themes load");
-    let frappe = &themes[1]; // catppuccin_frappe
-    let latte = &themes[2]; // catppuccin_latte
+    let astrodark = themes
+        .iter()
+        .find(|t| t.id == "astrodark")
+        .expect("astrodark");
+    let frappe = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_frappe")
+        .expect("catppuccin_frappe");
+    let latte = themes
+        .iter()
+        .find(|t| t.id == "catppuccin_latte")
+        .expect("catppuccin_latte");
     let sheet = Stylesheet::install(&display, &frappe.roles);
+    let surface_is_light = |roles: &RoleColors| {
+        let s = roles.get(ColorRole::Surface);
+        let rgb = (u32::from(s.0) << 16) | (u32::from(s.1) << 8) | u32::from(s.2);
+        is_light_rgb(rgb)
+    };
 
     let capture_dir = std::env::var_os(CAPTURE_ENV).map(PathBuf::from);
     let sent = Rc::new(RefCell::new(Vec::<Outbound>::new()));
@@ -311,6 +323,13 @@ fn child() {
     let minibuffer = Minibuffer::new(sink.clone());
     assert_eq!(which_key.kind(), SurfaceKind::WhichKey);
     assert_eq!(minibuffer.kind(), SurfaceKind::Minibuffer);
+    assert_eq!(
+        SurfaceKind::WhichKey.placement(),
+        Placement::Over {
+            halign: gtk::Align::Fill,
+            valign: gtk::Align::Fill,
+        }
+    );
 
     let container = gtk::Overlay::new();
     container.add_css_class("minga-surface");
@@ -334,8 +353,9 @@ fn child() {
     window.present();
     settle(&window);
 
-    // ── 1. Which-key V41 layout, clicks, accessibility, wrapping, backdrop, themes ─────────
+    // ── 1. Which-key V41 docked tray, icons, balanced columns, clicks, wrapping, backdrop, themes ──
     let v41 = v41_which_key_panel();
+    which_key.set_light_theme(surface_is_light(&frappe.roles));
     which_key.set_panel(Some(&v41));
     assert!(which_key.is_open());
 
@@ -374,9 +394,52 @@ fn child() {
     );
     sent.borrow_mut().clear();
 
+    // Clicking the header `⌫ back` and `esc close` hint buttons emits their actions.
+    let mut hint_buttons: Vec<gtk::Button> = Vec::new();
+    collect_descendants(&wk_widget, &mut hint_buttons);
+    let hint_buttons: Vec<gtk::Button> = hint_buttons
+        .into_iter()
+        .filter(|b| b.css_classes().iter().any(|c| c == "minga-wk-hint"))
+        .collect();
+    assert_eq!(hint_buttons.len(), 2, "2 clickable hint pills in header");
+    hint_buttons[0].emit_clicked();
+    hint_buttons[1].emit_clicked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &[
+            Outbound::GuiAction(GuiAction::WhichKeyBack {
+                path: b"SPC".to_vec(),
+            }),
+            Outbound::GuiAction(GuiAction::WhichKeyPress {
+                path: b"SPC a".to_vec(),
+                codepoint: '\x1b',
+                modifiers: 0,
+            }),
+        ]
+    );
+    sent.borrow_mut().clear();
+
     let v41_png = render_png(&window, container.upcast_ref(), 1100, 420);
     assert!(v41_png.starts_with(b"\x89PNG"));
-    maybe_save(capture_dir.as_deref(), "which-key-v41.png", &v41_png);
+    maybe_save(capture_dir.as_deref(), "which-key-v41-frappe.png", &v41_png);
+
+    // Verify full-width edge-to-edge docked placement flush at the bottom of the container.
+    let wk_panel: gtk::Box = find_descendant(&wk_widget, |b: &gtk::Box| {
+        b.css_classes().iter().any(|c| c == "minga-which-key")
+    })
+    .expect("which-key panel exists");
+    let panel_bounds = wk_panel.compute_bounds(&container).expect("panel bounds");
+    assert!(
+        panel_bounds.x().abs() <= 0.5 && (panel_bounds.width() - 1100.0).abs() <= 0.5,
+        "docked tray must span full width: x={}, w={}",
+        panel_bounds.x(),
+        panel_bounds.width()
+    );
+    assert!(
+        ((panel_bounds.y() + panel_bounds.height()) - 420.0).abs() <= 0.5,
+        "docked tray must sit flush at bottom: bottom={}",
+        panel_bounds.y() + panel_bounds.height()
+    );
 
     // Verify backspace hint renders as a crisp DrawingArea rather than raw `⌫` label text.
     let backspace_icon: gtk::DrawingArea = find_descendant(&wk_widget, |d: &gtk::DrawingArea| {
@@ -389,95 +452,182 @@ fn child() {
         "raw U+232B glyph must not be rendered as a text label"
     );
 
-    // Verify breadcrumb SPC leading edge aligns with column heading and entry keys (anatomy.md Rule 1).
-    let wk_panel: gtk::Box = find_descendant(&wk_widget, |b: &gtk::Box| {
-        b.css_classes().iter().any(|c| c == "minga-which-key")
+    // Verify entry icons, group chevrons, and stripped group/count formatting.
+    let mut entry_icons: Vec<gtk::DrawingArea> = Vec::new();
+    collect_descendants(&wk_widget, &mut entry_icons);
+    let icon_count = entry_icons
+        .iter()
+        .filter(|d| d.css_classes().iter().any(|c| c == "minga-wk-entry-icon"))
+        .count();
+    assert_eq!(icon_count, 17, "all 17 entries render a BEAM-authored icon");
+    let chevron_count = entry_icons
+        .iter()
+        .filter(|d| d.css_classes().iter().any(|c| c == "minga-wk-chevron"))
+        .count();
+    assert_eq!(chevron_count, 3, "3 group entries render a 9px chevron");
+
+    // Verify runtime hit-testing: above the docked tray passes through to `bg`; inside a row hits the tray.
+    assert!(
+        panel_bounds.y() > 40.0,
+        "expected space above tray for pass-through pick test, y={}",
+        panel_bounds.y()
+    );
+    let above_pick = container
+        .pick(100.0, 20.0, gtk::PickFlags::DEFAULT)
+        .expect("point above tray picks background");
+    assert_eq!(
+        above_pick,
+        bg.clone().upcast::<gtk::Widget>(),
+        "point above docked tray must pass through to underlying sibling"
+    );
+    let row_in_container = first_row
+        .compute_bounds(&container)
+        .expect("first row bounds in container");
+    let row_cx = f64::from(row_in_container.x() + row_in_container.width() / 2.0);
+    let row_cy = f64::from(row_in_container.y() + row_in_container.height() / 2.0);
+    let row_pick = container
+        .pick(row_cx, row_cy, gtk::PickFlags::DEFAULT)
+        .expect("point inside entry row picks tray");
+    assert!(
+        row_pick == wk_widget || row_pick.is_ancestor(&wk_widget),
+        "point inside entry row must hit which-key tray"
+    );
+
+    // Verify 16px leading edge aligns across breadcrumb chip, column heading, and entry row pill.
+    let first_crumb: gtk::Button = find_descendant(&wk_widget, |b: &gtk::Button| {
+        b.css_classes().iter().any(|c| c == "minga-wk-crumb")
     })
-    .expect("which-key panel exists");
-    let spc_label: gtk::Label =
-        find_descendant(&wk_widget, |l: &gtk::Label| l.text() == "SPC").expect("SPC label");
+    .expect("SPC crumb pill");
     let heading_label: gtk::Label = find_descendant(&wk_widget, |l: &gtk::Label| {
         l.css_classes().iter().any(|c| c == "minga-wk-group-name")
     })
     .expect("group heading label");
-    let first_key_label: gtk::Label = find_descendant(&wk_widget, |l: &gtk::Label| {
-        l.css_classes().iter().any(|c| c == "minga-wk-key")
-    })
-    .expect("entry key label");
-    let spc_x = spc_label.compute_bounds(&wk_panel).expect("spc bounds").x();
+    let crumb_x = first_crumb
+        .compute_bounds(&wk_panel)
+        .expect("crumb bounds")
+        .x();
     let heading_x = heading_label
         .compute_bounds(&wk_panel)
         .expect("heading bounds")
         .x();
-    let key_x = first_key_label
-        .compute_bounds(&wk_panel)
-        .expect("key bounds")
-        .x();
+    let row_x = first_row.compute_bounds(&wk_panel).expect("row bounds").x();
     assert!(
-        (spc_x - heading_x).abs() <= 0.5 && (spc_x - key_x).abs() <= 0.5,
-        "leading edges must align: spc={spc_x}, heading={heading_x}, key={key_x}"
+        (crumb_x - 16.0).abs() <= 0.5
+            && (heading_x - 16.0).abs() <= 0.5
+            && (row_x - 16.0).abs() <= 0.5,
+        "16px sideInset leading edges must align: crumb={crumb_x}, heading={heading_x}, row={row_x}"
     );
 
-    // Verify label-to-count and label-to-platform-key gap is spacing::MD (8px) without hexpand.
-    let agents_label: gtk::Label = find_descendant(&wk_widget, |l: &gtk::Label| {
+    // Verify inside the first row pill: icon is left of label, needs-you dot + stripped count and trailing key are right of label.
+    let agents_icon: gtk::DrawingArea =
+        find_descendant(first_row.upcast_ref(), |d: &gtk::DrawingArea| {
+            d.css_classes().iter().any(|c| c == "minga-wk-entry-icon")
+        })
+        .expect("Agents icon");
+    let agents_label: gtk::Label = find_descendant(first_row.upcast_ref(), |l: &gtk::Label| {
         l.text() == "Agents" && l.css_classes().iter().any(|c| c == "minga-wk-label")
     })
     .expect("Agents entry label");
-    assert!(!agents_label.hexpands());
-    assert!(matches!(
-        agents_label.valign(),
-        gtk::Align::Baseline | gtk::Align::BaselineFill
-    ));
     let agents_count: gtk::Label = find_descendant(first_row.upcast_ref(), |l: &gtk::Label| {
-        l.text() == "· 1 needs you"
+        l.text() == "1 needs you"
     })
-    .expect("row count label");
-    assert!(matches!(
-        agents_count.valign(),
-        gtk::Align::Baseline | gtk::Align::BaselineFill
-    ));
-    let agents_bounds = agents_label
+    .expect("needs-you count drops leading dot");
+    let first_key_label: gtk::Label = find_descendant(first_row.upcast_ref(), |l: &gtk::Label| {
+        l.css_classes().iter().any(|c| c == "minga-wk-key")
+    })
+    .expect("entry key label");
+    let icon_bounds = agents_icon.compute_bounds(&first_row).expect("icon bounds");
+    let label_bounds = agents_label
         .compute_bounds(&first_row)
-        .expect("agents bounds");
+        .expect("label bounds");
     let count_bounds = agents_count
         .compute_bounds(&first_row)
         .expect("count bounds");
-    let count_gap = count_bounds.x() - (agents_bounds.x() + agents_bounds.width());
+    let key_bounds = first_key_label
+        .compute_bounds(&first_row)
+        .expect("key bounds");
     assert!(
-        (count_gap - 8.0).abs() <= 0.5,
-        "count must sit 8px after label, got {count_gap}"
+        icon_bounds.x() + icon_bounds.width() < label_bounds.x(),
+        "icon must precede label"
+    );
+    assert!(
+        label_bounds.x() + label_bounds.width() < count_bounds.x()
+            && count_bounds.x() + count_bounds.width() < key_bounds.x(),
+        "trailing count and keycap must sit right of label"
     );
 
-    let stop_row = list_boxes[0].row_at_index(3).expect("Stop row exists");
-    let stop_label: gtk::Label =
-        find_descendant(stop_row.upcast_ref(), |l: &gtk::Label| l.text() == "Stop")
-            .expect("Stop label");
-    let plat_label: gtk::Label = find_descendant(stop_row.upcast_ref(), |l: &gtk::Label| {
-        l.css_classes().iter().any(|c| c == "minga-wk-platform-key")
-    })
-    .expect("platform key label");
-    assert!(matches!(
-        plat_label.valign(),
-        gtk::Align::Baseline | gtk::Align::BaselineFill
-    ));
-    let stop_bounds = stop_label.compute_bounds(&stop_row).expect("stop bounds");
-    let plat_bounds = plat_label.compute_bounds(&stop_row).expect("plat bounds");
-    let plat_gap = plat_bounds.x() - (stop_bounds.x() + stop_bounds.width());
+    // Stale-path protection: a click closure captured from an older panel does nothing after set_panel moves on.
+    let files_panel = balanced_files_panel();
+    which_key.set_panel(Some(&files_panel));
+    settle(&window);
+    first_row.emit_by_name::<()>("activate", &[]);
     assert!(
-        (plat_gap - 8.0).abs() <= 0.5,
-        "platform shortcut must sit 8px after label, got {plat_gap}"
+        sent.borrow().is_empty(),
+        "stale row click from previous panel must not emit GuiAction"
     );
 
-    // Narrow window forces `ColumnFlow` to wrap into a second band, growing its height.
+    // Panel without icons omits the icon slot.
+    let mut no_icon_panel = files_panel.clone();
+    no_icon_panel.path = b"SPC x".to_vec();
+    for entry in &mut no_icon_panel.entries {
+        entry.icon.clear();
+    }
+    which_key.set_panel(Some(&no_icon_panel));
+    settle(&window);
+    let mut no_icons: Vec<gtk::DrawingArea> = Vec::new();
+    collect_descendants(&wk_widget, &mut no_icons);
+    assert_eq!(
+        no_icons
+            .iter()
+            .filter(|d| d.css_classes().iter().any(|c| c == "minga-wk-entry-icon"))
+            .count(),
+        0,
+        "panel with no icons must omit icon slots"
+    );
+
+    // Restore balanced files panel for balanced capture.
+    which_key.set_panel(Some(&files_panel));
+    settle(&window);
+    let mut files_lists: Vec<gtk::ListBox> = Vec::new();
+    collect_descendants(&wk_widget, &mut files_lists);
+    assert_eq!(
+        files_lists.len(),
+        4,
+        "8 unnamed entries balance into 4 columns at 1100px"
+    );
+    for lb in &files_lists {
+        assert!(lb.row_at_index(1).is_some() && lb.row_at_index(2).is_none());
+    }
+    let files_wide_png = render_png(&window, container.upcast_ref(), 1100, 420);
+    maybe_save(
+        capture_dir.as_deref(),
+        "which-key-files-balanced.png",
+        &files_wide_png,
+    );
+
+    // Narrow width rebalances unnamed section to 2 columns of 4.
+    window.set_default_size(520, 460);
+    let _ = render_png(&window, container.upcast_ref(), 520, 460);
+    let mut files_narrow_lists: Vec<gtk::ListBox> = Vec::new();
+    collect_descendants(&wk_widget, &mut files_narrow_lists);
+    assert_eq!(
+        files_narrow_lists.len(),
+        2,
+        "8 unnamed entries rebalance into 2 columns at 520px"
+    );
+    for lb in &files_narrow_lists {
+        assert!(lb.row_at_index(3).is_some() && lb.row_at_index(4).is_none());
+    }
+
+    // Switch back to V41 multi-section at 520px to verify band wrapping.
+    which_key.set_panel(Some(&v41));
     let flow: ColumnFlow = find_descendant(&wk_widget, |_: &ColumnFlow| true).expect("flow");
-    let (_, wide_h, _, _) = flow.measure(gtk::Orientation::Vertical, 1060);
-    let (_, narrow_h, _, _) = flow.measure(gtk::Orientation::Vertical, 460);
+    let (_, wide_h, _, _) = flow.measure(gtk::Orientation::Vertical, 1068);
+    let (_, narrow_h, _, _) = flow.measure(gtk::Orientation::Vertical, 488);
     assert!(
         narrow_h > wide_h,
         "narrow width ({narrow_h}px) should wrap bands above wide height ({wide_h}px)"
     );
-
-    window.set_default_size(520, 460);
     let wrapped_png = render_png(&window, container.upcast_ref(), 520, 460);
     maybe_save(
         capture_dir.as_deref(),
@@ -485,7 +635,7 @@ fn child() {
         &wrapped_png,
     );
 
-    // Restore 1100x420 and check backdrop & light theme change the rendered pixels.
+    // Restore 1100x420 and check backdrop & all 3 bundled themes (catppuccin_frappe, catppuccin_latte, astrodark).
     window.set_default_size(1100, 420);
     container.set_state_flags(gtk::StateFlags::BACKDROP, false);
     let backdrop_png = render_png(&window, container.upcast_ref(), 1100, 420);
@@ -501,12 +651,35 @@ fn child() {
     container.unset_state_flags(gtk::StateFlags::BACKDROP);
 
     sheet.set_roles(&latte.roles);
+    which_key.set_light_theme(surface_is_light(&latte.roles));
     let latte_png = render_png(&window, container.upcast_ref(), 1100, 420);
-    assert_ne!(v41_png, latte_png, "theme change must recolour which-key");
-    maybe_save(capture_dir.as_deref(), "which-key-latte.png", &latte_png);
+    assert_ne!(
+        v41_png, latte_png,
+        "catppuccin_latte must recolour which-key"
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "which-key-v41-latte.png",
+        &latte_png,
+    );
+
+    sheet.set_roles(&astrodark.roles);
+    which_key.set_light_theme(surface_is_light(&astrodark.roles));
+    let astrodark_png = render_png(&window, container.upcast_ref(), 1100, 420);
+    assert_ne!(v41_png, astrodark_png, "astrodark must recolour which-key");
+    assert_ne!(
+        latte_png, astrodark_png,
+        "astrodark must differ from catppuccin_latte"
+    );
+    maybe_save(
+        capture_dir.as_deref(),
+        "which-key-v41-astrodark.png",
+        &astrodark_png,
+    );
 
     // Switch back to frappe and close which-key.
     sheet.set_roles(&frappe.roles);
+    which_key.set_light_theme(surface_is_light(&frappe.roles));
     which_key.set_panel(None);
     assert!(!which_key.is_open());
 
@@ -746,13 +919,37 @@ fn child() {
     );
     which_key.set_panel(Some(&v41));
     assert_eq!(which_key.fade_duration_ms(), 120);
+    settle(&window);
+    let fade_row = find_descendant(&wk_widget, |r: &gtk::ListBoxRow| {
+        r.css_classes().iter().any(|c| c == "minga-wk-row")
+    })
+    .expect("row before fade-out");
+    let fade_bounds = fade_row
+        .compute_bounds(&container)
+        .expect("row bounds before fade-out");
+    let fade_cx = f64::from(fade_bounds.x() + fade_bounds.width() / 2.0);
+    let fade_cy = f64::from(fade_bounds.y() + fade_bounds.height() / 2.0);
+    // Start 120 ms fade-out: while `wk_widget` is still visible during the fade, `can_target == false` passes clicks through.
+    which_key.set_panel(None);
+    assert!(
+        wk_widget.is_visible() && !wk_widget.can_target(),
+        "fading tray must stay visible briefly while disabling pointer targeting"
+    );
+    let fade_pick = container
+        .pick(fade_cx, fade_cy, gtk::PickFlags::DEFAULT)
+        .expect("point over fading tray picks background");
+    assert_eq!(
+        fade_pick,
+        bg.clone().upcast::<gtk::Widget>(),
+        "point over fading tray with can_target=false must pass through"
+    );
 
     settings.set_gtk_enable_animations(false);
-    which_key.set_panel(None);
-    assert!(!wk_widget.is_visible(), "reduce motion hides immediately");
     which_key.set_panel(Some(&v41));
     assert_eq!(which_key.fade_duration_ms(), 0);
     assert!(wk_widget.is_visible());
+    which_key.set_panel(None);
+    assert!(!wk_widget.is_visible(), "reduce motion hides immediately");
     minibuffer.set_panel(None, None);
     minibuffer.set_panel(Some(&err_panel), None);
     assert_eq!(mb_revealer.transition_duration(), 0);
@@ -762,4 +959,71 @@ fn child() {
     );
 
     window.destroy();
+
+    // Verify WhichKey / ColumnFlow / WhichKeyHeader / WhichKeyFrame release all references cleanly on disposal.
+    let wk_disposal = WhichKey::new(sink);
+    assert_eq!(
+        wk_disposal.inner_strong_count(),
+        1,
+        "ColumnFlow rebalance handler must not hold a strong cycle back to WhichKey"
+    );
+    let disp_widget = wk_disposal.widget();
+    let frame_weak = disp_widget.downgrade();
+    let flow_weak = find_descendant::<ColumnFlow>(&disp_widget, |_| true)
+        .expect("flow descendant")
+        .downgrade();
+    let header_weak = find_descendant::<WhichKeyHeader>(&disp_widget, |_| true)
+        .expect("header descendant")
+        .downgrade();
+    let panel_weak = find_descendant::<gtk::Box>(&disp_widget, |b: &gtk::Box| {
+        b.css_classes().iter().any(|c| c == "minga-which-key")
+    })
+    .expect("panel descendant")
+    .downgrade();
+
+    let disp_overlay = gtk::Overlay::new();
+    disp_overlay.add_overlay(&disp_widget);
+    let disp_window = gtk::Window::new();
+    disp_window.set_decorated(false);
+    disp_window.set_default_size(900, 320);
+    disp_window.set_child(Some(&disp_overlay));
+    disp_window.present();
+    settle(&disp_window);
+
+    settings.set_gtk_enable_animations(true);
+    wk_disposal.set_panel(Some(&v41));
+    settle(&disp_window);
+    wk_disposal.set_panel(None);
+
+    drop(wk_disposal);
+    disp_overlay.remove_overlay(&disp_widget);
+    disp_window.set_child(None::<&gtk::Widget>);
+    disp_window.destroy();
+    drop(disp_widget);
+    drop(disp_overlay);
+    drop(disp_window);
+    let ctx = glib::MainContext::default();
+    let timer_deadline = Instant::now() + Duration::from_millis(180);
+    while Instant::now() < timer_deadline {
+        while ctx.iteration(false) {}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while ctx.iteration(false) {}
+
+    assert!(
+        frame_weak.upgrade().is_none(),
+        "WhichKeyFrame must dispose cleanly with no reference cycle"
+    );
+    assert!(
+        flow_weak.upgrade().is_none(),
+        "ColumnFlow must dispose cleanly after clearing rebalance handler"
+    );
+    assert!(
+        header_weak.upgrade().is_none(),
+        "WhichKeyHeader must dispose cleanly"
+    );
+    assert!(
+        panel_weak.upgrade().is_none(),
+        "WhichKey panel box must dispose cleanly"
+    );
 }

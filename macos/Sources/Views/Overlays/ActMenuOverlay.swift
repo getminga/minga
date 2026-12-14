@@ -250,11 +250,11 @@ private struct ActMenuPanel: View {
                     } else {
                         HStack(spacing: Spacing.sm) {
                             Text(row.section)
-                                .font(Typography.font(.caption, weight: .semibold))
+                                .font(Typography.font(.small, weight: .semibold))
                                 .foregroundStyle(theme.popupFg)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .accessibilityAddTraits(.isHeader)
-                                .anatomyPart("actMenu.section", text: row.section, font: .caption)
+                                .anatomyPart("actMenu.section", text: row.section, font: .small)
                             rule
                         }
                         .padding(.horizontal, Spacing.lg)
@@ -294,11 +294,11 @@ private struct ActMenuPanel: View {
                 }
                 if !row.detail.isEmpty {
                     Text(row.detail)
-                        .font(Typography.font(.small))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.popupFg)
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
-                        .anatomyPart("actMenu.detail", text: row.detail, font: .small)
+                        .anatomyPart("actMenu.detail", text: row.detail, font: .body)
                         .padding(.leading, Spacing.xl + Spacing.sm)
                 }
                 if showsShortcut {
@@ -314,25 +314,25 @@ private struct ActMenuPanel: View {
 
     private func shortcut(_ text: String) -> some View {
         Text(text)
-            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
             .foregroundStyle(theme.popupFg)
             .lineLimit(1)
-            .anatomyPart("actMenu.shortcut", text: text, font: .small, monospaced: true, enabled: !text.isEmpty)
+            .anatomyPart("actMenu.shortcut", text: text, font: .body, monospaced: true, enabled: !text.isEmpty)
     }
 
     private func wording(_ row: Wire.ActMenu.Row) -> some View {
         VStack(alignment: .leading, spacing: Spacing.hairline) {
             Text(row.label)
-                .font(Typography.font(.body, weight: .medium))
+                .font(Typography.font(.emphasis, weight: .medium))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(2)
-                .anatomyPart("actMenu.label", text: row.label, font: .body)
+                .anatomyPart("actMenu.label", text: row.label, font: .emphasis)
             if !row.detail.isEmpty {
                 Text(row.detail)
-                    .font(Typography.font(.small))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.popupFg)
                     .lineLimit(3)
-                    .anatomyPart("actMenu.detail", text: row.detail, font: .small)
+                    .anatomyPart("actMenu.detail", text: row.detail, font: .body)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,16 +340,16 @@ private struct ActMenuPanel: View {
 
     private func key(_ text: String) -> some View {
         Text(text)
-            .font(Typography.font(.small, weight: .semibold, design: .monospaced))
+            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
             .foregroundStyle(theme.popupFg)
             .lineLimit(1)
-            .anatomyPart("actMenu.key", text: text, font: .small, monospaced: true, enabled: !text.isEmpty)
+            .anatomyPart("actMenu.key", text: text, font: .body, monospaced: true, enabled: !text.isEmpty)
     }
 
     private func action<Label: View>(_ row: Wire.ActMenu.Row, decision: Bool = false, @ViewBuilder label: () -> Label) -> some View {
         let selected: Bool = menu.selectedID != 0 && row.id == menu.selectedID
         let targetVisible: Bool? = menu.boundKeys ? requestPresentation.visibleOffer == menu.offerID : nil
-        let vPad: CGFloat = decision ? Spacing.sm : Spacing.xs
+        let vPad: CGFloat = decision ? Spacing.md : Spacing.sm
         let accessibilityVal: String = [row.key, row.hint].filter { !$0.isEmpty }.joined(separator: ", ")
         let selectedTraits: AccessibilityTraits = selected ? .isSelected : []
         let partName: String = decision ? "actMenu.decision" : "actMenu.row"
@@ -360,7 +360,7 @@ private struct ActMenuPanel: View {
             label()
                 .padding(.horizontal, Spacing.lg)
                 .padding(.vertical, vPad)
-                .frame(minHeight: decision ? 44 : 24)
+                .frame(minHeight: decision ? 48 : 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background { actionBackground(decision: decision, selected: selected) }
                 .contentShape(Rectangle())

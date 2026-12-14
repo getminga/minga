@@ -91,6 +91,7 @@
 		299D254485CD8CE4C2924F8C /* TaskReviewPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 817A4D72AEFE8518879290FA /* TaskReviewPaneView.swift */; };
 		2B07429CE5DF797FAF4E1C13 /* AgentPromptCompletionPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 690599A712049A49A1E2A376 /* AgentPromptCompletionPopup.swift */; };
 		2B38CBB40D62126524C5C608 /* AppKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 050C6F47BA44B920060A4775 /* AppKit.framework */; };
+		2BE14DB279992428D21B6284 /* ListDrawerChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2E7AC4C7A442B17CE699B7 /* ListDrawerChrome.swift */; };
 		2CF1DDA2F81F9387EFADE135 /* SignatureHelpOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F8CC95C21F56C815C87A3C9 /* SignatureHelpOverlay.swift */; };
 		2CFB39859AC1E448147D8C31 /* EditTimelineState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BB45C5B630FDEDFD0BD6BE0 /* EditTimelineState.swift */; };
 		2D2DD893601A7398104B2889 /* AgentHelpState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6747C277D1DC7E7DDBB9F95 /* AgentHelpState.swift */; };
@@ -899,6 +900,7 @@
 		CC87BB85555365D50F6F9DE4 /* SubagentPeekViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubagentPeekViewTests.swift; sourceTree = "<group>"; };
 		CE2E468DA824CDB99FCEF94A /* EditorScrollTrackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorScrollTrackTests.swift; sourceTree = "<group>"; };
 		CE9448826AA38AB5FC0CEB79 /* EditorSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorSettingsView.swift; sourceTree = "<group>"; };
+		CF2E7AC4C7A442B17CE699B7 /* ListDrawerChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListDrawerChrome.swift; sourceTree = "<group>"; };
 		CF3DC43CC5D5AEB9406808D3 /* StoryboardPixelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoryboardPixelsTests.swift; sourceTree = "<group>"; };
 		D0411DCA866DF30C994521EC /* ProtocolErrorOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtocolErrorOverlay.swift; sourceTree = "<group>"; };
 		D068C9707F3A44D03F7C3222 /* HoverPopupState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoverPopupState.swift; sourceTree = "<group>"; };
@@ -1504,6 +1506,7 @@
 				6E4C2A382CDA31A4CE61AFE8 /* EmptyStateState.swift */,
 				B6F41F2EB3E50F072FC68B88 /* EmptyStateView.swift */,
 				EF185FF7AFC2D9E5430B6B65 /* FeedbackState.swift */,
+				CF2E7AC4C7A442B17CE699B7 /* ListDrawerChrome.swift */,
 				054692319F304AECF26D0555 /* ModelineSegmentView.swift */,
 				31751B1CA06F342369E6D4C5 /* OutputDrawerState.swift */,
 				4D57F93132F387006256679A /* OutputDrawerView.swift */,
@@ -2329,6 +2332,7 @@
 				4E4B8BDBAEF50E45C26C0057 /* LatencyHUDOverlay.swift in Sources */,
 				0E41F92F8E0358C4847E871E /* LatencyHUDState.swift in Sources */,
 				76887770283015B228F2497B /* LeaderMenu.swift in Sources */,
+				2BE14DB279992428D21B6284 /* ListDrawerChrome.swift in Sources */,
 				4DC3AEACCB976600A7E4125D /* LocalPresentationStore.swift in Sources */,
 				D31EE92581C4CEA1A998E358 /* MenuBarState.swift in Sources */,
 				CA07A054C4AD25FADA35DAF7 /* MinibufferState.swift in Sources */,

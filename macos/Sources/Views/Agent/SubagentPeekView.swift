@@ -72,7 +72,7 @@ struct SubagentPeekView: View {
     @Environment(\.themeColors) private var theme
     @State private var draftScrollerStyle = NSScroller.preferredScrollerStyle
 
-    private static let draftFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.body.rawValue, weight: .regular)
+    static let draftFont = NSFont.monospacedSystemFont(ofSize: Typography.Step.emphasis.rawValue, weight: .regular)
     private static let draftLineHeight = ceil(NSLayoutManager().defaultLineHeight(for: draftFont))
 
     static func draftViewportMinimumHeight(scrollerStyle: NSScroller.Style) -> CGFloat {
@@ -86,107 +86,146 @@ struct SubagentPeekView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.sm) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                VStack(alignment: .leading, spacing: Spacing.xs) {
-                    Text(pane.parent + " ›")
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentMutedFg)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(pane.title)
-                        .font(Typography.font(.emphasis, weight: .semibold))
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help("\(pane.parent) › \(pane.title)")
-                Button { send(.close) } label: {
-                    if inspecting {
-                        Text("q Close").font(Typography.monospacedSmall).fixedSize()
-                    } else {
-                        Image(systemName: "xmark")
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                HStack(alignment: .top, spacing: Spacing.sm) {
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
+                        Text(pane.parent + " ›")
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.agentMutedFg)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(pane.title)
+                            .font(Typography.font(.emphasis, weight: .semibold))
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
                     }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close subagent peek")
-            }
-            HStack(spacing: Spacing.sm) {
-                if let state = SpineState(wire: pane.state) {
-                    StateMark(state: state).frame(width: 12, height: 12)
-                    Text("\(state.word) · \(pane.elapsed)")
-                        .font(Typography.font(.small))
-                        .foregroundStyle(theme.agentMutedFg)
-                        .lineLimit(1)
-                }
-                if inspecting {
-                    Spacer(minLength: 0)
-                    HStack(spacing: Spacing.md) {
-                        Text("]] Next")
-                        Text("[[ Prev")
-                    }
-                    .font(Typography.monospacedSmall)
-                    .foregroundStyle(theme.agentMutedFg)
-                    .fixedSize()
-                }
-            }
-            HStack(spacing: Spacing.sm) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: Spacing.sm) {
-                        ForEach(pane.siblings) { sibling in
-                            Button { send(.sibling, target: sibling.token) } label: {
-                                StateMark(state: SpineState(wire: sibling.state) ?? .working)
-                                    .frame(width: 12, height: 12)
-                                    .padding(Spacing.xs)
-                                    .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentCodeBg.opacity(pane.token == sibling.token ? 1 : 0)))
-                                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help("\(pane.parent) › \(pane.title)")
+                    Button { send(.close) } label: {
+                        if inspecting {
+                            HStack(spacing: Spacing.xs) {
+                                Text("q")
+                                    .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(theme.accent)
+                                Text("Close")
+                                    .font(Typography.font(.body, weight: .medium))
                             }
-                            .buttonStyle(.plain)
-                            .help(sibling.title)
-                            .accessibilityLabel(sibling.title)
-                            .accessibilityAddTraits(pane.token == sibling.token ? .isSelected : [])
+                            .padding(.horizontal, ConversationMetrics.pillPaddingH)
+                            .frame(minHeight: ConversationMetrics.pillHeight)
+                            .background(Capsule().fill(theme.agentTextFg.opacity(0.08)))
+                            .contentShape(Capsule())
+                            .fixedSize()
+                        } else {
+                            Image(systemName: "xmark")
+                                .font(Typography.font(.body, weight: .medium))
+                                .foregroundStyle(theme.agentMutedFg)
+                                .frame(width: ConversationMetrics.pillHeight, height: ConversationMetrics.pillHeight)
+                                .background(Circle().fill(theme.agentTextFg.opacity(0.08)))
+                                .contentShape(Circle())
                         }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close subagent peek")
                 }
-                Text("\(pane.index) of \(pane.siblings.count)")
-                    .font(Typography.font(.small))
-                    .foregroundStyle(theme.agentMutedFg)
-                    .fixedSize()
-            }
-            Divider()
-            Button { send(.brief) } label: {
                 HStack(spacing: Spacing.sm) {
-                    Image(systemName: pane.briefOpen ? "chevron.down" : "chevron.right")
-                    Text("Brief").font(Typography.font(.body, weight: .semibold))
+                    if let state = SpineState(wire: pane.state) {
+                        StateMark(state: state)
+                            .frame(width: ConversationMetrics.paneLabelMarkSize, height: ConversationMetrics.paneLabelMarkSize)
+                        Text("\(state.word) · \(pane.elapsed)")
+                            .font(Typography.font(.body))
+                            .foregroundStyle(theme.agentMutedFg)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     if inspecting {
-                        Text("za").font(Typography.monospacedSmall).foregroundStyle(theme.agentMutedFg)
+                        Spacer(minLength: 0)
+                        HStack(spacing: Spacing.md) {
+                            keyHint("]]", label: "Next")
+                            keyHint("[[", label: "Prev")
+                        }
+                        .fixedSize()
                     }
                 }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Brief")
-            .help(inspecting ? "Toggle brief (za)" : "Toggle brief")
-            if pane.briefOpen { detail(pane.brief) }
+                HStack(spacing: Spacing.sm) {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: Spacing.xs) {
+                            ForEach(pane.siblings) { sibling in
+                                Button { send(.sibling, target: sibling.token) } label: {
+                                    StateMark(state: SpineState(wire: sibling.state) ?? .working)
+                                        .frame(width: ConversationMetrics.paneLabelMarkSize, height: ConversationMetrics.paneLabelMarkSize)
+                                        .frame(width: ConversationMetrics.pillHeight, height: ConversationMetrics.pillHeight)
+                                        .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.agentCodeBg.opacity(pane.token == sibling.token ? 1 : 0)))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: Radius.md)
+                                                .strokeBorder(pane.token == sibling.token ? theme.roleColor(.focus).opacity(0.5) : Color.clear, lineWidth: Spacing.pixel)
+                                        )
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(sibling.title)
+                                .accessibilityLabel(sibling.title)
+                                .accessibilityAddTraits(pane.token == sibling.token ? .isSelected : [])
+                            }
+                        }
+                    }
+                    Text("\(pane.index) of \(pane.siblings.count)")
+                        .font(Typography.font(.body))
+                        .foregroundStyle(theme.agentMutedFg)
+                        .fixedSize()
+                }
+                Divider()
+                Button { send(.brief) } label: {
+                    HStack(spacing: Spacing.sm) {
+                        Image(systemName: pane.briefOpen ? "chevron.down" : "chevron.right")
+                            .font(Typography.font(.small, weight: .semibold))
+                            .foregroundStyle(theme.agentMutedFg)
+                        Text("Brief").font(Typography.font(.emphasis, weight: .semibold))
+                        if inspecting {
+                            Text("za")
+                                .font(Typography.font(.body, weight: .medium, design: .monospaced))
+                                .foregroundStyle(theme.accent)
+                        }
+                    }
+                    .frame(minHeight: ConversationMetrics.pillHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Brief")
+                .help(inspecting ? "Toggle brief (za)" : "Toggle brief")
+                if pane.briefOpen { detail(pane.brief) }
 
-            Button { send(.inspect) } label: {
-                Text("So far").font(Typography.font(.body, weight: .semibold))
+                Button { send(.inspect) } label: {
+                    Text("So far")
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .frame(minHeight: ConversationMetrics.pillHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isHeader)
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, Spacing.xl)
+
             AgentConversationList(state: transcript, sendAction: nil, followStreamingRevisions: true)
                 .id(pane.token)
                 .layoutPriority(1)
 
-            if pane.hasResult {
-                Divider()
-                Text("Result").font(Typography.font(.body, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                detail(pane.result, scrollAttachment: resultScrollAttachment)
-                    .id(pane.token)
-                    .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.roleColor(.done).opacity(0.12)))
+            VStack(alignment: .leading, spacing: Spacing.sm) {
+                if pane.hasResult {
+                    Divider()
+                    Text("Result")
+                        .font(Typography.font(.emphasis, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    detail(pane.result, scrollAttachment: resultScrollAttachment)
+                        .id(pane.token)
+                        .padding(Spacing.md)
+                        .background(RoundedRectangle(cornerRadius: Radius.md).fill(theme.roleColor(.done).opacity(0.12)))
+                }
+                composer
             }
-            composer
+            .padding(.horizontal, Spacing.xl)
         }
-        .padding(Spacing.lg)
+        .padding(.vertical, Spacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .foregroundStyle(theme.agentTextFg)
         .background(theme.agentPanelBg)
@@ -194,47 +233,48 @@ struct SubagentPeekView: View {
         .accessibilityIdentifier("subagent-peek")
     }
 
-    private func detail(_ text: String, scrollAttachment: AgentHelpScrollAttachment? = nil) -> some View {
-        ScrollView(.vertical) {
-            Text(text).textSelection(.enabled)
-                .font(Typography.font(.small))
-                .foregroundStyle(theme.agentSecondaryFg)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    if let scrollAttachment {
-                        AgentHelpScrollProbe(attachment: scrollAttachment)
-                    }
-                }
+    private func keyHint(_ key: String, label: String) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Text(key)
+                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                .foregroundStyle(theme.accent)
+            Text(label)
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.agentMutedFg)
         }
-        .defaultScrollAnchor(.top)
-        .frame(minHeight: 44, maxHeight: 120)
-        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func detail(_ text: String, scrollAttachment: AgentHelpScrollAttachment? = nil) -> some View {
+        SubagentPeekDetailBox(text: text, scrollAttachment: scrollAttachment)
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             if !pane.notice.isEmpty {
-                Text(pane.notice).font(Typography.font(.small)).foregroundStyle(theme.agentSecondaryFg)
+                Text(pane.notice).font(Typography.font(.body)).foregroundStyle(theme.agentSecondaryFg)
             }
             if pane.editing || pane.sending {
-                Text("Message this subagent").font(Typography.font(.small, weight: .medium))
+                Text("Message this subagent").font(Typography.font(.emphasis, weight: .medium))
             } else {
                 Button {
                     send(.compose, row: pane.cursorRow, column: pane.cursorColumn)
                 } label: {
                     HStack(spacing: Spacing.xs) {
                         if inspecting {
-                            Text("i").font(Typography.monospacedSmall)
+                            Text("i")
+                                .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.accent)
                         }
                         ViewThatFits(in: .horizontal) {
                             Text("Message this subagent").fixedSize()
                             Text("Message child").fixedSize()
                         }
                     }
-                    .font(Typography.font(.small, weight: .semibold))
+                    .font(Typography.font(.emphasis, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: ConversationMetrics.pillHeight, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Message this subagent")
                 .help(inspecting ? "Message this subagent (i)" : "Message this subagent")
             }
@@ -263,21 +303,31 @@ struct SubagentPeekView: View {
                 }
             }
             if pane.sending {
-                Text("Sending…").font(Typography.font(.small))
+                Text("Sending…").font(Typography.font(.body))
             } else if pane.editing {
-                HStack(spacing: Spacing.sm) {
-                    Button("Send") { send(.submit) }
-                        .buttonStyle(.borderless)
-                        .disabled(pane.prompt.isEmpty)
-                        .help("Send to this subagent (Return)")
-                    Text("Esc · inspect").font(Typography.monospacedSmall).foregroundStyle(theme.agentMutedFg)
+                HStack(spacing: Spacing.md) {
+                    Button { send(.submit) } label: {
+                        Text("Send")
+                            .font(Typography.font(.body, weight: .medium))
+                            .foregroundStyle(pane.prompt.isEmpty ? theme.agentMutedFg : theme.editorBg)
+                            .padding(.horizontal, ConversationMetrics.pillPaddingH)
+                            .frame(minHeight: ConversationMetrics.pillHeight)
+                            .background(Capsule().fill(pane.prompt.isEmpty ? theme.agentTextFg.opacity(0.08) : theme.accent))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(pane.prompt.isEmpty)
+                    .help("Send to this subagent (Return)")
+                    Text("Esc · inspect")
+                        .font(Typography.font(.body, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.agentMutedFg)
                 }
             }
         }
-        .padding(Spacing.sm)
+        .padding(Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Radius.sm).fill(theme.agentCodeBg))
-        .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(pane.editing ? theme.roleColor(.focus) : theme.agentCodeBorder, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: Radius.lg).fill(theme.agentCodeBg))
+        .overlay(RoundedRectangle(cornerRadius: Radius.lg).strokeBorder(pane.editing ? theme.roleColor(.focus) : theme.agentCodeBorder, lineWidth: 1))
     }
 
     private func draftLine(_ value: Substring, row: Int) -> some View {
@@ -323,5 +373,32 @@ struct SubagentPeekView: View {
             bytes += grapheme.utf8.count
         }
         return bytes
+    }
+}
+
+private struct SubagentPeekDetailBox: View {
+    let text: String
+    let scrollAttachment: AgentHelpScrollAttachment?
+    @Environment(\.themeColors) private var theme
+    @State private var contentHeight: CGFloat = 44
+
+    var body: some View {
+        ScrollView(.vertical) {
+            Text(text).textSelection(.enabled)
+                .font(Typography.font(.emphasis))
+                .lineSpacing(ConversationMetrics.thinkingLineSpacing)
+                .foregroundStyle(theme.agentSecondaryFg)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                .background {
+                    if let scrollAttachment {
+                        AgentHelpScrollProbe(attachment: scrollAttachment)
+                    }
+                }
+        }
+        .defaultScrollAnchor(.top)
+        .frame(height: min(max(contentHeight, 44), 120))
+        .scrollBounceBehavior(.basedOnSize)
     }
 }

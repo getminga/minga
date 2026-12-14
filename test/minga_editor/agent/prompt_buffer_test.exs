@@ -8,7 +8,9 @@ defmodule MingaEditor.Agent.PromptBufferTest do
 
   use ExUnit.Case, async: true
 
+  alias MingaAgent.DraftImages.Image
   alias MingaAgent.DraftSnapshot
+  alias MingaAgent.Tool.Output.Reference
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.UIState
   alias Minga.Buffer.Process, as: BufferProcess
@@ -245,6 +247,39 @@ defmodule MingaEditor.Agent.PromptBufferTest do
       assert PromptBuffer.input_cursor(restored) == saved.cursor
       expanded = PromptBuffer.toggle_paste_expand(restored)
       assert PromptBuffer.input_text(expanded) == "one\ntwo\nthree\nfour"
+    end
+
+    test "retains draft images when the composer text is empty so undo can bring a marker back" do
+      assert {:ok, nil} = PromptBuffer.draft_snapshot(focused_panel(), [])
+
+      {:ok, token} = Reference.token("session-1", String.duplicate("a", 32))
+
+      {:ok, reference} =
+        Reference.new(
+          token: token,
+          media_type: "image/png",
+          bytes: 14,
+          sha256: Reference.digest("png")
+        )
+
+      image = Image.new(1, reference, "shot.png")
+      {[id], ui} = UIState.reserve_draft_images(focused_panel(), 1)
+      ui = UIState.put_draft_images(ui, [{id, image}])
+      expected_images = ui.panel.draft_images
+
+      assert {:ok,
+              %DraftSnapshot{
+                text: "",
+                cursor: {0, 0},
+                paste_blocks: [],
+                attachments: [],
+                images: ^expected_images
+              } = saved} = PromptBuffer.draft_snapshot(ui, [])
+
+      assert {:ok, encoded} = DraftSnapshot.encode(saved)
+      assert {:ok, decoded} = DraftSnapshot.decode(encoded)
+      assert {:ok, restored} = PromptBuffer.restore_draft(UIState.new(), decoded)
+      assert restored.panel.draft_images == expected_images
     end
   end
 
