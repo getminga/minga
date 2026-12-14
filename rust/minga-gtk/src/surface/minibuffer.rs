@@ -30,7 +30,7 @@ use crate::style::{self, Rgb, RoleColors, bundled_themes, metrics};
 pub const TRANSITION_MS: u32 = 150;
 /// `MinibufferView.swift:32-34`.
 const BAR_HEIGHT_PX: i32 = 32;
-const CANDIDATE_HEIGHT_PX: i32 = 26;
+const CANDIDATE_HEIGHT_PX: i32 = 28;
 const MAX_VISIBLE_CANDIDATES: usize = 15;
 const CARET_WIDTH_PX: f64 = 2.0;
 const CARET_HEIGHT_PX: f64 = 16.0;
@@ -608,7 +608,7 @@ impl Minibuffer {
 
         let count_label = gtk::Label::builder()
             .halign(gtk::Align::End)
-            .css_classes(["minga-mb-count", "minga-text-caption"])
+            .css_classes(["minga-mb-count", "minga-text-body"])
             .visible(false)
             .build();
 
@@ -668,7 +668,7 @@ impl Minibuffer {
             .hexpand(true)
             .single_line_mode(true)
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["monospace", "minga-text-small", "minga-mb-context"])
+            .css_classes(["monospace", "minga-text-body", "minga-mb-context"])
             .build();
         let new_task_actions = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -916,7 +916,12 @@ impl Minibuffer {
                 for key in keys_part.split('/') {
                     let badge = gtk::Label::builder()
                         .label(key)
-                        .css_classes(["minga-mb-badge", "monospace", "minga-text-small"])
+                        .css_classes([
+                            "minga-mb-badge",
+                            "monospace",
+                            "minga-text-body",
+                            "minga-medium",
+                        ])
                         .build();
                     badge.update_property(&[gtk::accessible::Property::Label(&format!(
                         "Press {key}"
@@ -926,7 +931,7 @@ impl Minibuffer {
                 if !count_part.is_empty() {
                     let count_lbl = gtk::Label::builder()
                         .label(count_part)
-                        .css_classes(["minga-mb-context", "minga-text-small"])
+                        .css_classes(["minga-mb-context", "minga-text-body"])
                         .build();
                     self.context_box.append(&count_lbl);
                 }
@@ -939,7 +944,7 @@ impl Minibuffer {
                 let ctx_lbl = gtk::Label::builder()
                     .label(context.as_ref())
                     .single_line_mode(true)
-                    .css_classes(["monospace", "minga-text-small", css_class])
+                    .css_classes(["monospace", "minga-text-body", css_class])
                     .build();
                 self.context_box.append(&ctx_lbl);
             }
@@ -1021,7 +1026,7 @@ impl Minibuffer {
         self.review_prompt.set_label(&format!("{prompt}{input}"));
 
         for (candidate, id) in panel.candidates.iter().zip(&panel.candidate_ids) {
-            let btn = self.action_button(candidate, id, panel.generation);
+            let btn = self.action_button(candidate, id, panel.generation, true);
             self.review_choices.append(&btn);
         }
     }
@@ -1050,6 +1055,7 @@ impl Minibuffer {
                     &panel.candidates[idx],
                     &panel.candidate_ids[idx],
                     panel.generation,
+                    false,
                 );
                 self.new_task_actions.append(&btn);
             }
@@ -1061,6 +1067,7 @@ impl Minibuffer {
         candidate: &Candidate,
         item_id: &[u8],
         offered_generation: u32,
+        emphasis_label: bool,
     ) -> gtk::Button {
         let label_str = checked_text(&candidate.label);
         let annotation_str = checked_text(&candidate.annotation);
@@ -1073,13 +1080,18 @@ impl Minibuffer {
         if !annotation_str.is_empty() {
             let key_lbl = gtk::Label::builder()
                 .label(annotation_str.as_ref())
-                .css_classes(["monospace", "minga-text-small"])
+                .css_classes(["monospace", "minga-text-body"])
                 .build();
             content.append(&key_lbl);
         }
+        let text_class = if emphasis_label {
+            "minga-text-emphasis"
+        } else {
+            "minga-text-body"
+        };
         let text_lbl = gtk::Label::builder()
             .label(label_str.as_ref())
-            .css_classes(["minga-text-body"])
+            .css_classes([text_class])
             .build();
         content.append(&text_lbl);
 
@@ -1242,7 +1254,7 @@ fn build_candidate_row(
         let ann_widget = gtk::Label::builder()
             .label(ann_str.as_ref())
             .single_line_mode(true)
-            .css_classes(["monospace", "minga-text-small"])
+            .css_classes(["monospace", "minga-text-body"])
             .build();
         row_box.append(&ann_widget);
     }
@@ -1266,7 +1278,7 @@ fn build_candidate_row(
         let ann_widget = gtk::Label::builder()
             .label(ann_str.as_ref())
             .single_line_mode(true)
-            .css_classes(["monospace", "minga-text-small", "minga-mb-annotation"])
+            .css_classes(["monospace", "minga-text-body", "minga-mb-annotation"])
             .build();
         row_box.append(&ann_widget);
     }

@@ -21,19 +21,19 @@ use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::checked_text;
 use crate::style::{self, Rgb, RoleColors, metrics};
 
-/// `TasksDrawerMetrics` (`macos/Sources/Views/EditorChrome/TasksDrawerView.swift:726-737`).
-pub const HEADER_HEIGHT_PX: i32 = metrics::ROW_PITCH as i32;
-pub const ROW_PITCH_PX: i32 = metrics::ROW_PITCH as i32;
+/// Unified list-drawer metrics (`ListDrawerMetrics`, `macos/Sources/Views/EditorChrome/ListDrawerChrome.swift` and `TasksDrawerMetrics`).
+pub const HEADER_HEIGHT_PX: i32 = metrics::list_drawer::HEADER_HEIGHT_PX as i32;
+pub const ROW_PITCH_PX: i32 = metrics::list_drawer::ROW_HEIGHT_PX as i32;
 pub const MARK_BOX_PX: i32 = metrics::TypeStep::Body.px() as i32;
-pub const MARK_SIZE_PX: f64 = metrics::TypeStep::Caption.px() as f64;
+pub const MARK_SIZE_PX: f64 = metrics::TypeStep::Body.px() as f64;
 pub const COUNT_MARK_BOX_PX: i32 = metrics::TypeStep::Caption.px() as i32;
-pub const COUNT_MARK_SIZE_PX: f64 = metrics::TypeStep::Symbol.px() as f64;
-pub const SELECTION_EDGE_WIDTH_PX: i32 = (metrics::spacing::PIXEL * 3) as i32;
-pub const DIVIDER_HIT_HEIGHT_PX: i32 = (metrics::spacing::XS + metrics::spacing::PIXEL) as i32;
-pub const MINIMUM_HEIGHT_PX: i32 = 96;
-pub const DEFAULT_SHARE: f64 = 0.4;
-pub const MINIMUM_SHARE: f64 = 0.15;
-pub const MAXIMUM_SHARE: f64 = 0.7;
+pub const COUNT_MARK_SIZE_PX: f64 = metrics::TypeStep::Caption.px() as f64;
+pub const SELECTION_EDGE_WIDTH_PX: i32 = metrics::list_drawer::SELECTION_EDGE_WIDTH_PX as i32;
+pub const DIVIDER_HIT_HEIGHT_PX: i32 = metrics::list_drawer::DIVIDER_HIT_HEIGHT_PX as i32;
+pub const MINIMUM_HEIGHT_PX: i32 = metrics::list_drawer::MINIMUM_HEIGHT_PX as i32;
+pub const DEFAULT_SHARE: f64 = metrics::list_drawer::DEFAULT_SHARE;
+pub const MINIMUM_SHARE: f64 = metrics::list_drawer::MINIMUM_SHARE;
+pub const MAXIMUM_SHARE: f64 = metrics::list_drawer::MAXIMUM_SHARE;
 
 const VIEW_LIST: u8 = 0;
 const VIEW_DIFF: u8 = 1;
@@ -85,7 +85,7 @@ pub fn compute_columns(
     let xl = metrics::spacing::XL as i32;
     let xs = metrics::spacing::XS as i32;
     let sm = metrics::spacing::SM as i32;
-    let lg = metrics::spacing::LG as i32;
+    let side_inset = metrics::list_drawer::SIDE_INSET_PX as i32;
 
     for row in rows {
         let selected = row.flags & FLAG_SELECTED != 0;
@@ -104,11 +104,11 @@ pub fn compute_columns(
         action_width = action_width.max(w);
     }
 
-    let body_width = (width - 2 * lg).max(0);
+    let body_width = (width - 2 * side_inset).max(0);
     let has_children = rows.iter().any(|r| r.depth > 0);
     let mark_inset = MARK_BOX_PX + sm + if has_children { branch_width + sm } else { 0 };
-    let minimum_leading = mark_inset + (metrics::TypeStep::Body.px() as i32) * 3;
-    let stack_leading = mark_inset + (metrics::TypeStep::Body.px() as i32) * 25;
+    let minimum_leading = mark_inset + (metrics::TypeStep::Emphasis.px() as i32) * 3;
+    let stack_leading = mark_inset + (metrics::TypeStep::Emphasis.px() as i32) * 25;
     let trailing_width = age_width + 2 * xl;
     let ideal_leading = (f64::from(body_width) * 0.32)
         .round()
@@ -657,11 +657,12 @@ impl TasksDrawer {
             .spacing(0)
             .hexpand(true)
             .vexpand(true)
+            .css_classes(["minga-tasks-column"])
             .build();
 
         let header_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::MD as i32)
+            .spacing(metrics::list_drawer::HEADER_GAP_PX as i32)
             .hexpand(true)
             .valign(gtk::Align::Center)
             .css_classes(["minga-tasks-header"])
@@ -718,6 +719,7 @@ impl TasksDrawer {
         content_overlay.add_overlay(&divider_hit);
 
         let frame = TasksDrawerFrame::new(&content_overlay);
+        frame.add_css_class("minga-tasks-drawer");
         frame.set_visible(false);
         frame.set_hexpand(true);
         frame.set_vexpand(false);
@@ -1021,11 +1023,10 @@ fn measure_drawer_columns(
     width: i32,
 ) -> DrawerColumns {
     let ctx = frame.pango_context();
-    let mut small_desc = ctx.font_description().unwrap_or_default();
-    small_desc
-        .set_absolute_size(f64::from(metrics::TypeStep::Small.px()) * f64::from(pango::SCALE));
+    let mut body_desc = ctx.font_description().unwrap_or_default();
+    body_desc.set_absolute_size(f64::from(metrics::TypeStep::Body.px()) * f64::from(pango::SCALE));
     let mut mono_desc = pango::FontDescription::from_string("monospace");
-    mono_desc.set_absolute_size(f64::from(metrics::TypeStep::Small.px()) * f64::from(pango::SCALE));
+    mono_desc.set_absolute_size(f64::from(metrics::TypeStep::Body.px()) * f64::from(pango::SCALE));
     mono_desc.set_weight(pango::Weight::Semibold);
 
     let measure_with = |desc: &pango::FontDescription, text: &str| -> i32 {
@@ -1039,7 +1040,7 @@ fn measure_drawer_columns(
         px_w
     };
 
-    compute_columns(rows, width, &|t| measure_with(&small_desc, t), &|t| {
+    compute_columns(rows, width, &|t| measure_with(&body_desc, t), &|t| {
         measure_with(&mono_desc, t)
     })
 }
@@ -1138,14 +1139,14 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
         header_box.add_css_class("minga-tasks-header-compact");
     } else {
         header_box.set_orientation(gtk::Orientation::Horizontal);
-        header_box.set_spacing(metrics::spacing::MD as i32);
+        header_box.set_spacing(metrics::list_drawer::HEADER_GAP_PX as i32);
         header_box.remove_css_class("minga-tasks-header-compact");
     }
 
     let top_row = if compact {
         gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::list_drawer::HEADER_GAP_PX as i32)
             .hexpand(true)
             .valign(gtk::Align::Center)
             .build()
@@ -1190,7 +1191,7 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
             .spacing(if compact {
                 metrics::spacing::SM as i32
             } else {
-                metrics::spacing::XL as i32
+                metrics::spacing::LG as i32
             })
             .valign(gtk::Align::Center)
             .build();
@@ -1214,7 +1215,7 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
             let hints_flow = gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
                 .homogeneous(false)
-                .column_spacing(metrics::spacing::MD)
+                .column_spacing(metrics::spacing::SM)
                 .row_spacing(metrics::spacing::XS)
                 .max_children_per_line(8)
                 .min_children_per_line(1)
@@ -1229,7 +1230,7 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
         } else {
             let hints_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
-                .spacing(metrics::spacing::XL as i32)
+                .spacing(metrics::list_drawer::HEADER_GAP_PX as i32)
                 .valign(gtk::Align::Center)
                 .build();
             for hint in &drawer.hints {
@@ -1284,7 +1285,7 @@ fn build_header_hint(
 
     let inner = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::XS as i32)
+        .spacing(metrics::spacing::SM as i32)
         .valign(gtk::Align::Center)
         .build();
 
@@ -1344,7 +1345,7 @@ fn build_header_hint(
             .child(&inner)
             .focus_on_click(false)
             .can_focus(false)
-            .css_classes(["minga-tasks-hint-btn"])
+            .css_classes(["minga-tasks-hint-btn", "minga-tasks-hint-pill"])
             .build();
         btn.set_cursor_from_name(Some("pointer"));
         btn.update_property(&[gtk::accessible::Property::Label(acc_label)]);
@@ -1358,6 +1359,7 @@ fn build_header_hint(
         });
         btn.upcast()
     } else {
+        inner.add_css_class("minga-tasks-hint-pill");
         let acc = format!("{key} {label}");
         inner.update_property(&[gtk::accessible::Property::Label(&acc)]);
         inner.upcast()
@@ -1563,7 +1565,7 @@ fn build_rows_list(
 ) -> gtk::Box {
     let list = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(0)
+        .spacing(metrics::list_drawer::ROW_GAP_PX as i32)
         .hexpand(true)
         .accessible_role(gtk::AccessibleRole::List)
         .css_classes(["minga-tasks-list"])
@@ -1602,6 +1604,11 @@ fn build_task_row(
         is_selected && prompt_empty && row.approval_offer != 0 && !row.detail.is_empty();
 
     let mut wrap_classes = vec!["minga-tasks-row-wrap"];
+    match state {
+        Some(SpineState::NeedsYou) => wrap_classes.push("minga-tasks-row-needs-you"),
+        Some(SpineState::Failed) => wrap_classes.push("minga-tasks-row-failed"),
+        _ => {}
+    }
     if is_selected {
         wrap_classes.push(if focused {
             "minga-tasks-row-selected"
@@ -1637,10 +1644,12 @@ fn build_task_row(
     wrap.update_property(&[gtk::accessible::Property::Label(&acc_label)]);
     wrap.update_state(&[gtk::accessible::State::Selected(Some(is_selected))]);
 
+    let marks_edge =
+        is_selected || matches!(state, Some(SpineState::NeedsYou | SpineState::Failed));
     let edge = gtk::Box::builder()
         .width_request(SELECTION_EDGE_WIDTH_PX)
         .vexpand(true)
-        .css_classes(if is_selected {
+        .css_classes(if marks_edge {
             vec!["minga-tasks-edge", state_edge_class(state)]
         } else {
             vec!["minga-tasks-edge"]
@@ -1797,6 +1806,7 @@ fn build_task_row(
                         action,
                         is_selected,
                         target_visible,
+                        false,
                         roles,
                         sink,
                     ));
@@ -1814,7 +1824,7 @@ fn build_task_row(
             .orientation(gtk::Orientation::Vertical)
             .spacing(xs)
             .margin_start(title_inset)
-            .margin_top(xs)
+            .margin_top(sm)
             .build();
         for line in &detail_strings {
             let line_lbl = gtk::Label::builder()
@@ -1830,23 +1840,34 @@ fn build_task_row(
     }
 
     if (expanded || !columns.inline_actions) && !row.actions.is_empty() {
-        let flow = ActionFlow::new(xl, xs);
+        let h_gap = if expanded {
+            metrics::list_drawer::HEADER_GAP_PX as i32
+        } else {
+            xl
+        };
+        let v_gap = if expanded { sm } else { xs };
+        let flow = ActionFlow::new(h_gap, v_gap);
         flow.set_margin_start(title_inset);
-        flow.set_margin_top(xs);
-        flow.set_margin_bottom(sm);
+        flow.set_margin_top(if expanded {
+            metrics::spacing::MD as i32
+        } else {
+            sm
+        });
+        flow.set_margin_bottom(xs);
         for action in &row.actions {
             flow.append(&build_row_action_button(
                 row,
                 action,
                 is_selected,
                 target_visible,
+                expanded,
                 roles,
                 sink,
             ));
         }
         inner.append(&flow);
     } else if expanded {
-        let pad = gtk::Box::builder().height_request(sm).build();
+        let pad = gtk::Box::builder().height_request(xs).build();
         inner.append(&pad);
     }
 
@@ -1909,6 +1930,7 @@ fn build_row_action_button(
     action: &TasksDrawerHint,
     is_selected: bool,
     target_visible: bool,
+    pill: bool,
     roles: &RoleColors,
     sink: &IntentSink,
 ) -> gtk::Button {
@@ -1917,18 +1939,26 @@ fn build_row_action_button(
 
     let box_inner = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::XS as i32)
+        .spacing(if pill {
+            metrics::spacing::SM as i32
+        } else {
+            metrics::spacing::XS as i32
+        })
         .valign(gtk::Align::Center)
         .build();
 
-    let (base_key_class, key_class) = row_action_key_classes(key.as_ref(), is_selected, roles);
+    let (base_key_class, key_class) = if pill {
+        ("minga-tasks-action-key", "minga-tasks-readable".to_string())
+    } else {
+        row_action_key_classes(key.as_ref(), is_selected, roles)
+    };
     let key_lbl = gtk::Label::builder()
         .label(key.as_ref())
         .single_line_mode(true)
         .css_classes([base_key_class, "monospace", key_class.as_str()])
         .build();
 
-    let label_class = if is_selected {
+    let label_class = if pill || is_selected {
         "minga-tasks-readable".to_string()
     } else {
         readable_role_class(roles, ColorRole::TextMuted)
@@ -1942,11 +1972,16 @@ fn build_row_action_button(
     box_inner.append(&key_lbl);
     box_inner.append(&label_lbl);
 
+    let btn_classes = if pill {
+        vec!["minga-tasks-action-btn", "minga-tasks-action-pill"]
+    } else {
+        vec!["minga-tasks-action-btn"]
+    };
     let btn = gtk::Button::builder()
         .child(&box_inner)
         .focus_on_click(false)
         .can_focus(false)
-        .css_classes(["minga-tasks-action-btn"])
+        .css_classes(btn_classes)
         .build();
     btn.set_cursor_from_name(Some("pointer"));
     btn.update_property(&[gtk::accessible::Property::Label(label.as_ref())]);
@@ -1978,8 +2013,8 @@ fn build_view_body(drawer: &GuiTasksDrawer) -> gtk::Box {
     let title_str = checked_text(&drawer.view_title);
     let title_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(0)
-        .margin_bottom(metrics::spacing::XS as i32)
+        .spacing(metrics::spacing::HAIRLINE as i32)
+        .margin_bottom(metrics::spacing::SM as i32)
         .build();
 
     let parts: Vec<&str> = if drawer.view == VIEW_OUTPUT {
@@ -2256,7 +2291,7 @@ mod tests {
 
         let rules = style::css::rules();
         assert!(
-            rules.contains(".minga-tasks-action-key { font-size: 11px; font-weight: 600; }"),
+            rules.contains(".minga-tasks-action-key { font-size: 12px; font-weight: 600; }"),
             "`.minga-tasks-action-key` must not declare a color that overrides `.minga-role-*` or `.minga-tasks-readable`"
         );
         assert!(

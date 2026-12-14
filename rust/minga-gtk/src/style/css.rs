@@ -553,7 +553,7 @@ minga-which-key-flow:backdrop {{ color: alpha(@minga_border, 0.12); }}
 fn minibuffer() -> String {
     let pitch = metrics::ROW_PITCH;
     let bar_h = spacing::SECTION;
-    let row_h = spacing::PANEL + spacing::HAIRLINE;
+    let row_h = spacing::PANEL + spacing::XS;
     let (pixel, hairline, xs, sm, md, lg) = (
         spacing::PIXEL,
         spacing::HAIRLINE,
@@ -1450,21 +1450,27 @@ fn agent_conversation() -> String {
 
 fn agent_wave4c() -> String {
     let pitch = metrics::ROW_PITCH;
-    let (hairline, xs, sm, md, lg) = (
+    let (hairline, xs, sm, md, lg, xl) = (
         spacing::HAIRLINE,
         spacing::XS,
         spacing::SM,
         spacing::MD,
         spacing::LG,
+        spacing::XL,
     );
-    let (radius_sm, radius_xl) = (radius::SM, radius::XL);
+    let (radius_sm, radius_md, radius_lg, radius_xl) =
+        (radius::SM, radius::MD, radius::LG, radius::XL);
+    let body = TypeStep::Body.px();
     let card_radius = md + hairline;
+    let pad11 = lg - spacing::PIXEL;
     let pad14 = lg + hairline;
+    let pill_h = pitch + xs;
+    let pill_r = pill_h / 2;
     let circle_r = pitch / 2;
     let raised_card = "mix(@minga_surface_raised, shade(@minga_surface, 1.35), 0.85)";
     format!(
         "
-.minga-agent-transcript-embedded {{ padding: {xs}px 0 {md}px 0; }}
+.minga-agent-transcript-embedded {{ padding: {xs}px {xl}px {md}px {xl}px; }}
 button.minga-agent-started-btn {{
   min-height: 22px;
   padding: 0 {xs}px;
@@ -1613,7 +1619,7 @@ button.minga-agent-help-close-btn:hover {{ background-color: alpha(@minga_text, 
 .minga-agent-help-card:backdrop .minga-agent-help-desc {{ color: alpha(@minga_text, 0.80); }}
 
 .minga-subagent-peek {{
-  padding: {lg}px;
+  padding: {lg}px 0;
   background-color: {raised_card};
   color: @minga_text;
   border-left: 1px solid alpha(@minga_border, 0.45);
@@ -1626,25 +1632,29 @@ button.minga-agent-help-close-btn:hover {{ background-color: alpha(@minga_text, 
   color: alpha(@minga_text, 0.82);
 }}
 button.minga-subagent-close-btn {{
-  min-height: {pitch}px;
-  min-width: {pitch}px;
-  padding: 0 {xs}px;
-  border-radius: {radius_sm}px;
+  min-height: {pill_h}px;
+  min-width: {pill_h}px;
+  padding: 0;
+  border-radius: {pill_r}px;
   background-image: none;
   border: none;
   box-shadow: none;
-  background-color: transparent;
-  color: @minga_text_muted;
-}}
-button.minga-subagent-close-btn:hover {{
   background-color: alpha(@minga_text, 0.08);
   color: @minga_text;
 }}
+button.minga-subagent-close-btn.minga-subagent-close-pill {{
+  min-width: 0;
+  padding: 0 {pad11}px;
+}}
+button.minga-subagent-close-btn:hover {{
+  background-color: alpha(@minga_text, 0.14);
+  color: @minga_text;
+}}
 button.minga-subagent-sibling-btn {{
-  min-height: 20px;
-  min-width: 20px;
-  padding: {xs}px;
-  border-radius: {radius_sm}px;
+  min-height: {pill_h}px;
+  min-width: {pill_h}px;
+  padding: 0;
+  border-radius: {radius_md}px;
   background-image: none;
   border: none;
   box-shadow: none;
@@ -1654,15 +1664,15 @@ button.minga-subagent-sibling-btn:hover {{
   background-color: alpha(@minga_surface_bar, 0.65);
 }}
 button.minga-subagent-sibling-btn.minga-subagent-sibling-active {{
-  background-color: alpha(@minga_focus, 0.14);
-  border: 1px solid alpha(@minga_focus, 0.35);
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_focus, 0.50);
 }}
 .minga-subagent-peek:backdrop button.minga-subagent-sibling-btn.minga-subagent-sibling-active {{
-  background-color: alpha(@minga_focus, 0.08);
-  border-color: alpha(@minga_focus, 0.22);
+  background-color: alpha(@minga_surface_bar, 0.65);
+  border-color: alpha(@minga_focus, 0.28);
 }}
 button.minga-subagent-section-btn {{
-  min-height: 0;
+  min-height: {pill_h}px;
   padding: {hairline}px {xs}px;
   border-radius: {radius_sm}px;
   background-image: none;
@@ -1672,22 +1682,18 @@ button.minga-subagent-section-btn {{
   color: @minga_text;
 }}
 button.minga-subagent-section-btn:hover {{ background-color: alpha(@minga_text, 0.06); }}
-.minga-subagent-secondary {{ color: alpha(@minga_text, 0.78); }}
+.minga-subagent-secondary {{
+  color: alpha(@minga_text, 0.78);
+  line-height: 20px;
+}}
 .minga-subagent-result-card {{
-  border-radius: {radius_sm}px;
+  border-radius: {radius_md}px;
   background-color: alpha(@minga_done, 0.12);
   border-left: {hairline}px solid alpha(@minga_done, 0.60);
 }}
-.minga-subagent-result-text {{
-  color: @minga_text;
-  line-height: 19px;
-}}
-.minga-subagent-peek:backdrop .minga-subagent-result-text {{
-  color: alpha(@minga_text, 0.82);
-}}
 .minga-subagent-composer {{
   padding: {md}px;
-  border-radius: {radius_sm}px;
+  border-radius: {radius_lg}px;
   background-color: @minga_surface_bar;
   border: 1px solid alpha(@minga_border, 0.45);
 }}
@@ -1698,7 +1704,7 @@ button.minga-subagent-section-btn:hover {{ background-color: alpha(@minga_text, 
   border-color: alpha(@minga_focus, 0.55);
 }}
 button.minga-subagent-compose-btn {{
-  min-height: 0;
+  min-height: {pill_h}px;
   padding: 0;
   border-radius: {radius_sm}px;
   background-image: none;
@@ -1710,21 +1716,24 @@ button.minga-subagent-compose-btn {{
 .minga-subagent-accent-ink {{ color: @minga_focus; }}
 .minga-subagent-draft-area {{ color: @minga_text; }}
 button.minga-subagent-send-btn {{
-  min-height: {pitch}px;
-  padding: 0 {lg}px;
-  border-radius: {radius_sm}px;
+  min-height: {pill_h}px;
+  padding: 0 {pad11}px;
+  border-radius: {pill_r}px;
   background-image: none;
   border: none;
   box-shadow: none;
-  background-color: alpha(@minga_focus, 0.18);
-  color: @minga_focus;
-  font-weight: 600;
+  background-color: @minga_focus;
+  color: @minga_surface;
+  font-size: {body}px;
+  font-weight: 500;
 }}
-button.minga-subagent-send-btn:hover {{ background-color: alpha(@minga_focus, 0.28); }}
+button.minga-subagent-send-btn:hover {{ opacity: 0.90; }}
 button.minga-subagent-send-btn:disabled {{
-  background-color: transparent;
-  color: alpha(@minga_text, 0.42);
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text_muted;
+  opacity: 1;
 }}
+button.minga-subagent-send-btn:disabled label {{ color: inherit; }}
 "
     )
 }
@@ -1890,20 +1899,45 @@ button.minga-review-row-btn:disabled {{ background-color: transparent; opacity: 
 }
 
 fn tasks_drawer() -> String {
-    let pitch = metrics::ROW_PITCH;
-    let (pixel, xs, sm, md, lg, xxl, panel) = (
+    let ld = (
+        metrics::list_drawer::HEADER_HEIGHT_PX,
+        metrics::list_drawer::SIDE_INSET_PX,
+        metrics::list_drawer::PILL_HEIGHT_PX,
+        metrics::list_drawer::PILL_SIDE_PX,
+        metrics::list_drawer::ROW_HEIGHT_PX,
+        metrics::list_drawer::SELECTION_EDGE_WIDTH_PX,
+        metrics::list_drawer::MONO_LINE_HEIGHT_PX,
+        metrics::list_drawer::DIVIDER_HIT_HEIGHT_PX,
+        metrics::list_drawer::FILL_ROW,
+        metrics::list_drawer::FILL_HEADER,
+        metrics::list_drawer::FILL_CHIP,
+        metrics::list_drawer::FILL_TINT,
+    );
+    let (
+        header_h,
+        side,
+        pill_h,
+        pill_side,
+        row_h,
+        edge,
+        mono_line_h,
+        divider_hit,
+        fill_row,
+        fill_header,
+        fill_chip,
+        fill_tint,
+    ) = ld;
+    let (pixel, xs, sm, lg, xxl, panel) = (
         spacing::PIXEL,
         spacing::XS,
         spacing::SM,
-        spacing::MD,
         spacing::LG,
         spacing::XXL,
         spacing::PANEL,
     );
-    let (radius_accent, radius_sm) = (radius::ACCENT, radius::SM);
-    let edge = pixel * 3;
-    let divider_hit = xs + pixel;
-    let small = TypeStep::Small.px();
+    let (radius_sm, radius_xl) = (radius::SM, radius::XL);
+    let pitch = metrics::ROW_PITCH;
+    let inner_lead = side.saturating_sub(edge);
     let body = TypeStep::Body.px();
     let emphasis = TypeStep::Emphasis.px();
     format!(
@@ -1915,16 +1949,24 @@ fn tasks_drawer() -> String {
 .minga-tasks-drawer {{
   background-color: @minga_surface_raised;
   color: @minga_text;
-  border-top: {pixel}px solid alpha(@minga_border, 0.55);
 }}
 .minga-tasks-drawer.minga-tasks-focused {{
-  border-top-color: alpha(@minga_focus, 0.65);
+  background-color: @minga_surface_raised;
 }}
 .minga-tasks-drawer:backdrop,
 .minga-tasks-drawer.minga-tasks-focused:backdrop {{
   background-color: @minga_surface;
-  border-top-color: alpha(@minga_border, 0.35);
   color: @minga_text_muted;
+}}
+.minga-tasks-column {{
+  border-top: {pixel}px solid alpha(@minga_border, 0.55);
+}}
+.minga-tasks-focused .minga-tasks-column {{
+  border-top-color: alpha(@minga_focus, 0.65);
+}}
+.minga-tasks-drawer:backdrop .minga-tasks-column,
+.minga-tasks-drawer.minga-tasks-focused:backdrop .minga-tasks-column {{
+  border-top-color: alpha(@minga_border, 0.35);
 }}
 
 .minga-tasks-divider-hit {{
@@ -1933,9 +1975,9 @@ fn tasks_drawer() -> String {
 }}
 
 .minga-tasks-header {{
-  min-height: {pitch}px;
-  padding: 0 {lg}px;
-  border-bottom: {pixel}px solid alpha(@minga_border, 0.28);
+  min-height: {header_h}px;
+  padding: 0 {side}px;
+  background-color: alpha(@minga_text, {fill_header});
 }}
 .minga-tasks-header.minga-tasks-header-compact {{
   padding-top: {xs}px;
@@ -1947,54 +1989,79 @@ fn tasks_drawer() -> String {
   min-height: 0;
 }}
 .minga-tasks-drawer:backdrop .minga-tasks-header {{
-  border-bottom-color: alpha(@minga_border, 0.18);
+  background-color: alpha(@minga_text, 0.025);
 }}
-.minga-tasks-name {{ font-size: {small}px; color: @minga_text_muted; }}
+.minga-tasks-name {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-tasks-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-title {{ color: @minga_text_muted; }}
-.minga-tasks-note {{ font-size: {small}px; color: @minga_text; }}
+.minga-tasks-note {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-tasks-drawer:backdrop .minga-tasks-note {{ color: @minga_text_muted; }}
-.minga-tasks-count-num {{ font-size: {small}px; font-weight: 600; color: @minga_text; }}
+.minga-tasks-count-num {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-count-num {{ color: @minga_text_muted; }}
 
-button.minga-tasks-hint-btn {{
-  min-height: {pitch}px;
-  padding: 0 {xs}px;
-  border-radius: {radius_sm}px;
-  background-color: transparent;
+.minga-tasks-hint-pill,
+button.minga-tasks-hint-btn.minga-tasks-hint-pill {{
+  min-height: {pill_h}px;
+  padding: 0 {pill_side}px;
+  border-radius: {radius_xl}px;
+  background-color: alpha(@minga_text, {fill_chip});
   background-image: none;
   box-shadow: none;
 }}
-button.minga-tasks-hint-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
-button.minga-tasks-hint-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
-.minga-tasks-hint-key {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
-.minga-tasks-hint-key-filter {{ font-size: {small}px; font-weight: 600; color: @minga_text; }}
-.minga-tasks-hint-label {{ font-size: {small}px; color: @minga_text_muted; }}
-.minga-tasks-hint-label-filter {{ font-size: {small}px; color: @minga_text; }}
+button.minga-tasks-hint-btn.minga-tasks-hint-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
+button.minga-tasks-hint-btn.minga-tasks-hint-pill:active {{ background-color: alpha(@minga_text, 0.20); }}
+.minga-tasks-drawer:backdrop .minga-tasks-hint-pill,
+.minga-tasks-drawer:backdrop button.minga-tasks-hint-btn.minga-tasks-hint-pill {{
+  background-color: alpha(@minga_text, 0.045);
+}}
+.minga-tasks-hint-key {{ font-size: {body}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-hint-key-filter {{ font-size: {body}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-hint-label {{ font-size: {body}px; color: @minga_text; }}
+.minga-tasks-hint-label-filter {{ font-size: {body}px; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-hint-key,
 .minga-tasks-drawer:backdrop .minga-tasks-hint-key-filter,
+.minga-tasks-drawer:backdrop .minga-tasks-hint-label,
 .minga-tasks-drawer:backdrop .minga-tasks-hint-label-filter {{ color: @minga_text_muted; }}
 
 .minga-tasks-body {{ padding: {sm}px 0; }}
 .minga-tasks-list {{ background-color: transparent; }}
 
 .minga-tasks-row-wrap {{
-  margin: 0 {xs}px;
-  border-radius: {radius_sm}px;
+  min-height: {row_h}px;
+  margin: 0;
+  border-radius: 0;
+  background-color: alpha(@minga_text, {fill_row});
 }}
-.minga-tasks-row-wrap:hover {{ background-color: alpha(@minga_text, 0.05); }}
-.minga-tasks-row-wrap.minga-tasks-row-selected {{ background-color: alpha(@minga_focus, 0.12); }}
-.minga-tasks-row-wrap.minga-tasks-row-selected:hover {{ background-color: alpha(@minga_focus, 0.16); }}
-.minga-tasks-row-wrap.minga-tasks-row-unfocused {{ background-color: alpha(@minga_focus, 0.06); }}
-.minga-tasks-row-wrap.minga-tasks-row-unfocused:hover {{ background-color: alpha(@minga_focus, 0.10); }}
+.minga-tasks-row-wrap.minga-tasks-row-needs-you {{
+  background-color: alpha(@minga_needs_you, {fill_tint});
+}}
+.minga-tasks-row-wrap.minga-tasks-row-failed {{
+  background-color: alpha(@minga_failure, {fill_tint});
+}}
+.minga-tasks-row-wrap:hover {{
+  background-image: linear-gradient(alpha(@minga_text, 0.05), alpha(@minga_text, 0.05));
+}}
+.minga-tasks-row-wrap.minga-tasks-row-selected {{
+  background-image: linear-gradient(alpha(@minga_focus, 0.16), alpha(@minga_focus, 0.16));
+}}
+.minga-tasks-row-wrap.minga-tasks-row-selected:hover {{
+  background-image: linear-gradient(alpha(@minga_focus, 0.20), alpha(@minga_focus, 0.20));
+}}
+.minga-tasks-row-wrap.minga-tasks-row-unfocused {{
+  background-image: linear-gradient(alpha(@minga_focus, 0.08), alpha(@minga_focus, 0.08));
+}}
+.minga-tasks-row-wrap.minga-tasks-row-unfocused:hover {{
+  background-image: linear-gradient(alpha(@minga_focus, 0.12), alpha(@minga_focus, 0.12));
+}}
 .minga-tasks-drawer:backdrop .minga-tasks-row-wrap.minga-tasks-row-selected,
 .minga-tasks-drawer:backdrop .minga-tasks-row-wrap.minga-tasks-row-unfocused {{
+  background-image: none;
   background-color: alpha(@minga_text, 0.08);
 }}
 
 .minga-tasks-edge {{
   min-width: {edge}px;
-  border-radius: {radius_accent}px;
+  border-radius: 0;
 }}
 .minga-tasks-edge-minga {{ background-color: @minga_minga; }}
 .minga-tasks-edge-needs_you {{ background-color: @minga_needs_you; }}
@@ -2004,13 +2071,13 @@ button.minga-tasks-hint-btn:active {{ background-color: alpha(@minga_text, 0.14)
 .minga-tasks-edge-muted {{ background-color: @minga_text_muted; }}
 .minga-tasks-drawer:backdrop .minga-tasks-edge {{ opacity: 0.78; }}
 
-.minga-tasks-row-inner {{ padding: 0 {md}px; }}
-.minga-tasks-row-main {{ min-height: {pitch}px; }}
-.minga-tasks-branch {{ font-size: {small}px; color: @minga_text_muted; }}
-.minga-tasks-row-title {{ font-size: {body}px; font-weight: 600; color: @minga_text; }}
+.minga-tasks-row-inner {{ padding: {xs}px {side}px {xs}px {inner_lead}px; }}
+.minga-tasks-row-main {{ min-height: 0; }}
+.minga-tasks-branch {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-tasks-row-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-row-title {{ color: @minga_text_muted; }}
-.minga-tasks-row-words {{ font-size: {small}px; }}
-.minga-tasks-row-age {{ font-size: {small}px; color: @minga_text_muted; }}
+.minga-tasks-row-words {{ font-size: {body}px; }}
+.minga-tasks-row-age {{ font-size: {body}px; font-feature-settings: \"tnum\"; color: @minga_text_muted; }}
 .minga-tasks-readable {{ color: @minga_text; }}
 .minga-tasks-row-selected .minga-tasks-row-words,
 .minga-tasks-row-unfocused .minga-tasks-row-words,
@@ -2022,11 +2089,11 @@ button.minga-tasks-hint-btn:active {{ background-color: alpha(@minga_text, 0.14)
 .minga-tasks-drawer:backdrop .minga-tasks-row-unfocused .minga-tasks-row-age,
 .minga-tasks-drawer:backdrop .minga-tasks-readable {{ color: @minga_text_muted; }}
 
-.minga-tasks-detail {{ font-size: {small}px; color: @minga_text; }}
+.minga-tasks-detail {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-detail {{ color: @minga_text_muted; }}
 
 button.minga-tasks-action-btn {{
-  min-height: {pitch}px;
+  min-height: {pill_h}px;
   padding: 0;
   border-radius: {radius_sm}px;
   background-color: transparent;
@@ -2035,20 +2102,29 @@ button.minga-tasks-action-btn {{
 }}
 button.minga-tasks-action-btn:hover {{ background-color: alpha(@minga_text, 0.08); }}
 button.minga-tasks-action-btn:active {{ background-color: alpha(@minga_text, 0.14); }}
-.minga-tasks-action-key {{ font-size: {small}px; font-weight: 600; }}
-.minga-tasks-action-key-focus {{ font-size: {small}px; font-weight: 600; color: @minga_focus; }}
-.minga-tasks-action-key-failure {{ font-size: {small}px; font-weight: 600; color: @minga_failure; }}
+button.minga-tasks-action-btn.minga-tasks-action-pill {{
+  min-height: {pill_h}px;
+  padding: 0 {pill_side}px;
+  border-radius: {radius_xl}px;
+  background-color: alpha(@minga_text, {fill_chip});
+}}
+button.minga-tasks-action-btn.minga-tasks-action-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
+button.minga-tasks-action-btn.minga-tasks-action-pill:active {{ background-color: alpha(@minga_text, 0.20); }}
+.minga-tasks-action-key {{ font-size: {body}px; font-weight: 600; }}
+.minga-tasks-action-key-focus {{ font-size: {body}px; font-weight: 600; color: @minga_focus; }}
+.minga-tasks-action-key-failure {{ font-size: {body}px; font-weight: 600; color: @minga_failure; }}
 .minga-tasks-action-key.minga-tasks-readable {{ color: @minga_text; }}
-.minga-tasks-action-label {{ font-size: {small}px; color: @minga_text_muted; }}
+.minga-tasks-action-label {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-tasks-row-selected .minga-tasks-action-label,
 .minga-tasks-row-unfocused .minga-tasks-action-label {{ color: @minga_text; }}
+.minga-tasks-action-pill .minga-tasks-action-label {{ color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-action-key,
 .minga-tasks-drawer:backdrop .minga-tasks-action-key-focus,
 .minga-tasks-drawer:backdrop .minga-tasks-action-key-failure,
 .minga-tasks-drawer:backdrop .minga-tasks-action-key.minga-tasks-readable,
 .minga-tasks-drawer:backdrop .minga-tasks-action-label {{ color: @minga_text_muted; }}
 
-.minga-tasks-empty {{ padding: {panel}px {lg}px {lg}px {panel}px; }}
+.minga-tasks-empty {{ padding: {panel}px {side}px {lg}px {panel}px; }}
 .minga-tasks-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
 .minga-tasks-empty-why {{ font-size: {body}px; color: @minga_text_muted; margin-top: {xs}px; }}
 .minga-tasks-empty-actions {{ margin-top: {xxl}px; }}
@@ -2069,30 +2145,30 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
 .minga-tasks-drawer:backdrop button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{
   background-color: alpha(@minga_text, 0.08);
 }}
-.minga-tasks-empty-key {{ font-size: {small}px; font-weight: 500; color: @minga_focus; }}
+.minga-tasks-empty-key {{ font-size: {body}px; font-weight: 500; color: @minga_focus; }}
 .minga-tasks-empty-selected .minga-tasks-empty-key,
 .minga-tasks-empty-unfocused .minga-tasks-empty-key {{ color: @minga_text; }}
-.minga-tasks-empty-label {{ font-size: {body}px; color: @minga_text; }}
+.minga-tasks-empty-label {{ font-size: {emphasis}px; color: @minga_text; }}
 .minga-tasks-drawer:backdrop .minga-tasks-empty-title,
 .minga-tasks-drawer:backdrop .minga-tasks-empty-key,
 .minga-tasks-drawer:backdrop .minga-tasks-empty-label {{ color: @minga_text_muted; }}
 
-.minga-tasks-view {{ padding: {sm}px {lg}px; }}
+.minga-tasks-view {{ padding: {sm}px {side}px; }}
 .minga-tasks-view-title {{ font-size: {body}px; color: @minga_text; }}
-.minga-tasks-view-title-lead {{ font-size: {body}px; font-weight: 600; }}
-.minga-tasks-view-line {{ font-size: {small}px; color: @minga_text; }}
-.minga-tasks-line-num {{ font-size: {small}px; color: @minga_text_muted; }}
-.minga-tasks-diff-add {{ font-size: {small}px; color: @minga_done; }}
-.minga-tasks-diff-del {{ font-size: {small}px; color: @minga_failure; }}
-.minga-tasks-diff-hunk {{ font-size: {small}px; color: @minga_text_muted; }}
+.minga-tasks-view-title-lead {{ font-size: {emphasis}px; font-weight: 600; }}
+.minga-tasks-view-line {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text; }}
+.minga-tasks-line-num {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text_muted; }}
+.minga-tasks-diff-add {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_done; }}
+.minga-tasks-diff-del {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_failure; }}
+.minga-tasks-diff-hunk {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text_muted; }}
 .minga-tasks-drawer:backdrop .minga-tasks-view-title,
 .minga-tasks-drawer:backdrop .minga-tasks-view-line {{ color: @minga_text_muted; }}
 
 .minga-tasks-prompt {{
-  min-height: {pitch}px;
-  padding: {md}px {lg}px;
+  min-height: {row_h}px;
+  padding: {sm}px {side}px;
   border-top: {pixel}px solid alpha(@minga_needs_you, 0.45);
-  font-size: {body}px;
+  font-size: {emphasis}px;
   font-weight: 600;
   color: @minga_needs_you;
 }}
