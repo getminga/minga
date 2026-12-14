@@ -563,9 +563,10 @@ defmodule Minga.Keymap.Bindings do
   """
   @spec format_key(key()) :: String.t()
   def format_key({32, 0}), do: "SPC"
-  def format_key({9, _}), do: "TAB"
-  def format_key({13, _}), do: "RET"
-  def format_key({27, _}), do: "ESC"
+  def format_key({9, mods}), do: modifier_prefix(mods) <> "TAB"
+  def format_key({13, mods}), do: modifier_prefix(mods) <> "RET"
+  def format_key({27, mods}), do: modifier_prefix(mods) <> "ESC"
+  def format_key({127, mods}), do: modifier_prefix(mods) <> "DEL"
 
   # Arrows and paging keys, in both encodings the frontends send (Kitty keyboard protocol and macOS function keys).
   def format_key({code, 0}) when code in [57_352, 0xF700], do: "↑"
@@ -582,16 +583,11 @@ defmodule Minga.Keymap.Bindings do
 
   @spec modifier_prefix(non_neg_integer()) :: String.t()
   defp modifier_prefix(modifiers) do
-    ctrl = band(modifiers, 0x02) != 0
-    alt = band(modifiers, 0x04) != 0
-    modifier_string(ctrl, alt)
+    for {bit, prefix} <- [{0x02, "C-"}, {0x04, "M-"}, {0x01, "S-"}, {0x08, "D-"}],
+        band(modifiers, bit) != 0,
+        into: "",
+        do: prefix
   end
-
-  @spec modifier_string(boolean(), boolean()) :: String.t()
-  defp modifier_string(true, true), do: "C-M-"
-  defp modifier_string(true, false), do: "C-"
-  defp modifier_string(false, true), do: "M-"
-  defp modifier_string(false, false), do: ""
 
   # ── Children / which-key display ───────────────────────────────────────────
 

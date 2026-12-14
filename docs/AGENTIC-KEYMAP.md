@@ -151,8 +151,8 @@ Press `SPC o s` or click the mode pill and choose **Open → Sidebars**. Type a 
 | `SPC a e` | Rewrite the selection, inline |
 | `SPC a r` | Open the connected agent's [review buffer](#in-the-agent-review) beside the file |
 | `SPC a u` | Confirm rejection of the latest Minga agent's changes in this buffer, in every file it edited, open or not. Your edits stay, and each file on disk is restored. With unsaved files it asks "Save N files and reject the changes? (y/n)" first |
-| `SPC a d` | Reject the pending Minga change at the cursor or all changes touched by the Visual selection, and restore the file on disk. With unsaved edits it asks "Save <file> and reject the change? (y/n)" first |
-| `SPC a y` | Keep the pending Minga change at the cursor or all changes touched by the Visual selection |
+| `SPC a d` | Reject the pending Minga change at the cursor or all changes touched by the Visual selection (`⌘⌫` on macOS, `⌃⌫` in terminals and on Linux), and restore the file on disk. With unsaved edits it asks "Save <file> and reject the change? (y/n)" first |
+| `SPC a y` | Keep the pending Minga change at the cursor or all changes touched by the Visual selection (`⌘↩` on macOS, `⌃↩` in terminals and on Linux) |
 | `.` | Repeat the last successful file Keep or Reject at a new cursor position. A count such as `2SPC a y` applies to distinct changes in file order, and a count on `.` overrides the original count |
 | `SPC a W` | Why is this line like this? |
 | `SPC a A` | Code autobiography |
@@ -316,6 +316,8 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 | `⇧⌘Z` | `⌃Y` | Redo |
 | `⌘A` | `⌃A` | Select all |
 | `⌘S` | `⌃S` | Save |
+| `⌘↩` | `⌃↩` | Keep Minga change at the cursor or selection |
+| `⌘⌫` | `⌃⌫` | Reject Minga change at the cursor or selection |
 | | `⌃P` | Run a command by name |
 
 ## In the agent review
@@ -513,7 +515,7 @@ An answer gives the agent information, not permission. If the agent later needs 
 
 Approval lets Minga write the project file. If that buffer has your unsaved work, Tasks names the file it is waiting for. This is not a second approval. Save with `:w` or let auto-save run, and Minga writes the edit if it still fits the saved text. Denying the tool or stopping it while it waits leaves the file unchanged.
 
-Git and tests read the agent's finished writes right away. Use [agent review](#in-the-agent-review) to inspect them, or Keep (`SPC a y`) and Reject (`SPC a d`) at the change in the file. Keep changes no bytes. Reject restores the file without undoing your edits. An unreviewed write stays on disk and can be reviewed after quitting, even if you used `:q!`, `:qa!` or `:cq`.
+Git and tests read the agent's finished writes right away. Use [agent review](#in-the-agent-review) to inspect them, or Keep (`⌘↩`, `⌃↩`, or `SPC a y`) and Reject (`⌘⌫`, `⌃⌫`, or `SPC a d`) at the change in the file. Keep changes no bytes. Reject restores the file without undoing your edits. An unreviewed write stays on disk and can be reviewed after quitting, even if you used `:q!`, `:qa!` or `:cq`.
 
 If you used a build that kept old edits staged, `*Messages*` names the directory where they remain. Minga does not apply or delete them. [Buffer-Aware Agents](BUFFER-AWARE-AGENTS.md) explains how the live write works.
 

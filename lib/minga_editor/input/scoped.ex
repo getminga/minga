@@ -61,10 +61,13 @@ defmodule MingaEditor.Input.Scoped do
   # passes through to the Mode FSM, which gives ⌘ no meaning.
   def handle_key(%{workspace: %{keymap_scope: :editor}} = state, cp, mods) do
     cond do
+      Minga.Editing.owns_next_key?(state) ->
+        {:passthrough, state}
+
       Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
         resolve_editor_key(state, :cua, {cp, mods})
 
-      Bitwise.band(mods, @cmd) != 0 ->
+      Bitwise.band(mods, @cmd) != 0 or (Bitwise.band(mods, @ctrl) != 0 and cp in [13, 127]) ->
         resolve_editor_key(state, :normal, {cp, mods})
 
       true ->

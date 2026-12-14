@@ -2231,6 +2231,44 @@ struct ActMenuOverlayViewTests {
         #expect(dispatched.first?.offerID == 77)
         #expect(dispatched.first?.actionID == 3)
     }
+
+    @Test("ActMenuOverlay renders Cmd+Return and Cmd+Backspace hints as neutral keycaps without clipping")
+    @MainActor func rendersReviewChordKeycaps() throws {
+        let state = ActMenuState()
+        state.update(.init(
+            offerID: 88,
+            role: .minga,
+            anchorRow: 1,
+            anchorColumn: 1,
+            selectedID: 1,
+            title: "Minga's change",
+            query: "",
+            lead: [
+                .init(id: 1, key: "y", label: "Keep", hint: "⌘↩", detail: "Keep this change", section: "", destructive: false),
+                .init(id: 2, key: "n", label: "Reject", hint: "⌘⌫", detail: "Restore original", section: "", destructive: true),
+            ],
+            rows: [
+                .init(id: 3, key: "C", label: "Continue", hint: "SPC a c", detail: "", section: "Anywhere", destructive: false),
+            ],
+            boundKeys: true
+        ))
+
+        let sut = ActMenuOverlay(
+            state: state,
+            editorBounds: nil,
+            editorGeometry: { EditorGeometry(cellWidth: 8, cellHeight: 16, viewportWidth: 800, gutterCol: 0, gutterLeftMargin: 0, gutterRightGap: 0) },
+            sendAction: nil
+        )
+        .environment(\.themeColors, PreviewFixtures.theme())
+
+        let body = try sut.inspect()
+        let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(strings.contains("y"))
+        #expect(strings.contains("n"))
+        #expect(strings.contains("⌘↩"))
+        #expect(strings.contains("⌘⌫"))
+        #expect(strings.contains("SPC a c"))
+    }
 }
 
 // MARK: - PickerOverlay

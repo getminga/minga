@@ -264,7 +264,7 @@ private struct ActMenuPanel: View {
                 }
                 action(row) {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                        key(row.key).frame(width: Spacing.panel, alignment: .leading)
+                        key(row.key).frame(minWidth: Spacing.panel, alignment: .leading)
                         wording(row)
                         if !row.hint.isEmpty {
                             shortcut(row.hint)
@@ -285,7 +285,7 @@ private struct ActMenuPanel: View {
         action(row, decision: true) {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
-                    key(row.key).frame(width: Spacing.xl, alignment: .leading)
+                    key(row.key).frame(minWidth: TaskReviewMetrics.keycapMinWidth, alignment: .leading)
                     Text(row.label)
                         .font(Typography.font(.emphasis, weight: .semibold))
                         .foregroundStyle(theme.popupFg)
@@ -299,12 +299,11 @@ private struct ActMenuPanel: View {
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                         .anatomyPart("actMenu.detail", text: row.detail, font: .body)
-                        .padding(.leading, Spacing.xl + Spacing.sm)
+                        .padding(.leading, TaskReviewMetrics.keycapMinWidth + Spacing.sm)
                 }
                 if showsShortcut {
                     Spacer(minLength: 0)
-                    shortcut(row.hint)
-                        .lineLimit(1, reservesSpace: true)
+                    shortcutSlot(row.hint)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
@@ -313,11 +312,16 @@ private struct ActMenuPanel: View {
     }
 
     private func shortcut(_ text: String) -> some View {
-        Text(text)
-            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-            .foregroundStyle(theme.popupFg)
-            .lineLimit(1)
-            .anatomyPart("actMenu.shortcut", text: text, font: .body, monospaced: true, enabled: !text.isEmpty)
+        keycap(text, part: "actMenu.shortcut")
+    }
+
+    @ViewBuilder
+    private func shortcutSlot(_ text: String) -> some View {
+        if text.isEmpty {
+            Color.clear.frame(height: TaskReviewMetrics.keycapHeight)
+        } else {
+            shortcut(text)
+        }
     }
 
     private func wording(_ row: Wire.ActMenu.Row) -> some View {
@@ -338,12 +342,33 @@ private struct ActMenuPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @ViewBuilder
     private func key(_ text: String) -> some View {
+        if text.isEmpty {
+            Color.clear.frame(width: TaskReviewMetrics.keycapMinWidth, height: TaskReviewMetrics.keycapHeight)
+        } else {
+            keycap(text, part: "actMenu.key")
+        }
+    }
+
+    private func keycap(_ text: String, part: String) -> some View {
         Text(text)
-            .font(Typography.font(.body, weight: .semibold, design: .monospaced))
-            .foregroundStyle(theme.popupFg)
+            .font(Typography.font(.caption, weight: .semibold, design: .monospaced))
+            .foregroundStyle(theme.roleColor(.textMuted))
             .lineLimit(1)
-            .anatomyPart("actMenu.key", text: text, font: .body, monospaced: true, enabled: !text.isEmpty)
+            .anatomyPart(part, text: text, font: .caption, monospaced: true, enabled: !text.isEmpty)
+            .padding(.horizontal, TaskReviewMetrics.keycapPaddingH)
+            .frame(minWidth: TaskReviewMetrics.keycapMinWidth)
+            .frame(height: TaskReviewMetrics.keycapHeight)
+            .background(
+                theme.roleColor(.surfaceBar),
+                in: RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: TaskReviewMetrics.keycapRadius)
+                    .strokeBorder(theme.roleColor(.border).opacity(0.45), lineWidth: Spacing.pixel)
+            }
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private func action<Label: View>(_ row: Wire.ActMenu.Row, decision: Bool = false, @ViewBuilder label: () -> Label) -> some View {
