@@ -147,7 +147,7 @@
           <h3>Where this promise stops</h3>
           <ul>
             <li><strong>An extension command that hangs does block your keys.</strong> An extension's command runs inside the process that handles your keys, with no time limit. If it raises an error, Minga catches it and carries on. If it never returns, input waits. A command you declare in your own config runs as a separate task and does not block.</li>
-            <li><strong>A crash of the window or terminal client ends the session.</strong> Minga shuts down if the client goes away. Edits Minga finished writing are already on disk, and their review marks can return when you open the project again.</li>
+            <li><strong>A crash of the desktop window ends the session.</strong> Minga shuts down if the native GUI client goes away. Edits Minga finished writing are already on disk, and their review marks can return when you open the project again.</li>
             <li><strong>Not every crash is contained.</strong> A few shared services start before the buffers do, and a crash in one of them restarts everything started after it, buffers included. The four cases named above are the ones that leave buffers alone.</li>
           </ul>
           <p>The process map, the supervision tree and the wire protocol are in <a href="/docs/architecture.html">the Architecture reference</a>.</p>
@@ -246,7 +246,7 @@
 
         <section class="essay-section" id="adrs">
           <h2>Where the rest lives</h2>
-          <p id="executable-parity">The macOS app and the terminal client draw the same core state. How their screens are compared is in <a href="/docs/design-storyboard.html">the storyboard guide</a>.</p>
+          <p id="executable-parity">The macOS app (Swift/Metal) and the Linux app (Rust/GTK4) draw the same core state. How their screens are compared is in <a href="/docs/design-storyboard.html">the storyboard guide</a>.</p>
           <p>Two recorded decisions back this page. <a href="/docs/0002-editor-state-transitions-have-explicit-owners.html">ADR-0002</a> keeps one process in charge of the order of your keys. <a href="/docs/0003-extension-code-updates-require-a-new-vm-generation.html">ADR-0003</a> lets changed extension code take effect only after Minga restarts, so a running session never mixes two versions of an extension. The other decisions are in <a href="https://github.com/getminga/minga/tree/main/docs/adr">the decision records</a>.</p>
 
           <div class="actions">
