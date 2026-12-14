@@ -1,30 +1,26 @@
 defmodule Minga.Git.RepoMinimalModeTest do
   # Minimal mode does not start Minga.Services.Supervisor, so the git registry does not exist.
-  # The suite's own node runs the services, so these checks run on a peer node.
+  # The suite's own node runs the services, so these checks run on a peer VM.
   # The peer has the code loaded and no application started.
-  use ExUnit.Case, async: true
+  # Peer VMs spawn real OS processes; keep them out of the async test queue.
+  use ExUnit.Case, async: false
 
+  @moduletag timeout: 60_000
   @moduletag :tmp_dir
 
-  setup do
-    {:ok, peer, _node} =
-      :peer.start_link(%{
-        connection: :standard_io,
-        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
-      })
+  setup_all do
+    {:ok, peer, :nonode@nohost} = :peer.start(%{connection: :standard_io})
+    on_exit(fn -> :peer.stop(peer) end)
+    :ok = :peer.call(peer, :code, :add_paths, [:code.get_path()])
 
-    # The peer is linked to the test process, so it stops with it.
     %{peer: peer}
-  end
-
-  test "the peer has no git registry", %{peer: peer} do
-    assert :peer.call(peer, Process, :whereis, [Minga.Git.Repo.Registry]) == nil
   end
 
   test "Repo answers not tracked and not found without the git services", %{
     peer: peer,
     tmp_dir: dir
   } do
+    assert :peer.call(peer, Process, :whereis, [Minga.Git.Repo.Registry]) == nil
     assert :peer.call(peer, Minga.Git.Repo, :cached_status_for_path, [dir]) == :not_tracked
     assert :peer.call(peer, Minga.Git.Repo, :cached_degraded_for_path, [dir]) == :not_tracked
     assert :peer.call(peer, Minga.Git.Repo, :lookup, [dir]) == nil
