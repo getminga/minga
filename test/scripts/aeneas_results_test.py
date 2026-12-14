@@ -250,6 +250,60 @@ class AeneasResultsTest(unittest.TestCase):
         self.assertTrue(should_run)
         self.assertEqual(self.github.calls, 0)
 
+    def test_unrelated_crate_member_or_lock_package_does_not_invalidate_fingerprint(self):
+        base_manifest = """[workspace]
+members = ["minga-wire", "minga-model", "minga-gtk"]
+
+[workspace.package]
+edition = "2024"
+"""
+        base_lock = """version = 4
+
+[[package]]
+name = "minga-wire"
+version = "0.0.0"
+
+[[package]]
+name = "minga-model"
+version = "0.0.0"
+dependencies = ["imbl", "minga-wire"]
+
+[[package]]
+name = "imbl"
+version = "7.0.2"
+
+[[package]]
+name = "gtk4"
+version = "0.10.0"
+"""
+        self.write("rust/Cargo.toml", base_manifest)
+        self.write("rust/Cargo.lock", base_lock)
+        base_sha = self.commit()
+        self.github.add(101, base_sha)
+        env = self.env(sha=base_sha, run_id="101")
+        aeneas.record(self.results, env, root=self.root, plat="ubuntu-24.04-x86_64")
+
+        # Add an unrelated workspace member and an unrelated Cargo.lock dependency.
+        self.write("rust/Cargo.toml", base_manifest.replace('"minga-gtk"]', '"minga-gtk", "minga-parser-core"]'))
+        self.write("rust/Cargo.lock", base_lock + '\n[[package]]\nname = "tree-sitter"\nversion = "0.25.0"\n')
+        self.commit()
+        should_run, out = self.select()
+        self.assertFalse(should_run, out)
+
+        # Updating a proved dependency or workspace package pin invalidates the fingerprint.
+        self.write("rust/Cargo.lock", base_lock.replace('version = "7.0.2"', 'version = "7.0.3"'))
+        self.commit()
+        should_run, out = self.select()
+        self.assertTrue(should_run, out)
+        self.assertIn("a different fingerprint", out)
+
+        self.write("rust/Cargo.lock", base_lock)
+        self.write("rust/Cargo.toml", base_manifest.replace('edition = "2024"', 'edition = "2027"'))
+        self.commit()
+        should_run, out = self.select()
+        self.assertTrue(should_run, out)
+        self.assertIn("a different fingerprint", out)
+
 
 class RepositoryTest(unittest.TestCase):
     """The real repository's proof inputs and workflow satisfy what the script assumes."""

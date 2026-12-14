@@ -19,6 +19,7 @@ import platform
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,13 +27,13 @@ FORMAT = 1
 WORKFLOW = ".github/workflows/ci.yml"
 JOB = "rust-proofs-aeneas"
 JOB_NAME = "Rust proofs (Aeneas)"
+PROVED_CRATES = ("minga-wire", "minga-model")
+PROVED_WORKSPACE_MEMBERS = frozenset({"minga-wire", "minga-model", "reference"})
 INPUT_PATHS = [
     "rust/proofs",
     "rust/minga-wire",
     "rust/minga-model",
     "rust/.cargo",
-    "rust/Cargo.toml",
-    "rust/Cargo.lock",
     "rust/rust-toolchain.toml",
     "scripts/aeneas_results.py",
 ]
@@ -73,6 +74,68 @@ def job_block(workflow_text, job=JOB):
     return "\n".join(block) + "\n"
 
 
+def normalized_workspace_manifest(text):
+    """Normalizes rust/Cargo.toml so adding unrelated workspace members does not invalidate proofs."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return text
+    workspace = data.get("workspace")
+    if isinstance(workspace, dict) and isinstance(workspace.get("members"), list):
+        data = dict(data)
+        workspace = dict(workspace)
+        workspace["members"] = sorted(m for m in workspace["members"] if m in PROVED_WORKSPACE_MEMBERS)
+        data["workspace"] = workspace
+    return json.dumps(data, sort_keys=True)
+
+
+def proved_lock_closure(text):
+    """Returns canonical JSON for only the Cargo.lock closure reachable from minga-wire and minga-model."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return text
+    packages = data.get("package")
+    if not isinstance(packages, list):
+        return text
+    by_name = {}
+    for pkg in packages:
+        if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+            by_name.setdefault(pkg["name"], []).append(pkg)
+    if not any(name in by_name for name in PROVED_CRATES):
+        return text
+    visited = set()
+    queue = [name for name in PROVED_CRATES if name in by_name]
+    closure = []
+    while queue:
+        name = queue.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        for pkg in by_name.get(name, []):
+            closure.append(pkg)
+            for dep in pkg.get("dependencies", []):
+                if isinstance(dep, str):
+                    dep_name = dep.split()[0]
+                    if dep_name not in visited:
+                        queue.append(dep_name)
+    closure.sort(key=lambda pkg: (pkg.get("name", ""), pkg.get("version", ""), pkg.get("source", "")))
+    return json.dumps({"version": data.get("version"), "package": closure}, sort_keys=True)
+
+
+def workspace_affects_proofs(base_manifest, head_manifest, base_lock, head_lock):
+    """Returns True when workspace manifest or Cargo.lock changes can affect minga-wire or minga-model."""
+    return (
+        normalized_workspace_manifest(base_manifest) != normalized_workspace_manifest(head_manifest)
+        or proved_lock_closure(base_lock) != proved_lock_closure(head_lock)
+    )
+
+
+def maybe_git_show(root, rev, path):
+    result = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=root, capture_output=True)
+    return result.stdout.decode(errors="replace") if result.returncode == 0 else None
+
+
 def fingerprint(root=ROOT, rev="HEAD"):
     """Hashes every tracked input of the Aeneas proof job at `rev`."""
     entries = tree(root, rev, INPUT_PATHS)
@@ -81,6 +144,12 @@ def fingerprint(root=ROOT, rev="HEAD"):
     digest = hashlib.sha256()
     for path, blob in sorted(entries.items()):
         digest.update(f"{path}\0{blob}\0".encode())
+    manifest_text = maybe_git_show(root, rev, "rust/Cargo.toml")
+    if manifest_text is not None:
+        digest.update(f"rust/Cargo.toml#normalized\0{normalized_workspace_manifest(manifest_text)}\0".encode())
+    lock_text = maybe_git_show(root, rev, "rust/Cargo.lock")
+    if lock_text is not None:
+        digest.update(f"rust/Cargo.lock#proved\0{proved_lock_closure(lock_text)}\0".encode())
     job = job_block(git(root, "show", f"{rev}:{WORKFLOW}").decode())
     digest.update(f"{WORKFLOW}#{JOB}\0{job}".encode())
     return digest.hexdigest()
