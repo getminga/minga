@@ -1115,7 +1115,7 @@ private struct ReviewKeycapView: View {
     }
 }
 
-/// Truncates directory segments in the middle while keeping `/` intact before the protected leaf filename.
+/// Progressively drops parent directory segments via `ViewThatFits` so the leaf filename stays clean.
 private struct MiddleTruncatedPathView: View {
     let path: String
     let font: Font
@@ -1123,36 +1123,47 @@ private struct MiddleTruncatedPathView: View {
     let leafColor: Color
 
     var body: some View {
-        if let slashIndex = path.lastIndex(of: "/") {
-            let dir = String(path[..<slashIndex])
-            let leaf = String(path[path.index(after: slashIndex)...])
-            HStack(spacing: 0) {
-                if !dir.isEmpty {
-                    Text(dir)
+        Group {
+            if let slashIndex = path.lastIndex(of: "/") {
+                let dir = String(path[..<slashIndex])
+                let leaf = String(path[path.index(after: slashIndex)...])
+                ViewThatFits(in: .horizontal) {
+                    pathRow(prefix: dir.isEmpty ? "/" : "\(dir)/", leaf: leaf)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    if let parentSlash = dir.lastIndex(of: "/") {
+                        let parentFolder = String(dir[dir.index(after: parentSlash)...])
+                        pathRow(prefix: "…/\(parentFolder)/", leaf: leaf)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Text(leaf)
                         .font(font)
-                        .foregroundStyle(dirColor)
+                        .foregroundStyle(leafColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .layoutPriority(0)
                 }
-                Text("/")
-                    .font(font)
-                    .foregroundStyle(dirColor)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                Text(leaf)
+            } else {
+                Text(path)
                     .font(font)
                     .foregroundStyle(leafColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .layoutPriority(2)
             }
-        } else {
-            Text(path)
+        }
+        .accessibilityLabel(path)
+    }
+
+    private func pathRow(prefix: String, leaf: String) -> some View {
+        HStack(spacing: 0) {
+            Text(prefix)
+                .font(font)
+                .foregroundStyle(dirColor)
+                .lineLimit(1)
+            Text(leaf)
                 .font(font)
                 .foregroundStyle(leafColor)
                 .lineLimit(1)
-                .truncationMode(.middle)
         }
     }
 }
