@@ -311,7 +311,7 @@ fn modeline() -> String {
 .minga-modeline button.minga-mode-pill-btn:hover .minga-mode-pill {{ opacity: 0.9; }}
 .minga-modeline button.minga-mode-pill-btn:active .minga-mode-pill {{ opacity: 0.8; }}
 
-.minga-mode-pill {{
+label.minga-mode-pill {{
   font-size: {body}px;
   font-weight: 600;
   padding: {hairline}px {sm}px;
@@ -319,12 +319,11 @@ fn modeline() -> String {
   background-color: @minga_focus;
   color: @minga_surface_bar;
 }}
-.minga-mode-pill.minga-mode-normal {{ background-color: @minga_focus; color: @minga_surface_bar; }}
-.minga-mode-pill.minga-mode-insert {{ background-color: @minga_done; color: @minga_surface_bar; }}
-.minga-mode-pill.minga-mode-visual {{ background-color: @minga_minga; color: @minga_surface_bar; }}
-.minga-mode-pill.minga-mode-command {{ background-color: @minga_warning; color: @minga_surface_bar; }}
-.minga-mode-pill.minga-mode-search {{ background-color: @minga_info; color: @minga_surface_bar; }}
-.minga-mode-pill.minga-mode-replace {{ background-color: @minga_failure; color: @minga_surface_bar; }}
+.minga-mode-pill-label {{
+  font-size: {body}px;
+  font-weight: 600;
+  padding: {hairline}px {sm}px;
+}}
 .minga-mode-pill:backdrop {{ opacity: 0.78; }}
 
 .minga-modeline-primary {{ font-size: {emphasis}px; font-weight: 600; }}
