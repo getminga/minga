@@ -1316,6 +1316,7 @@ fn child() {
         ],
     );
     present_all(&model, &chrome);
+    settle(&window);
     assert!(peek_impl.is_open());
     assert!(peek_impl.is_focused());
     assert!(!peek_impl.is_editing());
@@ -1347,12 +1348,23 @@ fn child() {
         "state and elapsed time should render"
     );
 
-    // Reused TranscriptView inside SubagentPeek renders the child transcript!
+    // Reused TranscriptView inside SubagentPeek renders the child transcript on the 16 px rail!
     assert_eq!(peek_impl.transcript_view().turn_count(), 1);
+    let child_transcript_lbl =
+        find_descendant::<gtk::Label>(&p_widget, |l| l.text().contains("Flagged 14 phrases"))
+            .expect("child transcript markdown should render via reused TranscriptView");
+    let turn_bounds = child_transcript_lbl
+        .compute_bounds(peek_impl.body_box())
+        .expect("child transcript bounds inside peek body");
     assert!(
-        find_descendant::<gtk::Label>(&p_widget, |l| { l.text().contains("Flagged 14 phrases") })
-            .is_some(),
-        "child transcript markdown should render via reused TranscriptView"
+        turn_bounds.x() >= 16.0,
+        "embedded SubagentPeek transcript must keep its 16 px left horizontal rail, got x={}",
+        turn_bounds.x()
+    );
+    assert!(
+        style::css::rules()
+            .contains(".minga-agent-transcript-embedded { padding: 4px 16px 8px 16px; }"),
+        "embedded SubagentPeek transcript must declare 16 px horizontal padding"
     );
 
     // Exercise Sibling, Brief, Inspect, Close, Compose buttons.

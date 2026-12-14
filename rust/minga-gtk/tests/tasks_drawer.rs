@@ -729,6 +729,10 @@ fn child() {
         drawer.widget().accessible_role(),
         gtk::AccessibleRole::Region
     );
+    assert!(
+        drawer.widget().has_css_class("minga-tasks-drawer"),
+        "drawer root widget must carry `.minga-tasks-drawer` so surface background and border rules apply"
+    );
     let mut counts = Vec::new();
     collect_descendants(
         &drawer.widget(),

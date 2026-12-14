@@ -46,6 +46,55 @@ pub mod radius {
 /// The least height of a clickable row: `EmptyStateMetrics.actionPitch`, "every clickable row is at least 24pt tall".
 pub const ROW_PITCH: u32 = 24;
 
+/// Shared measurements and background fills for bottom list drawers (`macos/Sources/Views/EditorChrome/ListDrawerChrome.swift`).
+pub mod list_drawer {
+    use super::{TypeStep, spacing};
+
+    /// `ListDrawerMetrics.headerHeight`: 42 px header band for a 24 px pill with 9 px above and below.
+    pub const HEADER_HEIGHT_PX: u32 = 42;
+    /// `ListDrawerMetrics.headerGap`: 10 px between header items.
+    pub const HEADER_GAP_PX: u32 = spacing::MD + spacing::HAIRLINE;
+    /// `ListDrawerMetrics.sideInset`: 16 px shared horizontal rail for drawer headers and rows.
+    pub const SIDE_INSET_PX: u32 = spacing::XL;
+    /// `ListDrawerMetrics.pillHeight`: 24 px header and action pills.
+    pub const PILL_HEIGHT_PX: u32 = 24;
+    /// `ListDrawerMetrics.pillSide`: 11 px horizontal inner padding inside a pill.
+    pub const PILL_SIDE_PX: u32 = spacing::LG - spacing::PIXEL;
+    /// `ListDrawerMetrics.rowHeight`: 32 px minimum list row height.
+    pub const ROW_HEIGHT_PX: u32 = 32;
+    /// `ListDrawerMetrics.rowGap`: 2 px hairline gap between adjacent rows.
+    pub const ROW_GAP_PX: u32 = spacing::HAIRLINE;
+    /// `ListDrawerMetrics.selectionEdgeWidth`: 3 px flush leading edge stripe.
+    pub const SELECTION_EDGE_WIDTH_PX: u32 = 3;
+    /// `ListDrawerMetrics.iconWidth`: 14 px leading icon column width.
+    pub const ICON_WIDTH_PX: u32 = TypeStep::Title.px();
+    /// `ListDrawerMetrics.chipSide`: 7 px horizontal padding for metadata chips.
+    pub const CHIP_SIDE_PX: u32 = spacing::MD - spacing::PIXEL;
+    /// `ListDrawerMetrics.monoLineHeight`: 18 px line pitch for 12 px monospaced output and diff lines.
+    pub const MONO_LINE_HEIGHT_PX: u32 = 18;
+    /// `ListDrawerMetrics.dividerHitHeight`: 5 px resize hit target over the 1 px top divider.
+    pub const DIVIDER_HIT_HEIGHT_PX: u32 = 5;
+    /// `ListDrawerMetrics.minimumHeight`: 96 px minimum height of a bottom list drawer.
+    pub const MINIMUM_HEIGHT_PX: u32 = 96;
+    /// `ListDrawerMetrics.defaultShare`: 40% default height share of the editor column.
+    pub const DEFAULT_SHARE: f64 = 0.4;
+    /// `ListDrawerMetrics.minimumShare`: 15% minimum resize share.
+    pub const MINIMUM_SHARE: f64 = 0.15;
+    /// `ListDrawerMetrics.maximumShare`: 70% maximum resize share.
+    pub const MAXIMUM_SHARE: f64 = 0.7;
+
+    /// `ListDrawerFill.row`: faint full-width row fill over the drawer surface.
+    pub const FILL_ROW: f64 = 0.035;
+    /// `ListDrawerFill.header`: tinted header band fill over the drawer surface.
+    pub const FILL_HEADER: f64 = 0.045;
+    /// `ListDrawerFill.chip`: rounded header pill and row action pill fill.
+    pub const FILL_CHIP: f64 = 0.08;
+    /// `ListDrawerFill.tint`: attention row tint (`NeedsYou`, `Failed`).
+    pub const FILL_TINT: f64 = 0.12;
+    /// `ListDrawerFill.selected`: selected row highlight opacity.
+    pub const FILL_SELECTED: f64 = 0.45;
+}
+
 /// A named chrome text size, from `Typography.Step`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeStep {
@@ -191,5 +240,65 @@ mod tests {
         let empty = block(swift, "public enum EmptyStateMetrics", "");
         let line = format!("static let actionPitch: CGFloat = {ROW_PITCH}\n");
         assert!(empty.contains(&line), "EmptyStateMetrics has no `{line}`");
+    }
+
+    #[test]
+    fn values_match_list_drawer_chrome_swift() {
+        let swift =
+            include_str!("../../../../macos/Sources/Views/EditorChrome/ListDrawerChrome.swift");
+
+        let fill = block(swift, "enum ListDrawerFill", "");
+        for (name, val) in [
+            ("row", list_drawer::FILL_ROW),
+            ("header", list_drawer::FILL_HEADER),
+            ("chip", list_drawer::FILL_CHIP),
+            ("tint", list_drawer::FILL_TINT),
+            ("selected", list_drawer::FILL_SELECTED),
+        ] {
+            let line = format!("static let {name} = {val}\n");
+            assert!(fill.contains(&line), "ListDrawerFill has no `{line}`");
+        }
+
+        let metrics = block(swift, "enum ListDrawerMetrics", "");
+        for line in [
+            format!(
+                "static let headerHeight: CGFloat = {}\n",
+                list_drawer::HEADER_HEIGHT_PX
+            ),
+            format!(
+                "static let rowHeight: CGFloat = {}\n",
+                list_drawer::ROW_HEIGHT_PX
+            ),
+            format!(
+                "static let selectionEdgeWidth: CGFloat = {}\n",
+                list_drawer::SELECTION_EDGE_WIDTH_PX
+            ),
+            format!(
+                "static let monoLineHeight: CGFloat = {}\n",
+                list_drawer::MONO_LINE_HEIGHT_PX
+            ),
+            format!(
+                "static let dividerHitHeight: CGFloat = {}\n",
+                list_drawer::DIVIDER_HIT_HEIGHT_PX
+            ),
+            format!(
+                "static let minimumHeight: CGFloat = {}\n",
+                list_drawer::MINIMUM_HEIGHT_PX
+            ),
+            format!(
+                "static let defaultShare: CGFloat = {}\n",
+                list_drawer::DEFAULT_SHARE
+            ),
+            format!(
+                "static let minimumShare: CGFloat = {}\n",
+                list_drawer::MINIMUM_SHARE
+            ),
+            format!(
+                "static let maximumShare: CGFloat = {}\n",
+                list_drawer::MAXIMUM_SHARE
+            ),
+        ] {
+            assert!(metrics.contains(&line), "ListDrawerMetrics has no `{line}`");
+        }
     }
 }

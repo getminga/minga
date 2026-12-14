@@ -32,7 +32,7 @@ const FLAG_SENDING: u8 = 0x08;
 const FLAG_HAS_RESULT: u8 = 0x10;
 
 const DETAIL_MIN_HEIGHT_PX: i32 = 44;
-const DETAIL_MAX_HEIGHT_PX: i32 = 180;
+const DETAIL_MAX_HEIGHT_PX: i32 = 120;
 const DRAFT_MAX_HEIGHT_PX: i32 = 80;
 const DRAFT_LINE_PAD_PX: i32 = 8;
 
@@ -312,9 +312,10 @@ impl SubagentDraftView {
 
 impl SubagentPeekSurface {
     pub fn new(sink: IntentSink) -> SubagentPeekSurface {
+        let side_rail = metrics::spacing::XL as i32;
         let body_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::MD as i32)
+            .spacing(metrics::spacing::SM as i32)
             .hexpand(true)
             .vexpand(true)
             .css_classes(["minga-subagent-peek"])
@@ -324,15 +325,24 @@ impl SubagentPeekSurface {
         let header_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::SM as i32)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
             .hexpand(true)
             .build();
         body_box.append(&header_box);
 
-        body_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let top_sep = gtk::Separator::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
+            .build();
+        body_box.append(&top_sep);
 
         let brief_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::XS as i32)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
             .hexpand(true)
             .build();
         body_box.append(&brief_box);
@@ -345,7 +355,7 @@ impl SubagentPeekSurface {
         let so_far_lbl = gtk::Label::builder()
             .label("So far")
             .xalign(0.0)
-            .css_classes(["minga-text-body", "minga-semibold"])
+            .css_classes(["minga-text-emphasis", "minga-semibold"])
             .build();
         let so_far_content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -357,6 +367,8 @@ impl SubagentPeekSurface {
         let so_far_btn = gtk::Button::builder()
             .child(&so_far_content)
             .halign(gtk::Align::Start)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
             .focus_on_click(false)
             .can_focus(false)
             .css_classes(["minga-subagent-section-btn"])
@@ -385,6 +397,8 @@ impl SubagentPeekSurface {
         let result_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(metrics::spacing::SM as i32)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
             .hexpand(true)
             .visible(false)
             .build();
@@ -392,7 +406,9 @@ impl SubagentPeekSurface {
 
         let composer_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::XS as i32)
+            .spacing(metrics::spacing::SM as i32)
+            .margin_start(side_rail)
+            .margin_end(side_rail)
             .hexpand(true)
             .css_classes(["minga-subagent-composer"])
             .build();
@@ -630,7 +646,7 @@ impl SubagentPeekSurface {
             .xalign(0.0)
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
-            .css_classes(["minga-text-small", "minga-muted"])
+            .css_classes(["minga-text-body", "minga-muted"])
             .build();
         let title_lbl = gtk::Label::builder()
             .label(title_text.as_ref())
@@ -649,10 +665,14 @@ impl SubagentPeekSurface {
             .focus_on_click(false)
             .can_focus(false)
             .valign(gtk::Align::Start)
-            .css_classes(["minga-subagent-close-btn"])
+            .css_classes(if inspecting {
+                vec!["minga-subagent-close-btn", "minga-subagent-close-pill"]
+            } else {
+                vec!["minga-subagent-close-btn", "minga-subagent-close-circle"]
+            })
             .build();
         if inspecting {
-            close_btn.set_child(Some(&build_hint_pair("q", "Close")));
+            close_btn.set_child(Some(&build_close_pill_content()));
         } else {
             close_btn.set_child(Some(&build_queue_icon(
                 QueueIcon::Xmark,
@@ -688,7 +708,7 @@ impl SubagentPeekSurface {
             let status_lbl = gtk::Label::builder()
                 .label(format!("{} \u{00b7} {elapsed}", state.token().word))
                 .single_line_mode(true)
-                .css_classes(["minga-text-small", "minga-muted"])
+                .css_classes(["minga-text-body", "minga-muted"])
                 .build();
             status_row.append(&status_lbl);
         }
@@ -714,7 +734,7 @@ impl SubagentPeekSurface {
             .build();
         let strip_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(metrics::spacing::SM as i32)
+            .spacing(metrics::spacing::XS as i32)
             .build();
         for sib in &pane.siblings {
             let is_current = sib.token == pane.token;
@@ -767,7 +787,7 @@ impl SubagentPeekSurface {
             .label(format!("{} of {}", pane.index, pane.siblings.len()))
             .single_line_mode(true)
             .valign(gtk::Align::Center)
-            .css_classes(["minga-text-small", "minga-muted"])
+            .css_classes(["minga-text-body", "minga-muted"])
             .build();
         sibling_row.append(&count_lbl);
         self.header_box.append(&sibling_row);
@@ -783,7 +803,7 @@ impl SubagentPeekSurface {
         let brief_lbl = gtk::Label::builder()
             .label("Brief")
             .single_line_mode(true)
-            .css_classes(["minga-text-body", "minga-semibold"])
+            .css_classes(["minga-text-emphasis", "minga-semibold"])
             .build();
         brief_content.append(&brief_lbl);
         if inspecting {
@@ -791,9 +811,9 @@ impl SubagentPeekSurface {
                 .label("za")
                 .single_line_mode(true)
                 .css_classes([
-                    "minga-text-small",
+                    "minga-text-body",
                     "monospace",
-                    "minga-semibold",
+                    "minga-medium",
                     "minga-subagent-accent-ink",
                 ])
                 .build();
@@ -827,7 +847,6 @@ impl SubagentPeekSurface {
         self.brief_box.append(&brief_btn);
         if flags.brief_open {
             let brief_scroller = build_detail_scroller(&checked_text(&pane.brief), false);
-            brief_scroller.set_margin_start(metrics::spacing::XL as i32);
             self.brief_box.append(&brief_scroller);
         }
 
@@ -840,7 +859,7 @@ impl SubagentPeekSurface {
                 .label("Result")
                 .xalign(0.0)
                 .accessible_role(gtk::AccessibleRole::Heading)
-                .css_classes(["minga-text-body", "minga-semibold"])
+                .css_classes(["minga-text-emphasis", "minga-semibold"])
                 .build();
             self.result_box.append(&res_heading);
             let card = gtk::Box::builder()
@@ -848,7 +867,6 @@ impl SubagentPeekSurface {
                 .hexpand(true)
                 .css_classes(["minga-subagent-result-card"])
                 .build();
-            card.set_margin_start(metrics::spacing::XL as i32);
             card.append(&build_detail_scroller(&checked_text(&pane.result), true));
             self.result_box.append(&card);
             self.result_box.set_visible(true);
@@ -883,7 +901,7 @@ impl SubagentPeekSurface {
                 .xalign(0.0)
                 .wrap(true)
                 .wrap_mode(pango::WrapMode::WordChar)
-                .css_classes(["minga-text-small", "minga-subagent-secondary"])
+                .css_classes(["minga-text-body", "minga-subagent-secondary"])
                 .build();
             self.composer_box.append(&notice_lbl);
         }
@@ -892,7 +910,7 @@ impl SubagentPeekSurface {
             let lbl = gtk::Label::builder()
                 .label("Message this subagent")
                 .xalign(0.0)
-                .css_classes(["minga-text-small", "minga-semibold"])
+                .css_classes(["minga-text-emphasis", "minga-medium"])
                 .build();
             self.composer_box.append(&lbl);
         } else {
@@ -905,14 +923,19 @@ impl SubagentPeekSurface {
                 let key_lbl = gtk::Label::builder()
                     .label("i")
                     .single_line_mode(true)
-                    .css_classes(["minga-text-small", "monospace", "minga-subagent-accent-ink"])
+                    .css_classes([
+                        "minga-text-body",
+                        "monospace",
+                        "minga-semibold",
+                        "minga-subagent-accent-ink",
+                    ])
                     .build();
                 trigger_box.append(&key_lbl);
             }
             let text_lbl = gtk::Label::builder()
                 .label("Message this subagent")
                 .single_line_mode(true)
-                .css_classes(["minga-text-small", "minga-semibold"])
+                .css_classes(["minga-text-emphasis", "minga-medium"])
                 .build();
             trigger_box.append(&text_lbl);
 
@@ -992,7 +1015,7 @@ impl SubagentPeekSurface {
             let sending_lbl = gtk::Label::builder()
                 .label("Sending\u{2026}")
                 .xalign(0.0)
-                .css_classes(["minga-text-small", "minga-muted"])
+                .css_classes(["minga-text-body", "minga-muted"])
                 .build();
             self.composer_box.append(&sending_lbl);
         } else if flags.editing {
@@ -1055,6 +1078,32 @@ impl Surface for SubagentPeekSurface {
     }
 }
 
+fn build_close_pill_content() -> gtk::Box {
+    let pair = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(metrics::spacing::XS as i32)
+        .valign(gtk::Align::Center)
+        .build();
+    let key_lbl = gtk::Label::builder()
+        .label("q")
+        .single_line_mode(true)
+        .css_classes([
+            "minga-text-body",
+            "monospace",
+            "minga-semibold",
+            "minga-subagent-accent-ink",
+        ])
+        .build();
+    let text_lbl = gtk::Label::builder()
+        .label("Close")
+        .single_line_mode(true)
+        .css_classes(["minga-text-body", "minga-medium"])
+        .build();
+    pair.append(&key_lbl);
+    pair.append(&text_lbl);
+    pair
+}
+
 fn build_hint_pair(key: &str, label: &str) -> gtk::Box {
     let pair = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1065,7 +1114,7 @@ fn build_hint_pair(key: &str, label: &str) -> gtk::Box {
         .label(key)
         .single_line_mode(true)
         .css_classes([
-            "minga-text-small",
+            "minga-text-body",
             "monospace",
             "minga-semibold",
             "minga-subagent-accent-ink",
@@ -1076,7 +1125,7 @@ fn build_hint_pair(key: &str, label: &str) -> gtk::Box {
         let text_lbl = gtk::Label::builder()
             .label(label)
             .single_line_mode(true)
-            .css_classes(["minga-text-small", "minga-muted"])
+            .css_classes(["minga-text-body", "minga-muted"])
             .build();
         pair.append(&text_lbl);
     }
@@ -1084,11 +1133,6 @@ fn build_hint_pair(key: &str, label: &str) -> gtk::Box {
 }
 
 fn build_detail_scroller(text: &str, padded: bool) -> gtk::ScrolledWindow {
-    let classes = if padded {
-        ["minga-text-emphasis", "minga-subagent-result-text"]
-    } else {
-        ["minga-text-small", "minga-subagent-secondary"]
-    };
     let lbl = gtk::Label::builder()
         .label(text)
         .xalign(0.0)
@@ -1097,15 +1141,14 @@ fn build_detail_scroller(text: &str, padded: bool) -> gtk::ScrolledWindow {
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
         .selectable(true)
-        .css_classes(classes)
+        .css_classes(["minga-text-emphasis", "minga-subagent-secondary"])
         .build();
     if padded {
-        let h_pad = (metrics::spacing::LG + metrics::spacing::HAIRLINE) as i32;
-        let v_pad = metrics::spacing::MD as i32;
-        lbl.set_margin_top(v_pad);
-        lbl.set_margin_bottom(v_pad);
-        lbl.set_margin_start(h_pad);
-        lbl.set_margin_end(h_pad);
+        let pad = metrics::spacing::MD as i32;
+        lbl.set_margin_top(pad);
+        lbl.set_margin_bottom(pad);
+        lbl.set_margin_start(pad);
+        lbl.set_margin_end(pad);
     }
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1121,7 +1164,7 @@ fn build_detail_scroller(text: &str, padded: bool) -> gtk::ScrolledWindow {
 fn draft_font_desc() -> pango::FontDescription {
     let mut desc = pango::FontDescription::new();
     desc.set_family("monospace");
-    desc.set_absolute_size(f64::from(metrics::TypeStep::Body.px()) * f64::from(pango::SCALE));
+    desc.set_absolute_size(f64::from(metrics::TypeStep::Emphasis.px()) * f64::from(pango::SCALE));
     desc
 }
 

@@ -63,6 +63,22 @@ pub fn mode_display_name(vim_mode: u8) -> &'static str {
     }
 }
 
+/// Replaces macOS `⌘` chords in BEAM-authored composer hints with the terminal/Linux bindings they alias (`docs/design/linux.md`).
+pub fn linux_hint_keys(keys: &str, vim_mode: u8) -> Option<Cow<'_, str>> {
+    if !keys.contains('\u{2318}') {
+        return Some(Cow::Borrowed(keys));
+    }
+    match keys {
+        "\u{2318}." => match vim_mode {
+            1 => Some(Cow::Borrowed("\u{2303}C")),
+            0 => Some(Cow::Borrowed("SPC a s")),
+            _ => None,
+        },
+        "\u{2318}\u{21a9}" => Some(Cow::Borrowed("esc \u{21a9}")),
+        _ => None,
+    }
+}
+
 /// Whether `vim_mode` is insert mode (`vim_mode == 1`).
 pub fn is_insert_mode(vim_mode: u8) -> bool {
     vim_mode == 1
@@ -674,7 +690,7 @@ struct SharedState {
     pill_text: String,
     menu_signature: (Vec<ThinkingOption>, Vec<u8>),
     hover_signature: HoverSignature,
-    hints_signature: (bool, Vec<ComposerHint>),
+    hints_signature: (bool, u8, Vec<ComposerHint>),
     hover_timer: Option<gtk::glib::SourceId>,
 }
 
@@ -957,7 +973,7 @@ impl AgentComposer {
             pill_text: "Agent".to_string(),
             menu_signature: (Vec::new(), Vec::new()),
             hover_signature: HoverSignature::default(),
-            hints_signature: (false, Vec::new()),
+            hints_signature: (false, 0, Vec::new()),
             hover_timer: None,
         }));
 
@@ -1546,10 +1562,18 @@ impl AgentComposer {
         }
 
         // Composer hints (shown ONLY while chat.input_focused)
-        let hints_sig = (chat.input_focused, chat.composer_hints.clone());
+        let hints_sig = (
+            chat.input_focused,
+            chat.prompt.vim_mode,
+            chat.composer_hints.clone(),
+        );
         let hints_changed = self.state.borrow().hints_signature != hints_sig;
         if hints_changed {
-            self.rebuild_hints(chat.input_focused, &chat.composer_hints);
+            self.rebuild_hints(
+                chat.input_focused,
+                chat.prompt.vim_mode,
+                &chat.composer_hints,
+            );
             self.state.borrow_mut().hints_signature = hints_sig;
         }
     }
@@ -1714,14 +1738,17 @@ impl AgentComposer {
         self.model_hover_box.append(&footer);
     }
 
-    fn rebuild_hints(&self, input_focused: bool, hints: &[ComposerHint]) {
+    fn rebuild_hints(&self, input_focused: bool, vim_mode: u8, hints: &[ComposerHint]) {
         clear_box(&self.hints_box);
         if !input_focused || hints.is_empty() {
             self.hints_box.set_visible(false);
             return;
         }
         for hint in hints {
-            let keys = checked_text(&hint.keys);
+            let raw_keys = checked_text(&hint.keys);
+            let Some(keys) = linux_hint_keys(raw_keys.as_ref(), vim_mode) else {
+                continue;
+            };
             let action = checked_text(&hint.action);
             if keys.is_empty() && action.is_empty() {
                 continue;
@@ -2111,5 +2138,21 @@ mod tests {
         assert_eq!(mode_display_name(99), "NORMAL");
         assert!(is_insert_mode(1));
         assert!(!is_insert_mode(0));
+    }
+
+    #[test]
+    fn linux_hint_keys_replaces_macos_command_chords() {
+        assert_eq!(linux_hint_keys("\u{2318}.", 0).as_deref(), Some("SPC a s"));
+        assert_eq!(
+            linux_hint_keys("\u{2318}.", 1).as_deref(),
+            Some("\u{2303}C")
+        );
+        assert_eq!(linux_hint_keys("\u{2318}.", 2), None);
+        assert_eq!(
+            linux_hint_keys("\u{2318}\u{21a9}", 1).as_deref(),
+            Some("esc \u{21a9}")
+        );
+        assert_eq!(linux_hint_keys("\u{21a9}", 1).as_deref(), Some("\u{21a9}"));
+        assert_eq!(linux_hint_keys("\u{2318}S", 0), None);
     }
 }
