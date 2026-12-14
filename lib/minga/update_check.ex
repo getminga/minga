@@ -187,7 +187,11 @@ defmodule Minga.UpdateCheck do
   @doc """
   Returns `true` when the cache is missing `last_checked_at` or its TTL has elapsed.
   """
-  @spec stale?(cache(), integer(), pos_integer()) :: boolean()
+  @spec stale?(
+          %{:last_checked_at => integer() | nil, optional(term()) => term()},
+          integer(),
+          pos_integer()
+        ) :: boolean()
   def stale?(%{last_checked_at: nil}, _now_seconds, _interval_seconds), do: true
 
   def stale?(%{last_checked_at: checked_at}, now_seconds, interval_seconds)
