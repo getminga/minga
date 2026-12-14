@@ -6,7 +6,7 @@ defmodule MingaAgent.Session.SendNowNativeTest do
 
   test "send_queued_input_now interrupts an active Native turn, keeps Stopped before the new turn, and preserves queued siblings",
        context do
-    session = start_session(context, tool_call?: false, hold_transport: 1)
+    session = start_session(context, tool_call?: false, hold_transport: [1, 2])
     id = Session.session_id(session)
 
     assert :ok = Session.send_prompt(session, "First request")
@@ -19,6 +19,7 @@ defmodule MingaAgent.Session.SendNowNativeTest do
 
     assert :ok = Session.send_queued_input_now(session, id, {2, 1})
     assert_receive {:transport_request, 2, second_messages, _opts}
+    assert_receive {:transport_held, 2, transport_2}
 
     assert_receive {:agent_event, ^session, {:continue_target_changed, {^id, _stopped_req}}}
     assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
@@ -37,6 +38,8 @@ defmodule MingaAgent.Session.SendNowNativeTest do
              msg.role == :user and
                Enum.any?(msg.content, &(Map.get(&1, :text) == "Send immediately"))
            end)
+
+    send(transport_2, :release_transport)
 
     # Request 2 finishes and immediately triggers request 3 for the remaining queued siblings.
     assert_receive {:agent_event, ^session, {:resumable_boundary, _boundary}}
