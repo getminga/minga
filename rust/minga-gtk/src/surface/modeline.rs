@@ -16,8 +16,25 @@ use minga_wire::hand::gui_status_bar::{GuiStatusBar, MODELINE_FORMAT_3, MODELINE
 use minga_wire::outbound::{GuiAction, SemanticActivation};
 
 use super::{IntentSink, Presented, Surface, SurfaceKind};
-use crate::style::metrics::{TypeStep, spacing};
-use crate::style::{self};
+use crate::editor::theme::rgb24;
+use crate::style::metrics::{TypeStep, radius, spacing};
+use crate::style::{self, Rgb, RoleColors};
+
+/// `gui_theme` slot IDs for the modeline (`docs/GUI_PROTOCOL.md`, "Theme Color Slots";
+/// `macos/Packages/MingaProtocol/Sources/MingaProtocol/GUIColorSlots.swift:42-51`;
+/// `macos/Sources/Views/Shared/ThemeColors.swift:285-294`).
+pub mod slot {
+    pub const MODELINE_BAR_BG: u8 = 0x30;
+    pub const MODELINE_BAR_FG: u8 = 0x31;
+    pub const MODELINE_INFO_BG: u8 = 0x32;
+    pub const MODELINE_INFO_FG: u8 = 0x33;
+    pub const MODE_NORMAL_BG: u8 = 0x34;
+    pub const MODE_NORMAL_FG: u8 = 0x35;
+    pub const MODE_INSERT_BG: u8 = 0x36;
+    pub const MODE_INSERT_FG: u8 = 0x37;
+    pub const MODE_VISUAL_BG: u8 = 0x38;
+    pub const MODE_VISUAL_FG: u8 = 0x39;
+}
 
 /// Side of the square box a state mark or icon sits in (`ModelineSegmentView.markSize`, 12 px).
 const MARK_SIZE: f64 = TypeStep::Body.px() as f64;
@@ -789,52 +806,129 @@ fn role_class(role: ColorRole) -> String {
     format!("minga-role-{}", role.id())
 }
 
-fn mode_class(mode: u8) -> &'static str {
-    match mode {
-        1 => "minga-mode-insert",
-        2 => "minga-mode-visual",
-        3 | 4 => "minga-mode-command",
-        5 => "minga-mode-search",
-        6 => "minga-mode-replace",
-        _ => "minga-mode-normal",
+/// Resolves `(bg, fg)` for the mode pill from `gui_theme` slots and `gui_status_bar` mode,
+/// matching `ModelineSegmentView.modeColors` (`macos/Sources/Views/EditorChrome/ModelineSegmentView.swift:282-290`)
+/// and `ThemeColors.applySlot` (`macos/Sources/Views/Shared/ThemeColors.swift:285-294`).
+///
+/// Normal (`0`), Insert (`1`), and Visual (`2`) read their dedicated mode slots (`0x34..=0x39`);
+/// Command (`3`), OperatorPending (`4`), Search (`5`), Replace (`6`), and any unknown mode read
+/// `modeline_info_bg` / `modeline_info_fg` (`0x32..=0x33`). Missing slots fall back to
+/// `modeline_bar_bg` / `modeline_bar_fg` (`0x30..=0x31`), then the default role colours.
+pub fn resolve_mode_colors(mode: u8, theme: Option<&Theme>) -> (Rgb, Rgb) {
+    let (bg_slot, fg_slot) = match mode {
+        0 => (slot::MODE_NORMAL_BG, slot::MODE_NORMAL_FG),
+        1 => (slot::MODE_INSERT_BG, slot::MODE_INSERT_FG),
+        2 => (slot::MODE_VISUAL_BG, slot::MODE_VISUAL_FG),
+        _ => (slot::MODELINE_INFO_BG, slot::MODELINE_INFO_FG),
+    };
+    let defaults = RoleColors::default();
+    let fallback_bg = theme
+        .and_then(|t| t.color(slot::MODELINE_BAR_BG))
+        .map(rgb24)
+        .unwrap_or_else(|| defaults.get(ColorRole::Focus));
+    let fallback_fg = theme
+        .and_then(|t| t.color(slot::MODELINE_BAR_FG))
+        .map(rgb24)
+        .unwrap_or_else(|| defaults.get(ColorRole::SurfaceBar));
+
+    let bg = theme
+        .and_then(|t| t.color(bg_slot))
+        .map(rgb24)
+        .unwrap_or(fallback_bg);
+    let fg = theme
+        .and_then(|t| t.color(fg_slot))
+        .map(rgb24)
+        .unwrap_or(fallback_fg);
+    (bg, fg)
+}
+
+/// How a non-mode segment's foreground colour is resolved, matching
+/// `ModelineSegmentView.foreground` (`macos/Sources/Views/EditorChrome/ModelineSegmentView.swift:276-280`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentForeground {
+    /// A state segment draws in its state's design-token colour role (`theme.stateColor(state)`).
+    Role(ColorRole),
+    /// Other segments draw in the exact 24-bit RGB colour the BEAM sent (`color(segment.fgColor)`).
+    BeamRgb(Rgb),
+}
+
+/// Resolves a non-mode segment's foreground colour strictly from its state or BEAM-sent RGB.
+pub fn resolve_segment_foreground(segment: &Segment) -> SegmentForeground {
+    if let Some(state) = segment.state {
+        SegmentForeground::Role(state.token().role)
+    } else {
+        SegmentForeground::BeamRgb(rgb24(segment.fg))
     }
 }
 
-/// Resolves the segment's semantic colour role (`state`, known `kind`, or matching slot in `theme`).
-fn resolve_segment_role(segment: &Segment, theme: Option<&Theme>) -> Option<ColorRole> {
-    if let Some(state) = segment.state {
-        return Some(state.token().role);
+fn apply_fg_attr(label: &gtk::Label, text: &str, fg: Rgb) {
+    if text.is_empty() {
+        return;
     }
-    match segment.kind.as_str() {
-        "needs_you" => return Some(ColorRole::NeedsYou),
-        "change" => return Some(ColorRole::Minga),
-        "errors" | "problem" => return Some(ColorRole::Failure),
-        "warnings" => return Some(ColorRole::Warning),
-        "mcp" if segment.drop == 0 => return Some(ColorRole::Warning),
-        "plan_limit" => {
-            return Some(if segment.is_bold() {
-                ColorRole::Failure
-            } else {
-                ColorRole::Warning
-            });
+    let attrs = pango::AttrList::new();
+    let mut color = pango::AttrColor::new_foreground(
+        u16::from(fg.0) * 257,
+        u16::from(fg.1) * 257,
+        u16::from(fg.2) * 257,
+    );
+    color.set_start_index(0);
+    color.set_end_index(text.len() as u32);
+    attrs.insert(color);
+    label.set_attributes(Some(&attrs));
+}
+
+fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+/// Builds the mode pill (`ModelineSegmentView.modePill`, `ModelineSegmentView.swift:233-245`)
+/// with a Cairo rounded-rect background and Pango-coloured label from `resolve_mode_colors`.
+fn build_mode_pill(text: &str, bg: Rgb, fg: Rgb) -> gtk::Widget {
+    let pill = gtk::Overlay::builder()
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .hexpand(false)
+        .vexpand(false)
+        .css_classes(["minga-mode-pill"])
+        .build();
+
+    let bg_area = gtk::DrawingArea::builder()
+        .can_target(false)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    bg_area.set_draw_func(move |_widget, cr, width, height| {
+        let w = f64::from(width);
+        let h = f64::from(height);
+        if w <= 0.0 || h <= 0.0 {
+            return;
         }
-        "parser" => {
-            return Some(if segment.drop == 0 {
-                ColorRole::Failure
-            } else {
-                ColorRole::Warning
-            });
-        }
-        _ => {}
-    }
-    if let Some(theme) = theme {
-        for role in ColorRole::ALL {
-            if theme.color(role.slot()) == Some(segment.fg) {
-                return Some(role);
-            }
-        }
-    }
-    None
+        let r = f64::from(radius::SM).min(w / 2.0).min(h / 2.0);
+        rounded_rect_path(cr, 0.0, 0.0, w, h, r);
+        cr.set_source_rgba(
+            f64::from(bg.0) / 255.0,
+            f64::from(bg.1) / 255.0,
+            f64::from(bg.2) / 255.0,
+            1.0,
+        );
+        let _ = cr.fill();
+    });
+
+    let label = gtk::Label::builder()
+        .label(text)
+        .single_line_mode(true)
+        .css_classes(["minga-mode-pill-label"])
+        .build();
+    apply_fg_attr(&label, text, fg);
+
+    pill.set_child(Some(&bg_area));
+    pill.add_overlay(&label);
+    pill.set_measure_overlay(&label, true);
+    pill.upcast()
 }
 
 /// Builds a 12x12 `DrawingArea` for a `SpineState` mark (`docs/design/marks.md`; `ModelineSegmentView.swift` lines 310-350).
@@ -924,6 +1018,14 @@ fn build_state_mark(state: SpineState) -> gtk::DrawingArea {
 
 /// Builds a 12x12 `DrawingArea` for a `SegmentIcon` (or 14x14 for compact review button icons).
 fn build_icon_area(draw_fn: impl Fn(&cairo::Context) + 'static, box_px: i32) -> gtk::DrawingArea {
+    build_icon_area_with_color(draw_fn, box_px, None)
+}
+
+fn build_icon_area_with_color(
+    draw_fn: impl Fn(&cairo::Context) + 'static,
+    box_px: i32,
+    fixed_rgb: Option<Rgb>,
+) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(box_px)
         .content_height(box_px)
@@ -932,12 +1034,20 @@ fn build_icon_area(draw_fn: impl Fn(&cairo::Context) + 'static, box_px: i32) -> 
         .build();
     area.set_draw_func(move |widget, cr, width, height| {
         let rgba = widget.color();
-        cr.set_source_rgba(
-            f64::from(rgba.red()),
-            f64::from(rgba.green()),
-            f64::from(rgba.blue()),
-            f64::from(rgba.alpha()),
-        );
+        match fixed_rgb {
+            Some(rgb) => cr.set_source_rgba(
+                f64::from(rgb.0) / 255.0,
+                f64::from(rgb.1) / 255.0,
+                f64::from(rgb.2) / 255.0,
+                f64::from(rgba.alpha()),
+            ),
+            None => cr.set_source_rgba(
+                f64::from(rgba.red()),
+                f64::from(rgba.green()),
+                f64::from(rgba.blue()),
+                f64::from(rgba.alpha()),
+            ),
+        }
         let _ = cr.save();
         cr.scale(f64::from(width) / 16.0, f64::from(height) / 16.0);
         draw_fn(cr);
@@ -1403,30 +1513,43 @@ impl ModelineInner {
         theme: Option<&Theme>,
     ) -> gtk::Widget {
         let inner: gtk::Widget = if segment.kind == "mode" {
-            let pill = gtk::Label::builder()
-                .label(&segment.text)
-                .single_line_mode(true)
-                .valign(gtk::Align::Center)
-                .css_classes(["minga-mode-pill", mode_class(mode)])
-                .build();
-            pill.upcast()
+            let (bg, fg) = resolve_mode_colors(mode, theme);
+            build_mode_pill(&segment.text, bg, fg)
         } else {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, spacing::SM as i32);
             row.set_valign(gtk::Align::Center);
-            let seg_role = resolve_segment_role(segment, theme);
-            let fg_class = seg_role.map_or_else(|| "minga-modeline-fg".to_string(), role_class);
+            let fg = resolve_segment_foreground(segment);
 
             if let Some(state) = segment.state {
                 let mark = build_state_mark(state);
                 mark.add_css_class(&role_class(state.token().role));
                 row.append(&mark);
             } else if let Some(icon) = SegmentIcon::from_name(&segment.icon) {
-                let icon_area =
-                    build_icon_area(move |cr| draw_segment_icon(cr, icon), MARK_SIZE as i32);
-                match icon_color_kind(icon) {
-                    IconColorKind::Role(role) => icon_area.add_css_class(&role_class(role)),
-                    IconColorKind::InheritSegment => icon_area.add_css_class(&fg_class),
-                }
+                let icon_area = match icon_color_kind(icon) {
+                    IconColorKind::Role(role) => {
+                        let area = build_icon_area(
+                            move |cr| draw_segment_icon(cr, icon),
+                            MARK_SIZE as i32,
+                        );
+                        area.add_css_class(&role_class(role));
+                        area
+                    }
+                    IconColorKind::InheritSegment => match fg {
+                        SegmentForeground::Role(role) => {
+                            let area = build_icon_area(
+                                move |cr| draw_segment_icon(cr, icon),
+                                MARK_SIZE as i32,
+                            );
+                            area.add_css_class(&role_class(role));
+                            area
+                        }
+                        SegmentForeground::BeamRgb(rgb) => build_icon_area_with_color(
+                            move |cr| draw_segment_icon(cr, icon),
+                            MARK_SIZE as i32,
+                            Some(rgb),
+                        ),
+                    },
+                };
                 row.append(&icon_area);
             }
 
@@ -1451,7 +1574,10 @@ impl ModelineInner {
                 if segment.is_italic() {
                     word_label.add_css_class("minga-italic");
                 }
-                word_label.add_css_class(&fg_class);
+                match fg {
+                    SegmentForeground::Role(role) => word_label.add_css_class(&role_class(role)),
+                    SegmentForeground::BeamRgb(rgb) => apply_fg_attr(&word_label, words, rgb),
+                }
                 row.append(&word_label);
             }
 
@@ -2471,5 +2597,154 @@ mod tests {
         let chrome3 = staged3.unwrap().chrome;
         assert_eq!(chrome3.status_bar(), None);
         assert_eq!(chrome3.search_state(), None);
+    }
+
+    fn theme_with_modeline_slots(
+        bar: (u32, u32),
+        info: (u32, u32),
+        normal: (u32, u32),
+        insert: (u32, u32),
+        visual: (u32, u32),
+    ) -> Theme {
+        use minga_reference::build::theme_slots;
+        use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
+
+        let mut slots = theme_slots(1);
+        let overrides = [
+            (slot::MODELINE_BAR_BG, bar.0),
+            (slot::MODELINE_BAR_FG, bar.1),
+            (slot::MODELINE_INFO_BG, info.0),
+            (slot::MODELINE_INFO_FG, info.1),
+            (slot::MODE_NORMAL_BG, normal.0),
+            (slot::MODE_NORMAL_FG, normal.1),
+            (slot::MODE_INSERT_BG, insert.0),
+            (slot::MODE_INSERT_FG, insert.1),
+            (slot::MODE_VISUAL_BG, visual.0),
+            (slot::MODE_VISUAL_FG, visual.1),
+        ];
+        for (id, rgb) in overrides {
+            if let Some(entry) = slots.iter_mut().find(|s| s.slot_id == id) {
+                entry.r = (rgb >> 16) as u8;
+                entry.g = (rgb >> 8) as u8;
+                entry.b = rgb as u8;
+            } else {
+                slots.push(ThemeSlot {
+                    slot_id: id,
+                    r: (rgb >> 16) as u8,
+                    g: (rgb >> 8) as u8,
+                    b: rgb as u8,
+                });
+            }
+        }
+        let kf = ReferenceFrame::committed(
+            1,
+            1,
+            0,
+            vec![
+                Command::GuiTheme(GuiTheme { slots }),
+                full_window(&text_window(1, 1, StoreMode::Resident, &["hi"])),
+            ],
+        );
+        let minga_reference::FrameEnd::Commit(commit) = kf.end() else {
+            panic!()
+        };
+        let mut model = Model::new();
+        let status = model.apply(&minga_model::Frame {
+            begin: kf.begin(),
+            commands: kf.commands(),
+            end: FrameEnd::Commit(commit),
+        });
+        assert!(matches!(status, Some(Status::Applied(_))));
+        model.committed().theme().clone()
+    }
+
+    #[test]
+    fn mode_colors_match_macos_slot_resolution_for_all_bundled_themes_and_all_modes() {
+        let bundled = [
+            (
+                "astrodark",
+                (0x11_13_17, 0xAD_B0_BB),
+                (0x3A_3E_47, 0xAD_B0_BB),
+                (0x50_A4_E9, 0x1A_1D_23),
+                (0x75_AD_47, 0x1A_1D_23),
+                (0x5E_B7_FF, 0x1A_1D_23),
+            ),
+            (
+                "catppuccin_frappe",
+                (0x29_2C_3C, 0xC6_D0_F5),
+                (0x83_8B_A7, 0xC6_D0_F5),
+                (0x8C_AA_EE, 0x30_34_46),
+                (0xA6_D1_89, 0x30_34_46),
+                (0x8C_AA_EE, 0x30_34_46),
+            ),
+            (
+                "catppuccin_latte",
+                (0xE6_E9_EF, 0x4C_4F_69),
+                (0x8C_8F_A1, 0x4C_4F_69),
+                (0x16_50_C0, 0xEF_F1_F5),
+                (0x40_A0_2B, 0xEF_F1_F5),
+                (0x1E_66_F5, 0xEF_F1_F5),
+            ),
+            (
+                "custom_distinct",
+                (0x10_11_12, 0xE0_E1_E2),
+                (0x21_22_23, 0xD1_D2_D3),
+                (0x31_32_33, 0xC1_C2_C3),
+                (0x41_42_43, 0xB1_B2_B3),
+                (0x51_52_53, 0xA1_A2_A3),
+            ),
+        ];
+
+        for (name, bar, info, normal, insert, visual) in bundled {
+            let theme = theme_with_modeline_slots(bar, info, normal, insert, visual);
+            assert_eq!(
+                resolve_mode_colors(0, Some(&theme)),
+                (rgb24(normal.0), rgb24(normal.1)),
+                "{name} normal"
+            );
+            assert_eq!(
+                resolve_mode_colors(1, Some(&theme)),
+                (rgb24(insert.0), rgb24(insert.1)),
+                "{name} insert"
+            );
+            assert_eq!(
+                resolve_mode_colors(2, Some(&theme)),
+                (rgb24(visual.0), rgb24(visual.1)),
+                "{name} visual"
+            );
+            // command (3), operator_pending (4), search (5), replace (6), unknown (99)
+            for mode in [3u8, 4, 5, 6, 99] {
+                assert_eq!(
+                    resolve_mode_colors(mode, Some(&theme)),
+                    (rgb24(info.0), rgb24(info.1)),
+                    "{name} mode {mode}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn segment_foreground_uses_state_role_or_beam_fg_without_guessing() {
+        let mut custom = seg("errors", "1");
+        custom.fg = 0x12_34_56;
+        assert_eq!(
+            resolve_segment_foreground(&custom),
+            SegmentForeground::BeamRgb(Rgb(0x12, 0x34, 0x56))
+        );
+
+        let mut black_custom = seg("custom_badge", "OK");
+        black_custom.fg = 0x00_00_00;
+        assert_eq!(
+            resolve_segment_foreground(&black_custom),
+            SegmentForeground::BeamRgb(Rgb(0x00, 0x00, 0x00))
+        );
+
+        let mut state_seg = seg("minga", "Minga working");
+        state_seg.state = Some(SpineState::Working);
+        state_seg.fg = 0x11_22_33;
+        assert_eq!(
+            resolve_segment_foreground(&state_seg),
+            SegmentForeground::Role(ColorRole::Minga)
+        );
     }
 }
