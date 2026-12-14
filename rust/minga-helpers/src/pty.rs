@@ -354,6 +354,13 @@ fn observe(child: libc::pid_t, control_fd: RawFd, exec_status_fd: RawFd) -> Mess
         return result_message(RunResult::CleanupFailed, 0);
     }
 
+    #[cfg(target_os = "linux")]
+    let pidfd = sys::linux::pidfd_open(child).ok();
+    #[cfg(target_os = "linux")]
+    let pidfd_raw = pidfd.as_ref().map_or(-1, AsRawFd::as_raw_fd);
+    #[cfg(not(target_os = "linux"))]
+    let pidfd_raw = -1;
+
     let mut byte = [0u8; 1];
     loop {
         match sys::read_fd(control_fd, &mut byte) {
@@ -401,11 +408,18 @@ fn observe(child: libc::pid_t, control_fd: RawFd, exec_status_fd: RawFd) -> Mess
             Err(_) => return result_message(RunResult::CleanupFailed, 0),
         }
 
-        let mut fds = [libc::pollfd {
-            fd: control_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        }];
+        let mut fds = [
+            libc::pollfd {
+                fd: control_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: pidfd_raw,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
         if sys::poll(&mut fds, 5).is_err() {
             return result_message(RunResult::CleanupFailed, 0);
         }
@@ -417,7 +431,13 @@ fn reap(child: libc::pid_t) -> bool {
 }
 
 fn cleanup(child: libc::pid_t, result: RunResult) -> bool {
-    if !matches!(result, RunResult::InputRequired | RunResult::OtherStop) {
+    #[cfg(target_os = "linux")]
+    let skip_grace = matches!(result, RunResult::Exited | RunResult::Signalled)
+        && sys::linux::adopted_children_only(child) == Some(true);
+    #[cfg(not(target_os = "linux"))]
+    let skip_grace = false;
+
+    if !skip_grace && !matches!(result, RunResult::InputRequired | RunResult::OtherStop) {
         let grace_ms = if result == RunResult::Stopped {
             200
         } else {
@@ -441,6 +461,7 @@ fn cleanup(child: libc::pid_t, result: RunResult) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
+        let mut backoff_ms = 1;
         loop {
             match sys::waitpid_nohang(-1) {
                 Ok(Some(_)) => continue,
@@ -448,9 +469,10 @@ fn cleanup(child: libc::pid_t, result: RunResult) -> bool {
                     if sys::linux::kill_adopted_children().is_err() {
                         return false;
                     }
-                    if sys::sleep_ms(10).is_err() {
+                    if sys::sleep_ms(backoff_ms).is_err() {
                         return false;
                     }
+                    backoff_ms = (backoff_ms * 2).min(10);
                 }
                 Err(err) => return err.raw_os_error() == Some(libc::ECHILD),
             }

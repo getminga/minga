@@ -4,28 +4,43 @@ use std::fmt::Write as _;
 
 /// Appends `bytes` as a JSON-quoted string to `out`, replacing invalid UTF-8 sequences.
 pub fn push_json_bytes(out: &mut String, bytes: &[u8]) {
-    let text = String::from_utf8_lossy(bytes);
-    push_json_str(out, &text);
+    out.reserve(bytes.len() + 2);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => push_json_str(out, text),
+        Err(_) => {
+            let text = String::from_utf8_lossy(bytes);
+            push_json_str(out, &text);
+        }
+    }
 }
 
 /// Appends `text` as a JSON-quoted string to `out`.
 pub fn push_json_str(out: &mut String, text: &str) {
     out.push('"');
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+    let bytes = text.as_bytes();
+    let mut chunk_start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let escaped = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\x08' => "\\b",
+            b'\x0c' => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x00..=0x1f => {
+                out.push_str(&text[chunk_start..i]);
+                let _ = write!(out, "\\u{:04x}", u32::from(b));
+                chunk_start = i + 1;
+                continue;
             }
-            c => out.push(c),
-        }
+            _ => continue,
+        };
+        out.push_str(&text[chunk_start..i]);
+        out.push_str(escaped);
+        chunk_start = i + 1;
     }
+    out.push_str(&text[chunk_start..]);
     out.push('"');
 }
 

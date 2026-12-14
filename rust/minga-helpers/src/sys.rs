@@ -745,6 +745,44 @@ pub mod linux {
         Ok(pids)
     }
 
+    /// Returns `Some(true)` if `/proc/self/task/<pid>/children` fits in a small stack buffer and
+    /// lists no PID other than `expected`. Returns `None` on read error or potential truncation.
+    #[must_use]
+    pub fn adopted_children_only(expected: libc::pid_t) -> Option<bool> {
+        use std::io::Write as _;
+
+        let mut path_buf = [0u8; 64];
+        let pid = getpid();
+        let path_len = {
+            let mut cursor = io::Cursor::new(&mut path_buf[..]);
+            write!(cursor, "/proc/self/task/{pid}/children\0").ok()?;
+            cursor.position() as usize
+        };
+        let path_cstr = CStr::from_bytes_with_nul(&path_buf[..path_len]).ok()?;
+        let fd = open_path(path_cstr, libc::O_RDONLY | libc::O_CLOEXEC, 0).ok()?;
+        let mut buf = [0u8; 256];
+        let mut total = 0usize;
+        loop {
+            if total == buf.len() {
+                return None;
+            }
+            match read_fd(fd.as_raw_fd(), &mut buf[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        let text = std::str::from_utf8(&buf[..total]).ok()?;
+        for token in text.split_whitespace() {
+            let child_pid = token.parse::<libc::pid_t>().ok()?;
+            if child_pid != expected {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     /// Sends `SIGKILL` to every direct adopted child currently listed in `/proc/self/task/<tid>/children`.
     pub fn kill_adopted_children() -> io::Result<()> {
         for pid in read_task_children()? {
