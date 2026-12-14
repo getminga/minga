@@ -147,12 +147,27 @@ defmodule MingaEditor.State.ModalOverlay do
 
   def completion_trigger({:conflict, %ConflictPayload{}}), do: CompletionTrigger.new()
 
+  @doc "Installs or replaces the active inner completion value."
+  @spec put_completion(t(), Completion.t()) :: t()
+  def put_completion({:completion, %CompletionPayload{} = payload}, %Completion{} = completion) do
+    {:completion, CompletionPayload.put_completion(payload, completion)}
+  end
+
+  def put_completion(modal, %Completion{}), do: modal
+
   @doc "Updates the active inner completion value."
   @spec update_completion(t(), (Completion.t() -> Completion.t())) :: t()
-  def update_completion({:completion, %CompletionPayload{completion: completion} = payload}, fun)
+  def update_completion(
+        {:completion, %CompletionPayload{completion: %Completion{} = completion} = payload},
+        fun
+      )
       when is_function(fun, 1) do
     {:completion, CompletionPayload.put_completion(payload, fun.(completion))}
   end
+
+  def update_completion({:completion, %CompletionPayload{completion: nil}} = modal, fun)
+      when is_function(fun, 1),
+      do: modal
 
   def update_completion(:none, fun) when is_function(fun, 1), do: :none
 
@@ -172,12 +187,16 @@ defmodule MingaEditor.State.ModalOverlay do
   @doc "Updates completion through an explicit user-navigation transition."
   @spec navigate_completion(t(), (Completion.t() -> Completion.t())) :: t()
   def navigate_completion(
-        {:completion, %CompletionPayload{completion: completion} = payload},
+        {:completion, %CompletionPayload{completion: %Completion{} = completion} = payload},
         fun
       )
       when is_function(fun, 1) do
     {:completion, CompletionPayload.navigate(payload, fun.(completion))}
   end
+
+  def navigate_completion({:completion, %CompletionPayload{completion: nil}} = modal, fun)
+      when is_function(fun, 1),
+      do: modal
 
   def navigate_completion(modal, fun) when is_function(fun, 1), do: modal
 

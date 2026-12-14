@@ -90,5 +90,13 @@ defmodule Minga.Mode.NormalRegisterTest do
       assert {:continue, %ModeState{pending: nil}} =
                Normal.handle_key({27, 0}, pending_register())
     end
+
+    test ~S[cancelling register selection clears any accumulated count] do
+      state = %{pending_register() | count: 3}
+
+      for key <- [{27, 0}, {?!, 0}, {?5, 0}] do
+        assert {:continue, %ModeState{pending: nil, count: nil}} = Normal.handle_key(key, state)
+      end
+    end
   end
 end

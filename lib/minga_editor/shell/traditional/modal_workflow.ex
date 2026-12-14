@@ -124,6 +124,16 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def completion_trigger(%EditorState{}), do: MingaEditor.CompletionTrigger.new()
   def completion_trigger(%Input{}), do: MingaEditor.CompletionTrigger.new()
 
+  @doc "Installs or replaces the active completion value."
+  @spec put_completion(EditorState.t(), Minga.Editing.Completion.t()) :: EditorState.t()
+  def put_completion(
+        %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
+        %Minga.Editing.Completion{} = completion
+      ),
+      do: update_shell_state(state, &ShellState.put_modal_completion(&1, completion))
+
+  def put_completion(%EditorState{} = state, %Minga.Editing.Completion{}), do: state
+
   @doc "Updates the active completion value."
   @spec update_completion(EditorState.t(), (Minga.Editing.Completion.t() ->
                                               Minga.Editing.Completion.t())) ::

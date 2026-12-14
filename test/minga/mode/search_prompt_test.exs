@@ -37,5 +37,25 @@ defmodule Minga.Mode.SearchPromptTest do
     test "ignores arrow keys" do
       assert {:continue, _} = SearchPrompt.handle_key({57_352, 0}, state("foo"))
     end
+
+    test "ignores C1 controls, surrogates, Kitty functional PUA, NSEvent, and out-of-range codepoints" do
+      s = state("foo")
+
+      for cp <- [
+            128,
+            159,
+            0xD800,
+            0xDFFF,
+            57_344,
+            57_364,
+            57_454,
+            0xF700,
+            0xF704,
+            0xF747,
+            0x110000
+          ] do
+        assert {:continue, ^s} = SearchPrompt.handle_key({cp, 0}, s)
+      end
+    end
   end
 end

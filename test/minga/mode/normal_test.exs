@@ -283,6 +283,13 @@ defmodule Minga.Mode.NormalTest do
       assert cancelled.pending == nil
       assert cancelled.leader_node == nil
     end
+
+    test "cancelling pending macro register or replay clears count" do
+      for pending <- [:macro_register, :macro_replay], key <- [{27, 0}, {32, 0}, {?!, 0}] do
+        state = %{fresh_state() | pending: pending, count: 4}
+        assert {:continue, %Minga.Mode.State{pending: nil, count: nil}} = handle(key, state)
+      end
+    end
   end
 
   describe "describe-key" do

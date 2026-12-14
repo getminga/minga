@@ -25,6 +25,8 @@ defmodule Minga.Mode.Eval do
   alias Minga.Mode
   alias Minga.Mode.EvalState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @enter 13
@@ -88,18 +90,8 @@ defmodule Minga.Mode.Eval do
 
   # Printable Unicode characters (no modifiers) → append to input
   def handle_key({codepoint, 0}, %EvalState{input: input} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char =
-      try do
-        <<codepoint::utf8>>
-      rescue
-        ArgumentError -> nil
-      end
-
-    case char do
-      nil -> {:continue, state}
-      c -> {:continue, %{state | input: input <> c}}
-    end
+      when Mode.is_printable_codepoint(codepoint) do
+    {:continue, %{state | input: input <> <<codepoint::utf8>>}}
   end
 
   # Ignore all other keys (control sequences, etc.)

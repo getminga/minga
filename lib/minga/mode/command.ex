@@ -36,6 +36,8 @@ defmodule Minga.Mode.Command do
   alias Minga.Mode
   alias Minga.Mode.CommandState
 
+  require Minga.Mode
+
   # Arrow key codepoints sent by libvaxis (exclude from printable range)
   @arrow_left 57_350
   @arrow_right 57_351
@@ -93,11 +95,8 @@ defmodule Minga.Mode.Command do
     do: {:continue, CommandState.move_cursor(state, :right)}
 
   # Printable Unicode characters insert at the cursor and reset completion selection.
-  defp edit({codepoint, 0}, state) when codepoint >= 32 and codepoint <= 0x10FFFF do
-    case printable_char(codepoint) do
-      nil -> {:continue, state}
-      char -> {:continue, CommandState.insert_text(state, char)}
-    end
+  defp edit({codepoint, 0}, state) when Mode.is_printable_codepoint(codepoint) do
+    {:continue, CommandState.insert_text(state, <<codepoint::utf8>>)}
   end
 
   defp edit(key, state) do
@@ -114,12 +113,5 @@ defmodule Minga.Mode.Command do
       %CommandState{input: ""} = next -> {:transition, :normal, next}
       next -> {:continue, next}
     end
-  end
-
-  @spec printable_char(non_neg_integer()) :: String.t() | nil
-  defp printable_char(codepoint) do
-    <<codepoint::utf8>>
-  rescue
-    ArgumentError -> nil
   end
 end

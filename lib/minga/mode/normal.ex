@@ -72,6 +72,8 @@ defmodule Minga.Mode.Normal do
   alias Minga.Mode.DescribeKey
   alias Minga.Mode.State, as: ModeState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @tab 9
@@ -245,9 +247,7 @@ defmodule Minga.Mode.Normal do
     do: complete_replace("\t", state)
 
   def handle_key({codepoint, 0}, %ModeState{pending: :replace} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF and codepoint not in 127..159 and
-             codepoint not in 0xD800..0xDFFF and codepoint not in 57_344..57_454 and
-             codepoint not in 0xF700..0xF747 do
+      when Mode.is_printable_codepoint(codepoint) do
     complete_replace(<<codepoint::utf8>>, state)
   end
 
@@ -293,7 +293,7 @@ defmodule Minga.Mode.Normal do
 
   # Cancel register selection on any other key
   def handle_key(_key, %ModeState{pending: :register} = state) do
-    {:continue, %{state | pending: nil}}
+    {:continue, %{state | pending: nil, count: nil}}
   end
 
   # Complete set-mark: m + {a-z}
@@ -326,7 +326,7 @@ defmodule Minga.Mode.Normal do
 
   # Cancel pending mark on any other key
   def handle_key(_key, %ModeState{pending: {:mark, _kind}} = state) do
-    {:continue, %{state | pending: nil}}
+    {:continue, %{state | pending: nil, count: nil}}
   end
 
   # Complete macro register selection: q + {a-z} → start recording
@@ -337,7 +337,7 @@ defmodule Minga.Mode.Normal do
 
   # Cancel macro register selection on any other key
   def handle_key(_key, %ModeState{pending: :macro_register} = state) do
-    {:continue, %{state | pending: nil}}
+    {:continue, %{state | pending: nil, count: nil}}
   end
 
   # Complete macro replay: @ + {a-z} → replay macro
@@ -354,7 +354,7 @@ defmodule Minga.Mode.Normal do
 
   # Cancel macro replay selection on any other key
   def handle_key(_key, %ModeState{pending: :macro_replay} = state) do
-    {:continue, %{state | pending: nil}}
+    {:continue, %{state | pending: nil, count: nil}}
   end
 
   # ── Complete find-char motion (must be before letter key handlers) ────────
@@ -364,8 +364,7 @@ defmodule Minga.Mode.Normal do
   # (i, a, o, etc.) to prevent them from matching first.
   # Kitty and NSEvent functional keys (arrows, Home, F-keys) are not text, so they are not targets.
   def handle_key({codepoint, 0}, %ModeState{pending: {:find, dir}} = state)
-      when dir in [:f, :F, :t, :T] and codepoint >= 32 and codepoint != 127 and
-             codepoint not in 57_344..57_454 and codepoint not in 0xF700..0xF747 do
+      when dir in [:f, :F, :t, :T] and Mode.is_printable_codepoint(codepoint) do
     char = <<codepoint::utf8>>
     {:execute, {:find_char, dir, char, state.count || 1}, %{state | pending: nil, count: nil}}
   end
