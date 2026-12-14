@@ -12,6 +12,7 @@ defmodule MingaEditor.AgentLifecycle do
   alias MingaAgent.Checklist
   alias MingaEditor.Agent.Activity
   alias MingaEditor.Agent.EditTimeline
+  alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.MarkdownHighlight
   alias MingaEditor.Agent.QueueWorkflow
@@ -65,7 +66,11 @@ defmodule MingaEditor.AgentLifecycle do
         Map.get(snapshot, :error),
         Map.get(snapshot, :active_tool_name)
       )
-      |> AgentState.project_question(session_pid, Map.get(snapshot, :pending_question))
+      |> AgentState.project_question(
+        session_pid,
+        Map.get(snapshot, :pending_question),
+        QuestionResponse.monotonic_now(state)
+      )
       |> AgentState.project_queue_target(session_pid, Map.get(snapshot, :queue_target))
       |> AgentState.project_stop_target(session_pid, Map.get(snapshot, :stop_target))
       |> AgentState.project_continue_target(session_pid, Map.get(snapshot, :continue_target))

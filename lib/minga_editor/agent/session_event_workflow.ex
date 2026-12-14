@@ -8,6 +8,7 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
   alias MingaEditor.Agent.DraftWorkflow
   alias MingaEditor.Agent.PendingApproval
   alias MingaEditor.Agent.PromptBuffer
+  alias MingaEditor.Agent.QuestionResponse
   alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.UIState
   alias MingaEditor.AgentLifecycle
@@ -67,7 +68,14 @@ defmodule MingaEditor.Agent.SessionEventWorkflow do
           EditorState.t()
   def question_requested(%EditorState{} = state, session, target, question) do
     agent = TraditionalState.agent(state.shell_runtime.state)
-    agent = AgentState.project_question(agent, session, {target, question})
+
+    agent =
+      AgentState.project_question(
+        agent,
+        session,
+        {target, question},
+        QuestionResponse.monotonic_now(state)
+      )
 
     state
     |> TraditionalWorkflow.install_agent_state(agent)

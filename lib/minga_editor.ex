@@ -118,6 +118,7 @@ defmodule MingaEditor do
           | {:suppress_tool_prompts, boolean()}
           | {:agent_arrival_budget_ms, non_neg_integer()}
           | {:agent_task_clock, MingaEditor.State.AgentConnection.task_clock() | nil}
+          | {:agent_monotonic_clock, MingaEditor.State.AgentConnection.monotonic_clock() | nil}
           | {:pane_generation_allocator, (-> pos_integer())}
 
   alias MingaEditor.State, as: EditorState

@@ -20,6 +20,13 @@ defmodule MingaEditor.Agent.QuestionResponse do
   @spec waiting?(State.t()) :: boolean()
   def waiting?(state), do: match?(%PendingQuestion{}, pending(state))
 
+  @doc "Samples the editor's monotonic millisecond clock for question arrival guards."
+  @spec monotonic_now(State.t()) :: integer()
+  def monotonic_now(%State{agent_connection: %{monotonic_clock: nil}}),
+    do: System.monotonic_time(:millisecond)
+
+  def monotonic_now(%State{agent_connection: %{monotonic_clock: clock}}), do: clock.()
+
   @doc "The current question owns keys only in its focused conversation, never the source file or composer."
   @spec focused(State.t()) :: PendingQuestion.t() | nil
   def focused(

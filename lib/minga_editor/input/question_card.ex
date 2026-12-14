@@ -12,7 +12,12 @@ defmodule MingaEditor.Input.QuestionCard do
   def handle_key(state, cp, mods) do
     case QuestionResponse.focused(state) do
       %PendingQuestion{} = pending ->
-        case PendingQuestion.key(pending, cp, mods) do
+        case PendingQuestion.key(
+               pending,
+               cp,
+               mods,
+               QuestionResponse.monotonic_now(state)
+             ) do
           :passthrough -> {:passthrough, state}
           transition -> {:handled, QuestionResponse.apply_transition(state, transition)}
         end
