@@ -232,6 +232,11 @@ struct AgentActivityRailView: View {
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.roleColor(.done).opacity(0.65))
                     .accessibilityLabel(state.accessibilityLabel)
+            } else if state == .failed {
+                Image(systemName: "xmark")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.failure))
+                    .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)
                     .frame(width: AgentToolCallCard.markSize, height: AgentToolCallCard.markSize)
@@ -281,7 +286,8 @@ struct AgentActivityRailView: View {
                     }
                 }
                 .padding(.horizontal, ConversationMetrics.railPaddingH)
-                .padding(.vertical, ConversationMetrics.railBodyPaddingV)
+                .padding(.top, ConversationMetrics.railBodyPaddingTop)
+                .padding(.bottom, ConversationMetrics.railBodyPaddingBottom)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -308,7 +314,8 @@ struct AgentActivityRailView: View {
             }
         }
         .padding(.horizontal, ConversationMetrics.railPaddingH)
-        .padding(.vertical, ConversationMetrics.railBodyPaddingV)
+        .padding(.top, ConversationMetrics.railBodyPaddingTop)
+        .padding(.bottom, ConversationMetrics.railBodyPaddingBottom)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

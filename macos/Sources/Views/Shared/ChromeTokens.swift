@@ -231,8 +231,10 @@ public enum ConversationMetrics {
     public static let railHeaderPaddingV: CGFloat = Spacing.md
     /// 12pt: horizontal padding inside the activity rail header and body.
     public static let railPaddingH: CGFloat = Spacing.lg
-    /// 6pt: vertical padding inside the activity rail body.
-    public static let railBodyPaddingV: CGFloat = Spacing.sm
+    /// 8pt: top vertical padding inside the activity rail body.
+    public static let railBodyPaddingTop: CGFloat = Spacing.md
+    /// 12pt: bottom vertical padding inside the activity rail body, matching rail horizontal inset.
+    public static let railBodyPaddingBottom: CGFloat = Spacing.lg
     /// 25pt: minimum row height for compact completed steps inside an activity rail.
     public static let railRowMinHeight: CGFloat = 25
     /// 6pt: vertical padding inside the sticky prompt anchor bar.

@@ -55,7 +55,7 @@ public struct AgentToolCallCard: View {
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
 
     /// The state the BEAM drew the step in, falling back to legacy status/isError when `step.state` is 0.
-    public static func resolvedState(step: Wire.ToolStep, status: UInt8, isError: Bool) -> SpineState {
+    nonisolated public static func resolvedState(step: Wire.ToolStep, status: UInt8, isError: Bool) -> SpineState {
         if let explicit = SpineState(wire: step.state) {
             return explicit
         }
@@ -99,11 +99,11 @@ public struct AgentToolCallCard: View {
                     .onTapGesture { toggleResult() }
                     rowTrailing
                 }
-                .padding(.horizontal, state == .working && insideRail ? Spacing.md : 0)
                 .background {
                     if state == .working && insideRail {
                         RoundedRectangle(cornerRadius: Radius.md)
                             .fill(theme.roleColor(.minga).opacity(0.09))
+                            .padding(.horizontal, -Spacing.sm)
                     }
                 }
             }
@@ -145,6 +145,11 @@ public struct AgentToolCallCard: View {
                 Image(systemName: "checkmark")
                     .font(Typography.font(.small, weight: .semibold))
                     .foregroundStyle(theme.agentMutedFg)
+                    .accessibilityLabel(state.accessibilityLabel)
+            } else if state == .failed && insideRail {
+                Image(systemName: "xmark")
+                    .font(Typography.font(.small, weight: .semibold))
+                    .foregroundStyle(theme.roleColor(.failure))
                     .accessibilityLabel(state.accessibilityLabel)
             } else {
                 StateMark(state: state)

@@ -1961,7 +1961,7 @@ struct AgentChatViewTests {
         #expect(!doneStrings.contains("Read file_3.ex"))
     }
 
-    @Test("Failed rails stay open by default with failure details visible")
+    @Test("Failed rails stay open by default with failure details visible and plain xmark marks")
     @MainActor func failedRailStaysOpen() throws {
         let state = chatState(messages: [
             .user(id: 1, text: "Run tests"),
@@ -1981,6 +1981,43 @@ struct AgentChatViewTests {
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.contains("Could not run mix test"))
         #expect(strings.contains("exit status 1"))
+
+        let rail = try body.find(AgentActivityRailView.self)
+        let imageNames = rail.findAll(ViewType.Image.self).compactMap { try? $0.actualImage().name() }
+        #expect(imageNames.filter { $0 == "xmark" }.count == 2)
+        #expect(rail.findAll(StateMark.self).isEmpty)
+
+        // Rail body uses asymmetric top (8 pt) and bottom (12 pt) padding for comfortable error box clearance.
+        #expect(ConversationMetrics.railBodyPaddingTop == Spacing.md)
+        #expect(ConversationMetrics.railBodyPaddingBottom == Spacing.lg)
+        let bodyContainer = try? body.find(ViewType.VStack.self) { view in
+            (try? view.padding(.bottom)) == ConversationMetrics.railBodyPaddingBottom &&
+            (try? view.padding(.top)) == ConversationMetrics.railBodyPaddingTop
+        }
+        #expect(bodyContainer != nil)
+    }
+
+    @Test("Working rail row keeps 0 pt horizontal text padding and offsets only its background pill")
+    @MainActor func workingRailRowAlignment() throws {
+        let card = AgentToolCallCard(
+            messageID: 10, name: "run_command", summary: "rg -n foo", status: 0, isError: false,
+            step: Wire.ToolStep(text: "Running `rg -n foo`", state: 1),
+            collapsed: true, autoApprovedScope: 1, previewLines: [],
+            insideRail: true, sendAction: nil
+        )
+        .environment(\.themeColors, ThemeColors())
+
+        let root = try card.inspect()
+        let row = try root.find(ViewType.HStack.self) { hstack in
+            (try? hstack.accessibilityLabel().string().contains("Running rg -n foo")) == true ||
+            !hstack.findAll(StateMark.self).isEmpty
+        }
+        // The row itself does not shift inward horizontally; only its background pill extends by -Spacing.sm.
+        #expect(((try? row.padding(.leading)) ?? 0) == 0)
+        #expect(((try? row.padding(.trailing)) ?? 0) == 0)
+        let bgShape = try? row.background().find(ViewType.Shape.self)
+        #expect((try? bgShape?.padding(.leading)) == -Spacing.sm)
+        #expect((try? bgShape?.padding(.trailing)) == -Spacing.sm)
     }
 
     @Test("Tool step state falls back to legacy status and isError when step.state is 0")
