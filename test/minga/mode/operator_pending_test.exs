@@ -126,6 +126,15 @@ defmodule Minga.Mode.OperatorPendingTest do
         assert {:transition, :normal, %Mode.State{}} = OperatorPending.handle_key(key, inner)
       end
     end
+
+    test "pending find cancels on C1 controls, surrogates, Kitty PUA, NSEvent, and out-of-range codepoints" do
+      {:continue, finding} = OperatorPending.handle_key({?f, 0}, op_state(:delete))
+
+      for cp <- [127, 128, 159, 0xD800, 0xDFFF, 57_344, 57_454, 0xF700, 0xF747, 0x110000] do
+        assert {:transition, :normal, %Mode.State{}} =
+                 OperatorPending.handle_key({cp, 0}, finding)
+      end
+    end
   end
 
   describe "Mode.process integration" do

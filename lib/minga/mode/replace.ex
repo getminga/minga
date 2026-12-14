@@ -22,6 +22,8 @@ defmodule Minga.Mode.Replace do
   alias Minga.Mode
   alias Minga.Mode.ReplaceState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @ctrl 0x02
@@ -74,11 +76,8 @@ defmodule Minga.Mode.Replace do
 
   # Printable Unicode characters → overwrite char under cursor
   def handle_key({codepoint, 0}, state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char = <<codepoint::utf8>>
-    {:execute, {:replace_overwrite, char}, state}
-  rescue
-    ArgumentError -> {:continue, state}
+      when Mode.is_printable_codepoint(codepoint) do
+    {:execute, {:replace_overwrite, <<codepoint::utf8>>}, state}
   end
 
   # Ignore all other keys

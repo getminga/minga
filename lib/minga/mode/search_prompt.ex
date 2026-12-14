@@ -23,6 +23,8 @@ defmodule Minga.Mode.SearchPrompt do
   alias Minga.Mode
   alias Minga.Mode.SearchPromptState
 
+  require Minga.Mode
+
   @escape 27
   @enter 13
 
@@ -61,18 +63,8 @@ defmodule Minga.Mode.SearchPrompt do
 
   # Printable characters
   def handle_key({codepoint, 0}, %SearchPromptState{input: input} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char =
-      try do
-        <<codepoint::utf8>>
-      rescue
-        ArgumentError -> nil
-      end
-
-    case char do
-      nil -> {:continue, state}
-      c -> {:continue, %{state | input: input <> c}}
-    end
+      when Mode.is_printable_codepoint(codepoint) do
+    {:continue, %{state | input: input <> <<codepoint::utf8>>}}
   end
 
   # Ignore all other keys

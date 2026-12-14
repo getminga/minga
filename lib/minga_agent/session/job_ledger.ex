@@ -168,8 +168,10 @@ defmodule MingaAgent.Session.JobLedger do
   A record must have the id allocated for its sequence number, and that sequence must be unique and below `next_seq`. Invalid records and ledgers above the retention limit are rejected. Call `restore/2` before installing a decoded ledger in a live Session.
   """
   @spec decode(term()) :: {:ok, t()} | {:error, :invalid_job_ledger}
-  def decode(%{"version" => @encoding_version, "next_seq" => next_seq, "records" => records})
-      when is_integer(next_seq) and next_seq > 0 and is_list(records) do
+  def decode(
+        %{"version" => @encoding_version, "next_seq" => next_seq, "records" => records} = encoded
+      )
+      when map_size(encoded) == 3 and is_integer(next_seq) and next_seq > 0 and is_list(records) do
     with :ok <- check_retained_count(records),
          {:ok, records} <- decode_entries(records, next_seq, %{}) do
       {:ok, %__MODULE__{records: records, next_seq: next_seq}}
@@ -189,11 +191,12 @@ defmodule MingaAgent.Session.JobLedger do
   defp decode_entries([], _next_seq, acc), do: {:ok, acc}
 
   defp decode_entries(
-         [%{"seq" => seq, "record" => %{"id" => id} = encoded} | rest],
+         [%{"seq" => seq, "record" => %{"id" => id} = encoded} = entry | rest],
          next_seq,
          acc
        )
-       when is_integer(seq) and seq > 0 and seq < next_seq and not is_map_key(acc, id) do
+       when map_size(entry) == 2 and is_integer(seq) and seq > 0 and seq < next_seq and
+              not is_map_key(acc, id) do
     if id == job_id(seq) do
       case Record.decode(encoded) do
         {:ok, record} -> decode_entries(rest, next_seq, Map.put(acc, id, {seq, record}))

@@ -80,7 +80,7 @@ defmodule Minga.Mode.OperatorPending do
   alias Minga.Mode.TextObjectKeys
 
   require Minga.Editing.Motion.Word, as: Word
-
+  require Minga.Mode
   require TextObjectKeys
 
   @escape 27
@@ -96,8 +96,7 @@ defmodule Minga.Mode.OperatorPending do
 
   # Consume the search target before ordinary motion, count and text-object keys.
   def handle_key({codepoint, 0}, %OPState{pending_find: dir} = state)
-      when dir != nil and codepoint >= 32 and codepoint != 127 and
-             codepoint not in 57_344..57_454 and codepoint not in 0xF700..0xF747 do
+      when dir != nil and Mode.is_printable_codepoint(codepoint) do
     execute_single_motion(
       state,
       {:char_search, dir, <<codepoint::utf8>>, OPState.total_count(state), :initial}

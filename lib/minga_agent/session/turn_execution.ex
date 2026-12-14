@@ -437,17 +437,18 @@ defmodule MingaAgent.Session.TurnExecution do
           {:ok, trust_scope() | nil, t()} | {:error, :invalid_phase | :tool_already_active}
   def tool_started(
         %__MODULE__{
-          phase: {:active, {:tool_execution, tools}, approval, _error}
+          phase: {:active, {:tool_execution, tools}, approval, error}
         } = execution,
         %Event.ToolStart{} = event
       ),
-      do: start_tool(execution, tools, approval, event)
+      do: start_tool(execution, tools, approval, error, event)
 
   def tool_started(
-        %__MODULE__{phase: {:active, _activity, approval, _error}} = execution,
+        %__MODULE__{phase: {:active, activity, approval, error}} = execution,
         %Event.ToolStart{} = event
-      ),
-      do: start_tool(execution, [], approval, event)
+      )
+      when activity in [:starting, :thinking, :completion],
+      do: start_tool(execution, [], approval, error, event)
 
   def tool_started(%__MODULE__{}, %Event.ToolStart{}),
     do: {:error, :invalid_phase}
@@ -1573,9 +1574,9 @@ defmodule MingaAgent.Session.TurnExecution do
 
   defp clear_approval(%__MODULE__{} = execution), do: execution
 
-  @spec start_tool(t(), [active_tool()], interaction(), Event.ToolStart.t()) ::
+  @spec start_tool(t(), [active_tool()], interaction(), String.t() | nil, Event.ToolStart.t()) ::
           {:ok, trust_scope() | nil, t()} | {:error, :tool_already_active}
-  defp start_tool(execution, tools, approval, event) do
+  defp start_tool(execution, tools, approval, error, event) do
     if List.keymember?(tools, event.tool_call_id, 0) do
       {:error, :tool_already_active}
     else
@@ -1588,7 +1589,7 @@ defmodule MingaAgent.Session.TurnExecution do
 
       next = %{
         execution
-        | phase: {:active, {:tool_execution, active_tools}, approval, nil},
+        | phase: {:active, {:tool_execution, active_tools}, approval, error},
           pending_auto_approvals: pending_auto_approvals
       }
 

@@ -243,7 +243,8 @@ defmodule MingaAgent.Session.JobLedger.Record do
   def decode(%{"service" => service, "input" => input?} = encoded)
       when map_size(encoded) == 14 and is_boolean(input?) do
     with {:ok, record} <- encoded |> Map.drop(["service", "input"]) |> decode(),
-         {:ok, {name, ready, readiness}} <- decode_service(service) do
+         {:ok, {name, ready, readiness}} <- decode_service(service),
+         :ok <- validate_service(record, name, ready, readiness) do
       {:ok, %{record | name: name, ready: ready, readiness: readiness, input?: input?}}
     else
       _invalid -> {:error, :invalid_job_record}
@@ -325,13 +326,16 @@ defmodule MingaAgent.Session.JobLedger.Record do
           {:ok, {String.t() | nil, ready_condition() | nil, readiness()}} | :error
   defp decode_service(nil), do: {:ok, {nil, nil, :none}}
 
-  defp decode_service(%{
-         "name" => name,
-         "pattern" => pattern,
-         "port" => port,
-         "readiness" => readiness
-       })
-       when is_binary(name) and name != "" and (is_nil(pattern) or is_binary(pattern)) and
+  defp decode_service(
+         %{
+           "name" => name,
+           "pattern" => pattern,
+           "port" => port,
+           "readiness" => readiness
+         } = encoded
+       )
+       when map_size(encoded) == 4 and is_binary(name) and name != "" and
+              (is_nil(pattern) or is_binary(pattern)) and
               (is_nil(port) or port in 1..65_535) do
     ready = if pattern == nil and port == nil, do: nil, else: %{pattern: pattern, port: port}
 
@@ -342,6 +346,23 @@ defmodule MingaAgent.Session.JobLedger.Record do
   end
 
   defp decode_service(_invalid), do: :error
+
+  @spec validate_service(t(), String.t() | nil, ready_condition() | nil, readiness()) ::
+          :ok | :error
+  defp validate_service(_record, nil, nil, :none), do: :ok
+
+  defp validate_service(
+         %__MODULE__{background?: true, timeout_secs: :infinity},
+         name,
+         ready,
+         readiness
+       )
+       when is_binary(name) and
+              ((is_nil(ready) and readiness == :none) or
+                 (not is_nil(ready) and readiness in [:waiting, :ready, :timed_out])),
+       do: :ok
+
+  defp validate_service(_record, _name, _ready, _readiness), do: :error
 
   @spec decode_readiness(term()) :: {:ok, readiness()} | :error
   defp decode_readiness("none"), do: {:ok, :none}
@@ -363,19 +384,23 @@ defmodule MingaAgent.Session.JobLedger.Record do
   defp decode_status(%{"state" => "running"} = encoded) when map_size(encoded) == 1,
     do: {:ok, :running}
 
-  defp decode_status(%{"state" => "terminal", "outcome" => outcome, "exit_code" => exit_code})
-       when is_nil(exit_code) or is_integer(exit_code) do
+  defp decode_status(
+         %{"state" => "terminal", "outcome" => outcome, "exit_code" => exit_code} = encoded
+       )
+       when map_size(encoded) == 3 and (is_nil(exit_code) or is_integer(exit_code)) do
     case decode_outcome(outcome) do
       {:ok, outcome} -> {:ok, {:terminal, outcome, exit_code}}
       :error -> :error
     end
   end
 
-  defp decode_status(%{"state" => "interrupted", "reason" => "owner_down"}),
-    do: {:ok, {:interrupted, :owner_down}}
+  defp decode_status(%{"state" => "interrupted", "reason" => "owner_down"} = encoded)
+       when map_size(encoded) == 2,
+       do: {:ok, {:interrupted, :owner_down}}
 
-  defp decode_status(%{"state" => "interrupted", "reason" => "restart"}),
-    do: {:ok, {:interrupted, :restart}}
+  defp decode_status(%{"state" => "interrupted", "reason" => "restart"} = encoded)
+       when map_size(encoded) == 2,
+       do: {:ok, {:interrupted, :restart}}
 
   defp decode_status(_invalid), do: :error
 

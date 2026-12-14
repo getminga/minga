@@ -844,6 +844,80 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert {:error, :branch_not_resumable} = Continuation.branch_at(compacted, "old", 2)
     assert {:ok, current} = Continuation.branch_at(compacted, "current", 4)
     assert current.messages == compacted_messages
+    assert compacted.dispatch == nil
+  end
+
+  test "replace_messages rejects an unresolved tool checkpoint and clears stale dispatch" do
+    {_request, _checkpoint_id, completed, _source, _saved} = completed_checkpoint()
+    cancelled = Continuation.cancel(completed)
+
+    assert {:error, :effect_reconciliation_required} =
+             Continuation.replace_messages(cancelled, [Context.user("summary")])
+
+    {:ok, request, active} = Continuation.begin_request(Continuation.new(), "req", 1, "hi")
+
+    {:ok, outcome_done} =
+      Continuation.complete(
+        active,
+        Outcome.new(request, request.messages ++ [Context.assistant("ok")]),
+        2
+      )
+
+    stale_dispatch = %{
+      outcome_done
+      | dispatch:
+          {self(),
+           %Dispatch{
+             id: make_ref(),
+             request_id: "req",
+             revision: 0,
+             epoch_id: :unknown,
+             selection_id: "sel",
+             source: :initial,
+             status: :assessing
+           }}
+    }
+
+    assert {:ok, compacted} =
+             Continuation.replace_messages(stale_dispatch, [Context.user("summary")])
+
+    assert compacted.dispatch == nil
+  end
+
+  test "complete rejects regressing boundary transcript_id and reconcile_interrupted keeps boundaries monotonic" do
+    {:ok, req1, active1} = Continuation.begin_request(Continuation.new(), "req-1", 1, "one")
+
+    {:ok, done1} =
+      Continuation.complete(
+        active1,
+        Outcome.new(req1, req1.messages ++ [Context.assistant("a1")]),
+        5
+      )
+
+    {:ok, req2, active2} = Continuation.begin_request(done1, "req-2", 6, "two")
+
+    assert {:error, :invalid_continuation_boundaries} =
+             Continuation.complete(
+               active2,
+               Outcome.new(req2, req2.messages ++ [Context.assistant("a2")]),
+               4
+             )
+
+    assistant = Context.assistant("", tool_calls: [ToolCall.new("call", "shell", "{}")])
+
+    {:ok, _id, checkpointed} =
+      Continuation.checkpoint_tool_group(
+        active2,
+        req2.request_id,
+        req2.messages ++ [assistant],
+        [%{tool_call_id: "call", name: "shell", arguments: %{}}]
+      )
+
+    {reconciled, _statuses} = Continuation.reconcile_interrupted(checkpointed, 2)
+    assert List.last(reconciled.boundaries).transcript_id == 5
+
+    assert {:ok, ^reconciled} =
+             reconciled |> ContinuationCodec.encode() |> ContinuationCodec.decode()
   end
 
   test "completion rejects a system message prepended before an existing request system prompt" do
