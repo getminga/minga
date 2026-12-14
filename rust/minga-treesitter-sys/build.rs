@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -281,7 +282,8 @@ fn compile_unit(unit: &CompileUnit) -> PathBuf {
     build
         .file(&unit.source)
         .out_dir(&unit.out_dir)
-        .opt_level(2)
+        .opt_level(3)
+        .define("NDEBUG", None)
         .cargo_warnings(false);
     for inc in &unit.includes {
         build.include(inc);
@@ -297,6 +299,50 @@ fn compile_unit(unit: &CompileUnit) -> PathBuf {
         unit.source.display()
     );
     objs.into_iter().next().expect("missing object path")
+}
+
+fn should_strip_pragma(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("#pragma optimize(\"\", off)")
+        || trimmed.starts_with("#pragma clang optimize off")
+        || trimmed.starts_with("#pragma GCC optimize")
+}
+
+/// Strips generated `#pragma ... optimize off` directives in the file header so
+/// compilers optimize grammar lexers/tables at `-O3`, writing into `OUT_DIR` only when changed.
+fn stage_parser_c(grammar_name: &str, src_path: &Path, staged_root: &Path) -> PathBuf {
+    let raw = fs::read_to_string(src_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", src_path.display()));
+
+    let mut has_pragma = false;
+    for line in raw.lines().take(30) {
+        if should_strip_pragma(line) {
+            has_pragma = true;
+            break;
+        }
+    }
+    if !has_pragma {
+        return src_path.to_path_buf();
+    }
+
+    let mut out = String::with_capacity(raw.len());
+    for (idx, line) in raw.split_inclusive('\n').enumerate() {
+        if idx < 30 && should_strip_pragma(line) {
+            out.push_str("/* minga: enabled optimization */\n");
+        } else {
+            out.push_str(line);
+        }
+    }
+
+    let dest_dir = staged_root.join(grammar_name);
+    fs::create_dir_all(&dest_dir)
+        .unwrap_or_else(|err| panic!("failed to create {}: {err}", dest_dir.display()));
+    let dest = dest_dir.join("parser.c");
+    if fs::read(&dest).ok().as_deref() != Some(out.as_bytes()) {
+        fs::write(&dest, out.as_bytes())
+            .unwrap_or_else(|err| panic!("failed to write {}: {err}", dest.display()));
+    }
+    dest
 }
 
 fn emit_rerun_dir(path: &Path) {
@@ -329,7 +375,7 @@ fn main() {
 
     let mut units = Vec::with_capacity(2 + GRAMMARS.len() * 2);
 
-    // Tree-sitter C runtime (always -O2 to match zig/build.zig).
+    // Tree-sitter C runtime (`-O3 -DNDEBUG` to match zig/build.zig ReleaseFast).
     units.push(CompileUnit {
         source: ts_src_dir.join("lib.c"),
         out_dir: out_dir.join("objs/runtime"),
@@ -345,6 +391,8 @@ fn main() {
         flags: vec!["-std=c11"],
     });
 
+    let staged_root = out_dir.join("staged");
+
     // All 49 vendored grammars.
     for grammar in GRAMMARS {
         let src_dir = grammars_dir.join(grammar.name).join("src");
@@ -357,8 +405,9 @@ fn main() {
 
         let mut parser_flags = vec!["-std=c11"];
         parser_flags.extend_from_slice(&grammar_warning_flags);
+        let parser_source = stage_parser_c(grammar.name, &src_dir.join("parser.c"), &staged_root);
         units.push(CompileUnit {
-            source: src_dir.join("parser.c"),
+            source: parser_source,
             out_dir: out_dir.join("objs/grammars").join(grammar.name),
             includes: includes.clone(),
             flags: parser_flags,

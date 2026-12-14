@@ -239,6 +239,7 @@ impl CancellationFlag {
     }
 
     /// Returns `true` if [`CancellationFlag::cancel`] has been called since creation or last [`CancellationFlag::reset`].
+    #[inline]
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::Acquire) != 0
@@ -651,6 +652,7 @@ impl Parser {
     }
 
     /// Parses `text` (UTF-8 bytes), optionally reusing unchanged subtrees from an edited `old_tree`.
+    #[inline]
     #[must_use]
     pub fn parse(&mut self, text: &[u8], old_tree: Option<&Tree>) -> Option<Tree> {
         let len = u32::try_from(text.len()).ok()?;
@@ -672,6 +674,7 @@ impl Parser {
     }
 
     /// Convenience wrapper over [`Parser::parse`] for UTF-8 `&str` slices.
+    #[inline]
     #[must_use]
     pub fn parse_str(&mut self, text: &str, old_tree: Option<&Tree>) -> Option<Tree> {
         self.parse(text.as_bytes(), old_tree)
@@ -843,6 +846,7 @@ impl fmt::Debug for Tree {
 
 impl Tree {
     /// Returns the root [`Node`] of this syntax tree.
+    #[inline]
     #[must_use]
     pub fn root_node(&self) -> Node<'_> {
         #[allow(unsafe_code)]
@@ -896,6 +900,7 @@ impl Tree {
     }
 
     /// Adjusts node byte offsets and points to match an edit made to the source text prior to incremental reparsing.
+    #[inline]
     pub fn edit(&mut self, edit: &InputEdit) {
         let raw_edit: ffi::TSInputEdit = (*edit).into();
         #[allow(unsafe_code)]
@@ -1006,6 +1011,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the byte offset where this node starts.
+    #[inline]
     #[must_use]
     pub fn start_byte(&self) -> u32 {
         #[allow(unsafe_code)]
@@ -1015,6 +1021,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the byte offset where this node ends.
+    #[inline]
     #[must_use]
     pub fn end_byte(&self) -> u32 {
         #[allow(unsafe_code)]
@@ -1024,12 +1031,14 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the half-open byte range `start_byte..end_byte` as `usize`.
+    #[inline]
     #[must_use]
     pub fn byte_range(&self) -> ByteRange<usize> {
         self.start_byte() as usize..self.end_byte() as usize
     }
 
     /// Returns the `(row, column)` position where this node starts.
+    #[inline]
     #[must_use]
     pub fn start_position(&self) -> Point {
         #[allow(unsafe_code)]
@@ -1039,6 +1048,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the `(row, column)` position where this node ends.
+    #[inline]
     #[must_use]
     pub fn end_position(&self) -> Point {
         #[allow(unsafe_code)]
@@ -1048,6 +1058,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the combined [`Range`] of this node.
+    #[inline]
     #[must_use]
     pub fn range(&self) -> Range {
         Range {
@@ -1083,6 +1094,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns `true` if the node corresponds to a named grammar rule rather than an anonymous literal.
+    #[inline]
     #[must_use]
     pub fn is_named(&self) -> bool {
         #[allow(unsafe_code)]
@@ -1092,6 +1104,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns `true` if the parser inserted this node during error recovery.
+    #[inline]
     #[must_use]
     pub fn is_missing(&self) -> bool {
         #[allow(unsafe_code)]
@@ -1101,6 +1114,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns `true` if this node is an extra node such as a comment.
+    #[inline]
     #[must_use]
     pub fn is_extra(&self) -> bool {
         #[allow(unsafe_code)]
@@ -1119,6 +1133,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns `true` if this node or any descendant is a syntax error.
+    #[inline]
     #[must_use]
     pub fn has_error(&self) -> bool {
         #[allow(unsafe_code)]
@@ -1128,6 +1143,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns `true` if this node itself is an `ERROR` node.
+    #[inline]
     #[must_use]
     pub fn is_error(&self) -> bool {
         #[allow(unsafe_code)]
@@ -1155,6 +1171,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the immediate parent of this node, or `None` for the root node.
+    #[inline]
     #[must_use]
     pub fn parent(&self) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1173,6 +1190,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the child at `child_index`, or `None` if out of bounds.
+    #[inline]
     #[must_use]
     pub fn child(&self, child_index: u32) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1208,6 +1226,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the total number of children (named and anonymous).
+    #[inline]
     #[must_use]
     pub fn child_count(&self) -> u32 {
         #[allow(unsafe_code)]
@@ -1217,6 +1236,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the named child at `child_index`, or `None` if out of bounds.
+    #[inline]
     #[must_use]
     pub fn named_child(&self, child_index: u32) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1226,6 +1246,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the number of named children.
+    #[inline]
     #[must_use]
     pub fn named_child_count(&self) -> u32 {
         #[allow(unsafe_code)]
@@ -1249,6 +1270,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the first child with the given numeric field id, if any.
+    #[inline]
     #[must_use]
     pub fn child_by_field_id(&self, field_id: u16) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1258,6 +1280,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the next sibling node, if any.
+    #[inline]
     #[must_use]
     pub fn next_sibling(&self) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1267,6 +1290,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the previous sibling node, if any.
+    #[inline]
     #[must_use]
     pub fn prev_sibling(&self) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1276,6 +1300,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the next named sibling node, if any.
+    #[inline]
     #[must_use]
     pub fn next_named_sibling(&self) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1285,6 +1310,7 @@ impl<'tree> Node<'tree> {
     }
 
     /// Returns the previous named sibling node, if any.
+    #[inline]
     #[must_use]
     pub fn prev_named_sibling(&self) -> Option<Self> {
         #[allow(unsafe_code)]
@@ -1406,6 +1432,7 @@ impl Drop for TreeCursor<'_> {
 
 impl<'tree> TreeCursor<'tree> {
     /// Returns the [`Node`] at the cursor's current position.
+    #[inline]
     #[must_use]
     pub fn node(&self) -> Node<'tree> {
         #[allow(unsafe_code)]
@@ -1417,6 +1444,7 @@ impl<'tree> TreeCursor<'tree> {
     }
 
     /// Returns the field id of the current node, or `None` if it has no field name.
+    #[inline]
     #[must_use]
     pub fn field_id(&self) -> Option<u16> {
         #[allow(unsafe_code)]
@@ -1438,6 +1466,7 @@ impl<'tree> TreeCursor<'tree> {
     }
 
     /// Moves to the first child of the current node, returning `false` if none exists.
+    #[inline]
     pub fn goto_first_child(&mut self) -> bool {
         #[allow(unsafe_code)]
         unsafe {
@@ -1454,6 +1483,7 @@ impl<'tree> TreeCursor<'tree> {
     }
 
     /// Moves to the parent of the current node, returning `false` if already at the cursor root.
+    #[inline]
     pub fn goto_parent(&mut self) -> bool {
         #[allow(unsafe_code)]
         unsafe {
@@ -1462,6 +1492,7 @@ impl<'tree> TreeCursor<'tree> {
     }
 
     /// Moves to the next sibling of the current node, returning `false` if none exists.
+    #[inline]
     pub fn goto_next_sibling(&mut self) -> bool {
         #[allow(unsafe_code)]
         unsafe {
@@ -1495,6 +1526,7 @@ impl<'tree> TreeCursor<'tree> {
     }
 
     /// Returns the depth of the current node relative to the cursor's root node.
+    #[inline]
     #[must_use]
     pub fn depth(&self) -> u32 {
         #[allow(unsafe_code)]
@@ -1922,12 +1954,14 @@ pub struct QueryMatch<'cursor, 'tree> {
 
 impl<'cursor, 'tree> QueryMatch<'cursor, 'tree> {
     /// Returns the number of captures in this match.
+    #[inline]
     #[must_use]
     pub fn capture_count(&self) -> usize {
         self.captures.len()
     }
 
     /// Returns the capture at `index`, or `None` if out of bounds.
+    #[inline]
     #[must_use]
     pub fn capture(&self, index: usize) -> Option<QueryCapture<'tree>> {
         self.captures.get(index).map(|c| QueryCapture {
@@ -1940,6 +1974,7 @@ impl<'cursor, 'tree> QueryMatch<'cursor, 'tree> {
     }
 
     /// Iterates over all captures in this match.
+    #[inline]
     pub fn captures(&self) -> impl Iterator<Item = QueryCapture<'tree>> + 'cursor {
         self.captures.iter().map(|c| QueryCapture {
             node: Node {
@@ -2249,6 +2284,7 @@ pub struct QueryMatches<'cursor, 'query, 'tree> {
 
 impl<'cursor, 'query, 'tree> QueryMatches<'cursor, 'query, 'tree> {
     /// Advances to the next match, borrowing its capture slice until the next call.
+    #[inline]
     pub fn next_match(&mut self) -> Option<QueryMatch<'_, 'tree>> {
         let mut raw_match = MaybeUninit::<ffi::TSQueryMatch>::uninit();
         #[allow(unsafe_code)]
@@ -2295,6 +2331,7 @@ pub struct QueryCaptures<'cursor, 'query, 'tree> {
 
 impl<'cursor, 'query, 'tree> QueryCaptures<'cursor, 'query, 'tree> {
     /// Advances to the next capture, returning its parent match and the capture's index within `match.captures()`.
+    #[inline]
     pub fn next_capture(&mut self) -> Option<(QueryMatch<'_, 'tree>, usize)> {
         let mut raw_match = MaybeUninit::<ffi::TSQueryMatch>::uninit();
         let mut capture_index: u32 = 0;
