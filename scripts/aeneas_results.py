@@ -58,27 +58,20 @@ def tree(root, rev, paths):
 
 
 def job_block(workflow_text, job=JOB):
-    """The text of the Aeneas job(s) in ci.yml, so a change to how proofs run invalidates reuse."""
+    """The text of the Aeneas job in ci.yml, so a change to how proofs run invalidates reuse."""
     lines = workflow_text.splitlines()
-    blocks = []
-    for start, line in enumerate(lines):
-        if not re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
-            continue
-        name = line.strip()[:-1]
-        if name != job and not name.startswith(f"{job}-"):
-            continue
-        end = len(lines)
-        for i in range(start + 1, len(lines)):
-            if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i]):
-                end = i
-                break
-        block = lines[start:end]
-        while block and (not block[-1].strip() or block[-1].startswith("  #")):
-            block.pop()
-        blocks.append("\n".join(block) + "\n")
-    if not blocks:
+    start = next((i for i, line in enumerate(lines) if line == f"  {job}:"), None)
+    if start is None:
         raise ValueError(f"{WORKFLOW} has no {job} job")
-    return "\n".join(blocks)
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i]):
+            end = i
+            break
+    block = lines[start:end]
+    while block and (not block[-1].strip() or block[-1].startswith("  #")):
+        block.pop()
+    return "\n".join(block) + "\n"
 
 
 def normalized_workspace_manifest(text):

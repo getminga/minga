@@ -7,7 +7,7 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
   While the count is held, the Session is admitting the message. The editor shows that as Minga working, a second press queues behind the first, and Stop ends the admission and keeps the draft.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
   alias Minga.Test.Call

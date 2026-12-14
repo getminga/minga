@@ -1,5 +1,5 @@
 defmodule MingaEditor.Input.DirectionalNeighborKeysTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   test "leader motions cross the adjacent edge, not a narrower diagonal pane" do
     ctx = start_editor("hello", width: 200, height: 24, shell: :traditional)

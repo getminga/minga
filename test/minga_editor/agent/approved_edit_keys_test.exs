@@ -2,7 +2,7 @@ defmodule MingaEditor.Agent.ApprovedEditKeysTest do
   @moduledoc """
   After an approved agent edit, the editor keeps handling keys (#3786).
   """
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 

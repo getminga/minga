@@ -5,7 +5,7 @@ defmodule MingaEditor.Journeys.SendWhileSessionBusyTest do
   The Session is suspended for the press, the way a Session whose provider is still preparing the request answers late. The press must return at once with the text still in the composer, typing must go on, and once the Session answers exactly the pressed text is sent and removed, in front or in a background tab.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
   alias Minga.Test.Call

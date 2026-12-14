@@ -86,15 +86,45 @@ check_pluscal() {
   done
 }
 
-# Runs TLC on one config. Prints TLC's output and returns TLC's exit status.
-run_tlc() {
-  local dir="$1" module="$2" cfg="$3" meta status
+# Runs TLC on one config with an explicit worker count. Prints TLC's output and returns TLC's exit status.
+run_tlc_with_workers() {
+  local dir="$1" module="$2" cfg="$3" workers="$4" meta status
   meta="$(mktemp -d)"
   status=0
-  (cd "$dir" && java "${JAVA_OPTS[@]}" -cp "$JAR" tlc2.TLC -workers "$WORKERS" -metadir "$meta" -lncheck final \
+  (cd "$dir" && java "${JAVA_OPTS[@]}" "-Djava.io.tmpdir=$meta" -cp "$JAR" tlc2.TLC -workers "$workers" -metadir "$meta" -lncheck final \
     -config "$cfg" "$module.tla") || status=$?
   rm -rf "$meta"
   return "$status"
+}
+
+# Runs TLC on one config. Prints TLC's output and returns TLC's exit status.
+run_tlc() {
+  run_tlc_with_workers "$1" "$2" "$3" "$WORKERS"
+}
+
+# Worker process count for parallel bug/finding checks on one host.
+parallel_jobs() {
+  if [[ -n "${TLC_JOBS:-}" ]]; then
+    echo "$TLC_JOBS"
+    return
+  fi
+  if [[ "$WORKERS" != "auto" ]]; then
+    echo 1
+    return
+  fi
+  local cpus=4
+  if command -v nproc >/dev/null 2>&1; then
+    cpus="$(nproc)"
+  elif command -v sysctl >/dev/null 2>&1; then
+    cpus="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  fi
+  if [[ "$cpus" -gt 4 ]]; then
+    echo 4
+  elif [[ "$cpus" -lt 1 ]]; then
+    echo 1
+  else
+    echo "$cpus"
+  fi
 }
 
 # The main config and every config in checks/ must pass. A model too big to check in one config within the time limit splits
@@ -143,11 +173,57 @@ config_properties() {
   ' "$1"
 }
 
+check_one_expected() {
+  local protocol="$1" folder="$2" dir="$3" module="$4" cfg="$5" workers="$6"
+  local name expect status log actual start
+  name="$folder/$(basename "$cfg")"
+  expect="$(expected_violation "$cfg")"
+  if [[ -z "$expect" ]]; then
+    echo "FAIL $name: it has no '\\* expect: <InvariantOrPropertyName>' line"
+    return 1
+  fi
+  echo "=== $protocol: $name must violate $expect"
+  log="$(mktemp)"
+  start=$SECONDS
+  status=0
+  run_tlc_with_workers "$dir" "$module" "$cfg" "$workers" >"$log" 2>&1 || status=$?
+  actual=""
+  if [[ $status -eq 12 || $status -eq 13 ]]; then
+    actual="$(sed -E -n 's/^Error: (Invariant|Action property) ([A-Za-z0-9_]+) is violated.*/\2/p' "$log" | head -1)"
+    if [[ -z "$actual" && $status -eq 13 ]]; then
+      if [[ "$(config_properties "$cfg")" != "$expect" ]]; then
+        echo "FAIL $name: TLC does not name the temporal property it violated, so a config expecting $expect must list only $expect under PROPERTIES"
+        rm -f "$log"
+        return 1
+      fi
+      actual="$expect"
+    fi
+  fi
+  if [[ -n "$actual" && "$actual" == "$expect" ]]; then
+    echo "PASS $name violates $expect as required ($((SECONDS - start)) s)"
+    rm -f "$log"
+    return 0
+  elif [[ $status -eq 0 && "$folder" == findings ]]; then
+    echo "FAIL $name passes: the problem it records looks fixed. Move its rule into the main config and delete the finding."
+    rm -f "$log"
+    return 1
+  elif [[ $status -eq 0 ]]; then
+    echo "FAIL $name passes: the model no longer catches this bug."
+    rm -f "$log"
+    return 1
+  else
+    cat "$log"
+    echo "FAIL $name: expected a violation of $expect, but TLC exited $status${actual:+ after violating $actual}"
+    rm -f "$log"
+    return 1
+  fi
+}
+
 # Checks every config in specs/<protocol>/<folder>/. Each must fail by violating exactly the invariant or property its expect line names. bugs/ holds reintroduced historical bugs; findings/ holds known problems in today's design.
 #
 # TLC names a violated invariant or action property. It does not name a violated temporal property such as Progress, so a config that expects one must list only that property under PROPERTIES.
 check_expected() {
-  local protocol="$1" folder="$2" dir="$SPECS/$1" module cfg name expect status log actual failed=0 start
+  local protocol="$1" folder="$2" dir="$SPECS/$1" module cfg failed=0 jobs tmp w i rc
   module="$(main_module "$dir")"
   check_pluscal "$dir" || return 1
   shopt -s nullglob
@@ -157,47 +233,35 @@ check_expected() {
     echo "=== $protocol: no $folder configs"
     return 0
   fi
-  for cfg in "${configs[@]}"; do
-    name="$folder/$(basename "$cfg")"
-    expect="$(expected_violation "$cfg")"
-    if [[ -z "$expect" ]]; then
-      echo "FAIL $name: it has no '\\* expect: <InvariantOrPropertyName>' line"
-      failed=1
-      continue
-    fi
-    echo "=== $protocol: $name must violate $expect"
-    log="$(mktemp)"
-    start=$SECONDS
-    status=0
-    run_tlc "$dir" "$module" "$cfg" >"$log" 2>&1 || status=$?
-    actual=""
-    if [[ $status -eq 12 || $status -eq 13 ]]; then
-      actual="$(sed -E -n 's/^Error: (Invariant|Action property) ([A-Za-z0-9_]+) is violated.*/\2/p' "$log" | head -1)"
-      if [[ -z "$actual" && $status -eq 13 ]]; then
-        if [[ "$(config_properties "$cfg")" != "$expect" ]]; then
-          echo "FAIL $name: TLC does not name the temporal property it violated, so a config expecting $expect must list only $expect under PROPERTIES"
-          failed=1
-          rm -f "$log"
-          continue
-        fi
-        actual="$expect"
-      fi
-    fi
-    if [[ -n "$actual" && "$actual" == "$expect" ]]; then
-      echo "PASS $name violates $expect as required ($((SECONDS - start)) s)"
-    elif [[ $status -eq 0 && "$folder" == findings ]]; then
-      echo "FAIL $name passes: the problem it records looks fixed. Move its rule into the main config and delete the finding."
-      failed=1
-    elif [[ $status -eq 0 ]]; then
-      echo "FAIL $name passes: the model no longer catches this bug."
-      failed=1
-    else
-      cat "$log"
-      echo "FAIL $name: expected a violation of $expect, but TLC exited $status${actual:+ after violating $actual}"
-      failed=1
-    fi
-    rm -f "$log"
+  jobs="$(parallel_jobs)"
+  if [[ ${#configs[@]} -le 1 || "$jobs" -le 1 ]]; then
+    for cfg in "${configs[@]}"; do
+      check_one_expected "$protocol" "$folder" "$dir" "$module" "$cfg" "$WORKERS" || failed=1
+    done
+    return "$failed"
+  fi
+  tmp="$(mktemp -d)"
+  local pids=()
+  for ((w = 0; w < jobs; w++)); do
+    (
+      for ((i = w; i < ${#configs[@]}; i += jobs)); do
+        rc=0
+        check_one_expected "$protocol" "$folder" "$dir" "$module" "${configs[$i]}" 1 >"$tmp/$i.out" 2>&1 || rc=$?
+        printf '%s\n' "$rc" >"$tmp/$i.rc"
+      done
+    ) &
+    pids+=($!)
   done
+  for pid in "${pids[@]}"; do
+    wait "$pid" || failed=1
+  done
+  for ((i = 0; i < ${#configs[@]}; i++)); do
+    cat "$tmp/$i.out"
+    if [[ "$(cat "$tmp/$i.rc" 2>/dev/null || echo 1)" -ne 0 ]]; then
+      failed=1
+    fi
+  done
+  rm -rf "$tmp"
   return "$failed"
 }
 

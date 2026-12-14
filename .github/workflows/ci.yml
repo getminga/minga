@@ -507,7 +507,7 @@ jobs:
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
-      - name: Run Credo and ExDNA checks in parallel
+      - name: Run Credo, ExDNA, and Architecture checks in parallel
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
@@ -515,37 +515,23 @@ jobs:
           pid_credo=$!
           mix ex_dna --max-clones 0 >"$logs/ex_dna.log" 2>&1 &
           pid_ex_dna=$!
-          rc_credo=0; rc_ex_dna=0
+          mix reach.check --arch >"$logs/arch.log" 2>&1 &
+          pid_arch=$!
+          rc_credo=0; rc_ex_dna=0; rc_arch=0
           wait "$pid_credo" || rc_credo=$?
           wait "$pid_ex_dna" || rc_ex_dna=$?
+          wait "$pid_arch" || rc_arch=$?
           echo "::group::mix credo --strict"
           cat "$logs/credo.log"
           echo "::endgroup::"
           echo "::group::mix ex_dna --max-clones 0"
           cat "$logs/ex_dna.log"
           echo "::endgroup::"
+          echo "::group::mix reach.check --arch"
+          cat "$logs/arch.log"
+          echo "::endgroup::"
           rm -rf "$logs"
-          test "$rc_credo" -eq 0 -a "$rc_ex_dna" -eq 0
-
-  arch-check:
-    name: Architecture check
-    needs: changes
-    if: *not-rust-only
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: erlef/setup-beam@v1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-
-      - *linux-deps-platform
-      - *restore-linux-test-deps
-
-      - run: mix deps.get
-      - run: mix compile --warnings-as-errors
-      - run: mix reach.check --arch
+          test "$rc_credo" -eq 0 -a "$rc_ex_dna" -eq 0 -a "$rc_arch" -eq 0
 
   elixir-conformance:
     name: Elixir conformance and render gates
@@ -697,22 +683,6 @@ jobs:
     with:
       lane: '2'
 
-  elixir-partition-3:
-    name: Elixir partition 3
-    needs: elixir-native-support
-    if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
-    uses: ./.github/workflows/elixir-suite.yml
-    with:
-      lane: '3'
-
-  elixir-partition-4:
-    name: Elixir partition 4
-    needs: elixir-native-support
-    if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
-    uses: ./.github/workflows/elixir-suite.yml
-    with:
-      lane: '4'
-
   elixir-isolated:
     name: Isolated Elixir checks
     needs: elixir-native-support
@@ -720,22 +690,6 @@ jobs:
     uses: ./.github/workflows/elixir-suite.yml
     with:
       lane: isolated
-
-  elixir-lynx-1:
-    name: Lynx laws (1/2)
-    needs: elixir-native-support
-    if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
-    uses: ./.github/workflows/elixir-suite.yml
-    with:
-      lane: lynx-1
-
-  elixir-lynx-2:
-    name: Lynx laws (2/2)
-    needs: elixir-native-support
-    if: ${{ !cancelled() && needs.elixir-native-support.result == 'success' }}
-    uses: ./.github/workflows/elixir-suite.yml
-    with:
-      lane: lynx-2
 
   elixir-highlight:
     name: Highlight pipeline benchmark
@@ -754,11 +708,7 @@ jobs:
       - elixir-native-support
       - elixir-partition-1
       - elixir-partition-2
-      - elixir-partition-3
-      - elixir-partition-4
       - elixir-isolated
-      - elixir-lynx-1
-      - elixir-lynx-2
       - elixir-highlight
     # Branch protection accepts skipped checks. Report a failure for unfinished lanes, even on cancellation, unless the pull request is Rust-only.
     if: ${{ always() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.rust_only != 'true' }}
@@ -1504,6 +1454,13 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+      - name: Test the connection under loom
+        if: needs.changes.outputs.rust_loom == 'true'
+        env:
+          RUSTFLAGS: --cfg loom -C debug-assertions=on
+          CARGO_TARGET_DIR: target/loom
+        run: cargo test --release --lib --locked -p minga-model connection
+
       - name: Verify native run helper protocol and process cleanup
         run: |
           cargo build --locked --release -p minga-helpers --bin minga-run
@@ -1524,72 +1481,17 @@ jobs:
           path: rust/target
           key: *rust-target-key
 
-  # Runs the connection under every interleaving loom explores in parallel with normal workspace tests when model/wire or toolchain inputs change.
-  test-rust-loom:
-    name: Test (Rust loom)
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_loom == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    env:
-      CARGO_INCREMENTAL: "0"
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-
-      - *linux-deps-platform
-      - name: Restore downloaded Rust crates
-        id: rust-crates
-        uses: actions/cache/restore@v6
-        with:
-          path: *rust-crates-paths
-          key: *rust-crates-key
-          restore-keys: rust-crates-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-
-
-      - name: Restore compiled Rust loom dependencies
-        id: rust-loom-target
-        uses: actions/cache/restore@v6
-        with:
-          path: rust/target/loom
-          key: &rust-loom-target-key rust-loom-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-loom-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
-
-      - name: Test the connection under loom
-        env:
-          RUSTFLAGS: --cfg loom
-          CARGO_TARGET_DIR: target/loom
-        run: cargo test --locked -p minga-model connection
-
-      - name: Save compiled Rust loom dependencies
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-loom-target.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: rust/target/loom
-          key: *rust-loom-target-key
-
   # Checks the machine-checked proofs under rust/proofs/ with the tool versions pinned in rust/proofs/tools.env.
-  # Reuse selection runs first; when checks must run, model proofs, base translation/decode, four parallel hand-proof shards, and final command/audit verification run concurrently across runners.
-  rust-proofs-aeneas-select:
-    name: Rust proofs (Aeneas select)
+  rust-proofs-aeneas:
+    name: Rust proofs (Aeneas)
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
       # The reuse check reads the run that recorded a result.
       actions: read
-    outputs:
-      run: ${{ steps.select.outputs.run }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1597,6 +1499,8 @@ jobs:
 
       - name: Check Aeneas result reuse
         run: python3 -m unittest discover -s test/scripts -p aeneas_results_test.py
+
+      - *linux-deps-platform
 
       - name: Restore recorded Aeneas results
         uses: actions/cache/restore@v6
@@ -1617,471 +1521,78 @@ jobs:
           fi
           scripts/aeneas_results.py select --results "$results" --github-output "$GITHUB_OUTPUT"
 
-  rust-proofs-aeneas-model:
-    name: Rust proofs (Aeneas model)
-    needs: [changes, rust-proofs-aeneas-select]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' && needs.rust-proofs-aeneas-select.outputs.run == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - *linux-deps-platform
-
       - name: Restore elan toolchain
         id: elan-cache
+        if: steps.select.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.elan
           key: &elan-key elan-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain') }}
 
       - name: Install Aeneas, Charon's rustc and elan
+        if: steps.select.outputs.run == 'true'
         run: |
           rust/proofs/check install aeneas
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Format-check, lint and test the trial crates
-        if: needs.changes.outputs.rust_proofs_aeneas_part == 'model'
+        if: steps.select.outputs.run == 'true'
         run: rust/proofs/check tests
 
+      # The Aeneas Lean library and downloaded Mathlib cache under .lake/packages.
       - name: Restore the built Aeneas Lean library
         id: aeneas-lean
+        if: steps.select.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: &aeneas-lean-path rust/proofs/aeneas/lean/.lake/packages
           key: &aeneas-lean-key aeneas-lean-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
-      - name: Translate minga-model and check model proofs
-        run: rust/proofs/check aeneas model
-
-      - name: Save elan toolchain
-        if: needs.changes.outputs.rust_proofs_aeneas_part == 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.elan
-          key: *elan-key
-
-      - name: Save the built Aeneas Lean library
-        if: needs.changes.outputs.rust_proofs_aeneas_part == 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-  rust-proofs-aeneas-prep:
-    name: Rust proofs (Aeneas wire prep)
-    needs: [changes, rust-proofs-aeneas-select]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' && needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - *linux-deps-platform
-
-      - name: Restore elan toolchain
-        id: elan-cache
+      # Compiled project .olean artifacts so incremental Lake builds skip unchanged Lean modules.
+      - name: Restore compiled Aeneas Lean build
+        id: aeneas-build
+        if: steps.select.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
-          path: ~/.elan
-          key: *elan-key
+          path: &aeneas-build-path rust/proofs/aeneas/lean/.lake/build
+          key: &aeneas-build-key aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json', 'rust/proofs/aeneas/lean/MingaProofs/**/*.lean', 'rust/proofs/aeneas/lean/MingaModelProofs/**/*.lean', 'rust/minga-wire/src/**/*.rs', 'rust/minga-model/src/**/*.rs') }}
+          restore-keys: aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json') }}-
 
-      - name: Install Aeneas, Charon's rustc and elan
-        run: |
-          rust/proofs/check install aeneas
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Format-check, lint and test the trial crates
-        run: rust/proofs/check tests
-
-      - name: Restore the built Aeneas Lean library
-        id: aeneas-lean
-        uses: actions/cache/restore@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-      - name: Translate wire and trial crates and check shared decode proofs
-        run: |
-          rust/proofs/check aeneas-translate-wire
-          rust/proofs/check aeneas-build \
-            MingaProofs.Trial MingaProofs.Codec MingaProofs.Frame MingaProofs.Splice \
-            MingaProofs.Wire.Funs MingaProofs.WireCodec MingaProofs.WireFraming MingaProofs.WireWriters \
-            MingaProofs.WireDecodeBase MingaProofs.WireDecodePart1 MingaProofs.WireDecodePart2 MingaProofs.WireDecodePart3 \
-            MingaProofs.WireDecode MingaProofs.WireHandBase
-
-      - name: Save elan toolchain
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.elan
-          key: *elan-key
-
-      - name: Save the built Aeneas Lean library
-        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-      - name: Archive translated wire/trial sources and shared build
-        run: |
-          tar -cf "$RUNNER_TEMP/aeneas-prep.tar" -C rust/proofs/aeneas/lean MingaProofs/Trial MingaProofs/Wire .lake/build
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aeneas-prep-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aeneas-prep.tar
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
-
-  rust-proofs-aeneas-shard-1:
-    name: Rust proofs (Aeneas shard 1)
-    needs: [changes, rust-proofs-aeneas-prep]
-    if: ${{ !cancelled() && needs.rust-proofs-aeneas-prep.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - *linux-deps-platform
-
-      - name: Restore elan toolchain
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.elan
-          key: *elan-key
-
-      - name: Install elan
-        run: |
-          rust/proofs/check install elan
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Restore the built Aeneas Lean library
-        uses: actions/cache/restore@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: aeneas-prep-${{ github.run_attempt }}
-          path: ${{ runner.temp }}
-
-      - name: Unpack prepared wire build
-        run: tar -xf "$RUNNER_TEMP/aeneas-prep.tar" -C rust/proofs/aeneas/lean
-
-      - name: Check shard 1 Lean proofs
-        run: rust/proofs/check aeneas-build MingaProofs.WireHandAgentBase MingaProofs.WireHandAgent1 MingaProofs.WireHandAgent2 MingaProofs.WireHandAgent MingaProofs.WireHandAgentChat
-
-      - name: Archive shard 1 outputs
-        run: |
-          shopt -s nullglob
-          cd rust/proofs/aeneas/lean
-          files=(.lake/build/{lib/lean,ir}/MingaProofs/WireHandAgent{Base,1,2,,Chat}.*)
-          test "${#files[@]}" -gt 0
-          tar -cf "$RUNNER_TEMP/aeneas-shard-1.tar" "${files[@]}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aeneas-shard-1-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aeneas-shard-1.tar
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
-
-  rust-proofs-aeneas-shard-2:
-    name: Rust proofs (Aeneas shard 2)
-    needs: [changes, rust-proofs-aeneas-prep]
-    if: ${{ !cancelled() && needs.rust-proofs-aeneas-prep.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - *linux-deps-platform
-
-      - name: Restore elan toolchain
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.elan
-          key: *elan-key
-
-      - name: Install elan
-        run: |
-          rust/proofs/check install elan
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Restore the built Aeneas Lean library
-        uses: actions/cache/restore@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: aeneas-prep-${{ github.run_attempt }}
-          path: ${{ runner.temp }}
-
-      - name: Unpack prepared wire build
-        run: tar -xf "$RUNNER_TEMP/aeneas-prep.tar" -C rust/proofs/aeneas/lean
-
-      - name: Check shard 2 Lean proofs
-        run: rust/proofs/check aeneas-build MingaProofs.WireHandResident MingaProofs.WireHandExtension MingaProofs.WireRoundTrip
-
-      - name: Archive shard 2 outputs
-        run: |
-          shopt -s nullglob
-          cd rust/proofs/aeneas/lean
-          files=(.lake/build/{lib/lean,ir}/MingaProofs/{WireHandResident,WireHandExtension,WireRoundTrip}.*)
-          test "${#files[@]}" -gt 0
-          tar -cf "$RUNNER_TEMP/aeneas-shard-2.tar" "${files[@]}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aeneas-shard-2-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aeneas-shard-2.tar
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
-
-  rust-proofs-aeneas-shard-3:
-    name: Rust proofs (Aeneas shard 3)
-    needs: [changes, rust-proofs-aeneas-prep]
-    if: ${{ !cancelled() && needs.rust-proofs-aeneas-prep.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - *linux-deps-platform
-
-      - name: Restore elan toolchain
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.elan
-          key: *elan-key
-
-      - name: Install elan
-        run: |
-          rust/proofs/check install elan
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Restore the built Aeneas Lean library
-        uses: actions/cache/restore@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: aeneas-prep-${{ github.run_attempt }}
-          path: ${{ runner.temp }}
-
-      - name: Unpack prepared wire build
-        run: tar -xf "$RUNNER_TEMP/aeneas-prep.tar" -C rust/proofs/aeneas/lean
-
-      - name: Check shard 3 Lean proofs
-        run: rust/proofs/check aeneas-build MingaProofs.WireHandTreeKey MingaProofs.WireHandPanels MingaProofs.WireHandSmall
-
-      - name: Archive shard 3 outputs
-        run: |
-          shopt -s nullglob
-          cd rust/proofs/aeneas/lean
-          files=(.lake/build/{lib/lean,ir}/MingaProofs/{WireHandTreeKey,WireHandPanels,WireHandSmall}.*)
-          test "${#files[@]}" -gt 0
-          tar -cf "$RUNNER_TEMP/aeneas-shard-3.tar" "${files[@]}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aeneas-shard-3-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aeneas-shard-3.tar
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
-
-  rust-proofs-aeneas-shard-4:
-    name: Rust proofs (Aeneas shard 4)
-    needs: [changes, rust-proofs-aeneas-prep]
-    if: ${{ !cancelled() && needs.rust-proofs-aeneas-prep.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - *linux-deps-platform
-
-      - name: Restore elan toolchain
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.elan
-          key: *elan-key
-
-      - name: Install elan
-        run: |
-          rust/proofs/check install elan
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Restore the built Aeneas Lean library
-        uses: actions/cache/restore@v6
-        with:
-          path: *aeneas-lean-path
-          key: *aeneas-lean-key
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: aeneas-prep-${{ github.run_attempt }}
-          path: ${{ runner.temp }}
-
-      - name: Unpack prepared wire build
-        run: tar -xf "$RUNNER_TEMP/aeneas-prep.tar" -C rust/proofs/aeneas/lean
-
-      - name: Check shard 4 Lean proofs
-        run: rust/proofs/check aeneas-build MingaProofs.WireHandWindowRows MingaProofs.WireHandStatusBar
-
-      - name: Archive shard 4 outputs
-        run: |
-          shopt -s nullglob
-          cd rust/proofs/aeneas/lean
-          files=(.lake/build/{lib/lean,ir}/MingaProofs/{WireHandWindowRows,WireHandStatusBar}.*)
-          test "${#files[@]}" -gt 0
-          tar -cf "$RUNNER_TEMP/aeneas-shard-4.tar" "${files[@]}"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aeneas-shard-4-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aeneas-shard-4.tar
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
-
-  rust-proofs-aeneas:
-    name: Rust proofs (Aeneas)
-    needs:
-      - changes
-      - rust-proofs-aeneas-select
-      - rust-proofs-aeneas-model
-      - rust-proofs-aeneas-prep
-      - rust-proofs-aeneas-shard-1
-      - rust-proofs-aeneas-shard-2
-      - rust-proofs-aeneas-shard-3
-      - rust-proofs-aeneas-shard-4
-    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Require all active Aeneas stages to succeed
+      # `all` translates minga-wire, minga-model and the trial crate; `model` translates minga-model alone, for a pull request that changes only the state crate (see `aeneas_part` in the classifier).
+      - name: Translate the Rust to Lean and check the Lean proofs
+        id: check
+        if: steps.select.outputs.run == 'true'
         env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-          SHOULD_RUN: ${{ needs.rust-proofs-aeneas-select.outputs.run }}
-          PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
+          AENEAS_PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
+        run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
 
-          needs = json.loads(os.environ["NEEDS_JSON"])
-          required = ["rust-proofs-aeneas-select"]
-          if os.environ.get("SHOULD_RUN") == "true":
-              required.append("rust-proofs-aeneas-model")
-              if os.environ.get("PART") != "model":
-                  required.extend([
-                      "rust-proofs-aeneas-prep",
-                      "rust-proofs-aeneas-shard-1",
-                      "rust-proofs-aeneas-shard-2",
-                      "rust-proofs-aeneas-shard-3",
-                      "rust-proofs-aeneas-shard-4",
-                  ])
-          bad = {j: needs[j]["result"] for j in required if needs[j]["result"] != "success"}
-          if bad:
-              sys.exit(f"Aeneas stages did not pass: {bad}")
-          PY
-
-      - uses: actions/checkout@v7
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        with:
-          persist-credentials: false
-
-      - name: Identify Linux dependency cache platform
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        id: linux-deps-platform
-        run: |
-          . /etc/os-release
-          printf 'image=%s-%s\n' "$ID" "$VERSION_ID" >> "$GITHUB_OUTPUT"
-
-      - name: Restore elan toolchain
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        uses: actions/cache/restore@v6
+      - name: Save elan toolchain
+        if: steps.select.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.elan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ~/.elan
           key: *elan-key
 
-      - name: Install elan
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        run: |
-          rust/proofs/check install elan
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-
-      - name: Restore the built Aeneas Lean library
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        uses: actions/cache/restore@v6
+      - name: Save the built Aeneas Lean library
+        if: steps.select.outputs.run == 'true' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-lean.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: *aeneas-lean-path
           key: *aeneas-lean-key
 
-      - uses: actions/download-artifact@v4
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
+      - name: Save compiled Aeneas Lean build
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
-          pattern: aeneas-*-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/aeneas-artifacts
-          merge-multiple: true
-
-      - name: Unpack prepared build and shard outputs
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        run: |
-          for archive in "$RUNNER_TEMP/aeneas-artifacts"/*.tar; do
-            tar -xf "$archive" -C rust/proofs/aeneas/lean
-          done
-
-      - name: Verify final command, audit, and umbrella proof modules
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model'
-        run: rust/proofs/check aeneas-build MingaProofs.WireHand MingaProofs.WireHandSections MingaProofs.WireCommand MingaProofs.Audit MingaProofs
+          path: *aeneas-build-path
+          key: *aeneas-build-key
 
       - name: Record Aeneas proof result on main
-        id: record-aeneas
-        if: needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: scripts/aeneas_results.py record --results "$HOME/.cache/minga/aeneas-results"
 
       - name: Save recorded Aeneas results
-        if: steps.record-aeneas.outcome == 'success' && needs.rust-proofs-aeneas-select.outputs.run == 'true' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/minga/aeneas-results
@@ -2167,7 +1678,6 @@ jobs:
     needs:
       - changes
       - lint
-      - arch-check
       - test
       - test-extensions
       - keystroke-latency-baseline
@@ -2186,7 +1696,6 @@ jobs:
       - rust-proofs-anneal
       - rust-wire-fuzz
       - test-rust
-      - test-rust-loom
     steps:
       - name: Require every substantive job to succeed
         env:
@@ -2211,10 +1720,9 @@ jobs:
           no_rust_proofs = native_valid and decisions.get("rust_proofs") == "false"
           no_rust_fuzz = native_valid and decisions.get("rust_fuzz") == "false"
           no_rust = native_valid and decisions.get("rust") == "false"
-          no_rust_loom = native_valid and decisions.get("rust_loom") == "false"
           rust_only = native_valid and decisions.get("rust_only") == "true"
           rust_only_skips = (
-              "lint", "arch-check", "test", "test-extensions", "conformance", "dialyzer",
+              "lint", "test", "test-extensions", "conformance", "dialyzer",
           )
           linux_release_jobs = ("release-prerequisites-linux-x64", "release-prerequisites-linux-arm64")
           skippable = {
@@ -2231,7 +1739,6 @@ jobs:
               "rust-proofs-anneal": no_rust_proofs,
               "rust-wire-fuzz": no_rust_fuzz,
               "test-rust": no_rust,
-              "test-rust-loom": no_rust_loom,
               **dict.fromkeys(rust_only_skips, rust_only),
           }
           failed = {

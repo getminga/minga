@@ -1,5 +1,5 @@
 defmodule MingaEditor.PlanLimitSubscriptionTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   test "the Editor listens for route status changes so the plan segment updates without polling" do
     ctx = start_editor("hello")

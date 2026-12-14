@@ -1134,7 +1134,6 @@ elab "prove_enum_round_trips" : command => do
     let fromWire := mkIdent (enum ++ `from_wire)
     let thm := mkIdent (`_root_ ++ enum ++ `to_wire ++ `wrote)
     elabCommand (← `(command|
-      set_option Elab.async false in
       theorem $thm (e : $e) : Returns ($toWire e)
           (fun i => ∀ bs, Reads codec.Cursor.read_u8 i bs → Reads $r e bs) := by
         intro i hi bs h c tail hc
@@ -1923,7 +1922,6 @@ elab "prove_sectioned_round_trips" : command => do
     let endThm := D ++ `loop_end
     let decThm := D ++ `loop_start
     elabCommand (← `(command|
-      set_option Elab.async false in
       theorem $(id stepThm) (c : codec.Cursor) (count : U8) (m : _) (index : U8) (c' : codec.Cursor) (m' : _)
           (hlt : index.val < count.val) (hsec : $(id SEC) c m = ok (.Ok (), c', m')) :
           ∃ i1 : U8, i1.val = index.val + 1 ∧ $(id L) c count m index = $(id L) c' count m' i1 := by
@@ -1934,7 +1932,6 @@ elab "prove_sectioned_round_trips" : command => do
         simp only [$(id LB):ident, hlt', hsec, ei, ↓reduceIte, bind_ok, uncurry_apply_pair]
         rfl))
     elabCommand (← `(command|
-      set_option Elab.async false in
       theorem $(id endThm) (c : codec.Cursor) (count : U8) (m : _) (index : U8) (h : index.val = count.val) :
           $(id L) c count m index = ok (.Ok m, c) := by
         have hlt' : ¬ index < count := by scalar_tac
@@ -1946,7 +1943,6 @@ elab "prove_sectioned_round_trips" : command => do
     let dTerm ← `(⟨$nones,*⟩)
     let optDflt := mkIdent `core.option.Option.Insts.CoreDefaultDefault.default
     elabCommand (← `(command|
-      set_option Elab.async false in
       theorem $(id decThm) (c c1 : codec.Cursor) (count : U8) (h : c.read_u8 = ok (.Ok count, c1)) :
           $(id D) c = $(id L) c1 count ($dTerm : $(id structName)) 0#u8 := by
         unfold $(id D)
@@ -1968,7 +1964,6 @@ elab "prove_sectioned_round_trips" : command => do
       let wroteThm := esec ++ `sec_wrote
       if wide then
         elabCommand (← `(command|
-          set_option Elab.async false in
           theorem $(id readsThm) (v : _) (S : List U8) (hS : Section32 $idLit (Reads $(id DB) v) S) :
               SecReads $(id SEC) (fun m => { m with $f:ident := some v }) S := by
             intro c tail m hc
@@ -1984,7 +1979,6 @@ elab "prove_sectioned_round_trips" : command => do
             rfl))
       else
         elabCommand (← `(command|
-          set_option Elab.async false in
           theorem $(id readsThm) (v : _) (S : List U8) (hS : Section16 $idLit (Reads $(id DB) v) S) :
               SecReads $(id SEC) (fun m => { m with $f:ident := some v }) S := by
             intro c tail m hc

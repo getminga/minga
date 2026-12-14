@@ -156,22 +156,6 @@ run_parallel() {
   return "$rc"
 }
 
-aeneas_translate_wire() {
-  check_pins
-  [ -x "$aeneas_dir/aeneas" ] || fail "Aeneas $AENEAS_RELEASE is not installed; run rust/proofs/check install aeneas"
-  export PATH="$HOME/.elan/bin:$PATH"
-  run_parallel translate_trial translate_wire
-  ensure_mathlib_cache
-}
-
-aeneas_build() {
-  [ "$#" -gt 0 ] || fail "aeneas-build requires at least one Lean target"
-  check_pins
-  export PATH="$HOME/.elan/bin:$PATH"
-  ensure_mathlib_cache
-  (cd "$lean_dir" && lake build --wfail "$@")
-}
-
 # The translation is generated on every run and never committed: it belongs to the code, so a change to the
 # Rust changes what the unchanged proofs are checked against, and a proof that no longer holds fails the build.
 # The proofs of minga-model are their own Lean library (MingaModelProofs) and import nothing of the wire crate's,
@@ -240,8 +224,6 @@ case "${1:-}" in
     esac
     ;;
   aeneas) aeneas "${2:-all}" ;;
-  aeneas-translate-wire) aeneas_translate_wire ;;
-  aeneas-build) shift; aeneas_build "$@" ;;
   anneal) anneal ;;
   tests) tests ;;
   fuzz) fuzz "${2:-}" ;;
