@@ -154,8 +154,24 @@ impl AgentHelpSurface {
         *self.last_help.borrow_mut() = Some(next);
 
         clear_box(&self.body_box);
-        for group in groups {
-            self.body_box.append(&build_help_group(group));
+        let key_size = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        if groups.len() > 1 {
+            let grid = gtk::Grid::builder()
+                .column_spacing(metrics::spacing::XXL as i32)
+                .row_spacing(metrics::spacing::LG as i32)
+                .column_homogeneous(true)
+                .hexpand(true)
+                .build();
+            for (idx, group) in groups.iter().enumerate() {
+                let col = (idx % 2) as i32;
+                let row = (idx / 2) as i32;
+                grid.attach(&build_help_group(group, &key_size), col, row, 1, 1);
+            }
+            self.body_box.append(&grid);
+        } else {
+            for group in groups {
+                self.body_box.append(&build_help_group(group, &key_size));
+            }
         }
 
         // Reset scroll to top on newly opened/updated help sheet.
@@ -183,7 +199,7 @@ impl Surface for AgentHelpSurface {
     }
 }
 
-fn build_help_group(group: &HelpGroup) -> gtk::Box {
+fn build_help_group(group: &HelpGroup, key_size: &gtk::SizeGroup) -> gtk::Box {
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(metrics::spacing::SM as i32)
@@ -232,6 +248,7 @@ fn build_help_group(group: &HelpGroup) -> gtk::Box {
                 "minga-agent-help-key",
             ])
             .build();
+        key_size.add_widget(&key_lbl);
         row.append(&key_lbl);
 
         let desc_lbl = gtk::Label::builder()

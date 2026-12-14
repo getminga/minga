@@ -869,8 +869,8 @@ fn child() {
     );
     let peek_edge =
         find_descendant::<gtk::Widget>(&q_widget, |w| has_css_class(w, "minga-agent-queue-peek"))
-            .expect("stepped 5 px dashed peek layer should render for >1 queued items");
-    assert_eq!(peek_edge.height_request(), 5);
+            .expect("stepped 7 px dashed peek layer should render for >1 queued items");
+    assert_eq!(peek_edge.height_request(), 7);
     assert!(
         find_descendant::<gtk::Label>(&q_widget, |l| l.text() == "+2 queued").is_some(),
         "+2 queued pill should render"

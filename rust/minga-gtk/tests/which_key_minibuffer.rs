@@ -441,6 +441,11 @@ fn child() {
         panel_bounds.y() + panel_bounds.height()
     );
 
+    assert!(
+        find_descendant(&wk_widget, |l: &gtk::Label| l.text().contains('\u{2318}')).is_none(),
+        "macOS command glyphs must not render on Linux"
+    );
+
     // Verify backspace hint renders as a crisp DrawingArea rather than raw `⌫` label text.
     let backspace_icon: gtk::DrawingArea = find_descendant(&wk_widget, |d: &gtk::DrawingArea| {
         d.css_classes().iter().any(|c| c == "minga-wk-hint-key")

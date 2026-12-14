@@ -108,6 +108,7 @@ pub fn compute_columns(
     let has_children = rows.iter().any(|r| r.depth > 0);
     let mark_inset = MARK_BOX_PX + sm + if has_children { branch_width + sm } else { 0 };
     let minimum_leading = mark_inset + (metrics::TypeStep::Body.px() as i32) * 3;
+    let stack_leading = mark_inset + (metrics::TypeStep::Body.px() as i32) * 25;
     let trailing_width = age_width + 2 * xl;
     let ideal_leading = (f64::from(body_width) * 0.32)
         .round()
@@ -119,7 +120,7 @@ pub fn compute_columns(
     } else {
         0
     };
-    let stacked = body_width < minimum_leading + minimum_state_width + trailing_width;
+    let stacked = body_width < stack_leading + minimum_state_width + trailing_width;
     let inline_actions =
         !stacked && body_width >= ideal_leading + state_width + trailing_width + action_space;
     let reserved = state_width + trailing_width + if inline_actions { action_space } else { 0 };
@@ -568,8 +569,8 @@ mod frame_imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             if let Some(content) = self.content.borrow().as_ref() {
-                let _ = content.measure(gtk::Orientation::Horizontal, -1);
-                let _ = content.measure(gtk::Orientation::Vertical, width);
+                let (c_min, _, _, _) = content.measure(gtk::Orientation::Horizontal, -1);
+                let _ = content.measure(gtk::Orientation::Vertical, width.max(c_min));
                 content.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
             }
             if width > 0
@@ -1121,30 +1122,55 @@ fn drawer_accessible_description(drawer: &GuiTasksDrawer) -> String {
 
 fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, sink: &IntentSink) {
     clear_box(header_box);
-    header_box.set_spacing(if compact {
-        metrics::spacing::SM as i32
+    if let Some(scroll) = header_box
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+    {
+        scroll.set_hscrollbar_policy(if compact {
+            gtk::PolicyType::Never
+        } else {
+            gtk::PolicyType::External
+        });
+    }
+    if compact {
+        header_box.set_orientation(gtk::Orientation::Vertical);
+        header_box.set_spacing(metrics::spacing::XS as i32);
+        header_box.add_css_class("minga-tasks-header-compact");
     } else {
-        metrics::spacing::MD as i32
-    });
+        header_box.set_orientation(gtk::Orientation::Horizontal);
+        header_box.set_spacing(metrics::spacing::MD as i32);
+        header_box.remove_css_class("minga-tasks-header-compact");
+    }
 
+    let top_row = if compact {
+        gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::SM as i32)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build()
+    } else {
+        header_box.clone()
+    };
+
+    let title = checked_text(&drawer.title);
     let name = checked_text(&drawer.name);
-    if !name.is_empty() {
+    if title.is_empty() && !name.is_empty() {
         let name_lbl = gtk::Label::builder()
             .label(name.as_ref())
             .single_line_mode(true)
             .css_classes(["minga-tasks-name", "monospace"])
             .build();
-        header_box.append(&name_lbl);
+        top_row.append(&name_lbl);
     }
 
-    let title = checked_text(&drawer.title);
     if !title.is_empty() {
         let title_lbl = gtk::Label::builder()
             .label(title.as_ref())
             .single_line_mode(true)
             .css_classes(["minga-tasks-title"])
             .build();
-        header_box.append(&title_lbl);
+        top_row.append(&title_lbl);
     }
 
     let note = checked_text(&drawer.note);
@@ -1155,7 +1181,7 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
             .ellipsize(pango::EllipsizeMode::End)
             .css_classes(["minga-tasks-note"])
             .build();
-        header_box.append(&note_lbl);
+        top_row.append(&note_lbl);
     }
 
     if !drawer.counts.is_empty() {
@@ -1173,26 +1199,44 @@ fn render_header(header_box: &gtk::Box, drawer: &GuiTasksDrawer, compact: bool, 
                 counts_box.append(&chip);
             }
         }
-        header_box.append(&counts_box);
+        top_row.append(&counts_box);
     }
 
-    let spacer = gtk::Box::builder().hexpand(true).build();
-    header_box.append(&spacer);
+    if compact {
+        header_box.append(&top_row);
+    } else {
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        header_box.append(&spacer);
+    }
 
     if (drawer.focused != 0 || drawer.view == VIEW_OUTPUT) && !drawer.hints.is_empty() {
-        let hints_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(if compact {
-                metrics::spacing::SM as i32
-            } else {
-                metrics::spacing::XL as i32
-            })
-            .valign(gtk::Align::Center)
-            .build();
-        for hint in &drawer.hints {
-            hints_box.append(&build_header_hint(hint, drawer, compact, sink));
+        if compact {
+            let hints_flow = gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .homogeneous(false)
+                .column_spacing(metrics::spacing::MD)
+                .row_spacing(metrics::spacing::XS)
+                .max_children_per_line(8)
+                .min_children_per_line(1)
+                .can_focus(false)
+                .hexpand(true)
+                .css_classes(["minga-tasks-header-hints-flow"])
+                .build();
+            for hint in &drawer.hints {
+                hints_flow.insert(&build_header_hint(hint, drawer, compact, sink), -1);
+            }
+            header_box.append(&hints_flow);
+        } else {
+            let hints_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(metrics::spacing::XL as i32)
+                .valign(gtk::Align::Center)
+                .build();
+            for hint in &drawer.hints {
+                hints_box.append(&build_header_hint(hint, drawer, compact, sink));
+            }
+            header_box.append(&hints_box);
         }
-        header_box.append(&hints_box);
     }
 }
 
@@ -1236,7 +1280,7 @@ fn build_header_hint(
     let key = checked_text(&hint.key);
     let label = checked_text(&hint.label);
     let filter_action = key == "/" || (key == "esc" && label == "Clear filter");
-    let show_label = !compact || filter_action || drawer.view == VIEW_OUTPUT;
+    let show_label = !compact || filter_action || key == "q" || drawer.view == VIEW_OUTPUT;
 
     let inner = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1856,10 +1900,19 @@ fn build_row_action_button(
         .valign(gtk::Align::Center)
         .build();
 
-    let key_class = if is_selected {
-        "minga-tasks-readable".to_string()
+    let key_role = if matches!(key.as_ref(), "n" | "x") {
+        ColorRole::Failure
     } else {
-        readable_role_class(roles, ColorRole::Focus)
+        ColorRole::Focus
+    };
+    let selected_key_class = match key_role {
+        ColorRole::Failure => "minga-tasks-action-key-failure",
+        _ => "minga-tasks-action-key-focus",
+    };
+    let key_class = if is_selected {
+        selected_key_class.to_string()
+    } else {
+        readable_role_class(roles, key_role)
     };
     let key_lbl = gtk::Label::builder()
         .label(key.as_ref())
@@ -2123,10 +2176,15 @@ mod tests {
         assert!(wide.action_width > 0);
         assert!(wide.leading_width >= 300);
 
-        let medium = compute_columns(&rows, 420, &measure, &measure);
+        let medium = compute_columns(&rows, 640, &measure, &measure);
         assert!(!medium.stacked);
         assert!(!medium.inline_actions);
         assert_eq!(medium.action_width, 0);
+
+        let compact_420 = compute_columns(&rows, 420, &measure, &measure);
+        assert!(compact_420.stacked);
+        assert!(!compact_420.inline_actions);
+        assert_eq!(compact_420.action_width, 0);
 
         let narrow = compute_columns(&rows, 180, &measure, &measure);
         assert!(narrow.stacked);

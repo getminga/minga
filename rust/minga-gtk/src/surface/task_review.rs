@@ -207,6 +207,14 @@ fn font_step_for(field: &TaskReviewField, node: &TaskReviewNode) -> metrics::Typ
     if node.kind == TaskReviewNodeKind::Outcome && field.role == TaskReviewFieldRole::Done {
         return metrics::TypeStep::Completion;
     }
+    if node.kind == TaskReviewNodeKind::EmptyAction
+        && matches!(
+            field.role,
+            TaskReviewFieldRole::Action | TaskReviewFieldRole::PrimaryAction
+        )
+    {
+        return metrics::TypeStep::Body;
+    }
     if matches!(
         node.kind,
         TaskReviewNodeKind::Task | TaskReviewNodeKind::Outcome
@@ -242,10 +250,16 @@ fn role_class_for(field: &TaskReviewField, node: &TaskReviewNode) -> &'static st
         TaskReviewFieldRole::Key
         | TaskReviewFieldRole::PrimaryKey
         | TaskReviewFieldRole::PrimaryAction => "minga-review-key",
+        TaskReviewFieldRole::Action => {
+            if node.kind == TaskReviewNodeKind::EmptyAction {
+                "minga-review-fg"
+            } else {
+                "minga-muted"
+            }
+        }
         TaskReviewFieldRole::Meta
         | TaskReviewFieldRole::Connector
-        | TaskReviewFieldRole::Position
-        | TaskReviewFieldRole::Action => "minga-muted",
+        | TaskReviewFieldRole::Position => "minga-muted",
         TaskReviewFieldRole::Section => "minga-review-section",
         TaskReviewFieldRole::Title => "minga-review-title",
         TaskReviewFieldRole::State => match SpineState::from_wire(field.state) {
@@ -495,8 +509,8 @@ impl TaskReviewSurface {
             .build();
         body_box.set_overflow(gtk::Overflow::Hidden);
 
-        pane_box.append(&focus_bar);
         pane_box.append(&header_box);
+        pane_box.append(&focus_bar);
         pane_box.append(&body_box);
 
         let frame = TaskReviewFrame::new(&pane_box.clone().upcast());
@@ -789,8 +803,12 @@ impl Surface for TaskReviewSurface {
             .nodes
             .iter()
             .any(|n| n.kind == TaskReviewNodeKind::EmptyAction);
+        let inline_header = has_empty_action
+            || (titles.len() == 1
+                && action_rows.len() == 1
+                && action_keys(action_rows[0]).len() <= 2);
         let header_rows = titles.len()
-            + if action_rows.is_empty() || has_empty_action {
+            + if action_rows.is_empty() || inline_header {
                 0
             } else {
                 1
@@ -866,7 +884,7 @@ impl Surface for TaskReviewSurface {
             review,
             &titles,
             &action_rows,
-            has_empty_action,
+            inline_header,
             selection_visible,
             pane_w,
         );
@@ -1405,6 +1423,19 @@ impl TaskReviewSurface {
         roles: &RoleColors,
     ) {
         clear_box(&self.body_box);
+        if body_rows
+            .iter()
+            .any(|r| r.node.kind == TaskReviewNodeKind::EmptyAction)
+        {
+            self.body_box.add_css_class("minga-review-body-empty");
+        } else {
+            self.body_box.remove_css_class("minga-review-body-empty");
+        }
+
+        let first_empty_row = body_rows
+            .iter()
+            .find(|r| r.node.kind == TaskReviewNodeKind::EmptyAction)
+            .map(|r| r.viewport_row);
 
         for body_row in body_rows {
             let row_widget = self.build_body_row(
@@ -1414,7 +1445,7 @@ impl TaskReviewSurface {
                 section_ids,
                 selected_line,
                 selected_file_id,
-                cursor_viewport_row,
+                cursor_viewport_row.or(first_empty_row),
                 selection_visible,
                 focused,
                 source,
@@ -1479,7 +1510,10 @@ impl TaskReviewSurface {
 
         if matches!(
             node.kind,
-            TaskReviewNodeKind::Change | TaskReviewNodeKind::Diff | TaskReviewNodeKind::Summary
+            TaskReviewNodeKind::Change
+                | TaskReviewNodeKind::Diff
+                | TaskReviewNodeKind::Summary
+                | TaskReviewNodeKind::Outcome
         ) {
             row_classes.push("minga-review-row-indented");
         }
@@ -1502,7 +1536,17 @@ impl TaskReviewSurface {
             .iter()
             .enumerate()
             .filter_map(|(idx, field)| {
-                let text = checked_text(&field.text);
+                let raw_text = checked_text(&field.text);
+                let text = if node.kind == TaskReviewNodeKind::Outcome {
+                    std::borrow::Cow::Borrowed(
+                        raw_text
+                            .as_ref()
+                            .strip_prefix("  ")
+                            .unwrap_or(raw_text.as_ref()),
+                    )
+                } else {
+                    raw_text
+                };
                 if field.role == TaskReviewFieldRole::Plain && text.trim().is_empty() {
                     return None;
                 }
@@ -1735,6 +1779,7 @@ impl TaskReviewSurface {
         if node.kind == TaskReviewNodeKind::File
             && field.role == TaskReviewFieldRole::Connector
             && section_ids.contains(node.parent_id.as_slice())
+            && is_expandable(node)
         {
             let chevron = build_chevron(true);
             chevron.set_margin_end(metrics::spacing::XS as i32);
@@ -1759,7 +1804,17 @@ impl TaskReviewSurface {
         field: &TaskReviewField,
         hl: Option<&HighlightContext<'_>>,
     ) -> gtk::Label {
-        let text = checked_text(&field.text);
+        let raw_text = checked_text(&field.text);
+        let text = if node.kind == TaskReviewNodeKind::Outcome {
+            std::borrow::Cow::Borrowed(
+                raw_text
+                    .as_ref()
+                    .strip_prefix("  ")
+                    .unwrap_or(raw_text.as_ref()),
+            )
+        } else {
+            raw_text
+        };
         let step = font_step_for(field, node);
         let size_class = format!("minga-text-{}", step.name());
         let role_class = role_class_for(field, node);
