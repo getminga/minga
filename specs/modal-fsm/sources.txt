@@ -3,9 +3,16 @@ docs/KEYMAP-SCOPES.md
 lib/minga/mode.ex
 lib/minga/mode/**
 lib/minga/keymap/scope.ex
+lib/minga/keymap/active.ex
+lib/minga_editor/input.ex
+lib/minga_editor/key_dispatch.ex
+lib/minga_editor/mode_transitions.ex
+lib/minga_editor/completion_handling.ex
 lib/minga_editor/vim_state.ex
 lib/minga_editor/focus_owner.ex
 lib/minga_editor/state/session.ex
+lib/minga_editor/state/quit_prompt.ex
+lib/minga_editor/state/tab/context.ex
 lib/minga_editor/state/whichkey.ex
 lib/minga_editor/state/modal_overlay.ex
 lib/minga_editor/state/modal_overlay/**
@@ -17,3 +24,8 @@ lib/minga_editor/input/conflict_prompt.ex
 lib/minga_editor/input/picker.ex
 lib/minga_editor/input/prompt.ex
 lib/minga_editor/input/completion.ex
+lib/minga_editor/shell/traditional/modal_workflow.ex
+lib/minga_editor/shell/traditional/which_key_workflow.ex
+lib/minga_editor/shell/traditional/space_leader.ex
+lib/minga_editor/shell/traditional/deactivation_workflow.ex
+lib/minga_editor/shell/traditional/tool_prompt_workflow.ex
