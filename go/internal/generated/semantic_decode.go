@@ -508,6 +508,23 @@ func DecodePaneFileIdentity(data []byte, offset int, windowEnd int) (PaneFileIde
 	}, pos, nil
 }
 
+func DecodePaneFileIcon(data []byte, offset int, windowEnd int) (PaneFileIcon, int, error) {
+	pos := offset
+	icon, pos, err := decodeString8Window(data, pos, windowEnd)
+	if err != nil {
+		return PaneFileIcon{}, offset, err
+	}
+	if err := decodeRequireWindow(windowEnd, pos+3, "color"); err != nil {
+		return PaneFileIcon{}, offset, err
+	}
+	color := decodeU24(data, pos)
+	pos += 3
+	return PaneFileIcon{
+		Icon:  icon,
+		Color: color,
+	}, pos, nil
+}
+
 func DecodePaneReviewSource(data []byte, offset int, windowEnd int) (PaneReviewSource, int, error) {
 	pos := offset
 	if err := decodeRequireWindow(windowEnd, pos+4, "ordinal"); err != nil {
@@ -2485,6 +2502,24 @@ func DecodeGuiAgentChatModelPill(data []byte, offset int, windowEnd int) (GuiAge
 	}, pos, nil
 }
 
+func DecodeGuiAgentChatPaneTarget(data []byte, offset int, windowEnd int) (GuiAgentChatPaneTarget, int, error) {
+	pos := offset
+	if err := decodeRequireWindow(windowEnd, pos+2, "window_id"); err != nil {
+		return GuiAgentChatPaneTarget{}, offset, err
+	}
+	windowID := decodeU16(data, pos)
+	pos += 2
+	if err := decodeRequireWindow(windowEnd, pos+8, "generation"); err != nil {
+		return GuiAgentChatPaneTarget{}, offset, err
+	}
+	generation := decodeU64(data, pos)
+	pos += 8
+	return GuiAgentChatPaneTarget{
+		WindowID:   windowID,
+		Generation: generation,
+	}, pos, nil
+}
+
 // Section decoders for gui_gutter
 
 func DecodeGuiGutterWindow(data []byte, offset int, windowEnd int) (GuiGutterWindow, int, error) {
@@ -3907,6 +3942,17 @@ func DecodeGuiWindowContentMingaCursors(data []byte, offset int, windowEnd int) 
 	return items, pos, nil
 }
 
+func DecodeGuiWindowContentFileIcon(data []byte, offset int, windowEnd int) (GuiWindowContentFileIcon, int, error) {
+	pos := offset
+	icon, pos, err := DecodePaneFileIcon(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowContentFileIcon{}, offset, err
+	}
+	return GuiWindowContentFileIcon{
+		Icon: icon,
+	}, pos, nil
+}
+
 // Section decoders for gui_window_rows_delta
 
 func DecodeGuiWindowRowsDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaHeader, int, error) {
@@ -4108,6 +4154,17 @@ func DecodeGuiWindowRowsDeltaMingaCursors(data []byte, offset int, windowEnd int
 	return items, pos, nil
 }
 
+func DecodeGuiWindowRowsDeltaFileIcon(data []byte, offset int, windowEnd int) (GuiWindowRowsDeltaFileIcon, int, error) {
+	pos := offset
+	icon, pos, err := DecodePaneFileIcon(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowRowsDeltaFileIcon{}, offset, err
+	}
+	return GuiWindowRowsDeltaFileIcon{
+		Icon: icon,
+	}, pos, nil
+}
+
 // Section decoders for gui_window_viewport_delta
 
 func DecodeGuiWindowViewportDeltaHeader(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaHeader, int, error) {
@@ -4307,6 +4364,17 @@ func DecodeGuiWindowViewportDeltaMingaCursors(data []byte, offset int, windowEnd
 		items = append(items, item)
 	}
 	return items, pos, nil
+}
+
+func DecodeGuiWindowViewportDeltaFileIcon(data []byte, offset int, windowEnd int) (GuiWindowViewportDeltaFileIcon, int, error) {
+	pos := offset
+	icon, pos, err := DecodePaneFileIcon(data, pos, windowEnd)
+	if err != nil {
+		return GuiWindowViewportDeltaFileIcon{}, offset, err
+	}
+	return GuiWindowViewportDeltaFileIcon{
+		Icon: icon,
+	}, pos, nil
 }
 
 // Command field decoder for gui_theme

@@ -211,36 +211,3 @@ package final class EditorPaneAccessibilityElement: NSAccessibilityElement {
     }
 }
 
-/// An actionable pane label is not part of the sibling text area's document value or frame.
-package final class EditorFileLabelAccessibilityElement: NSAccessibilityElement {
-    private let activate: @MainActor @Sendable () -> Void
-    @MainActor private var file: GUIFileIdentity?
-
-    @MainActor
-    init(parent: EditorNSView, identity: EditorAccessibilityIdentity,
-         activate: @escaping @MainActor @Sendable () -> Void) {
-        self.activate = activate
-        super.init()
-        setAccessibilityParent(parent)
-        setAccessibilityRole(.button)
-        setAccessibilityIdentifier("minga.file-label.\(identity.connectionID).\(identity.windowID).\(identity.generation)")
-        setAccessibilityEnabled(true)
-    }
-
-    @MainActor
-    func update(label: GUIFileIdentity, frame: CGRect) -> Bool {
-        setAccessibilityFrame(frame)
-        guard label != file else { return false }
-        file = label
-        setAccessibilityLabel(label.isModified ? "\(label.accessibilityName), unsaved changes" : label.accessibilityName)
-        setAccessibilityValue(label.isFocused ? "Active pane" : nil)
-        return true
-    }
-
-    package override func accessibilityPerformPress() -> Bool {
-        guard isAccessibilityEnabled() else { return false }
-        let activate = activate
-        Task { @MainActor in activate() }
-        return true
-    }
-}

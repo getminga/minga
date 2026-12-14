@@ -141,6 +141,13 @@ pub fn golden_pane_file_identity(value: &PaneFileIdentity) -> GoldenValue {
     ])
 }
 
+pub fn golden_pane_file_icon(value: &PaneFileIcon) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Icon", GoldenValue::Bytes(value.icon.clone())),
+        ("Color", GoldenValue::Int(u64::from(value.color))),
+    ])
+}
+
 pub fn golden_pane_review_source(value: &PaneReviewSource) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Ordinal", GoldenValue::Int(u64::from(value.ordinal))),
@@ -725,6 +732,12 @@ pub fn golden_gui_window_content_minga_cursor(value: &GuiWindowContentMingaCurso
     ])
 }
 
+pub fn golden_gui_window_content_file_icon(value: &GuiWindowContentFileIcon) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Icon", golden_pane_file_icon(&value.icon)),
+    ])
+}
+
 pub fn golden_gui_status_bar_identity(value: &GuiStatusBarIdentity) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ContentKind", GoldenValue::Int(u64::from(value.content_kind))),
@@ -925,6 +938,12 @@ pub fn golden_gui_window_viewport_delta_minga_cursor(value: &GuiWindowViewportDe
     ])
 }
 
+pub fn golden_gui_window_viewport_delta_file_icon(value: &GuiWindowViewportDeltaFileIcon) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Icon", golden_pane_file_icon(&value.icon)),
+    ])
+}
+
 pub fn golden_gui_window_rows_delta_header(value: &GuiWindowRowsDeltaHeader) -> GoldenValue {
     GoldenValue::Map(vec![
         ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
@@ -968,6 +987,12 @@ pub fn golden_gui_window_rows_delta_review_frame(value: &GuiWindowRowsDeltaRevie
 pub fn golden_gui_window_rows_delta_minga_cursor(value: &GuiWindowRowsDeltaMingaCursor) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Cursor", golden_pane_minga_cursor(&value.cursor)),
+    ])
+}
+
+pub fn golden_gui_window_rows_delta_file_icon(value: &GuiWindowRowsDeltaFileIcon) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Icon", golden_pane_file_icon(&value.icon)),
     ])
 }
 
@@ -1107,6 +1132,13 @@ pub fn golden_gui_agent_chat_pane_label(value: &GuiAgentChatPaneLabel) -> Golden
 pub fn golden_gui_agent_chat_model_pill(value: &GuiAgentChatModelPill) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Label", GoldenValue::Bytes(value.label.clone())),
+    ])
+}
+
+pub fn golden_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("WindowID", GoldenValue::Int(u64::from(value.window_id))),
+        ("Generation", GoldenValue::Int(value.generation)),
     ])
 }
 
@@ -1510,6 +1542,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatLifecycle" => decode_gui_agent_chat_lifecycle(&mut cursor).map(|v| golden_gui_agent_chat_lifecycle(&v)),
         "GuiAgentChatModelPill" => decode_gui_agent_chat_model_pill(&mut cursor).map(|v| golden_gui_agent_chat_model_pill(&v)),
         "GuiAgentChatPaneLabel" => decode_gui_agent_chat_pane_label(&mut cursor).map(|v| golden_gui_agent_chat_pane_label(&v)),
+        "GuiAgentChatPaneTarget" => decode_gui_agent_chat_pane_target(&mut cursor).map(|v| golden_gui_agent_chat_pane_target(&v)),
         "GuiAgentChatPendingModelChange" => decode_gui_agent_chat_pending_model_change(&mut cursor).map(|v| golden_gui_agent_chat_pending_model_change(&v)),
         "GuiAgentChatPromptPresentation" => decode_gui_agent_chat_prompt_presentation(&mut cursor).map(|v| golden_gui_agent_chat_prompt_presentation(&v)),
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
@@ -1584,6 +1617,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiWindowContentCursorline" => decode_gui_window_content_cursorline(&mut cursor).map(|v| golden_gui_window_content_cursorline(&v)),
         "GuiWindowContentDiagnosticRanges" => decode_gui_window_content_diagnostic_ranges(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_diagnostic_range).collect())),
         "GuiWindowContentDocumentHighlights" => decode_gui_window_content_document_highlights(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_document_highlight).collect())),
+        "GuiWindowContentFileIcon" => decode_gui_window_content_file_icon(&mut cursor).map(|v| golden_gui_window_content_file_icon(&v)),
         "GuiWindowContentFileIdentity" => decode_gui_window_content_file_identity(&mut cursor).map(|v| golden_gui_window_content_file_identity(&v)),
         "GuiWindowContentGeometry" => decode_gui_window_content_geometry(&mut cursor).map(|v| golden_gui_window_content_geometry(&v)),
         "GuiWindowContentHeader" => decode_gui_window_content_header(&mut cursor).map(|v| golden_gui_window_content_header(&v)),
@@ -1597,6 +1631,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiWindowContentSearchMatches" => decode_gui_window_content_search_matches(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_search_match).collect())),
         "GuiWindowContentSelection" => decode_gui_window_content_selection(&mut cursor).map(|v| golden_gui_window_content_selection(&v)),
         "GuiWindowRowsDeltaAccessibility" => decode_gui_window_rows_delta_accessibility(&mut cursor).map(|v| golden_gui_window_rows_delta_accessibility(&v)),
+        "GuiWindowRowsDeltaFileIcon" => decode_gui_window_rows_delta_file_icon(&mut cursor).map(|v| golden_gui_window_rows_delta_file_icon(&v)),
         "GuiWindowRowsDeltaFileIdentity" => decode_gui_window_rows_delta_file_identity(&mut cursor).map(|v| golden_gui_window_rows_delta_file_identity(&v)),
         "GuiWindowRowsDeltaHeader" => decode_gui_window_rows_delta_header(&mut cursor).map(|v| golden_gui_window_rows_delta_header(&v)),
         "GuiWindowRowsDeltaHiddenRows" => decode_gui_window_rows_delta_hidden_rows(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_hidden_row_range).collect())),
@@ -1606,6 +1641,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiWindowRowsDeltaReviewSource" => decode_gui_window_rows_delta_review_source(&mut cursor).map(|v| golden_gui_window_rows_delta_review_source(&v)),
         "GuiWindowRowsDeltaRows" => decode_gui_window_rows_delta_rows(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_row).collect())),
         "GuiWindowViewportDeltaAccessibility" => decode_gui_window_viewport_delta_accessibility(&mut cursor).map(|v| golden_gui_window_viewport_delta_accessibility(&v)),
+        "GuiWindowViewportDeltaFileIcon" => decode_gui_window_viewport_delta_file_icon(&mut cursor).map(|v| golden_gui_window_viewport_delta_file_icon(&v)),
         "GuiWindowViewportDeltaFileIdentity" => decode_gui_window_viewport_delta_file_identity(&mut cursor).map(|v| golden_gui_window_viewport_delta_file_identity(&v)),
         "GuiWindowViewportDeltaHeader" => decode_gui_window_viewport_delta_header(&mut cursor).map(|v| golden_gui_window_viewport_delta_header(&v)),
         "GuiWindowViewportDeltaHiddenRows" => decode_gui_window_viewport_delta_hidden_rows(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_hidden_row_range).collect())),
@@ -1738,6 +1774,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_chat_pane_label(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentChatPaneTarget" => Some(match decode_gui_agent_chat_pane_target(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_chat_pane_target(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_chat_pane_target(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,
@@ -2630,6 +2678,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
+        "GuiWindowContentFileIcon" => Some(match decode_gui_window_content_file_icon(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_window_content_file_icon(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_window_content_file_icon(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
         "GuiWindowContentFileIdentity" => Some(match decode_gui_window_content_file_identity(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2786,6 +2846,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
             }
             Err(_) => false,
         }),
+        "GuiWindowRowsDeltaFileIcon" => Some(match decode_gui_window_rows_delta_file_icon(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_window_rows_delta_file_icon(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_window_rows_delta_file_icon(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
         "GuiWindowRowsDeltaFileIdentity" => Some(match decode_gui_window_rows_delta_file_identity(&mut Cursor::new(bytes)) {
             Ok(v) => {
                 let mut out = Vec::new();
@@ -2890,6 +2962,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_window_viewport_delta_accessibility(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiWindowViewportDeltaFileIcon" => Some(match decode_gui_window_viewport_delta_file_icon(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_window_viewport_delta_file_icon(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_window_viewport_delta_file_icon(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

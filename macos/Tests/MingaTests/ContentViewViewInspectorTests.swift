@@ -24,18 +24,13 @@ extension ContentViewTests {
         }
         func pane(_ id: UInt16, col: UInt16, file: GUIFileIdentity) throws -> GUIWindowContent {
             let width: UInt16 = file.showsLabel ? 24 : 49
-            let firstRow: UInt16 = file.showsLabel ? 1 : 0
             let total = GUICellRect(row: 0, col: col, width: width, height: 8)
-            let text = GUICellRect(row: firstRow, col: col, width: width, height: 8 - firstRow)
-            var regions = [GUIHitRegion(kind: .text, rect: text, windowId: id)]
-            if file.showsLabel {
-                regions.append(GUIHitRegion(kind: .fileLabel, rect: GUICellRect(row: 0, col: col, width: width, height: 1), windowId: id))
-            }
+            let regions = [GUIHitRegion(kind: .text, rect: total, windowId: id)]
             let geometry = GUIPaneGeometry(
-                windowId: id, totalRect: total, contentRect: text, textRect: text,
-                gutterRect: GUICellRect(row: firstRow, col: col, width: 0, height: text.height),
-                clipRect: text,
-                viewport: GUIViewportSummary(top: 0, left: 0, rows: text.height, cols: width, totalLines: 1, visualRowOffset: 0, totalVisualRows: 1),
+                windowId: id, totalRect: total, contentRect: total, textRect: total,
+                gutterRect: GUICellRect(row: 0, col: col, width: 0, height: total.height),
+                clipRect: total,
+                viewport: GUIViewportSummary(top: 0, left: 0, rows: file.showsLabel ? 6 : 8, cols: width, totalLines: 1, visualRowOffset: 0, totalVisualRows: 1),
                 gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: regions
             )
             return try GUIWindowContent(
@@ -91,28 +86,19 @@ extension ContentViewTests {
         #expect(dispatcher.guiState.diagnosticsDrawerState.drawer == diagnostics)
         try titleIsVisible()
 
-        let labelPoint = NSPoint(x: view.cellWidth * 27, y: view.cellHeight / 2)
-        let documentPoint = NSPoint(x: labelPoint.x, y: labelPoint.y + view.cellHeight)
-        let label = try #require(view.accessibilityHitTest(view.accessibilityScreenRect(
-            for: CGRect(origin: labelPoint, size: .zero)
-        ).origin) as? EditorFileLabelAccessibilityElement)
-        #expect(label.accessibilityRole() == .button)
-        #expect(label.accessibilityLabel() == "config.ex, services/web/src, unsaved changes")
-        #expect(label.accessibilityValue() == nil)
+        let documentPoint = NSPoint(x: view.cellWidth * 27, y: PaneHeaderMetrics.height + view.cellHeight / 2)
+        let headerView = try SplitPaneHeaderView(
+            kind: .file(web, icon: nil, reviewSource: nil),
+            focused: false,
+            accessibilityID: "minga.pane-header.2.102",
+            onFocus: { _ = spy.send(.focusWindow(windowID: 2, generation: 102)) }
+        ).environment(\.themeColors, ThemeColors()).inspect()
+        #expect(try headerView.find(viewWithAccessibilityIdentifier: "minga.pane-header.2.102").accessibilityLabel().string() == "config.ex, services/web/src, unsaved changes")
+        try headerView.find(viewWithAccessibilityIdentifier: "minga.pane-header.2.102").callOnTapGesture()
+        #expect(spy.actions.contains(.focusWindow(windowID: 2, generation: 102)))
+        #expect(dispatcher.guiState.splitPaneHeaderState.headers.map(\.id) == [1, 2])
 
-        let move = try #require(mouseEvent(type: .mouseMoved, locationInWindow: view.convert(labelPoint, to: nil),
-                                          windowNumber: fixture.window.windowNumber))
-        view.mouseMoved(with: move)
-        view.scrollWheel(with: preciseScrollEvent(window: fixture.window, locationInWindow: view.convert(labelPoint, to: nil),
-                                                  deltaY: -2 * view.cellHeight, phase: .began))
-        let beforeLabelClick = spy.actions.count
-        try click(labelPoint)
-        #expect(Array(spy.actions.dropFirst(beforeLabelClick)) == [.focusWindow(windowID: 2, generation: 102)])
-        #expect(spy.mouseEventCalls.isEmpty)
-        #expect(textPressTargets(spy).isEmpty)
-        #expect(!spy.actions.contains { if case .scrollBatch = $0 { return true }; return false })
-
-        // Focus-only A2 updates change the title and label state without replacing either document.
+        // Focus-only A2 updates change the title and header state without replacing either document.
         let focusedWeb = identity("web", focused: true)
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         for (id, file) in [(UInt16(1), identity("api", focused: false)), (UInt16(2), focusedWeb)] {
@@ -132,9 +118,8 @@ extension ContentViewTests {
         #expect(dispatcher.guiState.focusedFileIdentity == api)
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.guiState.focusedFileIdentity == focusedWeb)
-        #expect(label.accessibilityValue() == nil)
         try displayFrame(2)
-        #expect(label.accessibilityValue() as? String == "Active pane")
+        #expect(dispatcher.guiState.splitPaneHeaderState.headers.first(where: { $0.id == 2 })?.fileIdentity.isFocused == true)
         #expect(dispatcher.guiState.diagnosticsDrawerState.drawer.offer == diagnostics.offer)
         #expect(dispatcher.guiState.diagnosticsDrawerState.drawer.rows == diagnostics.rows)
         #expect(!dispatcher.guiState.diagnosticsDrawerState.drawer.focused)
@@ -145,11 +130,9 @@ extension ContentViewTests {
         keyframe(3, panes: [try pane(2, col: 0, file: remaining)])
         try displayFrame(3)
         #expect(dispatcher.guiState.focusedFileIdentity == remaining)
-        #expect(view.accessibilityChildren()?.contains { $0 is EditorFileLabelAccessibilityElement } == false)
-        #expect(!label.accessibilityPerformPress())
-        // The same physical point now addresses document row zero.
-        view.mouseMoved(with: move)
-        try click(labelPoint)
+        #expect(dispatcher.guiState.splitPaneHeaderState.headers.isEmpty)
+        // With the split header removed, row 0 in the Metal canvas now addresses document row zero.
+        try click(NSPoint(x: documentPoint.x, y: view.cellHeight / 2))
         #expect(textPressTargets(spy).map(\.rowID) == [20, 20])
         #expect(textPressTargets(spy).map(\.rowIndex) == [0, 0])
         #expect(spy.actions.filter { $0 == .focusWindow(windowID: 2, generation: 102) }.count == 1)

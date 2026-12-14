@@ -360,7 +360,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         if let empty = queue.empty { result["empty"] = emptyListJSON(empty) }
         return result
 
-    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill):
+    case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptVimMode, let promptVisibleRows, let promptCompletion, let pendingToolName, let pendingToolSummary, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, _, let lifecycle, _, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget):
         let phase: String
         let reason: String
         var startRemedy: AgentStartRemedy? = nil
@@ -387,6 +387,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "pending_model_change": pendingModelChange,
             "thinking_options": thinkingOptions.map { ["level": $0.level, "label": $0.label] },
             "pane_label": paneLabel.rawValue,
+            "pane_target_window_id": Int(paneTarget?.windowID ?? 0),
+            "pane_target_generation": Int(paneTarget?.generation ?? 0),
             "model_pill": modelPill,
             "model": model,
             "thinking_level": thinkingLevel,

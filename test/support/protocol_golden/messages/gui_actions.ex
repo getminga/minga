@@ -105,6 +105,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.GuiActions do
           {:focus_window, 0xFFFF, @max64}
         ),
         a(
+          "pane_row_fit",
+          "typical",
+          record(window_id: u16(2), generation: u64(9), rows: u16(24)),
+          {:pane_row_fit, 2, 9, 24}
+        ),
+        a(
           "empty_state_activate",
           "typical",
           record(item_id: str8("recent:lib/café.ex")),

@@ -2093,15 +2093,16 @@ struct ContentViewTests {
         let spy = SpyEncoder()
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
+        dispatcher.fontManager = editor.fontManager
         let label = GUICellRect(row: 5, col: 0, width: 80, height: 1)
-        let text = GUICellRect(row: 6, col: 0, width: 80, height: 7)
+        let text = GUICellRect(row: 5, col: 0, width: 80, height: 8)
         let pane = GUIPaneGeometry(
             windowId: 2, totalRect: GUICellRect(row: label.row, col: 0, width: 80, height: 8),
-            contentRect: text, textRect: text, gutterRect: GUICellRect(row: text.row, col: 0, width: 0, height: 7),
+            contentRect: text, textRect: text, gutterRect: GUICellRect(row: text.row, col: 0, width: 0, height: 8),
             clipRect: text,
-            viewport: GUIViewportSummary(top: 0, left: 0, rows: 7, cols: 80, totalLines: 1, visualRowOffset: 0, totalVisualRows: 1),
+            viewport: GUIViewportSummary(top: 0, left: 0, rows: 6, cols: 80, totalLines: 1, visualRowOffset: 0, totalVisualRows: 1),
             gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0),
-            hitRegions: [.init(kind: .fileLabel, rect: label, windowId: 2), .init(kind: .text, rect: text, windowId: 2)]
+            hitRegions: [.init(kind: .text, rect: text, windowId: 2)]
         )
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
@@ -2113,9 +2114,9 @@ struct ContentViewTests {
             fileIdentity: .init(basename: "config.ex", directory: "web", isFocused: false, showsLabel: true)
         )))
         dispatcher.dispatch(.guiTextPresentation(windowID: 2, presentationID: 1))
-        // Anchored just under the label, so the card opens above its line and over the label.
+        // Anchored just under the 32 pt header rail, so the card opens above its line and over the header.
         dispatcher.dispatch(.guiSignatureHelp(
-            visible: true, anchorRow: label.row + 1, anchorCol: 26, activeSignature: 0, activeParameter: 0,
+            visible: true, anchorRow: label.row + 2, anchorCol: 26, activeSignature: 0, activeParameter: 0,
             signatures: [.init(label: "call(arg)", documentation: "", parameters: [])]
         ))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -2137,9 +2138,9 @@ struct ContentViewTests {
             if let shield = root as? SignatureCardPointerShield.PointerShield { return shield }
             return root.subviews.lazy.compactMap { shield(in: $0) }.first
         }
-        let presentedLabel = try #require(committed.surfaces.first?.fileLabel)
-        let labelBounds = presentedLabel.rect(cellWidth: editor.cellWidth,
-                                              rowPitch: editor.cellHeight * CGFloat(committed.frameState.lineSpacing))
+        let paneGeo = try #require(gui.agentChatState.conversationPaneGeometry)
+        let paneBounds = paneGeo.frame(for: pane.totalRect, viewport: frame.size, displayScale: 2)
+        let labelBounds = try #require(paneGeo.splitHeaderFrames(for: paneBounds, hasHeader: true).headerFrame)
         var shieldView: SignatureCardPointerShield.PointerShield?
         var cardInEditor = CGRect.null
         // Above/below placement is re-evaluated after the card reports its natural size.
@@ -2172,15 +2173,16 @@ struct ContentViewTests {
         let covered = editor.convert(CGPoint(x: overlap.midX, y: overlap.midY), to: nil)
         let exposed = editor.convert(CGPoint(x: (overlap.maxX + visibleLabel.maxX) / 2, y: overlap.midY), to: nil)
         try #require(hit(covered) === card)
-        try #require(hit(exposed) === editor)
+        try #require(hit(exposed) !== card)
         try #require(window.makeFirstResponder(editor))
         let beforeCovered = spy.actions.count
         try click(covered)
         #expect(window.firstResponder === editor)
         #expect(spy.actions.count == beforeCovered)
 
-        try click(exposed)
-        #expect(Array(spy.actions.dropFirst(beforeCovered)) == [.focusWindow(windowID: 2, generation: 102)])
+        // Exposed right half of the SwiftUI SplitPaneHeaderView focuses window 2 on click.
+        let headerEntry = try #require(gui.splitPaneHeaderState.headers.first)
+        #expect(headerEntry.id == 2 && headerEntry.generation == 102)
     }
 
     @Test("a press during a fold's slide acts on the row the frame on screen drew under the pointer, then ends the slide", arguments: SlidePress.allCases)

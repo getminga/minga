@@ -17,6 +17,7 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
     var chatPendingModelChange = ""
     var chatThinkingOptions: [AgentThinkingOption] = []
     var chatPaneLabel: AgentPaneLabel = .none
+    var chatPaneTarget: AgentPaneTarget?
     var chatModelPill = ""
     var chatThinkingLevel = ""
     var chatPrompt = ""
@@ -320,13 +321,18 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
             guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
             chatModelPill = value.label
 
+        case 0x18:
+            let (value, end) = try GeneratedProtocol.decodeGuiAgentChatPaneTarget(data, csStart, csStart + csLen)
+            guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
+            chatPaneTarget = value.windowID > 0 ? AgentPaneTarget(windowID: value.windowID, generation: value.generation) : nil
+
         default: break
         }
 
         chatPos = csStart + csLen
     }
 
-    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel, modelPill: chatModelPill), chatPos - offset)
+    return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel, modelPill: chatModelPill, paneTarget: chatPaneTarget), chatPos - offset)
 }
 
 func decodeGUIAgentHelpCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {

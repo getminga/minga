@@ -217,6 +217,7 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case scrollToVisualRank(windowID: UInt16, presentationID: UInt64, rank: UInt32)
     case foldToggleAtLine(windowID: UInt16, generation: UInt64, bufferLine: UInt32)
     case focusWindow(windowID: UInt16, generation: UInt64)
+    case paneRowFit(windowID: UInt16, generation: UInt64, rows: UInt16)
     case configQuery
     case configUpdate(key: String, value: SettingValue)
     case notificationDismiss(id: String)

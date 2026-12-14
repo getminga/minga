@@ -247,7 +247,7 @@ extension EditorNSView: @MainActor NSTextInputClient {
     }
 
     private func visibleCursorRect() -> NSRect {
-        guard let surface = editorPresentationSnapshot?.activeSurface else {
+        guard let snapshot = editorPresentationSnapshot, let surface = snapshot.activeSurface else {
             return NSRect(x: 0, y: 0, width: cellWidth, height: effectiveCellHeight)
         }
         let content = surface.content
@@ -270,8 +270,9 @@ extension EditorNSView: @MainActor NSTextInputClient {
                 ?? content.hiddenRows.visibleRank(ofStoreIndex: content.hiddenRows.lastVisibleStoreIndex(atOrBefore: Int(semantics.cursor.row))) ?? 0
             return UInt32(clamping: rank - surface.visibleRanks.lowerBound)
         } ?? UInt32(content.cursorRow)
+        let contentFrame = paneContentFrame(for: surface, snapshot: snapshot)
         let x = CGFloat(surface.paneGeometry.textRect.col) * cellWidth + CGFloat(cursorCol) * cellWidth - scrollLeft - localOffset.x
-        let y = CGFloat(surface.paneGeometry.textRect.row) * effectiveCellHeight + CGFloat(cursorRow) * effectiveCellHeight - localOffset.y
+        let y = contentFrame.minY + CGFloat(cursorRow) * effectiveCellHeight - localOffset.y
         return NSRect(x: x, y: y, width: cellWidth, height: effectiveCellHeight)
     }
 

@@ -558,7 +558,7 @@ struct AgentPromptPresentationTests {
         }
         func check(pitch: CGFloat, reachesBottom: Bool, hasLeftDivider: Bool) async throws {
             let left = hasLeftDivider ? CGFloat(vertical.col) * editor.cellWidth + 0.5 : CGFloat(rect.col) * editor.cellWidth
-            let top = CGFloat(rect.row) * pitch
+            let top = (CGFloat(rect.row) - 0.5) * pitch
             let bottom = reachesBottom ? editor.bounds.height : CGFloat(rect.row + rect.height) * pitch
             // Wait for the observed SwiftUI geometry and native aperture to reach the accepted frame.
             for _ in 0..<100 {
@@ -582,7 +582,7 @@ struct AgentPromptPresentationTests {
             let divider = try #require(editor.dividerFramesForDriver.first { !$0.vertical })
             #expect(abs(pane.minX - viewport.minX - left) < 1)
             #expect(abs(pane.minY - viewport.minY - top) < 1)
-            #expect(abs(pane.minY - viewport.minY - divider.frame.midY - pitch / 2) < 1)
+            #expect(abs(pane.minY - viewport.minY - divider.frame.midY) < 1)
             if hasLeftDivider {
                 let verticalDivider = try #require(editor.dividerFramesForDriver.first { $0.vertical })
                 #expect(abs(pane.minX - viewport.minX - verticalDivider.frame.midX - 0.5) < 1)

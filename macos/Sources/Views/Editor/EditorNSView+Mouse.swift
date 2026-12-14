@@ -14,7 +14,6 @@ extension EditorNSView {
     package func setLinkCursorActive(_ active: Bool) {
         if active {
             guard sentCommandHover else { return }
-            if let point = lastPointerPoint, fileLabel(at: point) != nil { return }
         }
         guard linkCursorActive != active else { return }
         linkCursorActive = active
@@ -110,11 +109,8 @@ extension EditorNSView {
         if beginInlineObjectPress(event) { return }
 
         let point = convert(event.locationInWindow, from: nil)
-        let label = fileLabel(at: point)
         let diagnostics = dispatcher.guiState.diagnosticsDrawerState.drawer
-        // The drawer's focus isn't a hit region. A pane label hands keyboard
-        // focus back to the editor without dismissing the drawer.
-        if label == nil, diagnostics.focused, diagnostics.offer != 0 {
+        if diagnostics.focused, diagnostics.offer != 0 {
             consumeLeftGestureTail = true
             encoder.send(.diagnosticsDrawerAction(offer: diagnostics.offer, kind: 0, row: 0))
             return
@@ -122,22 +118,13 @@ extension EditorNSView {
         // A focused quickfix drawer closes on a click outside it; once a jump hands the keyboard to the file,
         // clicks in the file only move the cursor and the drawer stays.
         let quickfix = dispatcher.guiState.quickfixDrawerState.drawer
-        if label == nil, quickfix.focused, quickfix.offer != 0 {
+        if quickfix.focused, quickfix.offer != 0 {
             consumeLeftGestureTail = true
             encoder.send(.quickfixDrawerAction(offer: quickfix.offer, kind: 0, row: 0))
             return
         }
         if handleReviewRibbonPress(at: point, secondary: false) {
             consumeLeftGestureTail = true
-            return
-        }
-        if let label {
-            consumeLeftGestureTail = true
-            leftMouseDownPoint = nil
-            leftMouseDragStarted = false
-            clearFileLabelPointerState()
-            resetCursorBlink()
-            encoder.send(.focusWindow(windowID: label.windowID, generation: label.generation))
             return
         }
         if beginScrollIndicatorDrag(at: point) {
@@ -238,10 +225,6 @@ extension EditorNSView {
             consumeRightGestureTail = true
             return
         }
-        if fileLabel(at: point) != nil {
-            consumeRightGestureTail = true
-            return
-        }
         if inlineObjectSecondaryPress(at: point) {
             consumeRightGestureTail = true
             return
@@ -291,10 +274,6 @@ extension EditorNSView {
         middleMousePressActive = true
         focusPolicy.pointerReturnedToEditor()
         let point = convert(event.locationInWindow, from: nil)
-        if fileLabel(at: point) != nil {
-            consumeMiddleGestureTail = true
-            return
-        }
         let (row, col) = cellPosition(from: event)
         let modifiers = KeyPressIdentity.modifierBits(from: event.modifierFlags)
         guard !sendPresentedText(event: event, button: MOUSE_BUTTON_MIDDLE, eventType: MOUSE_PRESS, clickCount: 1) else { return }
@@ -355,15 +334,10 @@ extension EditorNSView {
         let point = convert(event.locationInWindow, from: nil)
         if reviewPane(at: point) != nil {
             clearCommandHoverOnLeave()
-            clearFileLabelPointerState()
+            clearPointerChromeState()
             return
         }
         lastPointerPoint = point
-        if fileLabel(at: point) != nil {
-            clearCommandHoverOnLeave()
-            clearFileLabelPointerState()
-            return
-        }
         let divider = dividerHitState(at: point)
         let capsule = divider == .none ? editorPresentation?.geometry?.foldCapsuleHit(at: point) : nil
         let objectHover = divider == .none && capsule == nil ? inlineObjectHover(at: point) : nil
@@ -582,7 +556,13 @@ extension EditorNSView {
         if let presentation = visibleLocalScrollPresentation, presentation.windowId == gutter.windowId {
             y += presentation.offset.y
         }
-        let presentationRow = Int(floor(y / effectiveCellHeight)) - Int(gutter.contentRow)
+        let presentationRow: Int
+        if let snapshot = editorPresentationSnapshot {
+            let contentMinY = paneContentFrame(for: surface, snapshot: snapshot).minY
+            presentationRow = Int(floor((y - contentMinY) / effectiveCellHeight))
+        } else {
+            presentationRow = Int(floor(y / effectiveCellHeight)) - Int(gutter.contentRow)
+        }
         // The row counts visible rows and resolves to its store index, so a row a closed fold hides is never hit.
         guard let hit = surface.content.row(atPresentationRow: presentationRow),
               let entry = gutter.entries.entry(visualRow: hit.row, rowIndex: hit.storeIndex) else { return nil }
@@ -641,9 +621,8 @@ extension EditorNSView {
 
         for surface in snapshot.surfaces {
             guard let gutter = surface.gutter.gutter else { continue }
-            let startRow = Int(gutter.contentRow)
-            let endRow = startRow + Int(gutter.contentHeight)
-            guard screenRow >= startRow && screenRow < endRow else { continue }
+            let contentFrame = paneContentFrame(for: surface, snapshot: snapshot)
+            guard point.y >= contentFrame.minY && point.y < contentFrame.maxY else { continue }
 
             let gutterX = CGFloat(gutter.contentCol) * cellWidth + CoreTextMetalRenderer.gutterLeftMarginPt
             let gutterWidth = CGFloat(gutter.lineNumberWidth) + CGFloat(gutter.signColWidth)
@@ -660,9 +639,23 @@ extension EditorNSView {
         clearSmoothScrollStateIfTargetWindowMissing()
         let rawPoint = convert(event.locationInWindow, from: nil)
         let point = presentationNormalizedPoint(rawPoint)
-        let row = Int16(point.y / effectiveCellHeight)
+        let row = cellRow(at: point)
         let col = cellColumn(at: point, row: row)
         return (row, col)
+    }
+
+    private func cellRow(at point: NSPoint) -> Int16 {
+        if let snapshot = editorPresentationSnapshot, effectiveCellHeight > 0 {
+            let screenRow = Int(floor(point.y / effectiveCellHeight))
+            if let geometry = paneGeometryHit(at: point, screenRow: screenRow),
+               let surface = snapshot.surface(for: geometry.windowId),
+               surface.content.fileIdentity?.showsLabel == true {
+                let contentMinY = paneContentFrame(for: surface, snapshot: snapshot).minY
+                let localRow = max(0, Int(floor((point.y - contentMinY) / effectiveCellHeight)))
+                return Int16(clamping: Int(geometry.contentRect.row) + localRow)
+            }
+        }
+        return Int16(point.y / effectiveCellHeight)
     }
 
     func presentationNormalizedPoint(_ point: NSPoint) -> NSPoint {
@@ -808,6 +801,14 @@ extension EditorNSView {
 
     private func paneGeometries(at point: NSPoint, screenRow: Int) -> [GUIPaneGeometry] {
         guard let snapshot = editorPresentationSnapshot else { return [] }
+        if let geo = paneGeometryProjection(for: snapshot), bounds.width > 0, bounds.height > 0 {
+            let scale = window?.backingScaleFactor ?? 2.0
+            let matched = snapshot.surfaces.compactMap { surface -> GUIPaneGeometry? in
+                let paneFrame = geo.frame(for: surface.paneGeometry.totalRect, viewport: bounds.size, displayScale: scale)
+                return paneFrame.contains(point) ? surface.paneGeometry : nil
+            }
+            if !matched.isEmpty { return matched }
+        }
         let rawCol = Int(point.x / cellWidth)
 
         return snapshot.surfaces.map(\.paneGeometry).filter { geometry in
@@ -815,31 +816,7 @@ extension EditorNSView {
         }
     }
 
-    /// Label geometry comes from the frame on screen, without the text scroll transform.
-    func fileLabel(at point: NSPoint) -> EditorAccessibilityIdentity? {
-        guard bounds.contains(point), let presentation = editorPresentation else { return nil }
-        for surface in presentation.snapshot.surfaces {
-            guard let (_, rect) = visibleFileLabel(for: surface, presentation: presentation), rect.contains(point) else { continue }
-            return fileLabelIdentity(for: surface)
-        }
-        return nil
-    }
-
-    func visibleFileLabel(for surface: PresentedWindowSurface, presentation: VisibleEditorPresentation)
-        -> (PresentedFileLabel, CGRect)? {
-        guard
-              presentation.textLayout?.renderedWindowIDs.contains(surface.windowId) ?? true,
-              let label = surface.fileLabel else { return nil }
-        let rect = label.rect(cellWidth: cellWidth, rowPitch: effectiveCellHeight).intersection(bounds)
-        return rect.isNull || rect.isEmpty ? nil : (label, rect)
-    }
-
-    func fileLabelIdentity(for surface: PresentedWindowSurface) -> EditorAccessibilityIdentity {
-        EditorAccessibilityIdentity(connectionID: dispatcher.connectionID,
-                                    windowID: surface.windowId, generation: surface.content.accessibilityGeneration)
-    }
-
-    func clearFileLabelPointerState() {
+    func clearPointerChromeState() {
         clearMotionHistory()
         setFoldCapsuleHover(nil)
         if dividerDragState == .none { setDividerCursorState(.none) }

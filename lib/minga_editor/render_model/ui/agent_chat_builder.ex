@@ -27,6 +27,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias MingaEditor.RenderModel.UI.AgentChatResident
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Agent.View.PromptFrame
+  alias MingaEditor.Layout
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias Minga.RenderModel.UI.AgentChat
   alias Minga.RenderModel.UI.AgentChat.ApprovalView
@@ -67,27 +68,39 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     end
   end
 
-  # The conversation's pane shows the window label exactly when the layout reserved its row.
-  @spec pane_label(Context.t()) :: AgentChat.pane_label()
-  defp pane_label(%Context{windows: windows, layout: layout}) do
+  # The conversation's pane shows the split header whenever the layout labels its pane.
+  @spec pane_header_identity(Context.t()) :: {AgentChat.pane_label(), AgentChat.pane_target()}
+  defp pane_header_identity(%Context{windows: windows, layout: layout}) do
     Enum.find_value(windows.map, fn {id, window} ->
-      labelled_chat_pane(window.content, Map.get(layout.window_layouts, id), id == windows.active)
-    end)
+      labelled_chat_pane(window, Map.get(layout.window_layouts, id), id == windows.active)
+    end) || {nil, nil}
   end
 
-  defp labelled_chat_pane({:agent_chat, _}, %{file_label: _}, true), do: :focused
-  defp labelled_chat_pane({:agent_chat, _}, %{file_label: _}, false), do: :unfocused
-  defp labelled_chat_pane(_content, _layout, _active?), do: nil
+  defp labelled_chat_pane(
+         %{id: id, content: {:agent_chat, _}, accessibility_generation: gen},
+         win_layout,
+         active?
+       )
+       when is_map(win_layout) do
+    if Layout.pane_header_visible?(win_layout) do
+      label = if active?, do: :focused, else: :unfocused
+      {label, {id, gen}}
+    end
+  end
+
+  defp labelled_chat_pane(_window, _layout, _active?), do: nil
 
   @spec build_visible(Context.t(), UIState.chat_lifecycle(), {:chat, String.t() | nil} | nil) ::
           AgentChat.t()
   defp build_visible(%Context{prompt: nil} = ctx, _lifecycle, _conversation) do
     {messages, truncated?, epoch} = resident_transcript(ctx)
+    {pane_label, pane_target} = pane_header_identity(ctx)
 
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
-      pane_label: pane_label(ctx),
+      pane_label: pane_label,
+      pane_target: pane_target,
       lifecycle: {:failed, @composer_unavailable, nil},
       lifecycle_headline: "Agent unavailable",
       prompt_visible_rows: 0,
@@ -126,10 +139,13 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
     continue_target = bound_turn(shell_agent.continue_target, session)
     status = chat_status(ctx.intent.frame.shell_state, agent_ui, presentation, conversation)
 
+    {pane_label, pane_target} = pane_header_identity(ctx)
+
     %AgentChat{
       visible?: true,
       title: ctx.intent.frame.conversation_title,
-      pane_label: pane_label(ctx),
+      pane_label: pane_label,
+      pane_target: pane_target,
       context_usage: context_usage(panel),
       lifecycle: presentation,
       lifecycle_headline: lifecycle_headline(lifecycle),

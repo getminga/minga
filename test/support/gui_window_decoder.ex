@@ -37,7 +37,8 @@ defmodule Minga.Test.GUIWindowDecoder do
       scroll_presentation: nil,
       hidden_ranges: [],
       minga_cursor: nil,
-      minga_cursors: []
+      minga_cursors: [],
+      file_icon: nil
     }
 
     {result, <<>>} = decode_sections(rest, section_count, result)
@@ -130,6 +131,15 @@ defmodule Minga.Test.GUIWindowDecoder do
   defp decode_section(0x12, payload, result) do
     extra = decode_minga_cursors(payload)
     %{result | minga_cursors: result.minga_cursors ++ extra}
+  end
+
+  defp decode_section(
+         0x13,
+         <<icon_len::8, icon::binary-size(icon_len), color::24>>,
+         result
+       ) do
+    file_icon = if icon == "", do: nil, else: %{icon: icon, color: color}
+    %{result | file_icon: file_icon}
   end
 
   defp decode_section(_unknown, _payload, result), do: result

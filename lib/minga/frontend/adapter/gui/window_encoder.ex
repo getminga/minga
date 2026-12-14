@@ -134,6 +134,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
   @section_wc_review_frame 0x10
   @section_wc_minga_cursor 0x11
   @section_wc_minga_cursors 0x12
+  @section_wc_file_icon 0x13
 
   @section_gutter_window 0x01
   @section_gutter_config 0x02
@@ -806,11 +807,29 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     [encode_section(command, @section_wc_file_identity, payload)]
   end
 
+  @spec file_icon_sections(RenderWindow.t(), file_identity_update(), atom()) :: [binary()]
+  defp file_icon_sections(%RenderWindow{file_icon: nil}, :if_present, _command), do: []
+
+  defp file_icon_sections(%RenderWindow{file_icon: nil}, :replace, command),
+    do: [encode_section(command, @section_wc_file_icon, <<0, 0::24>>)]
+
+  defp file_icon_sections(%RenderWindow{file_icon: {icon, color}}, _update, command) do
+    payload =
+      command
+      |> Writer.new()
+      |> Writer.string8(:file_icon_glyph, icon)
+      |> Writer.rgb24(:file_icon_color, color)
+      |> Writer.finish()
+
+    [encode_section(command, @section_wc_file_icon, payload)]
+  end
+
   @spec pane_label_sections(RenderWindow.t(), file_identity_update(), atom()) :: [binary()]
   defp pane_label_sections(_window, :retain, _command), do: []
 
   defp pane_label_sections(window, update, command) do
     file_identity_sections(window, update, command) ++
+      file_icon_sections(window, update, command) ++
       review_source_sections(window.review_source, update, command) ++
       review_frame_sections(window.review_frame, update, command) ++
       minga_cursor_sections(effective_minga_cursors(window), update, command)

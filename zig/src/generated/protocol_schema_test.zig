@@ -230,6 +230,7 @@ test "generated opcode constants match schema" {
     try std.testing.expectEqual(@as(u8, 0x85), opcodes.GUI_ACTION_INLINE_OBJECT_ACTION);
     try std.testing.expectEqual(@as(u8, 0x80), opcodes.GUI_ACTION_TASK_REVIEW_ACTION);
     try std.testing.expectEqual(@as(u8, 0x81), opcodes.GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE);
+    try std.testing.expectEqual(@as(u8, 0x86), opcodes.GUI_ACTION_PANE_ROW_FIT);
 }
 
 test "protocol re-exports generated opcode constants" {
@@ -456,6 +457,7 @@ test "protocol re-exports generated opcode constants" {
     try std.testing.expectEqual(opcodes.GUI_ACTION_INLINE_OBJECT_ACTION, protocol.GUI_ACTION_INLINE_OBJECT_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_TASK_REVIEW_ACTION, protocol.GUI_ACTION_TASK_REVIEW_ACTION);
     try std.testing.expectEqual(opcodes.GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE, protocol.GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE);
+    try std.testing.expectEqual(opcodes.GUI_ACTION_PANE_ROW_FIT, protocol.GUI_ACTION_PANE_ROW_FIT);
 }
 
 test "protocol exposes generated opcode declarations" {
@@ -683,5 +685,6 @@ test "protocol exposes generated opcode declarations" {
         if (!@hasDecl(protocol, "GUI_ACTION_INLINE_OBJECT_ACTION")) @compileError("missing GUI_ACTION_INLINE_OBJECT_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_TASK_REVIEW_ACTION")) @compileError("missing GUI_ACTION_TASK_REVIEW_ACTION");
         if (!@hasDecl(protocol, "GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE")) @compileError("missing GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE");
+        if (!@hasDecl(protocol, "GUI_ACTION_PANE_ROW_FIT")) @compileError("missing GUI_ACTION_PANE_ROW_FIT");
     }
 }

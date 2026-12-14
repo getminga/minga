@@ -159,6 +159,19 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
 
       assert AgentChatBuilder.build(%{ctx | windows: %{ctx.windows | active: 2}}).pane_label ==
                :unfocused
+
+      headered = Map.put(chat, :pane_header, true)
+      gui_ctx = %{ctx | layout: %{ctx.layout | window_layouts: %{1 => headered}}}
+
+      focused_model = AgentChatBuilder.build(%{gui_ctx | windows: %{gui_ctx.windows | active: 1}})
+      assert focused_model.pane_label == :focused
+      assert {1, _} = focused_model.pane_target
+
+      unfocused_model =
+        AgentChatBuilder.build(%{gui_ctx | windows: %{gui_ctx.windows | active: 2}})
+
+      assert unfocused_model.pane_label == :unfocused
+      assert {1, _} = unfocused_model.pane_target
     end
   end
 

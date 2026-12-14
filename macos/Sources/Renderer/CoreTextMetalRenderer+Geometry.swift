@@ -47,6 +47,57 @@ extension CoreTextMetalRenderer {
         return low
     }
 
+    package nonisolated static func paneContentBoundsPt(
+        surface: PresentedWindowSurface,
+        frameCols: UInt16,
+        frameRows: UInt16,
+        metadata: EditorSnapshotMetadata,
+        cellW: Float,
+        displayCellH: Float,
+        viewportSizePx: CGSize,
+        scale: Float
+    ) -> (paneFrame: CGRect, headerFrame: CGRect?, contentFrame: CGRect) {
+        let hasHeader = surface.content.fileIdentity?.showsLabel == true
+        let s = max(CGFloat(scale), 1)
+        let cw = CGFloat(cellW)
+        let rp = CGFloat(displayCellH)
+        let vp = CGSize(width: viewportSizePx.width / s, height: viewportSizePx.height / s)
+        if frameCols > 0, frameRows > 0, vp.width > 0, vp.height > 0, surface.paneGeometry.totalRect.height > 0 {
+            let geo = ConversationPaneGeometry(
+                cellWidth: cw,
+                rowPitch: rp,
+                columns: frameCols,
+                rows: frameRows,
+                verticalSeparators: metadata.verticalSeparators,
+                horizontalSeparators: metadata.horizontalSeparators
+            )
+            let paneFrame = geo.frame(for: surface.paneGeometry.totalRect, viewport: vp, displayScale: s)
+            let split = geo.splitHeaderFrames(for: paneFrame, hasHeader: hasHeader)
+            return (paneFrame, split.headerFrame, split.contentFrame)
+        }
+        let headerH: CGFloat = hasHeader ? PaneHeaderMetrics.height : 0
+        let total = surface.paneGeometry.totalRect
+        let top = CGFloat(surface.paneGeometry.textRect.row) * rp
+        let paneFrame = CGRect(
+            x: CGFloat(total.col) * cw,
+            y: top,
+            width: CGFloat(total.width) * cw,
+            height: CGFloat(total.height) * rp
+        )
+        let bodyOffset = total.row == surface.paneGeometry.textRect.row ? headerH : 0
+        let bodyTop = top + bodyOffset
+        let contentFrame = CGRect(
+            x: paneFrame.minX,
+            y: bodyTop,
+            width: paneFrame.width,
+            height: max(0, paneFrame.maxY - bodyTop)
+        )
+        let headerFrame = hasHeader
+            ? CGRect(x: paneFrame.minX, y: paneFrame.minY, width: paneFrame.width, height: min(headerH, paneFrame.height))
+            : nil
+        return (paneFrame, headerFrame, contentFrame)
+    }
+
     package nonisolated static func gutterChromeRects(
         frameState: FrameState,
         metadata: EditorSnapshotMetadata = .empty,
@@ -56,7 +107,8 @@ extension CoreTextMetalRenderer {
         scale: Float,
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
-        viewportHeight: Float
+        viewportHeight: Float,
+        viewportWidth: Float = 0
     ) -> (leftFills: [(x: Float, y: Float, width: Float, height: Float)], rightFills: [(x: Float, y: Float, width: Float, height: Float)], separators: [(x: Float, y: Float, width: Float, height: Float)]) {
         guard gutterLeftMarginPx > 0 || gutterPaddingPx > 0 || frameState.gutterSeparatorColor != 0 else { return ([], [], []) }
         var leftFills: [(x: Float, y: Float, width: Float, height: Float)] = []
@@ -64,12 +116,30 @@ extension CoreTextMetalRenderer {
         var separators: [(x: Float, y: Float, width: Float, height: Float)] = []
 
         if !surfaces.isEmpty {
+            let vpPx = CGSize(width: CGFloat(viewportWidth), height: CGFloat(viewportHeight))
             for surface in surfaces.sorted(by: { $0.windowId < $1.windowId }) {
                 let gutter = surface.renderGutter
                 let gutterWidthCols = Int(gutter.lineNumberWidth) + Int(gutter.signColWidth)
                 guard gutterWidthCols > 0 else { continue }
-                let top = Float(gutter.contentRow) * cellH * scale
-                let height = Float(gutter.contentHeight) * cellH * scale
+                let top: Float
+                let height: Float
+                if viewportWidth > 0 {
+                    let bounds = paneContentBoundsPt(
+                        surface: surface,
+                        frameCols: frameState.cols,
+                        frameRows: frameState.rows,
+                        metadata: metadata,
+                        cellW: cellW,
+                        displayCellH: cellH,
+                        viewportSizePx: vpPx,
+                        scale: scale
+                    )
+                    top = Float(bounds.contentFrame.minY) * scale
+                    height = Float(bounds.contentFrame.height) * scale
+                } else {
+                    top = Float(gutter.contentRow) * cellH * scale
+                    height = Float(gutter.contentHeight) * cellH * scale
+                }
                 guard let vertical = clipVerticalQuad(y: top, height: height, top: 0, bottom: viewportHeight) else { continue }
                 let gutterLeftX = Float(gutter.contentCol) * cellW * scale
                 if gutterLeftMarginPx > 0 {
@@ -110,6 +180,7 @@ extension CoreTextMetalRenderer {
         gutterLeftMarginPx: Float,
         gutterPaddingPx: Float,
         viewportHeight: Float,
+        viewportWidth: Float = 0,
         defaultBg: SIMD3<Float>,
         separatorColor: SIMD3<Float>
     ) -> [QuadGPU] {
@@ -122,7 +193,8 @@ extension CoreTextMetalRenderer {
             scale: scale,
             gutterLeftMarginPx: gutterLeftMarginPx,
             gutterPaddingPx: gutterPaddingPx,
-            viewportHeight: viewportHeight
+            viewportHeight: viewportHeight,
+            viewportWidth: viewportWidth
         )
         var quads: [QuadGPU] = []
         for rect in rects.leftFills + rects.rightFills {
@@ -171,6 +243,33 @@ extension CoreTextMetalRenderer {
             return Int(gutter.contentHeight)
         }
         return fallback
+    }
+
+    package nonisolated static func paneVerticalBounds(
+        surface: PresentedWindowSurface,
+        frameState: FrameState,
+        metadata: EditorSnapshotMetadata,
+        cellW: Float,
+        displayCellH: Float,
+        scale: Float,
+        viewportSize: CGSize
+    ) -> (top: Float, bottom: Float)? {
+        let bounds = paneContentBoundsPt(
+            surface: surface,
+            frameCols: frameState.cols,
+            frameRows: frameState.rows,
+            metadata: metadata,
+            cellW: cellW,
+            displayCellH: displayCellH,
+            viewportSizePx: viewportSize,
+            scale: scale
+        )
+        let top = Float(bounds.contentFrame.minY) * scale
+        let contentBottom = min(Float(bounds.contentFrame.maxY) * scale, Float(viewportSize.height))
+        let rows = max(Int(surface.paneGeometry.textRect.height), 0)
+        let rowBottom = top + Float(rows) * displayCellH * scale
+        let bottom = min(rowBottom, contentBottom)
+        return bottom > top ? (top, bottom) : nil
     }
 
     package nonisolated static func paneVerticalBounds(
@@ -362,36 +461,6 @@ extension CoreTextMetalRenderer {
         lineGPU.uvOrigin = SIMD2<Float>(uvOrigin.x + uvSize.x * leftRatio, uvOrigin.y)
         lineGPU.uvSize = SIMD2<Float>(uvSize.x * visibleRatio, uvSize.y)
         return lineGPU
-    }
-
-    /// Builds the background fill quads for pane labels so their count can be included in the frame's quad buffer demand before encoding.
-    func paneLabelFillQuads(
-        surfaces: [PresentedWindowSurface],
-        themeColors: ThemeColors?,
-        cellW: Float,
-        cellH: Float,
-        scale: Float,
-        sourceClipExtentPx: CGSize
-    ) -> [QuadGPU] {
-        let barFill = themeColors?.sentRoleColorRGB(.surfaceBar)
-        let focusTint = themeColors?.sentRoleColorRGB(.focus)
-        var fills: [QuadGPU] = []
-        for surface in surfaces {
-            guard let label = surface.fileLabel, surface.content.reviewSource == nil else { continue }
-            let rect = label.rect(cellWidth: CGFloat(cellW * scale), rowPitch: CGFloat(cellH * scale))
-                .intersection(CGRect(origin: .zero, size: sourceClipExtentPx))
-            guard !rect.isNull, !rect.isEmpty else { continue }
-            let (rgb, alpha): (UInt32?, Float) = label.identity.isFocused
-                ? (focusTint, Float(PaneLabelMetrics.focusTint)) : (barFill, 1)
-            guard let rgb else { continue }
-            var quad = QuadGPU()
-            quad.position = SIMD2<Float>(Float(rect.minX), Float(rect.minY))
-            quad.size = SIMD2<Float>(Float(rect.width), Float(rect.height))
-            quad.color = colorFromU24(rgb, default: SIMD3<Float>(0, 0, 0))
-            quad.alpha = alpha
-            fills.append(quad)
-        }
-        return fills
     }
 
 }

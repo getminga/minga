@@ -425,7 +425,11 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     width_oracle = Capabilities.width_oracle(state.intent.frame.capabilities)
     scroll_margin = scroll_margin(buffer_pid(window))
     fold_map = window.fold_map
-    fitted_viewport = MingaEditor.Window.fit_content(window, content_width, content_height)
+    label_visible? = MingaEditor.Layout.pane_header_visible?(win_layout)
+
+    fitted_viewport =
+      MingaEditor.Window.fit_content(window, content_width, content_height, label_visible?)
+
     viewport = fitted_viewport
 
     # When folds are active, scroll in visible-line coordinates.

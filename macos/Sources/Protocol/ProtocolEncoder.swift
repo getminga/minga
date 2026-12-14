@@ -369,6 +369,8 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
             return windowID == 65534 ? nil : .invalidPayload("Invalid agent prompt scroll target")
         case .pickerFit(let generation, let rows):
             return generation > 0 && rows > 0 ? nil : .invalidPayload("Invalid picker fit")
+        case .paneRowFit(let windowID, _, let rows):
+            return windowID > 0 && rows > 0 ? nil : .invalidPayload("Invalid pane row fit")
         case .horizontalPan(_, _, let inputSeq):
             return inputSeq > 0 ? nil : .invalidPayload("Horizontal pan requires a positive input sequence")
         case .inputBarrier(let sequence):
@@ -693,6 +695,7 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
             writeFrame(buf)
         case .foldToggleAtLine(let windowID, let generation, let bufferLine): encodeFoldToggleAtLine(windowId: windowID, generation: generation, bufferLine: bufferLine)
         case .focusWindow(let windowID, let generation): encodeFocusWindow(windowId: windowID, generation: generation)
+        case .paneRowFit(let windowID, let generation, let rows): encodePaneRowFit(windowId: windowID, generation: generation, rows: rows)
         case .configQuery: encodeConfigQuery()
         case .configUpdate(let key, let value): encodeConfigUpdate(key: key, value: value)
         case .notificationDismiss(let id): encodeNotificationDismiss(id: id)
@@ -1609,6 +1612,17 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         buf[1] = GUI_ACTION_FOCUS_WINDOW
         writeU16(&buf, 2, windowId)
         writeU64(&buf, 4, generation)
+        writeFrame(buf)
+    }
+
+    /// Send a gui_action: pane_row_fit. Layout: opcode(1) + action_type(1) + window_id(2) + pane_generation(8) + rows(2).
+    private func encodePaneRowFit(windowId: UInt16, generation: UInt64, rows: UInt16) {
+        var buf = Data(count: 14)
+        buf[0] = OP_GUI_ACTION
+        buf[1] = GUI_ACTION_PANE_ROW_FIT
+        writeU16(&buf, 2, windowId)
+        writeU64(&buf, 4, generation)
+        writeU16(&buf, 12, rows)
         writeFrame(buf)
     }
 
