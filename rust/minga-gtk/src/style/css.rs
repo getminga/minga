@@ -1407,11 +1407,6 @@ fn agent_conversation() -> String {
 .minga-agent-tool-preview-add {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_done; }}
 .minga-agent-tool-preview-del {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_failure; }}
 .minga-agent-tool-result {{ font-size: {body}px; line-height: 18px; font-family: monospace; color: @minga_text_muted; }}
-.minga-agent-tool-group-children {{
-  margin-left: {lg}px;
-  padding-left: {sm}px;
-  border-left: 1px solid alpha(@minga_border, 0.30);
-}}
 
 .minga-agent-rail {{
   border-radius: {rail_r}px;

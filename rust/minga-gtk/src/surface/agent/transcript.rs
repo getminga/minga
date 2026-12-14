@@ -2369,6 +2369,23 @@ mod tests {
     }
 
     #[test]
+    fn segment_transcript_keeps_consecutive_ungrouped_reads_in_order_without_regrouping() {
+        let msgs: Vec<Arc<TranscriptMessage>> = vec![
+            Arc::new(make_tool(10, b"read_file", ToolStatus::Complete)),
+            Arc::new(make_tool(11, b"read_file", ToolStatus::Complete)),
+            Arc::new(make_tool(12, b"read_file", ToolStatus::Complete)),
+        ];
+        let seg = segment_transcript(msgs.iter(), &HashSet::new(), false);
+        assert_eq!(seg.turns.len(), 1);
+        assert_eq!(seg.turns[0].items.len(), 1);
+        let DisplayItem::ActivityRail { entries, .. } = &seg.turns[0].items[0] else {
+            panic!("expected ActivityRail");
+        };
+        let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![10, 11, 12]);
+    }
+
+    #[test]
     fn last_lines_and_reported_cost_match_macos() {
         assert_eq!(last_lines("a\n\nb\nc\nd\n", 3), "b\nc\nd");
         assert_eq!(reported_cost(45000), "$0.045");

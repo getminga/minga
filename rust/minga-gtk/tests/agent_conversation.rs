@@ -4,7 +4,7 @@
 //! Covers all 3 bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`), split
 //! `GuiSurfaceLayout` placement, focused/unfocused/hidden pane label, lifecycle states and remedies,
 //! markdown blocks and non-actionable local prose URLs, live/folded thinking, tool calls (source
-//! link, retained output, folder recovery, failed expanded, consecutive read/search grouping),
+//! link, retained output, folder recovery, failed expanded, ungrouped reads, `minga_tool_group` rows),
 //! `UserSentNow`, `ApprovalToolCall` fallback, follow-output pill & Reduce Motion, incremental
 //! updates, narrow width, and `:backdrop` focus-lost styling.
 //!
@@ -418,7 +418,7 @@ fn conversation_exchange_messages() -> Vec<TranscriptMessage> {
     ]
 }
 
-fn streaming_and_grouped_messages() -> Vec<TranscriptMessage> {
+fn streaming_and_tool_messages() -> Vec<TranscriptMessage> {
     vec![
         TranscriptMessage {
             id: 10,
@@ -773,7 +773,7 @@ fn child() {
         &unfocused_png,
     );
 
-    // ── 2. Full-window streaming + tool grouping + failed expanded + UserSentNow + Latte/Astrodark ──
+    // ── 2. Full-window streaming + ungrouped tool rows + failed expanded + UserSentNow + Latte/Astrodark ──
     publish_frame(
         &mut model,
         &mut chrome,
@@ -793,7 +793,7 @@ fn child() {
                 epoch: 2,
                 truncated: false,
                 update: TranscriptUpdate::FullReplace,
-                messages: streaming_and_grouped_messages(),
+                messages: streaming_and_tool_messages(),
             }),
         ],
     );
@@ -1206,11 +1206,314 @@ fn child() {
         &lifecycle_png,
     );
 
-    // ── 5. Hide surface cleanly ───────────────────────────────────────────────────────────
+    // ── 5. Consecutive ungrouped reads stay separate & minga_tool_group toggles via BEAM ──
+    {
+        // 5a. Three consecutive reads that the BEAM did NOT group must render as 3 separate rows.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            6,
+            &frappe.roles,
+            vec![
+                Command::GuiAgentChat(GuiAgentChat {
+                    sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
+                        visible: 1,
+                        status: 9,
+                    })],
+                }),
+                Command::GuiAgentTranscript(Transcript {
+                    epoch: 3,
+                    truncated: false,
+                    update: TranscriptUpdate::FullReplace,
+                    messages: vec![
+                        TranscriptMessage {
+                            id: 200,
+                            body: MessageBody::User {
+                                text: b"Read the three modules separately.".to_vec(),
+                            },
+                        },
+                        tool_call(
+                            201,
+                            "read_file",
+                            "Read lib/alpha.ex",
+                            ToolStatus::Complete,
+                            30,
+                            "alpha",
+                            vec![],
+                        ),
+                        tool_call(
+                            202,
+                            "read_file",
+                            "Read lib/beta.ex",
+                            ToolStatus::Complete,
+                            40,
+                            "beta",
+                            vec![],
+                        ),
+                        tool_call(
+                            203,
+                            "read_file",
+                            "Read lib/gamma.ex",
+                            ToolStatus::Complete,
+                            50,
+                            "gamma",
+                            vec![],
+                        ),
+                    ],
+                }),
+            ],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let rail_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("activity rail toggle button exists for ungrouped reads");
+        rail_btn.emit_clicked();
+        settle(&window);
+
+        let mut row_btns = Vec::new();
+        collect_descendants::<gtk::Button>(&widget, &mut row_btns);
+        let tool_row_btns: Vec<gtk::Button> = row_btns
+            .into_iter()
+            .filter(|b| {
+                b.css_classes()
+                    .iter()
+                    .any(|c| c == "minga-agent-tool-row-btn")
+            })
+            .collect();
+        assert_eq!(
+            tool_row_btns.len(),
+            3,
+            "consecutive ungrouped reads must render as 3 separate tool rows"
+        );
+        let row_targets: Vec<String> = tool_row_btns
+            .iter()
+            .map(|b| {
+                find_descendant::<gtk::Label>(b.upcast_ref(), |l| {
+                    l.has_css_class("minga-agent-tool-target")
+                })
+                .expect("tool row has target label")
+                .text()
+                .to_string()
+            })
+            .collect();
+        assert_eq!(
+            row_targets,
+            vec!["lib/alpha.ex", "lib/beta.ex", "lib/gamma.ex"]
+        );
+
+        // 5b. A BEAM-grouped `minga_tool_group` row renders its BEAM sentence, emits
+        // `agent_tool_toggle` on click, and expands/collapses strictly from the BEAM's flag.
+        let make_group_msg = |collapsed: bool| TranscriptMessage {
+            id: 301,
+            body: MessageBody::ToolCall(ToolCall {
+                header: ToolCallHeader {
+                    status: ToolStatus::Complete,
+                    error: false,
+                    collapsed,
+                    duration_ms: 200,
+                    name: b"minga_tool_group".to_vec(),
+                    summary: Vec::new(),
+                    state: 6,
+                    step: b"Read 2 files and searched for 1 pattern".to_vec(),
+                },
+                result: b"Read lib/one.ex\nRead lib/two.ex\nSearched for retry".to_vec(),
+                footer: ToolCallFooter {
+                    auto_approved: AutoApproval::No,
+                    preview_kind: PreviewKind::Args,
+                    preview_lines: Vec::new(),
+                },
+            }),
+        };
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            7,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 4,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 300,
+                        body: MessageBody::User {
+                            text: b"Inspect the retry files.".to_vec(),
+                        },
+                    },
+                    make_group_msg(true),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+
+        let mut group_labels = Vec::new();
+        collect_descendants::<gtk::Label>(&widget, &mut group_labels);
+        assert!(
+            group_labels.iter().any(|l| l.text() == "Read 2 files"),
+            "rail summary must classify minga_tool_group as reads"
+        );
+
+        // Unfold the rail so the `minga_tool_group` row is visible.
+        let group_rail_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-rail-toggle-btn")
+        })
+        .expect("rail toggle button exists for minga_tool_group");
+        group_rail_btn.emit_clicked();
+        settle(&window);
+
+        let mut labels_after_rail = Vec::new();
+        collect_descendants::<gtk::Label>(&widget, &mut labels_after_rail);
+        assert!(
+            labels_after_rail
+                .iter()
+                .any(|l| l.text() == "2 files and searched for 1 pattern"),
+            "minga_tool_group row must show the BEAM's sentence"
+        );
+        assert!(
+            labels_after_rail.iter().any(|l| l.text() == "0.2 s"),
+            "minga_tool_group row must show total duration"
+        );
+        assert!(
+            !labels_after_rail
+                .iter()
+                .any(|l| l.has_css_class("minga-agent-tool-result")),
+            "collapsed minga_tool_group must not show detail before BEAM expands it"
+        );
+
+        // Clicking the minga_tool_group row sends `agent_tool_toggle` and does NOT expand locally.
+        sent.borrow_mut().clear();
+        let group_row_btn: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-tool-row-btn")
+        })
+        .expect("minga_tool_group row button exists");
+        group_row_btn.emit_clicked();
+        settle(&window);
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::AgentToolToggle {
+                message_id: 301,
+            })]
+        );
+        let mut labels_before_beam_reply = Vec::new();
+        collect_descendants::<gtk::Label>(&widget, &mut labels_before_beam_reply);
+        assert!(
+            !labels_before_beam_reply
+                .iter()
+                .any(|l| l.has_css_class("minga-agent-tool-result")),
+            "clicking minga_tool_group must wait for BEAM collapsed=false frame"
+        );
+
+        // BEAM sends back `collapsed: false`: detail box appears with each call's sentence.
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            8,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 4,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 300,
+                        body: MessageBody::User {
+                            text: b"Inspect the retry files.".to_vec(),
+                        },
+                    },
+                    make_group_msg(false),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+        let mut labels_expanded = Vec::new();
+        collect_descendants::<gtk::Label>(&widget, &mut labels_expanded);
+        assert!(
+            labels_expanded.iter().any(|l| {
+                l.has_css_class("minga-agent-tool-result")
+                    && l.text() == "Read lib/one.ex\nRead lib/two.ex\nSearched for retry"
+            }),
+            "expanded minga_tool_group must display BEAM result lines"
+        );
+
+        // Click again to collapse -> emits agent_tool_toggle, collapses only when BEAM sends collapsed=true.
+        sent.borrow_mut().clear();
+        let group_row_btn_expanded: gtk::Button = find_descendant(&widget, |b: &gtk::Button| {
+            b.css_classes()
+                .iter()
+                .any(|c| c == "minga-agent-tool-row-btn")
+        })
+        .expect("expanded minga_tool_group row button exists");
+        group_row_btn_expanded.emit_clicked();
+        settle(&window);
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::AgentToolToggle {
+                message_id: 301,
+            })]
+        );
+
+        publish_frame(
+            &mut model,
+            &mut chrome,
+            9,
+            &frappe.roles,
+            vec![Command::GuiAgentTranscript(Transcript {
+                epoch: 4,
+                truncated: false,
+                update: TranscriptUpdate::FullReplace,
+                messages: vec![
+                    TranscriptMessage {
+                        id: 300,
+                        body: MessageBody::User {
+                            text: b"Inspect the retry files.".to_vec(),
+                        },
+                    },
+                    make_group_msg(true),
+                ],
+            })],
+        );
+        agent_surface.present(Presented {
+            committed: model.committed(),
+            chrome: &chrome,
+        });
+        settle(&window);
+        let mut labels_recollapsed = Vec::new();
+        collect_descendants::<gtk::Label>(&widget, &mut labels_recollapsed);
+        assert!(
+            !labels_recollapsed
+                .iter()
+                .any(|l| l.has_css_class("minga-agent-tool-result")),
+            "re-collapsed minga_tool_group must hide detail when BEAM sends collapsed=true"
+        );
+        sent.borrow_mut().clear();
+    }
+
+    // ── 6. Hide surface cleanly ───────────────────────────────────────────────────────────
     publish_frame(
         &mut model,
         &mut chrome,
-        6,
+        10,
         &frappe.roles,
         vec![Command::GuiAgentChat(GuiAgentChat {
             sections: vec![AgentChatSection::Header(GuiAgentChatHeader {
