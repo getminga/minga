@@ -11156,8 +11156,8 @@ defmodule MingaAgent.Session do
   @spec stop_detached_or_running_provider(ProviderLifecycle.t()) :: :ok
   defp stop_detached_or_running_provider(provider) do
     case ProviderLifecycle.stop(provider) do
-      {:stop_provider, _lifecycle, pid, monitor_ref, lease} ->
-        cancel_provider_timer(ProviderLifecycle.health_timer(provider))
+      {:stop_provider, _lifecycle, pid, monitor_ref, lease, health_timer} ->
+        cancel_provider_timer(health_timer)
         await_provider_stop(pid, monitor_ref)
         release_provider_lease(lease)
         :ok
@@ -13099,7 +13099,8 @@ defmodule MingaAgent.Session do
 
         delay_ms ->
           timer_ref = :erlang.start_timer(delay_ms, self(), :provider_health)
-          ProviderLifecycle.install_health_timer(lifecycle, timer_ref)
+          {:ok, lifecycle} = ProviderLifecycle.install_health_timer(lifecycle, timer_ref)
+          lifecycle
       end
 
     %{state | provider: lifecycle}
@@ -13244,8 +13245,8 @@ defmodule MingaAgent.Session do
   @spec stop_provider_lifecycle(state()) :: state()
   defp stop_provider_lifecycle(state) do
     case ProviderLifecycle.stop(state.provider) do
-      {:stop_provider, lifecycle, pid, monitor_ref, lease} ->
-        cancel_provider_timer(ProviderLifecycle.health_timer(state.provider))
+      {:stop_provider, lifecycle, pid, monitor_ref, lease, health_timer} ->
+        cancel_provider_timer(health_timer)
         await_provider_stop(pid, monitor_ref)
         release_provider_lease(lease)
         %{state | provider: lifecycle}
