@@ -65,7 +65,7 @@ defmodule Minga.Storyboard.RenderGeometryTest do
   test "native prompts with different numbers of choices reserve their measured grid" do
     mac = target(:macos, "1440")
 
-    for {count, rows} <- [{2, 41}, {3, 39}] do
+    for {count, rows} <- [{2, 41}, {3, 38}] do
       choices = Enum.map(1..count, &%Candidate{label: "Choice #{&1}"})
       minibuffer = %Minibuffer{visible?: true, mode: :text_prompt, candidates: choices}
       model = Model.from_ui(%UI{minibuffer: minibuffer})

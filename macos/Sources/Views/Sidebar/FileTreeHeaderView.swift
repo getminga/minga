@@ -146,13 +146,13 @@ public struct FileTreeHeaderView: View {
         HStack(spacing: Spacing.xs) {
             if !icon.isEmpty {
                 Text(icon)
-                    .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.small.rawValue))
+                    .font(.custom("Symbols Nerd Font Mono", size: Typography.Step.body.rawValue))
                     .foregroundStyle(theme.treeDirFg.opacity(0.48))
                     .fixedSize(horizontal: true, vertical: false)
             }
 
             Text(label)
-                .font(Typography.font(.small, weight: .regular))
+                .font(Typography.font(.body, weight: .regular))
                 .foregroundStyle(theme.tabActiveFg.opacity(0.56))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -189,7 +189,7 @@ public struct FileTreeHeaderView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(Typography.font(.small, weight: .medium))
+                .font(Typography.font(.body, weight: .medium))
                 .foregroundStyle(theme.tabInactiveFg.opacity(0.55))
                 .frame(width: 28, height: SidebarSizing.headerHeight)
                 .contentShape(Rectangle())

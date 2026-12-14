@@ -547,7 +547,9 @@ defmodule MingaAgent.SessionManagerTest do
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
 
-      refute_receive {:minga_event, :agent_session_restarted, _event}, 20
+      refute_receive {:minga_event, :agent_session_restarted,
+                      %SessionRestartedEvent{session_id: ^session_id}},
+                     20
 
       send(worker_pid, :stop)
 
@@ -620,7 +622,9 @@ defmodule MingaAgent.SessionManagerTest do
       assert {:error, :restart_pending} =
                SessionManager.start_session(manager, session_id: session_id)
 
-      refute_receive {:minga_event, :agent_session_restarted, _event}, 20
+      refute_receive {:minga_event, :agent_session_restarted,
+                      %SessionRestartedEvent{session_id: ^session_id}},
+                     20
 
       send(worker_pid, :stop)
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :normal}

@@ -95,17 +95,37 @@ A real split along the bottom of the window. Structure: divider, header, body.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Divider | `pixel` | 1 pt line, 5 pt hit area | the drawer's top border row |
-| Header height | row pitch | 24 pt | in the top border |
-| Header leading and trailing inset | `lg` | 12 pt | 1 column |
-| Title to counts | `md` | 8 pt | 1 column |
-| Count group to next count group | `xl` | 16 pt | 2 columns |
-| Key to its hint label | `xs` | 4 pt | 1 column |
-| Hint to next hint | `xl` | 16 pt | 2 columns |
-| Body leading and trailing inset | `lg` | 12 pt | 1 column |
+| Divider | `pixel` | 1 pt line, 5 pt hit area (`ListDrawerMetrics.dividerHitHeight`) | the drawer's top border row |
+| Header height | `ListDrawerMetrics.headerHeight` | 42 pt tinted band (`ListDrawerFill.header`), no rule under it | in the top border |
+| Header leading and trailing inset | `xl` (`ListDrawerMetrics.sideInset`) | 16 pt | 1 column |
+| Gap between header items | `md` + `hairline` (`ListDrawerMetrics.headerGap`) | 10 pt | 1 column |
+| Count group to next count group | `lg` | 12 pt | 2 columns |
+| Hint pill | `ListDrawerMetrics.pillHeight`, `Radius.xl` | 24 pt tall, 12 pt corners, 11 pt (`lg` − `pixel`) side padding, `sm` (`6 pt`) between key and label | key and words in the bottom border |
+| Body leading and trailing inset | `0` on list scroll, `xl` on diff/output views | 16 pt inside each row and diff/output body | 1 column |
 | Body top inset | `sm` | 6 pt | 0 rows |
 
-The title uses `emphasis` semibold. Counts and hints use `small`, and hint keys use the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend.
+The title uses `emphasis` semibold without repeating raw buffer prefixes such as `*minga-tasks*` or `*quickfix*`. Counts, header notes, and hint pills use `body` (`12 pt`), and hint keys use `body` monospaced semibold in the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend. (The Switcher drawer keeps the legacy `24 pt` `TasksDrawerMetrics` header until `#5550`.)
+
+## Sidebar
+
+The leading sidebar column (File Tree, Git Status, BEAM Observatory). All three share one column header (`SidebarSizing`) and aligned row insets.
+
+| Part | Token | macOS | TUI |
+|---|---|---|---|
+| Header height | `SidebarSizing.headerHeight` | 30 pt | top border row |
+| Header leading inset | `SidebarSizing.headerLeadingInset` (`lg`) | 12 pt | 1 column |
+| Header trailing inset | `md` | 8 pt | 1 column |
+| Header text and action icons | `body` | 12 pt (`body` semibold project name, `body` branch, counts, and buttons) | normal / bold in top border |
+| File tree and Git file row height | `FileTreeView.rowHeight` / frame | 26 pt | 1 row |
+| Git section header height | frame | 28 pt | 1 row |
+| Row leading and trailing inset | `lg` | 12 pt (plus 14 pt per nested tree level, 55% past depth 4) | 1 column |
+| Disclosure chevron slot | frame | 14 pt wide, `caption` (10 pt) semibold chevron | `▾` / `▸` cell |
+| File or status glyph slot | frame | 18 pt wide (`emphasis` 13 pt Nerd Font icon in File Tree; `body` 12 pt bold monospaced letter in Git Status) | 1 or 2 columns |
+| Glyph to filename gap | `sm` | 6 pt | 1 column |
+| Row filename | `emphasis` | 13 pt | normal |
+| Row status, directory, and section text | `body` | 12 pt (File Tree diagnostics; Git section labels, counts, directories, and action buttons) | normal / faint |
+| Git commit-box padding and gap | `lg` / `md` | 12 pt outer padding, 8 pt vertical stack gap, `body` (12 pt) Amend, draft, counter, and remote buttons, 28 pt Commit button | bordered commit prompt |
+| Observatory header and rows | `lg` / `md` / `sm` | `lg` by `md` header on a 4.5% foreground wash (no divider rule), `emphasis` (13 pt) semibold title and process names, `body` (12 pt) tabular-digit counts, memory, and PIDs, 32 by 14 pt sparkline, 20 by 24 pt info button | tree buffer / sidebar |
 
 ## List row
 
@@ -113,19 +133,22 @@ One row of a list buffer: tasks, review, diagnostics, the switcher, quickfix.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Pitch | row pitch | 24 pt | 1 row |
-| Selection edge | `accent` | 3 pt bar in the row's role colour at the leading edge | `▌` in the row's role colour, column 0 |
-| Glyph to title | `sm` | 6 pt | 1 column |
+| Minimum row height | `ListDrawerMetrics.rowHeight` | 32 pt (wrapped or expanded rows grow) | 1 row |
+| Inter-row gap | `hairline` (`ListDrawerMetrics.rowGap`) | 2 pt of the drawer background | none |
+| Row fill | `ListDrawerFill.row` / `ListDrawerFill.tint` | full-width `0.035` subtle fill (`0.12` role tint on attention, warning, and error rows) | alternating surface fill |
+| Leading edge | `ListDrawerMetrics.selectionEdgeWidth` | 3 pt bar flush at the leading edge on selected and attention rows | `▌` in the row's role colour, column 0 |
+| Leading and trailing inset | `xl` (`ListDrawerMetrics.sideInset`) | 16 pt | 1 column |
+| Glyph or mark to title | `sm` / `lg` | 6 pt after the task state mark, 12 pt after a 14 pt severity or current-row column | 1 column |
 | Title to meta | `xl` minimum | 16 pt | 2 columns |
-| Trailing inset | `lg` | 12 pt | 1 column |
-| Selection background | `Radius.sm` | rounded, inset `xs` from the panel edges | full-width bar |
-| Expanded sub-lines | aligned to the title | the title's x position | the title's column |
+| Expanded sub-lines | aligned to the title | the title's x position, `12 pt` monospaced on an `18 pt` line (`ListDrawerMetrics.monoLineSpacing`) | the title's column |
 
-The title uses `body`; state words and age use `small` in the secondary colour. A needs-you row that expands shows its request and its actions on sub-lines aligned with the title, with the actions laid out like drawer hints (`xs` inside a hint, `xl` between hints).
+The primary title, goal, or location uses `emphasis` (`13 pt`); state words, ages, and secondary details use `body` (`12 pt`) in the secondary colour. In Agents diff and output views (`*minga-approval*` and task output), diff and log lines render at `body` (`12 pt`) monospaced on an `18 pt` line height. A needs-you row that expands shows its request and its 24 pt rounded pill actions on sub-lines aligned with the title, with generous vertical padding (`sm` above the request, `md` before the action pills).
 
 In Agents, keep the selected row readable when the drawer loses focus. The fill changes from the active selection to a muted one, but the state words, age and action key use the same readable text colour as the title. The mark and the selection edge keep the state colour.
 
 Agents counts label Waiting and Stopped because those marks are intentionally identical. The selected goal and the full approval request take precedence over secondary activity and age. Fit whole state words and retry numbers with their units before ellipsizing secondary text; wrap the selected goal or use a word-safe ellipsis with the full goal available from the row's actions or accessible name.
+
+In `*minga-review*`, macOS steps up to a 28 pt row pitch (`TaskReviewFit.rowPitch`), `xl` (`16 pt`) horizontal insets, and a softly filled header without a bottom border rule. Primary labels (the header title, section headings, file paths, change descriptions, and empty-state action labels) use `emphasis` (13 pt), while metadata, `current` badges, header actions, diff lines, and monospaced keys use `body` (12 pt).
 
 ## Output row
 
@@ -151,11 +174,11 @@ One row of Messages or Warnings. It reads in this order: a severity icon, the me
 | Source chip | `small`, `Radius.sm` | 11 pt text, 2 pt (`hairline`) by 7 pt (`md` − `pixel`) padding, 4 pt corners, secondary colour | the source in the muted colour |
 | Time | `body` | 12 pt with tabular digits, secondary colour | the time in the muted colour, right-aligned with the source |
 | Stack trace | `body` monospaced, `Radius.md` | 12 pt on an 18 pt line, 8 pt (`md`) by 12 pt (`lg`) padding, 6 pt corners; 42 pt from the row's leading edge (the side inset, the icon column and the gap, so it lines up under the message), 16 pt (`xl`) from the trailing edge and 10 pt (`md` + `hairline`) above the row's bottom | not shown; the terminal row keeps one line |
-| Leading edge | `TasksDrawerMetrics.selectionEdgeWidth` | 3 pt in the level colour | `▌` in the level colour, column 0 |
+| Leading edge | `ListDrawerMetrics.selectionEdgeWidth` | 3 pt in the level colour | `▌` in the level colour, column 0 |
 
 Warning and error rows are tinted with their level colour at about 12% and carry the leading edge in that colour. The tint stays under the selection fill, so a selected warning is still a warning. Debug and info rows take the edge only when selected. Rows are separated by fills and the 2 pt gap, never by rules, and a row's own height does the spacing.
 
-Diagnostics shares these Chrome_Type drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 32 pt minimum row height, 14 pt SF Symbol severity icons, 13 pt message, 11 pt producer chip, 12 pt location, 12% warning/error tint, and 3 pt leading edge), while keeping single-line message truncation before the metadata so every row fits on one line.
+Messages, Diagnostics, Agents, and Quickfix all share these `ListDrawerMetrics` drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 16 pt horizontal insets, 32 pt minimum row height, 2 pt inter-row gap, subtle row fills, and 3 pt leading edge). Diagnostics keeps single-line message truncation before the metadata so every row fits on one line.
 
 The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
 
@@ -185,6 +208,7 @@ The conversation pane, transcript, tool steps, approval card, question card, com
 | Composer controls | `ConversationMetrics.composerControlHeight` / `sendButtonSize` | 24 pt borderless attachments and overflow buttons (hover-tinted; subtle capsule when attachments > 0), 24 pt borderless model pill (12 pt text, 10 pt horizontal padding), 6 pt left control gaps, 26 pt circular Send/Continue/Stop buttons (12 pt Send/Continue icon, 10 pt Stop icon, 6 pt gap; disabled Send hidden while Minga works with an empty draft) | inline model label and hints |
 | Model hover card | `ConversationMetrics.cardRadius` | 340 pt min width, 10 pt corners, 13 pt detail rows (Provider, Model, Thinking, Context), 12 pt footer with `SPC a S m` and `SPC a S t` | echo / inspect |
 | Completion popup | `ConversationMetrics.cardRadius` | 10 pt corners, 28 pt row height, 10 pt column gaps, 13 pt candidate names, 12 pt descriptions and tags | floating candidate list |
+| Subagent peek | `xl` (`16 pt`) panel H inset, `ConversationMetrics.pillHeight` | 16 pt horizontal insets, 13 pt (`emphasis`) section headings (`Brief`, `So far`, `Result`), body labels, and child composer text, 12 pt (`body`) breadcrumbs, elapsed times, and sibling-strip hints, 28 pt action, close, and sibling controls | split subagent pane |
 
 ## Conversation queue
 
@@ -231,12 +255,12 @@ The top of the act menu and every surface where Minga asks a yes or no question.
 | Inset from the panel edge | `md` | 8 pt | 1 column |
 | Gap between halves | `xs` | 4 pt | 1 column |
 | Half corner | `Radius.md` | 6 pt | square |
-| Half vertical padding | `sm` | 6 pt | 0 rows |
+| Half vertical padding | `md` | 8 pt | 0 rows |
 | Key to label | `sm` | 6 pt | 1 column |
 | Label to consequence | `hairline` | 2 pt | next row |
-| Height | content | label plus consequence, at least 44 pt | at least 2 rows, wrap consequence as needed |
+| Height | content | label plus consequence, at least 48 pt | at least 2 rows, wrap consequence as needed |
 
-On macOS both cards share the same top edge, heading baseline and bottom shortcut baseline. The consequence starts below the heading and aligns with its text, not its key. The label uses `emphasis` semibold and the consequence uses smaller text. The selected half uses a light tint and outline in the target's role. The TUI centers consequences and aligns headings and shortcuts to their own columns when both shortcuts fit. When space is tight, it centers both headings and omits both shortcuts. The TUI uses reverse video in the target's role. The no half is never preselected.
+On macOS both cards share the same top edge, heading baseline and bottom shortcut baseline. The consequence starts below the heading and aligns with its text, not its key. The label uses `emphasis` (13 pt) semibold, and the key, consequence, and shortcut use `body` (12 pt) (`body` monospaced semibold for the key and shortcut, `body` regular for the consequence). The selected half uses a light tint and outline in the target's role. The TUI centers consequences and aligns headings and shortcuts to their own columns when both shortcuts fit. When space is tight, it centers both headings and omits both shortcuts. The TUI uses reverse video in the target's role. The no half is never preselected.
 
 ## Popover and menu
 
@@ -246,16 +270,16 @@ The act menu, the twist-head menu's successor, and any compact panel at a target
 |---|---|---|---|
 | Corner | `Radius.lg` | 8 pt | rounded border |
 | Edge colour | role | target's role colour on the leading edge | the border in the target's role colour |
-| Header | row pitch | 24 pt: glyph, `xs`, target words; "› filter" right-aligned | in the top border |
+| Header | frame metric | 28 pt minimum height with `lg` (12 pt) inset: `title` (14 pt) semibold target words; "› filter" right-aligned | in the top border |
 | Header to first block | `md` | 8 pt | 0 rows |
-| Row pitch | row pitch | 24 pt | 1 row |
-| Row leading and trailing inset | `md` | 8 pt | 1 column |
+| Row pitch | frame metric | 28 pt (`sm` 6 pt vertical padding) | 1 row |
+| Row leading and trailing inset | `lg` | 12 pt | 1 column |
 | Menu key column | fixed | widest key plus `md` | widest key plus 1 column |
 | Label to direct key | `xl` minimum | 16 pt, direct key right-aligned | 2 columns, right-aligned |
 | Width | content | 280 to 420 pt | 36 to 64 columns |
 | Panel vertical padding | `xs` | 4 pt | 0 rows |
 
-Labels use `body`; menu keys and direct keys use semibold, small monospaced text on macOS so single glyphs stay legible on non-Retina displays. The storyboard audit checks that the menu's text drew visible ink. Help sits in the bottom border in the TUI and is absent on macOS. The panel fits its content and stays within the viewport.
+On macOS, action labels use `emphasis` (13 pt) medium, section headers use `small` (11 pt) semibold, and menu keys, direct keys, and descriptions use `body` (12 pt) (`body` semibold monospaced for keys and direct keys so single glyphs stay legible on non-Retina displays). In the TUI, labels use `body` and keys use `small`. The storyboard audit checks that the menu's text drew visible ink. Help sits in the bottom border in the TUI and is absent on macOS. The panel fits its content and stays within the viewport.
 
 ## Which-key panel
 
@@ -311,7 +335,9 @@ The command line, confirmations, and the query row of a picker.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|
-| Leading inset | `sm` | 6 pt | 1 column |
+| Input bar height | frame metric | 32 pt, aligned with the modeline | 1 row |
+| Candidate row and new-task control bar height | frame metric | 28 pt | 1 row |
+| Leading inset | `lg` (minibuffer) / `sm` (picker query) | 12 pt (minibuffer) / 6 pt | 1 column |
 | Prompt label to query | `md` | 8 pt | 1 column |
 | Chip padding | `sm` horizontal, `hairline` vertical | 6 pt, 2 pt | 0 columns; the key is a reverse-video cell |
 | Chip corner | `Radius.sm` | 4 pt | square |
@@ -319,7 +345,7 @@ The command line, confirmations, and the query row of a picker.
 | Chip to chip | `xl` | 16 pt | 2 columns |
 | Query row to results | `xs` | 4 pt | 0 rows |
 
-The prompt label uses `body` semibold; the query uses `body`. Picker results are list rows.
+On macOS the minibuffer prompt label (`emphasis` 13 pt semibold), input text (`emphasis` 13 pt monospaced), and candidate labels (`emphasis` 13 pt monospaced) sit above `body` (12 pt) candidate descriptions, shortcut annotations, `newTaskControls` context and actions, and candidate counts. In the TUI the prompt label uses `body` semibold and the query uses `body`. Picker results are list rows.
 
 When the selected picker row reports an error, the terminal wraps its explanation above the ordinary key hints, leaving room for the selected row and its section headers. If the explanation is taller than the available space, the footer pages it with `⇧↑` and `⇧↓` or the clickable previous and next controls. Paging changes only the reading position, not the selected model or item fit. A current-value mark keeps its column across the whole offered list, including when the marked row scrolls out of view.
 
@@ -416,16 +442,16 @@ The title uses `emphasis` semibold, with the repeat count (`×3`) after it in `s
 | Offset from the target line | `xs` | 4 pt, never over the cursor line | the next free row, never over the cursor line |
 | Between sections | `pixel` rule with `md` above and below | 1 pt rule, 8 pt each side | a `─` row |
 | Maximum size | frame | 480 by 320 pt, then scrolling | 72 columns by 12 rows, then scrolling |
-| Footer | `caption` | actions right-aligned, `lg` apart | in the bottom border, 3 columns apart |
+| Footer | `body` | actions right-aligned, `lg` apart | in the bottom border, 3 columns apart |
 | Label to its key | `xs` | 4 pt | 1 column |
 
-The footer row lists the hover's actions, for example "Open agent `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `caption` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
+The footer row lists the hover's actions, for example "Open agent `↩`" and "Actions `g.`". Each action is a verb label followed by its key, the way menus show their shortcuts on the right. The label is what you click: it uses the accent colour, and on macOS it takes a hover highlight and the pointing-hand cursor. The key is a plain glyph, never a boxed keycap, in `body` monospace and the secondary colour on macOS, dimmed in the TUI; an action that no key runs shows only its label ("Open location"). A click on the label runs the same action as its key on both frontends. In the TUI an action that does not fit the bottom border is left out whole.
 
 An unfocused hover with more documentation on macOS includes **Focus `K`** before **Actions `g.`**. The control disappears after it reveals the full documentation. It does not change the hit targets inside the documentation.
 
-The focused code hover keeps its scroll and link-navigation guidance visible above the scrolling document. Copy `y` and Close `q/Esc` are clickable footer actions; Tab and Return are only named when the document actually contains links. A short attribution card fits the longer of its document and its footer, bounded by the same maximum width as a documentation card.
+The focused code hover keeps its scroll and link-navigation guidance visible above the scrolling document (`body`, 12 pt). Copy `y` and Close `q/Esc` are clickable footer actions; Tab and Return are only named when the document actually contains links. A short attribution card fits the longer of its document and its footer, bounded by the same maximum width as a documentation card.
 
-The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). Headings use `body` semibold, prose `body`, code `Typography.monospacedSmall`, attribution `caption` in the secondary colour. Pointer tooltips in the TUI normally go to the echo line.
+The section order is diagnostic, signature, docs, attribution, as in [surfaces.md](surfaces.md#hover). On macOS, headings, prose, and attribution use `emphasis` (13 pt, with `title` 14 pt and `heading` 16 pt for top-level markdown headings), code uses `body` (12 pt) monospaced, and focused scroll guidance and footer actions/keys use `body` (12 pt). Pointer tooltips in the TUI normally go to the echo line.
 
 On a narrow terminal, optional modeline segments can give way to a full hover hint. If the complete explanation still does not fit, the compact labels can replace essential labels, but every fact remains visible, and the pointer must still sit on the segment it explains. If the hint cannot fit, the echo area names Inspect modeline or its active key where there is room. The More control and `SPC h m` open the existing focused hover document, with its normal placement, focus, scrolling and hit containment. The document wraps long labels and keys without cutting them. Actionable facts are underlined, and the selected fact is bold across its continuations; Tab selects one fact, Enter or a click runs it. There is no action footer in this document, so even a one-row body remains usable. No separate modeline overlay paints on pointer motion.
 The same wider gap separates a pointer explanation from adjacent facts. The hint uses only the existing echo lane; Escape or moving the pointer away restores the resting row.

@@ -323,7 +323,11 @@ defmodule MingaEditor.Handlers.SessionRestore do
     tops = Enum.zip(leaves, Enum.map(panes, & &1.top))
     focused = Enum.at(leaves, focus)
 
-    windows = windows |> Windows.set_tree(tree) |> Windows.set_active(focused)
+    windows =
+      windows
+      |> Windows.set_tree(tree)
+      |> Windows.set_active(focused)
+      |> restore_full_window(focused, Enum.at(panes, focus))
 
     case Windows.fetch(windows, focused) do
       {:ok, %Window{content: {:buffer, buffer}, cursor: cursor}} ->
@@ -398,6 +402,12 @@ defmodule MingaEditor.Handlers.SessionRestore do
 
   defp restored_window(%Pane{} = pane, id, opened, _launchers),
     do: Window.new(id, Map.fetch!(opened, pane.file), 24, 80, {pane.cursor_line, pane.cursor_col})
+
+  @spec restore_full_window(Windows.t(), Window.id(), Pane.t() | nil) :: Windows.t()
+  defp restore_full_window(windows, focused, %Pane{fills_editor: true}),
+    do: Windows.fill_editor(windows, focused)
+
+  defp restore_full_window(windows, _focused, _pane), do: windows
 
   # One notice for one start: what was restored and what was recovered, never two competing messages.
   @spec announce(state(), non_neg_integer(), non_neg_integer()) :: state()

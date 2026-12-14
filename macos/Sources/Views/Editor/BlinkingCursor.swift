@@ -64,6 +64,7 @@ public struct BlinkingCursor: View {
     public var height: CGFloat = 16
     public var resetToken: Int = 0
 
+    @Environment(\.motionPaused) private var motionPaused
     @State private var isVisible = true
     @State private var blinkTask: Task<Void, Never>?
 
@@ -77,6 +78,9 @@ public struct BlinkingCursor: View {
             .onChange(of: resetToken) { _, _ in
                 restartBlink()
             }
+            .onChange(of: motionPaused) { _, _ in
+                restartBlink()
+            }
     }
 
     /// Cancels any active blink timer, snaps cursor to visible, and starts
@@ -85,8 +89,8 @@ public struct BlinkingCursor: View {
         blinkTask?.cancel()
         isVisible = true
 
-        // Don't blink when Accessibility > Reduce Motion is enabled.
-        guard !SystemBlinkTiming.blinkingDisabled else { return }
+        // Don't blink when motion is paused (e.g. Storyboard capture) or Reduce Motion is enabled.
+        guard !motionPaused, !SystemBlinkTiming.blinkingDisabled else { return }
 
         let timing = SystemBlinkTiming.system
 

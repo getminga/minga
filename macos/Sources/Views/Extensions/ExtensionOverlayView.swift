@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Renders extension overlays as positioned SwiftUI content on the editor surface.
@@ -27,7 +28,7 @@ public struct ExtensionOverlayView: View {
     public var firstColumn: UInt16 = 0
     public var columnCount: UInt16 = 0
     public var rowCount: UInt16 = 0
-
+    @Environment(\.themeColors) private var theme
 
     public var body: some View {
         let entries = overlayState.entries(forWindow: windowID).filter {
@@ -65,13 +66,13 @@ public struct ExtensionOverlayView: View {
         case 1: // cursor_with_label
             VStack(spacing: 0) {
                 Text(entry.content)
-                    .font(Typography.font(.micro, weight: .medium))
-                    .foregroundStyle(.white)
+                    .font(Typography.font(.body, weight: .medium))
+                    .foregroundStyle(badgeForeground(red: r, green: g, blue: b))
                     .padding(.horizontal, Spacing.xs)
                     .padding(.vertical, Spacing.pixel)
                     .background(color.opacity(0.85))
                     .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
-                    .offset(y: -2)
+                    .offset(y: -Spacing.hairline)
 
                 Rectangle()
                     .fill(color.opacity(entry.opacityValue))
@@ -80,17 +81,36 @@ public struct ExtensionOverlayView: View {
 
         case 2: // label
             Text(entry.content)
-                .font(Typography.font(.caption, weight: .medium))
+                .font(Typography.font(.body, weight: .medium))
                 .foregroundStyle(color)
                 .padding(.horizontal, Spacing.xs)
                 .padding(.vertical, Spacing.hairline)
-                .background(color.opacity(0.15))
-                .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+                .background(
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(theme.popupBg.opacity(0.85))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Radius.sm)
+                                .fill(color.opacity(0.15))
+                        )
+                )
 
         default: // indicator
             Circle()
                 .fill(color.opacity(entry.opacityValue))
-                .frame(width: 6, height: 6)
+                .frame(width: Spacing.sm, height: Spacing.sm)
         }
+    }
+
+    private func badgeForeground(red: Double, green: Double, blue: Double) -> Color {
+        let bgLuminance = 0.299 * red + 0.587 * green + 0.114 * blue
+        let editorBgIsDark = luminance(of: theme.editorBg) < luminance(of: theme.editorFg)
+        let darkInk = editorBgIsDark ? theme.editorBg : theme.editorFg
+        let lightInk = editorBgIsDark ? theme.editorFg : theme.editorBg
+        return bgLuminance > 0.55 ? darkInk : lightInk
+    }
+
+    private func luminance(of color: Color) -> Double {
+        guard let srgb = NSColor(color).usingColorSpace(.sRGB) else { return 0 }
+        return 0.299 * Double(srgb.redComponent) + 0.587 * Double(srgb.greenComponent) + 0.114 * Double(srgb.blueComponent)
     }
 }

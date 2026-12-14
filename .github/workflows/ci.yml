@@ -1532,7 +1532,8 @@ jobs:
               "test-gtk4": native_valid and decisions.get("gtk") == "false",
               "swift-performance": no_swift_performance,
               **dict.fromkeys(linux_release_jobs, no_release),
-              "release-prerequisites-macos": no_release,
+              # Rust-only PRs skip lint and elixir-conformance, which skips macOS release prerequisites while Linux release prerequisites still run.
+              "release-prerequisites-macos": no_release or (event == "pull_request" and rust_only),
               "tla-models": no_tla,
               "rust-proofs-aeneas": no_rust_proofs,
               "rust-proofs-anneal": no_rust_proofs,

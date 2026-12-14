@@ -40,7 +40,7 @@ private func firstScrollView(in view: NSView) -> NSScrollView? {
 @Suite("File tree top row")
 @MainActor
 struct FileTreeTopRowTests {
-    private let rowHeight: CGFloat = 22
+    private let rowHeight: CGFloat = FileTreeView.rowHeight
     private let topPadding: CGFloat = Spacing.hairline
 
     @Test("The top row changes only when the scrolled distance crosses a row boundary")
@@ -48,7 +48,7 @@ struct FileTreeTopRowTests {
         // Row n occupies [topPadding + n * rowHeight, topPadding + (n + 1) * rowHeight) in content space.
         var transitions: [(distance: CGFloat, row: Int)] = []
         var previous = FileTreeView.topRow(scrolledDistance: 0, topPadding: topPadding, rowHeight: rowHeight)
-        for tenth in 1...1_000 {
+        for tenth in 1...1_200 {
             let distance = CGFloat(tenth) / 10
             let row = FileTreeView.topRow(scrolledDistance: distance, topPadding: topPadding, rowHeight: rowHeight)
             if row != previous {
@@ -57,10 +57,10 @@ struct FileTreeTopRowTests {
             }
         }
         #expect(transitions.map(\.row) == Array(1...4))
-        #expect(transitions.map(\.distance) == [24, 46, 68, 90] as [CGFloat])
+        #expect(transitions.map(\.distance) == [28, 54, 80, 106] as [CGFloat])
     }
 
-    @Test("The top padding and resting or overscrolled positions resolve to row zero", arguments: [-40, -2, 0, 1.9, 2, 23.9] as [CGFloat])
+    @Test("The top padding and resting or overscrolled positions resolve to row zero", arguments: [-40, -2, 0, 1.9, 2, 27.9] as [CGFloat])
     func topPaddingResolvesToRowZero(distance: CGFloat) {
         #expect(FileTreeView.topRow(scrolledDistance: distance, topPadding: topPadding, rowHeight: rowHeight) == 0)
     }
@@ -69,8 +69,8 @@ struct FileTreeTopRowTests {
     func headerInsetDoesNotShiftRows(headerHeight: CGFloat) {
         // At rest a scroll view reports contentOffset.y == -contentInsets.top.
         let resting = FileTreeView.topRow(contentOffsetY: -headerHeight, contentInsetTop: headerHeight, topPadding: topPadding, rowHeight: rowHeight)
-        let beforeRowOne = FileTreeView.topRow(contentOffsetY: -headerHeight + 23.9, contentInsetTop: headerHeight, topPadding: topPadding, rowHeight: rowHeight)
-        let atRowOne = FileTreeView.topRow(contentOffsetY: -headerHeight + 24, contentInsetTop: headerHeight, topPadding: topPadding, rowHeight: rowHeight)
+        let beforeRowOne = FileTreeView.topRow(contentOffsetY: -headerHeight + 27.9, contentInsetTop: headerHeight, topPadding: topPadding, rowHeight: rowHeight)
+        let atRowOne = FileTreeView.topRow(contentOffsetY: -headerHeight + 28, contentInsetTop: headerHeight, topPadding: topPadding, rowHeight: rowHeight)
         #expect([resting, beforeRowOne, atRowOne] == [0, 0, 1] as [Int])
     }
 
@@ -117,7 +117,7 @@ struct FileTreeScrollInvalidationTests {
         let scrollView = try #require(firstScrollView(in: hostingView), "The file tree must host an NSScrollView")
         let clipView = scrollView.contentView
 
-        let rowHeight: CGFloat = 22
+        let rowHeight: CGFloat = FileTreeView.rowHeight
         let separatorHeight: CGFloat = 1
 
         func scrolledDistance() -> CGFloat {
@@ -159,7 +159,7 @@ struct FileTreeScrollInvalidationTests {
         let baseline = counter.count
         try #require(baseline > initial, "SwiftUI must observe the scroll to row 20")
 
-        for offset in stride(from: CGFloat(2), through: 20, by: 2) {
+        for offset in stride(from: CGFloat(2), through: 24, by: 2) {
             try scroll(toRow: 20, plus: offset)
         }
         #expect(counter.count == baseline, "Sub-row scrolling re-evaluated the tree \(counter.count - baseline) times")
