@@ -151,10 +151,10 @@ defmodule MingaEditor.Session.StateTest do
         )
 
       workspace = SessionState.set_windows(workspace, windows)
-      selection = %Mode.VisualState{visual_type: :char, visual_anchor: {0, 1}}
 
-      for mode <- [:visual, :visual_line, :visual_block] do
-        selecting = SessionState.transition_mode(workspace, mode, selection)
+      for visual_type <- [:char, :line] do
+        selection = %Mode.VisualState{visual_type: visual_type, visual_anchor: {0, 1}}
+        selecting = SessionState.transition_mode(workspace, :visual, selection)
         focused = SessionState.focus_window(selecting, 2, {{0, 3}, 0})
 
         assert focused.editing.mode == :normal

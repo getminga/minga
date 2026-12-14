@@ -323,7 +323,7 @@ defmodule MingaEditor.ResultListWorkflow do
          },
          row
        )
-       when mode in [:visual, :visual_line, :visual_block],
+       when mode == :visual,
        do: {min(first, row), max(first, row)}
 
   defp selection_rows(_state, row), do: {row, row}

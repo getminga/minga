@@ -181,7 +181,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
         ctx =
           prompt_ctx("abcdef\n界éx",
             cursor: cursor,
-            mode: :visual_line,
+            mode: :visual,
             mode_state: %{visual_anchor: anchor, visual_type: :line}
           )
 

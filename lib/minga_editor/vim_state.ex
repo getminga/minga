@@ -98,9 +98,7 @@ defmodule MingaEditor.VimState do
     |> cancel_input(ChangeRecorder.cancel_recording(vim.change_recorder))
   end
 
-  def leave_pane(%__MODULE__{mode: mode} = vim)
-      when mode in [:visual, :visual_line, :visual_block],
-      do: transition(vim, :normal)
+  def leave_pane(%__MODULE__{mode: :visual} = vim), do: transition(vim, :normal)
 
   def leave_pane(%__MODULE__{} = vim), do: vim
 

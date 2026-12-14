@@ -66,8 +66,7 @@ defmodule Minga.Editing.Model.Vim do
 
   @impl Minga.Editing.Model
   @spec selecting?(t()) :: boolean()
-  def selecting?(%__MODULE__{mode: mode}) when mode in [:visual, :visual_line, :visual_block],
-    do: true
+  def selecting?(%__MODULE__{mode: :visual}), do: true
 
   def selecting?(%__MODULE__{}), do: false
 

@@ -33,7 +33,7 @@ defmodule MingaEditor.MinibufferDataTest do
       assert MinibufferData.visible?(%{workspace: %{editing: %{mode: mode}}})
     end
 
-    for mode <- [:normal, :insert, :visual, :visual_line, :operator_pending] do
+    for mode <- [:normal, :insert, :visual, :operator_pending] do
       refute MinibufferData.visible?(%{workspace: %{editing: %{mode: mode, mode_state: %{}}}})
     end
   end

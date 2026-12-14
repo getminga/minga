@@ -670,8 +670,11 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
   @spec accessibility_selection(ctx(), projection(), tuple()) ::
           [{non_neg_integer(), non_neg_integer(), non_neg_integer()}]
-  defp accessibility_selection(%{editing: %{mode: mode, mode_state: state}}, projection, entries)
-       when mode in [:visual, :visual_line] do
+  defp accessibility_selection(
+         %{editing: %{mode: :visual, mode_state: state}},
+         projection,
+         entries
+       ) do
     case Map.get(state, :visual_anchor, Map.get(state, :visual_start)) do
       {line, byte} = anchor when is_integer(line) and is_integer(byte) ->
         {from, to} =
@@ -679,7 +682,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
             do: {anchor, projection.cursor},
             else: {projection.cursor, anchor}
 
-        linewise? = mode == :visual_line or Map.get(state, :visual_type) == :line
+        linewise? = Map.get(state, :visual_type) == :line
         source = Enum.at(projection.lines, elem(to, 0))
         end_exclusive = Unicode.next_grapheme_byte_offset(source, elem(to, 1))
 
@@ -743,10 +746,9 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
 
   @spec build_selection(atom(), term(), PromptProjection.position(), projection()) ::
           Selection.t() | nil
-  defp build_selection(mode, mode_state, cursor, projection)
-       when mode in [:visual, :visual_line] do
+  defp build_selection(:visual, mode_state, cursor, projection) do
     visual_start = Map.get(mode_state, :visual_anchor, Map.get(mode_state, :visual_start))
-    linewise? = mode == :visual_line or Map.get(mode_state, :visual_type) == :line
+    linewise? = Map.get(mode_state, :visual_type) == :line
 
     case visual_start do
       {line, byte} = anchor when is_integer(line) and is_integer(byte) ->
@@ -787,7 +789,6 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
   defp cursor_shape_for_mode(:insert), do: :beam
   defp cursor_shape_for_mode(:normal), do: :block
   defp cursor_shape_for_mode(:visual), do: :block
-  defp cursor_shape_for_mode(:visual_line), do: :block
   defp cursor_shape_for_mode(:operator_pending), do: :underline
   defp cursor_shape_for_mode(_), do: :block
 
