@@ -1447,7 +1447,73 @@ fn child() {
     );
     assert!(find_descendant(&body_root, |l: &gtk::Label| l.text().as_str() == "Passt.").is_some());
 
-    // Closing (`generation == 0`) hides the review surface.
+    // Focus switches from TaskReview (window 7) to an editor pane (window 1) while TaskReview stays open.
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        seq - 1,
+        vec![Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 0,
+            window_id: 7,
+            generation: 2,
+        })],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+    settle(&window);
+    assert!(
+        review_surface.pane_widget().has_focus(),
+        "TaskReview pane must hold GTK focus when BEAM focuses its window"
+    );
+
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        seq - 1,
+        vec![Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 0,
+            window_id: 1,
+            generation: 3,
+        })],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+    settle(&window);
+    assert!(
+        editor
+            .active_view()
+            .expect("active editor view")
+            .has_focus(),
+        "EditorView must reclaim GTK focus when BEAM switches focus from TaskReview to an editor pane"
+    );
+    assert!(
+        !review_surface.pane_widget().has_focus(),
+        "TaskReview must yield GTK focus when focus moves to an editor pane"
+    );
+
+    // Focus returns to TaskReview, then TaskReview closes (`generation == 0`): active EditorView must reclaim focus.
+    apply_frame(
+        &mut model,
+        &mut chrome,
+        seq,
+        seq - 1,
+        vec![Command::GuiFocusOwner(GuiFocusOwner {
+            responder: 0,
+            surface: 0,
+            window_id: 7,
+            generation: 4,
+        })],
+    );
+    seq += 1;
+    present_both(&model, &chrome);
+    settle(&window);
+    assert!(review_surface.pane_widget().has_focus());
+
+    // Closing (`generation == 0`) hides the review surface and returns GTK focus to the active EditorView.
     apply_frame(
         &mut model,
         &mut chrome,
@@ -1466,6 +1532,12 @@ fn child() {
                 &source_texts,
                 None,
             ),
+            Command::GuiFocusOwner(GuiFocusOwner {
+                responder: 0,
+                surface: 0,
+                window_id: 1,
+                generation: 5,
+            }),
             Command::GuiTaskReview(GuiTaskReview {
                 window_id: 0,
                 generation: 0,
@@ -1480,6 +1552,13 @@ fn child() {
     present_both(&model, &chrome);
     settle(&window);
     assert!(!review_surface.is_open());
+    assert!(
+        editor
+            .active_view()
+            .expect("active editor view")
+            .has_focus(),
+        "EditorView must reclaim GTK focus when TaskReview closes"
+    );
 
     window.destroy();
 }
