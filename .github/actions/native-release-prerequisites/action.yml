@@ -75,10 +75,10 @@ runs:
       id: erts-cache
       uses: actions/cache/restore@v6
       with:
-        path: &prereq-erts-paths |
+        path: |
           ${{ runner.temp }}/erts-input/erts.tar.gz
           ${{ runner.temp }}/erts-input/receipt.json
-        key: &prereq-erts-key release-erts-v1-${{ steps.erts-env.outputs.os }}-${{ steps.erts-env.outputs.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('scripts/release_erts_sources.json', 'scripts/build-release-erts.py') }}
+        key: release-erts-v1-${{ steps.erts-env.outputs.os }}-${{ steps.erts-env.outputs.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('scripts/release_erts_sources.json', 'scripts/build-release-erts.py') }}
 
     - name: Build and qualify the pinned native ERTS input
       shell: bash
@@ -98,5 +98,7 @@ runs:
       if: github.ref == 'refs/heads/main' && steps.erts-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
-        path: *prereq-erts-paths
-        key: *prereq-erts-key
+        path: |
+          ${{ runner.temp }}/erts-input/erts.tar.gz
+          ${{ runner.temp }}/erts-input/receipt.json
+        key: ${{ steps.erts-cache.outputs.cache-primary-key }}

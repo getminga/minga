@@ -24,11 +24,11 @@ On Apple Silicon, the script verifies both payloads against the independent rece
 
 ### Linux packages
 
-After byte verification, a separate `linux-packages` job stages the verified Linux tarballs and builds a `.deb` and an `.rpm` for each architecture with `scripts/build-tui-packages`. Each package is a pure function of its tarball: every file time comes from the release's own build time, so rebuilding from the same tarball reproduces identical bytes. The workflow then runs `scripts/smoke-linux-packages`, which installs the x86_64 packages on clean Ubuntu 24.04, Debian 13 and current Fedora containers, builds the AUR PKGBUILD with `makepkg` on Arch, runs `minga --version` from `PATH` on each, and removes the package again. ARM64 packages get the same content checks but no install test, because the runner is x86_64.
+After byte verification, `publish-homebrew` stages the verified tarballs and checks release ordering. When the candidate advances the channel, it builds a `.deb` and an `.rpm` for each Linux architecture in parallel with `scripts/build-linux-packages`, runs `scripts/smoke-linux-packages` in parallel across clean Ubuntu 24.04, Debian 13, Fedora, and Arch containers, verifies `minga --version` on each, and stages those exact tested packages for publication. ARM64 packages get the same content checks on the `x86_64` runner.
 
-The job keeps the tested packages and a record of its packaging tool versions (`scripts/linux-packaging-toolchain`). The publisher first checks that its own tools match that record, then rebuilds the packages from the staged, verified tarballs and requires byte-identical results before it uploads anything. A mismatch fails publication, so the release always carries the exact packages that passed the install test. If the packaging job fails on a Docker pull or a distribution mirror, use **Re-run failed jobs**: the candidate stays verified and nothing is rebuilt. If the publisher reports that the packaging tools changed, re-run the whole workflow instead.
+If Docker or a distribution mirror fails transiently during Linux packaging, use **Re-run failed jobs** on `publish-homebrew`: the candidate itself stays verified and its build jobs are not repeated. The `build` matrix caches compiled Mix `prod` dependencies, Cargo toolchains/targets, Zig local caches, SwiftPM packages, Xcode CAS, and pinned ERTS inputs keyed strictly to repository lockfiles and host toolchains so release builds stay fast without skipping fresh Minga compilation or verification.
 
-The Linux GTK build also retains a tested `minga-gtk` `.deb` and `.rpm` for each architecture. These optional packages are published alongside the eight core assets; neither changes the dependencies of the terminal package.
+The Linux GTK build also retains a tested `minga` GUI `.deb` and `.rpm` for each architecture (`amd64`/`arm64` and `x86_64`/`aarch64`). These companion packages are published alongside the eight core assets and staged directly by verified SHA-256 checksum; neither changes the dependencies of `minga-headless`.
 
 ### Release assets and the AUR
 
@@ -173,12 +173,12 @@ From the source checkout, use the release workflow's pinned Python and set `asse
 
 ```bash
 assets=/absolute/path/to/verified/assets
-scripts/build-tui-packages "$assets/minga_linux_x86_64.tar.gz" --version 0.1.0 --arch x86_64 --output "$assets"
-scripts/build-tui-packages "$assets/minga_linux_aarch64.tar.gz" --version 0.1.0 --arch aarch64 --output "$assets"
-scripts/render-tui-formula --version 0.1.0 --arm64 "$assets/minga_macos_aarch64.tar.gz" > "$assets/minga.rb"
+scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" --version 0.1.0 --arch x86_64 --output "$assets"
+scripts/build-linux-packages "$assets/minga_linux_aarch64.tar.gz" --version 0.1.0 --arch aarch64 --output "$assets"
+scripts/render-tui-formula --version 0.1.0 --arm64 "$assets/minga_macos_aarch64.tar.gz" --dmg "$assets/Minga.dmg" --output "$assets"
 ```
 
-Each `build-tui-packages` call writes a `.deb` and an `.rpm`, such as `minga_0.1.0_amd64.deb` and `minga-0.1.0.x86_64.rpm`. Both install `minga` on `PATH` and keep the bundled runtime together under `/usr/lib/minga`. Every Linux package, including the pacman ones, also installs `packaging/linux/minga.desktop` and its icon, so desktop launchers such as Omarchy's list Minga and open it in a terminal. On macOS, the Homebrew formula installs the same runtime under Homebrew's private package directory and links `minga` into Homebrew's `bin`.
+Each `build-linux-packages` call writes a `.deb` and an `.rpm`, such as `minga-headless_0.1.0_amd64.deb` and `minga-headless-0.1.0.x86_64.rpm`. Both install `minga` on `PATH` and keep the bundled runtime together under `/usr/lib/minga`. Every Linux package, including the pacman ones, also installs `packaging/linux/minga.desktop` and its icon, so desktop launchers such as Omarchy's list Minga and open it in a terminal. On macOS, the Homebrew formula installs the same runtime under Homebrew's private package directory and links `minga` into Homebrew's `bin`.
 
 To install-test the x86_64 packages on Ubuntu 24.04, Debian 13, Fedora and Arch with Docker, render the AUR PKGBUILD and run the smoke script. Render from a checkout at `$SOURCE_SHA`: the PKGBUILD pins the digests of that commit's `LICENSE`, desktop entry and icon, and `--sources` copies them beside it. The directory must also hold the x86_64 archive under its release name:
 
@@ -200,7 +200,7 @@ The `minga-gtk` companion opens Minga in a native desktop window without changin
 
 ```bash
 make native.gtk
-scripts/build-tui-packages "$assets/minga_linux_x86_64.tar.gz" \
+scripts/build-linux-packages "$assets/minga_linux_x86_64.tar.gz" \
   --version 0.1.0 --arch x86_64 --output "$assets" \
   --gtk-renderer "$PWD/priv/minga-renderer-gtk"
 scripts/smoke-linux-gtk-package "$assets" 0.1.0 amd64

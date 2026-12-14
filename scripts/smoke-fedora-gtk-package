@@ -40,11 +40,10 @@ docker run --rm -i --platform "linux/$platform" -v "$packages:/packages:ro" \
   fi
   grep -F "GTK4 renderer not installed" missing.log
 
-  dnf -y -q install --setopt=install_weak_deps=False "/packages/minga-${VERSION}.${ARCH}.rpm"
+  dnf -y -q install --setopt=install_weak_deps=False "/packages/minga-${VERSION}.${ARCH}.rpm" \
+    xorg-x11-server-Xvfb xorg-x11-xauth xdotool dejavu-sans-mono-fonts desktop-file-utils diffutils
   rpm -q gtk4
   test "$(rpm -q --qf '%{EVR}.%{ARCH}' minga)" = "$(rpm -q --qf '%{EVR}.%{ARCH}' minga-headless)"
-  dnf -y -q install --setopt=install_weak_deps=False xorg-x11-server-Xvfb xorg-x11-xauth \
-    xdotool dejavu-sans-mono-fonts desktop-file-utils diffutils
   bash /smoke-installed-linux-gtk "$VERSION"
 
   dnf -y -q remove minga
