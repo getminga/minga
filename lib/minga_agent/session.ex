@@ -1179,20 +1179,21 @@ defmodule MingaAgent.Session do
   def source_project_root(session), do: GenServer.call(session, :source_project_root)
 
   @doc "Subscribes the calling process to session events."
-  @spec subscribe(GenServer.server()) :: :ok | {:error, :invalid_role}
+  @spec subscribe(GenServer.server()) :: :ok | {:error, :invalid_role | :already_reserved}
   def subscribe(session) do
     subscribe(session, self())
   end
 
   @doc "Subscribes the given process to session events."
-  @spec subscribe(GenServer.server(), pid(), keyword()) :: :ok | {:error, :invalid_role}
+  @spec subscribe(GenServer.server(), pid(), keyword()) ::
+          :ok | {:error, :invalid_role | :already_reserved}
   def subscribe(session, pid, opts \\ []) when is_pid(pid) do
     GenServer.call(session, {:subscribe, pid, opts})
   end
 
   @doc "Subscribes the given process, allowing callers to bound startup waits explicitly."
   @spec subscribe(GenServer.server(), pid(), keyword(), timeout()) ::
-          :ok | {:error, :invalid_role}
+          :ok | {:error, :invalid_role | :already_reserved}
   def subscribe(session, pid, opts, timeout) when is_pid(pid) do
     GenServer.call(session, {:subscribe, pid, opts}, timeout)
   end
@@ -1275,7 +1276,7 @@ defmodule MingaAgent.Session do
 
   @doc "Subscribes through the broker and reports whether this operation created the attachment."
   @spec broker_attach(GenServer.server(), pid(), attachment_role(), boolean()) ::
-          {:ok, broker_attachment()} | {:error, :invalid_role}
+          {:ok, broker_attachment()} | {:error, :invalid_role | :already_reserved}
   def broker_attach(session, pid, role, questions?) when is_pid(pid) and is_boolean(questions?) do
     GenServer.call(session, {:broker_attach, pid, role, questions?})
   end
@@ -3196,7 +3197,8 @@ defmodule MingaAgent.Session do
            monitor
          ) do
       {:ok, lifecycle} ->
-        {:reply, {:ok, reservation}, %{state | subscriber_lifecycle: lifecycle}}
+        {:reply, {:ok, reservation},
+         maybe_schedule_idle_gc(%{state | subscriber_lifecycle: lifecycle})}
 
       {:error, :already_attached} = error ->
         Process.demonitor(monitor, [:flush])
@@ -3215,7 +3217,7 @@ defmodule MingaAgent.Session do
       case SubscriberLifecycle.take_editor_reservation(lifecycle, endpoint, reservation) do
         {:ok, detached, monitor} ->
           Process.demonitor(monitor, [:flush])
-          {:reply, :ok, %{state | subscriber_lifecycle: detached}}
+          {:reply, :ok, maybe_schedule_idle_gc(%{state | subscriber_lifecycle: detached})}
 
         :absent ->
           {:reply, :ok, state}
@@ -9781,7 +9783,8 @@ defmodule MingaAgent.Session do
   end
 
   @spec reply_to_subscribe(state(), pid(), term(), boolean() | :remote) ::
-          {:reply, {:ok, broker_attachment()} | {:error, :invalid_role}, state()}
+          {:reply, {:ok, broker_attachment()} | {:error, :invalid_role | :already_reserved},
+           state()}
   defp reply_to_subscribe(state, pid, role, questions?) do
     case SubscriberLifecycle.prepare_subscribe(state.subscriber_lifecycle, pid, role) do
       {:monitor, preparation} ->
@@ -9793,8 +9796,8 @@ defmodule MingaAgent.Session do
         notify_subscriber_connected(pid, state)
         {:reply, {:ok, :existing}, state}
 
-      {:error, :invalid_role} ->
-        {:reply, {:error, :invalid_role}, state}
+      {:error, reason} when reason in [:invalid_role, :already_reserved] ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -9827,13 +9830,22 @@ defmodule MingaAgent.Session do
           install_subscriber(state, endpoint, preparation, :remote, monitor)
 
         {:already_attached, _lifecycle} ->
-          Process.demonitor(monitor, [:flush])
-          {:reply, {:error, :stale_attachment}, state}
+          stale_reserved_attachment(state, monitor)
+
+        {:error, :already_reserved} ->
+          stale_reserved_attachment(state, monitor)
       end
     else
       Process.demonitor(monitor, [:flush])
       {:reply, {:error, :not_driver}, state}
     end
+  end
+
+  @spec stale_reserved_attachment(state(), reference()) ::
+          {:reply, {:error, :stale_attachment}, state()}
+  defp stale_reserved_attachment(state, monitor) do
+    Process.demonitor(monitor, [:flush])
+    {:reply, {:error, :stale_attachment}, state}
   end
 
   @spec monitor_subscriber(
@@ -9970,7 +9982,7 @@ defmodule MingaAgent.Session do
         maybe_schedule_idle_gc(state)
 
       {:reservation_removed, lifecycle} ->
-        %{state | subscriber_lifecycle: lifecycle}
+        maybe_schedule_idle_gc(%{state | subscriber_lifecycle: lifecycle})
 
       {:error, :stale_monitor} ->
         state

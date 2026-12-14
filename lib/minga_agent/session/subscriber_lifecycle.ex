@@ -8,16 +8,16 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
 
   | Command | Valid source | Result |
   |---|---|---|
-  | subscribe | valid role, PID absent | monitor preparation |
-  | complete subscribe | unchanged preparation source | attachment installed, prior timer returned for cancellation |
+  | subscribe | valid role, PID absent from attachments and reservations | monitor preparation |
+  | complete subscribe | unchanged preparation source, PID absent from attachments and reservations | attachment installed, prior timer returned for cancellation |
   | reserve editor attachment | PID absent | monitor-owned reservation without a role |
   | take editor reservation | matching PID and reservation | monitor returned for install or retirement |
   | claim driver | attached PID, driver vacant or same PID | role transition |
   | detach | attached PID | attachment removed with monitor cleanup identity |
-  | DOWN | matching PID and monitor reference | attachment removed |
-  | reconcile reclaim | detached and turn reclaimable | timer preparation or unchanged |
-  | complete reclaim schedule | unchanged preparation source | exact OTP timer reference installed |
-  | reclaim timeout | matching timer, detached, turn reclaimable | reclaim accepted |
+  | DOWN | matching PID and monitor reference | attachment or reservation removed |
+  | reconcile reclaim | detached (no attachments or reservations) and turn reclaimable | timer preparation or unchanged |
+  | complete reclaim schedule | unchanged preparation source, detached | exact OTP timer reference installed |
+  | reclaim timeout | matching timer, detached (no attachments or reservations), turn reclaimable | reclaim accepted |
   | stop | any | empty lifecycle plus ordered timer and monitor cleanup identity |
   """
 
@@ -195,10 +195,14 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
   @spec prepare_subscribe(t(), pid(), term()) ::
           {:monitor, subscription_preparation()}
           | {:already_attached, t()}
-          | {:error, :invalid_role}
+          | {:error, :invalid_role | :already_reserved}
   def prepare_subscribe(%__MODULE__{} = lifecycle, pid, role)
       when is_pid(pid) and role in [:driver, :viewer] do
-    prepare_subscribe(lifecycle, pid, role, Map.has_key?(lifecycle.attachments, pid))
+    cond do
+      is_map_key(lifecycle.attachments, pid) -> {:already_attached, lifecycle}
+      is_map_key(lifecycle.editor_reservations, pid) -> {:error, :already_reserved}
+      true -> {:monitor, {lifecycle, pid, effective_role(lifecycle, role)}}
+    end
   end
 
   def prepare_subscribe(%__MODULE__{}, pid, _role) when is_pid(pid),
@@ -207,7 +211,7 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
   @doc "Installs a subscription monitor when the validated source is still current."
   @spec complete_subscribe(t(), subscription_preparation(), reference()) ::
           {:ok, t(), subscription_change(), timer_to_cancel :: reference() | nil}
-          | {:error, :stale_preparation | :already_attached | :driver_taken}
+          | {:error, :stale_preparation | :already_attached | :already_reserved | :driver_taken}
   def complete_subscribe(
         %__MODULE__{} = lifecycle,
         {%__MODULE__{} = source, pid, role},
@@ -302,7 +306,7 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
       )
       when is_reference(timer_ref) and is_boolean(turn_reclaimable?) do
     next = %{lifecycle | reclaim_timer: nil}
-    reclaim_after_timeout(next, map_size(lifecycle.attachments) == 0 and turn_reclaimable?)
+    reclaim_after_timeout(next, detached?(lifecycle) and turn_reclaimable?)
   end
 
   def reclaim_timeout(%__MODULE__{}, timer_ref, turn_reclaimable?)
@@ -324,14 +328,6 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
     {new(), lifecycle.reclaim_timer, monitor_refs}
   end
 
-  @spec prepare_subscribe(t(), pid(), role(), boolean()) ::
-          {:monitor, subscription_preparation()} | {:already_attached, t()}
-  defp prepare_subscribe(lifecycle, _pid, _role, true),
-    do: {:already_attached, lifecycle}
-
-  defp prepare_subscribe(lifecycle, pid, role, false),
-    do: {:monitor, {lifecycle, pid, effective_role(lifecycle, role)}}
-
   @spec reclaim_after_timeout(t(), boolean()) :: {:reclaim, t()} | {:keep, t()}
   defp reclaim_after_timeout(lifecycle, true), do: {:reclaim, lifecycle}
   defp reclaim_after_timeout(lifecycle, false), do: {:keep, lifecycle}
@@ -348,7 +344,7 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
 
   @spec complete_subscribe(t(), t(), pid(), role(), reference()) ::
           {:ok, t(), subscription_change(), reference() | nil}
-          | {:error, :stale_preparation | :already_attached | :driver_taken}
+          | {:error, :stale_preparation | :already_attached | :already_reserved | :driver_taken}
   defp complete_subscribe(lifecycle, source, _pid, _role, _monitor_ref)
        when lifecycle != source,
        do: {:error, :stale_preparation}
@@ -356,6 +352,16 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
   defp complete_subscribe(%{attachments: attachments}, _source, pid, _role, _monitor_ref)
        when is_map_key(attachments, pid),
        do: {:error, :already_attached}
+
+  defp complete_subscribe(
+         %{editor_reservations: reservations},
+         _source,
+         pid,
+         _role,
+         _monitor_ref
+       )
+       when is_map_key(reservations, pid),
+       do: {:error, :already_reserved}
 
   defp complete_subscribe(lifecycle, _source, pid, :driver, monitor_ref) do
     case driver(lifecycle) do
@@ -419,9 +425,14 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
 
   defp reconcile_reclaim(_lifecycle, _eligible?), do: :unchanged
 
+  @spec detached?(t()) :: boolean()
+  defp detached?(%__MODULE__{attachments: attachments, editor_reservations: reservations}) do
+    map_size(attachments) == 0 and map_size(reservations) == 0
+  end
+
   @spec reclaim_eligible?(t(), boolean(), boolean()) :: boolean()
   defp reclaim_eligible?(lifecycle, enabled?, turn_reclaimable?) do
-    enabled? and map_size(lifecycle.attachments) == 0 and turn_reclaimable?
+    enabled? and detached?(lifecycle) and turn_reclaimable?
   end
 
   @spec complete_reclaim_schedule(t(), t(), reference(), boolean()) ::
@@ -434,8 +445,13 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
        when is_reference(timer_ref),
        do: {:error, :timer_already_installed}
 
-  defp complete_reclaim_schedule(%{attachments: attachments}, _source, _timer_ref, true)
-       when map_size(attachments) > 0,
+  defp complete_reclaim_schedule(
+         %{attachments: attachments, editor_reservations: reservations},
+         _source,
+         _timer_ref,
+         true
+       )
+       when map_size(attachments) > 0 or map_size(reservations) > 0,
        do: {:error, :subscriber_attached}
 
   defp complete_reclaim_schedule(lifecycle, _source, timer_ref, true),
