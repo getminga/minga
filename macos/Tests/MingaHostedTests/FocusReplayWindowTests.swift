@@ -540,7 +540,7 @@ struct FocusReplayWindowTests {
             let titleFrame = try #require(presented["drawer.title"]).frame
             let countFrame = try #require(presented["drawer.count"]).frame
             let query = try #require(presented["prompt.query"]).frame
-            #expect(header.height == TasksDrawerMetrics.headerHeight)
+            #expect(header.height == ListDrawerMetrics.headerHeight)
             #expect(presented["drawer.title"]?.text == "\(title) ›")
             #expect(presented["drawer.count"]?.text == "\(filtered) of \(total)")
             if !prefix.isEmpty {
@@ -562,7 +562,10 @@ struct FocusReplayWindowTests {
             if scenario == .ordinary && width >= 200 {
                 #expect(abs(titleFrame.width - titleWidth) < 0.5)
                 #expect(abs(countFrame.width - countWidth) < 0.5)
-                let available = width - 2 * Spacing.lg - titleWidth - countWidth - 4 * Spacing.md
+                let headerGap = (titleWidth + countWidth + 4 * ListDrawerMetrics.headerGap <= width - 2 * ListDrawerMetrics.sideInset - 40)
+                    ? ListDrawerMetrics.headerGap
+                    : Spacing.xs
+                let available = width - 2 * ListDrawerMetrics.sideInset - titleWidth - countWidth - 4 * headerGap
                 #expect(query.width >= min(80, available) - 0.5)
                 if width == 200 {
                     #expect(abs(query.width - available) < 0.5, "Hints and spacer must yield all remaining width to the query")

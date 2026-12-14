@@ -2414,8 +2414,10 @@ struct PickerOverlayActivationTests {
         #expect(strings.contains("Find file ›"))
         #expect(strings.contains("⌃T"))
         #expect(strings.contains("pin"))
-        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 40, width: 600, height: 100)) == 2)
-        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 70, width: 600, height: 90)) == 1)
+        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 28, width: 600, height: 68)) == 2)
+        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 50, width: 600, height: 50)) == 1)
+        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 0, width: 600, height: 94)) == 2)
+        #expect(PickerOverlay.visibleDrawerRows(state.items, viewport: CGRect(x: 0, y: 0, width: 600, height: 93)) == 1)
     }
 
     @Test("Picker choices expose selected and unavailable state")
@@ -2481,6 +2483,88 @@ struct PickerOverlayActivationTests {
         try second.tap()
 
         #expect(spy.actions == [.semanticItemActivate(surface: .picker, intent: 1, generation: 99, itemID: Data([0, 0, 0, 73]))])
+    }
+
+    @Test("Centered popup pickers use 13 pt proportional labels for named items, monospaced for paths/code, and 12 pt chips/descriptions")
+    @MainActor func popupPickerTypographyAndMetrics() throws {
+        let modelState = PickerState()
+        modelState.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Models and connections", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0x08, label: "Claude Opus 4", description: "Claude Max", annotation: "", matchPositions: [], activationID: 1, status: "Ready · 45%", statusTone: .ready, group: "Claude"),
+            ],
+            activationGeneration: 10
+        )
+        let modelBody = try PickerOverlay(state: modelState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let modelLabel = try modelBody.find(text: "Claude Opus 4")
+        let modelDesc = try modelBody.find(text: "Claude Max")
+        let modelChip = try modelBody.find(text: "Ready · 45%")
+        #expect(try modelLabel.attributes().font() == Typography.font(.emphasis))
+        #expect(try modelDesc.attributes().font() == Typography.font(.body))
+        #expect(try modelChip.attributes().font() == Typography.font(.body).monospacedDigit())
+        #expect(PickerOverlay.itemHeight == 28)
+        #expect(PickerOverlay.stackedItemHeight == 48)
+        #expect(PickerOverlay.sectionHeaderHeight == 28)
+
+        let fileState = PickerState()
+        fileState.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Find file", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0x98BE65, flags: 0, label: "editor.ex", description: "lib/minga/editor.ex", annotation: "", matchPositions: [], activationID: 2),
+            ],
+            activationGeneration: 11
+        )
+        let fileBody = try PickerOverlay(state: fileState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let fileLabel = try fileBody.find(text: "editor.ex")
+        let fileDesc = try fileBody.find(text: "lib/minga/editor.ex")
+        #expect(try fileLabel.attributes().font() == Typography.font(.emphasis, design: .monospaced))
+        #expect(try fileDesc.attributes().font() == Typography.font(.body))
+
+        let commandState = PickerState()
+        commandState.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Commands", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0, flags: 0, label: "save: Save current buffer", description: "", annotation: "SPC f s", matchPositions: [], activationID: 3),
+            ],
+            activationGeneration: 12
+        )
+        let commandBody = try PickerOverlay(state: commandState, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        #expect(try commandBody.find(text: "save: Save current buffer").attributes().font() == Typography.font(.emphasis))
+    }
+
+    @Test("Switcher drawer uses 42 pt ListDrawerMetrics header, 32 pt rows, 13 pt file names, 12 pt details, and 24 pt keycap pills")
+    @MainActor func switcherDrawerTypographyAndMetrics() throws {
+        let state = PickerState()
+        state.update(
+            visible: true, selectedIndex: 0, filteredCount: 1, totalCount: 1,
+            title: "Find file", query: "", hasPreview: false,
+            rawItems: [
+                Wire.PickerItem(iconColor: 0x98BE65, flags: 0, label: "retry_two.ex", description: "lib/ledger", annotation: "SPC 1", matchPositions: [], activationID: 4, group: "Pinned"),
+            ],
+            activationGeneration: 99, hints: [.init(keys: "⌃T", word: "pin")], presentation: .switcher
+        )
+        let body = try PickerOverlay(state: state, sendAction: nil, drawerAvailableHeight: 600)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+
+        let fileLabel = try body.find(text: "retry_two.ex")
+        let dirLabel = try body.find(text: "lib/ledger")
+        let hintKey = try body.find(text: "⌃T")
+        let hintWord = try body.find(text: "pin")
+        #expect(try fileLabel.attributes().font() == Typography.font(.emphasis))
+        #expect(try dirLabel.attributes().font() == Typography.font(.body))
+        #expect(try hintKey.attributes().font() == Typography.font(.caption, weight: .semibold, design: .monospaced))
+        #expect(try hintWord.attributes().font() == Typography.font(.body))
+        #expect(PickerOverlay.drawerItemHeight == ListDrawerMetrics.rowHeight)
     }
 }
 

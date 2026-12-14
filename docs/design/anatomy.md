@@ -110,7 +110,7 @@ A real split along the bottom of the window. Structure: divider, header, body.
 | Body leading and trailing inset | `0` on list scroll, `xl` on diff/output views | 16 pt inside each row and diff/output body | 1 column |
 | Body top inset | `sm` | 6 pt | 0 rows |
 
-The title uses `emphasis` semibold without repeating raw buffer prefixes such as `*minga-tasks*` or `*quickfix*`. Counts, header notes, and hint pills use `body` (`12 pt`), and hint keys use `body` monospaced semibold in the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend. (The Switcher drawer keeps the legacy `24 pt` `TasksDrawerMetrics` header until `#5550`.)
+The title uses `emphasis` semibold without repeating raw buffer prefixes such as `*minga-tasks*` or `*quickfix*`. Counts, header notes, and hint pills use `body` (`12 pt`), and hint keys use `body` monospaced semibold in the accent colour. On macOS, the count numerals use the panel foreground and the adjacent marks carry the state colours. In the TUI the title and counts sit in the top border and the hints in the bottom border, only while the drawer has focus. There is no second hint line on either frontend.
 
 ## Sidebar
 
@@ -184,7 +184,7 @@ One row of Messages or Warnings. It reads in this order: a severity icon, the me
 
 Warning and error rows are tinted with their level colour at about 12% and carry the leading edge in that colour. The tint stays under the selection fill, so a selected warning is still a warning. Debug and info rows take the edge only when selected. Rows are separated by fills and the 2 pt gap, never by rules, and a row's own height does the spacing.
 
-Messages, Diagnostics, Agents, and Quickfix all share these `ListDrawerMetrics` drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 16 pt horizontal insets, 32 pt minimum row height, 2 pt inter-row gap, subtle row fills, and 3 pt leading edge). Diagnostics keeps single-line message truncation before the metadata so every row fits on one line.
+Messages, Diagnostics, Agents, Quickfix, and the Switcher drawer all share these `ListDrawerMetrics` drawer header and row measurements on macOS (42 pt header with 24 pt hint pills, 16 pt horizontal insets, 32 pt minimum row height, 2 pt inter-row gap, subtle row fills, and 3 pt leading edge). Diagnostics keeps single-line message truncation before the metadata so every row fits on one line.
 
 The drawer header holds the title and then the filters, each a pill with an icon, its words and its real key: the levels (`Info and up` `l`), the sources (`All sources` `s`) and the search (`Search` `/`, or the query in quotes once there is one). The BEAM names the filters, so every frontend reads them the same way. `Reset filters` `r` appears only while a filter differs from the preset's defaults. Following (or Latest while held) `G` and Close `q` sit at the trailing end as pills too. When the header is too narrow, each pill drops its words and keeps its icon and key at the same 24 pt height, with the words in its tooltip. The TUI writes the same filters as key and words, `l Info and up  s All sources  / Search`, with `r Reset filters` only after a change. The header has a subtle fill of its own instead of a rule under it.
 
@@ -342,16 +342,17 @@ The command line, confirmations, and the query row of a picker.
 | Part | Token | macOS | TUI |
 |---|---|---|---|
 | Input bar height | frame metric | 32 pt, aligned with the modeline | 1 row |
-| Candidate row and new-task control bar height | frame metric | 28 pt | 1 row |
-| Leading inset | `lg` (minibuffer) / `sm` (picker query) | 12 pt (minibuffer) / 6 pt | 1 column |
+| Candidate row and new-task control bar height | frame metric | 28 pt (48 pt stacked popup picker row; 28 pt section header; 32 pt switcher drawer row) | 1 row |
+| Leading inset | `lg` (minibuffer and centered picker) / `xl` (switcher drawer) | 12 pt (minibuffer and centered picker) / 16 pt (switcher drawer) | 1 column |
 | Prompt label to query | `md` | 8 pt | 1 column |
+| Popup panel corner | `ConversationMetrics.cardRadius` | 10 pt | rounded border |
 | Chip padding | `sm` horizontal, `hairline` vertical | 6 pt, 2 pt | 0 columns; the key is a reverse-video cell |
 | Chip corner | `Radius.sm` | 4 pt | square |
 | Key to label inside a chip | `xs` | 4 pt | 1 column |
 | Chip to chip | `xl` | 16 pt | 2 columns |
 | Query row to results | `xs` | 4 pt | 0 rows |
 
-On macOS the minibuffer prompt label (`emphasis` 13 pt semibold), input text (`emphasis` 13 pt monospaced), and candidate labels (`emphasis` 13 pt monospaced) sit above `body` (12 pt) candidate descriptions, shortcut annotations, `newTaskControls` context and actions, and candidate counts. In the TUI the prompt label uses `body` semibold and the query uses `body`. Picker results are list rows.
+On macOS the minibuffer prompt label (`emphasis` 13 pt semibold), input text (`emphasis` 13 pt monospaced), and candidate labels (`emphasis` 13 pt monospaced) sit above `body` (12 pt) candidate descriptions, shortcut annotations, `newTaskControls` context and actions, and candidate counts. Centered popup pickers (`PickerOverlay`) use `10 pt` panel corners (`ConversationMetrics.cardRadius`), `12 pt` (`lg`) horizontal insets on the query bar and rows, `emphasis` (13 pt) item labels (proportional for named items such as models, commands, and themes, monospaced for paths and code), `body` (12 pt) descriptions and status chips, `28 pt` single-line rows (`48 pt` when stacking a status chip and description), and `28 pt` section headers. The Switcher bottom drawer uses the shared `ListDrawerMetrics` scale (`42 pt` tinted header, `16 pt` horizontal insets, `24 pt` header key pills with neutral recessed monospaced keycaps, `32 pt` minimum row height with `2 pt` inter-row gaps, `emphasis` 13 pt file names, and `body` 12 pt directory details). In the TUI the prompt label uses `body` semibold and the query uses `body`. Picker results are list rows.
 
 When the selected picker row reports an error, the terminal wraps its explanation above the ordinary key hints, leaving room for the selected row and its section headers. If the explanation is taller than the available space, the footer pages it with `⇧↑` and `⇧↓` or the clickable previous and next controls. Paging changes only the reading position, not the selected model or item fit. A current-value mark keeps its column across the whole offered list, including when the marked row scrolls out of view.
 

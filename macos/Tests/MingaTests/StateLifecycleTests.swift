@@ -299,11 +299,11 @@ struct PickerStateLifecycleTests {
         #expect(path.stacksDescription == false)
         #expect(toneWithoutText.hasStatus == false)
         #expect(toneWithoutText.stacksDescription == false)
-        #expect(PickerOverlay.rowHeight(stacked) == 40)
-        #expect(PickerOverlay.rowHeight(chipOnly) == 24)
-        #expect(PickerOverlay.rowHeight(path) == 24)
+        #expect(PickerOverlay.rowHeight(stacked) == 48)
+        #expect(PickerOverlay.rowHeight(chipOnly) == 28)
+        #expect(PickerOverlay.rowHeight(path) == 28)
         let mixed = [stacked, chipOnly, path, stacked]
-        let summed: CGFloat = 40 + 24 + 24 + 40
+        let summed: CGFloat = 48 + 28 + 28 + 48
         #expect(PickerOverlay.listContentHeight(mixed) == summed)
         #expect(PickerOverlay.listContentHeight(mixed) == mixed.map(PickerOverlay.rowHeight).reduce(0, +))
         #expect(PickerOverlay.listContentHeight([]) == CGFloat(0))

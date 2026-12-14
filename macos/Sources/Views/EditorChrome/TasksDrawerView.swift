@@ -761,16 +761,10 @@ struct RetainListDrawerViewport: ViewModifier {
     }
 }
 
-/// Legacy switcher-drawer metrics (`PickerOverlay`, #5550) alongside Tasks-specific mark sizes.
-/// Shared drawer geometry lives in `ListDrawerMetrics`.
+/// Tasks-specific mark sizes; shared drawer geometry lives in `ListDrawerMetrics`.
 enum TasksDrawerMetrics {
-    static let headerHeight: CGFloat = 24
-    static let rowPitch: CGFloat = 24
     static let markSize: CGFloat = 12
     static let countMarkSize: CGFloat = 10
-    static let selectionEdgeWidth = ListDrawerMetrics.selectionEdgeWidth
-    static let minimumHeight = ListDrawerMetrics.minimumHeight
-    static let defaultShare = ListDrawerMetrics.defaultShare
 }
 
 /// Shared widths are measured once for the list, rather than right-justifying each row's state.

@@ -106,7 +106,7 @@ extension PreviewRegistry {
         .environment(theme)
     }
 
-    /// Mixed 24pt and 40pt rows that overflow the list, with the selection moved to a stacked row near the bottom after the list appears.
+    /// Mixed 28pt and 48pt rows that overflow the list, with the selection moved to a stacked row near the bottom after the list appears.
     static func pickerMixedScrollPreview() -> some View {
         PickerMixedScrollFixture(theme: PreviewFixtures.theme())
     }
