@@ -125,7 +125,7 @@ pub enum SurfaceKind {
     ActMenu,
     /// The picker (`gui_picker`, `gui_picker_preview`, `gui_picker_selection`).
     Picker,
-    /// Which-key (`gui_which_key`).
+    /// Which-key (`gui_which_key_panel`, `gui_which_key`).
     WhichKey,
     /// The command line and prompts (`gui_minibuffer`).
     Minibuffer,
@@ -211,6 +211,7 @@ impl SurfaceKind {
             ),
             Command::GuiPickerPreview(_) | Command::GuiPickerSelection(_) => (K::Picker, None),
             Command::GuiWhichKey(w) => (K::WhichKey, Some(!matches!(w, GuiWhichKey::Hidden))),
+            Command::GuiWhichKeyPanel(w) => (K::WhichKey, Some(w.visible != 0)),
             Command::GuiMinibuffer(m) => (K::Minibuffer, Some(!matches!(m, GuiMinibuffer::Hidden))),
             _ => return None,
         };
@@ -279,7 +280,7 @@ impl SurfaceKind {
 
 #[cfg(test)]
 mod tests {
-    use minga_wire::generated::messages::GuiPicker;
+    use minga_wire::generated::messages::{GuiPicker, GuiWhichKeyPanel};
 
     use super::*;
 
@@ -292,8 +293,29 @@ mod tests {
             Some((SurfaceKind::WhichKey, Some(true)))
         );
         assert_eq!(
+            SurfaceKind::of(&Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 1,
+                ..GuiWhichKeyPanel::default()
+            })),
+            Some((SurfaceKind::WhichKey, Some(true)))
+        );
+        assert_eq!(
+            SurfaceKind::of(&Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 0,
+                ..GuiWhichKeyPanel::default()
+            })),
+            Some((SurfaceKind::WhichKey, Some(false)))
+        );
+        assert_eq!(
             SurfaceKind::of(&Command::GuiMinibuffer(GuiMinibuffer::Hidden)),
             Some((SurfaceKind::Minibuffer, Some(false)))
+        );
+        assert_eq!(
+            SurfaceKind::WhichKey.placement(),
+            Placement::Over {
+                halign: gtk::Align::Fill,
+                valign: gtk::Align::Fill,
+            }
         );
     }
 

@@ -7,15 +7,17 @@
 import SwiftUI
 
 public struct SidebarHeaderButton: View {
-    public init(systemName: String, barFg: Color, tooltip: String = "", action: @escaping () -> Void) {
+    public init(systemName: String, barFg: Color, tooltip: String = "", height: CGFloat = SidebarSizing.headerHeight, action: @escaping () -> Void) {
         self.systemName = systemName
         self.barFg = barFg
         self.tooltip = tooltip
+        self.height = height
         self.action = action
     }
     public let systemName: String
     public let barFg: Color
     public var tooltip: String = ""
+    public var height: CGFloat = SidebarSizing.headerHeight
     public let action: () -> Void
 
     @State private var isHovered = false
@@ -25,9 +27,9 @@ public struct SidebarHeaderButton: View {
     public var body: some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(Typography.font(.small, weight: .medium))
+                .font(Typography.font(.body, weight: .medium))
                 .foregroundStyle(barFg.opacity(isHovered ? 0.7 : 0.45))
-                .frame(width: 28, height: SidebarSizing.headerHeight)
+                .frame(width: 28, height: height)
                 .contentShape(Rectangle())
                 .background(
                     RoundedRectangle(cornerRadius: Radius.sm)

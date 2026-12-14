@@ -12,7 +12,7 @@ use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
     GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiSearchState, GuiSurfaceLayout, GuiTasksDrawer,
-    GutterEntry, Rect,
+    GuiWhichKeyPanel, GutterEntry, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -69,6 +69,7 @@ pub struct Chrome {
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
     which_key: Option<Rc<WhichKeyPanel>>,
+    which_key_panel: Option<Rc<GuiWhichKeyPanel>>,
     minibuffer: Option<Rc<MinibufferPanel>>,
     tasks_drawer: Option<Rc<GuiTasksDrawer>>,
     surface_layout: Option<Rc<GuiSurfaceLayout>>,
@@ -140,6 +141,10 @@ impl Chrome {
 
     pub fn which_key(&self) -> Option<&WhichKeyPanel> {
         self.which_key.as_deref()
+    }
+
+    pub fn which_key_panel(&self) -> Option<&GuiWhichKeyPanel> {
+        self.which_key_panel.as_deref()
     }
 
     pub fn minibuffer(&self) -> Option<&MinibufferPanel> {
@@ -238,12 +243,23 @@ impl Chrome {
                     GuiWhichKey::Hidden => {
                         chrome.open.insert(SurfaceKind::WhichKey, false);
                         chrome.which_key = None;
+                        chrome.which_key_panel = None;
                     }
                     GuiWhichKey::Visible(panel) => {
                         chrome.open.insert(SurfaceKind::WhichKey, true);
                         chrome.which_key = Some(Rc::new(panel.clone()));
                     }
                 },
+                Command::GuiWhichKeyPanel(panel) => {
+                    if panel.visible == 0 {
+                        chrome.open.insert(SurfaceKind::WhichKey, false);
+                        chrome.which_key_panel = None;
+                        chrome.which_key = None;
+                    } else {
+                        chrome.open.insert(SurfaceKind::WhichKey, true);
+                        chrome.which_key_panel = Some(Rc::new(panel.clone()));
+                    }
+                }
                 Command::GuiMinibuffer(minibuffer) => match minibuffer {
                     GuiMinibuffer::Hidden => {
                         chrome.open.insert(SurfaceKind::Minibuffer, false);

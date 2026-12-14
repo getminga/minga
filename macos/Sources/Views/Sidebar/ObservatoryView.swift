@@ -23,7 +23,6 @@ public struct ObservatoryView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().overlay(theme.treeSeparatorFg.opacity(0.4))
 
             treeList
         }
@@ -35,22 +34,28 @@ public struct ObservatoryView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Spacing.md) {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             HStack {
                 Text("BEAM Observatory")
-                    .font(.headline)
+                    .font(Typography.font(.emphasis, weight: .semibold))
                     .foregroundStyle(theme.treeFg)
                 Spacer()
                 Text("\(state.processCount)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(theme.treeFg.opacity(0.55))
+                    .font(Typography.font(.body, weight: .medium).monospacedDigit())
+                    .foregroundStyle(theme.treeMutedFg)
+                    .padding(.horizontal, Spacing.sm)
+                    .padding(.vertical, Spacing.pixel)
+                    .background(theme.treeFg.opacity(0.06), in: Capsule())
             }
 
             Label(formatBytes(state.totalMemory), systemImage: "memorychip")
-                .font(.caption)
-                .foregroundStyle(theme.treeFg.opacity(0.55))
+                .font(Typography.font(.body))
+                .foregroundStyle(theme.treeMutedFg)
         }
-        .padding(Spacing.lg)
+        .padding(.horizontal, Spacing.lg)
+        .padding(.vertical, Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.treeFg.opacity(0.045))
     }
 
     private var treeList: some View {
@@ -60,14 +65,14 @@ public struct ObservatoryView: View {
                     row(node)
                 }
             }
-            .padding(.vertical, Spacing.md)
+            .padding(.vertical, Spacing.sm)
         }
         .focusable(false)
         .focusEffectDisabled()
     }
 
     private func row(_ node: ObservatoryNode) -> some View {
-        HStack(spacing: Spacing.md) {
+        HStack(spacing: Spacing.sm) {
             Button {
                 activateRow(node)
             } label: {
@@ -83,9 +88,10 @@ public struct ObservatoryView: View {
                 sendAction?(.inspect(pid: node.pid))
             } label: {
                 Image(systemName: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(theme.treeFg.opacity(0.55))
-                    .frame(width: 16)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(theme.treeMutedFg)
+                    .frame(width: 20, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .focusable(false)
@@ -94,27 +100,27 @@ public struct ObservatoryView: View {
         // 12pt per depth level (down from 14) keeps deep nodes from starving
         // the name column; the right-side memory/sparkline cluster is tightened
         // in rowMainContent for the same reason.
-        .padding(.leading, CGFloat(node.depth) * Spacing.lg + Spacing.md)
-        .padding(.trailing, Spacing.md)
-        .padding(.vertical, Spacing.xs)
-        .background(selectedNodeId == node.id ? theme.treeSelectionBg.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.md))
+        .padding(.leading, CGFloat(node.depth) * Spacing.lg + Spacing.lg)
+        .padding(.trailing, Spacing.lg)
+        .padding(.vertical, Spacing.sm)
+        .background(selectedNodeId == node.id ? theme.treeSelectionBg.opacity(0.55) : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
     }
 
     private func rowMainContent(_ node: ObservatoryNode) -> some View {
         HStack(spacing: Spacing.xs) {
             if node.isSupervisor {
                 Image(systemName: disclosureIcon(node))
-                    .font(.caption)
-                    .frame(width: 12)
-                    .foregroundStyle(theme.treeFg.opacity(0.55))
+                    .font(Typography.font(.caption, weight: .semibold))
+                    .frame(width: 14)
+                    .foregroundStyle(theme.treeMutedFg)
             } else {
-                Color.clear.frame(width: 12).allowsHitTesting(false)
+                Color.clear.frame(width: 14).allowsHitTesting(false)
             }
 
             Image(systemName: node.processClass.icon)
-                .font(.caption)
+                .font(Typography.font(.body))
                 .foregroundStyle(classColor(node))
-                .frame(width: 14)
+                .frame(width: 16)
 
             VStack(alignment: .leading, spacing: Spacing.hairline) {
                 HStack(spacing: Spacing.xs) {
@@ -122,29 +128,28 @@ public struct ObservatoryView: View {
                         .fill(statusColor(node))
                         .frame(width: 6, height: 6)
                     Text(shortName(node.name))
-                        .font(.caption)
+                        .font(Typography.font(.emphasis, weight: .medium))
                         .lineLimit(1)
                         .foregroundStyle(theme.treeFg)
                 }
                 Text("\(node.processClass.label) · \(node.pid)")
-                    .font(.caption2.monospaced())
+                    .font(Typography.font(.body).monospacedDigit())
                     .lineLimit(1)
-                    .foregroundStyle(theme.treeFg.opacity(0.55))
+                    .foregroundStyle(theme.treeMutedFg)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Text(formatBytes(UInt64(node.memory)))
-                .font(.caption2.monospacedDigit())
+                .font(Typography.font(.body).monospacedDigit())
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(theme.treeFg.opacity(0.55))
-                .frame(minWidth: 46, alignment: .trailing)
+                .foregroundStyle(theme.treeMutedFg)
                 .padding(.horizontal, Spacing.xs)
-                .padding(.vertical, Spacing.hairline)
+                .padding(.vertical, Spacing.pixel)
                 .background(theme.treeSelectionBg.opacity(0.35), in: Capsule())
 
             SparklineView(data: node.sparkline, color: statusColor(node))
-                .frame(width: 40, height: 16)
+                .frame(width: 32, height: 14)
         }
         .contentShape(Rectangle())
     }
@@ -154,19 +159,19 @@ public struct ObservatoryView: View {
     }
 
     private func statusColor(_ node: ObservatoryNode) -> Color {
-        if node.messageQueueLen == 0 { return .green }
-        if node.messageQueueLen <= 10 { return .orange }
-        return .red
+        if node.messageQueueLen == 0 { return theme.gitAddedFg }
+        if node.messageQueueLen <= 10 { return theme.gutterWarningFg }
+        return theme.gutterErrorFg
     }
 
     private func classColor(_ node: ObservatoryNode) -> Color {
         switch node.processClass {
-        case .supervisor: return .blue
-        case .buffer: return .cyan
-        case .agentSession: return .purple
-        case .lsp: return .indigo
-        case .service: return .secondary
-        case .worker: return theme.treeFg.opacity(0.55)
+        case .supervisor: return theme.treeDirFg
+        case .buffer: return theme.gutterInfoFg
+        case .agentSession: return theme.accent
+        case .lsp: return theme.gitModifiedFg
+        case .service: return theme.treeSecondaryFg
+        case .worker: return theme.treeMutedFg
         }
     }
 

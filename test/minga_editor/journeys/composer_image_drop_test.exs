@@ -245,6 +245,76 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert_logged(:warning, "Not attached: #{notes}, because only PNG, JPEG, GIF or WebP")
       assert prompt(ctx) == ""
     end
+
+    test "removing the only attached image from an empty composer autosaves without crashing", %{
+      editor_ctx: ctx,
+      dir: dir
+    } do
+      shot = write_png(dir, "only.png")
+      drop(ctx, 9, :transcript, [shot])
+      await_markers(ctx, 1)
+
+      [id] = DraftImages.live_ids(draft_images(ctx), prompt(ctx))
+      marker = DraftImages.marker(id)
+      action(ctx, id, :remove)
+
+      # Remove the trailing space left after the marker so the composer text is completely empty.
+      if prompt(ctx) == " " do
+        send_keys_sync(ctx, "<Esc>x")
+      end
+
+      assert prompt(ctx) == ""
+      refute DraftImages.empty?(draft_images(ctx))
+
+      empty_marker =
+        Minga.Buffer.inspection_marker(editor_state(ctx).workspace.agent_ui.panel.prompt_buffer)
+
+      wait_until(
+        ctx,
+        fn state ->
+          case state.workspace.agent_ui.draft_save do
+            %{request: {:ready, _, ^empty_marker}} -> true
+            %{request: {:saving, _, _, _, ^empty_marker}} -> true
+            %{request: {:ready, _, _}, timer: timer} when is_reference(timer) -> true
+            _ -> false
+          end
+        end,
+        message: "expected clearing the composer to schedule or complete a draft save"
+      )
+
+      state = editor_state(ctx)
+
+      case state.workspace.agent_ui.draft_save do
+        %{request: {:ready, _, ^empty_marker}} ->
+          :ok
+
+        %{timer: token} when is_reference(token) ->
+          owner = MingaEditor.State.Conversations.focused_id(state)
+          send(ctx.editor, {:composer_draft_due, owner, token})
+
+        _already_saving ->
+          :ok
+      end
+
+      wait_until(
+        ctx,
+        fn state ->
+          match?(
+            %{request: {:ready, _, ^empty_marker}},
+            state.workspace.agent_ui.draft_save
+          )
+        end,
+        message: "expected the empty-text draft with retained images to finish saving"
+      )
+
+      assert Process.alive?(ctx.editor)
+      assert prompt(ctx) == ""
+      refute DraftImages.empty?(draft_images(ctx))
+
+      send_keys_sync(ctx, "uu")
+      assert String.contains?(prompt(ctx), marker)
+      assert DraftImages.live_ids(draft_images(ctx), prompt(ctx)) == [id]
+    end
   end
 
   describe "a marker's capsule" do

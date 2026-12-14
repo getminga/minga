@@ -403,16 +403,27 @@ minga-editor:focus:focus-visible {{ outline: none; }}
 
 fn which_key() -> String {
     let pitch = metrics::ROW_PITCH;
-    let (xs, md, lg) = (spacing::XS, spacing::MD, spacing::LG);
-    let (radius_sm, radius_lg) = (radius::SM, radius::LG);
+    let header_h = spacing::SECTION + spacing::MD;
+    let row_h = pitch + spacing::HAIRLINE;
+    let row_pad_h = spacing::MD + spacing::HAIRLINE;
+    let pill_pad_h = spacing::LG - spacing::PIXEL;
+    let (xs, sm, md, lg, xl) = (
+        spacing::XS,
+        spacing::SM,
+        spacing::MD,
+        spacing::LG,
+        spacing::XL,
+    );
+    let radius_lg = radius::LG;
     format!(
         "
 .minga-which-key {{
   background-color: @minga_surface_raised;
   color: @minga_text;
-  border: 1px solid @minga_border;
-  border-radius: {radius_lg}px;
-  padding: {md}px {lg}px;
+  border-top: 1px solid alpha(@minga_border, 0.65);
+  border-radius: {radius_lg}px {radius_lg}px 0 0;
+  padding: 0;
+  box-shadow: 0 -{xs}px 14px alpha(shade(@minga_surface_bar, 0.2), 0.30);
   opacity: 0;
   transition: opacity 120ms ease-out;
 }}
@@ -420,41 +431,119 @@ fn which_key() -> String {
 .minga-which-key.minga-wk-instant {{ transition: none; }}
 .minga-which-key:backdrop {{
   background-color: @minga_surface;
-  border-color: alpha(@minga_border, 0.5);
+  border-top-color: alpha(@minga_border, 0.35);
 }}
-.minga-wk-header {{ min-height: {pitch}px; margin-bottom: {xs}px; padding: 0 {xs}px; }}
-.minga-wk-crumb {{
-  padding: 0;
+.minga-wk-header {{
+  min-height: {header_h}px;
+  padding: 0 {xl}px;
+  background-color: @minga_surface_bar;
+  border-bottom: 1px solid alpha(@minga_border, 0.40);
+}}
+.minga-which-key.minga-wk-light .minga-wk-header {{
+  background-color: alpha(@minga_surface, 0.55);
+}}
+.minga-which-key:backdrop .minga-wk-header {{
+  background-color: @minga_surface_bar;
+  border-bottom-color: alpha(@minga_border, 0.25);
+}}
+button.minga-wk-crumb, .minga-wk-crumb {{
   min-height: {pitch}px;
-  border-radius: {radius_sm}px;
-  background-color: transparent;
+  padding: 0 {md}px;
+  border-radius: 999px;
+  background-color: alpha(@minga_text, 0.09);
+  border: 1px solid alpha(@minga_text, 0.16);
 }}
-.minga-wk-crumb:hover {{ background-color: alpha(@minga_text, 0.08); }}
-.minga-wk-crumb-key {{ color: @minga_focus; }}
+.minga-which-key.minga-wk-light button.minga-wk-crumb,
+.minga-which-key.minga-wk-light .minga-wk-crumb {{
+  background-color: alpha(@minga_surface, 0.80);
+  border-color: alpha(@minga_border, 0.45);
+}}
+.minga-wk-crumb.minga-wk-crumb-active,
+.minga-which-key.minga-wk-light .minga-wk-crumb.minga-wk-crumb-active {{
+  background-color: alpha(@minga_focus, 0.12);
+  border-color: alpha(@minga_focus, 0.28);
+}}
+button.minga-wk-crumb:hover,
+.minga-which-key.minga-wk-light button.minga-wk-crumb:hover {{
+  background-color: alpha(@minga_focus, 0.14);
+  border-color: alpha(@minga_focus, 0.28);
+}}
+button.minga-wk-crumb:backdrop, .minga-wk-crumb:backdrop,
+.minga-which-key.minga-wk-light button.minga-wk-crumb:backdrop,
+.minga-which-key.minga-wk-light .minga-wk-crumb:backdrop,
+.minga-wk-crumb.minga-wk-crumb-active:backdrop {{
+  background-color: alpha(@minga_text, 0.05);
+  border-color: alpha(@minga_border, 0.25);
+}}
+.minga-wk-crumb-key {{ color: @minga_focus; font-weight: 600; }}
 .minga-wk-crumb-key:backdrop {{ color: @minga_text_muted; }}
 .minga-wk-crumb-label {{ font-weight: 600; color: @minga_text; }}
 .minga-wk-crumb-label:backdrop {{ color: @minga_text_muted; }}
-.minga-wk-hint-key {{ color: @minga_focus; }}
-.minga-wk-hint-key:backdrop {{ color: @minga_text_muted; }}
-.minga-wk-group-name {{ font-weight: 600; color: @minga_text_muted; margin: 0 {xs}px {xs}px {xs}px; }}
-.minga-wk-list {{ background-color: transparent; }}
-.minga-wk-list row {{
+button.minga-wk-hint {{
   min-height: {pitch}px;
-  padding: 0 {xs}px;
-  border-radius: {radius_sm}px;
+  padding: 0 {pill_pad_h}px;
+  border-radius: 999px;
+  background-color: alpha(@minga_text, 0.09);
+  border: 1px solid alpha(@minga_text, 0.16);
 }}
-.minga-wk-list row:hover {{ background-color: alpha(@minga_focus, 0.20); }}
-.minga-wk-list row:hover:backdrop {{ background-color: alpha(@minga_text, 0.08); }}
-.minga-wk-key {{ color: @minga_focus; }}
+.minga-which-key.minga-wk-light button.minga-wk-hint {{
+  background-color: alpha(@minga_surface, 0.80);
+  border-color: alpha(@minga_border, 0.45);
+}}
+button.minga-wk-hint:hover,
+.minga-which-key.minga-wk-light button.minga-wk-hint:hover {{
+  background-color: alpha(@minga_focus, 0.14);
+  border-color: alpha(@minga_focus, 0.28);
+}}
+button.minga-wk-hint:backdrop,
+.minga-which-key.minga-wk-light button.minga-wk-hint:backdrop {{
+  background-color: alpha(@minga_text, 0.05);
+  border-color: alpha(@minga_border, 0.25);
+}}
+.minga-wk-hint-key {{ color: @minga_focus; font-weight: 600; }}
+.minga-wk-hint-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-body {{ padding: {lg}px {xl}px {xl}px {xl}px; }}
+minga-which-key-flow {{ color: alpha(@minga_border, 0.20); }}
+minga-which-key-flow:backdrop {{ color: alpha(@minga_border, 0.12); }}
+.minga-wk-group-name {{ font-weight: 600; color: @minga_text_muted; margin: 0 0 {sm}px 0; }}
+.minga-wk-list {{ background-color: transparent; }}
+.minga-wk-list row.minga-wk-row {{
+  min-height: {row_h}px;
+  padding: 0 {row_pad_h}px;
+  margin-bottom: {sm}px;
+  border-radius: {radius_lg}px;
+  background-color: alpha(@minga_text, 0.055);
+  border: 1px solid alpha(@minga_text, 0.10);
+}}
+.minga-wk-list row.minga-wk-row:last-child {{ margin-bottom: 0; }}
+.minga-which-key.minga-wk-light .minga-wk-list row.minga-wk-row {{
+  background-color: alpha(@minga_surface, 0.55);
+  border-color: alpha(@minga_text, 0.10);
+}}
+.minga-wk-list row.minga-wk-row:hover {{ background-color: alpha(@minga_focus, 0.14); }}
+.minga-which-key.minga-wk-light .minga-wk-list row.minga-wk-row:hover {{
+  background-color: alpha(@minga_focus, 0.10);
+}}
+.minga-wk-list row.minga-wk-row:backdrop,
+.minga-which-key.minga-wk-light .minga-wk-list row.minga-wk-row:backdrop {{
+  background-color: alpha(@minga_text, 0.03);
+  border-color: alpha(@minga_text, 0.06);
+}}
+.minga-wk-list row.minga-wk-row:hover:backdrop {{ background-color: alpha(@minga_text, 0.08); }}
+.minga-wk-key {{ color: @minga_focus; font-weight: 600; }}
 .minga-wk-key:backdrop {{ color: @minga_text_muted; }}
 .minga-wk-label {{ color: @minga_text; }}
 .minga-wk-label:backdrop {{ color: @minga_text_muted; }}
-.minga-wk-label-group {{ color: @minga_group; }}
-.minga-wk-label-group:backdrop {{ color: alpha(@minga_group, 0.78); }}
-.minga-wk-platform-key {{ color: @minga_text; font-weight: 700; }}
-.minga-wk-platform-key:backdrop {{ color: @minga_text_muted; }}
+.minga-wk-icon-group {{ color: @minga_group; }}
+.minga-wk-icon-group:backdrop {{ color: alpha(@minga_group, 0.78); }}
+.minga-wk-chevron {{ color: @minga_group; }}
+.minga-wk-chevron:backdrop {{ color: alpha(@minga_group, 0.78); }}
+.minga-wk-platform-key {{ color: @minga_text_muted; font-weight: 500; }}
+.minga-wk-platform-key:backdrop {{ color: alpha(@minga_text_muted, 0.78); }}
 .minga-tone-needs-you {{ color: @minga_needs_you; }}
+.minga-tone-needs-you:backdrop {{ color: alpha(@minga_needs_you, 0.78); }}
 .minga-tone-failure {{ color: @minga_failure; }}
+.minga-tone-failure:backdrop {{ color: alpha(@minga_failure, 0.78); }}
 "
     )
 }
@@ -1650,18 +1739,29 @@ mod tests {
     }
 
     #[test]
-    fn which_key_crumb_does_not_stack_horizontal_padding() {
+    fn which_key_docked_tray_and_row_pills_match_v41_tokens() {
         let rules = rules();
+        for selector in [
+            ".minga-which-key {",
+            ".minga-wk-header {",
+            "button.minga-wk-crumb, .minga-wk-crumb {",
+            ".minga-wk-crumb.minga-wk-crumb-active,",
+            "button.minga-wk-hint {",
+            ".minga-wk-list row.minga-wk-row {",
+            "minga-which-key-flow {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
         let (_, after) = rules
-            .split_once(".minga-wk-crumb {")
-            .expect("crumb rule exists");
+            .split_once(".minga-which-key {")
+            .expect("which-key rule exists");
         let body = after
             .split_once('}')
             .map(|(body, _)| body)
-            .expect("crumb rule closes");
+            .expect("which-key rule closes");
         assert!(
-            body.contains("padding: 0;"),
-            "crumb must have zero horizontal padding so SPC shares the panel leading edge: {body}"
+            body.contains("border-radius: 8px 8px 0 0;") && body.contains("padding: 0;"),
+            "docked tray must round only top corners and have zero outer padding: {body}"
         );
     }
 

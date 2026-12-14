@@ -30,7 +30,7 @@ public struct MinibufferView: View {
     @AccessibilityFocusState private var accessibilityFocus: Int?
 
     private let barHeight: CGFloat = 32
-    private let candidateHeight: CGFloat = 26
+    private let candidateHeight: CGFloat = 28
     private let maxCandidateCount: Int = 15
 
     public var body: some View {
@@ -44,7 +44,7 @@ public struct MinibufferView: View {
                 HStack {
                     Spacer()
                     Text("↕ \(state.candidates.count) of \(state.totalCandidates)")
-                        .font(Typography.font(.caption))
+                        .font(Typography.font(.body))
                         .foregroundStyle(theme.popupFg.opacity(0.3))
                         .padding(.trailing, Spacing.lg)
                         .padding(.vertical, Spacing.hairline)
@@ -101,7 +101,7 @@ public struct MinibufferView: View {
     private var newTaskControls: some View {
         HStack(spacing: Spacing.md) {
             Text(state.context)
-                .font(Typography.font(.small, design: .monospaced))
+                .font(Typography.font(.body, design: .monospaced))
                 .foregroundStyle(theme.popupFg)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -124,9 +124,10 @@ public struct MinibufferView: View {
             HStack(spacing: Spacing.xs) {
                 if !candidate.annotation.isEmpty {
                     Text(candidate.annotation)
-                        .font(Typography.font(.small, design: .monospaced))
+                        .font(Typography.font(.body, design: .monospaced))
                 }
                 Text(candidate.label)
+                    .font(Typography.font(.body))
             }
             .foregroundStyle(theme.popupFg)
             .fixedSize(horizontal: true, vertical: false)
@@ -172,8 +173,9 @@ public struct MinibufferView: View {
                     } label: {
                         HStack(spacing: Spacing.xs) {
                             Text(candidate.annotation)
-                                .font(Typography.font(.small, design: .monospaced))
+                                .font(Typography.font(.body, design: .monospaced))
                             Text(candidate.label)
+                                .font(Typography.font(.emphasis))
                         }
                     }
                     .buttonStyle(.bordered)
@@ -206,7 +208,7 @@ public struct MinibufferView: View {
                 inputTextWithCursor
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: Spacing.xs)
 
             // Context (right-aligned, dimmed)
             if !state.context.isEmpty && !state.isNewTask {
@@ -214,12 +216,12 @@ public struct MinibufferView: View {
                     actionKeyBadges
                 } else {
                     Text(state.context)
-                        .font(Typography.font(.small, design: .monospaced))
+                        .font(Typography.font(.body, design: .monospaced))
                         .foregroundStyle(theme.popupFg.opacity(0.4))
                 }
             }
 
-            Spacer().frame(width: 12)
+            Spacer().frame(width: Spacing.lg)
         }
         .frame(height: barHeight)
         .accessibilityElement(children: .combine)
@@ -290,7 +292,7 @@ public struct MinibufferView: View {
         HStack(spacing: Spacing.sm) {
             ForEach(keysPart.split(separator: "/"), id: \.self) { key in
                 Text(String(key))
-                    .font(Typography.monospacedSmall)
+                    .font(Typography.font(.body, weight: .medium, design: .monospaced))
                     .foregroundStyle(theme.popupFg.opacity(0.8))
                     .padding(.horizontal, Spacing.sm)
                     .padding(.vertical, Spacing.hairline)
@@ -303,7 +305,7 @@ public struct MinibufferView: View {
 
             if !countPart.isEmpty {
                 Text(countPart)
-                    .font(Typography.font(.small))
+                    .font(Typography.font(.body))
                     .foregroundStyle(theme.popupFg.opacity(0.35))
             }
         }
@@ -391,7 +393,7 @@ public struct MinibufferView: View {
 
             if isPromptAction && !candidate.annotation.isEmpty {
                 Text(candidate.annotation)
-                    .font(Typography.font(.small, design: .monospaced))
+                    .font(Typography.font(.body, design: .monospaced))
                     .foregroundStyle(theme.popupFg)
                     .fixedSize()
             }
@@ -410,7 +412,7 @@ public struct MinibufferView: View {
             // Command completions keep their shortcuts aligned at the trailing edge.
             if !isPromptAction && !candidate.annotation.isEmpty {
                 Text(candidate.annotation)
-                    .font(Typography.font(.small, design: .monospaced))
+                    .font(Typography.font(.body, design: .monospaced))
                     .foregroundStyle(annotationFg)
                     .padding(.horizontal, Spacing.xs)
                     .padding(.vertical, Spacing.pixel)
