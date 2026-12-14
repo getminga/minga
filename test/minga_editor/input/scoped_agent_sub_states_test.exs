@@ -1000,6 +1000,95 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       esc_state = walk_keys(refreshed_state, [{27, 0}])
       assert esc_state.workspace.agent_ui.panel.mention_completion == nil
     end
+
+    test "marks active model as current, highlights matched letters across provider/model filters, and opens on bare /model" do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.{ModelPickerSession, ModelSelectionFixture}
+      alias MingaEditor.Agent.SlashModelCompletion
+      alias MingaEditor.Commands.Agent, as: AgentCommands
+      alias MingaEditor.Commands.AgentSubStates
+      alias MingaEditor.Effect.Outcome
+      alias MingaEditor.EffectScheduler
+
+      candidates = [
+        %ModelCandidate{
+          selection:
+            ModelSelectionFixture.selection(
+              model_id: "claude-sonnet-4",
+              display_name: "Claude Sonnet 5",
+              model_provider: "anthropic",
+              request_provider: :anthropic
+            ),
+          favorite: false,
+          current: true
+        },
+        %ModelCandidate{
+          selection:
+            ModelSelectionFixture.selection(
+              model_id: "gpt-4o",
+              display_name: "GPT-4o",
+              model_provider: "openai"
+            ),
+          favorite: false,
+          current: false
+        }
+      ]
+
+      session = start_supervised!({ModelPickerSession, candidates})
+      task_supervisor = start_supervised!({Task.Supervisor, []})
+      scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
+      :ok = EffectScheduler.attach(scheduler, self())
+
+      state =
+        base_state(keymap_scope: :agent, input_focused: true)
+        |> mount_conversation(session)
+        |> focus_prompt("/model")
+
+      state = %{
+        state
+        | effect_scheduler: scheduler,
+          frontend: %{state.frontend | rendering: :disabled}
+      }
+
+      # Submitting bare `/model` opens the provider-grouped model completion list instead of switching.
+      state = AgentCommands.submit_slash_command(state, "/model")
+
+      assert_receive {:effect_result, ^scheduler,
+                      %Outcome{request: %{effect: %SlashModelCompletion{}}} = outcome}
+
+      assert {:noreply, state} =
+               MingaEditor.handle_info({:effect_result, scheduler, outcome}, state)
+
+      comp = state.workspace.agent_ui.panel.mention_completion
+      assert comp.prefix == "model "
+
+      assert [%{group: "anthropic API", tag: claude_tag}, %{group: "openai API", tag: gpt_tag}] =
+               comp.slash_presentation
+
+      assert claude_tag =~ ~r/^current · .+ ›$/
+      refute gpt_tag =~ "current"
+
+      # Pressing Right on the active multi-level model marks its active thinking level with `current`.
+      state = walk_keys(state, [{57_351, 0}])
+      level_comp = state.workspace.agent_ui.panel.mention_completion
+      assert level_comp.model_level_choice.name == "Claude Sonnet 5"
+      assert Enum.count(level_comp.slash_presentation, &(&1.tag == "current")) == 1
+
+      # Left returns to the model list; typing a provider prefix keeps matching models without false name highlights.
+      state = walk_keys(state, [{57_350, 0}])
+      state = walk_keys(state, Enum.map(~c"anth", &{&1, 0}))
+
+      anth_comp = state.workspace.agent_ui.panel.mention_completion
+      assert [{"Claude Sonnet 5", _}] = anth_comp.slash_candidates
+      assert [%{group: "anthropic API", matches: []}] = anth_comp.slash_presentation
+
+      # Typing a model name substring highlights matched letter indices inside the model name.
+      state = walk_keys(state, List.duplicate({127, 0}, 4) ++ Enum.map(~c"son", &{&1, 0}))
+
+      son_comp = state.workspace.agent_ui.panel.mention_completion
+      assert [{"Claude Sonnet 5", _}] = son_comp.slash_candidates
+      assert [%{matches: [7, 8, 9]}] = son_comp.slash_presentation
+    end
   end
 
   describe "editor scope — panel mention completion" do

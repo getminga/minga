@@ -70,6 +70,18 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
     ]
   end
 
+  @spec model_completion_scene() :: keyword()
+  defp model_completion_scene do
+    [
+      messages: finished_steps(),
+      notices: [{@long_notice, :info}],
+      draft: "Also show the reset time in the modeline.",
+      open?: true,
+      turn: :idle,
+      native_models?: true
+    ]
+  end
+
   @spec finished_steps() :: [MingaAgent.Message.t()]
   defp finished_steps do
     [
@@ -128,8 +140,35 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp mention_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :mention}}}}), do: true
   defp mention_open?(%Model{}), do: false
 
+  @spec model_levels_open?(Model.t()) :: boolean()
+  defp model_levels_open?(%Model{
+         ui: %{
+           agent_chat: %{
+             prompt_completion: %{type: :slash, candidates: [%{group: "Thinking · " <> _} | _]}
+           }
+         }
+       }),
+       do: true
+
+  defp model_levels_open?(%Model{}), do: false
+
+  @spec model_completion_open?(Model.t()) :: boolean()
+  defp model_completion_open?(%Model{
+         ui: %{
+           agent_chat: %{
+             prompt_completion: %{type: :slash, candidates: [%{id: "model " <> _} | _]}
+           }
+         }
+       }),
+       do: true
+
+  defp model_completion_open?(%Model{}), do: false
+
   @spec slash_open?(Model.t()) :: boolean()
-  defp slash_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :slash}}}}), do: true
+  defp slash_open?(%Model{ui: %{agent_chat: %{prompt_completion: %{type: :slash}}}} = model) do
+    not model_completion_open?(model) and not model_levels_open?(model)
+  end
+
   defp slash_open?(%Model{}), do: false
 
   @spec whole_window_conversation?(Model.t()) :: boolean()
@@ -1310,6 +1349,95 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
                        {"⇥", "select"},
                        {"esc", "close"}
                      ]
+
+              assert_mode(model, :insert)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.conversation.model_completion",
+        start: [conversation: model_completion_scene()],
+        reach: "esc cc /model SPC",
+        recognize: &model_completion_open?/1,
+        checks: [
+          Check.new(
+            "/model lists models grouped contiguously by provider with active model marked current",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :slash
+              groups = Enum.map(completion.candidates, & &1.group)
+
+              assert groups == ["anthropic API", "anthropic API", "openai API", "openai API"],
+                     "got groups=#{inspect(groups)} candidates=#{inspect(completion.candidates)}"
+
+              [sonnet, opus, gpt4o, gpt4o_mini] = completion.candidates
+
+              assert {sonnet.name, sonnet.tag} == {"Claude Sonnet 4.5", "current · Low ›"},
+                     "sonnet was #{inspect(sonnet)}"
+
+              assert {opus.name, opus.tag} == {"Claude Opus 4", "Low ›"},
+                     "opus was #{inspect(opus)}"
+
+              assert {gpt4o.name, gpt4o.tag} == {"GPT-4o", "Low ›"},
+                     "gpt4o was #{inspect(gpt4o)}"
+
+              assert {gpt4o_mini.name, gpt4o_mini.tag} == {"GPT-4o mini", "Off"},
+                     "gpt4o_mini was #{inspect(gpt4o_mini)}"
+
+              model
+            end
+          ),
+          Check.new(
+            "the composer border shows → thinking alongside ↑↓ move, ↩ switch, and esc close",
+            fn model ->
+              assert model.ui.agent_chat.composer_hints == [
+                       {"↑↓", "move"},
+                       {"→", "thinking"},
+                       {"↩", "switch"},
+                       {"esc", "close"}
+                     ],
+                     "got composer_hints=#{inspect(model.ui.agent_chat.composer_hints)}"
+
+              assert_mode(model, :insert)
+            end
+          )
+        ]
+      ),
+      Entry.built("minga.conversation.model_levels",
+        start: [conversation: model_completion_scene()],
+        reach: "esc cc /model SPC →",
+        recognize: &model_levels_open?/1,
+        checks: [
+          Check.new(
+            "→ drills into the highlighted model's thinking levels under Thinking · Model on Provider with current marked",
+            fn model ->
+              completion = model.ui.agent_chat.prompt_completion
+              assert completion.type == :slash
+
+              assert Enum.all?(
+                       completion.candidates,
+                       &(&1.group == "Thinking · Claude Sonnet 4.5 on anthropic API")
+                     ),
+                     "got level candidates=#{inspect(completion.candidates)}"
+
+              actual = Enum.map(completion.candidates, &{&1.name, &1.tag})
+
+              assert actual == [
+                       {"Default", ""},
+                       {"Off", ""},
+                       {"Low", "current"},
+                       {"Medium", ""},
+                       {"High", ""}
+                     ],
+                     "got levels=#{inspect(actual)}"
+
+              assert model.ui.agent_chat.composer_hints == [
+                       {"↑↓", "move"},
+                       {"←", "back"},
+                       {"↩", "switch"},
+                       {"esc", "close"}
+                     ],
+                     "got level hints=#{inspect(model.ui.agent_chat.composer_hints)}"
 
               assert_mode(model, :insert)
             end

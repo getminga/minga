@@ -442,6 +442,150 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert c_none.tag == ""
     end
 
+    test "marks current models in the trailing tag across multi-level, fixed-level, and plain models",
+         %{tmp_dir: dir} do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.ModelSelection.Policy.Reasoning
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      multi =
+        ModelSelectionFixture.selection(
+          model_id: "sonnet",
+          display_name: "Sonnet",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      fixed =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "fixed",
+            display_name: "Fixed",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %Reasoning{effort: "medium", options: ["medium"]}
+        )
+
+      none =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "plain",
+            display_name: "Plain",
+            model_provider: "openai"
+          ).policy.reasoning,
+          %Reasoning{effort: nil, options: []}
+        )
+
+      entries =
+        SlashCommand.model_entries([
+          %ModelCandidate{selection: multi, favorite: false, current: true},
+          %ModelCandidate{selection: fixed, favorite: false, current: true},
+          %ModelCandidate{selection: none, favorite: false, current: true}
+        ])
+
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+
+      assert [c_multi, c_fixed, c_none] =
+               SlashCommand.model_completion_candidates("model ", entries, session)
+
+      assert c_multi.tag ==
+               "current · #{MingaEditor.Agent.ModelChoices.level_label(multi.policy.reasoning.effort)} ›"
+
+      assert c_fixed.tag == "current · Medium"
+      assert c_none.tag == "current"
+    end
+
+    test "gathers interleaved provider rows contiguously in first-seen order", %{tmp_dir: dir} do
+      alias MingaAgent.ModelCandidate
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      anthropic_current =
+        ModelSelectionFixture.selection(
+          model_id: "claude-sonnet",
+          display_name: "Anthropic Current",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      openai_favorite =
+        ModelSelectionFixture.selection(
+          model_id: "gpt-4o",
+          display_name: "OpenAI Favorite",
+          model_provider: "openai",
+          request_provider: :openai
+        )
+
+      anthropic_sibling =
+        ModelSelectionFixture.selection(
+          model_id: "claude-opus",
+          display_name: "Anthropic Sibling",
+          model_provider: "anthropic",
+          request_provider: :anthropic
+        )
+
+      codex_model =
+        ModelSelectionFixture.selection(
+          model_id: "o3",
+          display_name: "Codex Model",
+          model_provider: "openai",
+          request_provider: :openai_codex
+        )
+
+      entries =
+        SlashCommand.model_entries([
+          %ModelCandidate{selection: anthropic_current, favorite: false, current: true},
+          %ModelCandidate{selection: openai_favorite, favorite: true, current: false},
+          %ModelCandidate{selection: anthropic_sibling, favorite: false, current: false},
+          %ModelCandidate{selection: codex_model, favorite: false, current: false}
+        ])
+
+      session = start_native_models(dir, [{"gpt-4o", "GPT-4o"}])
+
+      rows = SlashCommand.model_completion_candidates("model ", entries, session)
+
+      assert Enum.map(rows, &{&1.group, &1.label}) == [
+               {"anthropic API", "Anthropic Current"},
+               {"anthropic API", "Anthropic Sibling"},
+               {"openai API", "OpenAI Favorite"},
+               {"ChatGPT", "Codex Model"}
+             ]
+
+      assert hd(rows).tag =~ "current · "
+    end
+
+    test "remembered_levels prefers queued_model_selection thinking effort over panel thinking_level" do
+      alias MingaAgent.Session.{ConnectionSnapshot, ConnectionTarget}
+      alias MingaAgent.Test.ModelSelectionFixture
+
+      queued =
+        put_in(
+          ModelSelectionFixture.selection(
+            model_id: "gpt-4o",
+            display_name: "GPT-4o",
+            model_provider: "openai"
+          ).policy.reasoning.effort,
+          "xhigh"
+        )
+
+      state = mock_state()
+      panel = %{state.workspace.agent_ui.panel | thinking_level: "low"}
+
+      connection = %ConnectionSnapshot{
+        target: ConnectionTarget.new(self(), "fixture-agent", nil, make_ref()),
+        credential_readiness: :configured,
+        provider_phase: :running,
+        model_selection: nil,
+        queued_model_selection: queued,
+        operation: :idle,
+        problem: nil
+      }
+
+      ui = %{state.workspace.agent_ui | panel: panel, connection: connection}
+      state = put_in(state.workspace.agent_ui, ui)
+
+      assert SlashCommand.remembered_levels(state).in_use == "xhigh"
+    end
+
     test "renders every exact route when many are available", %{tmp_dir: dir} do
       candidates =
         Enum.map(1..25, fn index ->

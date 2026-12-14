@@ -731,10 +731,11 @@ defmodule MingaEditor.Commands.AgentSubStates do
          revision
        ) do
     remembered = SlashCommand.remembered_levels(state)
+    active_provider = SlashCommand.active_provider(state)
 
     completion =
       input
-      |> SlashCommand.model_completion_candidates(entries, session, remembered)
+      |> SlashCommand.model_completion_candidates(entries, session, remembered, active_provider)
       |> slash_completion_state(input, line, col, previous)
       |> Map.merge(%{model_session: session, model_lookup: lookup, model_revision: revision})
       |> preserve_model_levels(previous)
@@ -873,7 +874,7 @@ defmodule MingaEditor.Commands.AgentSubStates do
     }
   end
 
-  # What a slash row shows beyond its label and description; model rows carry none yet.
+  # Trailing tag, section heading, and matched-letter offsets forwarded to semantic rendering.
   @spec slash_presentation(SlashCommand.completion_candidate()) :: %{
           tag: String.t(),
           group: String.t(),

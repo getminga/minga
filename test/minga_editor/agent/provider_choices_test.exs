@@ -265,6 +265,18 @@ defmodule MingaEditor.Agent.ProviderChoicesTest do
       assert [%{group: "anthropic API"}, %{group: "Agent providers"}] =
                completion(state).slash_presentation
 
+      active_conn = %{
+        connection(session)
+        | provider_id: id,
+          provider_model_name: "claude-sonnet-4-5"
+      }
+
+      {active_state, active_scheduler} = composer(active_conn)
+      active_state = active_state |> type("/model claude-sonnet") |> land_lookup(active_scheduler)
+
+      assert [%{group: "anthropic API", tag: _}, %{group: "Agent providers", tag: "current"}] =
+               completion(active_state).slash_presentation
+
       {{:model, "anthropic:claude-sonnet-4-5"}, state} =
         run_model(state, scheduler, "/model anthropic:claude-sonnet-4-5")
 
