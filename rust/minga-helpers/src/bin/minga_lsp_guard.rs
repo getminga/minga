@@ -300,7 +300,8 @@ fn stop_and_reap(server: libc::pid_t) -> Result<WaitStatus, ()> {
     let _ = sys::kill(server, libc::SIGKILL);
 
     let mut server_status: Option<WaitStatus> = None;
-    for _pass in 0..100 {
+    let mut backoff_ms = 1;
+    for _pass in 0..110 {
         loop {
             match sys::waitpid_nohang(-1) {
                 Ok(Some((pid, status))) => {
@@ -326,7 +327,8 @@ fn stop_and_reap(server: libc::pid_t) -> Result<WaitStatus, ()> {
         if sys::linux::kill_adopted_children().is_err() {
             break;
         }
-        let _ = sys::sleep_ms(10);
+        let _ = sys::sleep_ms(backoff_ms);
+        backoff_ms = (backoff_ms * 2).min(10);
     }
 
     eprintln!("minga-lsp-guard: could not reap all language server processes");

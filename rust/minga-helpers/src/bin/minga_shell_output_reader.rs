@@ -136,7 +136,7 @@ fn serve(channel: &mut Channel) -> Result<(), ReaderError> {
 
     channel.write_frame(TAG_READY, fifo.as_bytes())?;
 
-    let mut payload = vec![0u8; MAX_PAYLOAD];
+    let mut frame_buf: Option<Vec<u8>> = None;
     let mut request = [0u8; 5];
     let mut request_len = 0usize;
     let mut pending = false;
@@ -200,13 +200,15 @@ fn serve(channel: &mut Channel) -> Result<(), ReaderError> {
         }
 
         if pending && ready.fifo {
-            match sys::read_fd(reader.as_raw_fd(), &mut payload) {
+            let buf = frame_buf.get_or_insert_with(|| vec![0u8; 5 + MAX_PAYLOAD]);
+            match sys::read_fd(reader.as_raw_fd(), &mut buf[5..]) {
                 Ok(0) => {
                     channel.write_frame(TAG_EOF, b"")?;
                     break Ok(());
                 }
                 Ok(n) => {
-                    channel.write_frame(TAG_DATA, &payload[..n])?;
+                    buf[..5].copy_from_slice(&encode_header(TAG_DATA, n));
+                    channel.write_raw_frame(&buf[..5 + n])?;
                     pending = false;
                 }
                 Err(err)
@@ -378,9 +380,23 @@ impl Channel {
 
     fn write_frame(&mut self, tag: u8, bytes: &[u8]) -> Result<(), ReaderError> {
         let header = encode_header(tag, bytes.len());
+        if bytes.len() <= 4096 {
+            let mut stack_buf = [0u8; 5 + 4096];
+            stack_buf[..5].copy_from_slice(&header);
+            stack_buf[5..5 + bytes.len()].copy_from_slice(bytes);
+            self.write_raw_frame(&stack_buf[..5 + bytes.len()])
+        } else {
+            self.frame_in_progress = true;
+            self.write_all(&header)?;
+            self.write_all(bytes)?;
+            self.frame_in_progress = false;
+            Ok(())
+        }
+    }
+
+    fn write_raw_frame(&mut self, frame: &[u8]) -> Result<(), ReaderError> {
         self.frame_in_progress = true;
-        self.write_all(&header)?;
-        self.write_all(bytes)?;
+        self.write_all(frame)?;
         self.frame_in_progress = false;
         Ok(())
     }
