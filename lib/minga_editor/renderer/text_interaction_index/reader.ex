@@ -28,7 +28,7 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
              | :not_source_backed
              | :unavailable}
   def resolve(%__MODULE__{} = reader, %TextEvent{} = event),
-    do: resolve_with(reader, event, &TextPresentation.resolve_row/6)
+    do: resolve_with(reader, event, &TextPresentation.resolve_row/7)
 
   @doc """
   Resolves input only when it lands on displayed source text.
@@ -39,12 +39,13 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
           {:ok, TextTarget.t()}
           | {:error, :inactive | :row_not_found | :row_id_mismatch | :no_character | :unavailable}
   def resolve_character(%__MODULE__{} = reader, %TextEvent{} = event),
-    do: resolve_with(reader, event, &TextPresentation.resolve_row_character/6)
+    do: resolve_with(reader, event, &TextPresentation.resolve_row_character/7)
 
   @spec resolve_with(t(), TextEvent.t(), function()) :: {:ok, term()} | {:error, atom()}
   defp resolve_with(%__MODULE__{table: table}, event, resolve_row) do
     with :ok <- active_still_exact(table, event.window_id, event.presentation_id),
-         {:ok, {buffer, source_version, rows, _scroll_request, _settled_scroll_seq}} <-
+         {:ok,
+          {buffer, source_version, source_sequence, rows, _scroll_request, _settled_scroll_seq}} <-
            read(table, {:lease, event.window_id, event.presentation_id}),
          {:ok, row} <- row_at(table, rows, event.row_index),
          {:ok, target} <-
@@ -54,7 +55,8 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
              source_version,
              row,
              event.row_id,
-             event.utf16_offset
+             event.utf16_offset,
+             source_sequence
            ),
          :ok <- active_still_exact(table, event.window_id, event.presentation_id) do
       {:ok, target}
@@ -69,7 +71,7 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
           {:ok, {pid(), non_neg_integer()}} | {:error, :inactive | :unavailable}
   def source(%__MODULE__{table: table}, window_id, presentation_id) do
     with {:ok, ^presentation_id} <- read(table, {:active, window_id}),
-         {:ok, {buffer, version, _rows, _scroll_request, _settled_scroll_seq}} <-
+         {:ok, {buffer, version, _source_sequence, _rows, _scroll_request, _settled_scroll_seq}} <-
            read(table, {:lease, window_id, presentation_id}),
          :ok <- active_still_exact(table, window_id, presentation_id) do
       {:ok, {buffer, version}}
@@ -112,7 +114,7 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
           {:ok, {pid(), non_neg_integer()}} | {:error, :unknown | :unavailable}
   def retained_source(%__MODULE__{table: table}, window_id, presentation_id) do
     case read(table, {:lease, window_id, presentation_id}) do
-      {:ok, {buffer, version, _rows, _scroll_request, _settled_scroll_seq}} ->
+      {:ok, {buffer, version, _source_sequence, _rows, _scroll_request, _settled_scroll_seq}} ->
         {:ok, {buffer, version}}
 
       :error ->
@@ -256,7 +258,9 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
     header = &rank_header(table, &1)
 
     with {:ok, ^presentation_id} <- read(table, {:active, window_id}),
-         {:ok, {^buffer, ^version, {:resident, root}, ^authoritative_seq, settled_scroll_seq}}
+         {:ok,
+          {^buffer, ^version, _source_sequence, {:resident, root}, ^authoritative_seq,
+           settled_scroll_seq}}
          when is_integer(settled_scroll_seq) <-
            read(table, {:lease, window_id, presentation_id}),
          identity = {buffer, version, basis, root, settled_scroll_seq},

@@ -291,6 +291,16 @@ defmodule Minga.Buffer.Process do
   def move_to_at_marker(server, marker, position),
     do: GenServer.call(server, {:move_to_at_marker, marker, position})
 
+  @doc "Moves the caret at the marker and returns the exact file snapshot identity."
+  @spec move_to_at_marker_with_revision(
+          GenServer.server(),
+          overwrite_marker(),
+          Document.position()
+        ) ::
+          {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, :stale}
+  def move_to_at_marker_with_revision(server, marker, position),
+    do: GenServer.call(server, {:move_to_at_marker_with_revision, marker, position})
+
   @doc "Opens an indentation target and returns its exact revision and insertion caret."
   @spec open_line_at_marker(
           GenServer.server(),
@@ -754,6 +764,13 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:move_to, pos})
   end
 
+  @doc "Moves the cursor to an exact position and returns `{:ok, position, snapshot_identity}`."
+  @spec move_to_and_revision(GenServer.server(), Document.position()) ::
+          {:ok, Document.position(), Minga.Buffer.TextSnapshot.identity()}
+  def move_to_and_revision(server, {line, col} = pos) when line >= 0 and col >= 0 do
+    GenServer.call(server, {:move_to_and_revision, pos})
+  end
+
   @doc "Restores a saved cursor, following intervening line edits before placing it."
   @spec restore_cursor(GenServer.server(), Cursor.checkpoint()) :: :ok
   def restore_cursor(server, checkpoint),
@@ -766,6 +783,20 @@ defmodule Minga.Buffer.Process do
       when is_integer(version) and version >= 0 and is_integer(line) and line >= 0 and
              is_integer(col) and col >= 0 do
     GenServer.call(server, {:move_to_if_version, version, position})
+  end
+
+  @doc "Moves to an exact byte position and returns snapshot identity only while `{version, sequence}` matches."
+  @spec move_to_if_sync_revision(
+          GenServer.server(),
+          {non_neg_integer(), ChangeLog.sequence()},
+          Document.position()
+        ) ::
+          {:ok, Document.position(), Minga.Buffer.TextSnapshot.identity()}
+          | {:error, :stale | :position_out_of_range}
+  def move_to_if_sync_revision(server, {version, sequence}, {line, col} = position)
+      when is_integer(version) and version >= 0 and is_integer(sequence) and sequence >= 0 and
+             is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    GenServer.call(server, {:move_to_if_sync_revision, version, sequence, position})
   end
 
   @doc "Moves to an exact byte position only at the given file snapshot and, when supplied, original caret."
@@ -793,6 +824,37 @@ defmodule Minga.Buffer.Process do
              is_integer(col) and col >= 0 do
     GenServer.call(server, {:resolve_position_if_version, version, position})
   end
+
+  @doc "Validates an exact byte position only while `{version, sequence}` still matches."
+  @spec resolve_position_if_sync_revision(
+          GenServer.server(),
+          {non_neg_integer(), ChangeLog.sequence()},
+          Document.position()
+        ) ::
+          {:ok, Document.position(), Minga.Buffer.TextSnapshot.identity()}
+          | {:error, :stale | :position_out_of_range}
+  def resolve_position_if_sync_revision(server, {version, sequence}, {line, col} = position)
+      when is_integer(version) and version >= 0 and is_integer(sequence) and sequence >= 0 and
+             is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    GenServer.call(server, {:resolve_position_if_sync_revision, version, sequence, position})
+  end
+
+  @doc "Reads a single editor line only while `{version, sequence}` still matches."
+  @spec line_if_sync_revision(
+          GenServer.server(),
+          {non_neg_integer(), ChangeLog.sequence()},
+          non_neg_integer()
+        ) ::
+          {:ok, String.t(), Minga.Buffer.TextSnapshot.identity()} | {:error, :stale}
+  def line_if_sync_revision(server, {version, sequence}, line)
+      when is_integer(version) and version >= 0 and is_integer(sequence) and sequence >= 0 and
+             is_integer(line) and line >= 0 do
+    GenServer.call(server, {:line_if_sync_revision, version, sequence, line})
+  end
+
+  @doc "Moves to the select-all visual end and returns the exact file snapshot identity."
+  @spec select_all(GenServer.server()) :: Minga.Buffer.TextSnapshot.identity()
+  def select_all(server), do: GenServer.call(server, :select_all)
 
   @doc "Moves to an exact external UTF-16 position only while the expected content revision is current."
   @spec move_to_utf16_if_version(
@@ -1252,6 +1314,18 @@ defmodule Minga.Buffer.Process do
   @spec cursor_context(GenServer.server()) :: CursorContext.t()
   def cursor_context(server) do
     GenServer.call(server, :cursor_context)
+  end
+
+  @doc "Captures exact revision, editor caret/line text, and gap-buffer offset in one turn."
+  @spec hover_observation(GenServer.server(), Document.position() | nil) ::
+          {Minga.Buffer.TextSnapshot.identity(), Document.position(), String.t(),
+           {binary(), binary()}, non_neg_integer()}
+  def hover_observation(server, position \\ nil)
+      when is_nil(position) or
+             (is_tuple(position) and tuple_size(position) == 2 and
+                is_integer(elem(position, 0)) and elem(position, 0) >= 0 and
+                is_integer(elem(position, 1)) and elem(position, 1) >= 0) do
+    GenServer.call(server, {:hover_observation, position})
   end
 
   @doc """
@@ -2298,6 +2372,11 @@ defmodule Minga.Buffer.Process do
   @spec snapshot_with_version(GenServer.server()) :: {Document.t(), non_neg_integer()}
   def snapshot_with_version(server), do: GenServer.call(server, :snapshot_with_version)
 
+  @doc "Captures the indexed document and exact file snapshot identity in one buffer turn."
+  @spec snapshot_with_revision(GenServer.server()) ::
+          {Document.t(), Minga.Buffer.TextSnapshot.identity()}
+  def snapshot_with_revision(server), do: GenServer.call(server, :snapshot_with_revision)
+
   @doc """
   Replaces the internal gap buffer with a new one, pushing the old buffer
   onto the undo stack and marking the buffer dirty.
@@ -3130,8 +3209,52 @@ defmodule Minga.Buffer.Process do
       else: {:reply, {:error, :stale}, state}
   end
 
+  def handle_call({:move_to_at_marker_with_revision, marker, position}, _from, state) do
+    if current_overwrite_marker(state) == marker do
+      new_state = place_deferred_cursor(state, position)
+      {:reply, {:ok, file_snapshot_identity(new_state)}, new_state}
+    else
+      {:reply, {:error, :stale}, state}
+    end
+  end
+
+  def handle_call({:move_to_and_revision, pos}, _from, state) do
+    new_doc = Cursor.place(state.document, pos)
+    new_state = %{state | document: new_doc}
+    {:reply, {:ok, Document.cursor(new_doc), file_snapshot_identity(new_state)}, new_state}
+  end
+
+  def handle_call(:select_all, _from, state) do
+    line_count = Document.line_count(state.document)
+    last_line = max(line_count - 1, 0)
+
+    last_col =
+      case Lines.slice(state.document, last_line, 1) do
+        [text] -> Position.last_character_on_line(text)
+        _ -> 0
+      end
+
+    new_state = %{state | document: Cursor.place(state.document, {last_line, last_col})}
+    {:reply, file_snapshot_identity(new_state), new_state}
+  end
+
   def handle_call({:move_to_if_version, expected_version, position}, _from, state) do
     move_to_byte_reply(state, resolve_byte_position(state, expected_version, position))
+  end
+
+  def handle_call(
+        {:move_to_if_sync_revision, expected_version, expected_sequence, position},
+        _from,
+        state
+      ) do
+    case resolve_byte_position_if_sync(state, expected_version, expected_sequence, position) do
+      {:ok, resolved, identity} ->
+        {:reply, {:ok, resolved, identity},
+         %{state | document: Cursor.place(state.document, resolved)}}
+
+      {:error, _} = error ->
+        {:reply, error, state}
+    end
   end
 
   def handle_call({:move_to_if_snapshot, identity, position, expected_caret}, _from, state) do
@@ -3143,6 +3266,32 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:resolve_position_if_version, expected_version, position}, _from, state) do
     {:reply, resolve_byte_position(state, expected_version, position), state}
+  end
+
+  def handle_call(
+        {:resolve_position_if_sync_revision, expected_version, expected_sequence, position},
+        _from,
+        state
+      ) do
+    {:reply, resolve_byte_position_if_sync(state, expected_version, expected_sequence, position),
+     state}
+  end
+
+  def handle_call(
+        {:line_if_sync_revision, expected_version, expected_sequence, line},
+        _from,
+        state
+      ) do
+    reply =
+      case file_snapshot_identity(state) do
+        {_, ^expected_version, ^expected_sequence} = identity ->
+          {:ok, Document.line_at(state.document, line) || "", identity}
+
+        _stale ->
+          {:error, :stale}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call(
@@ -3666,6 +3815,22 @@ defmodule Minga.Buffer.Process do
         {:reply, {identity, Document.cursor(document), {document.before, document.after}, points},
          state}
     end
+  end
+
+  def handle_call({:hover_observation, position}, _from, state) do
+    document = state.document
+
+    {target_pos, offset} =
+      case position do
+        nil -> {Document.cursor(document), Document.cursor_offset(document)}
+        pos -> {pos, Position.point_for(document, pos)}
+      end
+
+    editor_line_text = Document.line_at(document, elem(target_pos, 0)) || ""
+
+    {:reply,
+     {file_snapshot_identity(state), target_pos, editor_line_text,
+      {document.before, document.after}, offset}, state}
   end
 
   def handle_call({:set_local_mark, name}, _from, state) do
@@ -4290,6 +4455,11 @@ defmodule Minga.Buffer.Process do
     {:reply, {state.document, BufState.version(state)}, state}
   end
 
+  def handle_call(:snapshot_with_revision, _from, state) do
+    state = refresh_minga_only(state)
+    {:reply, {state.document, file_snapshot_identity(state)}, state}
+  end
+
   def handle_call({:commit_snapshot, _new_buf}, _from, %{read_only: true} = state) do
     {:reply, {:error, :read_only}, state}
   end
@@ -4705,6 +4875,27 @@ defmodule Minga.Buffer.Process do
     if BufState.version(state) == expected_version,
       do: validate_byte_position(state, position),
       else: {:error, :stale}
+  end
+
+  @spec resolve_byte_position_if_sync(
+          state(),
+          non_neg_integer(),
+          ChangeLog.sequence(),
+          Document.position()
+        ) ::
+          {:ok, Document.position(), Minga.Buffer.TextSnapshot.identity()}
+          | {:error, :stale | :position_out_of_range}
+  defp resolve_byte_position_if_sync(state, expected_version, expected_sequence, position) do
+    case file_snapshot_identity(state) do
+      {_, ^expected_version, ^expected_sequence} = identity ->
+        case validate_byte_position(state, position) do
+          {:ok, resolved} -> {:ok, resolved, identity}
+          {:error, _} = error -> error
+        end
+
+      _stale ->
+        {:error, :stale}
+    end
   end
 
   @spec validate_byte_position(state(), Document.position()) ::

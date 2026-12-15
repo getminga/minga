@@ -62,12 +62,14 @@ defmodule MingaEditor.Input.WhichKeyClickTest do
     Call.replace_state(ctx.editor, fn state ->
       window_id = state.workspace.windows.active
       buffer = state.workspace.buffers.active
+      {version, sequence} = Minga.Buffer.sync_revision(buffer)
 
       target =
         TextTarget.new(%{
           window_id: window_id,
           buffer: buffer,
-          source_version: Minga.Buffer.version(buffer),
+          source_version: version,
+          source_sequence: sequence,
           line: line,
           byte: byte
         })

@@ -121,6 +121,49 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_receive {:lsp_request, _, %{"textDocument" => %{"uri" => ^inactive_uri}}, _, _}
     end
 
+    test "documentHighlight and call hierarchy map bare CR and clamp interior CRLF under UTF-8" do
+      content = "a\ré😀\r\ncat\n"
+      state = file_buffer_state(content)
+      buffer = state.workspace.buffers.active
+      :ok = Minga.Buffer.move_to(buffer, {1, 0})
+      register_lsp_client(buffer, start_fake_lsp_client(1, %{}, :utf16))
+
+      _state = MingaEditor.LspActions.document_highlight(state)
+
+      assert_receive {:lsp_request, "textDocument/documentHighlight",
+                      %{"position" => %{"line" => 2, "character" => 0}}, _, _}
+
+      _state = MingaEditor.LspActions.prepare_call_hierarchy(state)
+
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy",
+                      %{"position" => %{"line" => 2, "character" => 0}}, _, _}
+
+      _state = MingaEditor.LspActions.prepare_outgoing_call_hierarchy(state)
+
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy",
+                      %{"position" => %{"line" => 2, "character" => 0}}, _, _}
+
+      utf8_state = file_buffer_state(content)
+      utf8_buffer = utf8_state.workspace.buffers.active
+      :ok = Minga.Buffer.move_to(utf8_buffer, {0, 9})
+      register_lsp_client(utf8_buffer, start_fake_lsp_client(1, %{}, :utf8))
+
+      _state = MingaEditor.LspActions.document_highlight(utf8_state)
+
+      assert_receive {:lsp_request, "textDocument/documentHighlight",
+                      %{"position" => %{"line" => 1, "character" => 6}}, _, _}
+
+      _state = MingaEditor.LspActions.prepare_call_hierarchy(utf8_state)
+
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy",
+                      %{"position" => %{"line" => 1, "character" => 6}}, _, _}
+
+      _state = MingaEditor.LspActions.prepare_outgoing_call_hierarchy(utf8_state)
+
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy",
+                      %{"position" => %{"line" => 1, "character" => 6}}, _, _}
+    end
+
     test "L08 producers capture current origin identity" do
       state = file_buffer_state("hello\n")
       client = start_fake_lsp_client()
@@ -1735,14 +1778,17 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       offset_map = SourceOffsetMap.new("target", "target", Minga.Core.Decorations.new(), 1)
       visual = VisualRow.new(row, offset_map, 0, 6, 0)
 
+      {version, sequence} = Minga.Buffer.sync_revision(buffer)
+
       presentation =
         TextPresentation.new(
           window_id,
           buffer,
-          Minga.Buffer.version(buffer),
+          version,
           :displayed,
           {:windowed, {visual}},
-          91
+          91,
+          sequence
         )
 
       index = TextInteractionIndex.new() |> TextInteractionIndex.publish(presentation)
@@ -1770,6 +1816,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           window_id: window_id,
           buffer: buffer,
           source_version: presentation.source_version,
+          source_sequence: presentation.source_sequence,
           line: 1,
           byte: 2
         })
@@ -1815,6 +1862,53 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert Runtime.state(state.shell_runtime).hover_popup == nil
       assert CodeHoverWorkflow.open_pointer(state) == state
+    end
+
+    test "cursor and pointer hover map bare CR and clamp interior CRLF under UTF-8" do
+      content = "a\ré😀\r\ncat\n"
+      state = file_buffer_state(content)
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client(1, %{}, :utf16))
+      :ok = Minga.Buffer.move_to(buffer, {1, 0})
+
+      cursor_state = CodeHoverWorkflow.open_cursor(state)
+
+      assert_receive {:lsp_request, "textDocument/hover",
+                      %{"position" => %{"line" => 2, "character" => 0}}, _, cursor_ref}
+
+      range_reply = %{
+        "contents" => "Cat docs",
+        "range" => %{
+          "start" => %{"line" => 2, "character" => 0},
+          "end" => %{"line" => 2, "character" => 3}
+        }
+      }
+
+      {cursor_state, [:render_now]} =
+        LspEventHandler.handle(cursor_state, {:lsp_response, cursor_ref, {:ok, range_reply}})
+
+      assert %{code_range: {{1, 0}, {1, 3}}} =
+               Runtime.state(cursor_state.shell_runtime).hover_popup
+
+      pointed = state |> point_at(1, 0) |> CodeHoverWorkflow.open_pointer()
+
+      assert_receive {:lsp_request, "textDocument/hover",
+                      %{"position" => %{"line" => 2, "character" => 0}}, _, pointer_ref}
+
+      {pointed, [:render_now]} =
+        LspEventHandler.handle(pointed, {:lsp_response, pointer_ref, {:ok, range_reply}})
+
+      assert %{code_range: {{1, 0}, {1, 3}}} = Runtime.state(pointed.shell_runtime).hover_popup
+
+      utf8_state = file_buffer_state(content)
+      utf8_buffer = utf8_state.workspace.buffers.active
+      register_lsp_client(utf8_buffer, start_fake_lsp_client(1, %{}, :utf8))
+      :ok = Minga.Buffer.move_to(utf8_buffer, {0, 9})
+
+      _utf8_cursor = CodeHoverWorkflow.open_cursor(utf8_state)
+
+      assert_receive {:lsp_request, "textDocument/hover",
+                      %{"position" => %{"line" => 1, "character" => 6}}, _, _}
     end
 
     test "empty or failed hover clears the loading view and distinguishes the keyboard notices" do
@@ -2187,6 +2281,33 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           :restored -> assert help == nil
         end
       end
+    end
+
+    test "signature help maps bare CR lines and clamps interior CRLF under UTF-8" do
+      content = "a\ré😀\r\ncat("
+      state = file_buffer_state(content)
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client(1, %{}, :utf16))
+      :ok = Minga.Buffer.move_to(buffer, {1, 4})
+      workspace = SessionState.transition_mode(state.workspace, :insert)
+      state = %{state | workspace: workspace}
+
+      _state = CompletionHandling.maybe_handle(state, true, ?(, 0)
+
+      assert_receive {:lsp_request, "textDocument/signatureHelp",
+                      %{"position" => %{"line" => 2, "character" => 4}}, _, _}
+
+      utf8_state = file_buffer_state(content)
+      utf8_buffer = utf8_state.workspace.buffers.active
+      register_lsp_client(utf8_buffer, start_fake_lsp_client(1, %{}, :utf8))
+      :ok = Minga.Buffer.move_to(utf8_buffer, {0, 9})
+      utf8_workspace = SessionState.transition_mode(utf8_state.workspace, :insert)
+      utf8_state = %{utf8_state | workspace: utf8_workspace}
+
+      _utf8_state = CompletionHandling.maybe_handle(utf8_state, true, ?(, 0)
+
+      assert_receive {:lsp_request, "textDocument/signatureHelp",
+                      %{"position" => %{"line" => 1, "character" => 6}}, _, _}
     end
 
     test "delayed hover response clears pending without touching or replaying a foreign shell" do
@@ -2856,6 +2977,36 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
                "No larger syntax node to select"
     end
+
+    test "smart selection maps bare CR positions both ways and clamps interior CRLF under UTF-8" do
+      content = "a\ré😀\r\ncat\n"
+      {state, buffer} = selection_state(content, :utf16)
+      :ok = Minga.Buffer.move_to(buffer, {1, 0})
+
+      state = smart_expand(state)
+
+      assert_receive {:lsp_request, "textDocument/selectionRange",
+                      %{"positions" => [%{"line" => 2, "character" => 0}]}, _caller, ref}
+
+      result = %{
+        "range" => %{
+          "start" => %{"line" => 2, "character" => 0},
+          "end" => %{"line" => 2, "character" => 3}
+        }
+      }
+
+      state = selection_reply(state, ref, [result])
+      _state = Router.dispatch(state, ?d, 0)
+      assert Minga.Buffer.content(buffer) == "a\ré😀\r\n\n"
+
+      {utf8_state, utf8_buffer} = selection_state(content, :utf8)
+      :ok = Minga.Buffer.move_to(utf8_buffer, {0, 9})
+
+      _utf8_state = smart_expand(utf8_state)
+
+      assert_receive {:lsp_request, "textDocument/selectionRange",
+                      %{"positions" => [%{"line" => 1, "character" => 6}]}, _caller, _utf8_ref}
+    end
   end
 
   defp selection_state(content, encoding \\ :utf16, version_check \\ 1) do
@@ -3510,7 +3661,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     offset_map = SourceOffsetMap.new(text, text, Minga.Core.Decorations.new(), line)
     visual = VisualRow.new(row, offset_map, 0, String.length(text), 0)
-    version = Minga.Buffer.version(buffer)
+    {version, sequence} = Minga.Buffer.sync_revision(buffer)
     presentation_id = System.unique_integer([:positive])
 
     presentation =
@@ -3520,7 +3671,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         version,
         :displayed,
         {:windowed, {visual}},
-        presentation_id
+        presentation_id,
+        sequence
       )
 
     index = TextInteractionIndex.new() |> TextInteractionIndex.publish(presentation)
@@ -3552,12 +3704,14 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   defp move_hover_pointer(state, anchor) do
     window = state.workspace.windows.active
     buffer = state.workspace.buffers.active
+    {version, sequence} = Minga.Buffer.sync_revision(buffer)
 
     target =
       MingaEditor.Mouse.Target.Text.new(%{
         window_id: window,
         buffer: buffer,
-        source_version: Minga.Buffer.version(buffer),
+        source_version: version,
+        source_sequence: sequence,
         line: 2,
         byte: 1
       })

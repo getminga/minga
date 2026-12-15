@@ -21,6 +21,10 @@ defmodule MingaEditor.Commands.SelectAllTest do
       assert state.workspace.editing.mode == :visual
       assert state.workspace.editing.mode_state.visual_anchor == {0, 0}
       assert state.workspace.editing.mode_state.visual_type == :line
+
+      assert state.workspace.editing.mode_state.anchor_source ==
+               {buffer, BufferProcess.file_sync_revision(buffer)}
+
       assert BufferProcess.cursor(buffer) == {2, 2}
     end
 

@@ -236,6 +236,7 @@ defmodule MingaEditor.HoverPopupTest do
         viewport: MingaEditor.Viewport.new(24, 80),
         buffer: self(),
         version: 1,
+        sequence: 1,
         position: {22, 4},
         anchor: {7, 10},
         path: nil
@@ -332,6 +333,7 @@ defmodule MingaEditor.HoverPopupTest do
         viewport: MingaEditor.Viewport.new(24, 80),
         buffer: self(),
         version: 1,
+        sequence: 1,
         position: {0, 0},
         anchor: {1, 1},
         path: nil

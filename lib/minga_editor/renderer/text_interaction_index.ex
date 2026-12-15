@@ -92,7 +92,10 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
     key = {:lease, presentation.window_id, presentation.presentation_id}
 
     case :ets.take(table, key) do
-      [{^key, {_buffer, _source_version, rows, _scroll_request, _settled_scroll_seq}}] ->
+      [
+        {^key,
+         {_buffer, _source_version, _source_sequence, rows, _scroll_request, _settled_scroll_seq}}
+      ] ->
         delete_active_if_exact(table, presentation.window_id, presentation.presentation_id)
         discard_prompt_owner(table, presentation)
         release_rows(table, rows)
@@ -181,12 +184,14 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
          %TextPresentation{identity: {:wrapped_resident, _, request, _}} = presentation,
          rows
        ) do
-    {presentation.buffer, presentation.source_version, rows, request,
-     presentation.settled_scroll_seq}
+    {presentation.buffer, presentation.source_version, presentation.source_sequence, rows,
+     request, presentation.settled_scroll_seq}
   end
 
-  defp lease(%TextPresentation{} = presentation, rows),
-    do: {presentation.buffer, presentation.source_version, rows, nil, nil}
+  defp lease(%TextPresentation{} = presentation, rows) do
+    {presentation.buffer, presentation.source_version, presentation.source_sequence, rows, nil,
+     nil}
+  end
 
   @spec publish_prompt_owner(:ets.tid(), TextPresentation.t()) :: :ok
   defp publish_prompt_owner(

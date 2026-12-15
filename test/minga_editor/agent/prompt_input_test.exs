@@ -734,6 +734,47 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert {chat.prompt_cursor_line, chat.prompt_cursor_col} == output.prompt.projection.cursor
   end
 
+  test "composer_position rejects stale presentation after an edit-and-undo cycle with matching Buffer.version" do
+    {state, _regular} = prompt_state("hello world")
+    {state, _output, model, _lease, _registry} = present(state, 20, 401)
+    prompt_buf = state.workspace.agent_ui.panel.prompt_buffer
+    {version, seq1} = Buffer.sync_revision(prompt_buf)
+    [row | _] = model.rows
+
+    position = %{
+      window_id: 65_534,
+      presentation_id: model.text_presentation_id,
+      row_index: 0,
+      row_id: row.row_id,
+      utf16_offset: 3
+    }
+
+    assert PromptInput.composer_position(state, position) == {:ok, prompt_buf, {0, 3}}
+
+    :ok = Buffer.break_undo_coalescing(prompt_buf)
+    :ok = Buffer.insert_text(prompt_buf, "!")
+    :ok = Buffer.undo(prompt_buf)
+
+    assert Buffer.content(prompt_buf) == "hello world"
+    assert {^version, seq2} = Buffer.sync_revision(prompt_buf)
+    assert seq2 > seq1
+
+    assert PromptInput.composer_position(state, position) == :error
+
+    {fresh_state, _fresh_output, fresh_model, _fresh_lease, _fresh_registry} =
+      present(state, 20, 402)
+
+    [fresh_row | _] = fresh_model.rows
+
+    fresh_position = %{
+      position
+      | presentation_id: fresh_model.text_presentation_id,
+        row_id: fresh_row.row_id
+    }
+
+    assert PromptInput.composer_position(fresh_state, fresh_position) == {:ok, prompt_buf, {0, 3}}
+  end
+
   defp prompt_state(text, opts \\ []) do
     state = TestHelpers.base_state([content: "regular source"] ++ opts)
     regular = state.workspace.buffers.active

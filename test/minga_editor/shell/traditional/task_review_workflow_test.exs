@@ -341,12 +341,14 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {model, _} = TaskReviewWorkflow.focused(state)
     {last, _, {2, 0}, _, _} = List.last(model.pending)
     {^window, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+    {^version, sequence} = Buffer.sync_revision(review)
 
     target =
       TextTarget.new(%{
         window_id: window,
         buffer: review,
         source_version: version,
+        source_sequence: sequence,
         line: Map.fetch!(view.changes, last),
         byte: 0,
         painted_source?: true
@@ -410,6 +412,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
     {initial, _} = TaskReviewWorkflow.focused(state)
     assert {first, _, {0, 0}, _, _} = TaskReview.selected(initial)
     {^id, ^review, version, view, _, _} = TaskReviewWorkflow.document(state.workspace)
+    {^version, sequence} = Buffer.sync_revision(review)
     {last, _, {2, 0}, _, _} = List.last(initial.pending)
     line = Map.fetch!(view.changes, last)
 
@@ -418,6 +421,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
         window_id: id,
         buffer: review,
         source_version: version,
+        source_sequence: sequence,
         line: line,
         byte: 0,
         painted_source?: true

@@ -813,6 +813,49 @@ defmodule MingaEditor.LspActions.NavigationTest do
     assert buffer_content(ctx) == "first second continuation physical"
   end
 
+  for {command, method} <- [
+        {:goto_definition, "textDocument/definition"},
+        {:find_references, "textDocument/references"},
+        {:goto_type_definition, "textDocument/typeDefinition"},
+        {:goto_implementation, "textDocument/implementation"}
+      ] do
+    @tag :tmp_dir
+    test "#{command} sends bare CR external line positions", %{tmp_dir: dir} do
+      {ctx, _path} = start_navigation(dir)
+      attach_client(ctx, {:ok, :utf8})
+      uri = ctx.buffer |> Buffer.file_path() |> SyncServer.path_to_uri()
+
+      :ok = Buffer.replace_content(ctx.buffer, "a\rb\r\ncat\n")
+      :ok = Buffer.move_to(ctx.buffer, {1, 1})
+      :ok = Minga.API.execute(unquote(command), ctx.editor)
+
+      assert_receive {:navigation_request, unquote(method),
+                      %{
+                        "textDocument" => %{"uri" => ^uri},
+                        "position" => %{"line" => 2, "character" => 1}
+                      }, _ref}
+    end
+
+    @tag :tmp_dir
+    test "#{command} clamps interior CRLF under UTF-8", %{tmp_dir: dir} do
+      {ctx, _path} = start_navigation(dir)
+      attach_client(ctx, {:ok, :utf8})
+      uri = ctx.buffer |> Buffer.file_path() |> SyncServer.path_to_uri()
+
+      :ok = Buffer.replace_content(ctx.buffer, "é😀\nnext\n")
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+      :ok = Buffer.insert_text(ctx.buffer, "\r")
+      assert Buffer.cursor(ctx.buffer) == {0, 7}
+      :ok = Minga.API.execute(unquote(command), ctx.editor)
+
+      assert_receive {:navigation_request, unquote(method),
+                      %{
+                        "textDocument" => %{"uri" => ^uri},
+                        "position" => %{"line" => 0, "character" => 6}
+                      }, _ref}
+    end
+  end
+
   defp focused_pane(ctx) do
     state = editor_state(ctx)
     Map.fetch!(state.workspace.windows.map, state.workspace.windows.active)

@@ -30,6 +30,7 @@ defmodule MingaEditor.CompletionHandling do
   alias Minga.LSP.Client.Metadata
   alias Minga.LSP.PositionEncoding
   alias Minga.LSP.SyncServer
+  alias Minga.LSP.TextEdit
 
   @resolve_debounce_ms 150
 
@@ -1391,15 +1392,17 @@ defmodule MingaEditor.CompletionHandling do
   end
 
   @spec send_signature_help_request(EditorState.t(), pid(), CursorContext.t()) :: EditorState.t()
-  defp send_signature_help_request(state, buf, %CursorContext{file_path: path} = context)
+  defp send_signature_help_request(state, buf, %CursorContext{file_path: path})
        when is_binary(path) do
     with client when is_pid(client) <- lsp_client_for(state, buf),
-         %Metadata{encoding: encoding} <- Metadata.get(client) do
-      cursor = CursorContext.position(context)
+         %Metadata{encoding: encoding} <- Metadata.get(client),
+         {{active_path, _, _} = identity, cursor, text, [point]} when is_binary(active_path) <-
+           Buffer.cursor_offsets(buf) do
+      [position] = TextEdit.positions_at(text, [point], encoding)
 
       params = %{
-        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
-        "position" => PositionEncoding.to_lsp(cursor, context.line_text, encoding)
+        "textDocument" => %{"uri" => SyncServer.path_to_uri(active_path)},
+        "position" => position
       }
 
       ref = Client.request(client, "textDocument/signatureHelp", params)
@@ -1409,7 +1412,7 @@ defmodule MingaEditor.CompletionHandling do
         ref,
         client,
         buf,
-        CursorContext.identity(context),
+        identity,
         cursor
       )
     else

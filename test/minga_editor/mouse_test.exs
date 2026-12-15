@@ -1146,7 +1146,7 @@ defmodule MingaEditor.MouseTest do
 
         refute FoldMap.fold_start?(SessionState.active_window_struct(state.workspace).fold_map, 0)
 
-        header_end = text_target(state, buffer, BufferProcess.version(buffer), {0, 7})
+        header_end = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 7})
         state = Mouse.handle_text_event(state, %{press | click_count: second}, header_end)
         state = Mouse.handle_text_event(state, %{press | click_count: third}, header_end)
 
@@ -1177,7 +1177,7 @@ defmodule MingaEditor.MouseTest do
 
         [first, second] = unquote(counts)
         press = text_event(state, :press)
-        word = text_target(state, buffer, BufferProcess.version(buffer), {0, 1})
+        word = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 1})
 
         state = Mouse.handle_text_event(state, %{press | click_count: first}, word)
         state = Mouse.handle_text_event(state, %{press | click_count: second}, word)
@@ -1192,7 +1192,7 @@ defmodule MingaEditor.MouseTest do
       {state, buffer} = start_mouse_state("def f do\n  body\nend\nafter")
       state = state |> set_active_fold_ranges([FoldRange.new!(0, 2)]) |> fold_active_window_at(0)
       :ok = BufferProcess.move_to(buffer, {3, 0})
-      hidden = text_target(state, buffer, BufferProcess.version(buffer), {1, 2})
+      hidden = text_target(state, buffer, BufferProcess.sync_revision(buffer), {1, 2})
 
       for button <- [:left, :right, :middle] do
         event = %{text_event(state, :press) | button: button}
@@ -1216,12 +1216,12 @@ defmodule MingaEditor.MouseTest do
       end)
 
       :ok = BufferProcess.move_to(buffer, {3, 0})
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
 
       Mouse.handle_text_event(
         state,
         text_event(state, :press),
-        text_target(state, buffer, version, {2, 1})
+        text_target(state, buffer, revision, {2, 1})
       )
 
       assert BufferProcess.cursor(buffer) == {3, 0}
@@ -1229,7 +1229,7 @@ defmodule MingaEditor.MouseTest do
       Mouse.handle_text_event(
         state,
         text_event(state, :press),
-        text_target(state, buffer, version, {0, 1})
+        text_target(state, buffer, revision, {0, 1})
       )
 
       assert BufferProcess.cursor(buffer) == {0, 1}
@@ -1252,7 +1252,7 @@ defmodule MingaEditor.MouseTest do
     [text] = BufferProcess.lines(buffer, line, 1)
 
     {:fold_capsule,
-     text_target(state, buffer, BufferProcess.version(buffer), {line, byte_size(text) - 1})}
+     text_target(state, buffer, BufferProcess.sync_revision(buffer), {line, byte_size(text) - 1})}
   end
 
   describe "Cmd/Ctrl+hover link preview (#2630)" do
@@ -1528,7 +1528,7 @@ defmodule MingaEditor.MouseTest do
       assert %{surface: :file_tree} = MingaEditor.FocusOwner.derive(state)
       window = state.workspace.windows.active
       event = text_event(state, :press)
-      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 5})
+      target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 5})
 
       state = Mouse.handle_text_event(state, event, target)
 
@@ -1555,7 +1555,7 @@ defmodule MingaEditor.MouseTest do
       assert %{surface: :git_status} = MingaEditor.FocusOwner.derive(state)
       window = state.workspace.windows.active
       event = text_event(state, :press)
-      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 5})
+      target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 5})
 
       offered = GitDiscardConfirm.open(state, panel.id, entry.path, 1)
       assert {:prompt, %{prompt_ui: prompt}} = offered.shell_runtime.state.modal
@@ -1575,12 +1575,12 @@ defmodule MingaEditor.MouseTest do
 
     test "a source-version change rejects the resolved position before moving" do
       {state, buffer} = start_mouse_state("alpha\nbeta")
-      stale_version = BufferProcess.version(buffer)
+      stale_revision = BufferProcess.sync_revision(buffer)
       :ok = BufferProcess.insert_text(buffer, "x")
       :ok = BufferProcess.move_to(buffer, {0, 0})
 
       event = text_event(state, :press)
-      target = text_target(state, buffer, stale_version, {1, 2})
+      target = text_target(state, buffer, stale_revision, {1, 2})
 
       state = Mouse.handle_text_event(state, event, target)
 
@@ -1588,11 +1588,32 @@ defmodule MingaEditor.MouseTest do
       refute MouseState.dragging?(state.workspace.mouse)
     end
 
+    test "edit then undo aliasing the integer version still rejects a stale press target" do
+      {state, buffer} = start_mouse_state("alpha\nbeta")
+      stale_revision = {version, seq1} = BufferProcess.sync_revision(buffer)
+      :ok = BufferProcess.insert_text(buffer, "x")
+      :ok = BufferProcess.undo(buffer)
+      :ok = BufferProcess.move_to(buffer, {0, 0})
+      assert {^version, seq2} = BufferProcess.sync_revision(buffer)
+      assert seq2 > seq1
+
+      state =
+        Mouse.handle_text_event(
+          state,
+          text_event(state, :press),
+          text_target(state, buffer, stale_revision, {1, 2})
+        )
+
+      assert BufferProcess.cursor(buffer) == {0, 0}
+      assert MouseState.click_count(state.workspace.mouse) == 0
+      refute MouseState.dragging?(state.workspace.mouse)
+    end
+
     test "a valid Unicode byte target moves atomically and preserves the origin window" do
       {state, buffer} = start_mouse_state("a😀b\nsecond")
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       event = text_event(state, :press)
-      target = text_target(state, buffer, version, {0, 5})
+      target = text_target(state, buffer, revision, {0, 5})
 
       state = Mouse.handle_text_event(state, event, target)
 
@@ -1604,33 +1625,37 @@ defmodule MingaEditor.MouseTest do
 
     test "a drag may continue through a newer presentation of the same buffer version" do
       {state, buffer} = start_mouse_state("alpha beta")
-      version = BufferProcess.version(buffer)
+      {revision_ver, revision_seq} = revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      state = Mouse.handle_text_event(state, press, text_target(state, buffer, version, {0, 1}))
+      state = Mouse.handle_text_event(state, press, text_target(state, buffer, revision, {0, 1}))
 
       drag = %{press | event_type: :drag, presentation_id: press.presentation_id + 1}
-      state = Mouse.handle_text_event(state, drag, text_target(state, buffer, version, {0, 7}))
+      state = Mouse.handle_text_event(state, drag, text_target(state, buffer, revision, {0, 7}))
 
       assert BufferProcess.cursor(buffer) == {0, 7}
-      assert %VisualState{visual_anchor: {0, 1}} = state.workspace.editing.mode_state
+
+      assert %VisualState{
+               visual_anchor: {0, 1},
+               anchor_source: {^buffer, {_, ^revision_ver, ^revision_seq}}
+             } = state.workspace.editing.mode_state
     end
 
     test "an edit between press and drag rejects the old semantic anchor" do
       {state, buffer} = start_mouse_state("alpha beta")
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      state = Mouse.handle_text_event(state, press, text_target(state, buffer, version, {0, 1}))
+      state = Mouse.handle_text_event(state, press, text_target(state, buffer, revision, {0, 1}))
 
       :ok = BufferProcess.insert_text(buffer, "!")
       cursor_after_edit = BufferProcess.cursor(buffer)
-      current_version = BufferProcess.version(buffer)
+      current_revision = BufferProcess.sync_revision(buffer)
       drag = %{press | event_type: :drag, presentation_id: press.presentation_id + 1}
 
       state =
         Mouse.handle_text_event(
           state,
           drag,
-          text_target(state, buffer, current_version, {0, 7})
+          text_target(state, buffer, current_revision, {0, 7})
         )
 
       assert BufferProcess.cursor(buffer) == cursor_after_edit
@@ -1638,16 +1663,70 @@ defmodule MingaEditor.MouseTest do
       refute MouseState.dragging?(state.workspace.mouse)
     end
 
+    test "edit then undo aliasing the integer version between press and drag rejects the old semantic anchor" do
+      {state, buffer} = start_mouse_state("alpha beta")
+      press_revision = {version, seq1} = BufferProcess.sync_revision(buffer)
+      press = text_event(state, :press)
+
+      state =
+        Mouse.handle_text_event(state, press, text_target(state, buffer, press_revision, {0, 1}))
+
+      :ok = BufferProcess.insert_text(buffer, "!")
+      :ok = BufferProcess.undo(buffer)
+      cursor_after_undo = BufferProcess.cursor(buffer)
+      drag_revision = {^version, seq2} = BufferProcess.sync_revision(buffer)
+      assert seq2 > seq1
+      drag = %{press | event_type: :drag, presentation_id: press.presentation_id + 1}
+
+      state =
+        Mouse.handle_text_event(
+          state,
+          drag,
+          text_target(state, buffer, drag_revision, {0, 7})
+        )
+
+      assert BufferProcess.cursor(buffer) == cursor_after_undo
+      assert state.workspace.editing.mode == :normal
+      refute MouseState.dragging?(state.workspace.mouse)
+    end
+
+    test "edit then undo aliasing the integer version between word-press and drag rejects the stale drag" do
+      {state, buffer} = start_mouse_state("alpha beta")
+      press_revision = {version, seq1} = BufferProcess.sync_revision(buffer)
+      press = %{text_event(state, :press) | click_count: 2}
+
+      state =
+        Mouse.handle_text_event(state, press, text_target(state, buffer, press_revision, {0, 1}))
+
+      :ok = BufferProcess.insert_text(buffer, "!")
+      :ok = BufferProcess.undo(buffer)
+      cursor_after_undo = BufferProcess.cursor(buffer)
+      drag_revision = {^version, seq2} = BufferProcess.sync_revision(buffer)
+      assert seq2 > seq1
+      drag = %{press | event_type: :drag, presentation_id: press.presentation_id + 1}
+
+      state =
+        Mouse.handle_text_event(
+          state,
+          drag,
+          text_target(state, buffer, drag_revision, {0, 7})
+        )
+
+      assert BufferProcess.cursor(buffer) == cursor_after_undo
+      refute MouseState.dragging?(state.workspace.mouse)
+      assert state.workspace.editing.mode_state.anchor_source == {buffer, {nil, version, seq1}}
+    end
+
     test "a different buffer between press and drag rejects the old semantic anchor" do
       {state, buffer} = start_mouse_state("alpha beta")
       other = start_test_buffer(state, "other buffer", :semantic_drag_other)
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      state = Mouse.handle_text_event(state, press, text_target(state, buffer, version, {0, 1}))
+      state = Mouse.handle_text_event(state, press, text_target(state, buffer, revision, {0, 1}))
 
-      other_version = BufferProcess.version(other)
+      other_revision = BufferProcess.sync_revision(other)
       drag = %{press | event_type: :drag, presentation_id: press.presentation_id + 1}
-      target = text_target(state, other, other_version, {0, 4})
+      target = text_target(state, other, other_revision, {0, 4})
       state = Mouse.handle_text_event(state, drag, target)
 
       assert BufferProcess.cursor(buffer) == {0, 1}
@@ -1658,9 +1737,11 @@ defmodule MingaEditor.MouseTest do
     test "a retained text drag cannot edit the previous buffer after its pane is reused" do
       {state, original} = start_mouse_state("alpha beta")
       window = state.workspace.windows.active
-      version = BufferProcess.version(original)
+      revision = BufferProcess.sync_revision(original)
       press = text_event(state, :press)
-      state = Mouse.handle_text_event(state, press, text_target(state, original, version, {0, 1}))
+
+      state =
+        Mouse.handle_text_event(state, press, text_target(state, original, revision, {0, 1}))
 
       replacement = start_test_buffer(state, "other buffer", :retained_capture)
       state = MingaEditor.Handlers.BufferRegistry.add_buffer(state, replacement, context: :open)
@@ -1668,7 +1749,7 @@ defmodule MingaEditor.MouseTest do
       assert state.workspace.buffers.active == replacement
 
       # The index may still resolve the acknowledged old presentation until a new frame arrives.
-      stale = text_target_for_window(window, original, version, {0, 7})
+      stale = text_target_for_window(window, original, revision, {0, 7})
       state = Mouse.handle_text_event(state, %{press | event_type: :drag}, stale)
       assert BufferProcess.cursor(original) == {0, 1}
       assert BufferProcess.cursor(replacement) == {0, 0}
@@ -1677,7 +1758,9 @@ defmodule MingaEditor.MouseTest do
 
       assert ^state = Mouse.handle_text_event(state, press, stale)
 
-      new_target = text_target(state, replacement, BufferProcess.version(replacement), {0, 4})
+      new_target =
+        text_target(state, replacement, BufferProcess.sync_revision(replacement), {0, 4})
+
       state = Mouse.handle_text_event(state, press, new_target)
       assert BufferProcess.cursor(replacement) == {0, 4}
       assert MouseState.click_count(state.workspace.mouse) == 1
@@ -1687,13 +1770,13 @@ defmodule MingaEditor.MouseTest do
       {state, buffer} = start_mouse_state("alpha beta", width: 80)
       state = Movement.execute(state, :split_vertical)
       origin = state.workspace.windows.active
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      state = Mouse.handle_text_event(state, press, text_target(state, buffer, version, {0, 1}))
+      state = Mouse.handle_text_event(state, press, text_target(state, buffer, revision, {0, 1}))
       state = Movement.execute(state, :window_close)
       refute Map.has_key?(state.workspace.windows.map, origin)
 
-      stale = text_target_for_window(origin, buffer, version, {0, 7})
+      stale = text_target_for_window(origin, buffer, revision, {0, 7})
       before = BufferProcess.cursor(buffer)
       state = Mouse.handle_text_event(state, %{press | event_type: :drag}, stale)
       assert BufferProcess.cursor(buffer) == before
@@ -1706,7 +1789,7 @@ defmodule MingaEditor.MouseTest do
       state = Movement.execute(state, :split_vertical)
       origin = state.workspace.windows.active
       press = text_event(state, :press)
-      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 1})
+      target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 1})
       state = Mouse.handle_text_event(state, press, target)
       drag = %{press | event_type: :drag}
 
@@ -1726,17 +1809,17 @@ defmodule MingaEditor.MouseTest do
       state = Movement.execute(state, :split_vertical)
       origin = state.workspace.windows.active
       [other] = Map.keys(state.workspace.windows.map) -- [origin]
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      state = Mouse.handle_text_event(state, press, text_target(state, buffer, version, {0, 1}))
-      other_target = text_target_for_window(other, buffer, version, {0, 7})
+      state = Mouse.handle_text_event(state, press, text_target(state, buffer, revision, {0, 1}))
+      other_target = text_target_for_window(other, buffer, revision, {0, 7})
       state = Mouse.handle_text_event(state, text_event_for_window(other, :drag), other_target)
 
       assert BufferProcess.cursor(buffer) == {0, 1}
       assert state.workspace.editing.mode == :normal
       assert MouseState.dragging?(state.workspace.mouse)
 
-      origin_target = text_target_for_window(origin, buffer, version, {0, 7})
+      origin_target = text_target_for_window(origin, buffer, revision, {0, 7})
       state = Mouse.handle_text_event(state, text_event_for_window(origin, :drag), origin_target)
       assert BufferProcess.cursor(buffer) == {0, 7}
       assert %VisualState{visual_anchor: {0, 1}} = state.workspace.editing.mode_state
@@ -1744,7 +1827,7 @@ defmodule MingaEditor.MouseTest do
 
     test "a stale press cannot arm a following valid press as a double click" do
       {state, buffer} = start_mouse_state("alpha beta")
-      stale_version = BufferProcess.version(buffer)
+      stale_revision = BufferProcess.sync_revision(buffer)
       :ok = BufferProcess.insert_text(buffer, "!")
       press = text_event(state, :press)
 
@@ -1752,18 +1835,18 @@ defmodule MingaEditor.MouseTest do
         Mouse.handle_text_event(
           state,
           press,
-          text_target(state, buffer, stale_version, {0, 1})
+          text_target(state, buffer, stale_revision, {0, 1})
         )
 
       assert MouseState.click_count(state.workspace.mouse) == 0
 
-      current_version = BufferProcess.version(buffer)
+      current_revision = BufferProcess.sync_revision(buffer)
 
       state =
         Mouse.handle_text_event(
           state,
           press,
-          text_target(state, buffer, current_version, {0, 1})
+          text_target(state, buffer, current_revision, {0, 1})
         )
 
       assert state.workspace.editing.mode == :normal
@@ -1771,19 +1854,65 @@ defmodule MingaEditor.MouseTest do
       assert {:active, {0, 1}, _, 1} = MouseState.active_drag(state.workspace.mouse)
     end
 
+    test "double click, triple click, and shift click record exact anchor_source" do
+      {state, buffer} = start_mouse_state("alpha beta\ngamma")
+      {ver, seq} = revision = BufferProcess.sync_revision(buffer)
+
+      double =
+        Mouse.handle_text_event(
+          state,
+          %{text_event(state, :press) | click_count: 2},
+          text_target(state, buffer, revision, {0, 2})
+        )
+
+      assert %VisualState{
+               visual_anchor: {0, 0},
+               visual_type: :char,
+               anchor_source: {^buffer, {_, ^ver, ^seq}}
+             } = double.workspace.editing.mode_state
+
+      triple =
+        Mouse.handle_text_event(
+          state,
+          %{text_event(state, :press) | click_count: 3},
+          text_target(state, buffer, revision, {0, 2})
+        )
+
+      assert %VisualState{
+               visual_anchor: {0, 0},
+               visual_type: :line,
+               anchor_source: {^buffer, {_, ^ver, ^seq}}
+             } = triple.workspace.editing.mode_state
+
+      :ok = BufferProcess.move_to(buffer, {0, 2})
+
+      shifted =
+        Mouse.handle_text_event(
+          state,
+          %{text_event(state, :press) | mods: 0x01},
+          text_target(state, buffer, revision, {1, 2})
+        )
+
+      assert %VisualState{
+               visual_anchor: {0, 2},
+               visual_type: :char,
+               anchor_source: {^buffer, {_, ^ver, ^seq}}
+             } = shifted.workspace.editing.mode_state
+    end
+
     test "rapid clicks at the same retained row offset in different panes stay single clicks" do
       {state, buffer} = start_mouse_state("alpha beta")
       state = Movement.execute(state, :split_vertical)
       first_window = state.workspace.windows.active
       second_window = Enum.find(Map.keys(state.workspace.windows.map), &(&1 != first_window))
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
 
       first_event = text_event_for_window(first_window, :press)
-      first_target = text_target_for_window(first_window, buffer, version, {0, 2})
+      first_target = text_target_for_window(first_window, buffer, revision, {0, 2})
       state = Mouse.handle_text_event(state, first_event, first_target)
 
       second_event = text_event_for_window(second_window, :press)
-      second_target = text_target_for_window(second_window, buffer, version, {0, 2})
+      second_target = text_target_for_window(second_window, buffer, revision, {0, 2})
       state = Mouse.handle_text_event(state, second_event, second_target)
 
       assert state.workspace.editing.mode == :normal
@@ -1792,9 +1921,9 @@ defmodule MingaEditor.MouseTest do
 
     test "a stale release still terminates the drag gesture" do
       {state, buffer} = start_mouse_state("alpha\nbeta")
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      target = text_target(state, buffer, version, {0, 2})
+      target = text_target(state, buffer, revision, {0, 2})
       state = Mouse.handle_text_event(state, press, target)
       assert MouseState.dragging?(state.workspace.mouse)
 
@@ -1808,9 +1937,9 @@ defmodule MingaEditor.MouseTest do
     test "Shift keeps the existing cursor as the semantic selection anchor" do
       {state, buffer} = start_mouse_state("alpha\nbeta")
       :ok = BufferProcess.move_to(buffer, {0, 2})
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       event = %{text_event(state, :press) | mods: 0x01}
-      target = text_target(state, buffer, version, {1, 3})
+      target = text_target(state, buffer, revision, {1, 3})
 
       state = Mouse.handle_text_event(state, event, target)
 
@@ -1834,7 +1963,7 @@ defmodule MingaEditor.MouseTest do
             else: state
 
         target =
-          text_target_for_window(destination, buffer, BufferProcess.version(buffer), {1, 4})
+          text_target_for_window(destination, buffer, BufferProcess.sync_revision(buffer), {1, 4})
 
         event = %{text_event_for_window(destination, :press) | mods: 0x01}
         selected = Mouse.handle_text_event(state, event, target)
@@ -1848,7 +1977,7 @@ defmodule MingaEditor.MouseTest do
       {state, buffer} = start_mouse_state("abcdef")
       state = set_visual_selection(state, buffer, {0, 1}, {0, 3}, :char)
       event = %{text_event(state, :press) | mods: 0x01}
-      target = text_target(state, buffer, BufferProcess.version(buffer), {0, 5})
+      target = text_target(state, buffer, BufferProcess.sync_revision(buffer), {0, 5})
       selected = Mouse.handle_text_event(state, event, target)
       MingaEditor.KeyDispatch.handle_key(selected, ?d, 0)
       assert BufferProcess.content(buffer) == "a"
@@ -1860,7 +1989,10 @@ defmodule MingaEditor.MouseTest do
       state = Movement.execute(state, :split_vertical)
       [destination] = Map.keys(state.workspace.windows.map) -- [state.workspace.windows.active]
       state = set_visual_selection(state, buffer, {0, 0}, {0, 5}, :char)
-      target = text_target_for_window(destination, buffer, BufferProcess.version(buffer), {0, 2})
+
+      target =
+        text_target_for_window(destination, buffer, BufferProcess.sync_revision(buffer), {0, 2})
+
       event = %{text_event_for_window(destination, :press) | button: :right}
       focused = Mouse.handle_text_event(state, event, target)
       assert focused.workspace.windows.active == destination
@@ -1870,9 +2002,9 @@ defmodule MingaEditor.MouseTest do
     test "right press inside the semantic visual selection preserves it" do
       {state, buffer} = start_mouse_state("alpha beta")
       state = set_visual_selection(state, buffer, {0, 0}, {0, 8}, :char)
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       event = %{text_event(state, :press) | button: :right}
-      target = text_target(state, buffer, version, {0, 3})
+      target = text_target(state, buffer, revision, {0, 3})
 
       state = Mouse.handle_text_event(state, event, target)
 
@@ -1882,14 +2014,14 @@ defmodule MingaEditor.MouseTest do
 
     test "drag edge intent scrolls the originating window and extends from the original anchor" do
       {state, buffer} = start_mouse_state(lines(0..99), width: 40, height: 20)
-      version = BufferProcess.version(buffer)
+      revision = BufferProcess.sync_revision(buffer)
       press = text_event(state, :press)
-      origin = text_target(state, buffer, version, {0, 0})
+      origin = text_target(state, buffer, revision, {0, 0})
       state = Mouse.handle_text_event(state, press, origin)
       win_id = state.workspace.windows.active
 
       drag = %{press | event_type: :drag, scroll_y: 1}
-      destination = text_target(state, buffer, version, {4, 2})
+      destination = text_target(state, buffer, revision, {4, 2})
       state = Mouse.handle_text_event(state, drag, destination)
 
       assert window_viewport(state, win_id).top == 1
@@ -1917,14 +2049,15 @@ defmodule MingaEditor.MouseTest do
     })
   end
 
-  defp text_target(state, buffer, version, position),
-    do: text_target_for_window(state.workspace.windows.active, buffer, version, position)
+  defp text_target(state, buffer, revision, position),
+    do: text_target_for_window(state.workspace.windows.active, buffer, revision, position)
 
-  defp text_target_for_window(window_id, buffer, version, {line, byte}) do
+  defp text_target_for_window(window_id, buffer, {version, sequence}, {line, byte}) do
     TextTarget.new(%{
       window_id: window_id,
       buffer: buffer,
       source_version: version,
+      source_sequence: sequence,
       line: line,
       byte: byte
     })
