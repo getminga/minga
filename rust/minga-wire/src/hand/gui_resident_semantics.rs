@@ -247,13 +247,8 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiResidentSemantics, ErrorKind
         cursor.pos -= 1;
         return Err(ErrorKind::UnknownEnumValue);
     }
-    let mode = match cursor.read_u8() {
-        Ok(0) => ResidentMode::Keyframe,
-        Ok(1) => ResidentMode::Delta,
-        Ok(_) => {
-            cursor.pos -= 1;
-            return Err(ErrorKind::UnknownEnumValue);
-        }
+    let mode = match read_mode(cursor) {
+        Ok(v) => v,
         Err(e) => return Err(e),
     };
     let window_id = match cursor.read_u16() {
@@ -288,16 +283,10 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiResidentSemantics, ErrorKind
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    let flags = match cursor.read_u8() {
+    let flags = match read_flags(cursor) {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    if (flags & DIAGNOSTICS_REPLACE != 0 && flags & DIAGNOSTICS_REPLACE_RANGES != 0)
-        || (flags & ANNOTATIONS_REPLACE != 0 && flags & ANNOTATIONS_REPLACE_RANGES != 0)
-    {
-        cursor.pos -= 1;
-        return Err(ErrorKind::UnknownEnumValue);
-    }
     let cursor_row = match cursor.read_u32() {
         Ok(v) => v,
         Err(e) => return Err(e),
@@ -365,6 +354,34 @@ pub fn decode(cursor: &mut Cursor<'_>) -> Result<GuiResidentSemantics, ErrorKind
         diagnostics,
         annotations,
     })
+}
+
+// Reads and validates `mode` in its own helper so the two valid variants do not duplicate the rest of `decode` in Aeneas.
+fn read_mode(cursor: &mut Cursor<'_>) -> Result<ResidentMode, ErrorKind> {
+    match cursor.read_u8() {
+        Ok(0) => Ok(ResidentMode::Keyframe),
+        Ok(1) => Ok(ResidentMode::Delta),
+        Ok(_) => {
+            cursor.pos -= 1;
+            Err(ErrorKind::UnknownEnumValue)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// Reads and validates `flags` in its own helper so mutually exclusive bit checks do not branch-duplicate `decode` in Aeneas.
+fn read_flags(cursor: &mut Cursor<'_>) -> Result<u8, ErrorKind> {
+    let flags = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    if (flags & DIAGNOSTICS_REPLACE != 0 && flags & DIAGNOSTICS_REPLACE_RANGES != 0)
+        || (flags & ANNOTATIONS_REPLACE != 0 && flags & ANNOTATIONS_REPLACE_RANGES != 0)
+    {
+        cursor.pos -= 1;
+        return Err(ErrorKind::UnknownEnumValue);
+    }
+    Ok(flags)
 }
 
 // The cursorline, when `flags` says the command carries one.
