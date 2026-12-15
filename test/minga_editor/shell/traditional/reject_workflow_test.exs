@@ -499,7 +499,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
         start_supervised!(
           {AgentSession,
            workdir: ctx.dir,
-           provider: Minga.Test.SessionMockProvider,
+           provider: Minga.Test.SessionSlowMockProvider,
            persist?: false,
            hooks_enabled?: false,
            session_start_hook_enabled?: false,
@@ -508,7 +508,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
           restart: :temporary
         )
 
-      assert :ok = AgentSession.continue(session)
+      assert :ok = AgentSession.send_prompt(session, "work")
       task_id = AgentSession.session_id(session)
       snapshot = AgentSession.editor_snapshot(session)
       assert {^task_id, _req_id} = snapshot.stop_target
@@ -545,7 +545,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
         start_supervised!(
           {AgentSession,
            workdir: ctx.dir,
-           provider: Minga.Test.SessionMockProvider,
+           provider: Minga.Test.SessionSlowMockProvider,
            persist?: false,
            hooks_enabled?: false,
            session_start_hook_enabled?: false,
@@ -554,7 +554,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
           restart: :temporary
         )
 
-      assert :ok = AgentSession.continue(session)
+      assert :ok = AgentSession.send_prompt(session, "work")
       task_id = AgentSession.session_id(session)
       {path, buffer} = file_buffer(ctx, "clean-unobserved.txt", "a\n")
       minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)

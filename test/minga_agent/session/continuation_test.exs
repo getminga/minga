@@ -924,19 +924,20 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert {:error, :request_active} = Continuation.branch_at(assessing, "saved", 2)
 
     interrupted = Continuation.interrupt_request(assessing)
+    assert interrupted.dispatch == nil
 
-    assert {:ok, branched} =
+    assert {:error, :request_active} =
              Continuation.branch_at(%{interrupted | dispatch: assessing.dispatch}, "saved", 2)
 
     assert {:error, :request_active} = Continuation.branch_at(assessing, "saved", 2)
     assert {:error, :request_active} = Continuation.switch_branch(assessing, "saved")
 
     {:ok, idle2} = Continuation.cancel(assessing)
-    assert {:ok, _branched_idle} = Continuation.branch_at(idle2, "saved", 2)
+    assert {:ok, branched} = Continuation.branch_at(idle2, "saved", 2)
     assert branched.dispatch == nil
     assert branched.active_request == nil
     assert branched.tool_checkpoint == nil
-    assert branched.branch_messages["saved"].revision == interrupted.revision
+    assert branched.branch_messages["saved"].revision == idle2.revision
 
     stale_dispatch_only = %{branched | dispatch: {self(), elem(assessing.dispatch, 1)}}
     assert {:error, :request_active} = Continuation.branch_at(stale_dispatch_only, "saved2", 2)
@@ -958,8 +959,10 @@ defmodule MingaAgent.Session.ContinuationTest do
         5
       )
 
-    assert {:ok, switched} =
+    assert {:error, :request_active} =
              Continuation.switch_branch(%{done3 | dispatch: assessing_branch.dispatch}, "saved")
+
+    assert {:ok, switched} = Continuation.switch_branch(done3, "saved")
 
     assert switched.dispatch == nil
     assert switched.active_request == nil
@@ -1115,7 +1118,11 @@ defmodule MingaAgent.Session.ContinuationTest do
              Continuation.seed_messages(done1, [Context.user("dup")], 2)
 
     {:ok, req2, active2} = Continuation.begin_request(done1, "r2", 3, "second")
-    assert {:error, :invalid_continuation_boundaries} = Continuation.complete_external(active2, 2)
+    assert {:error, :request_active} = Continuation.complete_external(active2, 2)
+    quiescent2 = Continuation.interrupt_request(active2)
+
+    assert {:error, :invalid_continuation_boundaries} =
+             Continuation.complete_external(quiescent2, 3)
 
     dup_boundaries = [
       %{transcript_id: 2, message_count: 2, revision: 1, epoch_id: :unknown},
@@ -1138,14 +1145,21 @@ defmodule MingaAgent.Session.ContinuationTest do
 
     assistant = Context.assistant("", tool_calls: [ToolCall.new("c1", "shell", "{}")])
 
+    admitted2 = SessionCase.admit_continuation_dispatch(active2, req2.request_id)
+
     {:ok, _id, cp} =
-      Continuation.checkpoint_tool_group(active2, req2.request_id, req2.messages ++ [assistant], [
-        %{tool_call_id: "c1", name: "shell", arguments: %{}}
-      ])
+      Continuation.checkpoint_tool_group(
+        admitted2,
+        req2.request_id,
+        req2.messages ++ [assistant],
+        [
+          %{tool_call_id: "c1", name: "shell", arguments: %{}}
+        ]
+      )
 
     interrupted = Continuation.interrupt_request(cp)
-    assert interrupted.active_request == req2
-    assert interrupted.revision == req2.conversation_revision + 1
+    assert interrupted.active_request == admitted2.active_request
+    assert interrupted.revision == admitted2.active_request.conversation_revision + 1
     assert Continuation.interrupted_checkpoint?(interrupted)
     assert Continuation.interrupt_request(interrupted) == interrupted
 
@@ -1982,6 +1996,131 @@ defmodule MingaAgent.Session.ContinuationTest do
 
     stale_dispatch = %{done | dispatch: dispatched.dispatch}
     assert {:error, :dispatch_active} = Continuation.complete_external(stale_dispatch, 7)
+  end
+
+  test "two successive tool groups in one request cleanly replace an all-completed checkpoint and reconcile only the newer group" do
+    {:ok, request, started} =
+      Continuation.begin_request(Continuation.new(), "req-two-groups", 1, "inspect")
+
+    args1 = %{"command" => "pwd"}
+    calls1 = [%{tool_call_id: "g1", name: "shell", arguments: args1}]
+
+    assistant1 =
+      Context.assistant("",
+        tool_calls: [ToolCall.new("g1", "shell", JSON.encode!(args1))]
+      )
+
+    {:ok, cp1_id, cp1} =
+      Continuation.checkpoint_tool_group(
+        SessionCase.admit_continuation_dispatch(started, request.request_id),
+        request.request_id,
+        request.messages ++ [assistant1],
+        calls1,
+        min_tail_id: 2
+      )
+
+    # An unresolved checkpoint cannot dispatch or be replaced by a second tool group yet.
+    assert {:error, :unresolved_tool_checkpoint} =
+             Continuation.begin_dispatch(
+               cp1,
+               request.request_id,
+               {:checkpoint, cp1_id},
+               [],
+               nil,
+               self()
+             )
+
+    {:ok, cp1} =
+      Continuation.admit_tool_effect(cp1, request.request_id, cp1_id, "g1", "shell", args1)
+
+    result1 =
+      Context.tool_result_message("shell", "g1", "/tmp", %{
+        tool_outcome: :complete,
+        is_error: false
+      })
+
+    {:ok, cp1} =
+      Continuation.complete_tool_effect(cp1, request.request_id, cp1_id, "g1", result1)
+
+    steering = [Context.user("also check README")]
+
+    {:ok, dispatch2, dispatched_messages, cp1_frozen} =
+      Continuation.begin_dispatch(
+        cp1,
+        request.request_id,
+        {:checkpoint, cp1_id},
+        steering,
+        nil,
+        self()
+      )
+
+    assert dispatched_messages == request.messages ++ [assistant1, result1] ++ steering
+    assert cp1_frozen.tool_checkpoint.version == 2
+
+    selection = ModelSelectionFixture.selection(model_provider: "test")
+    limits = selection.policy.limits
+
+    evidence =
+      MingaAgent.ModelSelection.Policy.RequestCapacity.assess(
+        limits,
+        {:provider_count, 1},
+        {:encoded, 16},
+        100_000
+      )
+
+    {:ok, cp1_admitted} =
+      Continuation.assess_dispatch(
+        cp1_frozen,
+        dispatch2,
+        :crypto.hash(:sha256, "group-2"),
+        evidence
+      )
+
+    args2 = %{"path" => "README.md"}
+    calls2 = [%{tool_call_id: "g2", name: "read_file", arguments: args2}]
+
+    assistant2 =
+      Context.assistant("",
+        tool_calls: [ToolCall.new("g2", "read_file", JSON.encode!(args2))]
+      )
+
+    # Reusing group 1's tool_call_id in group 2 is rejected cleanly.
+    assert {:error, :reused_tool_call_id} =
+             Continuation.checkpoint_tool_group(
+               cp1_admitted,
+               request.request_id,
+               dispatched_messages ++ [assistant2],
+               [%{tool_call_id: "g1", name: "read_file", arguments: args2}],
+               min_tail_id: 3
+             )
+
+    {:ok, cp2_id, cp2} =
+      Continuation.checkpoint_tool_group(
+        cp1_admitted,
+        request.request_id,
+        dispatched_messages ++ [assistant2],
+        calls2,
+        min_tail_id: 3
+      )
+
+    assert cp2_id != cp1_id
+    assert cp2.tool_checkpoint.version == 1
+    assert cp2.tool_checkpoint.tail > cp1.tool_checkpoint.tail
+    assert cp2.next_boundary_id > cp2.tool_checkpoint.tail
+    assert cp2.dispatch == nil
+    refute Map.has_key?(cp2.tool_checkpoint, :steering)
+
+    interrupted = Continuation.interrupt_request(cp2)
+
+    {reconciled, [%{tool_call_id: "g2", status: :not_executed}]} =
+      Continuation.reconcile_interrupted(interrupted, cp2.tool_checkpoint.tail)
+
+    assert reconciled.active_request == nil
+    assert reconciled.tool_checkpoint == nil
+    assert length(reconciled.messages) == length(dispatched_messages) + 2
+
+    encoded = ContinuationCodec.encode(reconciled)
+    assert {:ok, ^reconciled} = ContinuationCodec.decode(encoded)
   end
 
   @spec retained_text_output(String.t(), binary()) :: Output.t()

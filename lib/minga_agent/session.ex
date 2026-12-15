@@ -6626,9 +6626,7 @@ defmodule MingaAgent.Session do
       |> abort_provider()
       |> abort_active_tools(source_execution, false, cause)
       |> cancel_provider_request()
-      |> reconcile_interrupted_checkpoint(cause)
-      |> clear_blocked_stopped_request()
-      |> append_system_message(interruption_notice(cause), :info)
+      |> reconcile_checkpoint_and_notice(cause)
       |> notify_messages_changed()
 
     final_execution = blocked_checkpoint_execution(state, execution)
@@ -7044,8 +7042,12 @@ defmodule MingaAgent.Session do
     transcript =
       Enum.reduce(TurnExecution.active_tools(state.turn_execution), state.transcript, fn
         {id, _name}, transcript ->
-          Transcript.update_tool_call(transcript, id, fn tool ->
-            ToolCall.error(tool, indeterminate_tool_text(tool.result), tool.output)
+          Transcript.update_tool_call(transcript, id, fn
+            %ToolCall{status: :running} = tool ->
+              ToolCall.error(tool, indeterminate_tool_text(tool.result), tool.output)
+
+            settled ->
+              settled
           end)
       end)
 
@@ -7102,12 +7104,10 @@ defmodule MingaAgent.Session do
   end
 
   @spec reconcile_after_interruption(state()) :: state()
-  defp reconcile_after_interruption(%{continuation: %Continuation{tool_checkpoint: nil}} = state) do
-    %{state | continuation: Continuation.interrupt_request(state.continuation)}
-  end
-
   defp reconcile_after_interruption(state) do
-    reconcile_interrupted_checkpoint(state)
+    state
+    |> cancel_provider_request()
+    |> reconcile_interrupted_checkpoint()
   end
 
   @spec freeze_checklist(state(), pos_integer()) :: state()
@@ -7141,33 +7141,52 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec reconcile_interrupted_checkpoint(state(), interruption()) :: state()
-  defp reconcile_interrupted_checkpoint(state, cause \\ :aborted)
+  @spec reconcile_checkpoint_and_notice(state(), interruption()) :: state()
+  defp reconcile_checkpoint_and_notice(state, cause) do
+    {state, appended_stop_notice?} = reconcile_interrupted_checkpoint_with_status(state, cause)
 
-  defp reconcile_interrupted_checkpoint(
+    state = clear_blocked_stopped_request(state)
+
+    if appended_stop_notice?,
+      do: state,
+      else: append_system_message(state, interruption_notice(cause), :info)
+  end
+
+  @spec reconcile_interrupted_checkpoint(state(), interruption()) :: state()
+  defp reconcile_interrupted_checkpoint(state, cause \\ :aborted) do
+    {next, _appended_stop_notice?} = reconcile_interrupted_checkpoint_with_status(state, cause)
+    next
+  end
+
+  @spec reconcile_interrupted_checkpoint_with_status(state(), interruption()) ::
+          {state(), boolean()}
+  defp reconcile_interrupted_checkpoint_with_status(
          %{continuation: %Continuation{tool_checkpoint: nil}} = state,
          _cause
        ),
-       do: state
+       do: {state, false}
 
-  defp reconcile_interrupted_checkpoint(state, cause) do
+  defp reconcile_interrupted_checkpoint_with_status(state, cause) do
     state = interrupt_live_effects(state, cause)
 
     if Enum.any?(state.tool_authority.invocations, fn {_key, entry} ->
          not is_nil(entry.failure)
        end) do
-      state
+      {state, false}
     else
       case reconciliation_outputs(state) do
         {:ok, outputs} ->
           finish_interrupted_checkpoint_reconciliation(state, outputs, cause)
 
         {:error, reason} ->
-          state
-          |> append_error_message_once(
-            "Interrupted effect reconciliation could not inspect retained delivery state. The durable checkpoint was preserved; reload the session to retry safely."
-          )
-          |> broadcast({:error, "Effect reconciliation failed: #{inspect(reason)}"})
+          failed =
+            state
+            |> append_error_message_once(
+              "Interrupted effect reconciliation could not inspect retained delivery state. The durable checkpoint was preserved; reload the session to retry safely."
+            )
+            |> broadcast({:error, "Effect reconciliation failed: #{inspect(reason)}"})
+
+          {failed, false}
       end
     end
   end
@@ -7176,55 +7195,107 @@ defmodule MingaAgent.Session do
           state(),
           %{optional(String.t()) => Output.t()},
           interruption()
-        ) :: state()
+        ) :: {state(), boolean()}
   defp finish_interrupted_checkpoint_reconciliation(state, outputs, cause) do
-    {transcript_id, state} = allocate_boundary_id(state)
+    {candidate, entry_exists?} =
+      build_reconciled_checkpoint_candidate(state, outputs, cause, fn
+        indeterminate_count, not_executed_count ->
+          live_reconciliation_notice(cause, indeterminate_count, not_executed_count)
+      end)
 
-    {continuation, reconciliation} =
-      Continuation.reconcile_interrupted(
-        state.continuation,
-        transcript_id,
-        outputs
-      )
+    case commit_effect_snapshot(state, candidate) do
+      {:ok, committed} ->
+        {committed, cause == :stopped and not entry_exists?}
+
+      {:error, reason} ->
+        failed =
+          state
+          |> append_error_message_once(
+            "Interrupted effect reconciliation could not be saved. Further model execution is blocked; reload the session to retry safely."
+          )
+          |> broadcast({:error, "Effect reconciliation save failed: #{inspect(reason)}"})
+
+        {failed, false}
+    end
+  end
+
+  @spec build_reconciled_checkpoint_candidate(
+          state(),
+          %{optional(String.t()) => Output.t()},
+          interruption(),
+          (non_neg_integer(), non_neg_integer() -> {String.t(), Message.system_level()} | nil)
+        ) :: {state(), boolean()}
+  defp build_reconciled_checkpoint_candidate(state, outputs, cause, notice_builder) do
+    floor_id = Continuation.next_boundary_floor(state.continuation)
+
+    staged = Map.update!(state, :transcript, &Transcript.advance_next_id(&1, floor_id))
+
+    {_results, reconciliation} =
+      prepared = Continuation.prepare_reconciliation(staged.continuation, outputs)
+
+    staged = reconcile_transcript_tool_calls(staged, reconciliation, cause)
+
+    last_id = last_non_usage_transcript_id(staged.transcript)
+    entry_exists? = is_integer(last_id) and last_id >= floor_id
+    transcript_id = if entry_exists?, do: last_id, else: max(floor_id, staged.transcript.next_id)
+
+    {continuation, _entries} =
+      Continuation.finish_reconciliation(staged.continuation, prepared, transcript_id)
 
     indeterminate_count = Enum.count(reconciliation, &(&1.status == :indeterminate))
     not_executed_count = Enum.count(reconciliation, &(&1.status == :not_executed))
 
+    notice =
+      case {notice_builder.(indeterminate_count, not_executed_count), entry_exists?} do
+        {nil, false} when cause == :stopped -> {interruption_notice(:stopped), :info}
+        {built, _exists?} -> built
+      end
+
     candidate =
-      state
-      |> reconcile_transcript_tool_calls(reconciliation, cause)
+      staged
       |> Map.put(:continuation, continuation)
-      |> Map.update!(:transcript, &Transcript.advance_next_id(&1, continuation.next_boundary_id))
       |> freeze_checklist(transcript_id)
-      |> report_reconciliation(cause, indeterminate_count, not_executed_count)
+      |> attach_reconciliation_notice(notice, entry_exists?, continuation.next_boundary_id)
 
-    case commit_effect_snapshot(state, candidate) do
-      {:ok, committed} ->
-        committed
-
-      {:error, reason} ->
-        state
-        |> append_error_message_once(
-          "Interrupted effect reconciliation could not be saved. Further model execution is blocked; reload the session to retry safely."
-        )
-        |> broadcast({:error, "Effect reconciliation save failed: #{inspect(reason)}"})
-    end
+    {candidate, entry_exists?}
   end
 
-  # The user already sees "Stopped" and each stopped step; the counts are for an
-  # interruption the user did not ask for.
-  @spec report_reconciliation(state(), interruption(), non_neg_integer(), non_neg_integer()) ::
-          state()
-  defp report_reconciliation(state, :stopped, _indeterminate, _not_executed), do: state
+  @spec attach_reconciliation_notice(
+          state(),
+          {String.t(), Message.system_level()} | nil,
+          boolean(),
+          pos_integer()
+        ) :: state()
+  defp attach_reconciliation_notice(state, nil, _entry_exists?, next_boundary_id) do
+    Map.update!(state, :transcript, &Transcript.advance_next_id(&1, next_boundary_id))
+  end
 
-  defp report_reconciliation(state, :aborted, indeterminate_count, not_executed_count) do
-    append_system_message(
-      state,
+  defp attach_reconciliation_notice(state, {text, level}, true, next_boundary_id) do
+    state
+    |> Map.update!(:transcript, &Transcript.advance_next_id(&1, next_boundary_id))
+    |> append_system_message(text, level)
+  end
+
+  defp attach_reconciliation_notice(state, {text, level}, false, next_boundary_id) do
+    state
+    |> append_system_message(text, level)
+    |> Map.update!(:transcript, &Transcript.advance_next_id(&1, next_boundary_id))
+  end
+
+  @spec live_reconciliation_notice(
+          interruption(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: {String.t(), Message.system_level()} | nil
+  defp live_reconciliation_notice(:stopped, _indeterminate, _not_executed), do: nil
+
+  defp live_reconciliation_notice(:aborted, indeterminate_count, not_executed_count) do
+    {
       "Interrupted tool-call group reconciled without replay: " <>
         "#{indeterminate_count} admitted call(s) are indeterminate and " <>
         "#{not_executed_count} unadmitted call(s) were not executed.",
       if(indeterminate_count == 0, do: :info, else: :error)
-    )
+    }
   end
 
   @spec reconcile_transcript_tool_calls(state(), [map()], interruption()) :: state()
@@ -7234,13 +7305,20 @@ defmodule MingaAgent.Session do
          cause
        ) do
     transcript =
-      Enum.reduce(reconciliation, state.transcript, fn result, transcript ->
+      checkpoint.calls
+      |> Enum.zip(reconciliation)
+      |> Enum.reduce(state.transcript, fn {call, result}, transcript ->
         identity = {checkpoint.request_id, checkpoint.checkpoint_id, result.tool_call_id}
 
-        Transcript.update_checkpoint_tool_call(transcript, identity, fn tool_call ->
-          {:tool_call, reconciled} = reconcile_transcript_tool_call(tool_call, result)
-          keep_stopped(reconciled, tool_call, cause)
-        end)
+        Transcript.upsert_checkpoint_tool_call(
+          transcript,
+          identity,
+          fn tool_call ->
+            {:tool_call, reconciled} = reconcile_transcript_tool_call(tool_call, result)
+            keep_stopped(reconciled, tool_call, cause)
+          end,
+          fn -> ToolCall.new(call.tool_call_id, call.name, call.arguments, identity) end
+        )
       end)
 
     %{state | transcript: transcript}
@@ -15868,34 +15946,17 @@ defmodule MingaAgent.Session do
   defp reconcile_loaded_checkpoint(state) do
     case reconciliation_outputs(state) do
       {:ok, outputs} ->
-        {transcript_id, state} = allocate_boundary_id(state)
+        {candidate, _entry_exists?} =
+          build_reconciled_checkpoint_candidate(state, outputs, :aborted, fn
+            indeterminate_count, not_executed_count ->
+              message =
+                "Recovered an interrupted provider tool-call group without replaying any call. " <>
+                  "#{indeterminate_count} admitted call(s) now have an explicit indeterminate result; " <>
+                  "#{not_executed_count} unadmitted call(s) are marked not executed. " <>
+                  "The exact provider continuation was preserved for the next request."
 
-        {continuation, reconciliation} =
-          Continuation.reconcile_interrupted(
-            state.continuation,
-            transcript_id,
-            outputs
-          )
-
-        indeterminate_count = Enum.count(reconciliation, &(&1.status == :indeterminate))
-        not_executed_count = Enum.count(reconciliation, &(&1.status == :not_executed))
-
-        message =
-          "Recovered an interrupted provider tool-call group without replaying any call. " <>
-            "#{indeterminate_count} admitted call(s) now have an explicit indeterminate result; " <>
-            "#{not_executed_count} unadmitted call(s) are marked not executed. " <>
-            "The exact provider continuation was preserved for the next request."
-
-        candidate =
-          state
-          |> reconcile_transcript_tool_calls(reconciliation, :aborted)
-          |> Map.put(:continuation, continuation)
-          |> Map.update!(
-            :transcript,
-            &Transcript.advance_next_id(&1, continuation.next_boundary_id)
-          )
-          |> freeze_checklist(transcript_id)
-          |> append_system_message(message, if(indeterminate_count == 0, do: :info, else: :error))
+              {message, if(indeterminate_count == 0, do: :info, else: :error)}
+          end)
 
         case commit_loaded_checkpoint_snapshot(state, candidate) do
           {:ok, committed} -> {:ok, committed, true}

@@ -803,6 +803,7 @@ defmodule MingaAgent.Session.Continuation do
 
   def branch_at(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _branch_name, _transcript_id),
     do: {:error, :request_active}
+
   def branch_at(%__MODULE__{} = continuation, branch_name, transcript_id)
       when is_binary(branch_name) and is_integer(transcript_id) and transcript_id > 0 do
     branch_snapshot = %{
@@ -857,6 +858,7 @@ defmodule MingaAgent.Session.Continuation do
 
   def switch_branch(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _branch_name),
     do: {:error, :request_active}
+
   def switch_branch(%__MODULE__{} = continuation, branch_name) when is_binary(branch_name) do
     case Map.fetch(continuation.branch_messages, branch_name) do
       {:ok, %{messages: messages, boundaries: boundaries} = snapshot} ->
@@ -905,6 +907,7 @@ defmodule MingaAgent.Session.Continuation do
 
   def replace_messages(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _messages),
     do: {:error, :stale_dispatch}
+
   def replace_messages(%__MODULE__{} = continuation, messages) when is_list(messages) do
     with :ok <- validate_messages(messages) do
       revision = continuation.revision + 1
@@ -1777,11 +1780,26 @@ defmodule MingaAgent.Session.Continuation do
       do: {continuation, []}
 
   def reconcile_interrupted(
-        %__MODULE__{active_request: %Request{}, tool_checkpoint: checkpoint} = continuation,
+        %__MODULE__{active_request: %Request{}, tool_checkpoint: %{}} = continuation,
         transcript_id,
         outputs
       )
       when is_integer(transcript_id) and transcript_id > 0 and is_map(outputs) do
+    prepared = prepare_reconciliation(continuation, outputs)
+    finish_reconciliation(continuation, prepared, transcript_id)
+  end
+
+  @doc "Builds deterministic per-call reconciliation messages without settling the continuation yet."
+  @spec prepare_reconciliation(t(), %{optional(String.t()) => term()}) ::
+          {[Message.t()], [map()]}
+  def prepare_reconciliation(%__MODULE__{tool_checkpoint: nil}, outputs) when is_map(outputs),
+    do: {[], []}
+
+  def prepare_reconciliation(
+        %__MODULE__{tool_checkpoint: checkpoint},
+        outputs
+      )
+      when is_map(outputs) do
     {result_messages, reversed_reconciliation} =
       Enum.map_reduce(checkpoint.calls, [], fn call, statuses ->
         {message, status} = reconciliation_result(call, Map.get(outputs, call.tool_call_id))
@@ -1800,7 +1818,25 @@ defmodule MingaAgent.Session.Continuation do
         {message, [reconciliation | statuses]}
       end)
 
-    reconciliation = Enum.reverse(reversed_reconciliation)
+    {result_messages, Enum.reverse(reversed_reconciliation)}
+  end
+
+  @doc "Applies prepared reconciliation outcomes at `transcript_id`, clearing request and checkpoint atomically."
+  @spec finish_reconciliation(t(), {[Message.t()], [map()]}, pos_integer()) :: {t(), [map()]}
+  def finish_reconciliation(
+        %__MODULE__{tool_checkpoint: nil} = continuation,
+        {_result_messages, _reconciliation},
+        _transcript_id
+      ),
+      do: {continuation, []}
+
+  def finish_reconciliation(
+        %__MODULE__{active_request: %Request{}, tool_checkpoint: checkpoint} = continuation,
+        {result_messages, reconciliation},
+        transcript_id
+      )
+      when is_integer(transcript_id) and transcript_id > 0 and is_list(result_messages) and
+             is_list(reconciliation) do
     revision = continuation.revision + 1
     inputs = frozen_inputs(checkpoint)
     floor_id = max(checkpoint.tail, max_recorded_boundary_id(continuation) + 1)

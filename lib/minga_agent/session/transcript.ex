@@ -504,18 +504,73 @@ defmodule MingaAgent.Session.Transcript do
           (ToolCall.t() -> ToolCall.t())
         ) ::
           t()
-  def update_checkpoint_tool_call(%__MODULE__{} = transcript, {_, _, id} = key, update) do
+  def update_checkpoint_tool_call(%__MODULE__{} = transcript, {_, _, _id} = key, update)
+      when is_function(update, 1) do
+    apply_checkpoint_tool_update(transcript, key, update, nil)
+  end
+
+  @doc """
+  Revises the unique invocation from a checkpoint, or appends a newly
+  initialized entry when no matching occurrence exists yet.
+  """
+  @spec upsert_checkpoint_tool_call(
+          t(),
+          MingaAgent.Tool.Invocation.key(),
+          (ToolCall.t() -> ToolCall.t()),
+          (-> ToolCall.t())
+        ) :: t()
+  def upsert_checkpoint_tool_call(%__MODULE__{} = transcript, {_, _, _id} = key, update, init)
+      when is_function(update, 1) and is_function(init, 0) do
+    apply_checkpoint_tool_update(transcript, key, update, init)
+  end
+
+  @spec apply_checkpoint_tool_update(
+          t(),
+          MingaAgent.Tool.Invocation.key(),
+          (ToolCall.t() -> ToolCall.t()),
+          (-> ToolCall.t()) | nil
+        ) :: t()
+  defp apply_checkpoint_tool_update(transcript, {_, _, id} = key, update, init) do
     case Active.tool_ordinals(transcript.active, key) do
       [ordinal] ->
         update_at(transcript, ordinal, fn {:tool_call, tool} -> {:tool_call, update.(tool)} end)
 
       [] ->
-        update_tool_call(transcript, id, fn
-          %ToolCall{invocation_key: nil} = legacy -> update.(legacy)
-          keyed -> keyed
-        end)
+        fallback_checkpoint_tool_update(transcript, id, update, init)
 
       _ambiguous ->
+        transcript
+    end
+  end
+
+  @spec fallback_checkpoint_tool_update(
+          t(),
+          String.t(),
+          (ToolCall.t() -> ToolCall.t()),
+          (-> ToolCall.t()) | nil
+        ) :: t()
+  defp fallback_checkpoint_tool_update(transcript, id, update, init) do
+    case Active.latest_tool_ordinal(transcript.active, id) do
+      nil when is_function(init, 0) ->
+        append(transcript, {:tool_call, update.(init.())})
+
+      nil ->
+        transcript
+
+      ordinal ->
+        update_unkeyed_or_materialize(transcript, ordinal, update, init)
+    end
+  end
+
+  defp update_unkeyed_or_materialize(transcript, ordinal, update, init) do
+    case Active.at(transcript.active, ordinal).message do
+      {:tool_call, %ToolCall{invocation_key: nil} = legacy} ->
+        update_at(transcript, ordinal, fn {:tool_call, _} -> {:tool_call, update.(legacy)} end)
+
+      _other when is_function(init, 0) ->
+        append(transcript, {:tool_call, update.(init.())})
+
+      _other ->
         transcript
     end
   end
