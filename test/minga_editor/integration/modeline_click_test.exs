@@ -17,12 +17,12 @@ defmodule MingaEditor.Integration.ModelineClickTest do
   alias MingaEditor.StatusBar.Data
 
   test "the keyboard and More inspect the same rich facts without losing a visual selection" do
-    session =
-      Registry.drive("edit.modeline.essential", rendering: :enabled, width: 80, height: 24)
+    session = Registry.drive("edit.modeline.essential", width: 80, height: 24)
 
     try do
       visual = Session.press(session, "v l")
       before = Session.model(visual)
+      before_cursor = visual.ctx |> EditorCase.active_window_buffer() |> Buffer.cursor()
       assert before.mode == :visual
 
       keyboard = Session.press(visual, "SPC h m")
@@ -44,7 +44,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       restored = Session.model(Session.press(pointer, "esc"))
       assert restored.mode == :visual
       assert restored.focus == before.focus
-      assert restored.window.cursor == before.window.cursor
+      assert pointer.ctx |> EditorCase.active_window_buffer() |> Buffer.cursor() == before_cursor
       assert restored.ui.status_bar.data.selection == before.ui.status_bar.data.selection
     after
       Session.stop(session)

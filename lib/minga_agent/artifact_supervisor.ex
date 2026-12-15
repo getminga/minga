@@ -4,6 +4,7 @@ defmodule MingaAgent.ArtifactSupervisor do
   use Supervisor
 
   alias MingaAgent.ArtifactQuota
+  alias MingaAgent.ArtifactStorage.SQLite
   alias MingaAgent.ArtifactStores.Runtime
 
   @doc "Starts the quota, unique record registry, and lazy store supervisor."
@@ -53,7 +54,7 @@ defmodule MingaAgent.ArtifactSupervisor do
       store_supervisor:
         Keyword.get(opts, :store_supervisor, MingaAgent.ArtifactStores.StoreSupervisor),
       limits: Keyword.get(opts, :limits, MingaAgent.Config.artifact_limits()),
-      synchronous: Keyword.get(opts, :synchronous, :full)
+      synchronous: Keyword.get(opts, :synchronous, SQLite.default_synchronous())
     )
   end
 
