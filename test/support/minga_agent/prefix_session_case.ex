@@ -92,13 +92,21 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     start_supervised!({ToolRegistry, name: registry})
     journal = unique_name("Journal", suffix)
 
+    event_log_backend_opts =
+      if context[:with_event_log] do
+        [store_backend_opts: [synchronous: :off]]
+      else
+        [store_backend: NullEventLogBackend]
+      end
+
     start_supervised!(
       {EventLog,
-       name: journal,
-       db_dir: Path.join(dir, "events"),
-       backend: NullEventLogBackend,
-       retention_sweep?: false,
-       health_check: :none},
+       [
+         name: journal,
+         db_dir: Path.join(dir, "events"),
+         retention_sweep?: false,
+         health_check: :none
+       ] ++ event_log_backend_opts},
       id: {:journal, suffix}
     )
 

@@ -68,12 +68,32 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
     assert List.to_string(:code.which(module)) =~ install_dir
   end
 
-  test "reports the Mix.install failure when the package does not compile",
+  test "refuses a dependency that would shadow a host module and adds no code path",
+       %{root: root, install_dir: install_dir} do
+    app = :"hex_iso_shadow_#{System.unique_integer([:positive])}"
+    package = write_package(root, app, "defmodule Minga.UserPaths do\nend\n")
+    host_beam = :code.which(Minga.UserPaths)
+
+    assert {:error, message} =
+             HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
+               install_dir: install_dir
+             )
+
+    assert message =~ "would shadow host module Elixir.Minga.UserPaths"
+    assert :code.which(Minga.UserPaths) == host_beam
+    refute Enum.any?(:code.get_path(), &(List.to_string(&1) =~ install_dir))
+  end
+
+  test "reports a redacted Mix.install failure and adds no code path when the package does not compile",
        %{root: root, install_dir: install_dir} do
     app = :"hex_iso_broken_#{System.unique_integer([:positive])}"
 
     package =
-      write_package(root, app, "defmodule HexIsoBroken do\n  def broken, do: missing()\nend\n")
+      write_package(root, app, """
+      defmodule HexIsoBroken do
+        raise "fetch failed for https://deploy:s3cret-token@git.example.com/repo.git and https://ci:p@ss-tail@mirror.example.com/x"
+      end
+      """)
 
     assert {:error, message} =
              HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
@@ -81,7 +101,11 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
              )
 
     assert message =~ "Mix.install failed"
-    assert message =~ "undefined function missing/0"
+    assert message =~ "https://[REDACTED]@git.example.com/repo.git"
+    refute message =~ "s3cret-token"
+    assert message =~ "https://[REDACTED]@mirror.example.com/x"
+    refute message =~ "ss-tail"
+    refute Enum.any?(:code.get_path(), &(List.to_string(&1) =~ install_dir))
   end
 
   test "refuses a group- or world-writable install directory it cannot make private",
