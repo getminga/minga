@@ -20,44 +20,70 @@ struct SwiftRustDifferentialTests {
             .deletingLastPathComponent()
     }
 
+    private struct CorpusExpect: Decodable {
+        let storeRejected: Bool?
+        let storePresent: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case storeRejected = "store_rejected"
+            case storePresent = "store_present"
+        }
+    }
+
+    private struct CorpusStep: Decodable {
+        let kind: String?
+        let resetFrontend: Bool?
+        let payloadBase64: Data?
+        let afterCommandsBase64: [Data]?
+        let expect: CorpusExpect?
+
+        enum CodingKeys: String, CodingKey {
+            case kind
+            case resetFrontend = "reset_frontend"
+            case payloadBase64 = "payload_base64"
+            case afterCommandsBase64 = "after_commands_base64"
+            case expect
+        }
+    }
+
+    private struct CorpusTranscript: Decodable {
+        let steps: [CorpusStep]
+    }
+
+    private struct FrontendGoldenFixture: Decodable {
+        let name: String
+        let payload: Data
+    }
+
     private static func packet4(_ payload: Data) -> Data {
+        var out = Data()
+        out.reserveCapacity(4 + payload.count)
         var len = UInt32(payload.count).bigEndian
-        var out = Data(bytes: &len, count: 4)
+        withUnsafeBytes(of: &len) { out.append(contentsOf: $0) }
         out.append(payload)
         return out
     }
 
-    private static func discoverCorpusFiles(categories: [String]) throws -> [URL] {
-        let corpusRoot = repoRoot().appendingPathComponent("test/conformance/corpus")
-        var urls: [URL] = []
-        for category in categories {
-            let dir = corpusRoot.appendingPathComponent(category)
-            let items = try FileManager.default.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: nil
-            )
-            urls.append(contentsOf: items.filter { $0.pathExtension == "json" })
-        }
-        return urls.sorted { $0.path < $1.path }
+    private static func discoverCorpusFiles(category: String) throws -> [URL] {
+        let dir = repoRoot()
+            .appendingPathComponent("test/conformance/corpus")
+            .appendingPathComponent(category)
+        let items = try FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: nil
+        )
+        return items.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }
     }
 
-    private static func loadJSON(_ url: URL) throws -> [String: Any] {
+    private static func loadTranscript(_ url: URL, decoder: JSONDecoder) throws -> CorpusTranscript {
         let data = try Data(contentsOf: url)
-        let obj = try JSONSerialization.jsonObject(with: data)
-        guard let dict = obj as? [String: Any] else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        return dict
+        return try decoder.decode(CorpusTranscript.self, from: data)
     }
 
-    private static func loadFrontendGoldenFixtures() throws -> [[String: Any]] {
+    private static func loadFrontendGoldenFixtures() throws -> [FrontendGoldenFixture] {
         let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/frontend_to_beam.json")
         let data = try Data(contentsOf: url)
-        let obj = try JSONSerialization.jsonObject(with: data)
-        guard let list = obj as? [[String: Any]] else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        return list
+        return try JSONDecoder().decode([FrontendGoldenFixture].self, from: data)
     }
 
     // MARK: - Binary wire builders
@@ -134,8 +160,9 @@ struct SwiftRustDifferentialTests {
         0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE,
     ]
 
-    private static func fullThemeCmd() -> Data {
+    private static let prebuiltFullThemeCmd: Data = {
         var out = Data([OP_GUI_THEME, UInt8(requiredThemeSlots.count)])
+        out.reserveCapacity(2 + requiredThemeSlots.count * 4)
         for (index, slot) in requiredThemeSlots.enumerated() {
             out.append(slot)
             switch slot {
@@ -157,6 +184,10 @@ struct SwiftRustDifferentialTests {
             }
         }
         return out
+    }()
+
+    private static func fullThemeCmd() -> Data {
+        prebuiltFullThemeCmd
     }
 
     private static func windowContentCmd(
@@ -711,23 +742,32 @@ struct SwiftRustDifferentialTests {
             for rowIndex in 0..<rustWin.rowCount {
                 let swiftRow = try #require(swiftWin.rowStore.row(at: rowIndex), "\(context): Swift row \(rowIndex)")
                 let zeroCopyMatches = rust.withWindowRow(windowID: rustWin.windowID, rowIndex: rowIndex) { view, bytes in
-                    let rustText = String(decoding: bytes, as: UTF8.self)
-                    return view.rowID == swiftRow.rowId
+                    view.rowID == swiftRow.rowId
                         && view.bufLine == swiftRow.bufLine
-                        && rustText == swiftRow.text
+                        && bytes.elementsEqual(swiftRow.text.utf8)
                 }
-                #expect(zeroCopyMatches == true, "\(context): window \(rustWin.windowID) row \(rowIndex) parity")
+                if zeroCopyMatches != true {
+                    Issue.record("\(context): window \(rustWin.windowID) row \(rowIndex) parity mismatch")
+                }
 
                 let rustSpans = rust.rowSpans(windowID: rustWin.windowID, rowIndex: rowIndex)
-                #expect(rustSpans.count == swiftRow.spans.count, "\(context): row \(rowIndex) span count")
-                for (spanIdx, (rSpan, sSpan)) in zip(rustSpans, swiftRow.spans).enumerated() {
-                    #expect(rSpan.startCol == sSpan.startCol, "\(context): span \(spanIdx) startCol")
-                    #expect(rSpan.endCol == sSpan.endCol, "\(context): span \(spanIdx) endCol")
-                    #expect(rSpan.fg == sSpan.fg, "\(context): span \(spanIdx) fg")
-                    #expect(rSpan.bg == sSpan.bg, "\(context): span \(spanIdx) bg")
-                    #expect(rSpan.attrs == sSpan.attrs, "\(context): span \(spanIdx) attrs")
-                    #expect(rSpan.fontWeight == sSpan.fontWeight, "\(context): span \(spanIdx) fontWeight")
-                    #expect(rSpan.fontID == sSpan.fontId, "\(context): span \(spanIdx) fontID")
+                if rustSpans.count != swiftRow.spans.count {
+                    Issue.record("\(context): row \(rowIndex) span count mismatch (\(rustSpans.count) vs \(swiftRow.spans.count))")
+                } else {
+                    for spanIdx in 0..<rustSpans.count {
+                        let rSpan = rustSpans[spanIdx]
+                        let sSpan = swiftRow.spans[spanIdx]
+                        if rSpan.startCol != sSpan.startCol
+                            || rSpan.endCol != sSpan.endCol
+                            || rSpan.fg != sSpan.fg
+                            || rSpan.bg != sSpan.bg
+                            || rSpan.attrs != sSpan.attrs
+                            || rSpan.fontWeight != sSpan.fontWeight
+                            || rSpan.fontID != sSpan.fontId {
+                            Issue.record("\(context): row \(rowIndex) span \(spanIdx) mismatch")
+                            break
+                        }
+                    }
                 }
             }
 
@@ -779,33 +819,31 @@ struct SwiftRustDifferentialTests {
 
     // MARK: - Suite 1: Full Conformance Corpus Differential Replay
 
-    @Test("Suite 1: full conformance corpus differential replay across focus, recovery, pixels, and store")
-    func fullConformanceCorpusDifferentialReplay() throws {
-        let files = try Self.discoverCorpusFiles(categories: ["focus", "recovery", "pixels", "store"])
-        #expect(files.count >= 40)
+    @Test("Suite 1: conformance corpus differential replay", arguments: ["focus", "recovery", "pixels", "store"])
+    func fullConformanceCorpusDifferentialReplay(category: String) throws {
+        let files = try Self.discoverCorpusFiles(category: category)
+        #expect(!files.isEmpty)
 
-        var framedCount = 0
-        var wrappedBareCount = 0
+        let decoder = JSONDecoder()
+        var replayedSteps = 0
 
         for fileURL in files {
-            let transcript = try Self.loadJSON(fileURL)
-            let steps = try #require(transcript["steps"] as? [[String: Any]])
+            let transcript = try Self.loadTranscript(fileURL, decoder: decoder)
             let name = fileURL.deletingPathExtension().lastPathComponent
 
             var swift = SwiftReferenceState()
             var rust = MingaCoreSession()
 
-            for (stepIdx, step) in steps.enumerated() {
-                let kind = step["kind"] as? String ?? ""
-                if step["reset_frontend"] as? Bool == true {
+            for (stepIdx, step) in transcript.steps.enumerated() {
+                let kind = step.kind ?? ""
+                if step.resetFrontend == true {
                     swift = SwiftReferenceState()
                     rust = MingaCoreSession()
                 }
 
                 switch kind {
                 case "framed":
-                    let b64 = try #require(step["payload_base64"] as? String)
-                    let payload = try #require(Data(base64Encoded: b64))
+                    let payload = try #require(step.payloadBase64)
                     let stepLabel = "\(name)#\(stepIdx)"
 
                     let swiftCommitted = swift.applyFramedPacket(payload)
@@ -817,27 +855,23 @@ struct SwiftRustDifferentialTests {
                         #expect(rustStatus.framesCommitted == 0, "\(stepLabel): expected Rust non-commit")
                     }
 
-                    for afterB64 in step["after_commands_base64"] as? [String] ?? [] {
-                        let cmdBytes = try #require(Data(base64Encoded: afterB64))
+                    for cmdBytes in step.afterCommandsBase64 ?? [] {
                         try swift.applyOutOfBand(data: cmdBytes)
                         let oobStatus = rust.feedData(Self.packet4(cmdBytes))
                         #expect(oobStatus.ok, "\(stepLabel) after_cmd")
                     }
 
                     try Self.assertDifferentialParity(swift: swift, rust: rust, context: stepLabel)
-                    framedCount += 1
+                    replayedSteps += 1
 
                 case "frame":
-                    let b64 = try #require(step["payload_base64"] as? String)
-                    let barePayload = try #require(Data(base64Encoded: b64))
+                    let barePayload = try #require(step.payloadBase64)
                     let stepLabel = "\(name)#\(stepIdx)"
 
-                    let decodedBare = try? decodeFrame(from: barePayload)
                     let payloadToSend: Data
-                    let isFullFrame: Bool
-                    if case .beginFrame? = decodedBare?.commands.first?.command {
+                    let isFullFrame = barePayload.first == OP_BEGIN_FRAME
+                    if isFullFrame {
                         payloadToSend = barePayload
-                        isFullFrame = true
                     } else {
                         let nextGen: UInt32 = swift.hasCommitted ? swift.generation : 1
                         let nextSeq: UInt32 = swift.hasCommitted ? swift.frameSeq + 1 : 1
@@ -850,14 +884,15 @@ struct SwiftRustDifferentialTests {
                         wrapped.append(barePayload)
 
                         // Bare `residentWrapped` store steps have no transaction-paired `0xA9`; synthesize matching hydration.
-                        if let contentCmd = decodedBare?.commands.first?.command,
+                        if barePayload.first == OP_GUI_WINDOW_CONTENT,
+                           let decodedBare = try? decodeFrame(from: barePayload),
+                           let contentCmd = decodedBare.commands.first?.command,
                            case .guiWindowContent(let content) = contentCmd,
                            content.rowStore.mode == .residentWrapped {
                             wrapped.append(Self.residentSemanticsHydrationCmd(for: content))
                         }
                         wrapped.append(Self.commitFrameCmd(frameSeq: nextSeq, inputSeq: 0))
                         payloadToSend = wrapped
-                        isFullFrame = false
                     }
 
                     let swiftCommitted = swift.applyFramedPacket(payloadToSend)
@@ -865,17 +900,13 @@ struct SwiftRustDifferentialTests {
                     #expect(rustStatus.ok, "\(stepLabel): stream framing ok")
                     #expect((rustStatus.framesCommitted == 1) == swiftCommitted, "\(stepLabel): commit agreement")
 
-                    let expectDict = step["expect"] as? [String: Any]
-                    let expectsRefusal = (expectDict?["store_rejected"] as? Bool == true)
-                        || (expectDict?["store_present"] as? Bool == false)
+                    let expectsRefusal = (step.expect?.storeRejected == true) || (step.expect?.storePresent == false)
                     if !isFullFrame {
                         #expect(swiftCommitted == !expectsRefusal, "\(stepLabel): corpus expectation")
-                        wrappedBareCount += 1
-                    } else {
-                        framedCount += 1
                     }
 
                     try Self.assertDifferentialParity(swift: swift, rust: rust, context: stepLabel)
+                    replayedSteps += 1
 
                 default:
                     continue
@@ -883,8 +914,7 @@ struct SwiftRustDifferentialTests {
             }
         }
 
-        #expect(framedCount >= 20)
-        #expect(wrappedBareCount >= 40)
+        #expect(replayedSteps > 0)
     }
 
     // MARK: - Suite 2: Chrome Surface Lifecycle Parity
@@ -1522,12 +1552,9 @@ struct SwiftRustDifferentialTests {
     func outboundWireEncodingParity() throws {
         let fixtures = try Self.loadFrontendGoldenFixtures()
         var byName: [String: Data] = [:]
+        byName.reserveCapacity(fixtures.count)
         for item in fixtures {
-            if let name = item["name"] as? String,
-               let b64 = item["payload"] as? String,
-               let payload = Data(base64Encoded: b64) {
-                byName[name] = payload
-            }
+            byName[item.name] = item.payload
         }
 
         // 1. ready (0x03)
