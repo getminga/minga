@@ -243,11 +243,37 @@ struct MingaRustCoreTests {
         )
         #expect(mousePacket == Self.packet4(try #require(byName["mouse_event.outside_window_hover_clear"])))
 
-        // scroll_batch
+        // scroll_batch (33-byte payload: window_id(2), flags(1), delta_rows(2), dir(1), seq(4), anchor_line(4), anchor_offset(2), buffer_sequence(8), auth_seq(4), fold_gen(4))
         let scrollPacket = try #require(
-            MingaOutboundEncoder.encodeScroll(windowID: 1, deltaRows: 3, direction: .up)
+            MingaOutboundEncoder.encodeScroll(
+                windowID: 1,
+                deltaRows: 3,
+                direction: .up,
+                flags: 1,
+                seq: 7,
+                anchorLine: 42,
+                anchorOffset: 2,
+                bufferSequence: 9,
+                authoritativeScrollSeq: 4,
+                foldGeneration: 3
+            )
         )
-        #expect(scrollPacket == Data([0, 0, 0, 6, 0x09, 0, 1, 0, 3, 1]))
+        #expect(
+            scrollPacket
+                == Data([
+                    0, 0, 0, 33, 0x09,
+                    0, 1,
+                    1,
+                    0, 3,
+                    1,
+                    0, 0, 0, 7,
+                    0, 0, 0, 42,
+                    0, 2,
+                    0, 0, 0, 0, 0, 0, 0, 9,
+                    0, 0, 0, 4,
+                    0, 0, 0, 3,
+                ])
+        )
 
         // paste_event.multibyte
         let pastePacket = try #require(

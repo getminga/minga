@@ -23,6 +23,8 @@ struct Inner {
     send: Box<SendFn>,
     /// The last `key_press` sequence sent; the next key takes the one after it. 0 is never sent.
     key_seq: Cell<u32>,
+    /// The last `scroll_batch` sequence sent; 0 is never sent.
+    scroll_seq: Cell<u32>,
     /// The last `horizontal_pan` `input_seq` sent; the BEAM echoes it back as the pane's acknowledgement.
     pan_seq: Cell<u32>,
 }
@@ -33,6 +35,7 @@ impl IntentSink {
             inner: Rc::new(Inner {
                 send: Box::new(send),
                 key_seq: Cell::new(0),
+                scroll_seq: Cell::new(0),
                 pan_seq: Cell::new(0),
             }),
         }
@@ -81,20 +84,52 @@ impl IntentSink {
         self.send(&Outbound::MouseEvent(event))
     }
 
-    /// Scrolls a pane by whole rows; positive is down.
-    pub fn scroll(&self, window_id: u16, delta_rows: i16) -> bool {
-        if delta_rows == 0 {
+    /// Sends a versioned, optionally anchored `scroll_batch`, stamping a fresh nonzero `seq`.
+    pub fn scroll_batch(&self, mut batch: ScrollBatch) -> Option<u32> {
+        if batch.delta_rows == 0 {
+            return None;
+        }
+        let seq = self.peek_scroll_seq();
+        batch.seq = seq;
+        self.send_scroll_batch(batch).then_some(seq)
+    }
+
+    /// Next nonzero vertical scroll sequence number to assign on send.
+    pub fn peek_scroll_seq(&self) -> u32 {
+        self.inner.scroll_seq.get().wrapping_add(1).max(1)
+    }
+
+    /// Sends a pre-built `ScrollBatch` whose `seq` is already stamped, recording `seq` on success.
+    pub fn send_scroll_batch(&self, batch: ScrollBatch) -> bool {
+        if batch.delta_rows == 0 {
             return false;
         }
-        self.send(&Outbound::ScrollBatch(ScrollBatch {
+        let sent = self.send(&Outbound::ScrollBatch(batch.clone()));
+        if sent && batch.seq > 0 {
+            self.inner.scroll_seq.set(batch.seq);
+        }
+        sent
+    }
+
+    /// Scrolls a pane by whole rows without an anchor; positive is down.
+    pub fn scroll(&self, window_id: u16, delta_rows: i16) -> bool {
+        self.scroll_batch(ScrollBatch {
             window_id,
+            flags: 0,
             delta_rows,
             direction: if delta_rows > 0 {
                 ScrollDirection::Down
             } else {
                 ScrollDirection::Up
             },
-        }))
+            seq: 0,
+            anchor_line: 0,
+            anchor_offset: 0,
+            buffer_sequence: 0,
+            authoritative_scroll_seq: 0,
+            fold_generation: 0,
+        })
+        .is_some()
     }
 
     /// Pans a pane by whole display columns; positive is right. Returns the `input_seq` it was sent with, which the pane's scroll presentation acknowledges.
@@ -139,6 +174,13 @@ impl IntentSink {
             self.inner.pan_seq.set(ack);
         }
     }
+
+    /// Raises the vertical scroll sequence to what a pane acknowledged.
+    pub fn acknowledge_scroll(&self, ack: u32) {
+        if ack > self.inner.scroll_seq.get() {
+            self.inner.scroll_seq.set(ack);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,13 +220,20 @@ mod tests {
     fn scroll_direction_follows_the_sign_and_zero_sends_nothing() {
         let (sink, sent) = recording();
         assert!(!sink.scroll(1, 0));
-        sink.scroll(1, -3);
+        assert!(sink.scroll(1, -3));
         assert_eq!(
             sent.borrow().as_slice(),
             &[Outbound::ScrollBatch(ScrollBatch {
                 window_id: 1,
+                flags: 0,
                 delta_rows: -3,
-                direction: ScrollDirection::Up
+                direction: ScrollDirection::Up,
+                seq: 1,
+                anchor_line: 0,
+                anchor_offset: 0,
+                buffer_sequence: 0,
+                authoritative_scroll_seq: 0,
+                fold_generation: 0,
             })]
         );
     }

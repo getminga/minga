@@ -50,6 +50,10 @@ fn u32_of(v: &Json, key: &str) -> u32 {
     u32::try_from(uint(v, key)).unwrap_or_else(|_| panic!("{key} does not fit u32"))
 }
 
+fn u64_of(v: &Json, key: &str) -> u64 {
+    uint(v, key)
+}
+
 fn signed(v: &Json, key: &str) -> i64 {
     match field(v, key) {
         Json::Number(text) => match text.parse::<i64>() {
@@ -239,12 +243,19 @@ fn build(fixture: &Json) -> Option<Outbound> {
         }),
         "scroll_batch" => Outbound::ScrollBatch(ScrollBatch {
             window_id: u16_of(v, "WindowID"),
+            flags: u8_of(v, "Flags"),
             delta_rows: i16_of(v, "DeltaRows"),
             direction: match uint(v, "Direction") {
                 0 => ScrollDirection::Down,
                 1 => ScrollDirection::Up,
                 other => panic!("unknown scroll Direction {other}"),
             },
+            seq: u32_of(v, "Seq"),
+            anchor_line: u32_of(v, "AnchorLine"),
+            anchor_offset: u16_of(v, "AnchorOffset"),
+            buffer_sequence: u64_of(v, "BufferSequence"),
+            authoritative_scroll_seq: u32_of(v, "AuthoritativeScrollSeq"),
+            fold_generation: u32_of(v, "FoldGeneration"),
         }),
         "frame_applied" => Outbound::FrameApplied(FrameApplied {
             generation: u32_of(v, "Generation"),

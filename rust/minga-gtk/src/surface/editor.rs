@@ -14,7 +14,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use minga_wire::generated::messages::{PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect};
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
-use minga_wire::outbound::{GuiAction, PresentationLifetime};
+use minga_wire::outbound::{GuiAction, PresentationLifetime, ScrollBatch};
 
 use super::agent_composer::PROMPT_WINDOW_ID;
 use super::pane_header::{PaneHeaderKind, SplitPaneHeader};
@@ -24,6 +24,7 @@ use crate::editor::{
     PointerEvent,
 };
 use crate::shell::pointer::{PaneOrigin, PointerIntent, ScrollRemainder, translate};
+use crate::shell::scroll::VerticalScrollState;
 use crate::shell::source::ModelSource;
 use crate::style::metrics as style_metrics;
 
@@ -50,6 +51,7 @@ struct Pane {
     accessibility_generation: u64,
     origin: PaneOrigin,
     remainder: ScrollRemainder,
+    vertical_scroll: VerticalScrollState,
     /// The presentation the BEAM was last told is active.
     presentation: Option<u64>,
 }
@@ -311,12 +313,19 @@ impl EditorSurface {
             accessibility_generation: 0,
             origin: PaneOrigin::default(),
             remainder: ScrollRemainder::default(),
+            vertical_scroll: VerticalScrollState::default(),
             presentation: None,
         }
     }
 
     fn pointer(&self, window_id: u16, event: &PointerEvent) {
-        let intents = {
+        enum ReadyIntent {
+            Pointer(PointerIntent),
+            ScrollBatch(ScrollBatch),
+        }
+
+        let mut immediate_offset: Option<(EditorView, f64)> = None;
+        let ready: Vec<ReadyIntent> = {
             let mut state = self.state.borrow_mut();
             let Some(pane) = state.panes.get_mut(&window_id) else {
                 return;
@@ -324,28 +333,70 @@ impl EditorSurface {
             let Some(source) = pane.source.clone() else {
                 return;
             };
-            translate(event, &source, pane.origin, &mut pane.remainder)
+            let translated = translate(event, &source, pane.origin, &mut pane.remainder);
+            let mut next_seq = self.sink.peek_scroll_seq();
+            let mut out = Vec::with_capacity(translated.len());
+            for intent in translated {
+                match intent {
+                    PointerIntent::Scroll {
+                        window_id: target,
+                        rows,
+                    } => {
+                        let batch = pane.vertical_scroll.prepare_intent(&source, next_seq, rows);
+                        let _ = target;
+                        next_seq = next_seq.wrapping_add(1).max(1);
+                        out.push(ReadyIntent::ScrollBatch(batch));
+                    }
+                    other => out.push(ReadyIntent::Pointer(other)),
+                }
+            }
+            if let PointerEvent::Scroll { pitch, .. } = event
+                && (source.window().scroll_presentation().is_some()
+                    || source.window().anchor().is_some())
+            {
+                let effective_pitch = if *pitch > 0.0 {
+                    *pitch
+                } else {
+                    pane.view.cell_metrics().map_or(0.0, |m| m.pitch)
+                };
+                if effective_pitch > 0.0 {
+                    let (offset_px, hit_edge) = pane.vertical_scroll.local_offset_px(
+                        &source,
+                        pane.remainder.vertical_fraction(),
+                        effective_pitch,
+                    );
+                    if hit_edge {
+                        pane.remainder.clear_vertical();
+                    }
+                    immediate_offset = Some((pane.view.clone(), offset_px));
+                }
+            }
+            out
         };
-        for intent in intents {
+        if let Some((view, offset_px)) = immediate_offset {
+            view.set_local_offset(offset_px);
+        }
+        for intent in ready {
             match intent {
-                PointerIntent::Text(event) => {
+                ReadyIntent::ScrollBatch(batch) => {
+                    self.sink.send_scroll_batch(batch);
+                }
+                ReadyIntent::Pointer(PointerIntent::Text(event)) => {
                     self.sink.editor_text(event);
                 }
-                PointerIntent::Mouse(event) => {
+                ReadyIntent::Pointer(PointerIntent::Mouse(event)) => {
                     self.sink.mouse(event);
                 }
-                PointerIntent::Scroll { window_id, rows } => {
-                    self.sink.scroll(window_id, rows);
-                }
-                PointerIntent::Pan { window_id, columns } => {
+                ReadyIntent::Pointer(PointerIntent::Scroll { .. }) => {}
+                ReadyIntent::Pointer(PointerIntent::Pan { window_id, columns }) => {
                     self.sink.pan(window_id, columns);
                 }
-                PointerIntent::Command(name) => {
+                ReadyIntent::Pointer(PointerIntent::Command(name)) => {
                     self.sink.action(GuiAction::ExecuteCommand {
                         name: name.into_bytes(),
                     });
                 }
-                PointerIntent::PastePrimary => {
+                ReadyIntent::Pointer(PointerIntent::PastePrimary) => {
                     let sink = self.sink.clone();
                     let clipboard = self.root.display().primary_clipboard();
                     clipboard.read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
@@ -604,6 +655,8 @@ impl Surface for Rc<EditorSurface> {
         let committed = model.committed;
         let chrome = model.chrome;
         let mut leases = Vec::new();
+        let mut acks = Vec::new();
+        let mut offset_updates: Vec<(EditorView, f64)> = Vec::new();
         let active_changed;
         let review_focused;
         {
@@ -649,6 +702,29 @@ impl Surface for Rc<EditorSurface> {
                 let window_chrome = chrome.window(*window_id);
                 let source = Rc::new(ModelSource::new(window, window_chrome));
                 let pane = state.panes.get_mut(window_id).expect("inserted above");
+                let prev_scroll = pane
+                    .source
+                    .as_ref()
+                    .and_then(|s| s.window().scroll_presentation().cloned());
+                let outcome = pane
+                    .vertical_scroll
+                    .reconcile(&source, prev_scroll.as_ref());
+                if outcome.reset_remainder {
+                    pane.remainder.clear_vertical();
+                }
+                if outcome.scroll_ack > 0 || outcome.horizontal_pan_ack > 0 {
+                    acks.push((outcome.scroll_ack, outcome.horizontal_pan_ack));
+                }
+                let pitch = pane.view.cell_metrics().map_or(0.0, |m| m.pitch);
+                let (offset_px, hit_edge) = pane.vertical_scroll.local_offset_px(
+                    &source,
+                    pane.remainder.vertical_fraction(),
+                    pitch,
+                );
+                if hit_edge {
+                    pane.remainder.clear_vertical();
+                }
+                offset_updates.push((pane.view.clone(), offset_px));
                 pane.file_identity = window_chrome.and_then(|wc| wc.file_identity.clone());
                 pane.file_icon = window_chrome.and_then(|wc| wc.file_icon.clone());
                 pane.review_source = window_chrome.and_then(|wc| wc.review_source.clone());
@@ -680,6 +756,17 @@ impl Surface for Rc<EditorSurface> {
         }
         for (window_id, presentation_id, state) in leases {
             self.sink.presentation(window_id, presentation_id, state);
+        }
+        for (scroll_ack, pan_ack) in acks {
+            if scroll_ack > 0 {
+                self.sink.acknowledge_scroll(scroll_ack);
+            }
+            if pan_ack > 0 {
+                self.sink.acknowledge_pan(pan_ack);
+            }
+        }
+        for (view, offset_px) in offset_updates {
+            view.set_local_offset(offset_px);
         }
         self.place_panes();
         let tasks_focused = !chrome.is_open(SurfaceKind::Picker)

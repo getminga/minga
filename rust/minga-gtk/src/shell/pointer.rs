@@ -63,6 +63,18 @@ pub struct ScrollRemainder {
     columns: f64,
 }
 
+impl ScrollRemainder {
+    /// Sub-row vertical scroll fraction remaining after emitting whole rows.
+    pub fn vertical_fraction(&self) -> f64 {
+        self.rows
+    }
+
+    /// Clears the vertical sub-row fraction (used on authoritative resets or edge clamps).
+    pub fn clear_vertical(&mut self) {
+        self.rows = 0.0;
+    }
+}
+
 /// Where the pane sits in the BEAM's grid, for events that name screen cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaneOrigin {

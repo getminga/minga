@@ -1391,16 +1391,35 @@ pub unsafe extern "C" fn minga_core_encode_mouse(
 /// # Safety
 /// `out_buf` (if non-null) must point to valid memory.
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn minga_core_encode_scroll(
     window_id: u16,
     delta_rows: i16,
     direction: u8,
+    flags: u8,
+    seq: u32,
+    anchor_line: u32,
+    anchor_offset: u16,
+    buffer_sequence: u64,
+    authoritative_scroll_seq: u32,
+    fold_generation: u32,
     out_buf: *mut MingaByteBuffer,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
         write_encoded(
             out_buf,
-            encode_scroll_packet4(window_id, delta_rows, direction),
+            encode_scroll_packet4(
+                window_id,
+                delta_rows,
+                direction,
+                flags,
+                seq,
+                anchor_line,
+                anchor_offset,
+                buffer_sequence,
+                authoritative_scroll_seq,
+                fold_generation,
+            ),
         )
     }))
     .unwrap_or(false)

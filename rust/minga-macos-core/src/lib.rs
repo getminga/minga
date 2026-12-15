@@ -720,12 +720,16 @@ mod ffi_tests {
             assert_eq!(mouse_bytes.len(), 4 + 9);
             minga_core_free_bytes(buf);
 
-            assert!(minga_core_encode_scroll(1, -3, 1, &mut buf));
+            assert!(minga_core_encode_scroll(
+                1, -3, 1, 1, 7, 42, 2, 9, 4, 3, &mut buf
+            ));
             let scroll_bytes = slice::from_raw_parts(buf.ptr, buf.len);
             assert_eq!(scroll_bytes[4], opcodes::SCROLL_BATCH);
-            assert_eq!(scroll_bytes.len(), 4 + 6);
+            assert_eq!(scroll_bytes.len(), 4 + 33);
             minga_core_free_bytes(buf);
-            assert!(!minga_core_encode_scroll(1, 1, 9, &mut buf));
+            assert!(!minga_core_encode_scroll(
+                1, 1, 9, 0, 0, 0, 0, 0, 0, 0, &mut buf
+            ));
 
             let paste = b"hello paste";
             assert!(minga_core_encode_paste(

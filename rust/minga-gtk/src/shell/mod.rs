@@ -15,6 +15,7 @@ pub mod keys;
 pub mod notifications;
 pub mod pointer;
 pub mod quit;
+pub mod scroll;
 pub mod source;
 
 #[cfg(test)]
