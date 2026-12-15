@@ -394,7 +394,7 @@ defmodule MingaEditor.Commands.Movement do
             {:abort, state}
         end
 
-      state, {:error, :stale} ->
+      state, {:error, _reason} ->
         {:abort, state}
 
       state, _miss ->
@@ -1094,7 +1094,7 @@ defmodule MingaEditor.Commands.Movement do
             {:abort, state}
         end
 
-      state, {:error, :stale} ->
+      state, {:error, _reason} ->
         {:abort, state}
 
       state, _miss ->

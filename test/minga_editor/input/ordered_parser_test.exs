@@ -102,6 +102,7 @@ defmodule MingaEditor.Input.OrderedParserTest do
   defp decode_keys("<SPC>" <> rest), do: [{?\s, 0} | decode_keys(rest)]
   defp decode_keys("<Esc>" <> rest), do: [{27, 0} | decode_keys(rest)]
   defp decode_keys("<CR>" <> rest), do: [{13, 0} | decode_keys(rest)]
+  defp decode_keys("<M-j>" <> rest), do: [{?j, 0x04} | decode_keys(rest)]
 
   defp decode_keys(<<cp::utf8, rest::binary>>) do
     [{cp, 0} | decode_keys(rest)]
@@ -483,6 +484,110 @@ defmodule MingaEditor.Input.OrderedParserTest do
       await_idle(ctx)
 
       assert buffer_content(ctx) == "X X!\n"
+    end
+
+    for reason <- [:stale, :timeout, :unavailable] do
+      test "dot repeat (.) aborts change tail on {:error, #{inspect(reason)}} without dropping physical keys" do
+        ctx = start_mocked_editor("(aa) (bb)\n")
+        buf = ctx.buffer
+
+        enqueue_raw_keys(ctx, "c%X<Esc>")
+        assert_receive {:parser_query, ^buf, _seq1, {:match_item, {0, 0}}, from1}
+        GenServer.reply(from1, {:ok, {0, 3}})
+        await_idle(ctx)
+        assert buffer_content(ctx) == "X (bb)\n"
+
+        BufferProcess.move_to(buf, {0, 2})
+        enqueue_raw_keys(ctx, ".A!<Esc>")
+        assert_receive {:parser_query, ^buf, _seq2, {:match_item, {0, 2}}, from2}
+        assert_non_blocking_responsive(ctx)
+
+        if unquote(reason) == :timeout do
+          wait_key = Ordered.waiting_for(editor_state(ctx))
+          send(ctx.editor, {:ordered_input_timeout, wait_key})
+        else
+          GenServer.reply(from2, {:error, unquote(reason)})
+        end
+
+        state = await_idle(ctx)
+        refute MacroRecorder.replaying?(state.workspace.editing.macro_recorder)
+        assert buffer_content(ctx) == "X (bb)!\n"
+      end
+    end
+
+    for {label, keys, expected_query, success_reply} <- [
+          {
+            "]f (goto_textobject)",
+            "]f",
+            {:textobject_target, {0, 0}, :function, :next, 1},
+            {:ok, {1, 0}}
+          },
+          {
+            "% (match_bracket)",
+            "%",
+            {:match_item, {0, 0}},
+            {:ok, {0, 3}}
+          },
+          {
+            "<M-j> (structural_nav)",
+            "<M-j>",
+            {:structural_nav, {0, 0}, 2},
+            {:ok,
+             %StructuralNavResult{
+               start_row: 0,
+               start_col: 4,
+               end_row: 0,
+               end_col: 7,
+               type_name: "id"
+             }}
+          }
+        ] do
+      for reason <- [:stale, :timeout, :unavailable] do
+        test "parser_motion #{label} aborts macro tail on {:error, #{inspect(reason)}} while {:ok, nil} resumes" do
+          initial = "(ab) cd\nkeep me\n"
+          ctx = start_mocked_editor(initial)
+          buf = ctx.buffer
+          expected_query = unquote(Macro.escape(expected_query))
+          success_reply = unquote(Macro.escape(success_reply))
+          keys = unquote(keys)
+
+          # Non-error miss `{:ok, nil}` preserves normal-mode resume for queued physical keys.
+          enqueue_raw_keys(ctx, keys <> "A!<Esc>")
+          assert_receive {:parser_query, ^buf, _seq_nil, ^expected_query, nil_from}
+          GenServer.reply(nil_from, {:ok, nil})
+          await_idle(ctx)
+          assert buffer_cursor(ctx) == {0, 7}
+          assert buffer_content(ctx) == "(ab) cd!\nkeep me\n"
+
+          # Record macro @a = <motion>dd.
+          BufferProcess.replace_content(buf, initial)
+          BufferProcess.move_to(buf, {0, 0})
+          enqueue_raw_keys(ctx, "qa" <> keys)
+          assert_receive {:parser_query, ^buf, _seq_rec, ^expected_query, rec_from}
+          GenServer.reply(rec_from, success_reply)
+          await_idle(ctx)
+          enqueue_raw_keys(ctx, "ddq")
+          await_idle(ctx)
+
+          # Replay @a with trailing physical "jA?<Esc>"; failure must abort `dd` and run `jA?`.
+          BufferProcess.replace_content(buf, initial)
+          BufferProcess.move_to(buf, {0, 0})
+          enqueue_raw_keys(ctx, "@ajA?<Esc>")
+          assert_receive {:parser_query, ^buf, _seq_play, ^expected_query, play_from}
+          assert_non_blocking_responsive(ctx)
+
+          if unquote(reason) == :timeout do
+            wait_key = Ordered.waiting_for(editor_state(ctx))
+            send(ctx.editor, {:ordered_input_timeout, wait_key})
+          else
+            GenServer.reply(play_from, {:error, unquote(reason)})
+          end
+
+          state = await_idle(ctx)
+          refute MacroRecorder.replaying?(state.workspace.editing.macro_recorder)
+          assert buffer_content(ctx) == "(ab) cd\nkeep me?\n"
+        end
+      end
     end
   end
 

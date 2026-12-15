@@ -913,6 +913,9 @@ defmodule MingaEditor.Commands do
            else: :abort
          ), state}
 
+      state, {:error, _reason} ->
+        {:abort, state}
+
       state, _miss ->
         {:resume, state}
     end)
