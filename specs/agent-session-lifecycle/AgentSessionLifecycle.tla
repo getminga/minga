@@ -52,7 +52,7 @@ SubReclaimDue, SubStop, SubDrainCleanup |
 TurnBegin, TurnDispatchResolve,         | session/turn_execution.ex (begin_turn, tool_started, tool_completed,
 TurnStreamStart, TurnSetAutoApprove,    |   request_interaction, resolve_interaction, begin_completion,
 TurnRequestInteraction,                 |   finish_completion, send_queued_now, auto_approve/3);
-TurnResolveInteraction, TurnInterruptInteraction, TurnToolStarted,| session/request.ex (turn request phase state & reclaimable? check)
+TurnResolveInteraction, TurnCompleteRetiringInteraction, TurnToolStarted,| session/request.ex (turn request phase state & reclaimable? check)
 TurnToolCompleted, TurnBeginCompletion, |
 TurnFinishCompletion, TurnStop,         |
 TurnFail, TurnQueueMessage,             |
@@ -210,6 +210,7 @@ HeldChildResources == HeldChildMonitors \cup HeldChildWaiterTimers
 SubAttachments == {c \in Clients : sub.role[c] \in {"observer", "driver"}}
 SubReservations == {c \in Clients : sub.role[c] = "editor_reserved"}
 SubDrivers == {c \in Clients : sub.role[c] = "driver"}
+IsQuestionOwner(c) == c \in SubAttachments /\ sub.role[c] = "driver" /\ sub.support_questions[c]
 HasQuestionOwnerState(s) == \E c \in Clients : s.role[c] = "driver" /\ s.support_questions[c]
 HasQuestionOwner == HasQuestionOwnerState(sub)
 
@@ -1964,19 +1965,22 @@ TurnResolveInteraction(c) ==
     /\ EnableTurnExecution
     /\ turn.interaction = "pending"
     /\ c \in Clients
-    /\ IF EnableSubscriberLifecycle /\ ~(c \in SubAttachments /\ sub.role[c] = "driver" /\ sub.support_questions[c])
+    /\ IF EnableSubscriberLifecycle /\ ~IsQuestionOwner(c)
        THEN /\ UNCHANGED turn
-            /\ last_event' = [op |-> "turn_resolve_interaction", res |-> "not_question_owner"]
+            /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, res |-> "not_question_owner"]
        ELSE /\ turn' = [turn EXCEPT !.interaction = "none"]
-            /\ last_event' = [op |-> "turn_resolve_interaction", res |-> "ok"]
+            /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
-\* Provider/system interruption (for example AgentEnd, abort, reset, or stop) retires any orphaned pending interaction before TurnBeginCompletion.
-TurnInterruptInteraction ==
+\* Provider AgentEnd atomically retires an orphaned pending interaction on turn completion while TurnBeginCompletion strictly rejects pending interactions.
+TurnCompleteRetiringInteraction ==
     /\ EnableTurnExecution
+    /\ turn.phase \in {"thinking", "tool_execution"}
+    /\ turn.active_tools = 0
     /\ turn.interaction = "pending"
-    /\ turn' = [turn EXCEPT !.interaction = "none"]
-    /\ last_event' = NoEvent
+    /\ (~EnableContinuation \/ (~(cont.checkpoint # 0 /\ cont.tool_status \in {"pending", "admitted"}) /\ cont.dispatch \notin {"assessing", "refused"}))
+    /\ turn' = [turn EXCEPT !.phase = "completing", !.interaction = "none"]
+    /\ last_event' = [op |-> "turn_complete_retiring_interaction", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
 TurnToolStarted ==
@@ -2014,7 +2018,7 @@ TurnToolCompleted ==
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
-\* Rejects pending interactions; provider AgentEnd retires orphaned approvals via TurnInterruptInteraction before invoking TurnBeginCompletion.
+\* Rejects pending interactions; provider AgentEnd retires orphaned approvals atomically via TurnCompleteRetiringInteraction instead of TurnBeginCompletion.
 TurnBeginCompletion ==
     /\ EnableTurnExecution
     /\ IF turn.phase \notin {"thinking", "tool_execution"}
@@ -2128,7 +2132,7 @@ TurnExecutionActions ==
           \/ \E b \in BOOLEAN : TurnSetAutoApprove(b)
           \/ TurnRequestInteraction
           \/ \E c \in Clients : TurnResolveInteraction(c)
-          \/ TurnInterruptInteraction
+          \/ TurnCompleteRetiringInteraction
           \/ TurnToolStarted
           \/ TurnToolCompleted
           \/ TurnBeginCompletion
@@ -2438,9 +2442,7 @@ SubReclaimDueValid ==
 TurnResolveInteractionValid ==
     /\ EnableTurnExecution
     /\ turn.interaction = "pending"
-    /\ \E c \in Clients :
-           /\ (~EnableSubscriberLifecycle \/ (c \in SubAttachments /\ sub.role[c] = "driver" /\ sub.support_questions[c]))
-           /\ TurnResolveInteraction(c)
+    /\ \E c \in Clients : (~EnableSubscriberLifecycle \/ IsQuestionOwner(c)) /\ TurnResolveInteraction(c)
 
 TurnBeginCompletionValid ==
     /\ EnableTurnExecution
@@ -2502,7 +2504,7 @@ DrainProgress ==
             \/ TurnStreamStart
             \/ TurnToolCompleted
             \/ TurnResolveInteractionValid
-            \/ TurnInterruptInteraction
+            \/ TurnCompleteRetiringInteraction
             \/ TurnBeginCompletionValid
             \/ TurnFinishCompletion
             \/ TurnSendQueuedNowValid ))
@@ -2618,6 +2620,10 @@ TypeOK ==
                            "session_stopped", "effect_reconciliation_required", "rejected_busy",
                            "auto_approved", "no_question_owner", "not_question_owner", "pending", "blocked_continuation",
                            "already_installed", "invalid_ref"}
+    /\ (last_event.op = "turn_resolve_interaction" =>
+          last_event \in [op : {"turn_resolve_interaction"}, caller : Clients, res : {"ok", "not_question_owner"}])
+    /\ (last_event.op = "turn_complete_retiring_interaction" =>
+          last_event \in [op : {"turn_complete_retiring_interaction"}, res : {"ok"}])
 
 \* --- 1. Provider Lifecycle & Resource Conservation ---
 
@@ -3001,8 +3007,17 @@ TurnGuardsEnforced ==
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_auto_approve" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_begin" /\ last_event'.res # "ok") => turn' = turn)
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ EnableSubscriberLifecycle /\ ~IsQuestionOwner(last_event'.caller))
+              => (last_event'.res = "not_question_owner" /\ turn' = turn))
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res = "ok")
+              => (~EnableSubscriberLifecycle \/ IsQuestionOwner(last_event'.caller)))
           /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res # "ok") => turn' = turn)
-          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res = "ok") => (~EnableSubscriberLifecycle \/ HasQuestionOwner)) ]_vars
+          /\ ((turn.interaction = "pending" /\ turn'.interaction = "none")
+              => ( \/ (last_event'.op = "turn_resolve_interaction" /\ last_event'.res = "ok")
+                   \/ (last_event'.op = "turn_complete_retiring_interaction" /\ last_event'.res = "ok" /\ turn'.phase = "completing")
+                   \/ (turn'.phase \in {"idle", "stopped", "failure"})
+                   \/ session_stopped'
+                   \/ (EnableSubscriberLifecycle /\ (\A c \in Clients : sub'.role[c] = "none") /\ sub'.reclaim_timer = 0 /\ sub'.ops = sub.ops + 1) )) ]_vars
 
 SessionStoppedBlocksNewWork ==
     [][ session_stopped =>
