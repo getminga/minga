@@ -285,6 +285,7 @@ graph TD
     SVC --> LOADER["Config.Loader"]
     SVC --> MODELDISCSUP["ModelDiscovery.Supervisor<br/><i>DynamicSupervisor</i>"]
     MODELDISCSUP --> MODELDISC["ModelDiscovery<br/><i>lazy resident model inventory</i>"]
+    SVC --> LSPMETA["LSP.Client.Metadata<br/><i>negotiated client metadata registry</i>"]
     SVC --> LSPSUP["LSP.Supervisor<br/><i>DynamicSupervisor</i>"]
     LSPSUP --> LSP1["LSP Client: elixir-ls"]
     LSPSUP --> LSP2["LSP Client: lua-ls"]
@@ -309,6 +310,8 @@ graph TD
     style LSP1 fill:#2471a3,stroke:#1a5276,color:#fff
     style LSP2 fill:#2471a3,stroke:#1a5276,color:#fff
 ```
+
+`LSP.Client.Metadata` starts before `LSP.Supervisor`. A client publishes its negotiated position encoding and trigger characters there when initialization succeeds. The registry removes that entry when the client exits, and input handlers can read it without waiting for a busy client. A client still initializing has no entry, so it does not receive cursor-based completion requests until it is ready.
 
 Each extension declaration gets one ordered root beneath `Minga.Extension.RootSupervisor`. The root starts its local `RuntimeSupervisor` before its permanent `Instance`, using `rest_for_one` so replacing the runtime supervisor also replaces the Instance only after an empty local runtime supervisor exists. An Instance crash leaves its own runtime supervisor in place, allowing the replacement Instance to adopt only that extension's local runtime. Runtime children never serve as lifecycle identities.
 

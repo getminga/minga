@@ -270,7 +270,10 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     ref = make_ref()
     client = spawn_process()
     buffer = spawn_process()
-    fact = {ref, :primary, {:lsp_client, client}, client, buffer, 1, make_ref(), 2, {3, 4}}
+
+    fact =
+      {ref, :primary, {:lsp_client, client}, client, buffer, {"/test", 1, 2}, make_ref(), 2,
+       {3, 4}}
 
     pending = PendingRequests.new()
 

@@ -51,6 +51,7 @@ defmodule Minga.LSP.Client do
   alias Minga.Config
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.Client.OpenDocument
   alias Minga.LSP.Client.RequestRegistry
   alias Minga.LSP.Client.State
@@ -84,6 +85,10 @@ defmodule Minga.LSP.Client do
     gen_opts = if name, do: [name: name], else: []
     GenServer.start_link(__MODULE__, opts, gen_opts)
   end
+
+  @doc "Returns the request deadline in milliseconds."
+  @spec request_timeout() :: pos_integer()
+  def request_timeout, do: @request_timeout
 
   @doc "Returns the server's negotiated capabilities."
   @spec capabilities(GenServer.server()) :: map()
@@ -271,6 +276,33 @@ defmodule Minga.LSP.Client do
     GenServer.call(
       server,
       {:request_document, uri, buffer, snapshot, method, params, response_to, ref}
+    )
+  end
+
+  @doc "Queues document admission, delivering refusal or the server reply as an LSP response."
+  @spec request_document_async(
+          GenServer.server(),
+          String.t(),
+          pid(),
+          TextSnapshot.t(),
+          String.t(),
+          map(),
+          pid(),
+          reference()
+        ) :: :ok
+  def request_document_async(
+        server,
+        uri,
+        buffer,
+        %TextSnapshot{} = snapshot,
+        method,
+        params,
+        response_to,
+        ref
+      ) do
+    GenServer.cast(
+      server,
+      {:request_document_async, uri, buffer, snapshot, method, params, response_to, ref}
     )
   end
 
@@ -618,36 +650,34 @@ defmodule Minga.LSP.Client do
   def handle_call(
         {:request_document, uri, buffer, snapshot, method, params, caller, ref, scope},
         _from,
-        %{status: :ready} = state
-      ) do
-    with :ok <- require_formatting_uri(method, params, uri),
-         {:ok, state, doc} <- synchronize_document(state, uri, buffer, snapshot) do
-      {id, state} = send_request(state, method, params)
-      state = put_pending(state, id, method, {:async, caller, ref})
-
-      baseline =
-        if scope == :workspace do
-          state.open_documents
-        else
-          %{
-            document_context(state, doc)
-            | workspace_baselines: state.open_documents,
-              buffer_file_path: snapshot.file_path
-          }
-        end
-
-      {:reply, {:ok, ref, baseline}, state}
-    else
-      {:error, reason} -> {:reply, {:error, reason}, state}
-    end
-  end
-
-  def handle_call(
-        {:request_document, _uri, _buffer, _snapshot, _method, _params, _caller, _ref, _scope},
-        _from,
         state
       ) do
-    {:reply, {:error, :client_not_ready}, state}
+    case admit_document_request(
+           state,
+           uri,
+           buffer,
+           snapshot,
+           method,
+           params,
+           {:async, caller, ref}
+         ) do
+      {:ok, state, doc} ->
+        baseline =
+          if scope == :workspace do
+            state.open_documents
+          else
+            %{
+              document_context(state, doc)
+              | workspace_baselines: state.open_documents,
+                buffer_file_path: snapshot.file_path
+            }
+          end
+
+        {:reply, {:ok, ref, baseline}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
   end
 
   def handle_call(
@@ -784,6 +814,32 @@ defmodule Minga.LSP.Client do
   def handle_cast({:execute_admitted_command, _params, caller, ref, _admission}, state) do
     send(caller, {:lsp_response, ref, {:error, :client_not_ready}})
     {:noreply, state}
+  end
+
+  def handle_cast(
+        {:request_document_async, uri, buffer, snapshot, method, params, caller, ref},
+        state
+      ) do
+    if Process.alive?(caller) do
+      case admit_document_request(
+             state,
+             uri,
+             buffer,
+             snapshot,
+             method,
+             params,
+             {:async, caller, ref}
+           ) do
+        {:ok, state, _document} ->
+          {:noreply, state}
+
+        {:error, _reason} = error ->
+          send(caller, {:lsp_response, ref, error})
+          {:noreply, state}
+      end
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_cast({:cancel_request, ref}, state) do
@@ -1096,6 +1152,7 @@ defmodule Minga.LSP.Client do
           nil
       end
 
+    Metadata.publish(capabilities, encoding)
     broadcast_status_changed(state, :ready)
 
     state = %{
@@ -1538,6 +1595,35 @@ defmodule Minga.LSP.Client do
   end
 
   defp require_formatting_uri(_method, _params, _uri), do: :ok
+
+  @spec admit_document_request(
+          State.t(),
+          String.t(),
+          pid(),
+          TextSnapshot.t(),
+          String.t(),
+          map(),
+          State.pending_from()
+        ) ::
+          {:ok, State.t(), OpenDocument.t()} | {:error, atom()}
+  defp admit_document_request(
+         %{status: :ready} = state,
+         uri,
+         buffer,
+         snapshot,
+         method,
+         params,
+         caller
+       ) do
+    with :ok <- require_formatting_uri(method, params, uri),
+         {:ok, state, doc} <- synchronize_document(state, uri, buffer, snapshot) do
+      {id, state} = send_request(state, method, params)
+      {:ok, put_pending(state, id, method, caller), doc}
+    end
+  end
+
+  defp admit_document_request(_state, _uri, _buffer, _snapshot, _method, _params, _caller),
+    do: {:error, :client_not_ready}
 
   # Admits a request for the buffer state in `snapshot`, sending the snapshot's text first when the server is behind.
   @spec synchronize_document(State.t(), String.t(), pid(), TextSnapshot.t()) ::
