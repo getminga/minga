@@ -967,8 +967,29 @@ defmodule MingaEditor.Input.OrderedParserTest do
       reader_src = File.read!("lib/minga_editor/renderer/text_interaction_index/reader.ex")
 
       refute String.contains?(index_src, ":lease_sequence")
-      assert String.contains?(reader_src, "def windowed_wrap_counts(")
-      assert Regex.match?(~r/when is_integer\(sequence\)/, reader_src)
+
+      for reader_fn <- ~w(windowed_wrap_counts scroll_anchor seek_scroll_anchor seek_scroll_rank) do
+        assert Regex.match?(
+                 ~r/\n  def #{reader_fn}\((?:(?!\n  def ).)*?when is_integer\(sequence\) do(?:(?!\n  def ).)*?\^sequence/s,
+                 reader_src
+               ),
+               "expected TextInteractionIndex.Reader.#{reader_fn}/n to guard with `when is_integer(sequence)` and correlate on `^sequence`"
+      end
+
+      refute Enum.any?(all_editor_files, fn path ->
+               code = strip_docs_and_comments(File.read!(path))
+
+               String.contains?(code, "fetch_at_version") or
+                 Regex.match?(~r/Buffer\.render_lines\([^,]+,\s*source\.version\s*,/, code) or
+                 Regex.match?(
+                   ~r/Reader\.windowed_wrap_counts\([^)]*snapshot\.version,\s*basis\)/,
+                   code
+                 ) or
+                 Regex.match?(
+                   ~r/Reader\.seek_scroll_anchor\(\s*[^,]+,\s*[^,]+,\s*\{[^,]+,\s*[^,]+,\s*basis\}/,
+                   code
+                 )
+             end)
     end
   end
 

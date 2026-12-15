@@ -634,7 +634,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
     case seek_resident_anchor(
            reader,
            window.id,
-           {buffer, source.version, basis},
+           {buffer, source.version, source.change_sequence, basis},
            {target_line, target_offset},
            anchor,
            {rows, last_line}
@@ -663,7 +663,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
   @spec seek_resident_anchor(
           Reader.t() | nil,
           Window.id(),
-          {pid(), non_neg_integer(), tuple()},
+          {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(), tuple()},
           {non_neg_integer(), non_neg_integer()},
           {non_neg_integer(), non_neg_integer()},
           {pos_integer(), non_neg_integer()}

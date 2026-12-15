@@ -223,7 +223,7 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   @spec seek_scroll_anchor(
           t(),
           pos_integer(),
-          {pid(), non_neg_integer(), term()},
+          {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(), term()},
           {non_neg_integer(), non_neg_integer()},
           {non_neg_integer(), non_neg_integer()},
           {pos_integer(), non_neg_integer()}
@@ -231,15 +231,16 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   def seek_scroll_anchor(
         %__MODULE__{table: table},
         window_id,
-        {buffer, version, basis},
+        {buffer, version, sequence, basis},
         {target_line, target_offset},
         {cur_line, cur_offset},
         {fitted, last_line}
-      ) do
+      )
+      when is_integer(sequence) do
     key = {:scroll_root, window_id}
     header = fn ref -> rank_header(table, ref) end
 
-    with {:ok, {^buffer, ^version, ^basis, root, _}} <- read(table, key),
+    with {:ok, {^buffer, ^version, ^sequence, ^basis, root, _}} <- read(table, key),
          {:ok, {size, lines, _, _, _, _, _, _}} when lines > 0 <-
            read(table, {:node_header, root}),
          {t_first, t_last} <-
@@ -254,12 +255,14 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
          bottom = max(size - fitted, 0),
          target = raw_target |> max(0) |> min(max(beam_limit, current_rank)),
          {_, _} = anchor <- ResidentStore.locate_anchor(root, target, header),
-         {:ok, {^buffer, ^version, ^basis, ^root, _}} <- read(table, key) do
+         {:ok, {^buffer, ^version, ^sequence, ^basis, ^root, _}} <- read(table, key) do
       {:ok, anchor, target >= bottom, target > current_rank}
     else
       _ -> :error
     end
   end
+
+  def seek_scroll_anchor(_reader, _window_id, _source, _target, _anchor, _bounds), do: :error
 
   @doc """
   Resolves an absolute visual rank from the active resident lease only if its
