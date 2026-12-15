@@ -67,11 +67,14 @@ defmodule Minga.Mode.Command do
      CommandState.replace_input(state, "")}
   end
 
-  defp run(:prompt_submit, %CommandState{input: input} = state) do
-    parsed = CommandParser.parse(input)
+  defp run(:prompt_submit, %CommandState{input: input, rename_target: target} = state) do
+    command =
+      case CommandParser.parse(input) do
+        {:rename, _name} = parsed when target != nil -> {:execute_ex_command, parsed, target}
+        parsed -> {:execute_ex_command, parsed}
+      end
 
-    {:execute_then_transition, [{:execute_ex_command, parsed}], :normal,
-     CommandState.replace_input(state, "")}
+    {:execute_then_transition, [command], :normal, CommandState.replace_input(state, "")}
   end
 
   # Escape → cancel, return to Normal without executing

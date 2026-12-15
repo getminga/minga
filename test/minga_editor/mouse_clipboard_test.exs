@@ -78,7 +78,8 @@ defmodule MingaEditor.MouseClipboardTest do
     BufferProcess.set_option(buffer, :clipboard, :unnamedplus)
     BufferProcess.move_to(buffer, {0, 4})
 
-    visual_state = %VisualState{visual_anchor: {0, 0}, visual_type: :char}
+    source = {buffer, BufferProcess.file_sync_revision(buffer)}
+    visual_state = VisualState.new(:char, {0, 0}, source)
     editing = VimState.transition(VimState.new(), :visual, visual_state)
 
     %EditorState{
@@ -94,7 +95,7 @@ defmodule MingaEditor.MouseClipboardTest do
           active: 1,
           map: %{1 => MingaEditor.Window.new(1, buffer, 24, 80)}
         },
-        mouse: MouseState.start_drag(%MouseState{}, {0, 0}, 1, buffer)
+        mouse: MouseState.start_drag(%MouseState{}, {0, 0}, 1, source)
       }
     }
   end

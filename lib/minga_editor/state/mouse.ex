@@ -15,6 +15,8 @@ defmodule MingaEditor.State.Mouse do
   resets on motion, timeout, or a click at a different position.
   """
 
+  alias Minga.Buffer.TextSnapshot
+  alias Minga.Mode.VisualState
   alias MingaEditor.WindowTree
   alias MingaEditor.Mouse.TextEvent
 
@@ -34,6 +36,7 @@ defmodule MingaEditor.State.Mouse do
                anchor: {non_neg_integer(), non_neg_integer()},
                origin_window: MingaEditor.Window.id(),
                source: {:buffer, pid()} | {:text, pid(), non_neg_integer()},
+               anchor_snapshot: TextSnapshot.identity(),
                click_count: pos_integer()
              }}
   @type resize :: :idle | {:active, WindowTree.separator()}
@@ -68,9 +71,14 @@ defmodule MingaEditor.State.Mouse do
         }
 
   @doc "Begins a content drag bound to its originating window and buffer."
-  @spec start_drag(t(), {non_neg_integer(), non_neg_integer()}, MingaEditor.Window.id(), pid()) ::
-          t()
-  def start_drag(%__MODULE__{} = mouse, anchor, origin_window, buffer) when is_pid(buffer) do
+  @spec start_drag(
+          t(),
+          Minga.Buffer.position(),
+          MingaEditor.Window.id(),
+          VisualState.anchor_source()
+        ) :: t()
+  def start_drag(%__MODULE__{} = mouse, anchor, origin_window, {buffer, snapshot})
+      when is_pid(buffer) do
     %{
       mouse
       | drag:
@@ -79,6 +87,7 @@ defmodule MingaEditor.State.Mouse do
              anchor: anchor,
              origin_window: origin_window,
              source: {:buffer, buffer},
+             anchor_snapshot: snapshot,
              click_count: max(click_count(mouse), 1)
            }}
     }
@@ -89,10 +98,16 @@ defmodule MingaEditor.State.Mouse do
           t(),
           {non_neg_integer(), non_neg_integer()},
           MingaEditor.Window.id(),
-          pid(),
+          VisualState.anchor_source(),
           non_neg_integer()
         ) :: t()
-  def start_text_drag(%__MODULE__{} = mouse, anchor, origin_window, buffer, source_version)
+  def start_text_drag(
+        %__MODULE__{} = mouse,
+        anchor,
+        origin_window,
+        {buffer, snapshot},
+        source_version
+      )
       when is_pid(buffer) and is_integer(source_version) and source_version >= 0 do
     %{
       mouse
@@ -102,10 +117,18 @@ defmodule MingaEditor.State.Mouse do
              anchor: anchor,
              origin_window: origin_window,
              source: {:text, buffer, source_version},
+             anchor_snapshot: snapshot,
              click_count: max(click_count(mouse), 1)
            }}
     }
   end
+
+  @doc "Returns the buffer revision that produced the active drag's anchor."
+  @spec drag_anchor_source(t()) :: VisualState.anchor_source()
+  def drag_anchor_source(%__MODULE__{
+        drag: {:active, %{source: source, anchor_snapshot: snapshot}}
+      }),
+      do: {elem(source, 1), snapshot}
 
   @spec stop_drag(t()) :: t()
   def stop_drag(%__MODULE__{} = mouse), do: %{mouse | drag: :idle}

@@ -148,7 +148,8 @@ defmodule Minga.Buffer.Process do
           | {:error, :read_only | :stale}
   @type review_object_result ::
           :empty
-          | {:selected, review_object_kind(), Document.position()}
+          | {:selected, review_object_kind(), Document.position(),
+             Minga.Buffer.TextSnapshot.identity()}
           | {:range, Document.position(), Document.position()}
           | text_object_receipt()
   @type blocked_review ::
@@ -1197,14 +1198,15 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :cursor)
   end
 
-  @doc "Returns the cursor and requested line contents, excluding terminators, together with their exact file revision."
-  @spec cursor_lines(GenServer.server(), non_neg_integer() | nil) ::
-          {Minga.Buffer.TextSnapshot.identity(), Document.position(),
-           %{non_neg_integer() => String.t()}}
-  def cursor_lines(server, other_line \\ nil)
-      when is_nil(other_line) or (is_integer(other_line) and other_line >= 0) do
-    GenServer.call(server, {:cursor_lines, other_line})
-  end
+  @doc "Captures text and sorted byte offsets for the caret and optional revision-bound anchor."
+  @spec cursor_offsets(
+          GenServer.server(),
+          {Minga.Buffer.TextSnapshot.identity(), Document.position()} | nil
+        ) ::
+          {Minga.Buffer.TextSnapshot.identity(), Document.position(), {binary(), binary()},
+           [non_neg_integer()]}
+          | :stale
+  def cursor_offsets(server, anchor \\ nil), do: GenServer.call(server, {:cursor_offsets, anchor})
 
   @doc "Sets a local named mark at the current document cursor."
   @spec set_local_mark(GenServer.server(), String.t()) :: :ok
@@ -3635,20 +3637,35 @@ defmodule Minga.Buffer.Process do
     {:reply, Document.cursor(state.document), state}
   end
 
-  def handle_call({:cursor_lines, other_line}, _from, state) do
+  def handle_call({:cursor_offsets, anchor}, _from, state) do
+    identity = file_snapshot_identity(state)
     document = state.document
-    {line, _col} = cursor = Document.cursor(document)
-    line_numbers = if other_line in [nil, line], do: [line], else: [line, other_line]
-    line_count = Document.line_count(document)
+    point = Document.cursor_offset(document)
 
-    lines =
-      for number <- line_numbers, number < line_count, into: %{} do
-        start = Lines.start_of(document, number)
-        length = Lines.content_length(document, number)
-        {number, Document.slice_byte_range(document, start, length)}
+    points =
+      case anchor do
+        nil ->
+          [point]
+
+        {^identity, {line, _} = position} when line < document.line_count ->
+          case Document.position_to_offset(document, position) do
+            other when other < point -> [other, point]
+            other when other > point -> [point, other]
+            _same -> [point]
+          end
+
+        _stale ->
+          :stale
       end
 
-    {:reply, {file_snapshot_identity(state), cursor, lines}, state}
+    case points do
+      :stale ->
+        {:reply, :stale, state}
+
+      [_ | _] ->
+        {:reply, {identity, Document.cursor(document), {document.before, document.after}, points},
+         state}
+    end
   end
 
   def handle_call({:set_local_mark, name}, _from, state) do
@@ -11018,7 +11035,8 @@ defmodule Minga.Buffer.Process do
        do: {:reply, {:error, :read_only}, state}
 
   defp apply_resolved_object(state, :select, {kind, start, last}) do
-    {:reply, {:selected, kind, start}, %{state | document: Cursor.place(state.document, last)}}
+    receipt = {:selected, kind, start, file_snapshot_identity(state)}
+    {:reply, receipt, %{state | document: Cursor.place(state.document, last)}}
   end
 
   defp apply_resolved_object(state, :range, {_kind, start, last}),

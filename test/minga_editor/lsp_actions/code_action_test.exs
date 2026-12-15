@@ -8,6 +8,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
   alias Minga.Test.WorkspaceLsp
   alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.LspActions
+  alias MingaEditor.ModeTransitions
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -31,12 +32,12 @@ defmodule MingaEditor.LspActions.CodeActionTest do
     @describetag :tmp_dir
     @source "é😀source\r\n😀éanchor\r\n"
 
-    setup %{tmp_dir: dir} do
+    setup %{tmp_dir: dir} = tags do
       path = Path.join(dir, "actions.txt")
       File.write!(path, @source)
       buffer = start_supervised!({Buffer, file_path: path, content: @source})
       :ok = Buffer.move_to(buffer, {0, 6})
-      :ok = WorkspaceLsp.attach(buffer)
+      :ok = WorkspaceLsp.attach(buffer, Map.get(tags, :encoding, :utf16))
       state = stub_state()
       workspace = %{state.workspace | buffers: %Buffers{active: buffer, list: [buffer]}}
       %{state: %{state | workspace: workspace}, buffer: buffer, path: path}
@@ -54,10 +55,32 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       }, _ref}
     end
 
+    @tag encoding: :utf8
+    test "uses negotiated rather than fallback character encoding", ctx do
+      LspActions.code_action(ctx.state)
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 0, "character" => 6},
+                          "end" => %{"line" => 0, "character" => 6}
+                        }
+                      }, _ref}
+    end
+
+    @tag encoding: :initializing
+    test "does not send a code action before the client negotiates its encoding", ctx do
+      state = LspActions.code_action(ctx.state)
+
+      refute_received {:workspace_lsp_request, "textDocument/codeAction", _, _}
+      assert NoticeWorkflow.message(state) == "Language server is not ready"
+    end
+
     test "sends both captured UTF-16 endpoints of a backwards visual range and offers the result",
          ctx do
+      state = visual(ctx.state, {1, 4})
       :ok = WorkspaceLsp.queue_after_capture(ctx.buffer, [{:move_to, {1, 0}}])
-      state = LspActions.code_action(visual(ctx.state, {1, 4}))
+      state = LspActions.code_action(state)
       uri = SyncServer.path_to_uri(ctx.path)
 
       assert_receive {:workspace_lsp_request, "textDocument/codeAction",
@@ -79,11 +102,9 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                CodeActionSource.candidates(Context.from_editor_state(state))
     end
 
-    test "excludes CRLF from a visual endpoint and counts a literal CR in the other line", ctx do
-      :ok = Buffer.replace_content(ctx.buffer, "é😀\n😀\ré\n")
+    test "maps visual endpoints across a bare CR and CRLF", ctx do
+      :ok = Buffer.replace_content(ctx.buffer, "é😀\r\n😀\ré\n")
       :ok = Buffer.move_to(ctx.buffer, {0, 6})
-      :ok = Buffer.insert_text(ctx.buffer, "\r")
-      assert Buffer.cursor(ctx.buffer) == {0, 7}
 
       _state = LspActions.code_action(visual(ctx.state, {1, 7}))
 
@@ -91,16 +112,31 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 0, "character" => 3},
-                          "end" => %{"line" => 1, "character" => 4}
+                          "end" => %{"line" => 2, "character" => 1}
                         }
                       }, _ref}
     end
 
+    test "rejects a visual anchor deleted before the command first reads the buffer", ctx do
+      state = visual(ctx.state, {1, 4})
+      :ok = Buffer.replace_content(ctx.buffer, "only one row", :agent)
+
+      state = LspActions.code_action(state)
+
+      refute_received {:workspace_lsp_request, "textDocument/codeAction", _, _}
+
+      assert NoticeWorkflow.message(state) ==
+               "Code action request rejected because the document changed"
+
+      assert Runtime.state(state.shell_runtime).modal == :none
+    end
+
     test "does not request or offer visual actions after undo reuses the captured version", ctx do
+      state = visual(ctx.state, {1, 4})
       {path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
       :ok = WorkspaceLsp.restore_after_capture(ctx.buffer, {0, 6})
 
-      state = LspActions.code_action(visual(ctx.state, {1, 4}))
+      state = LspActions.code_action(state)
 
       assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(ctx.buffer)
       assert restored_sequence > sequence
@@ -112,6 +148,21 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       assert Runtime.state(state.shell_runtime).modal == :none
       assert Buffer.content(ctx.buffer) == @source
       assert File.read!(ctx.path) == @source
+    end
+
+    test "does not combine the old revision with a cursor restored by an edit", ctx do
+      :ok = Buffer.move_to(ctx.buffer, {0, 0})
+      state = LspActions.code_action(ctx.state)
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction", _params, ref}
+
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+      :ok = WorkspaceLsp.queue_after_capture(ctx.buffer, [{:replace_content, "x", :agent}])
+
+      {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [action()]}})
+
+      assert Buffer.cursor(ctx.buffer) == {0, 0}
+      assert Buffer.content(ctx.buffer) == "x"
+      assert Runtime.state(state.shell_runtime).modal == :none
     end
 
     test "ignores a held code-action reply after the admitted version is reused", ctx do
@@ -135,12 +186,12 @@ defmodule MingaEditor.LspActions.CodeActionTest do
 
   @spec visual(EditorState.t(), Buffer.Document.position()) :: EditorState.t()
   defp visual(state, anchor) do
-    editing =
-      VimState.transition(state.workspace.editing, :visual, %VisualState{
-        visual_type: :char,
-        visual_anchor: anchor
-      })
-
+    buffer = state.workspace.buffers.active
+    cursor = Buffer.cursor(buffer)
+    :ok = Buffer.move_to(buffer, anchor)
+    mode = ModeTransitions.adjust(%VisualState{visual_type: :char}, :normal, :visual, state)
+    :ok = Buffer.move_to(buffer, cursor)
+    editing = VimState.transition(state.workspace.editing, :visual, mode)
     %{state | workspace: SessionState.set_editing(state.workspace, editing)}
   end
 

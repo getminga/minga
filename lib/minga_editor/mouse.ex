@@ -406,11 +406,13 @@ defmodule MingaEditor.Mouse do
 
   @spec apply_plain_click(state(), text_target()) :: state()
   defp apply_plain_click(state, target) do
+    source = target_anchor_source(target)
+
     case focus_and_move_target(state, target, target_position(target)) do
       {:ok, focused, position} ->
         focused
         |> normalize_mode_for_plain_click(target)
-        |> update_mouse(&start_target_drag(&1, position, target))
+        |> update_mouse(&start_target_drag(&1, position, target, source))
 
       _ ->
         state
@@ -421,6 +423,7 @@ defmodule MingaEditor.Mouse do
 
   @spec apply_double_click(state(), text_target()) :: state()
   defp apply_double_click(state, target) do
+    source = target_anchor_source(target)
     {line, byte} = target_position(target)
 
     with {{start_line, start_byte}, {end_line, end_byte}} <-
@@ -431,11 +434,11 @@ defmodule MingaEditor.Mouse do
         MingaEditor.Session.State.transition_mode(
           focused.workspace,
           :visual,
-          %VisualState{visual_anchor: {start_line, start_byte}, visual_type: :char}
+          VisualState.new(:char, {start_line, start_byte}, source)
         )
 
       %{focused | workspace: workspace}
-      |> update_mouse(&start_target_drag(&1, {start_line, start_byte}, target))
+      |> update_mouse(&start_target_drag(&1, {start_line, start_byte}, target, source))
     else
       _ -> state
     end
@@ -445,9 +448,10 @@ defmodule MingaEditor.Mouse do
 
   @spec apply_triple_click(state(), text_target()) :: state()
   defp apply_triple_click(state, target) do
+    source = target_anchor_source(target)
     {line, _byte} = target_position(target)
     line_text = cursor_line_text(target_buffer(target), line)
-    end_position = {line, max(byte_size(line_text) - 1, 0)}
+    end_position = {line, Buffer.Document.last_grapheme_byte_offset(line_text)}
 
     case focus_and_move_target(state, target, end_position) do
       {:ok, focused, _position} ->
@@ -455,11 +459,11 @@ defmodule MingaEditor.Mouse do
           MingaEditor.Session.State.transition_mode(
             focused.workspace,
             :visual,
-            %VisualState{visual_anchor: {line, 0}, visual_type: :line}
+            VisualState.new(:line, {line, 0}, source)
           )
 
         %{focused | workspace: workspace}
-        |> update_mouse(&start_target_drag(&1, {line, 0}, target))
+        |> update_mouse(&start_target_drag(&1, {line, 0}, target, source))
 
       _ ->
         state
@@ -472,7 +476,7 @@ defmodule MingaEditor.Mouse do
   defp apply_shift_click(state, target) do
     with {:ok, position} <- validate_target(target),
          {:ok, focused} <- focus_target(state, target),
-         anchor = shift_anchor(state, target),
+         visual = shift_selection(state, target),
          {:ok, _moved_position} <- move_target(target, position) do
       focused = follow_target_cursor(focused, target)
 
@@ -480,7 +484,7 @@ defmodule MingaEditor.Mouse do
         MingaEditor.Session.State.transition_mode(
           focused.workspace,
           :visual,
-          %VisualState{visual_anchor: anchor, visual_type: :char}
+          visual
         )
 
       %{focused | workspace: workspace}
@@ -492,11 +496,16 @@ defmodule MingaEditor.Mouse do
   end
 
   # Focus has restored the clicked pane's caret; the click has not moved it yet.
-  @spec shift_anchor(state(), text_target()) :: text_position()
-  defp shift_anchor(original, target) do
-    if Editing.mode(original) == :visual and selection_source_matches?(original, target),
-      do: MingaEditor.Editing.visual_anchor(original),
-      else: Buffer.cursor(target_buffer(target))
+  @spec shift_selection(state(), text_target()) :: VisualState.t()
+  defp shift_selection(original, target) do
+    if Editing.mode(original) == :visual and selection_source_matches?(original, target) do
+      visual = original.workspace.editing.mode_state
+      VisualState.new(:char, visual.visual_anchor, visual.anchor_source)
+    else
+      buffer = target_buffer(target)
+      {snapshot, anchor} = Buffer.file_cursor_marker(buffer)
+      VisualState.new(:char, anchor, {buffer, snapshot})
+    end
   end
 
   @spec apply_middle_press(state(), text_target()) :: state()
@@ -757,19 +766,32 @@ defmodule MingaEditor.Mouse do
 
   defp navigable_link_at_text_target(_state, _target), do: nil
 
-  @spec start_target_drag(MouseState.t(), text_position(), text_target()) :: MouseState.t()
-  defp start_target_drag(mouse, anchor, %BufferTarget{} = target),
-    do: MouseState.start_drag(mouse, anchor, target.window_id, target.buffer)
+  @spec start_target_drag(
+          MouseState.t(),
+          text_position(),
+          text_target(),
+          VisualState.anchor_source()
+        ) ::
+          MouseState.t()
+  defp start_target_drag(mouse, anchor, %BufferTarget{} = target, source),
+    do: MouseState.start_drag(mouse, anchor, target.window_id, source)
 
-  defp start_target_drag(mouse, anchor, %TextTarget{} = target),
+  defp start_target_drag(mouse, anchor, %TextTarget{} = target, source),
     do:
       MouseState.start_text_drag(
         mouse,
         anchor,
         target.window_id,
-        target.buffer,
+        source,
         target.source_version
       )
+
+  @spec target_anchor_source(text_target()) :: VisualState.anchor_source()
+  defp target_anchor_source(%BufferTarget{buffer: buffer, snapshot: snapshot}),
+    do: {buffer, snapshot}
+
+  defp target_anchor_source(%TextTarget{buffer: buffer}),
+    do: {buffer, Buffer.file_sync_revision(buffer)}
 
   @spec target_position(text_target()) :: text_position()
   defp target_position(%BufferTarget{} = target), do: BufferTarget.position(target)
@@ -842,10 +864,8 @@ defmodule MingaEditor.Mouse do
 
   @spec move_target(text_target(), text_position()) ::
           {:ok, text_position()} | {:error, atom()}
-  defp move_target(%BufferTarget{buffer: buffer}, position) do
-    :ok = Buffer.move_to(buffer, position)
-    {:ok, position}
-  end
+  defp move_target(%BufferTarget{buffer: buffer, snapshot: snapshot}, position),
+    do: Buffer.move_to_if_snapshot(buffer, snapshot, position)
 
   defp move_target(%TextTarget{} = target, position),
     do: Buffer.move_to_if_version(target.buffer, target.source_version, position)
@@ -1457,7 +1477,7 @@ defmodule MingaEditor.Mouse do
         state
 
       {line, byte} ->
-        buffer = state.workspace.buffers.active
+        {buffer, snapshot} = MouseState.drag_anchor_source(state.workspace.mouse)
 
         update_drag_selection(
           state,
@@ -1465,7 +1485,7 @@ defmodule MingaEditor.Mouse do
           anchor,
           dcc,
           {line, byte},
-          &move_buffer_position(buffer, &1)
+          &Buffer.move_to_if_snapshot(buffer, snapshot, &1)
         )
     end
   end
@@ -1489,13 +1509,6 @@ defmodule MingaEditor.Mouse do
       {:ok, _position} -> enter_visual_if_needed(state, anchor)
       {:error, _reason} -> state
     end
-  end
-
-  @spec move_buffer_position(pid(), text_position()) ::
-          {:ok, text_position()} | {:error, atom()}
-  defp move_buffer_position(buffer, position) do
-    :ok = Buffer.move_to(buffer, position)
-    {:ok, position}
   end
 
   @spec handle_buffer_scroll_at_window(
@@ -1860,12 +1873,13 @@ defmodule MingaEditor.Mouse do
 
   defp line_drag_endpoint(buffer, _anchor_line, {line, _byte}) do
     line_text = cursor_line_text(buffer, line)
-    {line, max(byte_size(line_text) - 1, 0)}
+    {line, Buffer.Document.last_grapheme_byte_offset(line_text)}
   end
 
   @spec set_line_visual_selection(state(), text_position()) :: state()
   defp set_line_visual_selection(state, anchor) do
-    visual_state = %VisualState{visual_anchor: anchor, visual_type: :line}
+    visual_state =
+      VisualState.new(:line, anchor, MouseState.drag_anchor_source(state.workspace.mouse))
 
     %{
       state
@@ -2216,7 +2230,16 @@ defmodule MingaEditor.Mouse do
     display_col = visible_col + window.viewport.left
 
     if local_row < 0 or local_row >= content_h do
-      resolve_drag_buffer_pos(buf, local_row, display_col, scroll_top, content_h, total_lines)
+      resolve_drag_buffer_pos(
+        state,
+        window,
+        buf,
+        local_row,
+        display_col,
+        scroll_top,
+        content_h,
+        total_lines
+      )
     else
       case HitTest.position(
              state,
@@ -2231,7 +2254,16 @@ defmodule MingaEditor.Mouse do
           pos
 
         _target_or_miss ->
-          resolve_drag_buffer_pos(buf, local_row, display_col, scroll_top, content_h, total_lines)
+          resolve_drag_buffer_pos(
+            state,
+            window,
+            buf,
+            local_row,
+            display_col,
+            scroll_top,
+            content_h,
+            total_lines
+          )
       end
     end
   catch
@@ -2239,6 +2271,8 @@ defmodule MingaEditor.Mouse do
   end
 
   @spec resolve_drag_buffer_pos(
+          state(),
+          Window.t(),
           pid(),
           integer(),
           non_neg_integer(),
@@ -2246,9 +2280,18 @@ defmodule MingaEditor.Mouse do
           pos_integer(),
           pos_integer()
         ) :: {non_neg_integer(), non_neg_integer()}
-  defp resolve_drag_buffer_pos(buf, local_row, local_col, scroll_top, content_h, total_lines) do
+  defp resolve_drag_buffer_pos(
+         state,
+         window,
+         buf,
+         local_row,
+         local_col,
+         scroll_top,
+         content_h,
+         total_lines
+       ) do
     line = drag_target_line(local_row, scroll_top, content_h, total_lines)
-    {line, HitTest.clamp_col_to_line(buf, line, local_col)}
+    {line, HitTest.source_byte_at_display_col(state, buf, window, line, local_col)}
   end
 
   @spec drag_target_line(integer(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
@@ -2380,7 +2423,8 @@ defmodule MingaEditor.Mouse do
 
   @spec set_char_visual_selection(state(), {non_neg_integer(), non_neg_integer()}) :: state()
   defp set_char_visual_selection(state, anchor) do
-    visual_state = %VisualState{visual_anchor: anchor, visual_type: :char}
+    visual_state =
+      VisualState.new(:char, anchor, MouseState.drag_anchor_source(state.workspace.mouse))
 
     %{
       state

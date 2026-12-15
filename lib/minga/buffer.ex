@@ -511,10 +511,11 @@ defmodule Minga.Buffer do
   @spec cursor(t()) :: position()
   defdelegate cursor(server), to: BufferProcess
 
-  @doc "Returns the exact file revision, cursor, and contents (excluding line endings) of the cursor line and optional second line from one buffer state."
-  @spec cursor_lines(t(), non_neg_integer() | nil) ::
-          {TextSnapshot.identity(), position(), %{non_neg_integer() => String.t()}}
-  defdelegate cursor_lines(server, other_line \\ nil), to: BufferProcess
+  @doc "Captures text and sorted byte offsets for the caret and optional revision-bound anchor."
+  @spec cursor_offsets(t(), {TextSnapshot.identity(), position()} | nil) ::
+          {TextSnapshot.identity(), position(), {binary(), binary()}, [non_neg_integer()]}
+          | :stale
+  defdelegate cursor_offsets(server, anchor \\ nil), to: BufferProcess
 
   @doc "Sets a buffer-local named mark at the current cursor."
   @spec set_local_mark(t(), String.t()) :: :ok

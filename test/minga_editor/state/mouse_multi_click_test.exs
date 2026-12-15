@@ -94,7 +94,7 @@ defmodule MingaEditor.State.MouseMultiClickTest do
       mouse =
         %Mouse{}
         |> Mouse.record_press(5, 10, 2)
-        |> Mouse.start_drag({5, 10}, 7, self())
+        |> Mouse.start_drag({5, 10}, 7, {self(), {nil, 0, 0}})
 
       assert Mouse.active_drag(mouse) == {:active, {5, 10}, 7, 2}
     end
@@ -103,7 +103,7 @@ defmodule MingaEditor.State.MouseMultiClickTest do
       mouse =
         %Mouse{}
         |> Mouse.record_press(5, 10, 1)
-        |> Mouse.start_drag({5, 10}, 7, self())
+        |> Mouse.start_drag({5, 10}, 7, {self(), {nil, 0, 0}})
 
       assert Mouse.active_drag(mouse) == {:active, {5, 10}, 7, 1}
     end

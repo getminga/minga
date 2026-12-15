@@ -77,6 +77,16 @@ defmodule MingaEditor.Renderer.Composition do
     |> inject_inline_virtual_text(decorations, buf_line)
   end
 
+  @doc "Composes a logical line when the caller needs its presentation text but no styles."
+  @spec compose_text(String.t(), non_neg_integer(), Decorations.t(), pos_integer(), boolean()) ::
+          String.t()
+  def compose_text(text, line, decorations, tab_width, show_invisible?) do
+    [{text, Face.new()}]
+    |> compose_segments(decorations, line)
+    |> present_whitespace(tab_width, show_invisible?, nil)
+    |> Enum.map_join(&elem(&1, 0))
+  end
+
   @doc """
   Replaces visible whitespace markers in composed styled segments.
 

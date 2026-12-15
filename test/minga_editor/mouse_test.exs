@@ -704,7 +704,7 @@ defmodule MingaEditor.MouseTest do
             state.workspace.mouse,
             {0, 0},
             state.workspace.windows.active,
-            buffer
+            {buffer, BufferProcess.file_sync_revision(buffer)}
           )
         )
         |> remove_active_buffer()
@@ -717,6 +717,74 @@ defmodule MingaEditor.MouseTest do
   end
 
   describe "drag selection" do
+    test "a grid press does not start a drag if the hit text changes before the cursor move" do
+      {state, buffer} = start_mouse_state("abcdef")
+      {row, col} = buffer_screen_pos(state, 0, 4)
+      caller = self()
+      ref = make_ref()
+
+      hook = fn
+        :armed, {:in, {:"$gen_call", {^caller, _}, {:lines, 0, 1}}}, _state ->
+          send(
+            self(),
+            {:"$gen_call", {caller, ref}, {:insert_text, "é", Minga.Buffer.EditSource.user()}}
+          )
+
+          :done
+
+        status, _event, _state ->
+          status
+      end
+
+      :ok = :sys.install(buffer, {:edit_after_grid_hit, hook, :armed})
+      state = mouse(state, row, col, :left, :press)
+
+      assert_receive {^ref, :ok}
+      assert BufferProcess.content(buffer) == "éabcdef"
+      assert BufferProcess.cursor(buffer) == {0, 2}
+      refute MouseState.dragging?(state.workspace.mouse)
+    end
+
+    test "unwrapped Unicode press and drag resolve terminal cells to source bytes" do
+      {state, buffer} = start_mouse_state("éx界ye\u0301z")
+      {:ok, false} = BufferProcess.set_option(buffer, :wrap, false)
+      {row, x_col} = buffer_screen_pos(state, 0, 1)
+      {_, wide_cell} = buffer_screen_pos(state, 0, 3)
+      {_, z_col} = buffer_screen_pos(state, 0, 6)
+
+      state = mouse(state, row, x_col, :left, :press)
+      assert BufferProcess.cursor(buffer) == {0, 2}
+
+      state = mouse(state, row, wide_cell, :left, :drag)
+      assert BufferProcess.cursor(buffer) == {0, 3}
+
+      state = mouse(state, row, z_col, :left, :drag)
+      assert BufferProcess.cursor(buffer) == {0, 10}
+      assert state.workspace.editing.mode == :visual
+      assert state.workspace.editing.mode_state.visual_anchor == {0, 2}
+    end
+
+    test "unwrapped grid hits account for tab stops after inline virtual text" do
+      {state, buffer} = start_mouse_state("\téx")
+      {:ok, false} = BufferProcess.set_option(buffer, :wrap, false)
+      {:ok, 4} = BufferProcess.set_option(buffer, :tab_width, 4)
+
+      BufferProcess.add_virtual_text(buffer, {0, 0},
+        placement: :inline,
+        segments: [{"Q", Minga.Core.Face.new()}]
+      )
+
+      {row, tab_cell} = buffer_screen_pos(state, 0, 2)
+      {_, x_col} = buffer_screen_pos(state, 0, 5)
+
+      state = mouse(state, row, tab_cell, :left, :press)
+      assert BufferProcess.cursor(buffer) == {0, 0}
+
+      state = mouse(state, row, x_col, :left, :drag)
+      assert BufferProcess.cursor(buffer) == {0, 3}
+      assert state.workspace.editing.mode == :visual
+    end
+
     test "left press and drag creates a visual selection" do
       {state, buffer} = start_mouse_state("hello world foo")
       {press_row, press_col} = buffer_screen_pos(state, 0, 2)

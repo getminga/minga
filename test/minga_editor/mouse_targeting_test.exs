@@ -299,14 +299,16 @@ defmodule MingaEditor.MouseTargetingTest do
 
   defp failing_buffer_proxy_loop(delegate, fail_on_move, move_count) do
     receive do
-      {:"$gen_call", _from, {:move_to, _position}} when move_count + 1 == fail_on_move ->
-        exit(:target_unavailable)
-
-      {:"$gen_call", from, {:move_to, _position} = request} ->
-        GenServer.reply(from, Call.call(delegate, request))
-        failing_buffer_proxy_loop(delegate, fail_on_move, move_count + 1)
-
       {:"$gen_call", from, request} ->
+        move_count =
+          case request do
+            {:move_to, _position} -> move_count + 1
+            {:move_to_if_snapshot, _snapshot, _position, _caret} -> move_count + 1
+            _other -> move_count
+          end
+
+        if move_count == fail_on_move, do: exit(:target_unavailable)
+
         GenServer.reply(from, Call.call(delegate, request))
         failing_buffer_proxy_loop(delegate, fail_on_move, move_count)
 

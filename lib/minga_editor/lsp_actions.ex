@@ -58,6 +58,7 @@ defmodule MingaEditor.LspActions do
   alias Minga.LSP.PositionEncoding
   alias Minga.LSP.DocumentHighlight
   alias Minga.LSP.SyncServer
+  alias Minga.LSP.TextEdit
   alias Minga.LSP.WorkspaceEdit
   alias Minga.Mode.CommandState
   alias Minga.Mode.VisualState
@@ -340,27 +341,51 @@ defmodule MingaEditor.LspActions do
 
   @spec code_action_for_client(state(), pid(), pid()) :: state()
   defp code_action_for_client(state, buf, client) do
-    anchor = if Minga.Editing.mode(state) == :visual, do: MingaEditor.Editing.visual_anchor(state)
-    anchor_line = if anchor, do: elem(anchor, 0)
+    capture =
+      case state.workspace.editing do
+        %{
+          mode: :visual,
+          mode_state: %VisualState{anchor_source: {^buf, identity}, visual_anchor: anchor}
+        } ->
+          Buffer.cursor_offsets(buf, {identity, anchor})
 
-    case Buffer.cursor_lines(buf, anchor_line) do
-      {{nil, _, _}, _cursor, _lines} ->
+        %{mode: :visual} ->
+          :stale
+
+        _editing ->
+          Buffer.cursor_offsets(buf)
+      end
+
+    case capture do
+      :stale ->
+        reject_stale_code_action(state)
+
+      {{nil, _, _}, _cursor, _text, _points} ->
         NoticeWorkflow.publish(state, "Buffer has no file path")
 
-      {{path, _, _} = identity, cursor, lines} ->
-        uri = SyncServer.path_to_uri(path)
-        encoding = Client.encoding(client)
-        range = build_action_range(cursor, anchor, lines, encoding)
+      {{path, _, _} = identity, cursor, text, points} ->
+        case Client.ready_encoding(client) do
+          {:ok, encoding} ->
+            uri = SyncServer.path_to_uri(path)
+            range = text |> TextEdit.positions_at(points, encoding) |> code_action_range()
 
-        params = %{
-          "textDocument" => %{"uri" => uri},
-          "range" => range,
-          "context" => %{"diagnostics" => diagnostics_at_range(uri, range), "only" => nil}
-        }
+            params = %{
+              "textDocument" => %{"uri" => uri},
+              "range" => range,
+              "context" => %{"diagnostics" => diagnostics_at_range(uri, range), "only" => nil}
+            }
 
-        admit_code_action_request(state, buf, client, identity, params, cursor)
+            admit_code_action_request(state, buf, client, identity, params, cursor)
+
+          {:error, reason} ->
+            navigation_request_rejected(state, reason)
+        end
     end
   end
+
+  @spec code_action_range([map()]) :: map()
+  defp code_action_range([point]), do: %{"start" => point, "end" => point}
+  defp code_action_range([start, finish]), do: %{"start" => start, "end" => finish}
 
   @spec admit_code_action_request(
           state(),
@@ -387,12 +412,13 @@ defmodule MingaEditor.LspActions do
         )
 
       {:error, _reason} ->
-        NoticeWorkflow.publish(
-          state,
-          "Code action request rejected because the document changed"
-        )
+        reject_stale_code_action(state)
     end
   end
+
+  @spec reject_stale_code_action(state()) :: state()
+  defp reject_stale_code_action(state),
+    do: NoticeWorkflow.publish(state, "Code action request rejected because the document changed")
 
   # ── Rename ────────────────────────────────────────────────────────────────
 
@@ -408,7 +434,41 @@ defmodule MingaEditor.LspActions do
         NoticeWorkflow.publish(state, "No language server")
 
       client ->
-        send_lsp_request(state, client, buf, "textDocument/prepareRename", :prepare_rename)
+        prepare_rename_for_client(state, buf, client)
+    end
+  end
+
+  @spec prepare_rename_for_client(state(), pid(), pid()) :: state()
+  defp prepare_rename_for_client(state, buffer, client) do
+    with %Metadata{encoding: encoding} <- Metadata.get(client),
+         {:ok, identity, cursor, uri, position} <- capture_rename_position(buffer, encoding) do
+      params = %{"textDocument" => %{"uri" => uri}, "position" => position}
+
+      {ref, _worker} =
+        SyncServer.request_document_async(
+          buffer,
+          client,
+          identity,
+          "textDocument/prepareRename",
+          params
+        )
+
+      target = %{buffer: buffer, client: client, identity: identity, position: position}
+
+      lsp =
+        LSPState.track_prepare_rename(
+          state.lsp,
+          ref,
+          target,
+          encoding,
+          active_tab_id(state),
+          cursor
+        )
+
+      %{state | lsp: lsp}
+    else
+      nil -> navigation_request_rejected(state, :client_not_ready)
+      {:error, reason} -> navigation_request_rejected(state, reason)
     end
   end
 
@@ -422,29 +482,70 @@ defmodule MingaEditor.LspActions do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
 
     case lsp_client_for(state, buf) do
-      nil -> NoticeWorkflow.publish(state, "No language server")
-      client -> rename_for_client(state, buf, client, Buffer.cursor_lines(buf), new_name)
+      nil ->
+        NoticeWorkflow.publish(state, "No language server")
+
+      client ->
+        with {:ok, encoding} <- Client.ready_encoding(client),
+             {:ok, identity, _cursor, uri, position} <- capture_rename_position(buf, encoding) do
+          start_rename(state, buf, client, identity, uri, position, new_name)
+        else
+          {:error, reason} -> navigation_request_rejected(state, reason)
+        end
     end
   end
 
-  @spec rename_for_client(
+  @doc "Confirms the exact target shown in a prepared rename prompt."
+  @spec confirm_prepared_rename(state(), CommandState.rename_target(), String.t()) :: state()
+  def confirm_prepared_rename(
+        %{workspace: %{buffers: %{active: buffer}}} = state,
+        %{buffer: buffer, client: client, identity: {path, _, _} = identity, position: position},
+        new_name
+      ) do
+    state = MingaEditor.Shell.Workflow.ensure_available(state)
+
+    start_rename(
+      state,
+      buffer,
+      client,
+      identity,
+      SyncServer.path_to_uri(path),
+      position,
+      new_name
+    )
+  end
+
+  def confirm_prepared_rename(state, _target, _new_name),
+    do: NoticeWorkflow.publish(state, "Rename request rejected because the document changed")
+
+  @spec capture_rename_position(pid(), PositionEncoding.encoding()) ::
+          {:ok, TextSnapshot.identity(), Buffer.position(), String.t(), map()}
+          | {:error, :no_file_path}
+  defp capture_rename_position(buffer, encoding) do
+    case Buffer.cursor_offsets(buffer) do
+      {{nil, _, _}, _cursor, _text, _points} ->
+        {:error, :no_file_path}
+
+      {{path, _, _} = identity, cursor, text, points} ->
+        [position] = TextEdit.positions_at(text, points, encoding)
+        {:ok, identity, cursor, SyncServer.path_to_uri(path), position}
+    end
+  end
+
+  @spec start_rename(
           state(),
           pid(),
           pid(),
-          {TextSnapshot.identity(), Buffer.Document.position(),
-           %{non_neg_integer() => String.t()}},
+          TextSnapshot.identity(),
+          String.t(),
+          map(),
           String.t()
-        ) :: state()
-  defp rename_for_client(state, _buf, _client, {{nil, _, _}, _cursor, _lines}, _new_name),
-    do: NoticeWorkflow.publish(state, "Buffer has no file path")
-
-  defp rename_for_client(state, buf, client, {{path, _, _} = identity, cursor, lines}, new_name) do
-    uri = SyncServer.path_to_uri(path)
-    encoding = Client.encoding(client)
-
+        ) ::
+          state()
+  defp start_rename(state, buf, client, {path, _, _} = identity, uri, position, new_name) do
     params = %{
       "textDocument" => %{"uri" => uri},
-      "position" => encoded_line_position(cursor, lines, encoding),
+      "position" => position,
       "newName" => new_name
     }
 
@@ -838,7 +939,7 @@ defmodule MingaEditor.LspActions do
          range
        ) do
     case Buffer.move_to_if_snapshot(buffer, snapshot, {range.end_line, range.end_col}, cursor) do
-      {:ok, _position} -> {:resume, enter_range_visual(state, range)}
+      {:ok, _position} -> {:resume, enter_range_visual(state, range, {buffer, snapshot})}
       {:error, _reason} -> {:abort, state}
     end
   end
@@ -1409,24 +1510,31 @@ defmodule MingaEditor.LspActions do
   If the server confirms the position is renameable, enters command mode
   with the current symbol name pre-filled for the user to edit.
   """
-  @spec handle_prepare_rename_response(state(), {:ok, term()} | {:error, term()}) :: state()
-  def handle_prepare_rename_response(state, {:error, error}) do
+  @spec handle_prepare_rename_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          CommandState.rename_target(),
+          PositionEncoding.encoding()
+        ) :: state()
+  def handle_prepare_rename_response(state, {:error, error}, _target, _encoding) do
     Log.debug(:lsp, "Prepare rename failed: #{inspect(error)}")
     NoticeWorkflow.publish(state, "Cannot rename at this position")
   end
 
-  def handle_prepare_rename_response(state, {:ok, nil}) do
+  def handle_prepare_rename_response(state, {:ok, nil}, _target, _encoding) do
     NoticeWorkflow.publish(state, "Cannot rename at this position")
   end
 
-  def handle_prepare_rename_response(state, {:ok, result}) do
-    placeholder = extract_rename_placeholder(result, state)
+  def handle_prepare_rename_response(state, {:ok, result}, target, encoding) do
+    case extract_rename_placeholder(result, target, encoding) do
+      {:ok, placeholder} ->
+        command_state = CommandState.for_rename(placeholder, target)
+        vim = VimState.transition(state.workspace.editing, :command, command_state)
+        %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}
 
-    # Enter command mode with "rename <placeholder>" pre-filled
-    # The ex-command parser handles "rename <new_name>" → {:rename, new_name}
-    command_state = CommandState.new("rename #{placeholder}")
-    vim = VimState.transition(state.workspace.editing, :command, command_state)
-    %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}
+      :stale ->
+        state
+    end
   end
 
   @doc """
@@ -2879,39 +2987,6 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  @spec build_action_range(
-          Buffer.Document.position(),
-          Buffer.Document.position() | nil,
-          %{non_neg_integer() => String.t()},
-          PositionEncoding.encoding()
-        ) :: map()
-  defp build_action_range(cursor, anchor, lines, encoding) do
-    position = encoded_line_position(cursor, lines, encoding)
-
-    case anchor do
-      nil ->
-        %{"start" => position, "end" => position}
-
-      ^cursor ->
-        %{"start" => position, "end" => position}
-
-      earlier when earlier < cursor ->
-        %{"start" => encoded_line_position(earlier, lines, encoding), "end" => position}
-
-      later ->
-        %{"start" => position, "end" => encoded_line_position(later, lines, encoding)}
-    end
-  end
-
-  @spec encoded_line_position(
-          Buffer.Document.position(),
-          %{non_neg_integer() => String.t()},
-          PositionEncoding.encoding()
-        ) :: map()
-  defp encoded_line_position({line, _col} = position, lines, encoding) do
-    PositionEncoding.to_lsp(position, Map.get(lines, line, ""), encoding)
-  end
-
   @spec diagnostics_at_range(String.t(), map()) :: [map()]
   defp diagnostics_at_range(uri, range) do
     start_line = range["start"]["line"]
@@ -2980,73 +3055,35 @@ defmodule MingaEditor.LspActions do
 
   def handle_code_lens_resolve_response(state, {:ok, _}), do: state
 
-  @spec extract_rename_placeholder(map(), state()) :: String.t()
-  defp extract_rename_placeholder(%{"placeholder" => name}, _state) when is_binary(name),
-    do: name
-
-  defp extract_rename_placeholder(%{"range" => _, "placeholder" => name}, _state)
+  @spec extract_rename_placeholder(
+          term(),
+          CommandState.rename_target(),
+          PositionEncoding.encoding()
+        ) ::
+          {:ok, String.t()} | :stale
+  defp extract_rename_placeholder(%{"placeholder" => name}, _target, _encoding)
        when is_binary(name),
-       do: name
+       do: {:ok, name}
 
-  defp extract_rename_placeholder(
-         %{
-           "start" => %{"line" => sl, "character" => sc},
-           "end" => %{"line" => el, "character" => ec}
-         },
-         state
-       ) do
-    # Server returned a Range without placeholder; read text from buffer
-    read_range_from_buffer(state, {sl, sc}, {el, ec})
-  end
+  defp extract_rename_placeholder(%{"range" => range}, target, encoding),
+    do: extract_rename_placeholder(range, target, encoding)
 
-  defp extract_rename_placeholder(
-         %{
-           "range" => %{
-             "start" => %{"line" => sl, "character" => sc},
-             "end" => %{"line" => el, "character" => ec}
-           }
-         },
-         state
-       ) do
-    # Range wrapper without placeholder; read text from buffer
-    read_range_from_buffer(state, {sl, sc}, {el, ec})
-  end
+  defp extract_rename_placeholder(%{"start" => _, "end" => _} = range, target, encoding) do
+    snapshot = Buffer.text_snapshot(target.buffer)
 
-  defp extract_rename_placeholder(_, _state), do: ""
-
-  # Reads text from the buffer for an LSP range (end is exclusive).
-  # Buffer.text_between_inclusive/3 includes both endpoints, so we adjust end_col - 1.
-  @spec read_range_from_buffer(
-          state(),
-          {non_neg_integer(), non_neg_integer()},
-          {non_neg_integer(), non_neg_integer()}
-        ) :: String.t()
-  defp read_range_from_buffer(%{workspace: %{buffers: %{active: buf}}}, {sl, sc}, {el, ec})
-       when is_pid(buf) do
-    {adj_el, adj_ec} = adjust_lsp_end_position(buf, el, ec)
-    Buffer.text_between_inclusive(buf, {sl, sc}, {adj_el, adj_ec})
-  rescue
-    _ -> ""
-  catch
-    :exit, _ -> ""
-  end
-
-  defp read_range_from_buffer(_, _, _), do: ""
-
-  # LSP end position is exclusive. Buffer.text_between_inclusive/3 is inclusive.
-  # Adjust end position back by 1 column (or to end of prev line if col is 0).
-  @spec adjust_lsp_end_position(pid(), non_neg_integer(), non_neg_integer()) ::
-          {non_neg_integer(), non_neg_integer()}
-  defp adjust_lsp_end_position(_buf, el, ec) when ec > 0, do: {el, ec - 1}
-
-  defp adjust_lsp_end_position(buf, el, 0) when el > 0 do
-    case Buffer.lines(buf, el - 1, 1) do
-      [prev_line] -> {el - 1, byte_size(prev_line)}
-      _ -> {el, 0}
+    if TextSnapshot.identity(snapshot) == target.identity do
+      case TextEdit.text_at_range(snapshot.content, range, encoding) do
+        {:ok, text} -> {:ok, text}
+        {:error, _reason} -> {:ok, ""}
+      end
+    else
+      :stale
     end
+  catch
+    :exit, _ -> :stale
   end
 
-  defp adjust_lsp_end_position(_buf, el, ec), do: {el, ec}
+  defp extract_rename_placeholder(_, _target, _encoding), do: {:ok, ""}
 
   @spec flatten_document_symbols([map()], non_neg_integer()) :: [
           {String.t(), non_neg_integer(), non_neg_integer(), String.t()}
@@ -3247,17 +3284,15 @@ defmodule MingaEditor.LspActions do
     buffer = state.workspace.buffers.active
 
     case Buffer.move_to_if_snapshot(buffer, snapshot, {range.end_line, range.end_col}) do
-      {:ok, _position} -> enter_range_visual(state, range)
+      {:ok, _position} -> enter_range_visual(state, range, {buffer, snapshot})
       {:error, _reason} -> %{state | lsp: LSPState.clear_selection_ranges(state.lsp)}
     end
   end
 
-  @spec enter_range_visual(state(), SyntaxSelection.range()) :: state()
-  defp enter_range_visual(state, range) do
-    visual_state = %VisualState{
-      visual_anchor: {range.start_line, range.start_col},
-      visual_type: :char
-    }
+  @spec enter_range_visual(state(), SyntaxSelection.range(), VisualState.anchor_source()) ::
+          state()
+  defp enter_range_visual(state, range, source) do
+    visual_state = VisualState.new(:char, {range.start_line, range.start_col}, source)
 
     vim = VimState.transition(state.workspace.editing, :visual, visual_state)
     %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}

@@ -621,6 +621,9 @@ defmodule MingaEditor.Commands do
 
   # ── Ex commands (tuple dispatch) ──────────────────────────────────────────
 
+  def execute(state, {:execute_ex_command, {:rename, new_name}, target}),
+    do: LspActions.confirm_prepared_rename(state, target, new_name)
+
   # With no buffer in the window (the project home, or an editor with no file), commands on the active buffer say so.
   def execute(%{workspace: %{buffers: %{active: nil}}} = state, {:execute_ex_command, parsed})
       when is_tuple(parsed) and tuple_size(parsed) > 0 and

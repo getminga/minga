@@ -121,30 +121,19 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_receive {:lsp_request, _, %{"textDocument" => %{"uri" => ^inactive_uri}}, _, _}
     end
 
-    test "L06 and L08 producers capture current origin identity" do
+    test "L08 producers capture current origin identity" do
       state = file_buffer_state("hello\n")
       client = start_fake_lsp_client()
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, client)
 
-      cursor_kinds = [
-        {&MingaEditor.LspActions.prepare_rename/1, "textDocument/prepareRename", :prepare_rename},
-        {&MingaEditor.LspActions.document_highlight/1, "textDocument/documentHighlight",
-         :document_highlight}
-      ]
+      state = MingaEditor.LspActions.document_highlight(state)
+      assert_receive {:lsp_request, "textDocument/documentHighlight", _params, _caller, ref}
 
-      state =
-        Enum.reduce(cursor_kinds, state, fn {producer, method, kind}, state ->
-          state = producer.(state)
-          assert_receive {:lsp_request, ^method, _params, _caller, ref}
-
-          assert LSPState.fetch_pending_request(state.lsp, ref) ==
-                   {:ok,
-                    {:response, kind, client, buffer, Minga.Buffer.version(buffer), nil,
-                     Minga.Buffer.cursor(buffer)}}
-
-          state
-        end)
+      assert LSPState.fetch_pending_request(state.lsp, ref) ==
+               {:ok,
+                {:response, :document_highlight, client, buffer, Minga.Buffer.version(buffer),
+                 nil, Minga.Buffer.cursor(buffer)}}
 
       state = MingaEditor.LspActions.code_lens(state)
       assert_receive {:lsp_request, "textDocument/codeLens", _params, _caller, ref}

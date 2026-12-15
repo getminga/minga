@@ -24,8 +24,8 @@ defmodule MingaEditor.ModeTransitions do
   # Entering visual mode: capture cursor as selection anchor.
   def adjust(mode_state, old_mode, :visual, %{workspace: %{buffers: %{active: buf}}})
       when old_mode != :visual and is_pid(buf) do
-    anchor = Buffer.cursor(buf)
-    %{mode_state | visual_anchor: anchor}
+    {snapshot, anchor} = Buffer.file_cursor_marker(buf)
+    VisualState.set_anchor(mode_state, anchor, {buf, snapshot})
   end
 
   # Entering insert mode starts a fresh insert-change session.
