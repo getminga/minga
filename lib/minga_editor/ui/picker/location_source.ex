@@ -20,7 +20,9 @@ defmodule MingaEditor.UI.Picker.LocationSource do
 
   @behaviour MingaEditor.UI.Picker.Source
 
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.LspLocationNavigation
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
 
@@ -49,11 +51,34 @@ defmodule MingaEditor.UI.Picker.LocationSource do
         state
       )
       when encoding in [:utf8, :utf16, :utf32] do
-    LspLocationNavigation.open(state, path, {line, col}, encoding)
+    open_location(state, path, {line, col}, encoding)
   end
 
   def on_select(%Item{id: {path, line, col}}, state) do
-    LspLocationNavigation.open(state, path, {line, col}, nil)
+    open_location(state, path, {line, col}, nil)
+  end
+
+  @spec open_location(
+          MingaEditor.State.t(),
+          String.t(),
+          Minga.Buffer.position(),
+          Minga.LSP.PositionEncoding.encoding() | nil
+        ) :: MingaEditor.State.t()
+  defp open_location(state, path, position, encoding) do
+    case LspLocationNavigation.jump(state, path, position, encoding) do
+      {:ok, state} ->
+        state
+
+      {:error, reason, state} ->
+        # Moving through the list may try a live preview. Only a failed
+        # activation invalidates input that was waiting behind the picker.
+        state =
+          if state.buffer_lifecycle.buffer_add_context == :preview,
+            do: state,
+            else: Ordered.picker_failed(state)
+
+        NoticeWorkflow.publish(state, LspLocationNavigation.failure_message(reason))
+    end
   end
 
   # ── Private ────────────────────────────────────────────────────────────────

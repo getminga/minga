@@ -78,6 +78,27 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   # ── Public entry point ───────────────────────────────────────────────
 
+  @doc "Classifies frontend observations and service replies, not user commands."
+  defguard is_service_action(action)
+           when action in [
+                  :chat_scrolled_away_from_bottom,
+                  :chat_returned_to_bottom,
+                  :system_will_sleep,
+                  :system_did_wake,
+                  :config_query
+                ] or
+                  (is_tuple(action) and
+                     (elem(action, 0) in [
+                        :pane_row_fit,
+                        :agent_prompt_fit,
+                        :picker_fit,
+                        :file_dialog_result,
+                        :system_will_unmount,
+                        :power_thermal_state
+                      ] or
+                        (elem(action, 0) == :task_review_action and tuple_size(action) == 5 and
+                           is_tuple(elem(action, 4)) and elem(elem(action, 4), 0) == :fit)))
+
   @doc """
   Dispatches a GUI action to the appropriate handler clause.
 

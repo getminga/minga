@@ -21,8 +21,11 @@ defmodule MingaEditor.Input.Router do
   alias MingaEditor.FocusOwner
   alias MingaEditor.FocusTree
   alias MingaEditor.FocusTree.Node, as: FocusNode
+  alias MingaEditor.Input.Target
   alias MingaEditor.KeystrokeHistory
   alias MingaEditor.LspActions
+  alias MingaEditor.Mouse.HitTest
+  alias MingaEditor.Mouse.Target.Buffer, as: BufferTarget
   alias MingaEditor.Shell.Entry
   alias MingaEditor.Shell.Traditional
   alias MingaEditor.Shell.Traditional.BlockedReviewWorkflow
@@ -182,6 +185,14 @@ defmodule MingaEditor.Input.Router do
     else
       route_key_normal(state, codepoint, modifiers, tasks_offer)
     end
+  end
+
+  @doc "Routes a replayed key to its current owner without consuming physical-key notices or history."
+  @spec route_replay_key(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
+  def route_replay_key(state, codepoint, modifiers) do
+    if state.session.pending_quit,
+      do: answer_quit_prompt(state, codepoint, modifiers),
+      else: dispatch_split(state, codepoint, modifiers, {0, false})
   end
 
   @spec preclear_notice(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
@@ -517,6 +528,51 @@ defmodule MingaEditor.Input.Router do
     state = MingaEditor.Shell.Workflow.ensure_available(state)
     MingaEditor.Mouse.handle(state, row, col, button, mods, event_type, click_count)
   end
+
+  @doc "Stamps the routed hit path and the geometry that turns its cell into a source position."
+  @spec mouse_target(EditorState.t(), integer(), integer(), atom(), atom()) :: tuple()
+  def mouse_target(state, row, col, button, event_type) do
+    path = state |> FocusTree.get() |> mouse_path(row, col, button)
+
+    window_id =
+      Enum.find_value(path, fn
+        %FocusNode{content_type: type, ref: id} when type in [:window, :agent_chat_window] -> id
+        _node -> nil
+      end)
+
+    {Enum.map(path, &{&1.id, &1.rect, &1.source}), Target.pane(state, window_id),
+     mouse_subject(state, List.first(path), row, col, button, event_type)}
+  end
+
+  @spec mouse_subject(EditorState.t(), FocusNode.t() | nil, integer(), integer(), atom(), atom()) ::
+          term()
+  defp mouse_subject(
+         %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker}}}}},
+         %FocusNode{content_type: :picker},
+         _row,
+         _col,
+         _button,
+         _type
+       ),
+       do: {picker.activation_offer.generation, picker.picker}
+
+  defp mouse_subject(state, %FocusNode{content_type: :file_tree}, _row, _col, _button, _type),
+    do: state.workspace.file_tree.presentation_generation
+
+  defp mouse_subject(state, %FocusNode{content_type: :buffer_content}, row, col, button, :press)
+       when button in [:left, :middle, :right] do
+    case HitTest.resolve_click(state, row, col) do
+      {:buffer, %BufferTarget{buffer: buffer, line: line} = target} ->
+        {target, Buffer.lines(buffer, line, 1)}
+
+      target ->
+        target
+    end
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  defp mouse_subject(_state, _node, _row, _col, _button, _type), do: nil
 
   @spec mouse_path(FocusTree.t(), integer(), integer(), atom()) :: FocusTree.path()
   defp mouse_path(tree, row, col, button)

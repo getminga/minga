@@ -36,7 +36,8 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           {:response, MingaEditor.State.LSP.current_origin_response_kind(), pid(), pid(),
            non_neg_integer(), MingaEditor.State.Tab.id() | nil, position() | nil}
           | {:navigation, MingaEditor.State.LSP.navigation_kind(), DocumentContext.t(),
-             MingaEditor.State.Tab.id() | nil, position()}
+             MingaEditor.State.Tab.id() | nil, position(),
+             MingaEditor.Input.Ordered.focus_stamp()}
           | {:selection_range, selection_origin()}
           | {:inlay_hint, pid(), pid(), non_neg_integer(), MingaEditor.State.Tab.id() | nil,
              non_neg_integer(), pos_integer()}
@@ -193,7 +194,8 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           MingaEditor.State.LSP.navigation_kind(),
           DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          position()
+          position(),
+          MingaEditor.Input.Ordered.focus_stamp()
         ) :: {:ok, t()} | {:error, :duplicate_ref}
   def track_navigation(
         %__MODULE__{} = pending,
@@ -201,12 +203,13 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         kind,
         %DocumentContext{} = context,
         tab_id,
-        cursor
+        cursor,
+        focus
       )
       when is_reference(ref) and navigation_kind_guard(kind) and
              (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
              valid_cursor_guard(cursor) do
-    track_request(pending, ref, {:navigation, kind, context, tab_id, cursor})
+    track_request(pending, ref, {:navigation, kind, context, tab_id, cursor, focus})
   end
 
   @doc "Tracks only the newest smart-selection request."
@@ -365,7 +368,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
       when is_integer(tab_id) and tab_id > 0 do
     {requests, by_ref} =
       Enum.reduce(pending.by_ref, {[], pending.by_ref}, fn
-        {ref, {:navigation, {:references, _}, _, ^tab_id, _} = request}, {requests, by_ref} ->
+        {ref, {:navigation, {:references, _}, _, ^tab_id, _, _} = request}, {requests, by_ref} ->
           {[request | requests], Map.delete(by_ref, ref)}
 
         {ref, {:workspace_operation, _kind, _operation_id, ^tab_id, _context} = request},

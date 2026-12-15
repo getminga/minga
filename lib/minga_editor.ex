@@ -72,6 +72,7 @@ defmodule MingaEditor do
   alias MingaEditor.Handlers.EventDispatcher
   alias MingaEditor.Handlers.FileEventHandler
   alias MingaEditor.Handlers.GuiActionHandler
+  require GuiActionHandler
   alias MingaEditor.Handlers.HighlightHandler
   alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.Handlers.RenderHandler
@@ -572,7 +573,7 @@ defmodule MingaEditor do
   def handle_call({:open_file, file_path}, _from, state) do
     case BufferRegistry.open_file_by_path_result(state, file_path) do
       {:ok, new_state} ->
-        new_state = Renderer.render_or_async(new_state)
+        new_state = new_state |> Renderer.render_or_async() |> observe_input_focus()
         {:reply, :ok, new_state}
 
       {:error, reason} ->
@@ -581,7 +582,8 @@ defmodule MingaEditor do
   end
 
   def handle_call({:open_native, path, editor_mode?}, _from, state) do
-    handle_open_native(state, path, editor_mode?)
+    {:reply, result, state} = handle_open_native(state, path, editor_mode?)
+    {:reply, result, observe_input_focus(state)}
   end
 
   def handle_call(
@@ -589,7 +591,10 @@ defmodule MingaEditor do
         _from,
         state
       ) do
-    handle_open_native_receipt(state, path, editor_mode?, receipt, receipt_server)
+    {:reply, result, state} =
+      handle_open_native_receipt(state, path, editor_mode?, receipt, receipt_server)
+
+    {:reply, result, observe_input_focus(state)}
   end
 
   def handle_call({:native_inspect, identity, continuation, choice_limit}, _from, state) do
@@ -601,7 +606,10 @@ defmodule MingaEditor do
         _from,
         state
       ) do
-    handle_native_navigation(state, identity, command, receipt, receipt_server)
+    {:reply, result, state} =
+      handle_native_navigation(state, identity, command, receipt, receipt_server)
+
+    {:reply, result, observe_input_focus(state)}
   end
 
   def handle_call(:mcp_runtime_info, _from, state) do
@@ -678,7 +686,7 @@ defmodule MingaEditor do
   def handle_call({:mcp_run_command, command, transcript_limit}, {caller, _}, state)
       when node(caller) == node() do
     {reply, next} = MingaEditor.MCP.Control.run_command(state, command, transcript_limit)
-    {:reply, reply, next}
+    {:reply, reply, observe_input_focus(next)}
   end
 
   # Only the generation's own MCP server, on this node, may run commands.
@@ -694,15 +702,18 @@ defmodule MingaEditor do
          not Capabilities.supports_presented_wait?(state.frontend.capabilities) do
       {:reply, {:error, :unsupported_capability}, state}
     else
-      handle_mcp_open_location(
-        state,
-        caller_pid,
-        scope_id,
-        canonical_path,
-        line,
-        column,
-        wait_for
-      )
+      {:reply, result, state} =
+        handle_mcp_open_location(
+          state,
+          caller_pid,
+          scope_id,
+          canonical_path,
+          line,
+          column,
+          wait_for
+        )
+
+      {:reply, result, observe_input_focus(state)}
     end
   end
 
@@ -711,7 +722,10 @@ defmodule MingaEditor do
         _from,
         state
       ) do
-    handle_open_wait(state, path, editor_mode?, request_id, waiter, wait_tracker)
+    {:reply, result, state} =
+      handle_open_wait(state, path, editor_mode?, request_id, waiter, wait_tracker)
+
+    {:reply, result, observe_input_focus(state)}
   end
 
   def handle_call({:ensure_buffer_for_path, path}, _from, state) do
@@ -767,7 +781,7 @@ defmodule MingaEditor do
       |> MingaEditor.LspActions.reconcile_selection()
       |> MingaEditor.Shell.Traditional.NoticeWorkflow.reconcile_source()
 
-    new_state = Renderer.render_or_async(new_state)
+    new_state = new_state |> Renderer.render_or_async() |> observe_input_focus()
     {:reply, :ok, new_state}
   end
 
@@ -1264,12 +1278,16 @@ defmodule MingaEditor do
 
   @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()}
-  # A native clipboard read may outlive the input event that requested it.
-  # Keep later durable input in order, including the geometry it refers to,
-  # without holding frame acknowledgements or other service messages.
+  # Only durable input enters the stream. Frame status, presentation leases and
+  # service replies still go directly to their handlers while a command waits.
+  def handle_info({:minga_input, {:gui_action, action}}, state)
+      when GuiActionHandler.is_service_action(action) do
+    {:noreply, state |> dispatch_gui_input(action) |> observe_input_focus()}
+  end
+
   def handle_info(
         {:minga_input, event},
-        %{interaction: %{clipboard_paste: %Input.ClipboardPaste{}}} = state
+        %{interaction: %{ordered_input: %{dispatching?: false}}} = state
       )
       when elem(event, 0) in [
              :key_press,
@@ -1277,17 +1295,14 @@ defmodule MingaEditor do
              :gui_action,
              :mouse_event,
              :editor_text_event,
-             :text_presentation_state,
              :scroll_batch,
              :horizontal_pan,
              :input_barrier,
              :resize,
-             :ready,
-             :capabilities_updated,
              :application_quit_request,
              :application_quit_decision
            ] do
-    {:noreply, Input.ClipboardPaste.defer(state, event)}
+    {:noreply, Input.Ordered.admit(state, event, &dispatch_admitted_input/2)}
   end
 
   def handle_info(
@@ -1298,11 +1313,8 @@ defmodule MingaEditor do
     {:noreply, Input.ClipboardPaste.begin(state)}
   end
 
-  def handle_info({:clipboard_paste_timeout, request}, state) do
-    case Input.ClipboardPaste.timeout(state, request) do
-      {:resolved, next, events} -> {:noreply, drain_clipboard_input(next, events)}
-      :unrelated -> {:noreply, state}
-    end
+  def handle_info({:ordered_input_timeout, key}, state) do
+    {:noreply, state |> Input.Ordered.expire(key) |> drain_input()}
   end
 
   def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state),
@@ -1494,53 +1506,11 @@ defmodule MingaEditor do
 
   def handle_info(
         {:minga_input, {:editor_text_event, %MingaEditor.Mouse.TextEvent{} = event}},
-        %{render: %{text_interaction_reader: reader}} = state
-      )
-      when reader != nil do
-    state = admit_pointer_interaction(state, event.event_type)
-
-    state =
-      if event.event_type == :motion,
-        do: state,
-        else: Input.CUA.SpaceLeader.clear_held_space(state)
-
-    target =
-      if event.event_type == :release and
-           (MingaEditor.Mouse.TextEvent.targetless_release?(event) or
-              MingaEditor.ResultListWorkflow.focused(state) == nil) do
-        nil
-      else
-        case MingaEditor.Renderer.TextInteractionIndex.Reader.resolve(reader, event) do
-          {:ok, resolved} -> resolved
-          {:error, _reason} -> nil
-        end
-      end
-
-    snapshot = Input.Router.capture_snapshot(state)
-    new_state = MingaEditor.Mouse.handle_text_event(state, event, target)
-
-    new_state = Input.Router.post_action_housekeeping(new_state, snapshot)
-    {:noreply, new_state}
-  end
-
-  def handle_info(
-        {:minga_input,
-         {:editor_text_event,
-          %MingaEditor.Mouse.TextEvent{button: :left, event_type: :release} = event}},
         state
       ) do
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
-    snapshot = Input.Router.capture_snapshot(state)
-    new_state = MingaEditor.Mouse.handle_text_event(state, event, nil)
-    new_state = Input.Router.post_action_housekeeping(new_state, snapshot)
-    {:noreply, new_state}
+    target = Input.Target.resolve_text(state, event)
+    {:noreply, dispatch_text_event(state, event, target)}
   end
-
-  def handle_info(
-        {:minga_input, {:editor_text_event, %MingaEditor.Mouse.TextEvent{}}},
-        state
-      ),
-      do: {:noreply, state}
 
   def handle_info(
         {:minga_input, {:text_presentation_state, _window_id, _presentation_id, _lifecycle}},
@@ -1711,23 +1681,8 @@ defmodule MingaEditor do
     {:noreply, new_state}
   end
 
-  def handle_info({:minga_input, {:gui_action, action}}, state) do
-    tag = gui_action_tag(action)
-    state = admit_gui_interaction(state, tag)
-
-    snapshot = Input.Router.capture_snapshot(state)
-
-    # Span the synchronous dispatch so slow GUI actions still on the input path
-    # surface as structured, aggregatable timing (issue #2357 AC7). Slow effects
-    # admitted to the generation scheduler leave the span fast by design.
-    new_state =
-      Minga.Telemetry.span([:minga, :gui, :action], %{action: tag}, fn ->
-        GuiActionHandler.dispatch(state, action)
-      end)
-
-    new_state = Input.Router.post_action_housekeeping(new_state, snapshot)
-    {:noreply, new_state}
-  end
+  def handle_info({:minga_input, {:gui_action, action}}, state),
+    do: {:noreply, dispatch_gui_input(state, action)}
 
   def handle_info({:whichkey_reveal, generation}, state) do
     new_state = MingaEditor.Shell.Traditional.WhichKeyWorkflow.reveal(state, generation)
@@ -1834,8 +1789,13 @@ defmodule MingaEditor do
     {:noreply, LspEventHandler.dispatch(state, msg)}
   end
 
-  def handle_info({:lsp_response, _ref, _result} = msg, state) do
-    {:noreply, LspEventHandler.dispatch(state, msg)}
+  def handle_info({:lsp_response, ref, result} = msg, state) do
+    case Input.Ordered.complete(state, {:navigation, ref}, fn state ->
+           LspEventHandler.complete_navigation(state, ref, result)
+         end) do
+      {:handled, state} -> {:noreply, drain_input(state)}
+      :unrelated -> {:noreply, state |> LspEventHandler.dispatch(msg) |> observe_input_focus()}
+    end
   end
 
   # A buffer's process converted a semantic token answer (`MingaEditor.SemanticTokenSync`).
@@ -1893,7 +1853,7 @@ defmodule MingaEditor do
       do: {:noreply, schedule_render(state, 16)}
 
   def handle_info({:minga_event, event, payload} = msg, state) do
-    {:noreply, EventDispatcher.dispatch(state, event, payload, msg)}
+    {:noreply, state |> EventDispatcher.dispatch(event, payload, msg) |> observe_input_focus()}
   end
 
   # Debounced render timer fired — perform the actual render only for the
@@ -2287,21 +2247,73 @@ defmodule MingaEditor do
   @spec clipboard_paste_response(state(), term()) :: {:handled, state()} | :unrelated
   defp clipboard_paste_response(state, message) do
     case Input.ClipboardPaste.response(state, message) do
-      {:resolved, next, events} -> {:handled, drain_clipboard_input(next, events)}
+      {:handled, state} -> {:handled, drain_input(state)}
       :unrelated -> :unrelated
     end
   end
 
-  @spec drain_clipboard_input(state(), :queue.queue(tuple())) :: state()
-  defp drain_clipboard_input(state, events) do
-    case :queue.out(events) do
-      {{:value, event}, rest} ->
-        {:noreply, next} = handle_info({:minga_input, event}, state)
-        drain_clipboard_input(next, rest)
+  @spec dispatch_gui_input(state(), term()) :: state()
+  defp dispatch_gui_input(state, action) do
+    tag = gui_action_tag(action)
+    state = admit_gui_interaction(state, action, tag)
+    snapshot = Input.Router.capture_snapshot(state)
 
-      {:empty, _events} ->
-        state
-    end
+    # Span synchronous dispatch; effects admitted to the generation scheduler
+    # leave it quickly.
+    new_state =
+      Minga.Telemetry.span([:minga, :gui, :action], %{action: tag}, fn ->
+        GuiActionHandler.dispatch(state, action)
+      end)
+
+    Input.Router.post_action_housekeeping(new_state, snapshot)
+  end
+
+  @spec observe_input_focus(state()) :: state()
+  defp observe_input_focus(state), do: state |> Input.Ordered.observe_focus() |> drain_input()
+
+  @spec drain_input(state()) :: state()
+  defp drain_input(state), do: Input.Ordered.drain(state, &dispatch_admitted_input/2)
+
+  @spec dispatch_admitted_input(tuple(), state()) :: state()
+  defp dispatch_admitted_input({:resolved_text_event, event, target}, state),
+    do: dispatch_text_event(state, event, target)
+
+  defp dispatch_admitted_input(event, state) do
+    {:noreply, state} = handle_info({:minga_input, event}, state)
+    state
+  end
+
+  @spec dispatch_text_event(
+          state(),
+          MingaEditor.Mouse.TextEvent.t(),
+          MingaEditor.Renderer.TextPresentation.target() | nil
+        ) :: state()
+  defp dispatch_text_event(
+         %{render: %{text_interaction_reader: nil}} = state,
+         %{button: button, event_type: type},
+         nil
+       )
+       when button != :left or type != :release,
+       do: state
+
+  defp dispatch_text_event(state, event, target) do
+    state = admit_pointer_interaction(state, event.event_type)
+
+    state =
+      if event.event_type == :motion,
+        do: state,
+        else: Input.CUA.SpaceLeader.clear_held_space(state)
+
+    target =
+      if event.event_type == :release and MingaEditor.ResultListWorkflow.focused(state) == nil,
+        do: nil,
+        else: target
+
+    snapshot = Input.Router.capture_snapshot(state)
+
+    state
+    |> MingaEditor.Mouse.handle_text_event(event, target)
+    |> Input.Router.post_action_housekeeping(snapshot)
   end
 
   @spec apply_current_scheduler_result(state(), pid(), Outcome.t()) :: {:noreply, state()}
@@ -2381,7 +2393,7 @@ defmodule MingaEditor do
     case classify_down(state, ref, pid, reason) do
       :buffer ->
         state = MingaEditor.Handlers.BufferRegistry.retire_dead_buffer(state, pid)
-        {:noreply, Renderer.render_or_async(state)}
+        {:noreply, state |> Renderer.render_or_async() |> observe_input_focus()}
 
       :unknown ->
         language_client_down(state, ref, pid)
@@ -3066,19 +3078,14 @@ defmodule MingaEditor do
 
   defp admit_pointer_interaction(state, _event), do: state
 
-  @spec admit_gui_interaction(EditorState.t(), atom()) :: EditorState.t()
-  defp admit_gui_interaction(state, :space_leader_gesture), do: admit_interaction(state)
+  @spec admit_gui_interaction(EditorState.t(), term(), atom()) :: EditorState.t()
+  defp admit_gui_interaction(state, _action, :space_leader_gesture), do: admit_interaction(state)
 
-  defp admit_gui_interaction(state, tag)
-       when tag in [
-              :agent_prompt_fit,
-              :picker_fit,
-              :chat_scrolled_away_from_bottom,
-              :chat_returned_to_bottom
-            ],
+  defp admit_gui_interaction(state, action, _tag)
+       when GuiActionHandler.is_service_action(action),
        do: state
 
-  defp admit_gui_interaction(state, _tag) do
+  defp admit_gui_interaction(state, _action, _tag) do
     state
     |> Input.CUA.SpaceLeader.clear_held_space()
     |> admit_interaction()

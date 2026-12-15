@@ -41,7 +41,7 @@ defmodule MingaEditor.LspActionsTest do
 
   describe "definition and hover responses" do
     test "definition response reports errors and empty results" do
-      failed =
+      {:failed, failed} =
         LspActions.handle_definition_response(
           fake_state(),
           {:error, %{"message" => "fail"}},
@@ -58,7 +58,7 @@ defmodule MingaEditor.LspActionsTest do
       ]
 
       for {response, expected_status} <- cases do
-        result = LspActions.handle_definition_response(fake_state(), response, :utf16)
+        {:failed, result} = LspActions.handle_definition_response(fake_state(), response, :utf16)
         assert result.shell_runtime.state.notice.message == expected_status
       end
     end
@@ -72,7 +72,7 @@ defmodule MingaEditor.LspActionsTest do
 
       uri = "file://#{path}"
 
-      result =
+      {:applied, result} =
         LspActions.handle_peek_definition_response(
           fake_state(),
           {:ok, location(uri, 1, 6)},

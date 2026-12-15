@@ -848,7 +848,7 @@ defmodule MingaEditor.State do
   @spec tab_operation_identity(LSPState.operation_request(), Tab.id()) ::
           {:references | :rename, Operation.id()}
   defp tab_operation_identity(
-         {:navigation, {:references, operation_id}, _context, tab_id, _cursor},
+         {:navigation, {:references, operation_id}, _context, tab_id, _cursor, _focus},
          tab_id
        ),
        do: {:references, operation_id}

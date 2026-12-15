@@ -4,11 +4,16 @@ defmodule MingaEditor.LspActions.NavigationTest do
   # async: false because the fake clients register in the singleton LSP SyncServer ETS table.
   use Minga.Test.EditorCase, async: false, rendering: :disabled
 
+  import Hammox, only: [stub: 3]
+
   alias Minga.Buffer
   alias Minga.Events
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Layout
   alias MingaEditor.LspActions
+  alias MingaEditor.Mouse.HitTest
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.Session.State, as: SessionState
@@ -45,7 +50,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     {ctx, path, ref} =
       request(dir, :goto_implementation, "textDocument/implementation", :utf32, 2)
 
-    other = location(Path.join(dir, "origin.txt"), 0, 2)
+    other = location(Buffer.file_path(ctx.buffer), 0, 2)
     send(ctx.editor, {:lsp_response, ref, {:ok, [other, link(location(path, 1, 1))]}})
 
     assert picker_open?(ctx)
@@ -111,7 +116,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   @tag :tmp_dir
   test "a canonical definition URI reuses the live text in an open symlink alias", %{tmp_dir: dir} do
     {ctx, path} = start_navigation(dir)
-    alias_path = Path.join(dir, "alias.txt")
+    alias_path = Path.join(Path.dirname(path), "alias.txt")
     File.ln_s!(path, alias_path)
     send_keys_sync(ctx, ":e #{alias_path}<CR>")
     target = active_buffer(ctx)
@@ -138,7 +143,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     {ctx, path, ref} =
       request(dir, :goto_implementation, "textDocument/implementation", :utf32, 2)
 
-    other = location(Path.join(dir, "origin.txt"), 0, 2)
+    other = location(Buffer.file_path(ctx.buffer), 0, 2)
     send(ctx.editor, {:lsp_response, ref, {:ok, [other, location(path, 1, 1)]}})
     assert picker_open?(ctx)
     File.rm!(path)
@@ -256,7 +261,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
 
   describe "handle_type_definition_response/3" do
     test "error sets status message" do
-      state =
+      {:failed, state} =
         LspActions.handle_type_definition_response(stub_state(), {:error, "timeout"}, :utf16)
 
       assert %{title: "Type definition request failed"} =
@@ -264,33 +269,617 @@ defmodule MingaEditor.LspActions.NavigationTest do
     end
 
     test "nil result sets status message" do
-      state = LspActions.handle_type_definition_response(stub_state(), {:ok, nil}, :utf16)
+      {:failed, state} =
+        LspActions.handle_type_definition_response(stub_state(), {:ok, nil}, :utf16)
+
       assert state.shell_runtime.state.notice.message == "No type definition found"
     end
 
     test "empty list sets status message" do
-      state = LspActions.handle_type_definition_response(stub_state(), {:ok, []}, :utf16)
+      {:failed, state} =
+        LspActions.handle_type_definition_response(stub_state(), {:ok, []}, :utf16)
+
       assert state.shell_runtime.state.notice.message == "No type definition found"
     end
   end
 
   describe "handle_implementation_response/3" do
     test "error sets status message" do
-      state = LspActions.handle_implementation_response(stub_state(), {:error, "timeout"}, :utf16)
+      {:failed, state} =
+        LspActions.handle_implementation_response(stub_state(), {:error, "timeout"}, :utf16)
 
       assert %{title: "Implementation request failed"} =
                MingaEditor.UI.NotificationCenter.newest_error(state.feedback.notifications)
     end
 
     test "nil result sets status message" do
-      state = LspActions.handle_implementation_response(stub_state(), {:ok, nil}, :utf16)
+      {:failed, state} =
+        LspActions.handle_implementation_response(stub_state(), {:ok, nil}, :utf16)
+
       assert state.shell_runtime.state.notice.message == "No implementation found"
     end
 
     test "empty list sets status message" do
-      state = LspActions.handle_implementation_response(stub_state(), {:ok, []}, :utf16)
+      {:failed, state} =
+        LspActions.handle_implementation_response(stub_state(), {:ok, []}, :utf16)
+
       assert state.shell_runtime.state.notice.message == "No implementation found"
     end
+  end
+
+  for leave <- [:other_pane, :return_to_origin] do
+    @tag :tmp_dir
+    test "a backend navigation reply is stale after #{leave} in a split showing the same buffer",
+         %{tmp_dir: dir} do
+      {ctx, path} = start_navigation(dir)
+      assert :ok = Minga.API.execute(:split_vertical, ctx.editor)
+      source = active_window_id(ctx)
+      [other] = Map.keys(Layout.get(editor_state(ctx)).window_layouts) -- [source]
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+
+      attach_client(ctx, {:ok, :utf16})
+      ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
+      focus_pane(ctx, other)
+      assert active_window_id(ctx) == other
+
+      if unquote(leave) == :return_to_origin do
+        focus_pane(ctx, source)
+        assert active_window_id(ctx) == source
+      end
+
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+      send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+      assert active_buffer(ctx) == ctx.buffer
+      assert buffer_cursor(ctx) == {0, 6}
+    end
+  end
+
+  @tag :tmp_dir
+  test "a backend reply cannot navigate after one macro visits another pane and returns",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    assert :ok = Minga.API.execute(:split_vertical, ctx.editor)
+    panes = Layout.get(editor_state(ctx)).window_layouts
+    [{left, _}, {right, _}] = Enum.sort_by(panes, fn {_, %{content: {_, col, _, _}}} -> col end)
+    focus_pane(ctx, left)
+    send_keys_sync(ctx, "qa<Space>wl")
+    assert active_window_id(ctx) == right
+    send_keys_sync(ctx, "<Space>whq")
+    assert active_window_id(ctx) == left
+    :ok = Buffer.move_to(ctx.buffer, {0, 6})
+
+    attach_client(ctx, {:ok, :utf16})
+    ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
+    send_keys_sync(ctx, "@a")
+    assert active_window_id(ctx) == left
+    assert buffer_cursor(ctx) == {0, 6}
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+    assert active_buffer(ctx) == ctx.buffer
+    assert buffer_cursor(ctx) == {0, 6}
+  end
+
+  @tag :tmp_dir
+  test "a pane measurement applies immediately during navigation; the stale generation does not",
+       %{tmp_dir: dir} do
+    {ctx, _path} = start_navigation(dir)
+    window = focused_pane(ctx)
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+    send_keys_sync(ctx, "A!<Esc>")
+
+    send_gui_action_sync(ctx, {:pane_row_fit, window.id, window.accessibility_generation + 1, 3})
+    refute focused_pane(ctx).viewport.rows == 3
+    send_gui_action_sync(ctx, {:pane_row_fit, window.id, window.accessibility_generation, 4})
+    assert focused_pane(ctx).viewport.rows == 4
+    assert buffer_content(ctx) == @source
+
+    reply_at_source(ctx, ref)
+    assert active_content(ctx) == "é😀source!\n"
+  end
+
+  @tag :tmp_dir
+  test "native Undo keeps its source even when later keyboard keys follow a successful jump",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    assert :ok = MingaEditor.open_file(ctx.editor, path)
+    destination = active_buffer(ctx)
+    :ok = Buffer.insert_text(destination, "D")
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_buffer(ctx) == ctx.buffer
+
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+    send_gui_action_sync(ctx, {:execute_command, "undo"})
+    send_keys_sync(ctx, "A!<Esc>")
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+    assert active_buffer(ctx) == destination
+    assert active_content(ctx) == "Dheader\n😀target!\n"
+    assert buffer_content(ctx) == @source
+  end
+
+  @tag :tmp_dir
+  test "physical keys run once at the destination of an earlier ordered jump", %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+
+    send_keys_sync(ctx, "A!<Esc>")
+    assert buffer_content(ctx) == @source
+    assert active_buffer(ctx) == ctx.buffer
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+    assert active_content(ctx) == "header\n😀target!\n"
+    assert buffer_content(ctx) == @source
+  end
+
+  for finish <- [:timeout, :interrupt] do
+    @tag :tmp_dir
+    test "#{finish} releases input and late navigation cannot revive the wait", %{tmp_dir: dir} do
+      {ctx, path} = start_navigation(dir)
+      attach_client(ctx, {:ok, :utf16})
+      ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+
+      send_keys_sync(ctx, "A1<Esc>")
+      assert buffer_content(ctx) == @source
+
+      case unquote(finish) do
+        :timeout -> send(ctx.editor, {:ordered_input_timeout, {:navigation, ref}})
+        :interrupt -> send_keys_sync(ctx, "<C-g>")
+      end
+
+      send_keys_sync(ctx, "A2<Esc>")
+      send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+      assert active_buffer(ctx) == ctx.buffer
+      expected = if unquote(finish) == :timeout, do: "é😀source12\n", else: "é😀source2\n"
+      assert buffer_content(ctx) == expected
+    end
+  end
+
+  @tag :tmp_dir
+  test "a backend switch away and back retires old input instead of replaying it in either buffer",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir, clipboard_server: held_clipboard())
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+    click(ctx, active_window_id(ctx), 0, 0)
+    send_keys_sync(ctx, "A1<Esc>")
+    payload_paste(ctx, "PAYLOAD")
+    native_paste(ctx)
+    assert buffer_cursor(ctx) == {0, 6}
+
+    assert :ok = MingaEditor.open_file(ctx.editor, path)
+    assert active_content(ctx) == @destination
+    assert :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_buffer(ctx) == ctx.buffer
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    send_keys_sync(ctx, "A2<Esc>")
+    assert buffer_content(ctx) == "é😀source2\n"
+    refute_received {:clipboard_read, _}
+  end
+
+  @tag :tmp_dir
+  test "closing the pane invalidates queued input even when the surviving pane shows the same buffer",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir, clipboard_server: held_clipboard())
+    assert :ok = Minga.API.execute(:split_vertical, ctx.editor)
+    closed = active_window_id(ctx)
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+
+    click(ctx, closed, 0, 0)
+    payload_paste(ctx, "PAYLOAD")
+    native_paste(ctx)
+    send_keys_sync(ctx, "A1<Esc>")
+    assert buffer_content(ctx) == @source
+
+    assert :ok = Minga.API.execute(:window_close, ctx.editor)
+    assert active_window_id(ctx) != closed
+    assert active_buffer(ctx) == ctx.buffer
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    assert active_buffer(ctx) == ctx.buffer
+    assert buffer_content(ctx) == @source
+    refute_received {:clipboard_read, _}
+  end
+
+  @tag :tmp_dir
+  test "an ordered split click may focus its original pane without retargeting queued paste",
+       %{tmp_dir: dir} do
+    {ctx, _path} = start_navigation(dir, clipboard_server: held_clipboard())
+    assert :ok = Minga.API.execute(:split_vertical, ctx.editor)
+
+    source = active_window_id(ctx)
+    [target] = Map.keys(Layout.get(editor_state(ctx)).window_layouts) -- [source]
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+
+    click(ctx, target, 0, 0)
+    payload_paste(ctx, "PAYLOAD")
+    native_paste(ctx)
+    send_keys_sync(ctx, "i!<Esc>")
+    assert active_window_id(ctx) == source
+    assert buffer_content(ctx) == @source
+    refute_received {:clipboard_read, _}
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, nil}})
+    assert active_window_id(ctx) == target
+    assert buffer_content(ctx) == "!é😀source\n"
+    refute_received {:clipboard_read, _}
+  end
+
+  @tag :tmp_dir
+  test "a cell in an ordered closed split is not replayed in the pane exposed underneath",
+       %{tmp_dir: dir} do
+    {ctx, _path} = start_navigation(dir, clipboard_server: held_clipboard())
+    assert :ok = Minga.API.execute(:split_vertical, ctx.editor)
+    closed = active_window_id(ctx)
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+
+    send_gui_action_sync(ctx, {:execute_command, "window_close"})
+    click(ctx, closed, 0, 0)
+    payload_paste(ctx, "PAYLOAD")
+    native_paste(ctx)
+    send_keys_sync(ctx, "A!<Esc>")
+    assert active_window_id(ctx) == closed
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, nil}})
+    assert active_window_id(ctx) != closed
+    assert buffer_cursor(ctx) == {0, 6}
+    assert buffer_content(ctx) == @source
+    refute_received {:clipboard_read, _}
+  end
+
+  @tag :tmp_dir
+  test "a click and both forms of paste settle once in order after a same-pane jump", %{
+    tmp_dir: dir
+  } do
+    {ctx, _path} = start_navigation(dir, clipboard_server: held_clipboard())
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gd", "textDocument/definition")
+
+    click(ctx, active_window_id(ctx), 0, 0)
+    send_keys_sync(ctx, "iA")
+    payload_paste(ctx, "P")
+    native_paste(ctx)
+    send_keys_sync(ctx, "B<Esc>")
+    assert buffer_cursor(ctx) == {0, 6}
+    assert buffer_content(ctx) == @source
+    refute_received {:clipboard_read, _}
+
+    source = Buffer.file_path(ctx.buffer)
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(source, 0, 4)}})
+    assert_receive {:clipboard_read, worker}
+    assert buffer_content(ctx) == "APé😀source\n"
+
+    :ok = Events.subscribe(:buffer_changed, ctx.events_registry)
+    send(worker, {:clipboard_reply, "N"})
+    buffer = ctx.buffer
+    assert_receive {:minga_event, :buffer_changed, %Events.BufferChangedEvent{buffer: ^buffer}}
+    assert active_content(ctx) == "APNBé😀source\n"
+  end
+
+  @tag :tmp_dir
+  test "a held clipboard read precedes navigation, which still gates the rest of the same stream",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir, clipboard_server: held_clipboard())
+    attach_client(ctx, {:ok, :utf16})
+    send_keys_sync(ctx, "0i")
+    native_paste(ctx)
+    assert_receive {:clipboard_read, worker}
+
+    send_keys_sync(ctx, "<Esc>gdA!<Esc>")
+    refute_received {:navigation_request, "textDocument/definition", _, _}
+    assert buffer_content(ctx) == @source
+    send(worker, {:clipboard_reply, "N"})
+
+    assert_receive {:navigation_request, "textDocument/definition", _, ref}
+    assert buffer_content(ctx) == "Né😀source\n"
+    assert active_buffer(ctx) == ctx.buffer
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+    assert active_content(ctx) == "header\n😀target!\n"
+  end
+
+  for picker <- [:selected, :invalid_target, :empty] do
+    @tag :tmp_dir
+    test "physical input follows the projected picker scope across nested macro expansion: #{picker}",
+         %{tmp_dir: dir} do
+      {ctx, path} = start_navigation(dir)
+      # Record before attaching the server: invoking the keys captures the
+      # navigation command without opening a picker during recording.
+      send_keys_sync(ctx, "qagiqqb@aq")
+      attach_client(ctx, {:ok, :utf16})
+      ref = start_input_navigation(ctx, "@b", "textDocument/implementation")
+
+      send_keys_sync(ctx, "dest<CR>A!<Esc>")
+      assert buffer_content(ctx) == @source
+
+      locations = picker_locations(ctx, path, unquote(picker))
+      send(ctx.editor, {:lsp_response, ref, {:ok, locations}})
+      refute picker_open?(ctx)
+
+      if unquote(picker) == :selected do
+        assert active_content(ctx) == "header\n😀target!\n"
+      else
+        assert active_buffer(ctx) == ctx.buffer
+
+        if unquote(picker) == :invalid_target do
+          assert minibuffer(ctx) == "Location target changed"
+        end
+      end
+
+      assert buffer_content(ctx) == @source
+    end
+  end
+
+  @tag :tmp_dir
+  test "an inner macro's remaining key filters the opened picker before physical Enter",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    hit = Path.join(Path.dirname(path), "hit.txt")
+    File.rename!(path, hit)
+
+    send_keys_sync(ctx, "qagihqqb@aq")
+    :ok = Buffer.move_to(ctx.buffer, {0, 6})
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "@b", "textDocument/implementation")
+    send_keys_sync(ctx, "<CR>A!<Esc>")
+
+    locations = [location(Buffer.file_path(ctx.buffer), 0, 3), location(hit, 1, 2)]
+    send(ctx.editor, {:lsp_response, ref, {:ok, locations}})
+
+    assert active_content(ctx) == "header\n😀target!\n"
+    assert buffer_content(ctx) == @source
+  end
+
+  @tag :tmp_dir
+  test "nested macro continuations and dot repeat precede later physical keys", %{tmp_dir: dir} do
+    {ctx, _path} = start_navigation(dir)
+    send_keys_sync(ctx, "qagdA1<Esc>gdA2<Esc>qqb@aA3<Esc>q")
+    :ok = Buffer.replace_content(ctx.buffer, @source)
+    :ok = Buffer.move_to(ctx.buffer, {0, 6})
+
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "@b", "textDocument/definition")
+    send_keys_sync(ctx, ".A4<Esc>")
+    assert buffer_content(ctx) == @source
+
+    reply_at_source(ctx, ref)
+    assert_receive {:navigation_request, "textDocument/definition", _, next_ref}
+    assert active_content(ctx) == "é😀source1\n"
+
+    reply_at_source(ctx, next_ref)
+    # The replay finishes before dot repeats the outer insert and the physical
+    # key appends the final 4. Both inner waits have exactly one continuation.
+    assert active_content(ctx) == "é😀source12334\n"
+  end
+
+  @tag :tmp_dir
+  test "a native text commit cannot send its remaining Vim keys ahead of navigation", %{
+    tmp_dir: dir
+  } do
+    {ctx, path} = start_navigation(dir)
+    attach_client(ctx, {:ok, :utf16})
+
+    send_gui_action_sync(ctx, {:text_commit, :ordered, "gdA!"})
+    assert_receive {:navigation_request, "textDocument/definition", _, ref}
+    send_keys_sync(ctx, "?<Esc>")
+    assert buffer_content(ctx) == @source
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+    assert active_content(ctx) == "header\n😀target!?\n"
+  end
+
+  @tag :tmp_dir
+  test "a dot change suspended inside Insert resumes before later physical keys", %{tmp_dir: dir} do
+    keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+    :ok = Minga.Keymap.Active.bind(keymap, :insert, "C-t", :goto_definition, "Go to definition")
+    {ctx, _path} = start_navigation(dir, keymap_server: keymap)
+    send_keys_sync(ctx, "A1<C-t>2<Esc>")
+    assert buffer_content(ctx) == "é😀source12\n"
+    :ok = Buffer.replace_content(ctx.buffer, @source)
+
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, ".", "textDocument/definition")
+    send_keys_sync(ctx, "A3<Esc>")
+    assert buffer_content(ctx) == "é😀source1\n"
+
+    reply_at_source(ctx, ref, 10)
+    assert active_content(ctx) == "é😀source123\n"
+  end
+
+  @tag :tmp_dir
+  test "invalid navigation aborts just the dependent macro rather than editing the source",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    send_keys_sync(ctx, "qagdA1<Esc>q")
+    :ok = Buffer.replace_content(ctx.buffer, @source)
+    :ok = Buffer.move_to(ctx.buffer, {0, 6})
+
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "@a", "textDocument/definition")
+    send_keys_sync(ctx, "A2<Esc>")
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 99)}})
+
+    assert active_buffer(ctx) == ctx.buffer
+    assert buffer_content(ctx) == "é😀source2\n"
+  end
+
+  @tag :tmp_dir
+  test "an undecodable list of references retires input meant for the missing picker",
+       %{tmp_dir: dir} do
+    {ctx, _path} = start_navigation(dir)
+    attach_client(ctx, {:ok, :utf16})
+    ref = start_input_navigation(ctx, "gr", "textDocument/references")
+    send_keys_sync(ctx, "A!<Esc>")
+    send(ctx.editor, {:lsp_response, ref, {:ok, [%{}, %{}]}})
+
+    assert minibuffer(ctx) =~ "No references to "
+    refute picker_open?(ctx)
+    assert buffer_content(ctx) == @source
+    send_keys_sync(ctx, "A?<Esc>")
+    assert buffer_content(ctx) == "é😀source?\n"
+  end
+
+  @tag :tmp_dir
+  test "a failed picker selection retires the remaining keys of the same native commit",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    attach_client(ctx, {:ok, :utf16})
+    send_gui_action_sync(ctx, {:text_commit, :ordered, "gidest\rx"})
+    assert_receive {:navigation_request, "textDocument/implementation", _, ref}
+
+    locations = picker_locations(ctx, path, :invalid_target)
+    send(ctx.editor, {:lsp_response, ref, {:ok, locations}})
+
+    refute picker_open?(ctx)
+    assert minibuffer(ctx) == "Location target changed"
+    assert active_buffer(ctx) == ctx.buffer
+    assert buffer_content(ctx) == @source
+  end
+
+  @tag :tmp_dir
+  test "text commit waits for a macro's second navigation, ignoring old replies and deadlines",
+       %{tmp_dir: dir} do
+    {ctx, path} = start_navigation(dir)
+    send_keys_sync(ctx, "qagdgdqqb@aq")
+    attach_client(ctx, {:ok, :utf16})
+    send_gui_action_sync(ctx, {:text_commit, :ordered, "@bx"})
+    assert_receive {:navigation_request, "textDocument/definition", _, first}
+    send_keys_sync(ctx, "A!<Esc>")
+
+    reply_at_source(ctx, first)
+    assert_receive {:navigation_request, "textDocument/definition", _, second}
+    send(ctx.editor, {:ordered_input_timeout, {:navigation, first}})
+    send(ctx.editor, {:lsp_response, first, {:ok, location(path, 1, 2)}})
+
+    assert active_buffer(ctx) == ctx.buffer
+    assert buffer_content(ctx) == @source
+
+    reply_at_source(ctx, second)
+    assert active_content(ctx) == "😀source!\n"
+  end
+
+  test "if a reply starts a successor wait, the suspended continuation stays behind it" do
+    ctx = start_editor("")
+    first = {:navigation, make_ref()}
+    second = {:navigation, make_ref()}
+    abandon = fn state, _reason -> state end
+
+    dispatch = fn
+      {:key_press, ?a, 0}, state ->
+        state
+        |> Ordered.await(first, 5_000, abandon)
+        |> Ordered.continue_replay(fn state, inner ->
+          state = inner.(state)
+          :ok = Buffer.insert_text(ctx.buffer, "continuation ")
+          state
+        end)
+
+      {:key_press, ?b, 0}, state ->
+        :ok = Buffer.insert_text(ctx.buffer, "physical")
+        state
+    end
+
+    state = editor_state(ctx)
+    state = Ordered.admit(state, {:key_press, ?a, 0}, dispatch)
+    state = Ordered.admit(state, {:key_press, ?b, 0}, dispatch)
+
+    assert {:handled, state} =
+             Ordered.complete(state, first, fn state ->
+               :ok = Buffer.insert_text(ctx.buffer, "first ")
+               {:resume, Ordered.await(state, second, 5_000, abandon)}
+             end)
+
+    state = Ordered.drain(state, dispatch)
+    assert buffer_content(ctx) == "first "
+
+    assert :unrelated =
+             Ordered.complete(state, first, fn _state -> flunk("late reply applied") end)
+
+    state = Ordered.expire(state, first)
+
+    assert {:handled, state} =
+             Ordered.complete(state, second, fn state ->
+               :ok = Buffer.insert_text(ctx.buffer, "second ")
+               {:resume, state}
+             end)
+
+    Ordered.drain(state, dispatch)
+    assert buffer_content(ctx) == "first second continuation physical"
+  end
+
+  defp focused_pane(ctx) do
+    state = editor_state(ctx)
+    Map.fetch!(state.workspace.windows.map, state.workspace.windows.active)
+  end
+
+  defp focus_pane(ctx, id) do
+    window = Map.fetch!(editor_state(ctx).workspace.windows.map, id)
+    send_gui_action_sync(ctx, {:focus_window, id, window.accessibility_generation})
+  end
+
+  defp reply_at_source(ctx, ref, column \\ 0) do
+    source = location(Buffer.file_path(ctx.buffer), 0, column)
+    send(ctx.editor, {:lsp_response, ref, {:ok, source}})
+  end
+
+  defp picker_locations(_ctx, _path, :empty), do: [%{}, %{}]
+
+  defp picker_locations(ctx, path, kind) do
+    column = if kind == :invalid_target, do: 99, else: 2
+    [location(Buffer.file_path(ctx.buffer), 0, 3), location(path, 1, column)]
+  end
+
+  defp start_input_navigation(ctx, keys, method) do
+    send_keys_sync(ctx, keys)
+    assert_receive {:navigation_request, ^method, _, ref}
+    ref
+  end
+
+  defp payload_paste(ctx, text), do: send(ctx.editor, {:minga_input, {:paste_event, text}})
+
+  defp native_paste(ctx),
+    do:
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:execute_command, "paste_system_clipboard"}}}
+      )
+
+  defp click(ctx, window, line, column) do
+    %{content: {row, col, _, _}} =
+      Map.fetch!(Layout.get(editor_state(ctx)).window_layouts, window)
+
+    gutter = HitTest.buffer_gutter_width(ctx.buffer, Buffer.line_count(ctx.buffer))
+
+    for type <- [:press, :release] do
+      send(
+        ctx.editor,
+        {:minga_input, {:mouse_event, row + line, col + gutter + column, :left, 0, type, 1}}
+      )
+    end
+  end
+
+  defp held_clipboard do
+    clipboard = Minga.Test.ClipboardFixture.start!()
+    parent = self()
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+    stub(Minga.Clipboard.Mock, :read, fn ->
+      send(parent, {:clipboard_read, self()})
+
+      receive do
+        {:clipboard_reply, text} -> text
+      after
+        timeout -> raise "clipboard test did not release its read"
+      end
+    end)
+
+    clipboard
   end
 
   defp request(dir, command, method, encoding, source_col) do
@@ -299,13 +888,17 @@ defmodule MingaEditor.LspActions.NavigationTest do
     {ctx, path, send_request(ctx, command, method, source_col)}
   end
 
-  defp start_navigation(dir) do
-    origin = Path.join(dir, "origin.txt")
-    destination = Path.join(dir, "dest.txt")
+  defp start_navigation(dir, opts \\ []) do
+    # ExUnit repeats reuse tmp_dir, but a dirty destination buffer can outlive
+    # an Editor. Give each run its own file identities, not just fresh disk text.
+    root = Path.join(dir, "navigation-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    origin = Path.join(root, "origin.txt")
+    destination = Path.join(root, "dest.txt")
     File.write!(origin, @source)
     File.write!(destination, @destination)
 
-    ctx = start_editor(@source, file_path: origin, project_root: dir)
+    ctx = start_editor(@source, [file_path: origin, project_root: root] ++ opts)
     Buffer.move_to(ctx.buffer, {0, 6})
     {ctx, destination}
   end

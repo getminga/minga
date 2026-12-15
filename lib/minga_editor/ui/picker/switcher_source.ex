@@ -432,6 +432,9 @@ defmodule MingaEditor.UI.Picker.SwitcherSource do
   end
 
   @spec publish_open_error(term(), String.t()) :: term()
-  defp publish_open_error(state, path),
-    do: NoticeWorkflow.publish(state, "Could not open #{Path.basename(path)}")
+  defp publish_open_error(state, path) do
+    state
+    |> MingaEditor.Input.Ordered.picker_failed()
+    |> NoticeWorkflow.publish("Could not open #{Path.basename(path)}")
+  end
 end

@@ -9,6 +9,8 @@ defmodule MingaEditor.MacroReplay do
 
   alias MingaEditor.ChangeRecorder
   alias MingaEditor.Editing
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.Router
   alias MingaEditor.KeyDispatch
   alias MingaEditor.MacroRecorder
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
@@ -61,25 +63,54 @@ defmodule MingaEditor.MacroReplay do
         state
 
       steps ->
-        rec = MacroRecorder.start_replay(rec)
-        state = Editing.set_macro_recorder(state, rec)
-
-        state = Enum.reduce_while(1..count, state, fn _, acc -> replay_iteration(steps, acc) end)
-
-        rec = MacroRecorder.stop_replay(Editing.macro_recorder(state))
-        Editing.set_macro_recorder(state, rec)
+        in_replay(state, fn state -> replay_steps(state, steps, steps, count) end)
     end
   end
 
-  @spec replay_iteration([MacroRecorder.step()], state()) :: {:cont | :halt, state()}
-  defp replay_iteration(steps, state) do
-    next =
-      Enum.reduce_while(steps, state, fn step, acc ->
-        acc = replay_step(step, acc)
-        if aborted?(acc), do: {:halt, acc}, else: {:cont, acc}
-      end)
+  @spec in_replay(state(), (state() -> state())) :: state()
+  defp in_replay(state, play) do
+    state =
+      Editing.set_macro_recorder(state, MacroRecorder.start_replay(Editing.macro_recorder(state)))
 
-    if aborted?(next), do: {:halt, next}, else: {:cont, next}
+    state = play.(state)
+    Editing.set_macro_recorder(state, MacroRecorder.stop_replay(Editing.macro_recorder(state)))
+  end
+
+  @spec replay_steps(state(), [MacroRecorder.step()], [MacroRecorder.step()], pos_integer()) ::
+          state()
+  defp replay_steps(state, rest, steps, count) do
+    cond do
+      aborted?(state) ->
+        state
+
+      Ordered.suspended_replay?(state) ->
+        Ordered.continue_replay(state, &resume_steps(&1, &2, rest, steps, count))
+
+      true ->
+        play_next(state, rest, steps, count)
+    end
+  end
+
+  @spec resume_steps(
+          state(),
+          Ordered.continuation(),
+          [MacroRecorder.step()],
+          [MacroRecorder.step()],
+          pos_integer()
+        ) :: state()
+  defp resume_steps(state, inner, rest, steps, count),
+    do: in_replay(state, &replay_steps(inner.(&1), rest, steps, count))
+
+  @spec play_next(state(), [MacroRecorder.step()], [MacroRecorder.step()], pos_integer()) ::
+          state()
+  defp play_next(state, [], _steps, 1), do: state
+  defp play_next(state, [], steps, count), do: play_next(state, steps, steps, count - 1)
+
+  defp play_next(state, [step | rest], steps, count) do
+    case Ordered.replay_step(state, &replay_step(&1, step)) do
+      {:continue, state} -> replay_steps(state, rest, steps, count)
+      {:retired, state} -> state
+    end
   end
 
   @spec aborted?(state()) :: boolean()
@@ -91,11 +122,11 @@ defmodule MingaEditor.MacroReplay do
     Editing.set_macro_recorder(state, MacroRecorder.abort_replay(Editing.macro_recorder(state)))
   end
 
-  @spec replay_step(MacroRecorder.step(), state()) :: state()
-  defp replay_step({codepoint, modifiers}, state),
-    do: MingaEditor.do_handle_key(state, codepoint, modifiers)
+  @spec replay_step(state(), MacroRecorder.step()) :: state()
+  defp replay_step(state, {codepoint, modifiers}),
+    do: Router.route_replay_key(state, codepoint, modifiers)
 
-  defp replay_step(:cancel_pending, state) do
+  defp replay_step(state, :cancel_pending) do
     state
     |> WhichKeyWorkflow.dismiss()
     |> KeyDispatch.cancel_pending()
