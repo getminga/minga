@@ -7,6 +7,9 @@ defmodule Minga.LSP.Supervisor do
   Deduplication is handled by `ensure_client/2`: if a client already exists
   for the given server+root combination, the existing pid is returned.
 
+  When starting this supervisor outside the application services tree, start
+  `Minga.LSP.Client.Metadata` before starting any clients.
+
   ## Example
 
       config = %{name: :expert, command: "expert", ...}

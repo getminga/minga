@@ -125,10 +125,7 @@ defmodule Minga.Services.Supervisor do
         {DynamicSupervisor, name: MingaAgent.ModelDiscovery.Supervisor, strategy: :one_for_one}
       ),
       StartupTimer.timed_child_spec(:svc_config_writer, Minga.Config.Writer),
-      StartupTimer.timed_child_spec(
-        :svc_lsp_metadata,
-        {Registry, keys: :unique, name: Minga.LSP.Client.Metadata}
-      ),
+      StartupTimer.timed_child_spec(:svc_lsp_metadata, Minga.LSP.Client.Metadata),
       StartupTimer.timed_child_spec(:svc_lsp_supervisor, Minga.LSP.Supervisor),
       StartupTimer.timed_child_spec(:svc_lsp_sync, Minga.LSP.SyncServer),
       StartupTimer.timed_child_spec(

@@ -12,6 +12,10 @@ defmodule Minga.LSP.Client.Metadata do
           signature_triggers: [String.t()]
         }
 
+  @doc "Starts the shared registry. Supervise it before starting any LSP clients."
+  @spec child_spec(term()) :: Supervisor.child_spec()
+  def child_spec(_opts), do: Registry.child_spec(keys: :unique, name: __MODULE__)
+
   @doc "Publishes the calling client's negotiation facts for its process lifetime."
   @spec publish(map(), PositionEncoding.encoding()) :: :ok
   def publish(capabilities, encoding) do
