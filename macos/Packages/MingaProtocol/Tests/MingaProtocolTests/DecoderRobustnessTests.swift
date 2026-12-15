@@ -243,7 +243,9 @@ struct DecoderTruncatedGUIChromeTests {
 private func windowContentData(rowsPayload: Data, scrollSeq: UInt32? = nil,
                                headerFlags: UInt8 = 0x03, scrollFlags: UInt8 = 0,
                                horizontalPanAck: UInt32 = 0, horizontalPanLimit: UInt16 = 0,
-                               scrollPresentationByteCount: Int = 45) -> Data {
+                               scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt32 = 0,
+                               foldGeneration: UInt32 = 0, bufferSequence: UInt64 = 0,
+                               scrollPresentationByteCount: Int = 65) -> Data {
     var headerPayload = Data()
     appendU16(&headerPayload, 1) // window_id
     headerPayload.append(headerFlags)
@@ -276,6 +278,10 @@ private func windowContentData(rowsPayload: Data, scrollSeq: UInt32? = nil,
         appendU32(&scrollPresentationPayload, scrollSeq) // scroll_seq
         appendU32(&scrollPresentationPayload, horizontalPanAck)
         appendU16(&scrollPresentationPayload, horizontalPanLimit)
+        appendU32(&scrollPresentationPayload, scrollAck)
+        appendU32(&scrollPresentationPayload, authoritativeScrollSeq)
+        appendU32(&scrollPresentationPayload, foldGeneration)
+        appendU64(&scrollPresentationPayload, bufferSequence)
         if scrollPresentationPayload.count > scrollPresentationByteCount {
             scrollPresentationPayload.removeLast(scrollPresentationPayload.count - scrollPresentationByteCount)
         } else if scrollPresentationPayload.count < scrollPresentationByteCount {
@@ -409,7 +415,7 @@ struct DecoderScrollPresentationScrollSeqTests {
         expectMalformedWindowContent(windowContentData(rowsPayload: Self.emptyRowsPayload(), headerFlags: 0x0F))
     }
 
-    @Test("scroll_presentation rejects missing or extra bytes", arguments: [39, 43, 44, 46])
+    @Test("scroll_presentation rejects missing or extra bytes", arguments: [39, 44, 63, 64, 66])
     func requiresExactScrollPresentationSize(byteCount: Int) {
         let data = windowContentData(
             rowsPayload: Self.emptyRowsPayload(), scrollSeq: 99, scrollPresentationByteCount: byteCount

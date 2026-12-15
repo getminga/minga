@@ -182,6 +182,54 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   end
 
   @doc """
+  Seeks a target `{line, offset}` anchor directly inside a compatible immutable wrapped root.
+
+  Clamps with `ScrollTo` (`0 .. max(beam_limit, current_rank)`), preserving any scroll already
+  past `last_line` when moving within that EOF range while capping new downward scrolls at
+  `Viewport.last_scroll_top/3`.
+  """
+  @spec seek_scroll_anchor(
+          t(),
+          pos_integer(),
+          {pid(), non_neg_integer(), term()},
+          {non_neg_integer(), non_neg_integer()},
+          {non_neg_integer(), non_neg_integer()},
+          {pos_integer(), non_neg_integer()}
+        ) :: {:ok, {non_neg_integer(), non_neg_integer()}, boolean(), boolean()} | :error
+  def seek_scroll_anchor(
+        %__MODULE__{table: table},
+        window_id,
+        {buffer, version, basis},
+        {target_line, target_offset},
+        {cur_line, cur_offset},
+        {fitted, last_line}
+      ) do
+    key = {:scroll_root, window_id}
+    header = fn ref -> rank_header(table, ref) end
+
+    with {:ok, {^buffer, ^version, ^basis, root, _}} <- read(table, key),
+         {:ok, {size, lines, _, _, _, _, _, _}} when lines > 0 <-
+           read(table, {:node_header, root}),
+         {t_first, t_last} <-
+           ResidentStore.group_ranks(root, min(target_line, lines - 1), {size, lines}, header),
+         {c_first, c_last} <-
+           ResidentStore.group_ranks(root, min(cur_line, lines - 1), {size, lines}, header),
+         {last_row, _} <-
+           ResidentStore.group_ranks(root, min(last_line, lines - 1), {size, lines}, header),
+         raw_target = t_first + min(target_offset, max(t_last - t_first - 1, 0)),
+         current_rank = c_first + min(cur_offset, max(c_last - c_first - 1, 0)),
+         beam_limit = Viewport.last_scroll_top(last_row, size, fitted),
+         bottom = max(size - fitted, 0),
+         target = raw_target |> max(0) |> min(max(beam_limit, current_rank)),
+         {_, _} = anchor <- ResidentStore.locate_anchor(root, target, header),
+         {:ok, {^buffer, ^version, ^basis, ^root, _}} <- read(table, key) do
+      {:ok, anchor, target >= bottom, target > current_rank}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
   Resolves an absolute visual rank from the active resident lease only if its
   layout and settled scroll authority still match the acknowledged root.
 

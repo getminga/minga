@@ -11,7 +11,7 @@ defmodule MingaEditor.Window do
   """
 
   alias Minga.Buffer
-  alias Minga.Buffer.{ChangeLog, Cursor, CursorShift}
+  alias Minga.Buffer.{ChangeLog, Cursor, CursorShift, EditDelta}
   alias MingaEditor.FoldMap
   alias MingaEditor.JumpList
   alias Minga.Editing.Fold.Range, as: FoldRange
@@ -47,6 +47,8 @@ defmodule MingaEditor.Window do
           scroll_detach_cursor: Buffer.position() | nil,
           scroll_echo_anchor: Viewport.scroll_anchor() | nil,
           authoritative_scroll_seq: non_neg_integer(),
+          scroll_ack: non_neg_integer(),
+          fold_generation: non_neg_integer(),
           horizontal_pan_ack: non_neg_integer()
         }
 
@@ -80,6 +82,8 @@ defmodule MingaEditor.Window do
     scroll_detach_cursor: nil,
     scroll_echo_anchor: nil,
     authoritative_scroll_seq: 0,
+    scroll_ack: 0,
+    fold_generation: 0,
     horizontal_pan_ack: 0
   ]
 
@@ -390,11 +394,18 @@ defmodule MingaEditor.Window do
   end
 
   @doc "Commits bounded viewport/cursor input metadata from an accepted render."
-  @spec observe_render(t(), Viewport.t(), non_neg_integer()) :: t()
-  def observe_render(%__MODULE__{} = window, %Viewport{} = viewport, buffer_version) do
+  @spec observe_render(
+          t(),
+          Viewport.t(),
+          non_neg_integer(),
+          {:reanchored, non_neg_integer()} | nil
+        ) :: t()
+  def observe_render(window, viewport, buffer_version, reanchor \\ nil)
+
+  def observe_render(%__MODULE__{} = window, %Viewport{} = viewport, buffer_version, reanchor) do
     {cursor_line, cursor_col} = window.cursor
 
-    %{
+    window = %{
       window
       | viewport: viewport,
         render_cache:
@@ -406,6 +417,20 @@ defmodule MingaEditor.Window do
             buffer_version
           )
     }
+
+    case reanchor do
+      {:reanchored, new_auth_seq} when new_auth_seq > window.authoritative_scroll_seq ->
+        %{
+          window
+          | authoritative_scroll_seq: new_auth_seq,
+            scroll_detach_cursor: nil,
+            scroll_echo_anchor: nil,
+            scroll_velocity: ScrollVelocity.new()
+        }
+
+      _ ->
+        window
+    end
   end
 
   @doc """
@@ -547,6 +572,41 @@ defmodule MingaEditor.Window do
   @spec authoritative_scroll_seq(t()) :: non_neg_integer()
   def authoritative_scroll_seq(%__MODULE__{authoritative_scroll_seq: seq}), do: seq
 
+  @doc "Records the latest vertical wheel intent sequence processed for this window."
+  @spec acknowledge_scroll(t(), non_neg_integer()) :: t()
+  def acknowledge_scroll(%__MODULE__{} = window, 0), do: window
+
+  def acknowledge_scroll(%__MODULE__{scroll_ack: ack} = window, seq)
+      when is_integer(seq) and seq > ack do
+    %{window | scroll_ack: seq}
+  end
+
+  def acknowledge_scroll(%__MODULE__{} = window, _seq), do: window
+
+  @doc "Returns the latest acknowledged client vertical scroll sequence."
+  @spec scroll_ack(t()) :: non_neg_integer()
+  def scroll_ack(%__MODULE__{scroll_ack: ack}), do: ack
+
+  @doc "Returns the monotonic fold generation counter for fencing fold-sensitive scroll intents."
+  @spec fold_generation(t()) :: non_neg_integer()
+  def fold_generation(%__MODULE__{fold_generation: gen}), do: gen
+
+  @doc """
+  Forces a frontend scroll resync when a wheel intent arrived under a stale fold generation.
+
+  Keeps `viewport` and `scroll_detach_cursor` untouched, advances `authoritative_scroll_seq`,
+  clears `scroll_echo_anchor`, and acknowledges `seq` so the client settles onto BEAM truth.
+  """
+  @spec force_scroll_resync(t(), non_neg_integer()) :: t()
+  def force_scroll_resync(%__MODULE__{authoritative_scroll_seq: auth_seq} = window, seq) do
+    %{
+      window
+      | authoritative_scroll_seq: auth_seq + 1,
+        scroll_echo_anchor: nil
+    }
+    |> acknowledge_scroll(seq)
+  end
+
   # ── Popup queries ──────────────────────────────────────────────────────────
 
   @doc "Returns true if this window is a popup (has popup metadata attached)."
@@ -641,18 +701,52 @@ defmodule MingaEditor.Window do
   @spec refold(t(), FoldMap.t()) :: t()
   defp refold(%__MODULE__{fold_map: unchanged} = window, unchanged), do: window
 
-  defp refold(%__MODULE__{fold_map: old, viewport: viewport, cursor: {line, col}} = window, new) do
+  defp refold(
+         %__MODULE__{
+           fold_map: old,
+           viewport: viewport,
+           cursor: {line, col},
+           scroll_detach_cursor: detach,
+           scroll_echo_anchor: echo,
+           authoritative_scroll_seq: auth_seq,
+           fold_generation: fold_gen
+         } = window,
+         new
+       ) do
     top_line = FoldMap.visible_to_buffer(old, viewport.top)
     top = FoldMap.buffer_to_visible(new, top_line)
 
-    window = %{window | fold_map: new, cursor: {FoldMap.shown_line(new, line), col}}
+    new_detach =
+      case detach do
+        {d_line, d_col} -> {FoldMap.shown_line(new, d_line), d_col}
+        nil -> nil
+      end
+
+    window = %{
+      window
+      | fold_map: new,
+        fold_generation: fold_gen + 1,
+        cursor: {FoldMap.shown_line(new, line), col},
+        scroll_detach_cursor: new_detach
+    }
 
     if FoldMap.shown_line(new, top_line) == top_line do
-      # The same line is on top under a new number. That is not a jump, so the pane position is recorded as an
-      # echo: the scroll sequence does not advance and a frontend keeps its scroll gesture and local offset.
-      mark_scroll_echo(%{window | viewport: Viewport.renumber_top(viewport, top)})
+      new_vp = Viewport.renumber_top(viewport, top)
+
+      new_echo =
+        case echo do
+          nil -> nil
+          {_echo_top, echo_off, echo_left} -> {top, echo_off, echo_left}
+        end
+
+      %{window | viewport: new_vp, scroll_echo_anchor: new_echo}
     else
-      %{window | viewport: Viewport.put_top(viewport, top)}
+      %{
+        window
+        | viewport: Viewport.put_top(viewport, top),
+          scroll_echo_anchor: nil,
+          authoritative_scroll_seq: auth_seq + 1
+      }
     end
   end
 
@@ -719,58 +813,292 @@ defmodule MingaEditor.Window do
   defp fold_span(%FoldRange{start_line: first, end_line: last}), do: {first, last}
 
   @doc """
-  Carries the closed folds, the suspended ones and the extension fold ranges through one buffer edit.
-
-  Without this, a line added above a closed fold leaves the fold on the old lines until the next parse, and that parse then drops it because no range starts there any more. The cursor and viewport are not touched: the buffer and the scroll stage own those. A change with no delta (a replaced document, a batch, an undo too large to describe) moves nothing; its closed folds are matched against the ranges of the next parse.
+  Carries closed folds, suspended folds, extension fold ranges, viewport, detach cursor, echo anchor, and jump target through one buffer edit.
 
   `mode` is `:reveal` for the window the writer is typing in and `:move` for every other window; see `t:MingaEditor.FoldMap.edit_mode/0`.
   """
-  @spec apply_edit(t(), Minga.Buffer.EditDelta.t() | nil, FoldMap.edit_mode()) :: t()
-  def apply_edit(%__MODULE__{} = window, nil, _mode), do: window
+  @spec apply_edit(t(), EditDelta.t() | nil, FoldMap.edit_mode()) :: t()
+  def apply_edit(%__MODULE__{} = window, delta, mode) do
+    apply_buffer_edit(window, delta, mode, CursorShift.from_delta(delta), {nil, nil})
+  end
 
-  def apply_edit(
-        %__MODULE__{
-          extension_fold_ranges: [],
-          suspended_folds: [],
-          fold_map: %FoldMap{folds: []}
-        } = window,
-        _delta,
-        _mode
-      ),
-      do: window
+  @doc """
+  Carries folds and all scroll anchors through one buffer change, including `CursorShift` and EOF contraction bounds.
+  """
+  @spec apply_buffer_edit(
+          t(),
+          EditDelta.t() | nil,
+          FoldMap.edit_mode(),
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: t()
+  def apply_buffer_edit(%__MODULE__{} = window, nil, _mode, nil, {_old_last, nil}), do: window
 
-  # An edit that starts and ends on one line, which is nearly every keystroke, leaves every line where it was.
-  def apply_edit(
-        %__MODULE__{} = window,
-        %Minga.Buffer.EditDelta{
-          start_position: {line, _},
-          old_end_position: {line, _},
-          new_end_position: {line, _}
-        },
-        _mode
-      ),
-      do: window
+  def apply_buffer_edit(%__MODULE__{} = window, nil, _mode, nil, {old_last, new_last})
+      when is_integer(new_last) do
+    window
+    |> shift_window_anchors(
+      {window.fold_map, window.extension_fold_ranges, window.suspended_folds,
+       window.fold_generation},
+      nil,
+      nil,
+      {old_last, new_last}
+    )
+    |> mark_authoritative_scroll()
+  end
 
-  def apply_edit(
-        %__MODULE__{fold_map: fm, extension_fold_ranges: ranges, suspended_folds: suspended} =
-          window,
+  def apply_buffer_edit(%__MODULE__{} = window, delta, mode, shift, bounds) do
+    shift = shift || if(delta, do: CursorShift.from_delta(delta))
+    {new_fm, new_ranges, new_suspended, new_fold_gen} = shift_folds(window, delta, mode)
+
+    if anchors_shift?(delta, shift, bounds) do
+      shift_window_anchors(
+        window,
+        {new_fm, new_ranges, new_suspended, new_fold_gen},
         delta,
-        mode
-      ) do
-    case {FoldMap.apply_edit(fm, delta, mode), FoldRange.apply_edits(ranges, delta),
-          FoldRange.apply_edits(suspended, delta)} do
-      {^fm, ^ranges, ^suspended} ->
-        window
-
-      {new_fm, new_ranges, new_suspended} ->
-        %{
-          window
-          | fold_map: new_fm,
-            extension_fold_ranges: new_ranges,
-            suspended_folds: new_suspended
-        }
+        shift,
+        bounds
+      )
+    else
+      commit_fold_shift(window, new_fm, new_ranges, new_suspended, new_fold_gen)
     end
   end
+
+  @spec shift_folds(t(), EditDelta.t() | nil, FoldMap.edit_mode()) ::
+          {FoldMap.t(), [FoldRange.t()], [FoldRange.t()], non_neg_integer()}
+  defp shift_folds(
+         %__MODULE__{
+           fold_map: fm,
+           extension_fold_ranges: ranges,
+           suspended_folds: suspended,
+           fold_generation: gen
+         },
+         nil,
+         _mode
+       ),
+       do: {fm, ranges, suspended, gen}
+
+  defp shift_folds(
+         %__MODULE__{
+           fold_map: %FoldMap{folds: []},
+           extension_fold_ranges: [],
+           suspended_folds: [],
+           fold_generation: gen
+         } = window,
+         _delta,
+         _mode
+       ),
+       do: {window.fold_map, [], [], gen}
+
+  defp shift_folds(
+         %__MODULE__{
+           fold_map: fm,
+           extension_fold_ranges: ranges,
+           suspended_folds: suspended,
+           fold_generation: gen
+         },
+         delta,
+         mode
+       ) do
+    new_fm = FoldMap.apply_edit(fm, delta, mode)
+    new_ranges = FoldRange.apply_edits(ranges, delta)
+    new_suspended = FoldRange.apply_edits(suspended, delta)
+    new_gen = if new_fm != fm, do: gen + 1, else: gen
+    {new_fm, new_ranges, new_suspended, new_gen}
+  end
+
+  @spec commit_fold_shift(
+          t(),
+          FoldMap.t(),
+          [FoldRange.t()],
+          [FoldRange.t()],
+          non_neg_integer()
+        ) :: t()
+  defp commit_fold_shift(
+         %__MODULE__{fold_map: fm, extension_fold_ranges: ranges, suspended_folds: suspended} =
+           window,
+         fm,
+         ranges,
+         suspended,
+         _gen
+       ),
+       do: window
+
+  defp commit_fold_shift(window, new_fm, new_ranges, new_suspended, new_gen) do
+    %{
+      window
+      | fold_map: new_fm,
+        extension_fold_ranges: new_ranges,
+        suspended_folds: new_suspended,
+        fold_generation: new_gen
+    }
+  end
+
+  @spec anchors_shift?(
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: boolean()
+  defp anchors_shift?(nil, nil, {_old_last, new_last}), do: is_integer(new_last)
+  defp anchors_shift?(nil, %CursorShift{}, _bounds), do: true
+
+  defp anchors_shift?(
+         %EditDelta{old_end_position: {line, _}, new_end_position: {line, _}},
+         _shift,
+         {old_last, new_last}
+       ),
+       do: old_last != new_last
+
+  defp anchors_shift?(%EditDelta{}, _shift, _bounds), do: true
+
+  @spec shift_window_anchors(
+          t(),
+          {FoldMap.t(), [FoldRange.t()], [FoldRange.t()], non_neg_integer()},
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: t()
+  defp shift_window_anchors(
+         window,
+         {new_fm, new_ranges, new_suspended, new_fold_gen},
+         delta,
+         shift,
+         bounds
+       ) do
+    old_fm = window.fold_map
+    new_vp = shift_viewport_anchor(window.viewport, old_fm, new_fm, delta, shift, bounds)
+    new_echo = shift_echo_anchor(window.scroll_echo_anchor, old_fm, new_fm, delta, shift, bounds)
+    new_detach = shift_detach_cursor(window.scroll_detach_cursor, shift, elem(bounds, 1))
+    new_jump = shift_jump_pos(window.last_jump_pos, delta, shift, bounds)
+
+    if {new_fm, new_ranges, new_suspended, new_vp, new_echo, new_detach, new_jump} ==
+         {old_fm, window.extension_fold_ranges, window.suspended_folds, window.viewport,
+          window.scroll_echo_anchor, window.scroll_detach_cursor, window.last_jump_pos} do
+      window
+    else
+      %{
+        window
+        | fold_map: new_fm,
+          fold_generation: new_fold_gen,
+          extension_fold_ranges: new_ranges,
+          suspended_folds: new_suspended,
+          viewport: new_vp,
+          scroll_echo_anchor: new_echo,
+          scroll_detach_cursor: new_detach,
+          last_jump_pos: new_jump
+      }
+    end
+  end
+
+  @spec shift_viewport_anchor(
+          Viewport.t(),
+          FoldMap.t(),
+          FoldMap.t(),
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: Viewport.t()
+  defp shift_viewport_anchor(viewport, old_fm, new_fm, delta, shift, bounds) do
+    {new_top, keep_offset?} =
+      shift_visible_line(viewport.top, old_fm, new_fm, delta, shift, bounds)
+
+    cond do
+      new_top == viewport.top and keep_offset? -> viewport
+      keep_offset? -> Viewport.renumber_top(viewport, new_top)
+      true -> Viewport.put_top(viewport, new_top)
+    end
+  end
+
+  @spec shift_echo_anchor(
+          Viewport.scroll_anchor() | nil,
+          FoldMap.t(),
+          FoldMap.t(),
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: Viewport.scroll_anchor() | nil
+  defp shift_echo_anchor(nil, _old_fm, _new_fm, _delta, _shift, _bounds), do: nil
+
+  defp shift_echo_anchor({echo_top, echo_off, echo_left}, old_fm, new_fm, delta, shift, bounds) do
+    {new_top, keep_offset?} = shift_visible_line(echo_top, old_fm, new_fm, delta, shift, bounds)
+    {new_top, if(keep_offset?, do: echo_off, else: 0), echo_left}
+  end
+
+  @spec shift_visible_line(
+          non_neg_integer(),
+          FoldMap.t(),
+          FoldMap.t(),
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: {non_neg_integer(), boolean()}
+  defp shift_visible_line(vis_line, old_fm, new_fm, delta, shift, {old_last, new_last}) do
+    buf_line = FoldMap.visible_to_buffer(old_fm, vis_line)
+    shifted = shift_scroll_line_value(buf_line, delta, shift, old_last, new_last)
+    new_vis = FoldMap.buffer_to_visible(new_fm, shifted)
+    line_survived? = is_nil(delta) or EditDelta.line_unchanged_by_edit?(buf_line, delta)
+    fold_survived? = FoldMap.shown_line(new_fm, shifted) == shifted
+    {new_vis, line_survived? and fold_survived?}
+  end
+
+  @spec shift_scroll_line_value(
+          non_neg_integer(),
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          non_neg_integer() | nil,
+          non_neg_integer() | nil
+        ) :: non_neg_integer()
+  defp shift_scroll_line_value(line, %EditDelta{} = delta, _shift, old_last, new_last),
+    do: EditDelta.shift_scroll_line(line, delta, old_last, new_last)
+
+  defp shift_scroll_line_value(line, nil, %CursorShift{} = shift, _old_last, new_last) do
+    {shifted_line, _col} = CursorShift.move(shift, {line, 0})
+    clamp_to_last(shifted_line, new_last)
+  end
+
+  defp shift_scroll_line_value(line, nil, nil, _old_last, new_last),
+    do: clamp_to_last(line, new_last)
+
+  @spec shift_detach_cursor(
+          Buffer.position() | nil,
+          CursorShift.t() | nil,
+          non_neg_integer() | nil
+        ) :: Buffer.position() | nil
+  defp shift_detach_cursor(nil, _shift, _new_last), do: nil
+
+  defp shift_detach_cursor(pos, shift, new_last) do
+    {line, col} = CursorShift.move(shift, pos)
+    if is_integer(new_last) and line > new_last, do: {new_last, 0}, else: {line, col}
+  end
+
+  @spec shift_jump_pos(
+          Buffer.position() | nil,
+          EditDelta.t() | nil,
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: Buffer.position() | nil
+  defp shift_jump_pos(nil, _delta, _shift, _bounds), do: nil
+
+  defp shift_jump_pos({line, col}, %EditDelta{} = delta, _shift, {old_last, new_last}) do
+    shifted = EditDelta.shift_scroll_line(line, delta, old_last, new_last)
+    if EditDelta.line_unchanged_by_edit?(line, delta), do: {shifted, col}, else: {shifted, 0}
+  end
+
+  defp shift_jump_pos({line, col}, nil, %CursorShift{} = shift, {_old_last, new_last}) do
+    {shifted_line, shifted_col} = CursorShift.move(shift, {line, col})
+
+    if is_integer(new_last) and shifted_line > new_last,
+      do: {new_last, 0},
+      else: {shifted_line, shifted_col}
+  end
+
+  defp shift_jump_pos({line, col}, nil, nil, {_old_last, new_last}) do
+    if is_integer(new_last) and line > new_last, do: {new_last, 0}, else: {line, col}
+  end
+
+  @spec clamp_to_last(non_neg_integer(), non_neg_integer() | nil) :: non_neg_integer()
+  defp clamp_to_last(line, new_last) when is_integer(new_last), do: min(line, new_last)
+  defp clamp_to_last(line, nil), do: line
 
   @doc "Unfolds any folds that contain the given lines (used by search auto-unfold)."
   @spec unfold_containing(t(), [non_neg_integer()]) :: t()

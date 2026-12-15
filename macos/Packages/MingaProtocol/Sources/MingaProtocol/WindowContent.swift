@@ -509,12 +509,22 @@ public struct GUIScrollPresentation: Sendable, Equatable {
     public let horizontalPanAck: UInt32
     /// Rightmost left column allowed by the BEAM for the committed viewport.
     public let horizontalPanLimit: UInt16
+    /// Last vertical wheel intent sequence processed for this pane, or zero before any wheel input.
+    public let scrollAck: UInt32
+    /// BEAM-owned monotonic counter incremented whenever an authoritative jump or re-anchor runs.
+    public let authoritativeScrollSeq: UInt32
+    /// Fold generation counter at the frame's commit time.
+    public let foldGeneration: UInt32
+    /// Monotonic buffer change sequence matching the snapshot that produced this frame.
+    public let bufferSequence: UInt64
 
     public init(windowId: UInt16, resetRequired: Bool, anchorTop: UInt32, anchorLeft: UInt16,
                 anchorVisualRowOffset: UInt16, visibleStartLine: UInt32, visibleEndLine: UInt32,
                 overscanStartLine: UInt32, overscanEndLine: UInt32, contentEpoch: UInt32,
                 layoutGeneration: UInt32, scrollSeq: UInt32 = 0, isWrapped: Bool = false,
-                canPanHorizontally: Bool = false, horizontalPanAck: UInt32 = 0, horizontalPanLimit: UInt16 = 0) {
+                canPanHorizontally: Bool = false, horizontalPanAck: UInt32 = 0, horizontalPanLimit: UInt16 = 0,
+                scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt32 = 0,
+                foldGeneration: UInt32 = 0, bufferSequence: UInt64 = 0) {
         self.windowId = windowId
         self.resetRequired = resetRequired
         self.isWrapped = isWrapped
@@ -531,6 +541,10 @@ public struct GUIScrollPresentation: Sendable, Equatable {
         self.scrollSeq = scrollSeq
         self.horizontalPanAck = horizontalPanAck
         self.horizontalPanLimit = horizontalPanLimit
+        self.scrollAck = scrollAck
+        self.authoritativeScrollSeq = authoritativeScrollSeq
+        self.foldGeneration = foldGeneration
+        self.bufferSequence = bufferSequence
     }
 
     public func isSameAnchorKey(as other: GUIScrollPresentation) -> Bool {
@@ -1117,6 +1131,50 @@ public struct PresentedRows: Sendable {
 
 /// Complete semantic content for one editor window.
 ///
+/// Source-line shift recorded by an incremental rows delta (`0xA1` / `0xA2`), matching `ShiftScrollLine` in `Scroll.tla`.
+public struct GUISourceLineShift: Sendable, Equatable {
+    public let startLine: UInt32
+    public let deletedLines: Int
+    public let insertedLines: Int
+    public let previousLastTextLine: UInt32
+    public let newLastTextLine: UInt32?
+
+    public init(
+        startLine: UInt32,
+        deletedLines: Int,
+        insertedLines: Int,
+        previousLastTextLine: UInt32,
+        newLastTextLine: UInt32? = nil
+    ) {
+        self.startLine = startLine
+        self.deletedLines = deletedLines
+        self.insertedLines = insertedLines
+        self.previousLastTextLine = previousLastTextLine
+        self.newLastTextLine = newLastTextLine
+    }
+
+    /// Shifts a tracked zero-based source line across this splice, clamping EOF contraction.
+    public func shiftedLine(_ line: UInt32, newLastTextLine: UInt32) -> UInt32 {
+        let l = Int(line)
+        let s = Int(startLine)
+        let maxText = Int(newLastTextLine)
+        let shifted: Int
+        if deletedLines == insertedLines {
+            shifted = l
+        } else if l < s {
+            shifted = l
+        } else if l < s + deletedLines {
+            shifted = min(l, s + max(insertedLines - 1, 0))
+        } else {
+            shifted = max(0, l + insertedLines - deletedLines)
+        }
+        if line <= previousLastTextLine && shifted > maxText {
+            return newLastTextLine
+        }
+        return UInt32(max(0, shifted))
+    }
+}
+
 /// Decoded from the gui_window_content (0x80) opcode. During Phase 2,
 /// this is stored but not yet used for rendering (draw_text still active).
 /// Phase 3 will switch rendering to use this data directly.
@@ -1170,6 +1228,8 @@ public final class GUIWindowContent: Sendable {
 
     /// The frame that last wrote this window's rows. An A0 cursor delta keeps the rows, so it keeps this value.
     public let rowsUpdate: RowsUpdate
+    /// Ordered source-line shifts produced by an A1 or A2 rows delta relative to the previous store.
+    public let sourceLineShifts: [GUISourceLineShift]
 
     /// Rows the store presents: its size less the rows closed folds hide. Scroll bounds, the scrollbar and the rows drawn for a viewport count these.
     public var presentationRowCount: Int { hiddenRows.visibleRowCount(storeRowCount: rowStore.count) }
@@ -1244,6 +1304,84 @@ public final class GUIWindowContent: Sendable {
     /// Store index of a source anchor in this content's resident store, or nil for a windowed store or an anchor the store cannot place. The row at the index may be hidden.
     public func residentStoreIndex(anchorLine line: UInt32, visualRowOffset offset: Int) -> Int? {
         Self.residentStoreIndex(in: rowStore, line: line, offset: offset)
+    }
+
+    /// Last text line index in a resident store (excluding a trailing empty line after final newline), or 0.
+    public var lastTextSourceLine: UInt32 {
+        Self.lastTextSourceLine(in: rowStore)
+    }
+
+    private static func lastTextSourceLine(in store: ResidentRowStore) -> UInt32 {
+        let lines = store.sourceLineCount
+        guard lines > 0 else { return 0 }
+        var line = lines - 1
+        if line > 0, let group = store.group(containingSourceLine: line),
+           store.row(at: group.countRowRank)?.text.isEmpty == true {
+            line -= 1
+        }
+        return UInt32(max(line, 0))
+    }
+
+    /// Resolves `(anchorLine, visualRowOffset)` to a visible rank in a resident store, clamping
+    /// `visualRowOffset` to the target line's group when a width change shrunk wrap rows, or returning
+    /// nil when the line itself is hidden inside a closed fold or the store is windowed/empty.
+    public func residentClampedRank(anchorLine line: UInt32, visualRowOffset offset: Int) -> (rank: Int, clampedOffset: UInt16)? {
+        guard rowStore.mode.isResident else { return nil }
+        let totalLines = rowStore.sourceLineCount
+        guard totalLines > 0 else { return nil }
+        let clampedLine = min(Int(line), max(totalLines - 1, 0))
+        guard let group = rowStore.group(containingSourceLine: clampedLine) else { return nil }
+        if hiddenRows.isHidden(storeIndex: group.countRowRank) { return nil }
+
+        let clampedOffset: Int
+        if rowStore.mode == .residentWrapped || (clampedLine == 0 && group.firstRank < group.countRowRank) {
+            var lastInGroup = group.firstRank
+            let targetBufLine = UInt32(group.firstLine)
+            var probe = group.firstRank + 1
+            while probe < rowStore.count,
+                  let row = rowStore.row(at: probe),
+                  row.bufLine == targetBufLine {
+                lastInGroup = probe
+                probe += 1
+            }
+            let maxOffset = max(0, lastInGroup - group.firstRank)
+            clampedOffset = min(max(offset, 0), maxOffset)
+        } else {
+            clampedOffset = 0
+        }
+        let storeIndex = group.firstRank + clampedOffset
+        guard !hiddenRows.isHidden(storeIndex: storeIndex),
+              let visibleRank = hiddenRows.visibleRank(ofStoreIndex: storeIndex) else { return nil }
+        return (visibleRank, UInt16(clamping: clampedOffset))
+    }
+
+    /// Converts a visible rank in the committed store into a versioned `(line, offset, rowID)` scroll target.
+    public func scrollTarget(atVisibleRank rank: Int) -> (line: UInt32, offset: UInt16, rowID: UInt64)? {
+        let count = presentationRowCount
+        guard count > 0 else { return nil }
+        if !rowStore.mode.isResident && (rank < 0 || rank >= count) {
+            return nil
+        }
+        let clampedRank = min(max(rank, 0), count - 1)
+        let storeIndex = hiddenRows.storeIndex(ofVisibleRank: clampedRank)
+        guard let row = rowStore.row(at: storeIndex) else { return nil }
+        if rowStore.mode.isResident {
+            let group = rowStore.group(containingSourceLine: Int(row.bufLine))
+            let firstRank = group?.firstRank ?? storeIndex
+            let offset: UInt16
+            if rowStore.mode == .residentWrapped || (row.bufLine == 0 && storeIndex < (group?.countRowRank ?? storeIndex)) {
+                offset = UInt16(clamping: max(0, storeIndex - firstRank))
+            } else {
+                offset = 0
+            }
+            return (row.bufLine, offset, row.rowId)
+        }
+        if scrollPresentation?.isWrapped == true {
+            let firstIdx = rowStore.lowerBound(bufferLine: row.bufLine)
+            guard let firstRow = rowStore.row(at: firstIdx), firstRow.bufLine == row.bufLine else { return nil }
+            return (row.bufLine, UInt16(clamping: max(0, storeIndex - firstIdx)), row.rowId)
+        }
+        return (row.bufLine, 0, row.rowId)
     }
 
     /// Visible rank of a source anchor in this content's resident store, or nil for a windowed store, an anchor the store cannot place, or an anchor a fold hides.
@@ -1444,6 +1582,7 @@ public final class GUIWindowContent: Sendable {
         self.scrollPresentation = scrollPresentation
         self.hiddenRows = hiddenRows
         self.rowsUpdate = .keyframe
+        self.sourceLineShifts = []
         self.residentAnchorRank = Self.residentAnchor(in: store, hiddenRows: hiddenRows, presentation: scrollPresentation)
         self.fileIdentity = fileIdentity
         self.fileIcon = fileIcon
@@ -1475,6 +1614,7 @@ public final class GUIWindowContent: Sendable {
          mingaCursor: GUIMingaCursor?,
          mingaCursors: [GUIMingaCursor],
          rowsUpdate: RowsUpdate,
+         sourceLineShifts: [GUISourceLineShift] = [],
          resourceWeight: FrameResourceWeight) {
         self.renderIdentity = renderIdentity
         self.windowId = windowId
@@ -1497,6 +1637,7 @@ public final class GUIWindowContent: Sendable {
         self.scrollPresentation = scrollPresentation
         self.hiddenRows = hiddenRows
         self.rowsUpdate = rowsUpdate
+        self.sourceLineShifts = sourceLineShifts
         self.residentAnchorRank = Self.residentAnchor(in: rowStore, hiddenRows: hiddenRows, presentation: scrollPresentation)
         self.accessibilityLabel = accessibilityLabel
         self.fileIdentity = fileIdentity
@@ -1533,6 +1674,7 @@ public final class GUIWindowContent: Sendable {
             mingaCursor: mingaCursor,
             mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
+            sourceLineShifts: sourceLineShifts,
             resourceWeight: resourceWeight
         )
     }
@@ -1558,6 +1700,7 @@ public final class GUIWindowContent: Sendable {
             mingaCursor: mingaCursor,
             mingaCursors: mingaCursors,
             rowsUpdate: rowsUpdate,
+            sourceLineShifts: sourceLineShifts,
             resourceWeight: resourceWeight
         )
     }
@@ -1652,6 +1795,7 @@ public final class GUIWindowContent: Sendable {
         let stagingUsage = FrameResourceUsageBuilder(limit: effectiveStagingLimit)
         var sourceStore = rowStore
         var nextStore = rowStore
+        var lineShifts: [GUISourceLineShift] = []
         do {
             // Validate the complete result against the immutable base using
             // identity/hash/order metadata only. Keeping metadata here avoids
@@ -1732,10 +1876,40 @@ public final class GUIWindowContent: Sendable {
                         insertedRows.append(row)
                     }
                 }
+                if rowStore.mode.isResident {
+                    let startLine = prefix < rowStore.count
+                        ? (rowStore.row(at: prefix)?.bufLine ?? 0)
+                        : UInt32(rowStore.sourceLineCount)
+                    let deletedLines = removedCount > 0
+                        ? rowStore.rows(in: prefix..<(prefix + removedCount)).rows.reduce(0) { $0 + Int($1.sourceLineCount) }
+                        : 0
+                    let insertedLines = insertedRows.reduce(0) { $0 + Int($1.sourceLineCount) }
+                    if deletedLines != insertedLines {
+                        lineShifts.append(GUISourceLineShift(
+                            startLine: startLine,
+                            deletedLines: deletedLines,
+                            insertedLines: insertedLines,
+                            previousLastTextLine: lastTextSourceLine
+                        ))
+                    }
+                }
                 try nextStore.splice(
                     at: prefix, removeCount: removedCount, inserting: insertedRows,
                     limit: effectiveResidentLimit
                 )
+            }
+
+            if rowStore.mode.isResident, lineShifts.isEmpty {
+                let oldLast = lastTextSourceLine
+                let newLast = Self.lastTextSourceLine(in: nextStore)
+                if oldLast != newLast {
+                    lineShifts.append(GUISourceLineShift(
+                        startLine: oldLast,
+                        deletedLines: 1,
+                        insertedLines: 1,
+                        previousLastTextLine: oldLast
+                    ))
+                }
             }
 
             nextStore.recordStagingCounters(sourceStore.counters - rowStore.counters)
@@ -1754,7 +1928,9 @@ public final class GUIWindowContent: Sendable {
         do {
             return .success(try content(
                 afterApplying: delta, store: nextStore,
-                scrollPresentation: nextScrollPresentation, residentLimit: effectiveResidentLimit
+                scrollPresentation: nextScrollPresentation,
+                sourceLineShifts: lineShifts,
+                residentLimit: effectiveResidentLimit
             ))
         } catch {
             return .failure(.resourcePolicy)
@@ -1775,6 +1951,7 @@ public final class GUIWindowContent: Sendable {
         let stagingUsage = FrameResourceUsageBuilder(limit: stagingLimit)
         var sourceStore = rowStore
         var resolvedSplices: [ResidentRowSplice] = []
+        var lineShifts: [GUISourceLineShift] = []
         do {
             try stagingUsage.reserve(.arrayEntries, wireSplices.count)
             try stagingUsage.reserve(.spliceEntries, wireSplices.count)
@@ -1794,9 +1971,11 @@ public final class GUIWindowContent: Sendable {
                         rows.append(row)
                     }
                 }
+                let startIndex = Int(splice.startIndex)
+                let deleteCount = Int(splice.deleteCount)
                 resolvedSplices.append(ResidentRowSplice(
-                    startIndex: Int(splice.startIndex),
-                    deleteCount: Int(splice.deleteCount),
+                    startIndex: startIndex,
+                    deleteCount: deleteCount,
                     insertedRows: rows
                 ))
             }
@@ -1808,13 +1987,57 @@ public final class GUIWindowContent: Sendable {
                 resultRowCount: Int(resultRowCount),
                 limit: residentLimit
             )
+            if rowStore.mode.isResident {
+                var stepStore = rowStore
+                var coordinateAdjustment = 0
+                var cumulativeLineDelta = 0
+                for (index, splice) in resolvedSplices.enumerated() {
+                    let preStartLine = splice.startIndex < rowStore.count
+                        ? Int(rowStore.row(at: splice.startIndex)?.bufLine ?? 0)
+                        : rowStore.sourceLineCount
+                    let stepStartLine = UInt32(max(0, preStartLine + cumulativeLineDelta))
+                    let stepIndex = splice.startIndex + coordinateAdjustment
+                    let deletedLines = splice.deleteCount > 0
+                        ? stepStore.rows(in: stepIndex..<(stepIndex + splice.deleteCount)).rows.reduce(0) { $0 + Int($1.sourceLineCount) }
+                        : 0
+                    let insertedLines = splice.insertedRows.reduce(0) { $0 + Int($1.sourceLineCount) }
+                    let stepOldLast = Self.lastTextSourceLine(in: stepStore)
+                    let stepNewLast: UInt32
+                    if resolvedSplices.count == 1 {
+                        stepNewLast = Self.lastTextSourceLine(in: nextStore)
+                    } else {
+                        try stepStore.splice(
+                            at: stepIndex,
+                            removeCount: splice.deleteCount,
+                            inserting: splice.insertedRows,
+                            limit: nil
+                        )
+                        stepNewLast = index + 1 == resolvedSplices.count
+                            ? Self.lastTextSourceLine(in: nextStore)
+                            : Self.lastTextSourceLine(in: stepStore)
+                    }
+                    coordinateAdjustment += splice.insertedRows.count - splice.deleteCount
+                    cumulativeLineDelta += insertedLines - deletedLines
+                    if deletedLines != insertedLines || stepOldLast != stepNewLast {
+                        lineShifts.append(GUISourceLineShift(
+                            startLine: stepStartLine,
+                            deletedLines: deletedLines,
+                            insertedLines: insertedLines,
+                            previousLastTextLine: stepOldLast,
+                            newLastTextLine: stepNewLast
+                        ))
+                    }
+                }
+            }
             nextStore.recordStagingCounters(sourceStore.counters - rowStore.counters)
             let nextScroll = delta.scrollPresentation?.belongsTo(
                 windowId: windowId, contentEpoch: contentEpoch
             ) == true ? delta.scrollPresentation : nil
             return .success(try content(
                 afterApplying: delta, store: nextStore,
-                scrollPresentation: nextScroll, residentLimit: residentLimit
+                scrollPresentation: nextScroll,
+                sourceLineShifts: lineShifts,
+                residentLimit: residentLimit
             ))
         } catch let error as ResidentRowStoreError {
             return .failure(error)
@@ -1827,7 +2050,9 @@ public final class GUIWindowContent: Sendable {
 
     private func content(
         afterApplying delta: GUIWindowRowsDelta, store: ResidentRowStore,
-        scrollPresentation: GUIScrollPresentation?, residentLimit: FrameResourceWeight
+        scrollPresentation: GUIScrollPresentation?,
+        sourceLineShifts: [GUISourceLineShift] = [],
+        residentLimit: FrameResourceWeight
     ) throws -> GUIWindowContent {
         let nextPaneGeometry = delta.paneGeometry ?? paneGeometry
         let nextFileIdentity = if let update = delta.fileIdentityUpdate { update.identity } else { fileIdentity }
@@ -1880,6 +2105,7 @@ public final class GUIWindowContent: Sendable {
             mingaCursor: nextMingaCursor,
             mingaCursors: nextMingaCursors,
             rowsUpdate: delta.rowSplices == nil ? .snapshot : .splices,
+            sourceLineShifts: sourceLineShifts,
             resourceWeight: resultingWeight
         )
     }

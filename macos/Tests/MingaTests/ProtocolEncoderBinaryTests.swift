@@ -87,15 +87,33 @@ struct EncoderTaskReviewTests {
 
 @Suite("Encoder Binary: Scroll Batch")
 struct EncoderScrollBatchTests {
-    @Test("vertical scroll batches still use the six-byte input layout", arguments: [Int16(257), -257])
+    @Test("vertical scroll batches encode the 33-byte versioned anchored layout", arguments: [Int16(257), -257])
     func verticalBatch(delta: Int16) {
         let direction: UInt8 = delta > 0 ? 0 : 1
         let payload = captureFrame {
-            $0.send(.scrollBatch(windowID: 0x1234, deltaLines: delta, direction: direction))
+            $0.send(.scrollBatch(
+                windowID: 0x1234,
+                flags: 1,
+                deltaLines: delta,
+                direction: direction,
+                seq: 0x0102_0304,
+                anchorLine: 0x0506_0708,
+                anchorOffset: 0x090A,
+                bufferSequence: 0x1112_1314_1516_1718,
+                authoritativeScrollSeq: 0x2122_2324,
+                foldGeneration: 0x3132_3334
+            ))
         }
-        #expect(payload == Data(delta > 0
-            ? [0x09, 0x12, 0x34, 0x01, 0x01, 0]
-            : [0x09, 0x12, 0x34, 0xFE, 0xFF, 1]))
+        var expected: [UInt8] = [0x09, 0x12, 0x34, 0x01]
+        expected += delta > 0 ? [0x01, 0x01] : [0xFE, 0xFF]
+        expected += [direction]
+        expected += [0x01, 0x02, 0x03, 0x04]
+        expected += [0x05, 0x06, 0x07, 0x08]
+        expected += [0x09, 0x0A]
+        expected += [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18]
+        expected += [0x21, 0x22, 0x23, 0x24]
+        expected += [0x31, 0x32, 0x33, 0x34]
+        #expect(payload == Data(expected))
     }
 
     @Test("horizontal pan carries a signed column delta followed by its intent sequence", arguments: [Int16(257), -257])

@@ -30,6 +30,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
   alias MingaEditor.RenderModel.Window.RowLayout
   alias MingaEditor.RenderModel.Window.WindowDiagnostics
   alias MingaEditor.Renderer.Caches
+  alias MingaEditor.Renderer.EditHistory
   alias MingaEditor.Renderer.Gutter
   alias MingaEditor.Renderer.MixedLayout
   alias MingaEditor.Renderer.SearchHighlight
@@ -331,6 +332,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
       {:ok, scroll} ->
         updated_window =
           scroll.window
+          |> Window.clear_reanchor_observation()
           |> Window.set_viewport(scroll.viewport)
           |> Window.detect_invalidation(
             scroll.viewport.top,
@@ -348,23 +350,29 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
             scroll.line_number_style
           )
 
+        updated_window =
+          if scroll.cursor_follow_reanchored?,
+            do: Window.record_cursor_follow_reanchor(updated_window),
+            else: updated_window
+
         # Resident windows settle authority after the final composed cursor
         # and viewport are known.
         updated_window = Window.set_resident(updated_window, scroll.full_residence)
+        updated_window = maybe_settle_non_resident(updated_window, st, scroll)
 
-        updated_window =
-          if scroll.full_residence,
-            do: updated_window,
-            else: Window.settle_scroll_seq(updated_window)
-
-        {updated_window, content_epoch, full_refresh?} =
-          Window.prepare_render_epoch(updated_window, render_reset_fingerprint(scroll))
+        {updated_window, content_epoch, full_refresh?, scroll_reset_required?} =
+          Window.prepare_render_epoch(
+            updated_window,
+            render_reset_fingerprint(scroll),
+            scroll_reset_fingerprint(scroll)
+          )
 
         scroll = %{
           scroll
           | window: updated_window,
             content_epoch: content_epoch,
             full_refresh: full_refresh?,
+            scroll_reset_required: scroll_reset_required?,
             scroll_seq: Window.scroll_seq(updated_window),
             line_identity: Window.line_identity(updated_window)
         }
@@ -519,25 +527,32 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
       ensure_review_observation!(state, window, base_snapshot, layout_snapshot)
 
-      mixed_source(
-        state,
-        %{scroll | snapshot: layout_snapshot},
-        decorations,
-        follow_cursor,
-        scroll_margin
-      )
+      scroll =
+        mixed_source(
+          state,
+          %{scroll | snapshot: layout_snapshot},
+          decorations,
+          follow_cursor,
+          scroll_margin,
+          fitted_viewport
+        )
+
+      with_settle_deltas(state, scroll)
     else
-      direct_source(
-        state,
-        scroll,
-        decorations,
-        {expected_version, changed_snapshot},
-        {fitted_viewport, follow_cursor, scroll_margin}
-      )
+      scroll =
+        direct_source(
+          state,
+          scroll,
+          decorations,
+          {expected_version, changed_snapshot},
+          {fitted_viewport, follow_cursor, scroll_margin}
+        )
+
+      with_settle_deltas(state, scroll)
     end
   end
 
-  defp mixed_source(state, scroll, decorations, follow_cursor, scroll_margin) do
+  defp mixed_source(state, scroll, decorations, follow_cursor, scroll_margin, fitted_viewport) do
     cursor = {scroll.cursor_line, scroll.cursor_byte_col}
     motion = if scroll.is_active and follow_cursor, do: {:follow, scroll_margin}, else: 0
     buffer = buffer_pid(scroll.window)
@@ -556,6 +571,11 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         report_line_fetch(scroll.window.id, buffer, page.source_fetch_count, false)
         text = DisplayMap.source_text(page, scroll.cursor_line)
 
+        reanchored? =
+          scroll.is_active and follow_cursor and
+            {viewport.top, viewport.visual_row_offset} !=
+              {fitted_viewport.top, fitted_viewport.visual_row_offset}
+
         %{
           scroll
           | window: Window.set_residence_armed(scroll.window, false),
@@ -563,7 +583,8 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
             cursor_col: Unicode.display_col(text, scroll.cursor_byte_col),
             first_line: first,
             visible_line_map: page,
-            preview_matches: matches
+            preview_matches: matches,
+            cursor_follow_reanchored?: reanchored?
         }
         |> with_fold_closers(visible_closing_lines(page, scroll.snapshot.line_count))
 
@@ -622,7 +643,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         is_active
       )
 
-    {viewport, first_line, visible_line_map, visible_start} =
+    {viewport, first_line, visible_line_map, visible_start, direct_reanchored?} =
       direct_vertical_layout(
         scroll,
         decorations,
@@ -654,7 +675,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
     report_line_fetch(window.id, buffer_pid(window), length(snapshot.lines), full_residence?)
 
-    {viewport, snapshot} =
+    {viewport, snapshot, wrapped_reanchored?} =
       if wrap_on do
         adjust_wrapped_viewport(%{
           window: window,
@@ -675,7 +696,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
             preserve_resident_anchor?(full_residence?, is_active, window, viewport)
         })
       else
-        {viewport, snapshot}
+        {viewport, snapshot, false}
       end
 
     ensure_review_observation!(state, window, base_snapshot, snapshot)
@@ -706,6 +727,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         visible_row_start_index: visible_row_start_index,
         full_residence: full_residence?,
         follow_resident_column?: follow_resident_column?,
+        cursor_follow_reanchored?: direct_reanchored? or wrapped_reanchored?,
         row_layout: layout
     }
     |> with_extra_sources(
@@ -739,7 +761,9 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           Decorations.t(),
           {RowLayout.t() | nil, boolean()},
           {Viewport.t(), boolean(), non_neg_integer()}
-        ) :: {Viewport.t(), non_neg_integer(), [DisplayMap.entry()] | nil, non_neg_integer()}
+        ) ::
+          {Viewport.t(), non_neg_integer(), [DisplayMap.entry()] | nil, non_neg_integer(),
+           boolean()}
   defp direct_vertical_layout(scroll, decorations, {layout, resident?}, {fitted, follow?, margin}) do
     line_count = scroll.snapshot.line_count
     fold_map = scroll.window.fold_map
@@ -761,13 +785,14 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           )
 
         [{first, _kind} | _] = entries
-        {viewport, first, entries, 0}
+        {viewport, first, entries, 0, follow? and viewport.top != fitted.top}
 
       true ->
         {viewport, first} =
           layout_anchor(scroll.viewport, scroll.first_line, scroll.wrap_on, line_count)
 
-        {viewport, first, nil, viewport.top}
+        reanchored? = follow? and not scroll.wrap_on and scroll.viewport.top != fitted.top
+        {viewport, first, nil, viewport.top, reanchored?}
     end
   end
 
@@ -1234,6 +1259,129 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     end
   end
 
+  @doc "Builds options for `RenderWindow.settle_scroll_seq/2` from pipeline state."
+  @spec settle_scroll_opts(
+          state(),
+          WindowScroll.t(),
+          (non_neg_integer() -> non_neg_integer()) | nil
+        ) ::
+          keyword()
+  def settle_scroll_opts(state, %WindowScroll{} = scroll, max_anchor_offset \\ nil) do
+    snapshot = scroll.snapshot
+    buffer = buffer_pid(scroll.window)
+
+    [
+      fold_map: scroll.window.fold_map,
+      wrap_on: scroll.wrap_on,
+      change_sequence: snapshot.change_sequence,
+      edit_history: Map.get(state.edit_histories, buffer),
+      fallback_deltas: scroll.settle_deltas,
+      last_text_line: RenderSnapshot.last_text_line(snapshot),
+      max_anchor_offset: max_anchor_offset
+    ]
+  end
+
+  @spec with_settle_deltas(state(), WindowScroll.t()) :: WindowScroll.t()
+  defp with_settle_deltas(state, %WindowScroll{} = scroll) do
+    last_seq = scroll.window.render_cache.scroll_seq_last_sequence
+    cur_seq = scroll.snapshot.change_sequence
+    buffer = buffer_pid(scroll.window)
+    history = Map.get(state.edit_histories, buffer)
+
+    deltas =
+      if is_integer(last_seq) and cur_seq > last_seq and
+           EditHistory.bounded_between(history, last_seq, cur_seq) == :unavailable do
+        case Buffer.bounded_changes_since(buffer, last_seq) do
+          {:ok, _seq, entries} -> entries
+          {:reset_required, _seq} -> nil
+        end
+      end
+
+    %{scroll | settle_deltas: deltas}
+  end
+
+  @spec maybe_settle_non_resident(Window.t(), state(), WindowScroll.t()) :: Window.t()
+  defp maybe_settle_non_resident(window, _st, %WindowScroll{full_residence: true}), do: window
+
+  defp maybe_settle_non_resident(window, st, %WindowScroll{} = scroll) do
+    max_off = if scroll.wrap_on, do: &wrapped_line_max_offset(scroll, &1)
+    Window.settle_scroll_seq(window, settle_scroll_opts(st, scroll, max_off))
+  end
+
+  @spec wrapped_line_max_offset(WindowScroll.t(), non_neg_integer()) :: non_neg_integer()
+  defp wrapped_line_max_offset(%WindowScroll{} = scroll, line) do
+    snapshot = scroll.snapshot
+
+    retained =
+      retained_wrap_counts(
+        scroll.window,
+        snapshot,
+        scroll.content_w,
+        scroll.width_oracle,
+        scroll.cursor_line,
+        nil
+      )
+
+    case Map.get(retained, line) do
+      count when is_integer(count) -> max(count - 1, 0)
+      nil -> single_line_wrap_max_offset(scroll, snapshot, line)
+    end
+  end
+
+  @spec single_line_wrap_max_offset(WindowScroll.t(), RenderSnapshot.t(), non_neg_integer()) ::
+          non_neg_integer()
+  defp single_line_wrap_max_offset(%WindowScroll{} = scroll, snapshot, line) do
+    case snapshot_line_text(scroll, snapshot, line) do
+      text when is_binary(text) ->
+        options = WrapLayout.options(scroll.content_w, scroll.width_oracle, snapshot.options)
+        show_invisible? = Map.get(snapshot.options, :show_invisible, false)
+
+        text
+        |> WrapLayout.row_count(
+          line,
+          snapshot.decorations,
+          scroll.cursor_line,
+          options,
+          show_invisible?
+        )
+        |> Kernel.-(1)
+        |> max(0)
+
+      _ ->
+        0
+    end
+  end
+
+  @spec snapshot_line_text(WindowScroll.t(), RenderSnapshot.t(), non_neg_integer()) ::
+          String.t() | nil
+  defp snapshot_line_text(scroll, snapshot, line) do
+    in_snapshot? =
+      line >= snapshot.first_line and line < snapshot.first_line + length(snapshot.lines)
+
+    if in_snapshot? do
+      Enum.at(snapshot.lines, line - snapshot.first_line)
+    else
+      List.first(fetch_at_version!(buffer_pid(scroll.window), snapshot.version, line, 1).lines)
+    end
+  end
+
+  @spec scroll_reset_fingerprint(WindowScroll.t()) :: term()
+  defp scroll_reset_fingerprint(%WindowScroll{} = scroll) do
+    options = scroll.snapshot.options
+
+    wrap_opts =
+      if scroll.wrap_on do
+        {
+          Map.get(options, :breakindent, true),
+          Map.get(options, :linebreak, true),
+          Map.get(options, :tab_width, 2)
+        }
+      end
+
+    {scroll.window.id, buffer_pid(scroll.window), scroll.wrap_on, scroll.full_residence,
+     wrap_opts}
+  end
+
   @spec render_reset_fingerprint(WindowScroll.t()) :: term()
   defp render_reset_fingerprint(%WindowScroll{} = scroll) do
     options = scroll.snapshot.options
@@ -1263,12 +1411,16 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     }
   end
 
-  @spec adjust_wrapped_viewport(map()) :: {Viewport.t(), RenderSnapshot.t()}
-  defp adjust_wrapped_viewport(%{is_active: false} = params),
-    do: detached_wrapped_viewport(params)
+  @spec adjust_wrapped_viewport(map()) :: {Viewport.t(), RenderSnapshot.t(), boolean()}
+  defp adjust_wrapped_viewport(%{is_active: false} = params) do
+    {vp, snap} = detached_wrapped_viewport(params)
+    {vp, snap, false}
+  end
 
-  defp adjust_wrapped_viewport(%{follow_cursor: false} = params),
-    do: detached_wrapped_viewport(params)
+  defp adjust_wrapped_viewport(%{follow_cursor: false} = params) do
+    {vp, snap} = detached_wrapped_viewport(params)
+    {vp, snap, false}
+  end
 
   # A cursor that left the fetched lines puts its line at the top. A jump down then stops with the last visual row on
   # the bottom row, as `G` does; a jump up cannot reach past the end.
@@ -1280,7 +1432,8 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
        ) do
     cond do
       cursor_line < first_line ->
-        refetch_wrapped_viewport(Map.merge(params, %{top: cursor_line, offset: 0}))
+        {vp, snap} = refetch_wrapped_viewport(Map.merge(params, %{top: cursor_line, offset: 0}))
+        {vp, snap, true}
 
       cursor_line >= first_line + length(lines) ->
         snapshot =
@@ -1288,12 +1441,15 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
         viewport = Viewport.put_top(params.viewport, cursor_line)
 
-        follow_wrapped_viewport(
-          %{params | viewport: viewport, snapshot: snapshot},
-          0,
-          :above,
-          nil
-        )
+        {vp, snap} =
+          follow_wrapped_viewport(
+            %{params | viewport: viewport, snapshot: snapshot},
+            0,
+            :above,
+            nil
+          )
+
+        {vp, snap, true}
 
       true ->
         adjust_wrapped_viewport_from_map(params)
@@ -1349,7 +1505,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           {RowLayout.t(), FoldMap.t()},
           {non_neg_integer(), boolean()},
           non_neg_integer()
-        ) :: {Viewport.t(), non_neg_integer(), nil, non_neg_integer()}
+        ) :: {Viewport.t(), non_neg_integer(), nil, non_neg_integer(), boolean()}
   defp resident_row_anchor(viewport, {layout, fold_map}, {cursor_line, follow?}, scroll_margin) do
     stored = RowLayout.top_rank(layout, viewport, fold_map)
 
@@ -1375,7 +1531,8 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         nil -> 0
       end
 
-    {viewport, first_line, nil, rank}
+    reanchored? = follow? and followed != stored and rank != stored
+    {viewport, first_line, nil, rank, reanchored?}
   end
 
   # The top rank that keeps the cursor's row inside the scroll margin: the rule `Viewport.scroll_to_cursor/3` applies
@@ -1486,7 +1643,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     WrapLayout.row_counts(snapshot, width, oracle, cursor_line, lines, retained)
   end
 
-  @spec adjust_wrapped_viewport_from_map(map()) :: {Viewport.t(), RenderSnapshot.t()}
+  @spec adjust_wrapped_viewport_from_map(map()) :: {Viewport.t(), RenderSnapshot.t(), boolean()}
   defp adjust_wrapped_viewport_from_map(
          %{
            viewport: viewport,
@@ -1518,7 +1675,9 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     desired_start =
       desired_visual_start(current_start, cursor_abs, visible_rows, effective_margin)
 
-    follow_wrapped_viewport(params, desired_start - current_start, :anchor, counts)
+    delta = desired_start - current_start
+    {vp, snap} = follow_wrapped_viewport(params, delta, :anchor, counts)
+    {vp, snap, delta != 0}
   end
 
   # Moves a followed wrapped view `delta` display rows from its anchor, the first fetched line, and stops it with the
@@ -1725,9 +1884,13 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         Viewport.content_rows(viewport)
       )
 
-    followed
-    |> Viewport.put_top(top)
-    |> Map.put(:left, saved_left)
+    if top == viewport.top do
+      viewport
+    else
+      followed
+      |> Viewport.put_top(top)
+      |> Map.put(:left, saved_left)
+    end
   end
 
   @spec fetch_decorations(state(), Window.t(), RenderSnapshot.t()) :: Decorations.t()

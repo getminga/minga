@@ -8,14 +8,16 @@ defmodule MingaEditor.Renderer.WindowObservation do
   alias MingaEditor.Viewport
 
   @enforce_keys [:buffer, :buffer_version, :buffer_sequence, :revision_handle, :viewport]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [authoritative_scroll_seq: 0, cursor_follow_reanchored?: false]
 
   @type t :: %__MODULE__{
           buffer: pid(),
           buffer_version: non_neg_integer(),
           buffer_sequence: ChangeLog.sequence(),
           revision_handle: RenderRevision.t(),
-          viewport: Viewport.t()
+          viewport: Viewport.t(),
+          authoritative_scroll_seq: non_neg_integer(),
+          cursor_follow_reanchored?: boolean()
         }
 
   @type revision_read :: {RenderRevision.t(), ChangeLog.sequence()} | :unavailable
@@ -27,7 +29,8 @@ defmodule MingaEditor.Renderer.WindowObservation do
         content: {:buffer, buffer},
         render_cache: %WindowCache{
           identity_buffer: buffer,
-          viewport_revision: {handle, sequence, version}
+          viewport_revision: {handle, sequence, version},
+          scroll_reanchor_auth_seq: reanchor_auth_seq
         },
         viewport: %Viewport{} = viewport
       })
@@ -37,7 +40,9 @@ defmodule MingaEditor.Renderer.WindowObservation do
       buffer_version: version,
       buffer_sequence: sequence,
       revision_handle: handle,
-      viewport: viewport
+      viewport: viewport,
+      authoritative_scroll_seq: reanchor_auth_seq || 0,
+      cursor_follow_reanchored?: is_integer(reanchor_auth_seq)
     }
   end
 

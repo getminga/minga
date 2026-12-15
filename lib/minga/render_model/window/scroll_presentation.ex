@@ -41,7 +41,11 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
             layout_generation: 0,
             scroll_seq: 0,
             horizontal_pan_ack: 0,
-            horizontal_pan_limit: 0
+            horizontal_pan_limit: 0,
+            scroll_ack: 0,
+            authoritative_scroll_seq: 0,
+            fold_generation: 0,
+            buffer_sequence: 0
 
   @type t :: %__MODULE__{
           window_id: non_neg_integer(),
@@ -59,7 +63,11 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
           layout_generation: non_neg_integer(),
           scroll_seq: non_neg_integer(),
           horizontal_pan_ack: non_neg_integer(),
-          horizontal_pan_limit: non_neg_integer()
+          horizontal_pan_limit: non_neg_integer(),
+          scroll_ack: non_neg_integer(),
+          authoritative_scroll_seq: non_neg_integer(),
+          fold_generation: non_neg_integer(),
+          buffer_sequence: non_neg_integer()
         }
 
   @doc "Builds scroll presentation metadata from a render window when geometry is available."
@@ -75,7 +83,7 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
 
     %__MODULE__{
       window_id: window.window_id,
-      reset_required: window.full_refresh,
+      reset_required: reset_required?(window),
       wrapped: window.wrapped,
       can_pan_horizontally: window.content_kind == :buffer and not window.wrapped,
       anchor_top: geometry.viewport.top,
@@ -89,9 +97,19 @@ defmodule Minga.RenderModel.Window.ScrollPresentation do
       layout_generation: layout_generation(geometry),
       scroll_seq: window.scroll_seq,
       horizontal_pan_ack: window.horizontal_pan_ack,
-      horizontal_pan_limit: window.horizontal_pan_limit
+      horizontal_pan_limit: window.horizontal_pan_limit,
+      scroll_ack: window.scroll_ack,
+      authoritative_scroll_seq: window.authoritative_scroll_seq,
+      fold_generation: window.fold_generation,
+      buffer_sequence: window.buffer_sequence
     }
   end
+
+  @spec reset_required?(Window.t()) :: boolean()
+  defp reset_required?(%Window{scroll_reset_required: nil, full_refresh: full_refresh}),
+    do: full_refresh
+
+  defp reset_required?(%Window{scroll_reset_required: reset_required}), do: reset_required
 
   # The row store can begin partway through the anchor's wrapped source line.
   # Frontends skip only the continuation rows still present in that store.

@@ -167,7 +167,16 @@ defmodule Minga.Events do
     """
 
     @enforce_keys [:buffer, :source, :sequence]
-    defstruct [:buffer, :source, :delta, :cursor_shift, :version, :sequence]
+    defstruct [
+      :buffer,
+      :source,
+      :delta,
+      :cursor_shift,
+      :version,
+      :sequence,
+      :old_last_text_line,
+      :new_last_text_line
+    ]
 
     @type t :: %__MODULE__{
             buffer: pid(),
@@ -175,7 +184,9 @@ defmodule Minga.Events do
             delta: Minga.Buffer.EditDelta.t() | nil,
             cursor_shift: Minga.Buffer.CursorShift.t() | nil,
             version: non_neg_integer() | nil,
-            sequence: Minga.Buffer.ChangeLog.sequence()
+            sequence: Minga.Buffer.ChangeLog.sequence(),
+            old_last_text_line: non_neg_integer() | nil,
+            new_last_text_line: non_neg_integer() | nil
           }
   end
 

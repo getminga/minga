@@ -121,7 +121,18 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
     case agentPromptFit(windowID: UInt16, generation: UInt64, columns: UInt16, maxRows: UInt16)
     /// Wrapped viewport movement; positive rows scroll down.
     case agentPromptScroll(windowID: UInt16, generation: UInt64, deltaRows: Int32)
-    case scrollBatch(windowID: UInt16, deltaLines: Int16, direction: UInt8)
+    case scrollBatch(
+        windowID: UInt16,
+        flags: UInt8 = 0,
+        deltaLines: Int16,
+        direction: UInt8,
+        seq: UInt32 = 0,
+        anchorLine: UInt32 = 0,
+        anchorOffset: UInt16 = 0,
+        bufferSequence: UInt64 = 0,
+        authoritativeScrollSeq: UInt32 = 0,
+        foldGeneration: UInt32 = 0
+    )
     /// Signed viewport movement; the BEAM echoes the positive input sequence for this pane.
     case horizontalPan(windowID: UInt16, deltaColumns: Int16, inputSeq: UInt32)
     /// Asks for a frame whose commit echoes `sequence` once the BEAM has handled every event sent before it (#4656).

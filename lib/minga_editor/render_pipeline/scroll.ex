@@ -76,12 +76,15 @@ defmodule MingaEditor.RenderPipeline.Scroll do
       visible_row_start_index: 0,
       content_epoch: 0,
       full_refresh: true,
+      scroll_reset_required: false,
       full_residence: false,
       follow_resident_column?: false,
+      cursor_follow_reanchored?: false,
       scroll_seq: 0,
       line_identity: nil,
       row_layout: nil,
-      fold_closers: %{}
+      fold_closers: %{},
+      settle_deltas: nil
     ]
 
     @type t :: %__MODULE__{
@@ -111,12 +114,15 @@ defmodule MingaEditor.RenderPipeline.Scroll do
             visible_row_start_index: non_neg_integer(),
             content_epoch: non_neg_integer(),
             full_refresh: boolean(),
+            scroll_reset_required: boolean(),
             full_residence: boolean(),
             follow_resident_column?: boolean(),
+            cursor_follow_reanchored?: boolean(),
             scroll_seq: non_neg_integer(),
             line_identity: Minga.RenderModel.Window.LineIdentity.t() | nil,
             row_layout: MingaEditor.RenderModel.Window.RowLayout.t() | nil,
-            fold_closers: %{non_neg_integer() => String.t()}
+            fold_closers: %{non_neg_integer() => String.t()},
+            settle_deltas: [Minga.Buffer.ChangeLog.bounded_delta()] | nil
           }
   end
 

@@ -140,6 +140,82 @@ defmodule MingaEditor.Renderer.MixedLayout do
     end
   end
 
+  @doc "Seeks a wrapped DisplayMap pane toward `{target_line, target_offset}` at the observed version."
+  @spec seek_anchor(
+          pid(),
+          RenderSnapshot.t(),
+          {FoldMap.t(), Decorations.t()},
+          Viewport.t(),
+          geometry(),
+          {non_neg_integer(), non_neg_integer()},
+          preview(),
+          {Reader.t() | nil, pos_integer()}
+        ) :: {:ok, Viewport.t(), boolean(), boolean()} | layout_result()
+  def seek_anchor(
+        buffer,
+        snapshot,
+        {fold_map, decorations},
+        viewport,
+        {width, oracle, {cursor_line, _} = _cursor} = geometry,
+        {target_line, target_offset},
+        preview,
+        {reader, window_id}
+      ) do
+    basis = wrap_basis(snapshot, decorations, width, oracle, cursor_line, preview)
+
+    counts =
+      if basis,
+        do: Reader.windowed_wrap_counts(reader, window_id, buffer, snapshot.version, basis),
+        else: %{}
+
+    {projection, request} =
+      prepare(buffer, snapshot, fold_map, decorations, geometry, preview, :bounds)
+
+    groups =
+      seek_page_groups(
+        projection,
+        fold_map,
+        viewport,
+        target_line,
+        last_source(projection, snapshot)
+      )
+
+    missing =
+      for {line, :normal, _, _} = group <- groups, not Map.has_key?(counts, line), do: group
+
+    with {:ok, counts, _} <- fetch_missing(missing, request, counts) do
+      {viewport, bottom?, scrolled_down?} =
+        DisplayMap.visual_seek(
+          projection,
+          fold_map,
+          viewport,
+          &Map.fetch!(counts, &1),
+          {target_line, target_offset, RenderSnapshot.last_text_line(snapshot)}
+        )
+
+      {:ok, viewport, bottom?, scrolled_down?}
+    end
+  end
+
+  defp seek_page_groups(projection, fold_map, viewport, target_line, last_source) do
+    rows = Viewport.content_rows(viewport)
+    top = FoldMap.visible_to_buffer(fold_map, viewport.top)
+    target_source = DisplayMap.visible_source(projection, target_line)
+
+    if abs(target_source - top) <= 200 do
+      base = min(top, target_source)
+      span = max(top, max(target_source, last_source)) - base
+      DisplayMap.source_window(projection, base, rows, span + rows)
+    else
+      base =
+        if target_source >= max(last_source - rows, 0),
+          do: min(target_source, last_source),
+          else: target_source
+
+      DisplayMap.source_window(projection, base, rows, rows * 2)
+    end
+  end
+
   # The source line that shows the last line of text, where a scroll stops (`Viewport.last_scroll_top/3`).
   defp last_source(projection, snapshot),
     do: DisplayMap.visible_source(projection, RenderSnapshot.last_text_line(snapshot))

@@ -210,11 +210,16 @@ defmodule MingaEditor.WindowTest do
       assert spans(window.extension_fold_ranges) == [{2, 4}]
     end
 
-    test "a window with no folds is returned as it is" do
+    test "a window with no folds shifts viewport and scroll anchors across edits while leaving anchors above an edit alone" do
       window = make_window()
 
-      assert Window.apply_edit(window, EditDelta.insertion(0, {0, 0}, "", {1, 0}), :reveal) ===
-               window
+      # Insertion above line 0 shifts top and anchors down by 1.
+      shifted = Window.apply_edit(window, EditDelta.insertion(0, {0, 0}, "", {1, 0}), :reveal)
+      assert shifted.viewport.top == 1
+
+      # Insertion strictly below viewport top and anchors returns the window unchanged.
+      below = Window.apply_edit(window, EditDelta.insertion(0, {2, 0}, "", {3, 0}), :reveal)
+      assert below === window
     end
   end
 
@@ -394,7 +399,8 @@ defmodule MingaEditor.WindowTest do
           cache,
           Viewport.scroll_anchor(settled.viewport),
           settled.scroll_echo_anchor,
-          Window.authoritative_scroll_seq(settled)
+          Window.authoritative_scroll_seq(settled),
+          fold_map: settled.fold_map
         )
       end
 

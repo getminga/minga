@@ -158,15 +158,19 @@ defmodule MingaEditor.Session.State do
           viewport: %Viewport{} = viewport,
           buffer_version: version,
           buffer_sequence: sequence,
-          revision_handle: handle
+          revision_handle: handle,
+          authoritative_scroll_seq: auth_seq,
+          cursor_follow_reanchored?: reanchored?
         },
         {handle, current_sequence}
       )
       when is_pid(buffer) and is_integer(version) and version >= 0 and
              is_integer(sequence) and sequence >= 0 do
+    reanchor = if reanchored?, do: {:reanchored, auth_seq}, else: nil
+
     with :fresh <- observation_sequence_classification(current_sequence, sequence),
          {:ok, %Window{content: {:buffer, ^buffer}} = window} <- Windows.fetch(windows, id) do
-      replace_window(workspace, id, Window.observe_render(window, viewport, version))
+      replace_window(workspace, id, Window.observe_render(window, viewport, version, reanchor))
     else
       _stale_or_other_buffer -> workspace
     end

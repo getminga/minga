@@ -338,7 +338,7 @@ struct DriverHandlerTests {
 
     private func scrolledLines(_ spy: SpyEncoder) -> Int {
         spy.actions.reduce(0) { total, action in
-            guard case .scrollBatch(_, let lines, _) = action else { return total }
+            guard case .scrollBatch(_, _, let lines, _, _, _, _, _, _, _) = action else { return total }
             return total + Int(lines)
         }
     }
@@ -352,7 +352,7 @@ struct DriverHandlerTests {
         #expect(scrolledLines(mounted.spy) == 7)
         // A scroll batch leaves only while a trackpad gesture targets a pane. The local offset itself is not checked, because the settle animation that holds it after the gesture ends runs on the wall clock and may already be done.
         let targets = mounted.spy.actions.compactMap { action -> UInt16? in
-            guard case .scrollBatch(let windowID, _, _) = action else { return nil }
+            guard case .scrollBatch(let windowID, _, _, _, _, _, _, _, _, _) = action else { return nil }
             return windowID
         }
         #expect(!targets.isEmpty && targets.allSatisfy { $0 == 1 }, "the gesture targeted the editor pane")

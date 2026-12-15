@@ -2040,6 +2040,10 @@ pub fn encode_gui_window_content_scroll_presentation(value: &GuiWindowContentScr
     write_u32(out, value.scroll_seq);
     write_u32(out, value.horizontal_pan_ack);
     write_u16(out, value.horizontal_pan_limit);
+    write_u32(out, value.scroll_ack);
+    write_u32(out, value.authoritative_scroll_seq);
+    write_u32(out, value.fold_generation);
+    write_u64(out, value.buffer_sequence);
     Ok(())
 }
 

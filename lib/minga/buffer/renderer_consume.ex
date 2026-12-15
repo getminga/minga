@@ -35,6 +35,9 @@ defmodule Minga.Buffer.RendererConsume do
           | {:repair, {review_lease(), ChangeLog.sequence()}, [line_range()], [review_region()]}
           | {:snapshot, [review_region()]}
 
+  @typedoc "Last-text-line bounds `{old_last, new_last}` recorded around one edit delta."
+  @type scroll_bounds :: {non_neg_integer() | nil, non_neg_integer() | nil}
+
   @enforce_keys [
     :version,
     :line_count,
@@ -45,13 +48,14 @@ defmodule Minga.Buffer.RendererConsume do
     :review_damage,
     :review_observation
   ]
-  defstruct @enforce_keys ++ [review_unit_tasks: :retain]
+  defstruct @enforce_keys ++ [review_unit_tasks: :retain, scroll_bounds: []]
 
   @type t :: %__MODULE__{
           version: non_neg_integer(),
           line_count: pos_integer(),
           change_sequence: ChangeLog.sequence(),
           changes: {:ok, [EditDelta.t()]} | :reset_required,
+          scroll_bounds: [scroll_bounds()],
           snapshot: RenderSnapshot.t() | nil,
           review_lease: review_lease() | nil,
           review_damage: review_damage(),

@@ -507,7 +507,12 @@ defmodule MingaEditor.RenderModel.Window.Builder do
       geometry: geometry,
       content_epoch: scroll.content_epoch,
       full_refresh: scroll.full_refresh,
+      scroll_reset_required: scroll.scroll_reset_required,
       scroll_seq: scroll.scroll_seq,
+      scroll_ack: RendererWindow.scroll_ack(window),
+      authoritative_scroll_seq: RendererWindow.authoritative_scroll_seq(window),
+      fold_generation: RendererWindow.fold_generation(window),
+      buffer_sequence: scroll.snapshot.change_sequence,
       horizontal_pan_ack: window.horizontal_pan_ack,
       horizontal_pan_limit: horizontal_pan_limit,
       # Non-wrapped, non-folded windows emit consecutive :normal buffer lines, so

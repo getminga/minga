@@ -527,11 +527,11 @@ defmodule MingaEditor.ViewportTest do
       assert {resized.rows, resized.cols, Viewport.content_rows(resized)} == {40, 80, 38}
     end
 
-    test "keeps the top line but starts at its first row when the width changes" do
+    test "keeps the top line and its visual row offset when the width changes" do
       vp = Viewport.put_top_visual(Viewport.new(24, 80), 30, 2, 4)
       resized = Viewport.resize(vp, 24, 100)
 
-      assert {resized.top, resized.visual_row_offset, resized.cols} == {30, 0, 100}
+      assert {resized.top, resized.visual_row_offset, resized.cols} == {30, 2, 100}
     end
   end
 

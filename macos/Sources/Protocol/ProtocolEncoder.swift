@@ -446,7 +446,17 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
             writeU64(&buf, 3, presentationID)
             buf[11] = state.rawValue
             writeFrame(buf)
-        case .scrollBatch(let windowID, let deltaLines, let direction): encodeScrollBatch(windowId: windowID, deltaLines: deltaLines, direction: direction)
+        case .scrollBatch(
+            let windowID, let flags, let deltaLines, let direction, let seq,
+            let anchorLine, let anchorOffset, let bufferSequence,
+            let authoritativeScrollSeq, let foldGeneration
+        ):
+            encodeScrollBatch(
+                windowId: windowID, flags: flags, deltaLines: deltaLines, direction: direction,
+                seq: seq, anchorLine: anchorLine, anchorOffset: anchorOffset,
+                bufferSequence: bufferSequence, authoritativeScrollSeq: authoritativeScrollSeq,
+                foldGeneration: foldGeneration
+            )
         case .horizontalPan(let windowID, let deltaColumns, let inputSeq):
             var buf = Data(count: 9)
             buf[0] = OP_HORIZONTAL_PAN
@@ -997,12 +1007,30 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         writeFrame(buf)
     }
 
-    private func encodeScrollBatch(windowId: UInt16, deltaLines: Int16, direction: UInt8) {
-        var buf = Data(count: 6)
+    private func encodeScrollBatch(
+        windowId: UInt16,
+        flags: UInt8,
+        deltaLines: Int16,
+        direction: UInt8,
+        seq: UInt32,
+        anchorLine: UInt32,
+        anchorOffset: UInt16,
+        bufferSequence: UInt64,
+        authoritativeScrollSeq: UInt32,
+        foldGeneration: UInt32
+    ) {
+        var buf = Data(count: 33)
         buf[0] = OP_SCROLL_BATCH
         writeU16(&buf, 1, windowId)
-        writeI16(&buf, 3, deltaLines)
-        buf[5] = direction
+        buf[3] = flags
+        writeI16(&buf, 4, deltaLines)
+        buf[6] = direction
+        writeU32(&buf, 7, seq)
+        writeU32(&buf, 11, anchorLine)
+        writeU16(&buf, 15, anchorOffset)
+        writeU64(&buf, 17, bufferSequence)
+        writeU32(&buf, 25, authoritativeScrollSeq)
+        writeU32(&buf, 29, foldGeneration)
         writeFrame(buf)
     }
 

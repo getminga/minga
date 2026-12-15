@@ -3430,6 +3430,22 @@ pub fn decode_gui_window_content_scroll_presentation(cursor: &mut Cursor<'_>) ->
         Ok(v) => v,
         Err(e) => return Err(e),
     };
+    let f_scroll_ack = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_authoritative_scroll_seq = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_fold_generation = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_buffer_sequence = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
     Ok(GuiWindowContentScrollPresentation {
         window_id: f_window_id,
         flags: f_flags,
@@ -3445,6 +3461,10 @@ pub fn decode_gui_window_content_scroll_presentation(cursor: &mut Cursor<'_>) ->
         scroll_seq: f_scroll_seq,
         horizontal_pan_ack: f_horizontal_pan_ack,
         horizontal_pan_limit: f_horizontal_pan_limit,
+        scroll_ack: f_scroll_ack,
+        authoritative_scroll_seq: f_authoritative_scroll_seq,
+        fold_generation: f_fold_generation,
+        buffer_sequence: f_buffer_sequence,
     })
 }
 

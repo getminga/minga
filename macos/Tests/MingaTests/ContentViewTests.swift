@@ -203,7 +203,7 @@ struct ContentViewTests {
         scrollSeq: UInt32 = 0, resident: Bool = true, extraRows: Int = 0,
         windowID: UInt16 = 1, paneCol: UInt16 = 0, paneCols: UInt16 = 80, anchorLeft: UInt16 = 0,
         layoutGeneration: UInt32 = 1, canPanHorizontally: Bool = true, horizontalPanAck: UInt32 = 0,
-        horizontalPanLimit: UInt16 = 24, cursorCol: UInt16 = 0
+        horizontalPanLimit: UInt16 = 24, cursorCol: UInt16 = 0, scrollAck: UInt32 = 0, authoritativeScrollSeq: UInt32 = 1
     ) throws -> GUIWindowContent {
         var rows: [GUIVisualRow] = []
         rows.reserveCapacity(100)
@@ -257,7 +257,9 @@ struct ContentViewTests {
             scrollSeq: scrollSeq,
             canPanHorizontally: canPanHorizontally,
             horizontalPanAck: horizontalPanAck,
-            horizontalPanLimit: horizontalPanLimit
+            horizontalPanLimit: horizontalPanLimit,
+            scrollAck: scrollAck,
+            authoritativeScrollSeq: authoritativeScrollSeq
         )
         return try GUIWindowContent(
             windowId: windowID,
@@ -267,6 +269,7 @@ struct ContentViewTests {
             cursorCol: cursorCol,
             cursorShape: .block,
             scrollLeft: anchorLeft,
+            rowStoreMode: resident ? .resident : .windowed,
             rows: rows,
             selection: nil,
             searchMatches: [],
@@ -336,7 +339,8 @@ struct ContentViewTests {
         wheel(0, rightPoint, phase: .began, y: -2)
         wheel(0, leftPoint, phase: .ended)
         wheel(0, leftPoint, momentum: .began, y: -(1.125 * editor.cellHeight - 2))
-        #expect(batches().last == .scrollBatch(windowID: 2, deltaLines: 1, direction: 0))
+        let isLastVerticalDown2: Bool = if case .scrollBatch(windowID: 2, _, deltaLines: 1, direction: 0, _, _, _, _, _, _) = batches().last { true } else { false }
+        #expect(isLastVerticalDown2)
     }
 
     @Test("returning to another split still clamps against its unacknowledged horizontal endpoint")
@@ -407,12 +411,13 @@ struct ContentViewTests {
         let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy, reduceMotionEnabled: true)
         editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         resetHandler = { [weak editor] in editor?.resetScrollPresentation(windowId: $0) }
-        func commit(_ seq: UInt32, left: UInt16, ack: UInt32, scrollSeq: UInt32 = 0, layoutGeneration: UInt32 = 1) throws -> CommittedEditorSnapshot {
+        func commit(_ seq: UInt32, left: UInt16, ack: UInt32, scrollSeq: UInt32 = 0, layoutGeneration: UInt32 = 1, authoritativeScrollSeq: UInt32 = 1) throws -> CommittedEditorSnapshot {
             dispatcher.dispatch(.beginFrame(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1))
             if seq == 1 { dispatcher.dispatch(.guiTheme(slots: completeThemeSlots())) }
             dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(
                 anchorTop: seq == 1 ? 10 : 11, scrollSeq: scrollSeq, anchorLeft: left,
-                layoutGeneration: layoutGeneration, horizontalPanAck: ack
+                layoutGeneration: layoutGeneration, horizontalPanAck: ack,
+                authoritativeScrollSeq: authoritativeScrollSeq
             )))
             dispatcher.dispatch(.commitFrame(frameSeq: seq, seq: 0))
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -458,7 +463,12 @@ struct ContentViewTests {
         #expect(spy.actions.last == .horizontalPan(windowID: 1, deltaColumns: 1, inputSeq: 44))
         wheel(0, phase: .ended)
         let actions = spy.actions
-        let reset = try commit(frame + 1, left: 7, ack: 43, scrollSeq: coalesced ? 1 : 0, layoutGeneration: coalesced ? 1 : 2)
+        let reset = try commit(
+            frame + 1, left: 7, ack: 43,
+            scrollSeq: coalesced ? 1 : 0,
+            layoutGeneration: coalesced ? 1 : 2,
+            authoritativeScrollSeq: coalesced ? 1 : 2
+        )
         #expect(editor.prepareLocalScrollPresentationForTesting(committedSnapshot: reset).presentation == nil)
         wheel(-2 * width, momentum: .began)
         #expect(spy.actions == actions)
@@ -676,7 +686,8 @@ struct ContentViewTests {
         event.preciseDeltas = precise
         editor.scrollWheel(with: event)
         let before = editor.interactionSnapshot
-        #expect(precise || spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
+        let isDiscreteDown1: Bool = if case .scrollBatch(windowID: 1, _, deltaLines: 1, direction: 0, _, _, _, _, _, _) = spy.actions.last { true } else { false }
+        #expect(precise || isDiscreteDown1)
         try #require(before.scrollWindowId == 1)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
@@ -774,7 +785,8 @@ struct ContentViewTests {
         wheel(-1, phase: precise ? .changed : [])
         let reversing = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: start)
         #expect(reversing.unconfirmedLines == (returnsToCommittedRank ? 0 : 1))
-        #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: -1, direction: 1))
+        let isReversingBatch: Bool = if case .scrollBatch(windowID: 1, _, deltaLines: -1, direction: 1, _, _, _, _, _, _) = spy.actions.last { true } else { false }
+        #expect(isReversingBatch)
         if precise {
             #expect(reversing.presentation?.offset.y == (returnsToCommittedRank ? 0 : reversing.cellHeight))
             wheel(0, phase: .ended)
@@ -827,8 +839,17 @@ struct ContentViewTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
         let edited = try #require(dispatcher.committedEditorSnapshot)
         #expect(edited.content(for: 1)?.wrappedResidentAnchor == 5)
-        #expect(resets == 2)
-        #expect(editor.prepareLocalScrollPresentationForTesting(committedSnapshot: edited).presentation == nil)
+        // Non-authoritative wrapped row splices (unchanged scrollSeq and authoritativeScrollSeq)
+        // preserve local vertical prediction and do not discard active presentation.
+        #expect(resets == 1)
+        let afterSplice = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: edited)
+        #expect(afterSplice.unconfirmedLines == 1)
+        if precise {
+            #expect(afterSplice.presentation?.offset.y == afterSplice.cellHeight)
+        } else {
+            let offsetY = afterSplice.presentation?.offset.y ?? -1
+            #expect(offsetY > 0 && offsetY <= afterSplice.cellHeight)
+        }
     }
 
     @Test("a wrapped trackpad scroll goes past the end until the last line's first row is at the top, and the BEAM's echo keeps the view")
@@ -959,8 +980,11 @@ struct ContentViewTests {
             #expect(pending.presentation?.offset.y == CGFloat(expectedRank) * pending.cellHeight)
             dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: pending.presentation)
         }
-        let batch = OutboundAction.scrollBatch(windowID: 1, deltaLines: 1, direction: 0)
-        #expect(spy.actions.filter { $0 == batch }.count == 2)
+        let matchingBatchCount = spy.actions.filter {
+            if case .scrollBatch(windowID: 1, _, deltaLines: 1, direction: 0, _, _, _, _, _, _) = $0 { return true }
+            return false
+        }.count
+        #expect(matchingBatchCount == 2)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiWindowRowsDelta(data: fixture.delta(top: 0, continuation: 2)))
@@ -1172,7 +1196,8 @@ struct ContentViewTests {
         let pending = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: start)
         #expect(pending.unconfirmedLines == 0)
         #expect((pending.presentation?.offset.y ?? 0) == 0)
-        #expect(spy.actions.last == .scrollBatch(windowID: 1, deltaLines: 1, direction: 0))
+        let isLastWrappedDown1: Bool = if case .scrollBatch(windowID: 1, _, deltaLines: 1, direction: 0, _, _, _, _, _, _) = spy.actions.last { true } else { false }
+        #expect(isLastWrappedDown1)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiWindowContent(data: try fixture.content(top: 2, continuation: 1, resident: false)))
@@ -1206,7 +1231,7 @@ struct ContentViewTests {
         dispatcher.promoteVisibleEditorPresentation(snapshot: initial, localTransform: nil)
         let event = MountedPreciseScrollEvent(
             locationInWindow: editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil),
-            windowNumber: 0, deltaY: -CGFloat(direction) * editor.cellHeight, phase: []
+            windowNumber: 0, deltaY: -CGFloat(direction), phase: []
         )
         event.preciseDeltas = false
         editor.scrollWheel(with: event)
@@ -1246,8 +1271,8 @@ struct ContentViewTests {
         #expect((secondVisualTop - firstVisualTop) * CGFloat(direction) >= 0)
     }
 
-    @Test("Reduce Motion sends discrete wheel input without local presentation")
-    func reduceMotionSuppressesDiscreteWheelPresentation() throws {
+    @Test("Reduce Motion snaps discrete wheel presentation immediately on the grid without easing")
+    func reduceMotionSnapsDiscreteWheelPresentationOnGrid() throws {
         let gui = GUIState()
         let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         let spy = SpyEncoder()
@@ -1268,7 +1293,20 @@ struct ContentViewTests {
 
         editor.scrollWheel(with: event)
 
-        #expect(spy.actions.dropFirst(startupActionCount) == [.scrollBatch(windowID: 1, deltaLines: 1, direction: 0)])
+        let trailingBatches = Array(spy.actions.dropFirst(startupActionCount))
+        #expect(trailingBatches.count == 1)
+        guard case .scrollBatch(windowID: 1, flags: 1, deltaLines: 1, direction: 0, let seq, anchorLine: 11, anchorOffset: 0, _, _, _) = trailingBatches.first else {
+            Issue.record("Expected anchored scrollBatch for discrete tick under Reduce Motion, got \(String(describing: trailingBatches.first))")
+            return
+        }
+        #expect(editor.interactionSnapshot.scrollWindowId == 1)
+        #expect(abs(editor.interactionSnapshot.scrollOffset.y - editor.cellHeight) < 0.01)
+
+        // Settling echo from BEAM with matching scrollAck clears presentation cleanly.
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try nativeInteractionContent(anchorTop: 11, scrollAck: seq)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        editor.draw(editor.bounds)
         #expect(editor.interactionSnapshot.scrollWindowId == nil)
         #expect(editor.interactionSnapshot.scrollOffset == .zero)
     }
@@ -3523,6 +3561,440 @@ struct ContentViewTests {
         #expect(fieldEditor.hasMarkedText())
         #expect(fieldEditor.selectedRange() == selectedRange)
         #expect(fieldEditor.markedRange() == markedRange)
+    }
+
+    @Test("explicit scrollAck retires pending scroll, keeps active gesture across authoritative jump, and rebases across buffer splices")
+    func firstPrinciplesScrollAckAndActiveGestureSurvival() throws {
+        let gui = GUIState()
+        var resets: [UInt16] = []
+        weak var editorRef: EditorNSView?
+        let dispatcher = CommandDispatcher(
+            cols: 80, rows: 24, guiState: gui,
+            applicationEffectSink: { effect in
+                if case .scrollPresentationReset(let windowId) = effect {
+                    resets.append(windowId)
+                    editorRef?.resetScrollPresentation(windowId: windowId)
+                }
+            }
+        )
+        let spy = SpyEncoder()
+        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
+        editorRef = editor
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        func makeRows(count: Int, prefix: String = "line") -> [GUIVisualRow] {
+            (0..<count).map { idx in
+                GUIVisualRow(
+                    kind: .normal,
+                    rowId: UInt64(idx + 1),
+                    bufLine: UInt32(idx),
+                    contentHash: UInt32(idx + 1),
+                    text: "\(prefix) \(idx)",
+                    spans: []
+                )
+            }
+        }
+
+        func makeContent(
+            frameRows: [GUIVisualRow],
+            anchorTop: UInt32,
+            contentEpoch: UInt32 = 1,
+            layoutGen: UInt32 = 1,
+            scrollAck: UInt32 = 0,
+            authSeq: UInt32 = 1,
+            foldGen: UInt32 = 1,
+            bufSeq: UInt64 = 10
+        ) throws -> GUIWindowContent {
+            let pane = GUICellRect(row: 0, col: 0, width: 80, height: 24)
+            let geom = GUIPaneGeometry(
+                windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: pane,
+                viewport: GUIViewportSummary(
+                    top: anchorTop, left: 0, rows: 24, cols: 80,
+                    totalLines: UInt32(frameRows.count), visualRowOffset: 0,
+                    totalVisualRows: UInt32(frameRows.count)
+                ),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
+            let scroll = GUIScrollPresentation(
+                windowId: 1, resetRequired: false, anchorTop: anchorTop, anchorLeft: 0, anchorVisualRowOffset: 0,
+                visibleStartLine: anchorTop, visibleEndLine: min(anchorTop + 23, UInt32(max(frameRows.count - 1, 0))),
+                overscanStartLine: 0, overscanEndLine: UInt32(max(frameRows.count - 1, 0)),
+                contentEpoch: contentEpoch, layoutGeneration: layoutGen, scrollSeq: 0,
+                isWrapped: false, canPanHorizontally: false, horizontalPanAck: 0, horizontalPanLimit: 0,
+                scrollAck: scrollAck, authoritativeScrollSeq: authSeq, foldGeneration: foldGen, bufferSequence: bufSeq
+            )
+            return try GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: contentEpoch,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+                rowStoreMode: .resident,
+                rows: frameRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geom, scrollPresentation: scroll
+            )
+        }
+
+        let baseRows = makeRows(count: 100)
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(frameRows: baseRows, anchorTop: 20)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let start = try #require(dispatcher.committedEditorSnapshot)
+        dispatcher.promoteVisibleEditorSnapshot(start)
+
+        let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
+        let began = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -editor.cellHeight * 2, phase: .began)
+        began.preciseDeltas = true
+        editor.scrollWheel(with: began)
+
+        guard case .scrollBatch(
+            windowID: 1, flags: 1, deltaLines: 2, direction: 0,
+            seq: let seq1, anchorLine: 22, anchorOffset: 0,
+            bufferSequence: 10, authoritativeScrollSeq: 1, foldGeneration: 1
+        ) = spy.actions.last else {
+            Issue.record("Expected anchored scrollBatch, got \(String(describing: spy.actions.last))")
+            return
+        }
+        #expect(seq1 > 0)
+
+        // Non-authoritative layoutGeneration and contentEpoch bumps preserve local offset and never fire reset.
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(
+            frameRows: baseRows, anchorTop: 20, contentEpoch: 2, layoutGen: 2, scrollAck: 0, authSeq: 1, bufSeq: 10
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(resets.isEmpty)
+        let afterMetaBump = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(afterMetaBump.unconfirmedLines == 2)
+
+        // Buffer splice inserts 3 lines above anchorTop=20 (at line 5) without acking seq1;
+        // pending target shifts from line 22 to line 25 so visible text stays steady (`TextStays`).
+        let inserted = [
+            GUIVisualRow(kind: .normal, rowId: 5001, bufLine: 5, contentHash: 5001, text: "ins 0", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 5002, bufLine: 6, contentHash: 5002, text: "ins 1", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 5003, bufLine: 7, contentHash: 5003, text: "ins 2", spans: [])
+        ]
+        let shiftedTail: [GUIVisualRow] = (8..<103).map { idx in
+            let originalIndex = idx - 3
+            let rowID = UInt64(originalIndex + 1)
+            let bufLine = UInt32(idx)
+            let hash = UInt32(originalIndex + 1)
+            return GUIVisualRow(
+                kind: .normal,
+                rowId: rowID,
+                bufLine: bufLine,
+                contentHash: hash,
+                text: "line \(originalIndex)",
+                spans: []
+            )
+        }
+        let editedRows = Array(baseRows[0..<5]) + inserted + shiftedTail
+        let spliceEntries = inserted.map { GUIWindowRowDeltaEntry.full($0) }
+        let editedMeta = try makeContent(
+            frameRows: editedRows, anchorTop: 23, contentEpoch: 2, layoutGen: 2, scrollAck: 0, authSeq: 1, bufSeq: 11
+        )
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 2, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 100, resultRowCount: 103,
+            rowSplices: [GUIWindowRowSplice(startIndex: 5, deleteCount: 0, insertEntries: spliceEntries)],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: editedMeta.paneGeometry, cursorline: nil,
+            scrollPresentation: editedMeta.scrollPresentation
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        let afterSplice = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(resets.isEmpty)
+        #expect(afterSplice.unconfirmedLines == 2)
+
+        // Explicit BEAM ack retires pending prediction cleanly.
+        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(
+            frameRows: editedRows, anchorTop: 25, contentEpoch: 2, layoutGen: 2, scrollAck: seq1, authSeq: 1, bufSeq: 11
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        let afterAck = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(afterAck.unconfirmedLines == 0)
+        #expect((afterAck.presentation?.offset.y ?? 0) == 0)
+
+        // Authoritative jump resets pending presentation while keeping active trackpad gesture alive.
+        let cont1 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -editor.cellHeight, phase: .changed)
+        cont1.preciseDeltas = true
+        editor.scrollWheel(with: cont1)
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(
+            frameRows: editedRows, anchorTop: 70, contentEpoch: 2, layoutGen: 2, scrollAck: seq1, authSeq: 2, bufSeq: 11
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+        #expect(resets == [1])
+
+        // Subsequent trackpad event in the SAME gesture still sends an anchored batch stamped with authSeq=2.
+        let cont2 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -editor.cellHeight, phase: .changed)
+        cont2.preciseDeltas = true
+        editor.scrollWheel(with: cont2)
+        guard case .scrollBatch(
+            windowID: 1, flags: 1, deltaLines: 1, direction: 0,
+            seq: let seq3, anchorLine: 71, anchorOffset: 0,
+            bufferSequence: 11, authoritativeScrollSeq: 2, foldGeneration: 1
+        ) = spy.actions.last else {
+            Issue.record("Expected active gesture to continue with authSeq=2, got \(String(describing: spy.actions.last))")
+            return
+        }
+        #expect(seq3 > seq1)
+    }
+
+    @Test("same-line edits and keyframe snapshot gaps with 0 < scrollAck < pending.seq never double-count earlier acked wheels")
+    func noDoubleCountOnSameLineEditOrSnapshotGap() throws {
+        let gui = GUIState()
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let spy = SpyEncoder()
+        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        let baseRows: [GUIVisualRow] = (0..<60).map { idx in
+            GUIVisualRow(kind: .normal, rowId: UInt64(idx + 1), bufLine: UInt32(idx), contentHash: UInt32(idx + 1), text: "line \(idx)", spans: [])
+        }
+        let pane = GUICellRect(row: 0, col: 0, width: 80, height: 24)
+        func makeContent(rows: [GUIVisualRow], anchorTop: UInt32, scrollAck: UInt32, bufSeq: UInt64) throws -> GUIWindowContent {
+            let geom = GUIPaneGeometry(
+                windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: pane,
+                viewport: GUIViewportSummary(top: anchorTop, left: 0, rows: 24, cols: 80, totalLines: UInt32(rows.count), visualRowOffset: 0, totalVisualRows: UInt32(rows.count)),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
+            let scroll = GUIScrollPresentation(
+                windowId: 1, resetRequired: false, anchorTop: anchorTop, anchorLeft: 0, anchorVisualRowOffset: 0,
+                visibleStartLine: anchorTop, visibleEndLine: anchorTop + 23, overscanStartLine: 0, overscanEndLine: UInt32(rows.count - 1),
+                contentEpoch: 1, layoutGeneration: 1, scrollSeq: 0, isWrapped: false, canPanHorizontally: false,
+                horizontalPanAck: 0, horizontalPanLimit: 0, scrollAck: scrollAck, authoritativeScrollSeq: 1, foldGeneration: 1, bufferSequence: bufSeq
+            )
+            return try GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: 1,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+                rowStoreMode: .resident,
+                rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geom, scrollPresentation: scroll
+            )
+        }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
+        let tick1 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -1, phase: [])
+        tick1.preciseDeltas = false
+        editor.scrollWheel(with: tick1)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 1, direction: 0, let seq1, anchorLine: 21, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected tick1 batch")
+            return
+        }
+
+        let tick2 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -1, phase: [])
+        tick2.preciseDeltas = false
+        editor.scrollWheel(with: tick2)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 1, direction: 0, let seq2, anchorLine: 22, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected tick2 batch")
+            return
+        }
+        #expect(seq2 > seq1)
+
+        // Frame 2 acks tick 1 (moving anchorTop 20 -> 21) alongside a same-line `0xA2` splice (`sourceLineShifts == []`).
+        let sameLineEdit = GUIVisualRow(kind: .normal, rowId: 9001, bufLine: 2, contentHash: 9001, text: "edited", spans: [])
+        let spliceMeta = try makeContent(rows: baseRows, anchorTop: 21, scrollAck: seq1, bufSeq: 11)
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 60, resultRowCount: 60,
+            rowSplices: [GUIWindowRowSplice(startIndex: 2, deleteCount: 1, insertEntries: [.full(sameLineEdit)])],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: spliceMeta.paneGeometry, cursorline: nil,
+            scrollPresentation: spliceMeta.scrollPresentation
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+
+        let afterSameLine = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(afterSameLine.unconfirmedLines == 1)
+
+        // Frame 3 sends a `0x80` keyframe snapshot gap advancing bufSeq 11 -> 12 while scrollAck stays seq1:
+        // pending target stays at 22 (1 unconfirmed line), never double-counting earlier scroll movement.
+        var editedRows = baseRows
+        editedRows[2] = sameLineEdit
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: editedRows, anchorTop: 21, scrollAck: seq1, bufSeq: 12)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        let afterKeyframe = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(afterKeyframe.unconfirmedLines == 1)
+    }
+
+    @Test("0xA1 viewport snapshot with canceling edits marks shifts unknown so later splices never rebase pre-snapshot lines")
+    func snapshotFrameWithCancelingEditsMarksShiftsUnknown() throws {
+        let gui = GUIState()
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let spy = SpyEncoder()
+        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        let baseRows: [GUIVisualRow] = (0..<60).map { idx in
+            GUIVisualRow(kind: .normal, rowId: UInt64(idx + 1), bufLine: UInt32(idx), contentHash: UInt32(idx + 1), text: "line \(idx)", spans: [])
+        }
+        let pane = GUICellRect(row: 0, col: 0, width: 80, height: 24)
+        func makeContent(rows: [GUIVisualRow], anchorTop: UInt32, scrollAck: UInt32, bufSeq: UInt64) throws -> GUIWindowContent {
+            let geom = GUIPaneGeometry(
+                windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: pane,
+                viewport: GUIViewportSummary(top: anchorTop, left: 0, rows: 24, cols: 80, totalLines: UInt32(rows.count), visualRowOffset: 0, totalVisualRows: UInt32(rows.count)),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
+            let scroll = GUIScrollPresentation(
+                windowId: 1, resetRequired: false, anchorTop: anchorTop, anchorLeft: 0, anchorVisualRowOffset: 0,
+                visibleStartLine: anchorTop, visibleEndLine: anchorTop + 23, overscanStartLine: 0, overscanEndLine: UInt32(rows.count - 1),
+                contentEpoch: 1, layoutGeneration: 1, scrollSeq: 0, isWrapped: false, canPanHorizontally: false,
+                horizontalPanAck: 0, horizontalPanLimit: 0, scrollAck: scrollAck, authoritativeScrollSeq: 1, foldGeneration: 1, bufferSequence: bufSeq
+            )
+            return try GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: 1,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+                rowStoreMode: .resident,
+                rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geom, scrollPresentation: scroll
+            )
+        }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try makeContent(rows: baseRows, anchorTop: 20, scrollAck: 0, bufSeq: 10)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
+        let tick = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -2, phase: [])
+        tick.preciseDeltas = false
+        editor.scrollWheel(with: tick)
+        guard case .scrollBatch(windowID: 1, _, deltaLines: 2, direction: 0, _, anchorLine: 22, _, bufferSequence: 10, _, _) = spy.actions.last else {
+            Issue.record("Expected wheel batch to line 22")
+            return
+        }
+
+        // Frame 2: 0xA1 snapshot with disjoint canceling edits (+1 at line 2, -1 at line 35), shifting line 20 -> 21
+        // while `prefix..suffix` diff sees deletedLines == insertedLines and emits empty sourceLineShifts.
+        var edited = Array(baseRows[0..<2])
+        edited.append(GUIVisualRow(kind: .normal, rowId: 7001, bufLine: 2, contentHash: 7001, text: "ins", spans: []))
+        for i in 2..<35 {
+            let rowId = UInt64(i + 1)
+            let bufLine = UInt32(i + 1)
+            let hash = UInt32(i + 1)
+            edited.append(GUIVisualRow(kind: .normal, rowId: rowId, bufLine: bufLine, contentHash: hash, text: "line \(i)", spans: []))
+        }
+        for i in 36..<60 {
+            let rowId = UInt64(i + 1)
+            let bufLine = UInt32(i)
+            let hash = UInt32(i + 1)
+            edited.append(GUIVisualRow(kind: .normal, rowId: rowId, bufLine: bufLine, contentHash: hash, text: "line \(i)", spans: []))
+        }
+        let snapMeta = try makeContent(rows: edited, anchorTop: 21, scrollAck: 0, bufSeq: 11)
+        let deltaEntries: [GUIWindowRowDeltaEntry] = edited.map { .full($0) }
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowViewportDelta(data: GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            rows: deltaEntries, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: snapMeta.paneGeometry, cursorline: nil,
+            scrollPresentation: snapMeta.scrollPresentation
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+
+        // Frame 3: 0xA2 splice inserting 1 line at line 0 (`bufSeq: 12`). Because frame 2 was `.snapshot`,
+        // `rebaseScrollLine` from 10 to 12 MUST stop at the unknown snapshot gap instead of chaining onto line 22.
+        let ins0 = GUIVisualRow(kind: .normal, rowId: 7002, bufLine: 0, contentHash: 7002, text: "top", spans: [])
+        let frame3Meta = try makeContent(rows: [ins0] + edited, anchorTop: 22, scrollAck: 0, bufSeq: 12)
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.dispatch(.guiWindowRowsDelta(data: GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true, cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 60, resultRowCount: 61,
+            rowSplices: [GUIWindowRowSplice(startIndex: 0, deleteCount: 0, insertEntries: [.full(ins0)])],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: frame3Meta.paneGeometry, cursorline: nil,
+            scrollPresentation: frame3Meta.scrollPresentation
+        )))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+
+        #expect(dispatcher.rebaseScrollLine(22, windowId: 1, fromBufferSequence: 10, toBufferSequence: 12, maxTextLine: 60) == 22)
+    }
+
+    @Test("windowed fallback batches consume strictly by scrollAck without subtracting anchorTop edit shifts")
+    func windowedFallbackConsumesByAckAcrossAnchorTopEdit() throws {
+        let gui = GUIState()
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let spy = SpyEncoder()
+        let editor = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: spy)
+        editor.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+
+        func makeWindowedContent(anchorTop: UInt32, scrollAck: UInt32, bufSeq: UInt64) throws -> GUIWindowContent {
+            let rows: [GUIVisualRow] = (Int(anchorTop)..<(Int(anchorTop) + 24)).map { idx in
+                GUIVisualRow(kind: .normal, rowId: UInt64(idx + 100), bufLine: UInt32(idx), contentHash: UInt32(idx + 100), text: "line \(idx)", spans: [])
+            }
+            let pane = GUICellRect(row: 0, col: 0, width: 80, height: 24)
+            let geom = GUIPaneGeometry(
+                windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+                gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 24), clipRect: pane,
+                viewport: GUIViewportSummary(top: anchorTop, left: 0, rows: 24, cols: 80, totalLines: 200, visualRowOffset: 0, totalVisualRows: 200),
+                gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+            )
+            let scroll = GUIScrollPresentation(
+                windowId: 1, resetRequired: false, anchorTop: anchorTop, anchorLeft: 0, anchorVisualRowOffset: 0,
+                visibleStartLine: anchorTop, visibleEndLine: anchorTop + 23, overscanStartLine: anchorTop, overscanEndLine: anchorTop + 23,
+                contentEpoch: 1, layoutGeneration: 1, scrollSeq: 0, isWrapped: false, canPanHorizontally: false,
+                horizontalPanAck: 0, horizontalPanLimit: 0, scrollAck: scrollAck, authoritativeScrollSeq: 1, foldGeneration: 1, bufferSequence: bufSeq
+            )
+            return try GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: 1,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+                rowStoreMode: .windowed,
+                rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: geom, scrollPresentation: scroll
+            )
+        }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 10, scrollAck: 0, bufSeq: 1)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
+
+        let point = editor.convert(NSPoint(x: editor.cellWidth * 8, y: editor.cellHeight * 6), to: nil)
+        let tick1 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -40, phase: [])
+        tick1.preciseDeltas = false
+        editor.scrollWheel(with: tick1)
+        guard case .scrollBatch(windowID: 1, flags: 0, deltaLines: 40, direction: 0, let seq1, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected unanchored windowed batch 1")
+            return
+        }
+
+        let tick2 = MountedPreciseScrollEvent(locationInWindow: point, windowNumber: 0, deltaY: -3, phase: [])
+        tick2.preciseDeltas = false
+        editor.scrollWheel(with: tick2)
+        guard case .scrollBatch(windowID: 1, flags: 0, deltaLines: 3, direction: 0, let seq2, _, _, _, _, _) = spy.actions.last else {
+            Issue.record("Expected unanchored windowed batch 2")
+            return
+        }
+
+        // Frame 2 acks batch 1 while an edit shifts `anchorTop` from 10 -> 18 (+8).
+        // Batch 2's +3 unacked lines must stay +3 (never subtracted by the anchorTop shift).
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 18, scrollAck: seq1, bufSeq: 2)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        let afterPartial = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(afterPartial.unconfirmedLines == 3)
+
+        // Frame 3 acks batch 2 -> pending lines retire completely to 0.
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try makeWindowedContent(anchorTop: 21, scrollAck: seq2, bufSeq: 2)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        let afterFull = editor.prepareLocalScrollPresentationForTesting(committedSnapshot: try #require(dispatcher.committedEditorSnapshot))
+        #expect(afterFull.unconfirmedLines == 0)
     }
 
 }

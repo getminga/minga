@@ -75,9 +75,9 @@ defmodule MingaEditor.Viewport do
   @doc """
   Gives the viewport new dimensions and keeps the place it shows.
 
-  The top line and the horizontal position stay. The row inside the top line stays only while the width does, because a
-  new width rewraps the line and the old row would name other text. The render pipeline clamps the top to the end of
-  the file for the new height. Reserved rows return to the default, as for a new viewport.
+  The top line, the row inside it, and the horizontal position all stay across resizes; the render pipeline
+  clamps any wrapped visual row offset if the widened line now spans fewer rows and clamps the top at EOF for
+  the new height. Reserved rows return to the default, as for a new viewport.
   """
   @spec resize(t(), pos_integer(), pos_integer()) :: t()
   def resize(%__MODULE__{cols: cols} = vp, rows, cols)
@@ -86,7 +86,7 @@ defmodule MingaEditor.Viewport do
 
   def resize(%__MODULE__{} = vp, rows, cols)
       when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0,
-      do: %{put_top(vp, vp.top) | rows: rows, cols: cols, reserved: footer_rows()}
+      do: %{vp | rows: rows, cols: cols, reserved: footer_rows()}
 
   @doc "Returns the committed logical line and numeric scroll offset."
   @spec vertical_anchor(t()) :: {non_neg_integer(), non_neg_integer()}

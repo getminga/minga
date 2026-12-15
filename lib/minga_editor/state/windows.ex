@@ -282,7 +282,8 @@ defmodule MingaEditor.State.Windows do
     {map, moved?} =
       for {id, %Window{content: {:buffer, ^buffer}} = window} <- windows,
           mode = if(id == active and event.source == :user, do: :reveal, else: :move),
-          next = Window.apply_edit(window, event.delta, mode),
+          bounds = {event.old_last_text_line, event.new_last_text_line},
+          next = Window.apply_buffer_edit(window, event.delta, mode, shift, bounds),
           next =
             if(id == active,
               do: next,
@@ -300,7 +301,12 @@ defmodule MingaEditor.State.Windows do
   defp anchors_moved?(%Window{} = before, %Window{} = next) do
     before.cursor != next.cursor or
       before.fold_map != next.fold_map or
-      before.extension_fold_ranges != next.extension_fold_ranges
+      before.extension_fold_ranges != next.extension_fold_ranges or
+      before.viewport != next.viewport or
+      before.scroll_echo_anchor != next.scroll_echo_anchor or
+      before.scroll_detach_cursor != next.scroll_detach_cursor or
+      before.last_jump_pos != next.last_jump_pos or
+      before.authoritative_scroll_seq != next.authoritative_scroll_seq
   end
 
   @doc "Updates one window's fold state."

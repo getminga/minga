@@ -69,6 +69,10 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
       content_epoch: Keyword.get(opts, :content_epoch, 0),
       full_refresh: Keyword.get(opts, :full_refresh, true),
       scroll_seq: Keyword.get(opts, :scroll_seq, 0),
+      scroll_ack: Keyword.get(opts, :scroll_ack, 0),
+      authoritative_scroll_seq: Keyword.get(opts, :authoritative_scroll_seq, 0),
+      fold_generation: Keyword.get(opts, :fold_generation, 0),
+      buffer_sequence: Keyword.get(opts, :buffer_sequence, 0),
       horizontal_pan_ack: Keyword.get(opts, :horizontal_pan_ack, 0),
       horizontal_pan_limit: Keyword.get(opts, :horizontal_pan_limit, 0),
       accessibility_label: Keyword.get(opts, :accessibility_label, ""),
@@ -1041,7 +1045,11 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
              layout_generation: decoded.scroll_presentation.layout_generation,
              scroll_seq: 0,
              horizontal_pan_ack: 0,
-             horizontal_pan_limit: 0
+             horizontal_pan_limit: 0,
+             scroll_ack: 0,
+             authoritative_scroll_seq: 0,
+             fold_generation: 0,
+             buffer_sequence: 0
            }
 
     assert is_integer(decoded.scroll_presentation.layout_generation)
@@ -1071,6 +1079,10 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
         geometry: geometry_model(),
         rows: [row],
         scroll_seq: 9,
+        scroll_ack: 11,
+        authoritative_scroll_seq: 4,
+        fold_generation: 3,
+        buffer_sequence: 88,
         horizontal_pan_ack: 16,
         horizontal_pan_limit: 19
       )
@@ -1078,6 +1090,10 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
       |> GUIWindowDecoder.decode()
 
     assert decoded.scroll_presentation.scroll_seq == 9
+    assert decoded.scroll_presentation.scroll_ack == 11
+    assert decoded.scroll_presentation.authoritative_scroll_seq == 4
+    assert decoded.scroll_presentation.fold_generation == 3
+    assert decoded.scroll_presentation.buffer_sequence == 88
     assert decoded.scroll_presentation.horizontal_pan_ack == 16
     assert decoded.scroll_presentation.horizontal_pan_limit == 19
   end

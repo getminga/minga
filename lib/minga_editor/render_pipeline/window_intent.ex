@@ -19,7 +19,7 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
     :horizontal_pan_ack
   ]
   @enforce_keys @fields
-  defstruct @fields ++ [content_fit: nil, row_fit: nil]
+  defstruct @fields ++ [content_fit: nil, row_fit: nil, scroll_ack: 0, fold_generation: 0]
 
   @type t :: %__MODULE__{
           accessibility_generation: pos_integer(),
@@ -36,7 +36,9 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
           scroll_detach_cursor: Minga.Buffer.position() | nil,
           scroll_echo_anchor: MingaEditor.Viewport.scroll_anchor() | nil,
           authoritative_scroll_seq: non_neg_integer(),
-          horizontal_pan_ack: non_neg_integer()
+          horizontal_pan_ack: non_neg_integer(),
+          scroll_ack: non_neg_integer(),
+          fold_generation: non_neg_integer()
         }
 
   @doc """
@@ -59,7 +61,9 @@ defmodule MingaEditor.RenderPipeline.WindowIntent do
       scroll_detach_cursor: window.scroll_detach_cursor,
       scroll_echo_anchor: window.scroll_echo_anchor,
       authoritative_scroll_seq: window.authoritative_scroll_seq,
-      horizontal_pan_ack: window.horizontal_pan_ack
+      horizontal_pan_ack: window.horizontal_pan_ack,
+      scroll_ack: window.scroll_ack,
+      fold_generation: window.fold_generation
     }
   end
 end

@@ -7,7 +7,9 @@ defmodule MingaEditor.Mouse.BufferScroll do
   alias Minga.Core.WidthOracle
   alias MingaEditor.BufferDecorations
   alias MingaEditor.DisplayMap
+  alias MingaEditor.FoldMap
   alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
   alias MingaEditor.Layout
   alias MingaEditor.Renderer.Gutter
   alias MingaEditor.Renderer.MixedLayout
@@ -29,6 +31,43 @@ defmodule MingaEditor.Mouse.BufferScroll do
       end
 
     {scrolled, pane_cursor(window, window.id == state.workspace.windows.active, live_cursor)}
+  end
+
+  @doc """
+  Seeks the pane directly toward the client's fenced target `(anchor_line, anchor_offset)`.
+
+  Atomically rebases `batch.anchor_line` from `batch.buffer_sequence` to the buffer's current
+  sequence and resolves `ScrollTo` (`0 .. max(beam_limit, current_top)`) in the window's active
+  layout coordinates (logical lines, `RowLayout`, `DisplayMap`, wrapped resident, or windowed wrapped).
+  """
+  @spec seek_anchor(State.t(), Window.t(), pid(), ScrollBatch.t()) ::
+          {:ok, Window.t(), Buffer.position()} | :stale
+  def seek_anchor(state, window, buffer, %ScrollBatch{} = batch) do
+    case Buffer.scroll_snapshot(buffer, batch.anchor_line, batch.buffer_sequence, 0, 0) do
+      {:ok, rebased_line, source} ->
+        active? = window.id == state.workspace.windows.active
+        cursor_pos = pane_cursor(window, active?, source.cursor)
+
+        scrolled =
+          case Map.get(source.options, :wrap) do
+            true ->
+              seek_wrapped(
+                state,
+                window,
+                buffer,
+                source,
+                {rebased_line, batch.anchor_offset, batch.delta_rows}
+              )
+
+            _ ->
+              seek_unwrapped(state, window, buffer, source, {rebased_line, batch.anchor_offset})
+          end
+
+        {:ok, scrolled, cursor_pos}
+
+      {:stale, _source} ->
+        :stale
+    end
   end
 
   @doc "Commits a scrollbar target in source-line coordinates."
@@ -407,5 +446,308 @@ defmodule MingaEditor.Mouse.BufferScroll do
   @spec install_viewport(Window.t(), Viewport.t(), integer(), boolean()) :: Window.t()
   defp install_viewport(window, viewport, delta, at_bottom?) do
     window |> Window.set_viewport(viewport) |> Window.set_pinned(delta > 0 and at_bottom?)
+  end
+
+  @spec seek_unwrapped(
+          State.t(),
+          Window.t(),
+          pid(),
+          RenderSnapshot.t(),
+          {non_neg_integer(), non_neg_integer()}
+        ) :: Window.t()
+  defp seek_unwrapped(state, window, buffer, source, {target_line, target_offset}) do
+    decorations = BufferDecorations.compose_window(state, window, source)
+
+    case resident_layout(window, buffer, decorations, source) do
+      %RowLayout{} = layout ->
+        total = RowLayout.total_rows(layout)
+        visible = Viewport.content_rows(window.viewport)
+        bottom_page = max(total - visible, 0)
+        current_rank = RowLayout.top_rank(layout, window.viewport, window.fold_map)
+        last_row = RowLayout.line_rank(layout, RenderSnapshot.last_text_line(source))
+        beam_limit = Viewport.last_scroll_top(last_row, total, visible)
+        raw_target = RowLayout.anchor_rank(layout, target_line, target_offset)
+        target_rank = raw_target |> max(0) |> min(max(beam_limit, current_rank))
+        viewport = RowLayout.put_top_rank(layout, window.viewport, window.fold_map, target_rank)
+
+        window
+        |> Window.set_viewport(viewport)
+        |> Window.set_pinned(target_rank > current_rank and target_rank >= bottom_page)
+
+      nil ->
+        if Decorations.has_block_decorations?(decorations) or row_layout?(decorations) do
+          viewport = pane_viewport(Layout.get(state), window)
+          width = text_width({state, window}, viewport, source)
+
+          {viewport, at_bottom?, scrolled_down?} =
+            DisplayMap.unwrapped_seek(
+              {window.fold_map, decorations},
+              viewport,
+              {source.line_count, width},
+              {target_line, target_offset, RenderSnapshot.last_text_line(source)}
+            )
+
+          window
+          |> Window.set_viewport(viewport)
+          |> Window.set_pinned(scrolled_down? and at_bottom?)
+        else
+          folds = window.fold_map
+          rows = FoldMap.visible_line_count(folds, source.line_count)
+          last_row = FoldMap.buffer_to_visible(folds, RenderSnapshot.last_text_line(source))
+          visible = Viewport.content_rows(window.viewport)
+          bottom_page = max(rows - visible, 0)
+          beam_limit = Viewport.last_scroll_top(last_row, rows, visible)
+          raw_target = FoldMap.buffer_to_visible(folds, min(target_line, source.line_count - 1))
+          new_top = raw_target |> max(0) |> min(max(beam_limit, window.viewport.top))
+
+          window
+          |> Window.set_viewport(Viewport.put_top(window.viewport, new_top))
+          |> Window.set_pinned(new_top > window.viewport.top and new_top >= bottom_page)
+        end
+    end
+  end
+
+  @spec seek_wrapped(
+          State.t(),
+          Window.t(),
+          pid(),
+          RenderSnapshot.t(),
+          {non_neg_integer(), non_neg_integer(), integer()}
+        ) :: Window.t()
+  defp seek_wrapped(state, window, buffer, source, target),
+    do: seek_wrapped(state, window, buffer, source, target, true)
+
+  defp seek_wrapped(state, window, buffer, source, target, retry?) do
+    decorations = BufferDecorations.compose_window(state, window, source)
+    viewport = pane_viewport(Layout.get(state), window)
+    oracle = Capabilities.width_oracle(state.frontend.capabilities)
+    width = text_width({state, window}, viewport, source)
+    active? = window.id == state.workspace.windows.active
+    cursor = pane_cursor(window, active?, source.cursor)
+    preview = if active? and SearchHighlight.substitute_preview?(state), do: state
+
+    if DisplayMap.required?(window.fold_map, decorations) do
+      seek_mixed_wrapped(
+        state,
+        window,
+        buffer,
+        source,
+        {decorations, viewport, width, oracle, cursor, preview},
+        {target, retry?}
+      )
+    else
+      seek_resident_or_windowed_wrapped(
+        state,
+        window,
+        buffer,
+        source,
+        {viewport, width, oracle, cursor, preview, active?},
+        target
+      )
+    end
+  end
+
+  defp seek_mixed_wrapped(
+         state,
+         window,
+         buffer,
+         source,
+         {decorations, viewport, width, oracle, cursor, preview},
+         {{target_line, target_offset, fallback_delta}, retry?}
+       ) do
+    case MixedLayout.seek_anchor(
+           buffer,
+           source,
+           {window.fold_map, decorations},
+           viewport,
+           {width, oracle, cursor},
+           {target_line, target_offset},
+           preview,
+           {state.render.text_interaction_reader, window.id}
+         ) do
+      {:ok, next_vp, at_bottom?, scrolled_down?} ->
+        window
+        |> Window.set_viewport(next_vp)
+        |> Window.set_pinned(scrolled_down? and at_bottom?)
+
+      {:layout_changed, snapshot} when retry? ->
+        seek_wrapped(
+          state,
+          window,
+          buffer,
+          snapshot,
+          {target_line, target_offset, fallback_delta},
+          false
+        )
+
+      {:layout_changed, _snapshot} ->
+        window
+
+      :stale ->
+        window
+    end
+  end
+
+  defp seek_resident_or_windowed_wrapped(
+         state,
+         window,
+         buffer,
+         source,
+         {viewport, width, oracle, cursor, preview, active?},
+         {target_line, target_offset, fallback_delta}
+       ) do
+    viewport = Viewport.source_rows(viewport)
+    reader = if is_nil(preview), do: state.render.text_interaction_reader
+    rows = Viewport.content_rows(viewport)
+    anchor = Viewport.vertical_anchor(viewport)
+    geometry = {oracle, active?, Layout.text_inset(state, window)}
+    basis = WrapLayout.basis(source, width, oracle, elem(cursor, 0))
+    last_line = RenderSnapshot.last_text_line(source)
+
+    case seek_resident_anchor(
+           reader,
+           window.id,
+           {buffer, source.version, basis},
+           {target_line, target_offset},
+           anchor,
+           {rows, last_line}
+         ) do
+      {:ok, {top, offset}, at_bottom?, scrolled_down?} ->
+        viewport = Viewport.put_top_visual(viewport, top, offset, offset + 1)
+
+        window
+        |> Window.set_viewport(viewport)
+        |> Window.set_pinned(scrolled_down? and at_bottom?)
+
+      :error ->
+        seek_windowed_wrapped(
+          window,
+          buffer,
+          viewport,
+          source,
+          geometry,
+          {target_line, target_offset, fallback_delta},
+          rows,
+          {preview, reader}
+        )
+    end
+  end
+
+  @spec seek_resident_anchor(
+          Reader.t() | nil,
+          Window.id(),
+          {pid(), non_neg_integer(), tuple()},
+          {non_neg_integer(), non_neg_integer()},
+          {non_neg_integer(), non_neg_integer()},
+          {pos_integer(), non_neg_integer()}
+        ) :: {:ok, {non_neg_integer(), non_neg_integer()}, boolean(), boolean()} | :error
+  defp seek_resident_anchor(nil, _id, _source, _target, _anchor, _rows), do: :error
+
+  defp seek_resident_anchor(reader, id, source_id, target, anchor, bounds),
+    do: Reader.seek_scroll_anchor(reader, id, source_id, target, anchor, bounds)
+
+  @spec seek_windowed_wrapped(
+          Window.t(),
+          pid(),
+          Viewport.t(),
+          RenderSnapshot.t(),
+          {WidthOracle.t(), boolean(), non_neg_integer()},
+          {non_neg_integer(), non_neg_integer(), integer()},
+          pos_integer(),
+          {State.t() | nil, Reader.t() | nil}
+        ) :: Window.t()
+  defp seek_windowed_wrapped(
+         window,
+         buffer,
+         viewport,
+         source,
+         {oracle, active?, text_inset} = geometry,
+         {target_line, target_offset, fallback_delta},
+         rows,
+         {preview, reader}
+       ) do
+    top = min(viewport.top, source.line_count - 1)
+    target = min(target_line, source.line_count - 1)
+
+    if abs(target - top) <= 200 do
+      first = min(top, target)
+      last = max(top, target)
+
+      case Buffer.render_lines(buffer, source.version, first, last - first + 1) do
+        {:ok, snapshot} ->
+          width = text_width(text_inset, viewport, snapshot)
+          cursor_line = elem(pane_cursor(window, active?, snapshot.cursor), 0)
+          basis = WrapLayout.basis(snapshot, width, oracle, cursor_line)
+
+          retained =
+            Reader.windowed_wrap_counts(reader, window.id, buffer, snapshot.version, basis)
+
+          {lines, _} =
+            SearchHighlight.maybe_substitute_preview(preview, snapshot.lines, first, snapshot)
+
+          counts =
+            snapshot
+            |> WrapLayout.row_counts(width, oracle, cursor_line, lines, retained)
+            |> List.to_tuple()
+
+          delta =
+            wrapped_seek_delta(
+              first,
+              {top, viewport.visual_row_offset},
+              {target, target_offset},
+              counts
+            )
+
+          {scrolled, _cursor} =
+            advance_windowed(
+              window,
+              buffer,
+              viewport,
+              source,
+              geometry,
+              delta,
+              rows,
+              {preview, reader}
+            )
+
+          scrolled
+
+        :stale ->
+          window
+      end
+    else
+      {scrolled, _cursor} =
+        advance_windowed(
+          window,
+          buffer,
+          viewport,
+          source,
+          geometry,
+          fallback_delta,
+          rows,
+          {preview, reader}
+        )
+
+      scrolled
+    end
+  end
+
+  @spec wrapped_seek_delta(
+          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer()},
+          {non_neg_integer(), non_neg_integer()},
+          tuple()
+        ) :: integer()
+  defp wrapped_seek_delta(first, {cur_line, cur_off}, {target_line, target_off}, counts) do
+    cur_clamped = min(cur_off, elem(counts, cur_line - first) - 1)
+    target_clamped = min(target_off, elem(counts, target_line - first) - 1)
+
+    cur_rank =
+      Enum.sum_by(first..(cur_line - 1)//1, &elem(counts, &1 - first)) + cur_clamped
+
+    target_rank =
+      Enum.sum_by(first..(target_line - 1)//1, &elem(counts, &1 - first)) + target_clamped
+
+    target_rank - cur_rank
   end
 end
