@@ -54,7 +54,7 @@ defmodule MingaEditor.State.LSP do
            MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
           | {:navigation, {:references, MingaEditor.State.Operation.id()},
              Minga.LSP.DocumentContext.t(), MingaEditor.State.Tab.id() | nil,
-             PendingRequests.position()}
+             PendingRequests.position(), MingaEditor.Input.Ordered.focus_stamp()}
 
   @type t :: %__MODULE__{
           status: MingaEditor.Shell.Traditional.Modeline.lsp_status(),
@@ -248,12 +248,21 @@ defmodule MingaEditor.State.LSP do
           navigation_kind(),
           Minga.LSP.DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          PendingRequests.position()
+          PendingRequests.position(),
+          MingaEditor.Input.Ordered.focus_stamp()
         ) :: t()
-  def track_navigation_request(%__MODULE__{} = lsp, ref, kind, context, tab_id, cursor) do
+  def track_navigation_request(%__MODULE__{} = lsp, ref, kind, context, tab_id, cursor, focus) do
     accept_pending(
       lsp,
-      PendingRequests.track_navigation(lsp.pending_requests, ref, kind, context, tab_id, cursor)
+      PendingRequests.track_navigation(
+        lsp.pending_requests,
+        ref,
+        kind,
+        context,
+        tab_id,
+        cursor,
+        focus
+      )
     )
   end
 

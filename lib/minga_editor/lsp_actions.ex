@@ -33,6 +33,8 @@ defmodule MingaEditor.LspActions do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Commands
   alias MingaEditor.Handlers.BufferRegistry
+  alias MingaEditor.Handlers.LspEventHandler
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.HoverPopup
   alias MingaEditor.LspDecorations
   alias MingaEditor.LspLocationNavigation
@@ -60,6 +62,8 @@ defmodule MingaEditor.LspActions do
   alias MingaEditor.UI.Picker.LocationSource
 
   @type state :: EditorState.t()
+
+  @type navigation_result :: {:applied | :failed | :picker_failed, state()}
 
   @highlight_debounce_ms 150
 
@@ -178,7 +182,20 @@ defmodule MingaEditor.LspActions do
   end
 
   def open_location(state, uri, line, col, encoding) do
-    LspLocationNavigation.open(state, SyncServer.uri_to_path(uri), {line, col}, encoding)
+    {_outcome, state} = jump_to_navigation_location(state, {uri, line, col}, encoding)
+    state
+  end
+
+  @spec jump_to_navigation_location(state(), Location.t(), PositionEncoding.encoding() | nil) ::
+          navigation_result()
+  defp jump_to_navigation_location(state, {uri, line, col}, encoding) do
+    case LspLocationNavigation.jump(state, SyncServer.uri_to_path(uri), {line, col}, encoding) do
+      {:ok, state} ->
+        {:applied, state}
+
+      {:error, reason, state} ->
+        {:failed, NoticeWorkflow.publish(state, LspLocationNavigation.failure_message(reason))}
+    end
   end
 
   # ── Find references ─────────────────────────────────────────────────────────
@@ -1052,20 +1069,27 @@ defmodule MingaEditor.LspActions do
           state(),
           {:ok, term()} | {:error, term()},
           PositionEncoding.encoding()
-        ) ::
-          state()
-  def handle_definition_response(state, {:error, error}, _encoding) do
-    Log.debug(:lsp, "Definition request failed: #{inspect(error)}")
-    NoticeWorkflow.publish_failure(state, "Definition request failed")
+        ) :: navigation_result()
+  def handle_definition_response(state, response, encoding),
+    do: handle_jump_response(state, response, encoding, "Definition", "No definition found")
+
+  @spec handle_jump_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          PositionEncoding.encoding(),
+          String.t(),
+          String.t()
+        ) :: navigation_result()
+  defp handle_jump_response(state, {:error, error}, _encoding, title, _missing) do
+    message = "#{title} request failed"
+    Log.debug(:lsp, "#{message}: #{inspect(error)}")
+    {:failed, NoticeWorkflow.publish_failure(state, message)}
   end
 
-  def handle_definition_response(state, {:ok, result}, encoding) do
+  defp handle_jump_response(state, {:ok, result}, encoding, _title, missing) do
     case Location.navigation_target(result) do
-      nil ->
-        NoticeWorkflow.publish(state, "No definition found")
-
-      {uri, line, col} ->
-        open_location(state, uri, line, col, encoding)
+      nil -> {:failed, NoticeWorkflow.publish(state, missing)}
+      location -> jump_to_navigation_location(state, location, encoding)
     end
   end
 
@@ -1079,17 +1103,16 @@ defmodule MingaEditor.LspActions do
           state(),
           {:ok, term()} | {:error, term()},
           PositionEncoding.encoding()
-        ) ::
-          state()
+        ) :: navigation_result()
   def handle_peek_definition_response(state, {:error, error}, _encoding) do
     Log.debug(:lsp, "Peek definition request failed: #{inspect(error)}")
-    NoticeWorkflow.publish_failure(state, "Peek definition request failed")
+    {:failed, NoticeWorkflow.publish_failure(state, "Peek definition request failed")}
   end
 
   def handle_peek_definition_response(state, {:ok, result}, encoding) do
     case Location.navigation_target(result) do
       nil ->
-        NoticeWorkflow.publish(state, "No definition found")
+        {:failed, NoticeWorkflow.publish(state, "No definition found")}
 
       {uri, line, col} ->
         show_peek_definition_popup(state, uri, line, col, encoding)
@@ -1108,7 +1131,7 @@ defmodule MingaEditor.LspActions do
           state(),
           {:ok, term()} | {:error, term()},
           pos_integer()
-        ) :: state()
+        ) :: navigation_result()
   def handle_references_response(state, response, operation_id) do
     handle_references_response(state, response, operation_id, reference_encoding(state))
   end
@@ -1119,7 +1142,7 @@ defmodule MingaEditor.LspActions do
           {:ok, term()} | {:error, term()},
           pos_integer(),
           PositionEncoding.encoding()
-        ) :: state()
+        ) :: navigation_result()
   def handle_references_response(state, response, operation_id, encoding) do
     handle_references_response(
       state,
@@ -1137,13 +1160,13 @@ defmodule MingaEditor.LspActions do
           pos_integer(),
           PositionEncoding.encoding(),
           Notice.action_source() | nil
-        ) :: state()
+        ) :: navigation_result()
   def handle_references_response(state, response, operation_id, encoding, source)
       when encoding in [:utf8, :utf16, :utf32] do
     if OperationFeedback.active?(state.feedback.operation_feedback, operation_id) do
       do_handle_references_response(state, response, operation_id, encoding, source)
     else
-      state
+      {:failed, state}
     end
   end
 
@@ -1153,51 +1176,24 @@ defmodule MingaEditor.LspActions do
           pos_integer(),
           PositionEncoding.encoding(),
           Notice.action_source() | nil
-        ) :: state()
-  defp do_handle_references_response(state, {:error, :timeout}, operation_id, _encoding, _source) do
-    %{
-      state
-      | feedback:
-          Feedback.accept_operation_feedback(
-            state.feedback,
-            OperationFeedback.finish(
-              state.feedback.operation_feedback,
-              operation_id,
-              :timeout,
-              "References request timed out"
-            )
-          )
-    }
-  end
+        ) :: navigation_result()
+  defp do_handle_references_response(state, {:error, :timeout}, operation_id, _encoding, _source),
+    do:
+      {:failed, finish_references(state, operation_id, :timeout, "References request timed out")}
 
   defp do_handle_references_response(state, {:error, error}, operation_id, _encoding, _source) do
     Log.debug(:lsp, "References request failed: #{inspect(error)}")
-
-    %{
-      state
-      | feedback:
-          Feedback.accept_operation_feedback(
-            state.feedback,
-            OperationFeedback.finish(
-              state.feedback.operation_feedback,
-              operation_id,
-              :error,
-              "References request failed"
-            )
-          )
-    }
+    {:failed, finish_references(state, operation_id, :error, "References request failed")}
   end
 
-  defp do_handle_references_response(state, {:ok, nil}, operation_id, _encoding, source),
-    do: no_references(state, operation_id, source)
-
-  defp do_handle_references_response(state, {:ok, []}, operation_id, _encoding, source),
-    do: no_references(state, operation_id, source)
+  defp do_handle_references_response(state, {:ok, empty}, operation_id, _encoding, source)
+       when empty in [nil, []],
+       do: {:failed, no_references(state, operation_id, source)}
 
   defp do_handle_references_response(state, {:ok, [single]}, operation_id, encoding, source) do
     case Location.decode(single) do
       nil ->
-        no_references(state, operation_id, source)
+        {:failed, no_references(state, operation_id, source)}
 
       {uri, line, col} ->
         {state, status, message} =
@@ -1217,18 +1213,8 @@ defmodule MingaEditor.LspActions do
               {state, :error, LspLocationNavigation.failure_message(reason)}
           end
 
-        feedback =
-          Feedback.accept_operation_feedback(
-            state.feedback,
-            OperationFeedback.finish(
-              state.feedback.operation_feedback,
-              operation_id,
-              status,
-              message
-            )
-          )
-
-        %{state | feedback: feedback}
+        outcome = if status == :success, do: :applied, else: :failed
+        {outcome, finish_references(state, operation_id, status, message)}
     end
   end
 
@@ -1238,29 +1224,47 @@ defmodule MingaEditor.LspActions do
     finish_references_picker(state, operation_id, items, source)
   end
 
-  @spec finish_references_picker(state(), pos_integer(), [map()], Notice.action_source() | nil) ::
-          state()
+  @spec finish_references_picker(state(), pos_integer(), list(), Notice.action_source() | nil) ::
+          navigation_result()
   defp finish_references_picker(state, operation_id, [], source),
-    do: no_references(state, operation_id, source)
+    do: {:picker_failed, no_references(state, operation_id, source)}
 
   defp finish_references_picker(state, operation_id, items, _source) do
-    count = Enum.count(items)
+    count = length(items)
 
-    state =
-      PickerUI.open(state, LocationSource, %{locations: items, title: "References (#{count})"})
+    case open_locations(state, items, "References (#{count})") do
+      {:applied, state} ->
+        message = "Found #{Plural.count(count, "reference", "references")}"
+        {:applied, finish_references(state, operation_id, :success, message)}
 
+      {:picker_failed, state} ->
+        {:picker_failed,
+         finish_references(state, operation_id, :error, "Could not open references picker")}
+    end
+  end
+
+  @spec finish_references(state(), pos_integer(), Operation.terminal_status(), String.t()) ::
+          state()
+  defp finish_references(state, operation_id, status, message) do
     feedback =
       Feedback.accept_operation_feedback(
         state.feedback,
-        OperationFeedback.finish(
-          state.feedback.operation_feedback,
-          operation_id,
-          :success,
-          "Found #{Plural.count(count, "reference", "references")}"
-        )
+        OperationFeedback.finish(state.feedback.operation_feedback, operation_id, status, message)
       )
 
     %{state | feedback: feedback}
+  end
+
+  @spec open_locations(state(), list(), String.t()) :: {:applied | :picker_failed, state()}
+  defp open_locations(state, items, title) do
+    case PickerUI.open(state, LocationSource, %{locations: items, title: title}) do
+      %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %{source: LocationSource}}}}}} =
+          opened ->
+        {:applied, opened}
+
+      rejected ->
+        {:picker_failed, rejected}
+    end
   end
 
   # The server found none: the operation ends, and the echo line names the next step instead of opening an empty list.
@@ -1587,49 +1591,33 @@ defmodule MingaEditor.LspActions do
           state(),
           {:ok, term()} | {:error, term()},
           PositionEncoding.encoding()
-        ) ::
-          state()
-  def handle_type_definition_response(state, {:error, error}, _encoding) do
-    Log.debug(:lsp, "Type definition request failed: #{inspect(error)}")
-    NoticeWorkflow.publish_failure(state, "Type definition request failed")
-  end
-
-  def handle_type_definition_response(state, {:ok, result}, encoding) do
-    case Location.navigation_target(result) do
-      nil ->
-        NoticeWorkflow.publish(state, "No type definition found")
-
-      {uri, line, col} ->
-        open_location(state, uri, line, col, encoding)
-    end
-  end
+        ) :: navigation_result()
+  def handle_type_definition_response(state, response, encoding),
+    do:
+      handle_jump_response(
+        state,
+        response,
+        encoding,
+        "Type definition",
+        "No type definition found"
+      )
 
   @doc "Handles a textDocument/implementation response (same format as definition)."
   @spec handle_implementation_response(
           state(),
           {:ok, term()} | {:error, term()},
           PositionEncoding.encoding()
-        ) ::
-          state()
-  def handle_implementation_response(state, {:error, error}, _encoding) do
-    Log.debug(:lsp, "Implementation request failed: #{inspect(error)}")
-    NoticeWorkflow.publish_failure(state, "Implementation request failed")
-  end
-
+        ) :: navigation_result()
   def handle_implementation_response(state, {:ok, [_, _ | _] = locations}, encoding) do
-    items = locations_to_picker_items(locations, encoding, &Location.navigation_target/1)
-    PickerUI.open(state, LocationSource, %{locations: items, title: "Implementations"})
-  end
-
-  def handle_implementation_response(state, {:ok, result}, encoding) do
-    case Location.navigation_target(result) do
-      nil ->
-        NoticeWorkflow.publish(state, "No implementation found")
-
-      {uri, line, col} ->
-        open_location(state, uri, line, col, encoding)
+    case locations_to_picker_items(locations, encoding, &Location.navigation_target/1) do
+      [] -> {:picker_failed, NoticeWorkflow.publish(state, "No implementation found")}
+      items -> open_locations(state, items, "Implementations")
     end
   end
+
+  def handle_implementation_response(state, response, encoding),
+    do:
+      handle_jump_response(state, response, encoding, "Implementation", "No implementation found")
 
   # ── Document symbol response ──────────────────────────────────────────────
 
@@ -2558,6 +2546,8 @@ defmodule MingaEditor.LspActions do
           Buffer.Document.position()
         ) :: state()
   defp track_navigation(state, ref, kind, document, cursor) do
+    state = Ordered.track_focus(state)
+
     lsp =
       LSPState.track_navigation_request(
         state.lsp,
@@ -2565,10 +2555,13 @@ defmodule MingaEditor.LspActions do
         kind,
         document,
         active_tab_id(state),
-        cursor
+        cursor,
+        Ordered.focus_stamp(state)
       )
 
-    %{state | lsp: lsp}
+    Ordered.await(%{state | lsp: lsp}, {:navigation, ref}, 5_000, fn state, reason ->
+      LspEventHandler.abandon_navigation(state, ref, reason)
+    end)
   end
 
   @spec navigation_request_rejected(state(), atom()) :: state()
@@ -2771,7 +2764,7 @@ defmodule MingaEditor.LspActions do
           non_neg_integer(),
           non_neg_integer(),
           PositionEncoding.encoding()
-        ) :: state()
+        ) :: navigation_result()
   defp show_peek_definition_popup(state, uri, line, col, encoding) do
     path = SyncServer.uri_to_path(uri)
 
@@ -2786,13 +2779,10 @@ defmodule MingaEditor.LspActions do
           |> HoverPopup.focus()
           |> HoverPopup.with_open_action({:goto_location, uri, line, col, encoding})
 
-        MingaEditor.Shell.Traditional.HoverPopupWorkflow.show(state, popup)
+        {:applied, MingaEditor.Shell.Traditional.HoverPopupWorkflow.show(state, popup)}
 
       {:error, reason} ->
-        NoticeWorkflow.publish(
-          state,
-          "Could not read definition: #{inspect(reason)}"
-        )
+        {:failed, NoticeWorkflow.publish(state, "Could not read definition: #{inspect(reason)}")}
     end
   end
 

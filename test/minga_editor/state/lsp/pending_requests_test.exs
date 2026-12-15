@@ -45,6 +45,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
   test "a navigation reply can claim its admitted origin only once" do
     ref = make_ref()
     context = document_context(spawn_process(), spawn_process())
+    focus = {1, {:traditional, nil, nil, context.buffer, :editor, nil}}
 
     assert {:ok, pending} =
              PendingRequests.track_navigation(
@@ -53,10 +54,11 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                :definition,
                context,
                nil,
-               {3, 4}
+               {3, 4},
+               focus
              )
 
-    assert {:ok, {:navigation, :definition, ^context, nil, {3, 4}}, pending} =
+    assert {:ok, {:navigation, :definition, ^context, nil, {3, 4}, ^focus}, pending} =
              PendingRequests.take(pending, ref)
 
     assert PendingRequests.take(pending, ref) == :error
@@ -427,7 +429,8 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
              {:references, 1},
              document_context(self(), spawn_process()),
              nil,
-             {0, 0}
+             {0, 0},
+             {0, {:traditional, nil, nil, nil, :editor, nil}}
            ) ==
              {:error, :duplicate_ref}
 
@@ -450,7 +453,8 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                {:references, 1},
                context,
                10,
-               {0, 0}
+               {0, 0},
+               {0, {:traditional, 10, nil, context.buffer, :editor, nil}}
              )
 
     assert {:ok, pending} =

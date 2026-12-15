@@ -10,6 +10,8 @@ defmodule MingaEditor.ChangeTracking do
   alias Minga.Buffer
   alias MingaEditor.ChangeRecorder
   alias MingaEditor.Editing
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.Router
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -121,7 +123,9 @@ defmodule MingaEditor.ChangeTracking do
         KeyDispatch.dispatch_command(state, {:toggle_case, count || previous_count})
 
       keys ->
-        replay_keys(state, rec, ChangeRecorder.replace_count(keys, count))
+        in_replay(state, fn state ->
+          replay_keys(state, ChangeRecorder.replace_count(keys, count))
+        end)
     end
   end
 
@@ -143,22 +147,48 @@ defmodule MingaEditor.ChangeTracking do
     end
   end
 
-  @spec replay_keys(state(), ChangeRecorder.t(), [ChangeRecorder.key()]) :: state()
-  defp replay_keys(state, rec, keys) do
-    state = Editing.set_change_recorder(state, ChangeRecorder.start_replay(rec))
-    state = Enum.reduce_while(keys, state, &replay_key/2)
-    rec = ChangeRecorder.stop_replay(Editing.change_recorder(state))
-    Editing.set_change_recorder(state, rec)
+  @spec in_replay(state(), (state() -> state())) :: state()
+  defp in_replay(state, play) do
+    state =
+      Editing.set_change_recorder(
+        state,
+        ChangeRecorder.start_replay(Editing.change_recorder(state))
+      )
+
+    state = play.(state)
+    Editing.set_change_recorder(state, ChangeRecorder.stop_replay(Editing.change_recorder(state)))
   end
 
-  @spec replay_key(ChangeRecorder.key(), state()) :: {:cont | :halt, state()}
-  defp replay_key({codepoint, modifiers}, state) do
-    state = MingaEditor.do_handle_key(state, codepoint, modifiers)
+  @spec replay_keys(state(), [ChangeRecorder.key()]) :: state()
+  defp replay_keys(state, keys) do
+    cond do
+      ChangeRecorder.replay_aborted?(Editing.change_recorder(state)) ->
+        state
 
-    if ChangeRecorder.replay_aborted?(Editing.change_recorder(state)),
-      do: {:halt, state},
-      else: {:cont, state}
+      Ordered.suspended_replay?(state) ->
+        Ordered.continue_replay(state, &resume_keys(&1, &2, keys))
+
+      true ->
+        case keys do
+          [] ->
+            state
+
+          [{codepoint, modifiers} | rest] ->
+            play_key(state, codepoint, modifiers, rest)
+        end
+    end
   end
+
+  @spec play_key(state(), non_neg_integer(), non_neg_integer(), [ChangeRecorder.key()]) :: state()
+  defp play_key(state, codepoint, modifiers, rest) do
+    case Ordered.replay_step(state, &Router.route_replay_key(&1, codepoint, modifiers)) do
+      {:continue, state} -> replay_keys(state, rest)
+      {:retired, state} -> state
+    end
+  end
+
+  @spec resume_keys(state(), Ordered.continuation(), [ChangeRecorder.key()]) :: state()
+  defp resume_keys(state, inner, keys), do: in_replay(state, &replay_keys(inner.(&1), keys))
 
   @doc "Stops replay when an attempted edit cannot reach its target."
   @spec abort_replay(state()) :: state()

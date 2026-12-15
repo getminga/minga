@@ -8,6 +8,7 @@ defmodule MingaEditor.Input.TextCommit do
   alias Minga.Buffer
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.DocumentSelection
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Input.Router
   alias MingaEditor.Renderer.TextInteractionIndex.Reader
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -82,9 +83,24 @@ defmodule MingaEditor.Input.TextCommit do
     end
   end
 
-  defp replay_keys(state, text) do
-    Enum.reduce(String.to_charlist(text), state, fn codepoint, current ->
-      Router.route_key(current, codepoint, 0)
-    end)
+  defp replay_keys(state, text), do: replay_codepoints(state, String.to_charlist(text))
+
+  @spec replay_codepoints(State.t(), [non_neg_integer()]) :: State.t()
+  defp replay_codepoints(state, []), do: state
+
+  defp replay_codepoints(state, [codepoint | rest] = keys) do
+    if Ordered.suspended_replay?(state) do
+      Ordered.continue_replay(state, &play_step(&1, &2, keys))
+    else
+      play_step(state, &Router.route_key(&1, codepoint, 0), rest)
+    end
+  end
+
+  @spec play_step(State.t(), Ordered.continuation(), [non_neg_integer()]) :: State.t()
+  defp play_step(state, step, rest) do
+    case Ordered.replay_step(state, step) do
+      {:continue, state} -> replay_codepoints(state, rest)
+      {:retired, state} -> state
+    end
   end
 end

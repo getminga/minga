@@ -1067,7 +1067,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
               {:references, operation.id},
               navigation_context(client, buffer),
               999,
-              Minga.Buffer.cursor(buffer)
+              Minga.Buffer.cursor(buffer),
+              MingaEditor.Input.Ordered.focus_stamp(state)
             )
       }
 
@@ -3206,7 +3207,15 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     %{
       state
       | lsp:
-          LSPState.track_navigation_request(state.lsp, ref, :definition, context, tab_id, cursor)
+          LSPState.track_navigation_request(
+            state.lsp,
+            ref,
+            :definition,
+            context,
+            tab_id,
+            cursor,
+            MingaEditor.Input.Ordered.focus_stamp(state)
+          )
     }
   end
 

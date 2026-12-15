@@ -13,11 +13,13 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   alias Minga.Buffer
   alias Minga.Buffer.CursorContext
+  alias Minga.LSP.Client
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias MingaEditor.CompletionHandling
   alias MingaEditor.CompletionTrigger
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.MessageLog
   alias MingaEditor.LSP.FormatLifecycle
   alias MingaEditor.LspActions
@@ -38,6 +40,35 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   def dispatch(%EditorState{} = state, message) do
     {state, effects} = handle(state, message)
     apply_effects(state, effects)
+  end
+
+  @doc "Consumes the exact admission before an ordered navigation can resume."
+  @spec complete_navigation(EditorState.t(), reference(), term()) ::
+          {:resume | :abort, EditorState.t()}
+  def complete_navigation(state, ref, result) do
+    case LSPState.take_pending_request(state.lsp, ref) do
+      {:ok, {:navigation, _, _, _, _, _} = request, lsp} ->
+        {outcome, state} = resolve_navigation(request, %{state | lsp: lsp}, result)
+        {outcome, apply_effects(state, [:render_now])}
+
+      :error ->
+        {:abort, state}
+    end
+  end
+
+  @doc "Retires the exact navigation request before releasing the input stream."
+  @spec abandon_navigation(EditorState.t(), reference(), Ordered.abandon_reason()) ::
+          EditorState.t()
+  def abandon_navigation(state, ref, reason) do
+    case LSPState.take_pending_request(state.lsp, ref) do
+      {:ok, {:navigation, kind, context, _, _, _}, lsp} ->
+        Client.cancel_request(context.client, ref)
+        state = retire_navigation(%{state | lsp: lsp}, kind, reason)
+        apply_effects(state, [:render_now])
+
+      :error ->
+        state
+    end
   end
 
   @doc """
@@ -275,12 +306,9 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp dispatch_pending_response({:selection_range, origin}, state, result),
     do: LspActions.handle_selection_range_response(state, result, origin)
 
-  defp dispatch_pending_response({:navigation, kind, context, tab_id, cursor}, state, result) do
-    if navigation_current?(state, context, tab_id, cursor) do
-      dispatch_navigation_response(kind, state, result, context, tab_id, cursor)
-    else
-      retire_stale_navigation(state, kind)
-    end
+  defp dispatch_pending_response({:navigation, _, _, _, _, _} = request, state, result) do
+    {_outcome, state} = resolve_navigation(request, state, result)
+    state
   end
 
   defp dispatch_pending_response(
@@ -304,6 +332,23 @@ defmodule MingaEditor.Handlers.LspEventHandler do
        else: state
   end
 
+  @spec resolve_navigation(LSPState.pending_request(), EditorState.t(), term()) ::
+          {:resume | :abort, EditorState.t()}
+  defp resolve_navigation({:navigation, kind, context, tab_id, cursor, focus}, state, result) do
+    if focus == Ordered.focus_stamp(state) and navigation_current?(state, context, tab_id, cursor) do
+      kind
+      |> dispatch_navigation_response(state, result, context, tab_id, cursor)
+      |> navigation_outcome()
+    else
+      {:abort, retire_navigation(state, kind, :stale)}
+    end
+  end
+
+  @spec navigation_outcome(LspActions.navigation_result()) :: {:resume | :abort, EditorState.t()}
+  defp navigation_outcome({:applied, state}), do: {:resume, state}
+  defp navigation_outcome({:failed, state}), do: {:abort, state}
+  defp navigation_outcome({:picker_failed, state}), do: {:abort, Ordered.picker_failed(state)}
+
   @spec dispatch_navigation_response(
           LSPState.navigation_kind(),
           EditorState.t(),
@@ -311,7 +356,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
           DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
           {non_neg_integer(), non_neg_integer()}
-        ) :: EditorState.t()
+        ) :: LspActions.navigation_result()
   defp dispatch_navigation_response(
          {:references, operation_id},
          state,
@@ -324,23 +369,38 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     LspActions.handle_references_response(state, result, operation_id, context.encoding, source)
   end
 
-  defp dispatch_navigation_response(kind, state, result, context, _tab_id, _cursor),
-    do: dispatch_lsp_response({kind, context.encoding}, state, result)
+  defp dispatch_navigation_response(:definition, state, result, context, _tab_id, _cursor),
+    do: LspActions.handle_definition_response(state, result, context.encoding)
 
-  @spec retire_stale_navigation(EditorState.t(), LSPState.navigation_kind()) :: EditorState.t()
-  defp retire_stale_navigation(state, {:references, operation_id}) do
+  defp dispatch_navigation_response(:peek_definition, state, result, context, _tab_id, _cursor),
+    do: LspActions.handle_peek_definition_response(state, result, context.encoding)
+
+  defp dispatch_navigation_response(:type_definition, state, result, context, _tab_id, _cursor),
+    do: LspActions.handle_type_definition_response(state, result, context.encoding)
+
+  defp dispatch_navigation_response(:implementation, state, result, context, _tab_id, _cursor),
+    do: LspActions.handle_implementation_response(state, result, context.encoding)
+
+  @spec retire_navigation(EditorState.t(), LSPState.navigation_kind(), Ordered.abandon_reason()) ::
+          EditorState.t()
+  defp retire_navigation(state, {:references, operation_id}, reason) do
+    {status, message} =
+      case reason do
+        :stale -> {:stale, "References response ignored after source changed"}
+        :cancelled -> {:canceled, "References request canceled"}
+        :timeout -> {:timeout, "References request timed out"}
+      end
+
     operation_feedback =
-      OperationFeedback.finish(
-        state.feedback.operation_feedback,
-        operation_id,
-        :stale,
-        "References response ignored after source changed"
-      )
+      OperationFeedback.finish(state.feedback.operation_feedback, operation_id, status, message)
 
     %{state | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)}
   end
 
-  defp retire_stale_navigation(state, _kind), do: state
+  defp retire_navigation(state, _kind, :timeout),
+    do: NoticeWorkflow.publish(state, "Navigation request timed out")
+
+  defp retire_navigation(state, _kind, _reason), do: state
 
   # A semantic token answer is converted before it changes what a frame shows, so it draws no frame yet.
   @spec semantic_or_unknown_response(EditorState.t(), reference(), term()) ::
@@ -388,12 +448,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp apply_signature_help_response(state, _result), do: state
 
   @spec dispatch_lsp_response(term(), EditorState.t(), term()) :: EditorState.t()
-  defp dispatch_lsp_response({:definition, encoding}, state, result),
-    do: LspActions.handle_definition_response(state, result, encoding)
-
-  defp dispatch_lsp_response({:peek_definition, encoding}, state, result),
-    do: LspActions.handle_peek_definition_response(state, result, encoding)
-
   defp dispatch_lsp_response({:rename, operation_id, origin_tab_id, context}, state, result) do
     {state, active_tab} = MingaEditor.Shell.Workflow.resolve_active_tab(state)
 
@@ -425,12 +479,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   defp dispatch_lsp_response(:prepare_rename, state, result),
     do: LspActions.handle_prepare_rename_response(state, result)
-
-  defp dispatch_lsp_response({:type_definition, encoding}, state, result),
-    do: LspActions.handle_type_definition_response(state, result, encoding)
-
-  defp dispatch_lsp_response({:implementation, encoding}, state, result),
-    do: LspActions.handle_implementation_response(state, result, encoding)
 
   defp dispatch_lsp_response(:document_symbol, state, result),
     do: LspActions.handle_document_symbol_response(state, result)

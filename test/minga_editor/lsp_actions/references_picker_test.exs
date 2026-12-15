@@ -91,11 +91,14 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
 
       state = %{state | feedback: Feedback.accept_operation_feedback(state.feedback, feedback)}
 
-      LspActions.handle_references_response(
-        state,
-        {:ok, [location(path, 4, 11, 17)]},
-        operation.id
-      )
+      {:applied, state} =
+        LspActions.handle_references_response(
+          state,
+          {:ok, [location(path, 4, 11, 17)]},
+          operation.id
+        )
+
+      state
     end)
 
     assert Minga.Buffer.cursor(ctx.buffer) == {4, 13}
@@ -249,7 +252,8 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
         )
 
       state = %{state | feedback: Feedback.accept_operation_feedback(state.feedback, feedback)}
-      LspActions.handle_references_response(state, {:ok, refs}, operation.id)
+      {:applied, state} = LspActions.handle_references_response(state, {:ok, refs}, operation.id)
+      state
     end)
   end
 

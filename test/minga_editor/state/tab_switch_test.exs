@@ -171,7 +171,8 @@ defmodule MingaEditor.State.TabSwitchTest do
               {:references, references.id},
               context,
               tab_id,
-              {0, 0}
+              {0, 0},
+              MingaEditor.Input.Ordered.focus_stamp(state)
             )
             |> LSPState.track_workspace_operation_request(
               make_ref(),
@@ -315,7 +316,8 @@ defmodule MingaEditor.State.TabSwitchTest do
               {:references, operation.id},
               context,
               nil,
-              {0, 0}
+              {0, 0},
+              MingaEditor.Input.Ordered.focus_stamp(state)
             )
       }
 

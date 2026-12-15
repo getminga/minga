@@ -174,7 +174,7 @@ defmodule MingaEditor.PickerUI do
 
     # A source with next steps opens even when empty, so the picker can say what to do; others stay closed.
     if items == [] and not Source.offers_next_steps?(source_module) do
-      state
+      MingaEditor.Input.Ordered.picker_failed(state)
     else
       state = prepare_picker_open(state)
       open_with_items(state, source_module, items, context, callback_source)
@@ -1027,8 +1027,11 @@ defmodule MingaEditor.PickerUI do
          :picker_select
        ) do
     case Picker.selected_item(picker) do
-      nil -> state |> restore_picker_origin() |> close()
-      item -> select_item(state, item, source, callback_source)
+      nil ->
+        state |> restore_picker_origin() |> close() |> MingaEditor.Input.Ordered.picker_failed()
+
+      item ->
+        select_item(state, item, source, callback_source)
     end
   end
 
@@ -1826,7 +1829,9 @@ defmodule MingaEditor.PickerUI do
         stay_open_selection(state, source, next_context)
 
       {:reject, message} ->
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, message)
+        state
+        |> MingaEditor.Input.Ordered.picker_failed()
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(message)
     end
   end
 
@@ -1906,7 +1911,9 @@ defmodule MingaEditor.PickerUI do
         close(new_state)
 
       {:error, new_state, message} ->
-        update_picker(new_state, &PickerState.fail_fetch(&1, message))
+        new_state
+        |> MingaEditor.Input.Ordered.picker_failed()
+        |> update_picker(&PickerState.fail_fetch(&1, message))
     end
   end
 
