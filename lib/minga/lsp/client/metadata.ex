@@ -1,0 +1,46 @@
+defmodule Minga.LSP.Client.Metadata do
+  @moduledoc "Negotiated metadata for input handlers that cannot wait on an LSP client mailbox."
+
+  alias Minga.LSP.PositionEncoding
+
+  @enforce_keys [:encoding]
+  defstruct [:encoding, completion_triggers: [], signature_triggers: []]
+
+  @type t :: %__MODULE__{
+          encoding: PositionEncoding.encoding(),
+          completion_triggers: [String.t()],
+          signature_triggers: [String.t()]
+        }
+
+  @doc "Publishes the calling client's negotiation facts for its process lifetime."
+  @spec publish(map(), PositionEncoding.encoding()) :: :ok
+  def publish(capabilities, encoding) do
+    metadata = %__MODULE__{
+      encoding: encoding,
+      completion_triggers: triggers(capabilities, "completionProvider"),
+      signature_triggers: triggers(capabilities, "signatureHelpProvider")
+    }
+
+    {:ok, _owner} = Registry.register(__MODULE__, self(), metadata)
+    :ok
+  end
+
+  @doc "Reads negotiated metadata without calling the client, or returns nil before it is ready."
+  @spec get(pid()) :: t() | nil
+  def get(client) when is_pid(client) do
+    case Registry.lookup(__MODULE__, client) do
+      [{^client, metadata}] -> metadata
+      [] -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @spec triggers(map(), String.t()) :: [String.t()]
+  defp triggers(capabilities, provider) do
+    case capabilities do
+      %{^provider => %{"triggerCharacters" => chars}} when is_list(chars) -> chars
+      _ -> []
+    end
+  end
+end

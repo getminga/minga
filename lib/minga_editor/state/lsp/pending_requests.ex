@@ -76,16 +76,21 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                    (is_tuple(kind) and tuple_size(kind) == 2 and elem(kind, 0) == :references and
                       is_integer(elem(kind, 1)) and elem(kind, 1) > 0)
 
+  defguardp valid_text_identity_guard(path, version, sequence)
+            when (is_binary(path) or is_nil(path)) and is_integer(version) and version >= 0 and
+                   is_integer(sequence) and sequence >= 0
+
   @doc "Tracks one provider-owned completion result request by its full session identity."
   @spec track_completion_result(t(), MingaEditor.CompletionTrigger.tracking_fact()) ::
           {:ok, t()} | {:error, :duplicate_ref}
   def track_completion_result(
         %__MODULE__{} = pending,
-        {ref, role, _provider_id, client, buffer, version, session_id, gen, pos} = fact
+        {ref, role, _provider_id, client, buffer, {path, version, sequence}, session_id, gen, pos} =
+          fact
       )
       when is_reference(ref) and role in [:primary, :secondary] and is_pid(client) and
-             is_pid(buffer) and is_integer(version) and version >= 0 and is_integer(gen) and
-             is_reference(session_id) and gen >= 0 and valid_cursor_guard(pos) do
+             is_pid(buffer) and valid_text_identity_guard(path, version, sequence) and
+             is_integer(gen) and is_reference(session_id) and gen >= 0 and valid_cursor_guard(pos) do
     track_request(pending, ref, {:completion_result, fact})
   end
 

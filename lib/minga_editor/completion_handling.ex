@@ -26,6 +26,7 @@ defmodule MingaEditor.CompletionHandling do
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Tab
   alias Minga.LSP.Client
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.PositionEncoding
   alias Minga.LSP.SyncServer
 
@@ -536,7 +537,13 @@ defmodule MingaEditor.CompletionHandling do
   # Completion items from an LSP client use the encoding it negotiated; other providers use
   # Minga's byte columns.
   @spec provider_encoding(Item.provider_id()) :: PositionEncoding.encoding()
-  defp provider_encoding({:lsp_client, client}) when is_pid(client), do: client_encoding(client)
+  defp provider_encoding({:lsp_client, client}) when is_pid(client) do
+    case Metadata.get(client) do
+      %Metadata{encoding: encoding} -> encoding
+      nil -> :utf16
+    end
+  end
+
   defp provider_encoding(_provider_id), do: :utf8
 
   @spec maybe_update(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
@@ -860,22 +867,28 @@ defmodule MingaEditor.CompletionHandling do
   @doc "Starts background processing for one identity-checked provider response."
   @spec handle_completion_result(EditorState.t(), CompletionTrigger.tracking_fact(), term()) ::
           EditorState.t()
+  def handle_completion_result(state, fact, {:error, _reason}),
+    do: apply_processed(state, fact, :failed)
+
   def handle_completion_result(
         state,
-        {_request_ref, role, _provider_id, client, buffer, version, session_id, gen, _trigger_pos} =
-          fact,
+        {ref, role, provider, client, buffer, _identity, _session_id, _gen, _pos} = fact,
         result
       ) do
-    with ^version <- buffer_value(buffer, &Buffer.version/1),
-         %Session{} = session <- completion_response_session(state) do
-      if Session.current?(session, session_id, gen, buffer, version) and
-           state.workspace.buffers.active == buffer and
-           client in SyncServer.clients_for_buffer(buffer) do
-        start_completion_task(self(), completion_response_mode(role), result, fact)
-      end
-    end
+    case matching_completion_attempt(state, fact) do
+      {trigger, session} ->
+        prefix = active_completion_prefix(state, fact)
 
-    state
+        if is_binary(prefix) and client in SyncServer.clients_for_buffer(buffer) do
+          start_completion_task(self(), completion_response_mode(role), result, fact)
+          state
+        else
+          retire_completion_attempt(state, trigger, session, provider, ref, is_binary(prefix))
+        end
+
+      :stale ->
+        state
+    end
   end
 
   @doc "Handles a legacy completion response that predates stable session ownership."
@@ -927,16 +940,6 @@ defmodule MingaEditor.CompletionHandling do
         nil
     end
   end
-
-  @spec completion_response_session(EditorState.t()) :: Session.t() | nil
-  defp completion_response_session(%{shell_runtime: %{state: %ShellState{}}} = state) do
-    if ModalOverlay.match(state.shell_runtime.state.modal, :completion) and
-         Minga.Editing.inserting?(state) do
-      state |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
-    end
-  end
-
-  defp completion_response_session(_state), do: nil
 
   @spec legacy_completion_result_current?(EditorState.t(), pid(), pid(), non_neg_integer()) ::
           boolean()
@@ -1078,36 +1081,12 @@ defmodule MingaEditor.CompletionHandling do
           CompletionTrigger.tracking_fact(),
           ProviderBatch.t() | :failed
         ) :: EditorState.t()
-  def apply_processed(
-        %{shell_runtime: %{state: %ShellState{}}} = state,
-        {request_ref, role, provider_id, _client, buffer, version, session_id, gen, trigger_pos},
-        payload
-      ) do
-    trigger = ModalWorkflow.completion_trigger(state)
-    mode = if role == :primary, do: :primary, else: :merge
-
-    if ModalOverlay.match(state.shell_runtime.state.modal, :completion) and
-         Minga.Editing.inserting?(state) and
-         match?(%Session{}, CompletionTrigger.session(trigger)) and
-         Session.current?(CompletionTrigger.session(trigger), session_id, gen, buffer, version) and
-         provider_request_current?(trigger, provider_id, request_ref) and
-         state.workspace.buffers.active == buffer and
-         buffer_value(buffer, &Buffer.version/1) == version do
-      apply_processed_current(
-        state,
-        trigger,
-        mode,
-        provider_id,
-        request_ref,
-        payload,
-        trigger_pos
-      )
-    else
-      state
+  def apply_processed(state, fact, payload) do
+    case matching_completion_attempt(state, fact) do
+      {trigger, session} -> apply_matching_completion(state, trigger, session, fact, payload)
+      :stale -> state
     end
   end
-
-  def apply_processed(state, _fact, _payload), do: state
 
   @doc "Applies a legacy processed completion batch that predates stable session ownership."
   @spec apply_processed(
@@ -1141,48 +1120,59 @@ defmodule MingaEditor.CompletionHandling do
 
   def apply_processed(state, _gen, _mode, _payload, _trigger_pos, _buffer, _version), do: state
 
-  @spec apply_processed_current(
+  @spec apply_matching_completion(
           EditorState.t(),
           CompletionTrigger.t(),
-          :primary | :merge,
-          Item.provider_id(),
-          reference(),
-          ProviderBatch.t() | :failed,
-          {non_neg_integer(), non_neg_integer()}
+          Session.t(),
+          CompletionTrigger.tracking_fact(),
+          ProviderBatch.t() | :failed
         ) :: EditorState.t()
-  defp apply_processed_current(
+  defp apply_matching_completion(
          state,
          trigger,
-         _mode,
-         provider_id,
-         request_ref,
-         :failed,
-         _trigger_pos
+         session,
+         {ref, _role, provider, client, buffer, _identity, _session_id, _gen, trigger_pos} = fact,
+         payload
        ) do
-    case Session.fail_request(CompletionTrigger.session(trigger), provider_id, request_ref) do
-      {:ok, session} ->
-        state
-        |> ModalWorkflow.put_completion_trigger(CompletionTrigger.put_session(trigger, session))
-        |> maybe_finish_failed()
+    prefix = active_completion_prefix(state, fact)
 
-      :stale ->
-        state
+    if is_binary(prefix) and match?(%ProviderBatch{}, payload) and
+         client in SyncServer.clients_for_buffer(buffer) do
+      case CompletionTrigger.accept_batch(trigger, payload) do
+        {:ok, trigger} ->
+          install_session_completion(
+            state,
+            CompletionTrigger.finish_attempt(trigger, ref),
+            trigger_pos,
+            prefix
+          )
+
+        :stale ->
+          retire_completion_attempt(state, trigger, session, provider, ref, true)
+      end
+    else
+      retire_completion_attempt(state, trigger, session, provider, ref, is_binary(prefix))
     end
   end
 
-  defp apply_processed_current(
-         state,
-         trigger,
-         _mode,
-         _provider_id,
-         _request_ref,
-         %ProviderBatch{} = batch,
-         trigger_pos
-       ) do
-    case CompletionTrigger.accept_batch(trigger, batch) do
-      {:ok, trigger} -> install_session_completion(state, trigger, trigger_pos)
-      :stale -> state
-    end
+  @spec retire_completion_attempt(
+          EditorState.t(),
+          CompletionTrigger.t(),
+          Session.t(),
+          Item.provider_id(),
+          reference(),
+          boolean()
+        ) :: EditorState.t()
+  defp retire_completion_attempt(state, trigger, session, provider, ref, active?) do
+    {:ok, session} = Session.fail_request(session, provider, ref)
+
+    trigger =
+      trigger
+      |> CompletionTrigger.finish_attempt(ref)
+      |> CompletionTrigger.put_session(session)
+
+    state = ModalWorkflow.put_completion_trigger(state, trigger)
+    if active?, do: maybe_finish_failed(state), else: state
   end
 
   @spec apply_legacy_processed(
@@ -1238,19 +1228,17 @@ defmodule MingaEditor.CompletionHandling do
   @spec install_session_completion(
           EditorState.t(),
           CompletionTrigger.t(),
-          CompletionTrigger.position()
+          CompletionTrigger.position(),
+          String.t()
         ) ::
           EditorState.t()
-  defp install_session_completion(state, trigger, trigger_pos) do
+  defp install_session_completion(state, trigger, trigger_pos, prefix) do
     session = CompletionTrigger.session(trigger)
     index = Session.index(session)
 
     if index.total_count == 0 and session.provider_requests == %{} do
       dismiss(state)
     else
-      context = buffer_value(state.workspace.buffers.active, &Buffer.cursor_context/1)
-      prefix = typed_since_trigger(context, trigger_pos)
-
       completion =
         Completion.new(index, trigger_pos, session.selected_item_id)
         |> Completion.filter(prefix)
@@ -1272,20 +1260,45 @@ defmodule MingaEditor.CompletionHandling do
     end
   end
 
-  @spec provider_request_current?(CompletionTrigger.t(), Item.provider_id(), reference()) ::
-          boolean()
-  defp provider_request_current?(trigger, provider_id, request_ref) do
-    case CompletionTrigger.session(trigger) do
-      %Session{provider_requests: requests} ->
-        case Map.fetch(requests, provider_id) do
-          {:ok, {_client, ^request_ref}} -> true
-          _ -> false
-        end
+  @spec matching_completion_attempt(EditorState.t(), CompletionTrigger.tracking_fact()) ::
+          {CompletionTrigger.t(), Session.t()} | :stale
+  defp matching_completion_attempt(
+         state,
+         {ref, _role, provider_id, client, buffer, {_, version, _}, session_id, gen, _trigger_pos}
+       ) do
+    trigger = ModalWorkflow.completion_trigger(state)
 
-      nil ->
-        false
+    case CompletionTrigger.session(trigger) do
+      %Session{provider_requests: %{^provider_id => {^client, ^ref}}} = session ->
+        if Session.current?(session, session_id, gen, buffer, version),
+          do: {trigger, session},
+          else: :stale
+
+      _ ->
+        :stale
     end
   end
+
+  @spec active_completion_prefix(EditorState.t(), CompletionTrigger.tracking_fact()) ::
+          String.t() | :stale
+  defp active_completion_prefix(
+         %{workspace: %{buffers: %{active: buffer}}} = state,
+         {_, _, _, _, buffer, identity, _, _, trigger_pos}
+       ) do
+    if Minga.Editing.inserting?(state) do
+      with %CursorContext{} = context <- buffer_value(buffer, &Buffer.cursor_context/1),
+           ^identity <- CursorContext.identity(context),
+           prefix when is_binary(prefix) <- completion_prefix(context, trigger_pos) do
+        prefix
+      else
+        _ -> :stale
+      end
+    else
+      :stale
+    end
+  end
+
+  defp active_completion_prefix(_state, _fact), do: :stale
 
   @spec typed_since_trigger(CursorContext.t() | :stale, CompletionTrigger.position()) ::
           String.t()
@@ -1359,36 +1372,30 @@ defmodule MingaEditor.CompletionHandling do
 
   @spec signature_trigger_char?(EditorState.t(), pid(), String.t()) :: boolean()
   defp signature_trigger_char?(state, buf, char) do
-    client = lsp_client_for(state, buf)
-
-    if client do
-      caps = Client.capabilities(client)
-      trigger_chars = get_in(caps, ["signatureHelpProvider", "triggerCharacters"]) || []
-      char in trigger_chars
+    with client when is_pid(client) <- lsp_client_for(state, buf),
+         %Metadata{signature_triggers: triggers} <- Metadata.get(client) do
+      char in triggers
     else
-      false
+      nil -> false
     end
-  catch
-    :exit, _ -> false
   end
 
   @spec send_signature_help_request(EditorState.t(), pid(), CursorContext.t()) :: EditorState.t()
   defp send_signature_help_request(state, buf, context) do
-    case {lsp_client_for(state, buf), signature_help_origin(context)} do
-      {client, {:ok, uri, {line, col}, version}} when is_pid(client) ->
-        position =
-          PositionEncoding.to_lsp({line, col}, context.line_text, client_encoding(client))
+    with client when is_pid(client) <- lsp_client_for(state, buf),
+         %Metadata{encoding: encoding} <- Metadata.get(client),
+         {:ok, uri, {line, col}, version} <- signature_help_origin(context) do
+      position = PositionEncoding.to_lsp({line, col}, context.line_text, encoding)
 
-        params = %{
-          "textDocument" => %{"uri" => uri},
-          "position" => position
-        }
+      params = %{
+        "textDocument" => %{"uri" => uri},
+        "position" => position
+      }
 
-        ref = Client.request(client, "textDocument/signatureHelp", params)
-        track_signature_help_request(state, ref, client, buf, version, {line, col})
-
-      _ ->
-        state
+      ref = Client.request(client, "textDocument/signatureHelp", params)
+      track_signature_help_request(state, ref, client, buf, version, {line, col})
+    else
+      _ -> state
     end
   end
 
@@ -1399,13 +1406,6 @@ defmodule MingaEditor.CompletionHandling do
   end
 
   defp signature_help_origin(%CursorContext{}), do: :stale
-
-  @spec client_encoding(pid()) :: PositionEncoding.encoding()
-  defp client_encoding(client) do
-    Client.encoding(client)
-  catch
-    :exit, _ -> :utf16
-  end
 
   @spec approximate_cursor_screen_pos(EditorState.t()) ::
           {non_neg_integer(), non_neg_integer()}

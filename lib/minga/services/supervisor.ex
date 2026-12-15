@@ -50,6 +50,7 @@ defmodule Minga.Services.Supervisor do
       ├── Minga.Config.Loader                Evaluates user config on init
       ├── MingaAgent.ModelDiscovery.Supervisor  Lazy resident model discovery owner
       ├── Minga.Config.Writer                Debounced GUI settings overlay writer
+      ├── Minga.LSP.Client.Metadata          Negotiated client facts for nonblocking reads
       ├── Minga.LSP.Supervisor               DynamicSupervisor for LSP clients
       ├── Minga.LSP.SyncServer               Subscribes to buffer events, manages LSP sync
       ├── Minga.Project                      Project root detection, file cache
@@ -124,6 +125,10 @@ defmodule Minga.Services.Supervisor do
         {DynamicSupervisor, name: MingaAgent.ModelDiscovery.Supervisor, strategy: :one_for_one}
       ),
       StartupTimer.timed_child_spec(:svc_config_writer, Minga.Config.Writer),
+      StartupTimer.timed_child_spec(
+        :svc_lsp_metadata,
+        {Registry, keys: :unique, name: Minga.LSP.Client.Metadata}
+      ),
       StartupTimer.timed_child_spec(:svc_lsp_supervisor, Minga.LSP.Supervisor),
       StartupTimer.timed_child_spec(:svc_lsp_sync, Minga.LSP.SyncServer),
       StartupTimer.timed_child_spec(

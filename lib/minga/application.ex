@@ -61,6 +61,7 @@ defmodule Minga.Application do
       │   ├── MingaEditor.Agent.SemanticUI.Registry
       │   ├── Minga.Config.Loader
       │   ├── Minga.Config.Writer
+      │   ├── Minga.LSP.Client.Metadata
       │   ├── Minga.LSP.Supervisor
       │   ├── Minga.LSP.SyncServer
       │   ├── Minga.Project

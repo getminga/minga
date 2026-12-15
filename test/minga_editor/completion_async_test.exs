@@ -167,7 +167,9 @@ defmodule MingaEditor.CompletionAsyncTest do
     assert buffer_content(ctx) == "    hand(1)"
     assert buffer_cursor(ctx) == {0, 7}
 
-    assert_receive {^client, {:async_request, "textDocument/completion", params, caller, ref}}
+    assert_receive {^client,
+                    {:request_document_async, _uri, _buffer, _snapshot, "textDocument/completion",
+                     params, caller, ref}}
 
     assert params["position"] == %{"line" => 0, "character" => 7}
 
@@ -201,19 +203,29 @@ defmodule MingaEditor.CompletionAsyncTest do
 
   defp start_completion_client do
     parent = self()
-    start_supervised!({Task, fn -> completion_client_loop(parent) end}, id: make_ref())
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(
+             %{"completionProvider" => %{"triggerCharacters" => ["."]}},
+             :utf16
+           )
+
+           send(parent, {:negotiated, self()})
+           completion_client_loop(parent)
+         end},
+        id: make_ref()
+      )
+
+    assert_receive {:negotiated, ^client}
+    client
   end
 
   defp completion_client_loop(parent) do
     receive do
-      {:"$gen_call", from, :capabilities} ->
-        GenServer.reply(from, %{"completionProvider" => %{"triggerCharacters" => ["."]}})
-
-      {:"$gen_call", from, :encoding} ->
-        GenServer.reply(from, :utf16)
-
-      {:"$gen_cast", message} ->
-        send(parent, {self(), message})
+      {:"$gen_cast", message} -> send(parent, {self(), message})
     end
 
     completion_client_loop(parent)
@@ -344,23 +356,25 @@ defmodule MingaEditor.CompletionAsyncTest do
     {buffer, CompletionHandling.accept(state, completion)}
   end
 
-  # Answers `Minga.LSP.Client.encoding/1` like a client that negotiated `encoding`.
   defp start_encoding_responder(encoding) do
-    pid =
-      spawn_link(fn ->
-        receive_loop = fn loop ->
-          receive do
-            {:"$gen_call", from, :encoding} ->
-              GenServer.reply(from, encoding)
-              loop.(loop)
-          end
-        end
+    parent = self()
 
-        receive_loop.(receive_loop)
-      end)
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, encoding)
+           send(parent, {:negotiated, self()})
 
-    on_exit(fn -> Process.exit(pid, :kill) end)
-    pid
+           receive do
+             :stop -> :ok
+           end
+         end},
+        id: make_ref()
+      )
+
+    assert_receive {:negotiated, ^client}
+    client
   end
 
   describe "completion updates" do
@@ -577,7 +591,8 @@ defmodule MingaEditor.CompletionAsyncTest do
       lsp =
         state.lsp
         |> LSPState.track_completion_result_request(
-          {result_ref, :primary, :pending, self(), buffer, version, session_id, 1, {0, 0}}
+          {result_ref, :primary, :pending, self(), buffer,
+           Minga.Buffer.file_sync_revision(buffer), session_id, 1, {0, 0}}
         )
         |> LSPState.track_completion_resolve_request(
           {resolve_ref, self(), buffer, version, session_id, 1, :accepted, item.id, item.raw}
@@ -597,7 +612,6 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert LSPState.fetch_pending_request(dismissed.lsp, signature_ref) ==
                {:ok, {:signature_help, self(), buffer, version, {0, 0}}}
 
-      assert_receive {:"$gen_cast", {:cancel_request, ^result_ref}}
       assert_receive {:"$gen_cast", {:cancel_request, ^resolve_ref}}
     end
   end
@@ -617,7 +631,8 @@ defmodule MingaEditor.CompletionAsyncTest do
         provider = :pending
         client = self()
         role = if offer == :visible, do: :secondary, else: :primary
-        fact = {pending_ref, role, provider, client, buffer, version, session_id, 1, {0, 0}}
+        identity = Minga.Buffer.file_sync_revision(buffer)
+        fact = {pending_ref, role, provider, client, buffer, identity, session_id, 1, {0, 0}}
 
         session =
           CompletionSession.new(session_id, 1, buffer, version, {0, 0})
@@ -706,7 +721,6 @@ defmodule MingaEditor.CompletionAsyncTest do
         assert ModalWorkflow.completion(pasted) == nil
         assert ModalWorkflow.completion_generation(pasted) == 0
         assert LSPState.fetch_pending_request(pasted.lsp, pending_ref) == :error
-        assert_receive {:"$gen_cast", {:cancel_request, ^pending_ref}}
 
         raw = [%{"label" => "alphaLate"}]
         batch = ProviderBatch.from_response(session_id, 1, provider, client, pending_ref, raw)
@@ -856,7 +870,8 @@ defmodule MingaEditor.CompletionAsyncTest do
          }}
 
       fact =
-        {request_ref, :primary, provider_id, self(), buffer, version, session_id, 1, {0, 0}}
+        {request_ref, :primary, provider_id, self(), buffer,
+         Minga.Buffer.file_sync_revision(buffer), session_id, 1, {0, 0}}
 
       state = CompletionHandling.install_completion_tracking(state, [fact])
 
@@ -883,6 +898,22 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert labels(ModalWorkflow.completion(applied)) == ["hello"]
       live_session = applied |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
       assert CompletionSession.incomplete_providers(live_session) == [{provider_id, self()}]
+
+      # A detached provider's result cannot open a menu or leave phantom pending work.
+      Minga.LSP.SyncServer.remove_buffer(buffer)
+      detached = CompletionHandling.apply_processed(returned, fact, batch)
+      assert ModalWorkflow.completion(detached) == nil
+      assert CompletionTrigger.session(ModalWorkflow.completion_trigger(detached)) == nil
+      Minga.LSP.SyncServer.put_clients(buffer, [self()])
+
+      # Undo restores the original version and cursor, not the exact request sequence.
+      assert :ok = Minga.Buffer.insert_char(buffer, "x")
+      assert :ok = Minga.Buffer.undo(buffer)
+      assert Minga.Buffer.version(buffer) == version
+      restored = CompletionHandling.apply_processed(returned, fact, batch)
+      assert ModalWorkflow.completion(restored) == nil
+
+      refute CompletionTrigger.retriggerable?(ModalWorkflow.completion_trigger(restored))
     end
 
     test "an empty batch and the last provider failure keep their distinct outcomes" do
@@ -909,11 +940,14 @@ defmodule MingaEditor.CompletionAsyncTest do
         |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> ModalWorkflow.open({:completion, payload})
 
+      Minga.LSP.SyncServer.put_clients(buffer, [self()])
+      on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
       empty = ProviderBatch.from_response(session_id, 1, :empty, self(), empty_ref, [])
-      empty_fact = {empty_ref, :primary, :empty, self(), buffer, version, session_id, 1, {0, 0}}
+      identity = Minga.Buffer.file_sync_revision(buffer)
+      empty_fact = {empty_ref, :primary, :empty, self(), buffer, identity, session_id, 1, {0, 0}}
 
       failed_fact =
-        {failed_ref, :secondary, :failed, self(), buffer, version, session_id, 1, {0, 0}}
+        {failed_ref, :secondary, :failed, self(), buffer, identity, session_id, 1, {0, 0}}
 
       empty_then_failed =
         state
@@ -985,7 +1019,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert continued_session.id == session_id
       assert continued_session.generation == 1
       assert continued_session.buffer_version == Minga.Buffer.version(buffer)
-      refute_receive {:"$gen_cast", {:async_request, "textDocument/completion", _, _, _}}, 50
+      refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}, 50
 
       resolving = CompletionHandling.maybe_resolve_selected(continued)
 
@@ -1042,12 +1076,14 @@ defmodule MingaEditor.CompletionAsyncTest do
       Minga.LSP.SyncServer.put_clients(buffer, [self()])
 
       fact =
-        {request_ref, :primary, provider_id, self(), buffer, version, session_id, 1, {0, 0}}
+        {request_ref, :primary, provider_id, self(), buffer,
+         Minga.Buffer.file_sync_revision(buffer), session_id, 1, {0, 0}}
 
       returned =
         CompletionHandling.handle_completion_result(state, fact, {:ok, [%{"label" => "late"}]})
 
-      assert returned == state
+      assert ModalWorkflow.completion(returned) == nil
+      refute CompletionTrigger.retriggerable?(ModalWorkflow.completion_trigger(returned))
       refute_receive {:completion_processed, ^fact, _}, 50
     end
   end

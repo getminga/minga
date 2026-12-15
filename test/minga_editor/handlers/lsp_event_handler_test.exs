@@ -2030,11 +2030,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = file_buffer_state("foo_bar\n")
       client = start_fake_lsp_client()
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      identity = Minga.Buffer.file_sync_revision(buffer)
       timer = Process.send_after(self(), :unused, 10_000)
+      register_lsp_client(buffer, client)
 
       trigger = %CompletionTrigger{
-        phase: {:debounced, timer, [client], buffer, version, {0, 0}},
+        phase: {:debounced, timer, [client], buffer, identity, {0, 0}},
         gen: 1
       }
 
@@ -2044,16 +2045,15 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       {new_state, effects} = LspEventHandler.handle(state, {:completion_debounce, 1})
 
       assert effects == []
-      assert_receive {:lsp_request, "textDocument/completion", _params, caller, ref}
-      assert caller == self()
+      assert_receive {:lsp_request, "textDocument/completion", _params, _worker, ref}
 
       new_trigger = ModalWorkflow.completion_trigger(new_state)
       assert %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1} = new_trigger
 
       assert {:ok,
               {:completion_result,
-               {^ref, :primary, {:lsp_client, ^client}, ^client, ^buffer, ^version, session_id, 1,
-                {0, 0}}}} = LSPState.fetch_pending_request(new_state.lsp, ref)
+               {^ref, :primary, {:lsp_client, ^client}, ^client, ^buffer, ^identity, session_id,
+                1, {0, 0}}}} = LSPState.fetch_pending_request(new_state.lsp, ref)
 
       assert is_reference(session_id)
     end
@@ -3641,11 +3641,19 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
        ) do
     parent = self()
 
-    start_supervised!(
-      {Task,
-       fn -> fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding) end},
-      id: {:fake_lsp_client, make_ref()}
-    )
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, encoding)
+           send(parent, {:lsp_client_ready, self()})
+           fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
+         end},
+        id: {:fake_lsp_client, make_ref()}
+      )
+
+    assert_receive {:lsp_client_ready, ^client}
+    client
   end
 
   defp fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding) do
@@ -3704,6 +3712,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
+        send(parent, {:lsp_request, method, params, caller, ref})
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, method, params, caller, ref}} ->
         send(parent, {:lsp_request, method, params, caller, ref})
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 

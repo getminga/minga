@@ -329,6 +329,36 @@ defmodule Minga.LSP.SyncServerTest do
       assert {:lsp_response, ^ref, {:ok, nil}} = Task.await(requester, Call.timeout())
     end
 
+    test "cancel reaches a dispatched request after its SyncServer exits", %{
+      tmp_dir: dir,
+      sync: sync
+    } do
+      path = Path.join(dir, "cancel-after-sync-exit.txt")
+      uri = SyncServer.path_to_uri(path)
+      buf = start_buffer(sync, content: "hello", file_path: path)
+      client = start_client()
+      SyncServer.put_clients(buf, [client], sync.table)
+      method = "textDocument/completion"
+      identity = BufferProcess.file_sync_revision(buf)
+      params = %{"textDocument" => %{"uri" => uri}}
+      server = Process.whereis(sync.name)
+
+      {ref, worker} =
+        SyncServer.request_document_async(buf, client, identity, method, params, server)
+
+      assert_receive {:client_cast, ^client,
+                      {:request_document_async, ^uri, ^buf, _snapshot, ^method, ^params, ^worker,
+                       ^ref}}
+
+      monitor = Process.monitor(server)
+      Process.exit(server, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^server, :killed}
+
+      SyncServer.cancel_document_request(worker)
+      assert_receive {:client_cast, ^client, {:cancel_request, ^ref}}
+      assert_receive {:lsp_response, ^ref, {:error, :canceled}}
+    end
+
     test "an admission call that never returns reports a sync timeout", %{
       tmp_dir: dir,
       sync: sync
