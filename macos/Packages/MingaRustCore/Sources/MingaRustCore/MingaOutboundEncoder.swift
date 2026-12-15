@@ -63,10 +63,29 @@ public enum MingaOutboundEncoder {
     public static func encodeScroll(
         windowID: UInt16,
         deltaRows: Int16,
-        direction: ScrollDirection
+        direction: ScrollDirection,
+        flags: UInt8 = 0,
+        seq: UInt32 = 0,
+        anchorLine: UInt32 = 0,
+        anchorOffset: UInt16 = 0,
+        bufferSequence: UInt64 = 0,
+        authoritativeScrollSeq: UInt32 = 0,
+        foldGeneration: UInt32 = 0
     ) -> Data? {
         var out = CMingaMacosCore.MingaByteBuffer()
-        guard minga_core_encode_scroll(windowID, deltaRows, direction.rawValue, &out) else {
+        guard minga_core_encode_scroll(
+            windowID,
+            deltaRows,
+            direction.rawValue,
+            flags,
+            seq,
+            anchorLine,
+            anchorOffset,
+            bufferSequence,
+            authoritativeScrollSeq,
+            foldGeneration,
+            &out
+        ) else {
             return nil
         }
         return consumeBytes(out)

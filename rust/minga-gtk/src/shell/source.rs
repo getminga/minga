@@ -7,7 +7,8 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use minga_model::pure::rows::StoreMode;
+use minga_model::pure::anchor::{LineCounts, resolve_anchor};
+use minga_model::pure::rows::{StoreMode, is_hidden};
 use minga_model::semantics::ResidentSemantics;
 use minga_model::store::Row as StoreRow;
 use minga_model::window::Window;
@@ -29,6 +30,8 @@ const ROW_WRAP_CONTINUATION: u8 = 4;
 /// Row types that stand for no source line.
 const ROW_VIRTUAL: u8 = 2;
 const ROW_BLOCK: u8 = 3;
+/// Scroll presentation flag bit 1: wrapping is in effect.
+const SCROLL_WRAPPED: u8 = 0x02;
 /// How many presented rows on each side of the top row the source resolves source lines, diagnostics and annotations for. Far more than any pane shows, so the widget never asks past them, and small enough that a new source costs nothing next to a frame.
 const REACH: usize = 1024;
 
@@ -107,6 +110,214 @@ impl ModelSource {
 
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// The committed presented row at the top of the pane.
+    pub fn committed_rank(&self) -> usize {
+        self.top
+    }
+
+    /// Number of presented (non-hidden) rows in this window.
+    pub fn presented_row_count(&self) -> usize {
+        self.row_count
+    }
+
+    fn resident_lines_before(&self, target_store_idx: usize) -> u64 {
+        let rows = self.window.store().rows();
+        let target = (target_store_idx as u64).min(rows.row_count());
+        let hint = self.window.anchor_hint();
+        let mut best: (u64, u64) = (0, 0);
+        if hint.index <= rows.row_count() && target.abs_diff(hint.index) < target.abs_diff(best.0) {
+            best = (hint.index, hint.lines_before);
+        }
+        if let Some(anchor) = self.window.anchor()
+            && anchor.row <= rows.row_count()
+            && target.abs_diff(anchor.row) < target.abs_diff(best.0)
+        {
+            best = (anchor.row, anchor.line);
+        }
+        let (mut idx, mut lines) = best;
+        while idx < target {
+            lines += u64::from(rows.source_lines_at(idx));
+            idx += 1;
+        }
+        while idx > target {
+            idx -= 1;
+            lines = lines.saturating_sub(u64::from(rows.source_lines_at(idx)));
+        }
+        lines
+    }
+
+    /// Last non-empty text line index in this window (excluding a trailing empty line after a final newline), or 0.
+    pub fn last_text_source_line(&self) -> u32 {
+        if self.window.mode() == StoreMode::Windowed {
+            return self
+                .window
+                .geometry()
+                .map_or(0, |g| g.viewport_total_lines.saturating_sub(1));
+        }
+        let total = self.window.store().line_total();
+        if total <= 1 {
+            return 0;
+        }
+        let last = u32::try_from(total - 1).unwrap_or(u32::MAX);
+        if let Some(resolved) = resolve_anchor(
+            self.window.store().rows(),
+            self.window.anchor_hint(),
+            last,
+            0,
+        ) && let Some(row) = self.window.store().row(resolved.row as usize)
+            && row.text().is_empty()
+        {
+            return last.saturating_sub(1);
+        }
+        last
+    }
+
+    fn last_visible_counting_row(&self, store_idx: usize) -> Option<usize> {
+        let mut idx = store_idx;
+        let hidden = self.window.hidden_rows();
+        for range in hidden.iter().rev() {
+            let start = range.start_row as usize;
+            let end = start + range.row_count as usize;
+            if idx >= start && idx < end {
+                if start == 0 {
+                    return None;
+                }
+                idx = start - 1;
+            }
+        }
+        let rows = self.window.store().rows();
+        while idx > 0 && rows.source_lines_at(idx as u64) == 0 {
+            idx -= 1;
+        }
+        Some(idx)
+    }
+
+    /// Maximum top presented rank the BEAM stops at when scrolling down in a resident store.
+    pub fn resident_max_top(&self) -> Option<usize> {
+        if self.window.mode() == StoreMode::Windowed || self.row_count == 0 {
+            return None;
+        }
+        let last_line = self.last_text_source_line();
+        let rows = self.window.store().rows();
+        let resolved = resolve_anchor(rows, self.window.anchor_hint(), last_line, 0)?;
+        let first_idx = if resolved.group.lines_before == 0 {
+            0
+        } else {
+            resolved.group.index as usize
+        };
+        let last_line_rank = self
+            .last_visible_counting_row(first_idx)
+            .and_then(|shown| self.presented_index(shown))
+            .unwrap_or_else(|| self.nearest_presented(first_idx));
+        let viewport_rows = self
+            .window
+            .geometry()
+            .map_or(0, |g| usize::from(g.viewport_rows));
+        let bottom_top = self.row_count.saturating_sub(viewport_rows);
+        let max_top = last_line_rank
+            .max(bottom_top)
+            .max(self.top)
+            .min(self.row_count.saturating_sub(1));
+        Some(max_top)
+    }
+
+    /// Converts a visible rank in the committed store into a versioned `(anchor_line, anchor_offset)` scroll target.
+    pub fn scroll_target(&self, visible_rank: isize) -> Option<(u32, u16)> {
+        if self.row_count == 0 {
+            return None;
+        }
+        if self.window.mode() == StoreMode::Windowed {
+            if visible_rank < 0 || visible_rank as usize >= self.row_count {
+                return None;
+            }
+            let store_idx = self.store_index(visible_rank as usize);
+            let row = self.window.store().row(store_idx)?;
+            let line = row.sent_buf_line();
+            let is_wrapped = self
+                .window
+                .scroll_presentation()
+                .is_some_and(|s| s.flags & SCROLL_WRAPPED != 0);
+            if !is_wrapped {
+                return Some((line, 0));
+            }
+            let mut first = store_idx;
+            while first > 0 {
+                let Some(prev) = self.window.store().row(first - 1) else {
+                    break;
+                };
+                if prev.sent_buf_line() != line {
+                    break;
+                }
+                first -= 1;
+            }
+            if self.window.store().row(first)?.row_type() == ROW_WRAP_CONTINUATION {
+                return None;
+            }
+            return Some((line, u16::try_from(store_idx - first).unwrap_or(u16::MAX)));
+        }
+        let clamped_rank = visible_rank.clamp(0, (self.row_count - 1) as isize) as usize;
+        let store_idx = self.store_index(clamped_rank);
+        let rows = self.window.store().rows();
+        let mut group_idx = store_idx;
+        while group_idx > 0 && rows.source_lines_at(group_idx as u64) == 0 {
+            group_idx -= 1;
+        }
+        if rows.source_lines_at(group_idx as u64) == 0 {
+            return Some((0, u16::try_from(store_idx).unwrap_or(u16::MAX)));
+        }
+        let lines_before = self.resident_lines_before(group_idx);
+        let (line, first_idx) = if lines_before == 0 {
+            (0u32, 0usize)
+        } else {
+            (u32::try_from(lines_before).unwrap_or(u32::MAX), group_idx)
+        };
+        let offset = if self.window.mode() == StoreMode::ResidentWrapped || lines_before == 0 {
+            u16::try_from(store_idx.saturating_sub(first_idx)).unwrap_or(u16::MAX)
+        } else {
+            0
+        };
+        Some((line, offset))
+    }
+
+    /// Resolves `(anchor_line, anchor_offset)` to a presented rank in a resident store, clamping `anchor_offset` when wrapping narrows a line or returning `None` when a fold hides the target.
+    pub fn resident_clamped_rank(&self, line: u32, offset: u16) -> Option<(usize, u16)> {
+        if self.window.mode() == StoreMode::Windowed {
+            return None;
+        }
+        let store = self.window.store();
+        let total_lines = store.line_total();
+        if total_lines == 0 {
+            return None;
+        }
+        let max_line = u32::try_from(total_lines - 1).unwrap_or(u32::MAX);
+        let clamped_line = line.min(max_line);
+        let rows = store.rows();
+        let resolved = resolve_anchor(rows, self.window.anchor_hint(), clamped_line, 0)?;
+        if is_hidden(self.window.hidden_rows(), resolved.group.index) {
+            return None;
+        }
+        let first_idx = if resolved.group.lines_before == 0 {
+            0u64
+        } else {
+            resolved.group.index
+        };
+        let clamped_offset = if self.window.mode() == StoreMode::ResidentWrapped
+            || resolved.group.lines_before == 0
+        {
+            let mut probe = resolved.row + 1;
+            while probe < rows.row_count() && rows.source_lines_at(probe) == 0 {
+                probe += 1;
+            }
+            let max_offset = (probe - 1).saturating_sub(first_idx);
+            u64::from(offset).min(max_offset)
+        } else {
+            0u64
+        };
+        let target_store = usize::try_from(first_idx + clamped_offset).ok()?;
+        let rank = self.presented_index(target_store)?;
+        Some((rank, u16::try_from(clamped_offset).unwrap_or(u16::MAX)))
     }
 
     /// The source line and logical row text for presented row `presented`, when `source_lines > 0`.
@@ -240,6 +451,31 @@ impl ModelSource {
         presented
             .checked_sub(self.reach_start)
             .and_then(|i| self.lines.get(i).copied().flatten())
+    }
+
+    /// Source line and logical offset resolution in a windowed store.
+    pub fn windowed_line_rank(&self, line: u32, offset: u16) -> Option<usize> {
+        if self.window.mode() != StoreMode::Windowed {
+            return None;
+        }
+        let rows = self.window.store().rows();
+        let mut store_idx = rows.iter().position(|r| r.sent_buf_line() >= line)?;
+        if self.window.store().row(store_idx)?.sent_buf_line() != line {
+            return self.presented_index(store_idx);
+        }
+        let mut remaining = offset;
+        while remaining > 0
+            && store_idx + 1 < rows.len()
+            && self
+                .window
+                .store()
+                .row(store_idx + 1)
+                .is_some_and(|r| r.sent_buf_line() == line)
+        {
+            store_idx += 1;
+            remaining -= 1;
+        }
+        self.presented_index(store_idx)
     }
 
     /// Rows the BEAM counts from the top of the viewport (`gui_window_content` sections) as presented rows.

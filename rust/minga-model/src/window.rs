@@ -18,13 +18,45 @@ use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::gui_window_viewport_delta::GuiWindowViewportDelta;
 use minga_wire::hand::window_rows::{RowEntryList, WindowSections};
 
-use crate::pure::anchor::{LinePosition, resolve_anchor};
+use crate::pure::anchor::{LineCounts, LinePosition, resolve_anchor};
 use crate::pure::rows::{
     HiddenRange, StoreMode, hidden_ranges_are_well_formed, hidden_ranges_fit, is_hidden,
 };
 use crate::pure::text::text_or_empty;
 use crate::semantics::ResidentSemantics;
 use crate::store::{Moved, RowStore, RowsError, move_hint, row_from_wire};
+
+/// Source-line shift produced by an incremental rows delta (`0xA2`), used to rebase pending scroll lines across buffer edits (`Scroll.tla` `ShiftScrollLine`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceLineShift {
+    pub start_line: u32,
+    pub deleted_lines: u32,
+    pub inserted_lines: u32,
+    pub previous_last_text_line: u32,
+    pub new_last_text_line: u32,
+}
+
+impl SourceLineShift {
+    /// Shifts a zero-based source line across this splice, clamping EOF contraction cleanly.
+    pub fn shifted_line(self, line: u32, new_last_text_line: u32) -> u32 {
+        let l = i64::from(line);
+        let s = i64::from(self.start_line);
+        let deleted = i64::from(self.deleted_lines);
+        let inserted = i64::from(self.inserted_lines);
+        let shifted = if deleted == inserted || l < s {
+            l
+        } else if l < s + deleted {
+            l.min(s + (inserted - 1).max(0))
+        } else {
+            (l + inserted - deleted).max(0)
+        };
+        let max_text = i64::from(new_last_text_line);
+        if line <= self.previous_last_text_line && shifted > max_text {
+            return new_last_text_line;
+        }
+        u32::try_from(shifted.max(0)).unwrap_or(u32::MAX)
+    }
+}
 
 /// `gui_window_content` header flag bit 1: the cursor is visible.
 pub const FLAG_CURSOR_VISIBLE: u8 = 0x02;
@@ -111,6 +143,10 @@ pub struct Window {
     /// A counting row whose `lines_before` is exact, kept from the last anchor and moved by every splice, where the next anchor walk starts.
     hint: LinePosition,
     anchor: Option<Anchor>,
+    /// Ordered source-line shifts produced by the latest `gui_window_rows_delta` splice frame.
+    source_line_shifts: Arc<[SourceLineShift]>,
+    /// Whether `source_line_shifts` reflects an exact `0xA2` splice transition (`true`) or a snapshot replacement (`false`).
+    source_line_shifts_known: bool,
 }
 
 impl Window {
@@ -186,6 +222,21 @@ impl Window {
     /// The anchor row of a resident window with rows, resolved when the frame was applied. A surface reads rows from here down, adding each row's source-line count to `line`, without summing the rows above it.
     pub fn anchor(&self) -> Option<Anchor> {
         self.anchor
+    }
+
+    /// A counting row with its exact `lines_before`, useful as an $O(1)$-from-viewport starting point for resident anchor walks.
+    pub fn anchor_hint(&self) -> LinePosition {
+        self.hint
+    }
+
+    /// Source-line shifts produced by the frame's splice delta, if any line counts changed.
+    pub fn source_line_shifts(&self) -> &[SourceLineShift] {
+        &self.source_line_shifts
+    }
+
+    /// Whether [`Self::source_line_shifts`] comes from an exact `0xA2` splice frame rather than a snapshot replacement.
+    pub fn source_line_shifts_known(&self) -> bool {
+        self.source_line_shifts_known
     }
 
     pub(crate) fn set_semantics(&mut self, semantics: ResidentSemantics) {
@@ -396,6 +447,8 @@ pub fn stage_window_content(
         semantics,
         hint: LinePosition::default(),
         anchor: None,
+        source_line_shifts: Arc::from([]),
+        source_line_shifts_known: false,
     };
     set_replaced_sections(&mut window, sections);
     windows.insert(header.window_id, window);
@@ -445,6 +498,78 @@ fn snapshot_store(window: &Window, list: &RowEntryList) -> Result<RowStore, Faul
     RowStore::build(rows, window.mode).map_err(|_| INVALID_ROWS)
 }
 
+fn last_text_line_for_store(
+    store: &RowStore,
+    hint: LinePosition,
+    mode: StoreMode,
+    geometry: Option<&GuiWindowContentGeometry>,
+) -> u32 {
+    if mode == StoreMode::Windowed {
+        return geometry.map_or(0, |g| g.viewport_total_lines.saturating_sub(1));
+    }
+    let total = store.line_total();
+    if total <= 1 {
+        return 0;
+    }
+    let last = u32::try_from(total - 1).unwrap_or(u32::MAX);
+    if let Some(resolved) = resolve_anchor(store.rows(), hint, last, 0)
+        && let Some(row) = store.row(resolved.row as usize)
+        && row.text().is_empty()
+    {
+        return last.saturating_sub(1);
+    }
+    last
+}
+
+fn window_last_text_line(window: &Window) -> u32 {
+    last_text_line_for_store(
+        &window.store,
+        window.hint,
+        window.mode,
+        window.geometry.as_ref(),
+    )
+}
+
+fn splice_start_line(
+    store: &RowStore,
+    hint: LinePosition,
+    mode: StoreMode,
+    scroll: &Option<GuiWindowContentScrollPresentation>,
+    start_row: u64,
+    inserted: u64,
+) -> u32 {
+    if mode == StoreMode::Windowed {
+        if inserted > 0
+            && let Some(row) = store.row(start_row as usize)
+        {
+            return row.sent_buf_line();
+        }
+        if start_row > 0
+            && let Some(row) = store.row((start_row - 1) as usize)
+        {
+            return row.sent_buf_line().saturating_add(row.source_lines());
+        }
+        return scroll.as_ref().map_or(0, |s| s.visible_start_line);
+    }
+    let rows = store.rows();
+    let target = start_row.min(rows.row_count());
+    let (mut idx, mut lines) =
+        if hint.index <= rows.row_count() && target.abs_diff(hint.index) < target {
+            (hint.index, hint.lines_before)
+        } else {
+            (0u64, 0u64)
+        };
+    while idx < target {
+        lines += u64::from(rows.source_lines_at(idx));
+        idx += 1;
+    }
+    while idx > target {
+        idx -= 1;
+        lines = lines.saturating_sub(u64::from(rows.source_lines_at(idx)));
+    }
+    u32::try_from(lines).unwrap_or(u32::MAX)
+}
+
 /// Finishes a row delta once its new store is known. The window keeps its id, epoch and store mode. The cursor, `scroll_left`, the hidden rows and the sections of `set_replaced_sections` come from the delta, so a section it does not carry is emptied; pane geometry alone is kept when the delta carries none. `moved` is what each splice moved, or `None` for a snapshot, which starts the anchor walk again from row 0.
 fn finish_rows_delta(
     window: &mut Window,
@@ -462,12 +587,54 @@ fn finish_rows_delta(
         return Err(invalid);
     }
     let hidden_rows = checked_hidden(window.mode, &sections.hidden_rows).ok_or(invalid)?;
-    window.store = store;
-    window.hidden_rows = hidden_rows;
+    let previous_last_text = window_last_text_line(window);
     window.hint = match moved {
         Some(moved) => moved.iter().fold(window.hint, move_hint),
         None => LinePosition::default(),
     };
+    let next_geometry = sections.geometry.as_ref().or(window.geometry.as_ref());
+    let next_last_text = last_text_line_for_store(&store, window.hint, window.mode, next_geometry);
+    let shifts_known = moved.is_some() && window.mode != StoreMode::Windowed;
+    let shifts: Arc<[SourceLineShift]> = match moved {
+        Some(moved) if window.mode != StoreMode::Windowed => {
+            let mut out: Vec<SourceLineShift> = Vec::with_capacity(moved.len());
+            for m in moved {
+                if m.deleted_lines != m.inserted_lines
+                    || m.old_last_text_line != m.new_last_text_line
+                {
+                    out.push(SourceLineShift {
+                        start_line: splice_start_line(
+                            &store,
+                            window.hint,
+                            window.mode,
+                            &sections.scroll_presentation,
+                            m.start,
+                            m.inserted,
+                        ),
+                        deleted_lines: u32::try_from(m.deleted_lines).unwrap_or(u32::MAX),
+                        inserted_lines: u32::try_from(m.inserted_lines).unwrap_or(u32::MAX),
+                        previous_last_text_line: m.old_last_text_line,
+                        new_last_text_line: m.new_last_text_line,
+                    });
+                }
+            }
+            if out.is_empty() && previous_last_text != next_last_text {
+                out.push(SourceLineShift {
+                    start_line: previous_last_text,
+                    deleted_lines: 1,
+                    inserted_lines: 1,
+                    previous_last_text_line: previous_last_text,
+                    new_last_text_line: next_last_text,
+                });
+            }
+            out.into()
+        }
+        _ => Arc::from([]),
+    };
+    window.store = store;
+    window.hidden_rows = hidden_rows;
+    window.source_line_shifts = shifts;
+    window.source_line_shifts_known = shifts_known;
     window.cursor = Cursor {
         visible: header.flags & DELTA_FLAG_CURSOR_VISIBLE != 0,
         row: header.cursor_row,
@@ -576,6 +743,8 @@ pub fn stage_overlay_delta(
         row: cursorline.row,
         bg: cursorline.bg,
     });
+    window.source_line_shifts = Arc::from([]);
+    window.source_line_shifts_known = true;
     if window.mode != StoreMode::Windowed {
         window.document_highlights = shared(&delta.hover_source);
     }

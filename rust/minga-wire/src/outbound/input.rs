@@ -268,22 +268,36 @@ pub enum ScrollDirection {
     Up,
 }
 
-/// `scroll_batch` (0x09): vertical displacement in display rows.
+/// `scroll_batch` (0x09): versioned, anchored vertical displacement in display rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrollBatch {
     pub window_id: u16,
+    pub flags: u8,
     pub delta_rows: i16,
     pub direction: ScrollDirection,
+    pub seq: u32,
+    pub anchor_line: u32,
+    pub anchor_offset: u16,
+    pub buffer_sequence: u64,
+    pub authoritative_scroll_seq: u32,
+    pub fold_generation: u32,
 }
 
 impl ScrollBatch {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u16(out, self.window_id);
+        out.push(self.flags);
         write_u16(out, self.delta_rows as u16);
         match self.direction {
             ScrollDirection::Down => out.push(0),
             ScrollDirection::Up => out.push(1),
         }
+        write_u32(out, self.seq);
+        write_u32(out, self.anchor_line);
+        write_u16(out, self.anchor_offset);
+        write_u64(out, self.buffer_sequence);
+        write_u32(out, self.authoritative_scroll_seq);
+        write_u32(out, self.fold_generation);
         Ok(())
     }
 }

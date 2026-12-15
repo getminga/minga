@@ -496,6 +496,13 @@ bool minga_core_encode_scroll(
     uint16_t window_id,
     int16_t delta_rows,
     uint8_t direction,
+    uint8_t flags,
+    uint32_t seq,
+    uint32_t anchor_line,
+    uint16_t anchor_offset,
+    uint64_t buffer_sequence,
+    uint32_t authoritative_scroll_seq,
+    uint32_t fold_generation,
     MingaByteBuffer *out_buf
 );
 

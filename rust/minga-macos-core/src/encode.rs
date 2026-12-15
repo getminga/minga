@@ -141,7 +141,19 @@ pub fn encode_mouse_packet4(
 }
 
 /// Encodes a `{:packet, 4}`-framed `scroll_batch` message.
-pub fn encode_scroll_packet4(window_id: u16, delta_rows: i16, direction: u8) -> Option<Vec<u8>> {
+#[allow(clippy::too_many_arguments)]
+pub fn encode_scroll_packet4(
+    window_id: u16,
+    delta_rows: i16,
+    direction: u8,
+    flags: u8,
+    seq: u32,
+    anchor_line: u32,
+    anchor_offset: u16,
+    buffer_sequence: u64,
+    authoritative_scroll_seq: u32,
+    fold_generation: u32,
+) -> Option<Vec<u8>> {
     let dir = match direction {
         0 => ScrollDirection::Down,
         1 => ScrollDirection::Up,
@@ -149,8 +161,15 @@ pub fn encode_scroll_packet4(window_id: u16, delta_rows: i16, direction: u8) -> 
     };
     encode_packet4(&Outbound::ScrollBatch(ScrollBatch {
         window_id,
+        flags,
         delta_rows,
         direction: dir,
+        seq,
+        anchor_line,
+        anchor_offset,
+        buffer_sequence,
+        authoritative_scroll_seq,
+        fold_generation,
     }))
 }
 

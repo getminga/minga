@@ -224,6 +224,30 @@ pub struct Moved {
     pub inserted: u64,
     pub deleted_lines: u64,
     pub inserted_lines: u64,
+    pub old_last_text_line: u32,
+    pub new_last_text_line: u32,
+}
+
+fn resident_store_last_text_line(store: &RowStore) -> u32 {
+    let total = store.line_total();
+    if total <= 1 {
+        return 0;
+    }
+    let last = u32::try_from(total - 1).unwrap_or(u32::MAX);
+    let mut idx = store.len();
+    while idx > 0 {
+        idx -= 1;
+        if let Some(row) = store.row(idx)
+            && row.source_lines > 0
+        {
+            return if row.text().is_empty() {
+                last.saturating_sub(1)
+            } else {
+                last
+            };
+        }
+    }
+    last
 }
 
 impl LineCounts for Vector<Row> {
@@ -389,6 +413,11 @@ impl RowStore {
             let start = (i64::from(shape.start) + offset) as usize;
             let deleted = shape.delete as usize;
             let count = rows.len();
+            let old_last_text_line = if mode == StoreMode::Windowed {
+                0
+            } else {
+                resident_store_last_text_line(&store)
+            };
             let misplaced_before = store.misplaced_in(start, start + deleted);
             let inserted_lines: u64 = rows.iter().map(|row| u64::from(row.source_lines)).sum();
             let (rows, removed) =
@@ -398,12 +427,19 @@ impl RowStore {
             store.line_total = store.line_total - deleted_lines + inserted_lines;
             store.misplaced_continuations = store.misplaced_continuations - misplaced_before
                 + store.misplaced_in(start, start + count);
+            let new_last_text_line = if mode == StoreMode::Windowed {
+                0
+            } else {
+                resident_store_last_text_line(&store)
+            };
             moved.push(Moved {
                 start: start as u64,
                 deleted: deleted as u64,
                 inserted: count as u64,
                 deleted_lines,
                 inserted_lines,
+                old_last_text_line,
+                new_last_text_line,
             });
             offset += count as i64 - deleted as i64;
         }
