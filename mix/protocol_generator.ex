@@ -961,8 +961,9 @@ defmodule Minga.Mix.ProtocolGenerator do
     end
   end
 
+  @doc "Validates section definitions in a decoded protocol schema."
   @spec validate_sections!(schema()) :: :ok
-  defp validate_sections!(schema) do
+  def validate_sections!(schema) do
     sections = sections_list(schema)
     opcode_names = schema |> Map.fetch!("opcodes") |> MapSet.new(& &1["name"])
     smap = structures_map(schema)
@@ -971,8 +972,31 @@ defmodule Minga.Mix.ProtocolGenerator do
     validate_section_ids!(sections)
     validate_section_element_refs!(sections, smap)
     validate_section_field_refs!(sections, smap)
+    validate_repeatable_sections!(sections)
     validate_optional_fields!(schema, sections)
   end
+
+  @spec validate_repeatable_sections!([section()]) :: :ok
+  defp validate_repeatable_sections!(sections) do
+    non_bool =
+      sections
+      |> Enum.filter(&(Map.has_key?(&1, "repeatable") and not is_boolean(&1["repeatable"])))
+      |> Enum.map(fn s -> "#{s["opcode"]}/#{s["name"]}" end)
+
+    raise_if_any!(non_bool, "`repeatable` must be a boolean")
+
+    non_counted =
+      sections
+      |> Enum.filter(
+        &(Map.get(&1, "repeatable", false) == true and s_layout(&1) != "counted_array")
+      )
+      |> Enum.map(fn s -> "#{s["opcode"]}/#{s["name"]}" end)
+
+    raise_if_any!(non_counted, "`repeatable = true` is only allowed on counted_array sections")
+  end
+
+  @spec s_layout(section()) :: String.t() | nil
+  defp s_layout(section), do: Map.get(section, "layout")
 
   # `optional = true` is a section-only, suffix-only tail marker. It is rejected
   # on command_fields, structures, and counted_array-layout sections (none carry

@@ -26,8 +26,6 @@ const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
     "resize.text_inset",
     "ready.caps_v2_text_inset",
-    "scroll_batch.anchored_down",
-    "scroll_batch.unanchored_up_negative_delta",
     // END NOT_ENCODED_YET
 ];
 

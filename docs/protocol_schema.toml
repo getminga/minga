@@ -3263,6 +3263,7 @@ opcode = "gui_gutter"
 id = 0x05
 name = "resident_overrides"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_entry"
 
@@ -3283,6 +3284,7 @@ opcode = "gui_gutter"
 id = 0x07
 name = "authorship_added"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_authored_region"
 
@@ -3291,6 +3293,7 @@ opcode = "gui_gutter"
 id = 0x08
 name = "authorship_removed"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_authored_region"
 
@@ -3321,6 +3324,7 @@ opcode = "gui_gutter"
 id = 0x0B
 name = "diagnostic_overview_marks"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_diagnostic_mark"
 
@@ -3331,6 +3335,7 @@ opcode = "gui_gutter"
 id = 0x0C
 name = "review_marks"
 layout = "counted_array"
+repeatable = true
 count_type = "u16"
 element = "gutter_review_mark"
 

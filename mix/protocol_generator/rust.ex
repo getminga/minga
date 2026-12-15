@@ -168,6 +168,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
   defp custom?(section), do: Map.get(section, "layout") == "custom"
   defp counted_section?(section), do: Map.get(section, "layout") == "counted_array"
+  defp repeatable?(section), do: Map.get(section, "repeatable", false) == true
 
   defp described_sections(model), do: Enum.reject(model.sections, &custom?/1)
   defp inline_sections(model), do: Enum.reject(described_sections(model), &counted_section?/1)
@@ -455,6 +456,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
   defp decode_file(model) do
     {arrays, enums} = helpers_needed(model)
+    into_arrays = repeatable_array_keys(model)
 
     [
       "//! Decoders for every schema structure, described section and described opcode body. Each reads from a `Cursor` and returns a `codec::ErrorKind`; `command::decode_command` adds the opcode and offset.\n\n",
@@ -465,6 +467,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "\n",
       Enum.map(enums, &enum_reader(Enum.find(model.enums, fn e -> e["name"] == &1 end))),
       Enum.map(arrays, &array_reader(&1, model.smap)),
+      Enum.map(into_arrays, &array_into_reader(&1, model.smap)),
       Enum.map(model.structures, &record_decoder("decode_#{&1["name"]}", pascal(&1["name"]), &1)),
       Enum.map(described_sections(model), fn s ->
         if counted_section?(s) do
@@ -532,29 +535,52 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
     ]
   end
 
+  defp repeatable_array_keys(model) do
+    model
+    |> described_sections()
+    |> Enum.filter(&(counted_section?(&1) and repeatable?(&1)))
+    |> Enum.map(&{&1["count_type"] || "u16", &1["element"]})
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp array_window_check(elem, smap) do
+    case min_size(elem, smap) do
+      0 ->
+        ""
+
+      1 ->
+        "    if count > cursor.remaining() {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
+
+      n ->
+        "    if count > cursor.remaining() / #{n} {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
+    end
+  end
+
   defp array_reader({count_type, element} = key, smap) do
     elem = element_field(element)
-    min = min_size(elem, smap)
-
-    check =
-      case min do
-        0 ->
-          ""
-
-        1 ->
-          "    if count > cursor.remaining() {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
-
-        n ->
-          "    if count > cursor.remaining() / #{n} {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n"
-      end
 
     [
       "fn read_#{array_fn(key)}(cursor: &mut Cursor<'_>) -> Result<Vec<#{rust_type(elem)}>, ErrorKind> {\n",
       "    let count = match cursor.read_#{count_type}() {\n        Ok(v) => v as usize,\n        Err(e) => return Err(e),\n    };\n",
-      check,
+      array_window_check(elem, smap),
       "    let mut items = Vec::new();\n    let mut index = 0;\n    while index < count {\n",
       "        match #{read_expr(elem)} {\n            Ok(v) => items.push(v),\n            Err(e) => return Err(e),\n        }\n",
       "        index += 1;\n    }\n    Ok(items)\n}\n\n"
+    ]
+  end
+
+  defp array_into_reader({count_type, element} = key, smap) do
+    elem = element_field(element)
+
+    [
+      "fn read_#{array_fn(key)}_into(cursor: &mut Cursor<'_>, items: &mut Vec<#{rust_type(elem)}>) -> Result<(), ErrorKind> {\n",
+      "    let count = match cursor.read_#{count_type}() {\n        Ok(v) => v as usize,\n        Err(e) => return Err(e),\n    };\n",
+      array_window_check(elem, smap),
+      "    if count > usize::MAX - items.len() {\n        return Err(ErrorKind::CountExceedsWindow);\n    }\n",
+      "    let mut index = 0;\n    while index < count {\n",
+      "        match #{read_expr(elem)} {\n            Ok(v) => items.push(v),\n            Err(e) => return Err(e),\n        }\n",
+      "        index += 1;\n    }\n    Ok(())\n}\n\n"
     ]
   end
 
@@ -655,12 +681,31 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       "    let end = section.bytes.len();\n",
       "    match id {\n",
       Enum.map(opcode_sections(model, name), fn s ->
-        [
-          "        #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
-          "            Ok(v) => message.#{field_ident(s["name"])} = Some(v),\n",
-          "            Err(e) => {\n                cursor.pos = section.pos;\n                return Err(e);\n            }\n",
-          "        },\n"
-        ]
+        ident = field_ident(s["name"])
+
+        if counted_section?(s) and repeatable?(s) do
+          key = {s["count_type"] || "u16", s["element"]}
+
+          [
+            "        #{s["id"]} => match &mut message.#{ident} {\n",
+            "            Some(existing) => match read_#{array_fn(key)}_into(&mut section, existing) {\n",
+            "                Ok(()) => {}\n",
+            "                Err(e) => {\n                    cursor.pos = section.pos;\n                    return Err(e);\n                }\n",
+            "            },\n",
+            "            None => match decode_#{name}_#{s["name"]}(&mut section) {\n",
+            "                Ok(v) => message.#{ident} = Some(v),\n",
+            "                Err(e) => {\n                    cursor.pos = section.pos;\n                    return Err(e);\n                }\n",
+            "            },\n",
+            "        },\n"
+          ]
+        else
+          [
+            "        #{s["id"]} => match decode_#{name}_#{s["name"]}(&mut section) {\n",
+            "            Ok(v) => message.#{ident} = Some(v),\n",
+            "            Err(e) => {\n                cursor.pos = section.pos;\n                return Err(e);\n            }\n",
+            "        },\n"
+          ]
+        end
       end),
       "        _ => section.pos = end,\n    }\n",
       "    if section.pos != end {\n        cursor.pos = section.pos;\n        return Err(ErrorKind::TrailingBytes);\n    }\n",

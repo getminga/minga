@@ -685,4 +685,153 @@ mod tests {
             Err(AuthorshipError::BadRegion)
         );
     }
+
+    fn push_gutter_section(packet: &mut Vec<u8>, id: u8, body: &[u8]) {
+        packet.push(id);
+        let len = u16::try_from(body.len()).expect("section fits in u16");
+        packet.extend_from_slice(&len.to_be_bytes());
+        packet.extend_from_slice(body);
+    }
+
+    fn decode_gutter_packet(sections: &[(u8, Vec<u8>)]) -> GuiGutter {
+        use minga_wire::generated::command::{Command, decode_command};
+        use minga_wire::generated::opcodes;
+
+        let mut packet = Vec::new();
+        packet.push(opcodes::GUI_GUTTER);
+        packet.push(u8::try_from(sections.len()).expect("section count fits in u8"));
+        for (id, body) in sections {
+            push_gutter_section(&mut packet, *id, body);
+        }
+        let (cmd, end) = decode_command(&packet, 0).expect("multi-chunk gui_gutter decodes");
+        assert_eq!(end, packet.len());
+        match cmd {
+            Command::GuiGutter(gutter) => gutter,
+            _ => panic!("expected GuiGutter"),
+        }
+    }
+
+    #[test]
+    fn multi_chunk_wire_snapshot_and_patch_preserve_all_regions() {
+        use minga_wire::generated::encode::{
+            encode_gui_gutter_authorship, encode_gui_gutter_authorship_added,
+            encode_gui_gutter_authorship_removed, encode_gui_gutter_resident,
+            encode_gui_gutter_window,
+        };
+        use minga_wire::generated::messages::{GuiGutterResident, GuiGutterWindow};
+
+        let mut win_body = Vec::new();
+        encode_gui_gutter_window(
+            &GuiGutterWindow {
+                window_id: 1,
+                ..GuiGutterWindow::default()
+            },
+            &mut win_body,
+        )
+        .unwrap();
+        let mut res_body = Vec::new();
+        encode_gui_gutter_resident(
+            &GuiGutterResident {
+                content_epoch: 7,
+                line_count: 10_000,
+                retain_overrides: 0,
+            },
+            &mut res_body,
+        )
+        .unwrap();
+
+        // Snapshot with 3,300 regions split across two 0x07 chunks (3,120 + 180).
+        let snap_regions: Vec<AuthoredRegion> = (0..3300_u32)
+            .map(|line| region(AuthorRole::Pending, line, line))
+            .collect();
+        let snap_wire: Vec<GutterAuthoredRegion> = snap_regions.iter().map(wire).collect();
+        let (s1, s2) = snap_wire.split_at(3120);
+
+        let mut snap_hdr = Vec::new();
+        encode_gui_gutter_authorship(
+            &GuiGutterAuthorship {
+                kind: SNAPSHOT,
+                base_revision: 0,
+                revision: 1,
+            },
+            &mut snap_hdr,
+        )
+        .unwrap();
+        let mut added1 = Vec::new();
+        encode_gui_gutter_authorship_added(s1, &mut added1).unwrap();
+        let mut added2 = Vec::new();
+        encode_gui_gutter_authorship_added(s2, &mut added2).unwrap();
+
+        let snap_gutter = decode_gutter_packet(&[
+            (0x01, win_body.clone()),
+            (0x04, res_body.clone()),
+            (0x06, snap_hdr),
+            (0x07, added1),
+            (0x07, added2),
+        ]);
+        let snapshot = Authorship::resolve(None, &snap_gutter)
+            .expect("snapshot resolves")
+            .expect("snapshot present");
+        assert_eq!(
+            snapshot.mark(0, false, false).unwrap().region,
+            snap_regions[0]
+        );
+        assert_eq!(
+            snapshot.mark(3119, false, false).unwrap().region,
+            snap_regions[3119]
+        );
+        assert_eq!(
+            snapshot.mark(3120, false, false).unwrap().region,
+            snap_regions[3120]
+        );
+        assert_eq!(
+            snapshot.mark(3299, false, false).unwrap().region,
+            snap_regions[3299]
+        );
+
+        // Patch removing 3,200 regions across two 0x08 chunks (3,120 + 80) and adding 2 across two 0x07 chunks.
+        let (r1, r2) = snap_wire[..3200].split_at(3120);
+        let new_a = region(AuthorRole::Kept, 4000, 4005);
+        let new_b = region(AuthorRole::Kept, 5000, 5002);
+
+        let mut patch_hdr = Vec::new();
+        encode_gui_gutter_authorship(
+            &GuiGutterAuthorship {
+                kind: PATCH,
+                base_revision: 1,
+                revision: 2,
+            },
+            &mut patch_hdr,
+        )
+        .unwrap();
+        let mut add_p1 = Vec::new();
+        encode_gui_gutter_authorship_added(&[wire(&new_a)], &mut add_p1).unwrap();
+        let mut add_p2 = Vec::new();
+        encode_gui_gutter_authorship_added(&[wire(&new_b)], &mut add_p2).unwrap();
+        let mut rem_p1 = Vec::new();
+        encode_gui_gutter_authorship_removed(r1, &mut rem_p1).unwrap();
+        let mut rem_p2 = Vec::new();
+        encode_gui_gutter_authorship_removed(r2, &mut rem_p2).unwrap();
+
+        let patch_gutter = decode_gutter_packet(&[
+            (0x01, win_body),
+            (0x04, res_body),
+            (0x06, patch_hdr),
+            (0x07, add_p1),
+            (0x07, add_p2),
+            (0x08, rem_p1),
+            (0x08, rem_p2),
+        ]);
+        let patched = Authorship::resolve(Some(&snapshot), &patch_gutter)
+            .expect("patch resolves")
+            .expect("patched authorship present");
+        assert_eq!(patched.mark(0, false, false), None);
+        assert_eq!(patched.mark(3199, false, false), None);
+        assert_eq!(
+            patched.mark(3200, false, false).unwrap().region,
+            snap_regions[3200]
+        );
+        assert_eq!(patched.mark(4002, false, false).unwrap().region, new_a);
+        assert_eq!(patched.mark(5001, false, false).unwrap().region, new_b);
+    }
 }
