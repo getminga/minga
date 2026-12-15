@@ -19,6 +19,9 @@ let package = Package(
             targets: ["MingaRustCore"]
         )
     ],
+    dependencies: [
+        .package(path: "../MingaProtocol")
+    ],
     targets: [
         .target(
             name: "CMingaMacosCore",
@@ -35,7 +38,10 @@ let package = Package(
         ),
         .testTarget(
             name: "MingaRustCoreTests",
-            dependencies: ["MingaRustCore"]
+            dependencies: [
+                "MingaRustCore",
+                .product(name: "MingaProtocol", package: "MingaProtocol"),
+            ]
         ),
     ]
 )
