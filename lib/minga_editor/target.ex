@@ -93,6 +93,7 @@ defmodule MingaEditor.Target do
 
   def resolve(state, %__MODULE__{surface: :completion, generation: generation, item_id: id}) do
     with %Completion{} = completion <- ModalWorkflow.completion(state),
+         :ok <- completion_origin(state),
          :ok <- generation(ModalWorkflow.completion_generation(state), generation) do
       case Completion.select_wire_id(completion, id) do
         {:ok, selected} -> {:ok, {:completion, selected}}
@@ -313,5 +314,12 @@ defmodule MingaEditor.Target do
       %{modal: nil} -> {:error, :not_found}
       _ -> {:error, :target_mismatch}
     end
+  end
+
+  @spec completion_origin(EditorState.t()) :: :ok | {:error, reason()}
+  defp completion_origin(state) do
+    if ModalWorkflow.completion_origin_matches?(state),
+      do: :ok,
+      else: {:error, :target_mismatch}
   end
 end

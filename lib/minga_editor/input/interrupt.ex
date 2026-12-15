@@ -43,12 +43,14 @@ defmodule MingaEditor.Input.Interrupt do
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   def handle_key(
-        %{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state,
+        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
         codepoint,
         modifiers
       )
       when is_interrupt_key(codepoint, modifiers) do
-    {:handled, state}
+    if live_conflict_buffer?(buf),
+      do: {:handled, state},
+      else: {:handled, interrupt(state)}
   end
 
   def handle_key(
@@ -68,9 +70,20 @@ defmodule MingaEditor.Input.Interrupt do
 
   @doc "Resets transient editor state to a known-good baseline."
   @spec interrupt(EditorState.t()) :: EditorState.t()
-  def interrupt(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state), do: state
+  def interrupt(%{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state) do
+    if live_conflict_buffer?(buf),
+      do: state,
+      else: run_interrupt(state)
+  end
 
-  def interrupt(state) do
+  def interrupt(state), do: run_interrupt(state)
+
+  @spec live_conflict_buffer?(term()) :: boolean()
+  defp live_conflict_buffer?(buf) when is_pid(buf), do: Process.alive?(buf)
+  defp live_conflict_buffer?(_buf), do: false
+
+  @spec run_interrupt(EditorState.t()) :: EditorState.t()
+  defp run_interrupt(state) do
     {state, []}
     |> maybe_dismiss_modal()
     |> maybe_clear_whichkey()
@@ -211,15 +224,19 @@ defmodule MingaEditor.Input.Interrupt do
 
   defp mode_state_dirty?(_current, _fresh), do: true
 
-  defp maybe_dismiss_modal({state, resets} = reset) do
-    modal = state.shell_runtime.state.modal
-
-    if ModalOverlay.active?(modal) and not ModalOverlay.match(modal, :conflict) do
+  defp maybe_dismiss_modal({%{shell_runtime: %{state: %{modal: modal}}} = state, resets} = reset) do
+    if ModalOverlay.active?(modal) and not live_conflict_modal?(modal) do
       {ModalWorkflow.dismiss(state), ["modal dismissed" | resets]}
     else
       reset
     end
   end
+
+  defp maybe_dismiss_modal(reset), do: reset
+
+  @spec live_conflict_modal?(ModalOverlay.t()) :: boolean()
+  defp live_conflict_modal?({:conflict, %{buffer: buf}}), do: live_conflict_buffer?(buf)
+  defp live_conflict_modal?(_modal), do: false
 
   defp maybe_clear_whichkey(
          {%{shell_runtime: %{state: %{whichkey: %WhichKey{node: nil, show: false}}}}, _resets} =

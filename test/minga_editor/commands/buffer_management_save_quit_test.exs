@@ -709,6 +709,47 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert_received {:shutdown, 0}
   end
 
+  test "backpressured Needs decision retry re-inventories after auto-save and preserves clean wait requests",
+       %{tmp_dir: root} do
+    path = Path.join(root, "autosave-backpressure.txt")
+    File.write!(path, "original")
+    ctx = start_editor("original", file_path: path)
+    buffer = active_buffer(ctx)
+    :ok = Buffer.insert_text(buffer, " edited")
+
+    request_id = "wait-clean-retry-#{System.unique_integer([:positive])}"
+    :ok = WaitRequests.register(buffer, path, request_id, self())
+
+    port = lifecycle_port(self(), [:unwritable, :accepted])
+    state = install_lifecycle_port(editor_state(ctx), port)
+
+    state = BufferManagement.handle_application_quit_request(state, 40)
+    assert state.session.application_quit == {:responding, 40, :inventory, :needs_decision}
+    assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::binary>>}
+    assert_receive {:retry_application_quit_response, 40, :needs_decision, 1, "", ""}
+
+    # Auto-save writes and cleans the buffer before the retry fires
+    :ok = Buffer.save(buffer)
+    refute Buffer.dirty?(buffer)
+
+    state =
+      BufferManagement.retry_application_quit_response(state, 40, :needs_decision, 1, "", "")
+
+    assert state.session.application_quit == {:proceeding, 40}
+    assert state.session.pending_quit == nil
+
+    # Frontend receives Proceeding (outcome byte 1), never Discard cancellation
+    assert_receive {:lifecycle_attempt, :accepted,
+                    <<0x1A, _payload_size::16, 40::32, 1, _::binary>>}
+
+    assert_receive %WaitRequestCompletion{
+      request_id: ^request_id,
+      outcome: :accepted
+    }
+
+    assert_received {:shutdown, 0}
+  end
+
   test "disconnected transport cancels without a prompt, and cancels a clean quit, without shutdown" do
     dirty_ctx = start_editor("draft")
     dirty_buffer = active_buffer(dirty_ctx)

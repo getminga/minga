@@ -227,30 +227,42 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  # A retried Needs decision shows the quit prompt once it is delivered, with what is at stake by then.
+  # Re-inventory before delivering Needs decision so clean buffers proceed without Discard.
   def retry_application_quit_response(
         %EditorState{
           session: %{application_quit: {:responding, request_id, :inventory, :needs_decision}}
         } = state,
         request_id,
         :needs_decision,
-        dirty_count,
+        _dirty_count,
         buffer_name,
         detail
       ) do
-    state =
-      deliver_application_quit_response(
-        state,
-        request_id,
-        :needs_decision,
-        dirty_count,
-        buffer_name,
-        detail
-      )
-
     case quit_prompt(state, {:application, request_id}, true) do
-      %QuitPrompt{} = prompt -> show_application_quit_prompt(state, request_id, prompt)
-      nil -> decide_application_quit(state, request_id, :discard)
+      %QuitPrompt{} = prompt ->
+        state
+        |> deliver_application_quit_response(
+          request_id,
+          :needs_decision,
+          prompt.unsaved,
+          buffer_name,
+          detail
+        )
+        |> show_application_quit_prompt(request_id, prompt)
+
+      nil ->
+        case MingaEditor.State.Session.reconcile_application_quit_needs_decision(
+               state.session,
+               request_id
+             ) do
+          {:ok, session} ->
+            state
+            |> EditorState.accept_application_quit_transition(session)
+            |> begin_application_quit_resolution(request_id)
+
+          :stale ->
+            state
+        end
     end
   end
 
@@ -1749,8 +1761,11 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   @spec show_quit_prompt(state(), QuitPrompt.t()) :: state()
-  defp show_quit_prompt(state, %QuitPrompt{} = prompt) do
-    case MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal) do
+  defp show_quit_prompt(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         %QuitPrompt{} = prompt
+       ) do
+    case MingaEditor.State.ModalOverlay.tag(modal) do
       tag when tag in [:conflict, :picker, :prompt] ->
         state
 
@@ -1767,14 +1782,19 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
+  defp show_quit_prompt(state, %QuitPrompt{} = prompt),
+    do: %{state | session: SessionState.request_quit(state.session, prompt)}
+
   @spec quit_blocked_by_overlay?(state()) :: boolean()
-  defp quit_blocked_by_overlay?(state) do
-    MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal) in [
+  defp quit_blocked_by_overlay?(%{shell_runtime: %{state: %{modal: modal}}}) do
+    MingaEditor.State.ModalOverlay.tag(modal) in [
       :conflict,
       :picker,
       :prompt
     ]
   end
+
+  defp quit_blocked_by_overlay?(_state), do: false
 
   @spec answer_quit_prompt(state(), QuitPrompt.choice()) :: state()
   defp answer_quit_prompt(

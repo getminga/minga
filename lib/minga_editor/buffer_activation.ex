@@ -71,6 +71,7 @@ defmodule MingaEditor.BufferActivation do
         {runtime, workspace} = Runtime.route_buffer_switched(state.shell_runtime, state.workspace)
 
         %{state | shell_runtime: runtime, workspace: workspace}
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
     end
   end
 end

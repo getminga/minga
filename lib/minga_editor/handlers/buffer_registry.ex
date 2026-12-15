@@ -270,14 +270,39 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     cancel_retired_requests(retired_operations, leftover_workers)
 
     state =
-      if ModalWorkflow.completion_owned_by?(state, buffer),
-        do: ModalWorkflow.dismiss(state),
-        else: state
-
-    state
-    |> initialize_retargeted_panes(retargeted)
-    |> settle_retired_operations(retired_operations)
+      state
+      |> retire_modal_effects_for_buffer(buffer)
+      |> initialize_retargeted_panes(retargeted)
+      |> settle_retired_operations(retired_operations)
+      |> ModalWorkflow.dismiss_if_stale()
   end
+
+  @spec retire_modal_effects_for_buffer(state(), pid()) :: state()
+  defp retire_modal_effects_for_buffer(
+         %EditorState{
+           shell_runtime: %Runtime{
+             state: %TraditionalState{modal: {:conflict, %{buffer: buffer}}}
+           }
+         } = state,
+         buffer
+       ) do
+    state
+    |> ModalWorkflow.dismiss()
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss()
+  end
+
+  defp retire_modal_effects_for_buffer(
+         %EditorState{
+           shell_runtime: %Runtime{
+             state: %TraditionalState{modal: {:completion, %{buffer: buffer}}}
+           }
+         } = state,
+         buffer
+       ) do
+    ModalWorkflow.dismiss(state)
+  end
+
+  defp retire_modal_effects_for_buffer(state, _buffer), do: state
 
   @spec cancel_retired_requests([LSPState.retired_operation()], [pid()]) :: :ok
   defp cancel_retired_requests(retired_operations, leftover_workers) do

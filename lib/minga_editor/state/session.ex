@@ -230,6 +230,19 @@ defmodule MingaEditor.State.Session do
 
   def reconcile_application_quit_proceeding(%__MODULE__{}, _request_id), do: :stale
 
+  @doc "Reopens inventory resolution before retrying an undelivered Needs decision response."
+  @spec reconcile_application_quit_needs_decision(t(), application_quit_request_id()) ::
+          {:ok, t()} | :stale
+  def reconcile_application_quit_needs_decision(
+        %__MODULE__{
+          application_quit: {:responding, request_id, :inventory, :needs_decision}
+        } = session,
+        request_id
+      ),
+      do: {:ok, %{session | application_quit: {:requesting, request_id}}}
+
+  def reconcile_application_quit_needs_decision(%__MODULE__{}, _request_id), do: :stale
+
   @doc "Completes the matching lifecycle response only after transport admission."
   @spec complete_application_quit_response(
           t(),

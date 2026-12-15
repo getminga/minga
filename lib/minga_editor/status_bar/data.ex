@@ -699,6 +699,18 @@ defmodule MingaEditor.StatusBar.Data do
 
   @spec notice_message(EditorState.t() | map()) :: String.t() | nil
   defp notice_message(%{
+         shell_runtime: %{
+           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
+         }
+       }),
+       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+
+  defp notice_message(%{
+         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
+       }),
+       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+
+  defp notice_message(%{
          shell_runtime: %{state: %{notice: %Notice{message: message}}}
        }),
        do: message

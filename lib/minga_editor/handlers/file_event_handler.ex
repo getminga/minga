@@ -77,11 +77,12 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   end
 
   def handle(
-        state,
+        %{shell_runtime: %{state: %{modal: modal}}} = state,
         {:minga_event, :buffer_save_conflict,
          %Minga.Events.BufferSaveConflictEvent{buffer: buf, path: path, reason: reason}}
       ) do
-    if BufferRegistry.buffer_tracked?(state, buf) do
+    if BufferRegistry.buffer_tracked?(state, buf) and
+         not MingaEditor.State.ModalOverlay.match(modal, :conflict) do
       name = Path.basename(path)
 
       {notice, allow_keep?} =
@@ -93,12 +94,15 @@ defmodule MingaEditor.Handlers.FileEventHandler do
             {"#{name} changed on disk during auto-save. [f]orce save / [r]eload", false}
         end
 
+      conflict =
+        MingaEditor.State.ModalOverlay.Conflict.new(buf, path,
+          allow_keep?: allow_keep?,
+          notice: notice
+        )
+
       next =
         state
-        |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
-          {:conflict,
-           MingaEditor.State.ModalOverlay.Conflict.new(buf, path, allow_keep?: allow_keep?)}
-        )
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.open({:conflict, conflict})
         |> NoticeWorkflow.publish(notice)
 
       {next, [{:render, 16}]}

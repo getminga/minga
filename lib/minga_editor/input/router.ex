@@ -208,7 +208,18 @@ defmodule MingaEditor.Input.Router do
   defp preclear_notice(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers),
     do: state
 
-  defp preclear_notice(state, _codepoint, _modifiers), do: NoticeWorkflow.acknowledge(state)
+  defp preclear_notice(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         _codepoint,
+         _modifiers
+       ) do
+    if ModalOverlay.match(modal, :conflict),
+      do: state,
+      else: NoticeWorkflow.acknowledge(state)
+  end
+
+  defp preclear_notice(state, _codepoint, _modifiers),
+    do: NoticeWorkflow.acknowledge(state)
 
   @spec answer_quit_prompt(EditorState.t(), non_neg_integer(), non_neg_integer()) ::
           EditorState.t()
@@ -360,7 +371,6 @@ defmodule MingaEditor.Input.Router do
         Enum.reject(handlers, fn handler ->
           handler_module(handler) in [
             MingaEditor.Input.WhichKey,
-            MingaEditor.Input.ActMenu,
             MingaEditor.Input.InlineEdit,
             MingaEditor.Input.InlineAsk,
             MingaEditor.Input.Completion,

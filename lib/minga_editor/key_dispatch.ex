@@ -930,8 +930,12 @@ defmodule MingaEditor.KeyDispatch do
 
   @spec sync_command_completion_overlay(EditorState.t(), Mode.mode(), Mode.mode()) ::
           EditorState.t()
-  defp sync_command_completion_overlay(state, _old_mode, :command) do
-    modal_tag = MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal)
+  defp sync_command_completion_overlay(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         _old_mode,
+         :command
+       ) do
+    modal_tag = MingaEditor.State.ModalOverlay.tag(modal)
 
     if is_nil(state.session.pending_quit) and modal_tag in [:none, :command_completion] do
       ms = Editing.mode_state(state)
@@ -953,17 +957,25 @@ defmodule MingaEditor.KeyDispatch do
     end
   end
 
-  defp sync_command_completion_overlay(state, _old_mode, new_mode) when new_mode != :command do
-    case state.shell_runtime.state.modal do
-      {:command_completion, _} -> MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
-      _ -> state
-    end
-  end
+  defp sync_command_completion_overlay(
+         %{shell_runtime: %{state: %{modal: {:command_completion, _}}}} = state,
+         _old_mode,
+         new_mode
+       )
+       when new_mode != :command,
+       do: MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
+
+  defp sync_command_completion_overlay(state, _old_mode, _new_mode), do: state
 
   @spec sync_insert_completion_overlay(EditorState.t(), Mode.mode(), Mode.mode()) ::
           EditorState.t()
-  defp sync_insert_completion_overlay(state, _old_mode, new_mode) when new_mode != :insert do
-    if MingaEditor.State.ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
+  defp sync_insert_completion_overlay(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         _old_mode,
+         new_mode
+       )
+       when new_mode != :insert do
+    if MingaEditor.State.ModalOverlay.match(modal, :completion) do
       MingaEditor.CompletionHandling.dismiss(state)
     else
       state

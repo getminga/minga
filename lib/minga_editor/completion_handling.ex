@@ -353,16 +353,24 @@ defmodule MingaEditor.CompletionHandling do
   def handle_resolve_response(state, _raw_item, {:ok, _resolved}), do: state
 
   @spec accept(EditorState.t(), Completion.t()) :: EditorState.t()
-  def accept(%{workspace: %{buffers: %{active: buffer}}} = state, completion) do
-    if ModalWorkflow.completion_owned_by?(state, buffer) do
-      accept_current(state, completion)
+  def accept(
+        %{shell_runtime: %{state: %ShellState{modal: {:completion, _}}}} = state,
+        completion
+      ) do
+    if ModalWorkflow.completion_origin_matches?(state) do
+      apply_accepted_completion(state, completion)
     else
       dismiss(state)
     end
   end
 
-  @spec accept_current(EditorState.t(), Completion.t()) :: EditorState.t()
-  defp accept_current(state, completion) do
+  def accept(%{shell_runtime: %{state: %ShellState{modal: :none}}} = state, completion),
+    do: apply_accepted_completion(state, completion)
+
+  def accept(state, _completion), do: state
+
+  @spec apply_accepted_completion(EditorState.t(), Completion.t()) :: EditorState.t()
+  defp apply_accepted_completion(state, completion) do
     case Completion.accept(completion) do
       nil ->
         dismiss(state)
@@ -684,8 +692,12 @@ defmodule MingaEditor.CompletionHandling do
            shell_runtime: %{state: %ShellState{modal: modal}}
          } = state
        ) do
+    tag = ModalOverlay.tag(modal)
+
+    origin_ok? = tag == :none or ModalWorkflow.completion_origin_matches?(state)
+
     is_nil(pq) and Minga.Editing.inserting?(state) and
-      ModalOverlay.tag(modal) in [:none, :completion]
+      tag in [:none, :completion] and origin_ok?
   end
 
   defp completion_admitted?(_state), do: false

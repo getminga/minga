@@ -29,9 +29,12 @@ defmodule MingaEditor.Shell.Traditional.State do
   alias MingaEditor.State.InlineAsk
   alias MingaEditor.State.InlineEdit
   alias MingaEditor.State.ModalOverlay
+  alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
+  alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
   alias MingaEditor.State.Tab
   alias MingaEditor.State.TabBar
   alias MingaEditor.State.WhichKey
+  alias MingaEditor.Window
   alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
   alias MingaEditor.GitStatus.TUIState
   alias MingaEditor.UI.Panel.MessageStore
@@ -648,14 +651,36 @@ defmodule MingaEditor.Shell.Traditional.State do
   def install_tab_bar(%__MODULE__{} = state, %TabBar{} = tab_bar), do: %{state | tab_bar: tab_bar}
   def install_tab_bar(%__MODULE__{} = state, nil), do: %{state | tab_bar: nil}
 
-  @doc "Retires every exact reference to a dead buffer from the Traditional tab bar."
+  @doc "Retires every exact reference to a dead buffer from the Traditional shell state."
   @spec retire_buffer(t(), pid()) :: t()
   def retire_buffer(%__MODULE__{tab_bar: %TabBar{} = tab_bar} = state, buffer_pid)
       when is_pid(buffer_pid) do
     %{state | tab_bar: TabBar.scrub_dead_buffer(tab_bar, buffer_pid)}
+    |> retire_modal_for_buffer(buffer_pid)
   end
 
-  def retire_buffer(%__MODULE__{} = state, buffer_pid) when is_pid(buffer_pid), do: state
+  def retire_buffer(%__MODULE__{} = state, buffer_pid) when is_pid(buffer_pid) do
+    retire_modal_for_buffer(state, buffer_pid)
+  end
+
+  @spec retire_modal_for_buffer(t(), pid()) :: t()
+  defp retire_modal_for_buffer(
+         %__MODULE__{modal: {:conflict, %ConflictPayload{buffer: buffer_pid}}} = state,
+         buffer_pid
+       ) do
+    state
+    |> dismiss_modal(nil)
+    |> dismiss_notice()
+  end
+
+  defp retire_modal_for_buffer(
+         %__MODULE__{modal: {:completion, %CompletionPayload{buffer: buffer_pid}}} = state,
+         buffer_pid
+       ) do
+    dismiss_modal(state, nil)
+  end
+
+  defp retire_modal_for_buffer(%__MODULE__{} = state, _buffer_pid), do: state
 
   # ── Agent presentation and inline surfaces ────────────────────────────────
 
@@ -767,29 +792,55 @@ defmodule MingaEditor.Shell.Traditional.State do
   def navigate_modal_completion(%__MODULE__{} = state, update),
     do: %{state | modal: ModalOverlay.navigate_completion(state.modal, update)}
 
-  @doc "Records completion trigger lifecycle with the active tab and buffer."
+  @doc "Records completion trigger lifecycle with explicit tab, pane, and buffer context."
   @spec put_modal_completion_trigger(
           t(),
           MingaEditor.CompletionTrigger.t(),
-          {Tab.id() | nil, pid() | nil},
-          pos_integer()
+          Tab.id() | nil,
+          pos_integer(),
+          Window.id() | nil,
+          pid() | nil
         ) :: t()
   def put_modal_completion_trigger(
         %__MODULE__{} = state,
         trigger,
-        source,
-        presentation_generation
-      ) do
-    modal =
-      ModalOverlay.put_completion_trigger(state.modal, trigger, source, presentation_generation)
+        active_tab_id,
+        presentation_generation,
+        active_window_id \\ nil,
+        active_buffer \\ nil
+      ),
+      do: %{
+        state
+        | modal:
+            ModalOverlay.put_completion_trigger(
+              state.modal,
+              trigger,
+              active_tab_id,
+              presentation_generation,
+              active_window_id,
+              active_buffer
+            )
+      }
 
-    %{state | modal: modal}
-  end
-
-  @doc "Dismisses stale completion using the now-active tab id."
-  @spec dismiss_stale_modal_completion(t(), Tab.id() | nil) :: t()
-  def dismiss_stale_modal_completion(%__MODULE__{} = state, active_tab_id),
-    do: %{state | modal: ModalOverlay.dismiss_if_stale(state.modal, active_tab_id)}
+  @doc "Dismisses stale completion using the now-active tab, pane, and buffer context."
+  @spec dismiss_stale_modal_completion(t(), Tab.id() | nil, Window.id() | nil, pid() | nil) ::
+          t()
+  def dismiss_stale_modal_completion(
+        %__MODULE__{} = state,
+        active_tab_id,
+        active_window_id \\ nil,
+        active_buffer \\ nil
+      ),
+      do: %{
+        state
+        | modal:
+            ModalOverlay.dismiss_if_stale(
+              state.modal,
+              active_tab_id,
+              active_window_id,
+              active_buffer
+            )
+      }
 
   # ── Inline agent surfaces ──────────────────────────────────────────────────
 

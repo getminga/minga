@@ -755,6 +755,8 @@ defmodule MingaEditor.Commands do
   # Command Registry. If the command requires a buffer and none is active,
   # we return state unchanged. Otherwise, call the registered execute function.
 
+  def execute(state, :extension_confirm_details), do: ExtCommands.confirm_details(state)
+
   def execute(state, cmd) when is_atom(cmd) do
     case Command.Registry.lookup(state.interaction.command_registry, cmd) do
       {:ok, %Command{} = command} ->
@@ -823,6 +825,9 @@ defmodule MingaEditor.Commands do
         execute(state, {:execute_ex_command, parsed})
     end
   end
+
+  def execute(state, :extension_confirm_details, _leaving_mode_state),
+    do: ExtCommands.confirm_details(state)
 
   def execute(state, cmd, leaving_mode_state) when is_atom(cmd) do
     case Command.Registry.lookup(state.interaction.command_registry, cmd) do

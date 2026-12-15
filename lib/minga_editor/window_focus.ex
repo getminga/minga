@@ -233,12 +233,20 @@ defmodule MingaEditor.WindowFocus do
 
   @spec install_focused_workspace(state(), SessionState.t()) :: state()
   defp install_focused_workspace(state, workspace) do
+    changed? =
+      workspace.windows.active != state.workspace.windows.active or
+        workspace.buffers.active != state.workspace.buffers.active
+
     state =
       if workspace.windows.active != state.workspace.windows.active,
         do: MingaEditor.Shell.Traditional.WhichKeyWorkflow.leave_pane(state),
         else: state
 
-    %{state | workspace: workspace}
+    next = %{state | workspace: workspace}
+
+    if changed?,
+      do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale(next),
+      else: next
   end
 
   @spec prepared_buffer_focus_result(EditorState.t(), pid() | nil, pid()) ::

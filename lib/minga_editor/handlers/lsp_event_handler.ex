@@ -300,8 +300,14 @@ defmodule MingaEditor.Handlers.LspEventHandler do
            shell_runtime: %{state: %ShellState{modal: modal}}
          } = state
        ) do
+    tag = ModalOverlay.tag(modal)
+
+    origin_ok? =
+      tag == :none or
+        MingaEditor.Shell.Traditional.ModalWorkflow.completion_origin_matches?(state)
+
     is_nil(pq) and Minga.Editing.inserting?(state) and
-      ModalOverlay.tag(modal) in [:none, :completion]
+      tag in [:none, :completion] and origin_ok?
   end
 
   @spec apply_effects(EditorState.t(), [lsp_effect()]) :: EditorState.t()

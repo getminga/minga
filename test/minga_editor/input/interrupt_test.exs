@@ -577,4 +577,49 @@ defmodule MingaEditor.Input.InterruptTest do
       assert second == Interrupt
     end
   end
+
+  describe "retired buffer conflict cleanup" do
+    test "retiring a conflict's owning buffer clears only that conflict and keeps unrelated conflicts active" do
+      base = base_state()
+      buf_a = base.workspace.buffers.active
+      buf_b = start_supervised!({BufferProcess, content: "other"}, id: {:conflict_b, make_ref()})
+
+      buffers = Buffers.add_background(base.workspace.buffers, buf_b)
+      state = %{base | workspace: SessionState.set_buffers(base.workspace, buffers)}
+
+      # Retiring buf_a clears buf_a's conflict
+      conflict_a =
+        state
+        |> ModalWorkflow.open({:conflict, ConflictPayload.new(buf_a, "/tmp/a.txt")})
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("a.txt changed on disk")
+
+      retired_a = EditorState.remove_buffer(conflict_a, buf_a)
+      assert retired_a.shell_runtime.state.modal == :none
+      assert retired_a.shell_runtime.state.notice.message == nil
+
+      # Retiring buf_a leaves an unrelated conflict on buf_b intact
+      conflict_b =
+        ModalWorkflow.open(state, {:conflict, ConflictPayload.new(buf_b, "/tmp/b.txt")})
+
+      retired_other = EditorState.remove_buffer(conflict_b, buf_a)
+      assert {:conflict, %{buffer: ^buf_b}} = retired_other.shell_runtime.state.modal
+
+      # Even if a buffer exits directly before remove_buffer runs, ConflictPrompt and Interrupt
+      # dismiss the dead buffer's conflict cleanly instead of trapping Escape/Ctrl-G or crashing
+      {:ok, doomed_buf} = BufferProcess.start_link(content: "doomed")
+
+      dead_conflict =
+        ModalWorkflow.open(state, {:conflict, ConflictPayload.new(doomed_buf, "/tmp/doomed.txt")})
+
+      :ok = GenServer.stop(doomed_buf)
+
+      assert {:passthrough, after_key} =
+               MingaEditor.Input.ConflictPrompt.handle_key(dead_conflict, ?r, 0)
+
+      assert after_key.shell_runtime.state.modal == :none
+
+      assert {:handled, after_ctrl_g} = Interrupt.handle_key(dead_conflict, @ctrl_g, 0)
+      assert after_ctrl_g.shell_runtime.state.modal == :none
+    end
+  end
 end

@@ -871,6 +871,39 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert Buffer.content(buffer) == "ONE\nmine\n"
   end
 
+  test "Vim Search preserves Ctrl-. Act menu for Submit and Cancel while normal search typing bypasses passive overlays" do
+    ctx = start_editor("alpha\nbeta\nalpha\n")
+
+    searching = send_keys_sync(ctx, "/be")
+    assert editor_mode(ctx) == :search
+    assert searching.workspace.editing.mode_state.input == "be"
+    assert ActMenuWorkflow.current(searching) == nil
+
+    # Ctrl-. opens the Search Act menu instead of typing '.' or losing the prompt
+    opened = send_key_sync(ctx, ?., 0x02)
+
+    assert %{title: "Search", lead: [submit], rows: [cancel]} =
+             opened |> ActMenuWorkflow.current() |> ActMenu.model()
+
+    assert submit.label == "Submit"
+    assert cancel.label == "Cancel"
+    assert opened.workspace.editing.mode_state.input == "be"
+
+    # Cancelling via 'c' exits Search without advancing to the match
+    cancelled = send_keys_sync(ctx, "c")
+    assert ActMenuWorkflow.current(cancelled) == nil
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == {0, 0}
+
+    # Re-open search, open Act menu, and Submit via Enter to jump to "beta"
+    send_keys_sync(ctx, "/beta")
+    send_key_sync(ctx, ?., 0x02)
+    submitted = send_key_sync(ctx, 13, 0)
+    assert ActMenuWorkflow.current(submitted) == nil
+    assert editor_mode(ctx) == :normal
+    assert buffer_cursor(ctx) == {1, 0}
+  end
+
   defp change(buffer, row, text, task),
     do: replace(buffer, {row, 0}, byte_size(text), text, task)
 

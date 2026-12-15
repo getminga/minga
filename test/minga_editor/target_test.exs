@@ -320,6 +320,69 @@ defmodule MingaEditor.TargetTest do
              {:error, :stale_generation}
   end
 
+  test "completion bound to one split rejects acceptance from another split in the same tab and insert mode" do
+    alias Minga.Buffer.Process, as: BufferProcess
+    alias MingaEditor.State.Buffers
+    alias MingaEditor.State.Windows
+    alias MingaEditor.Window
+    alias MingaEditor.WindowTree
+
+    base = TestHelpers.base_state(content: "split one")
+    tab = Tab.new_file(1, "split_a.ex")
+    base = put_in(base.shell_runtime.state.tab_bar, TabBar.new(tab))
+    {:ok, buf_b} = BufferProcess.start_link(content: "split two")
+
+    {:ok, tree} = WindowTree.split(base.workspace.windows.tree, 1, :vertical, 2)
+
+    windows =
+      base.workspace.windows
+      |> Windows.add_window(Window.new(2, buf_b, 24, 80, {0, 0}))
+      |> Windows.set_tree(tree)
+
+    buffers = Buffers.add_background(base.workspace.buffers, buf_b)
+
+    state =
+      %{
+        base
+        | workspace:
+            base.workspace
+            |> SessionState.set_buffers(buffers)
+            |> SessionState.set_windows(windows)
+            |> SessionState.transition_mode(:insert)
+      }
+
+    item = CompletionItem.from_fields(:test, %{label: "splitCandidate"})
+    completion = Completion.new([item], {0, 0})
+    tab_id = state.shell_runtime.state.tab_bar.active_id
+    payload = CompletionPayload.new(tab_id, completion: completion)
+    opened = ModalWorkflow.open(state, {:completion, payload})
+
+    target = %MingaEditor.Target{
+      surface: :completion,
+      intent: :accept,
+      generation: CompletionPayload.presentation_generation(payload),
+      item_id: CompletionItem.wire_id(item)
+    }
+
+    assert {:ok, {:completion, ^completion}} = Target.resolve(opened, target)
+
+    # Simulate switching to split 2 (buf_b) while staying in Insert mode on the same tab
+    switched_same_tab_modal = %{
+      opened
+      | workspace: %{
+          opened.workspace
+          | windows: %{opened.workspace.windows | active: 2},
+            buffers: Buffers.switch_to_pid(opened.workspace.buffers, buf_b)
+        }
+    }
+
+    assert Target.resolve(switched_same_tab_modal, target) == {:error, :target_mismatch}
+
+    # Switching via WindowFocus retires the completion modal outright
+    retired = MingaEditor.WindowFocus.focus(opened, 2)
+    assert ModalWorkflow.completion(retired) == nil
+  end
+
   defp command_state(state) do
     %{
       state

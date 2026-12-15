@@ -2078,6 +2078,45 @@ defmodule MingaEditor.PickerUI do
     end
   end
 
+  @doc "Tears down an open picker, its live preview, async fetch, and origin before preemption."
+  @spec teardown_for_preemption(state()) :: state()
+  def teardown_for_preemption(
+        %{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: %PickerState{}}}}}} = state
+      ) do
+    state = state |> cancel_current_preview() |> cancel_current_fetch()
+
+    state =
+      case picker_state(state) do
+        %PickerState{extension: %ExtensionPicker{}, restore: origin} ->
+          Source.restore_origin(state, origin, notify_shell?: false)
+
+        %PickerState{} = current ->
+          root = root_picker(current)
+
+          state
+          |> Source.restore_origin(root.restore)
+          |> then(&Source.on_cancel(current.source, &1, current.callback_source))
+          |> cancel_parent_picker_source(current, root)
+      end
+
+    %{state | buffer_lifecycle: BufferLifecycle.expect_buffer(state.buffer_lifecycle, :open)}
+  end
+
+  def teardown_for_preemption(state), do: state
+
+  @spec root_picker(PickerState.t()) :: PickerState.t()
+  defp root_picker(%PickerState{parent: %PickerState{} = parent}), do: root_picker(parent)
+  defp root_picker(%PickerState{} = picker), do: picker
+
+  @spec cancel_parent_picker_source(state(), PickerState.t(), PickerState.t()) :: state()
+  defp cancel_parent_picker_source(state, current, root) when current == root, do: state
+
+  defp cancel_parent_picker_source(state, _current, %PickerState{
+         source: source,
+         callback_source: owner
+       }),
+       do: Source.on_cancel(source, state, owner)
+
   @doc "Closes the picker and resets picker-related state."
   @spec close(state()) :: state()
   def close(state) do

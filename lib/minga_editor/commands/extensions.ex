@@ -60,12 +60,6 @@ defmodule MingaEditor.Commands.Extensions do
     PickerUI.open(state, MingaEditor.UI.Picker.ExtensionSource)
   end
 
-  @spec apply_updates(state()) :: state()
-  def apply_updates(state) do
-    alias MingaEditor.Editing
-    apply_updates(state, Editing.mode_state(state))
-  end
-
   @doc "Applies user-accepted extension updates from an explicit confirmation state."
   @spec apply_updates(state(), Minga.Mode.ExtensionConfirmState.t()) :: state()
   def apply_updates(state, %Minga.Mode.ExtensionConfirmState{} = ms) do
@@ -101,11 +95,21 @@ defmodule MingaEditor.Commands.Extensions do
     alias MingaEditor.Editing
     alias Minga.Extension.Updater
 
-    ms = Editing.mode_state(state)
-    update = Enum.at(ms.updates, ms.current)
-    details = Updater.details(update.name)
-    Minga.Log.info(:editor, details)
-    state
+    case Editing.mode_state(state) do
+      %Minga.Mode.ExtensionConfirmState{updates: updates, current: current} ->
+        case Enum.at(updates, current) do
+          %{name: name} ->
+            details = Updater.details(name)
+            Minga.Log.info(:editor, details)
+            state
+
+          _ ->
+            state
+        end
+
+      _other_mode ->
+        state
+    end
   end
 
   command(:extension_list, "List extensions", requires_buffer: true, execute: &list/1)
@@ -121,14 +125,4 @@ defmodule MingaEditor.Commands.Extensions do
   )
 
   command(:extension_update, "Update extension", requires_buffer: true, execute: &update/1)
-
-  command(:apply_extension_updates, "Apply extension updates",
-    requires_buffer: true,
-    execute: &apply_updates/1
-  )
-
-  command(:extension_confirm_details, "Extension update details",
-    requires_buffer: true,
-    execute: &confirm_details/1
-  )
 end

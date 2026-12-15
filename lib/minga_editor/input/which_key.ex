@@ -174,10 +174,10 @@ defmodule MingaEditor.Input.WhichKey do
     WhichKeyWorkflow.open_scope(state, node, "Prompt")
   end
 
-  def open(state) do
+  def open(%{shell_runtime: %{state: %{modal: modal}}} = state) do
     cond do
       # An inline edit or question, active completion popup, or Vim search owns keys above which-key.
-      inline_overlay_active?(state) or active_completion?(state, state.shell_runtime.state.modal) ->
+      inline_overlay_active?(state) or active_completion?(state, modal) ->
         state
 
       Minga.Editing.mode(state) == :command ->
@@ -199,6 +199,8 @@ defmodule MingaEditor.Input.WhichKey do
         open_leader(state)
     end
   end
+
+  def open(state), do: state
 
   @spec active_completion?(state(), ModalOverlay.t()) :: boolean()
   defp active_completion?(

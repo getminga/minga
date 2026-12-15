@@ -1325,5 +1325,67 @@ defmodule MingaEditor.CompletionAsyncTest do
       refute CompletionTrigger.retriggerable?(ModalWorkflow.completion_trigger(returned))
       refute_receive {:completion_processed, ^fact, _}, 50
     end
+
+    @tag :tmp_dir
+    test "switching splits in insert mode and same tab retires completion and never edits the other buffer",
+         %{tmp_dir: dir} do
+      path_a = Path.join(dir, "split_a.txt")
+      path_b = Path.join(dir, "split_b.txt")
+      File.write!(path_a, "alpha")
+      File.write!(path_b, "beta")
+
+      ctx = start_editor("alpha", file_path: path_a)
+      buf_a = active_buffer(ctx)
+      {:ok, buf_b} = BufferProcess.start_link(content: "beta", file_path: path_b)
+
+      base = editor_state(ctx)
+      {:ok, tree} = MingaEditor.WindowTree.split(base.workspace.windows.tree, 1, :vertical, 2)
+
+      windows =
+        base.workspace.windows
+        |> MingaEditor.State.Windows.add_window(MingaEditor.Window.new(2, buf_b, 24, 80, {0, 0}))
+        |> MingaEditor.State.Windows.set_tree(tree)
+
+      buffers = Buffers.add_background(base.workspace.buffers, buf_b)
+
+      state = %{
+        base
+        | workspace:
+            base.workspace
+            |> SessionState.set_buffers(buffers)
+            |> SessionState.set_windows(windows)
+            |> SessionState.transition_mode(:insert)
+      }
+
+      completion =
+        completion_from([%{"label" => "alphaMatch", "insertText" => "alphaMatch"}], {0, 0}, "")
+
+      owner = state.shell_runtime.state.tab_bar.active_id
+      payload = CompletionPayload.new(owner, completion: completion)
+      opened = ModalWorkflow.open(state, {:completion, payload})
+
+      # Moving focus to split 2 retires completion immediately while staying in Insert + same tab
+      focused = MingaEditor.WindowFocus.focus(opened, 2)
+      assert focused.workspace.editing.mode == :insert
+      assert focused.shell_runtime.state.tab_bar.active_id == owner
+      assert focused.workspace.windows.active == 2
+      assert focused.workspace.buffers.active == buf_b
+      assert ModalWorkflow.completion(focused) == nil
+
+      # Even if a stale modal were still resident after pane change, accept refuses to edit buf_b or buf_a
+      stale_switched = %{
+        opened
+        | workspace: %{
+            opened.workspace
+            | windows: %{opened.workspace.windows | active: 2},
+              buffers: Buffers.switch_to_pid(opened.workspace.buffers, buf_b)
+          }
+      }
+
+      dismissed = CompletionHandling.accept(stale_switched, completion)
+      assert ModalWorkflow.completion(dismissed) == nil
+      assert Minga.Buffer.content(buf_a) == "alpha"
+      assert Minga.Buffer.content(buf_b) == "beta"
+    end
   end
 end
