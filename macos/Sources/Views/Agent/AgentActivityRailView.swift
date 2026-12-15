@@ -494,9 +494,9 @@ enum AgentActivityRailSummary {
             return Header(title: "\(SpineState.working.word)…", trailing: trailing, state: .working)
         }
 
+        let thinkingDurationMs = totalThinkingDurationMs(in: entries)
         if toolEntries.isEmpty {
-            let durationMs = totalThinkingDurationMs(in: entries)
-            return Header(title: AgentChatView.foldedThoughtLabel(durationMs: durationMs), trailing: "", state: .done)
+            return Header(title: AgentChatView.foldedThoughtLabel(durationMs: thinkingDurationMs), trailing: "", state: .done)
         }
 
         var reads = 0
@@ -505,7 +505,7 @@ enum AgentActivityRailSummary {
         var commands = 0
         var failures = 0
         var stopped = 0
-        var totalDurationMs: UInt64 = 0
+        var totalDurationMs: UInt64 = UInt64(thinkingDurationMs)
 
         for entry in toolEntries {
             let state = AgentActivityRailView.spineState(of: entry)
@@ -528,6 +528,9 @@ enum AgentActivityRailSummary {
         }
 
         var parts: [String] = []
+        if thinkingDurationMs > 0 {
+            parts.append(AgentChatView.foldedThoughtLabel(durationMs: thinkingDurationMs))
+        }
         if reads > 0 {
             parts.append(phrase(first: parts.isEmpty, cap: "Read", low: "read", count: reads, singular: "file", plural: "files"))
         }

@@ -1740,6 +1740,54 @@ struct AgentChatViewTests {
         let railView = try rail.environment(\.themeColors, ThemeColors()).inspect()
         let expandedRailStrings = railView.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(expandedRailStrings.contains { $0.contains("Thought for 3 s:") && $0.contains("Checked two edge cases.") })
+
+        // Default folded mixed rail (thinking -> tool -> reply) keeps thinking duration visible without expanding or clicking Show all.
+        let mixedState = chatState(messages: [
+            .user(id: 1, text: "Explain retry.ex"),
+            .thinking(id: 2, text: "Checked backoff cap and jitter.", collapsed: true, durationMs: 3_100),
+            .toolCall(id: 3, name: "read_file", summary: "retry.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read retry.ex", state: 6)),
+            .assistant(id: 4, text: "Done.")
+        ])
+        let mixedStrings = try AgentChatView(state: mixedState, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewInspectorQuery.text)
+            .compactMap { try? $0.string() }
+        #expect(mixedStrings.contains("Thought for 3 s, read 1 file"))
+
+        let subSecondMixedHeader = AgentActivityRailSummary.compute(
+            entries: [
+                .thinking(id: 1, text: "quick", collapsed: true, durationMs: 450),
+                .toolCall(id: 2, name: "run_command", summary: "mix test", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Ran mix test", state: 6))
+            ],
+            toolEntries: [
+                .toolCall(id: 2, name: "run_command", summary: "mix test", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Ran mix test", state: 6))
+            ],
+            isWorking: false,
+            liveThinking: false,
+            runningTool: nil,
+            hasFailure: false,
+            hasStopped: false
+        )
+        #expect(subSecondMixedHeader.title == "Thought for <1 s, ran 1 command")
+        #expect(subSecondMixedHeader.trailing == "0.6 s")
+
+        let legacyMixedHeader = AgentActivityRailSummary.compute(
+            entries: [
+                .thinking(id: 1, text: "untimed", collapsed: true, durationMs: 0),
+                .toolCall(id: 2, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 40, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
+            ],
+            toolEntries: [
+                .toolCall(id: 2, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 40, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
+            ],
+            isWorking: false,
+            liveThinking: false,
+            runningTool: nil,
+            hasFailure: false,
+            hasStopped: false
+        )
+        #expect(legacyMixedHeader.title == "Read 1 file")
+        #expect(legacyMixedHeader.trailing == "0.1 s")
     }
 
     @Test("An approval card draws every line of a command: a long or many-line command makes the card taller, and is never cut")

@@ -38,6 +38,8 @@ defmodule MingaAgent.Session.Transcript do
 
   @typep pin_index :: :gb_trees.tree({non_neg_integer(), pos_integer()}, boolean())
 
+  @max_u32 0xFFFFFFFF
+
   @typedoc "Canonical transcript state owned by one Session process."
   @type t :: %__MODULE__{
           active: Active.t(),
@@ -53,7 +55,7 @@ defmodule MingaAgent.Session.Transcript do
           usage_revision: non_neg_integer(),
           timestamp_revision: non_neg_integer(),
           last_changed_at: DateTime.t(),
-          thinking_started_at: integer() | nil
+          active_thinking: {pos_integer(), integer()} | nil
         }
 
   @enforce_keys [
@@ -70,7 +72,7 @@ defmodule MingaAgent.Session.Transcript do
     :usage_revision,
     :timestamp_revision,
     :last_changed_at,
-    :thinking_started_at
+    :active_thinking
   ]
   defstruct @enforce_keys
 
@@ -102,7 +104,7 @@ defmodule MingaAgent.Session.Transcript do
       usage_revision: 0,
       timestamp_revision: 0,
       last_changed_at: changed_at,
-      thinking_started_at: nil
+      active_thinking: nil
     }
   end
 
@@ -348,27 +350,30 @@ defmodule MingaAgent.Session.Transcript do
     transcript = fold_live_thinking(transcript, first, now_ms)
     revision = transcript.revision + 1
 
-    {active, next_id, pin_changes, pin_revisions, last_message} =
+    {active, next_id, pin_changes, pin_revisions, last_id, last_message} =
       Enum.reduce(
         messages,
         {transcript.active, transcript.next_id, transcript.pin_changes, transcript.pin_revisions,
-         nil},
-        fn message, {active, id, pin_changes, pin_revisions, _last} ->
+         nil, nil},
+        fn message, {active, id, pin_changes, pin_revisions, _last_id, _last} ->
           active = Active.append(active, TranscriptEntry.new(id, message), revision)
 
           if MapSet.member?(transcript.pinned_ids, id) do
             pin_changes = :gb_trees.insert({revision, id}, true, pin_changes)
-            {active, id + 1, pin_changes, Map.put(pin_revisions, id, revision), message}
+            {active, id + 1, pin_changes, Map.put(pin_revisions, id, revision), id, message}
           else
-            {active, id + 1, pin_changes, pin_revisions, message}
+            {active, id + 1, pin_changes, pin_revisions, id, message}
           end
         end
       )
 
-    thinking_started_at =
+    active_thinking =
       case last_message do
-        {:thinking, _text, false, nil} -> transcript.thinking_started_at || now_ms
-        _other -> nil
+        {:thinking, _text, false, nil} ->
+          transcript.active_thinking || if(is_integer(now_ms), do: {last_id, now_ms}, else: nil)
+
+        _other ->
+          nil
       end
 
     %{
@@ -378,7 +383,7 @@ defmodule MingaAgent.Session.Transcript do
         revision: revision,
         pin_changes: pin_changes,
         pin_revisions: pin_revisions,
-        thinking_started_at: thinking_started_at
+        active_thinking: active_thinking
     }
   end
 
@@ -388,17 +393,15 @@ defmodule MingaAgent.Session.Transcript do
     do: transcript
 
   defp fold_live_thinking(transcript, _next, now_ms) do
-    folded =
-      case last_message(transcript) do
-        {:thinking, text, false, recorded} ->
-          duration = recorded || compute_duration(transcript.thinking_started_at, now_ms)
-          update_at(transcript, -1, fn _ -> {:thinking, text, true, duration} end)
+    transcript = finalize_active_thinking(transcript, now_ms)
 
-        _tail ->
-          transcript
-      end
+    case last_message(transcript) do
+      {:thinking, text, false, recorded} ->
+        update_at(transcript, -1, fn _ -> {:thinking, text, true, recorded} end)
 
-    %{folded | thinking_started_at: nil}
+      _tail ->
+        transcript
+    end
   end
 
   @doc "Replaces or appends the indexed streaming tail from a whole batch of chunks."
@@ -414,34 +417,69 @@ defmodule MingaAgent.Session.Transcript do
       transcript,
       kind,
       :erlang.iolist_to_binary(chunks),
-      last_message(transcript),
+      Active.at(transcript.active, -1),
       now_ms
     )
   end
 
-  defp stream_tail(transcript, :assistant, fragment, {:assistant, text}, _now_ms) do
+  defp stream_tail(transcript, :assistant, fragment, %Entry{message: {:assistant, text}}, _now_ms) do
     update_at(transcript, -1, fn _ -> Message.assistant(text <> fragment) end)
   end
 
-  defp stream_tail(transcript, :thinking, fragment, {:thinking, text, collapsed, nil}, now_ms) do
+  defp stream_tail(
+         transcript,
+         :thinking,
+         fragment,
+         %Entry{id: id, message: {:thinking, text, collapsed, nil}},
+         now_ms
+       ) do
     transcript
     |> update_at(-1, fn _ -> Message.thinking(text <> fragment, collapsed) end)
-    |> ensure_thinking_started_at(now_ms)
+    |> ensure_active_thinking(id, now_ms)
   end
 
   defp stream_tail(transcript, kind, fragment, _tail, now_ms),
     do: append(transcript, stream_message(kind, fragment), now_ms)
 
-  @spec ensure_thinking_started_at(t(), integer() | nil) :: t()
-  defp ensure_thinking_started_at(%__MODULE__{thinking_started_at: nil} = transcript, now_ms),
-    do: %{transcript | thinking_started_at: now_ms}
+  @spec ensure_active_thinking(t(), pos_integer(), integer() | nil) :: t()
+  defp ensure_active_thinking(
+         %__MODULE__{active_thinking: nil} = transcript,
+         entry_id,
+         now_ms
+       )
+       when is_integer(now_ms),
+       do: %{transcript | active_thinking: {entry_id, now_ms}}
 
-  defp ensure_thinking_started_at(%__MODULE__{} = transcript, _now_ms), do: transcript
+  defp ensure_active_thinking(%__MODULE__{} = transcript, _entry_id, _now_ms), do: transcript
+
+  @spec finalize_active_thinking(t(), integer() | nil) :: t()
+  defp finalize_active_thinking(%__MODULE__{active_thinking: nil} = transcript, _now_ms),
+    do: transcript
+
+  defp finalize_active_thinking(
+         %__MODULE__{active_thinking: {entry_id, started_at}} = transcript,
+         now_ms
+       ) do
+    duration = compute_duration(started_at, now_ms)
+
+    updated =
+      transcript.active
+      |> Active.id_ordinals(entry_id)
+      |> Enum.reduce(transcript, fn ordinal, acc ->
+        update_at(acc, ordinal, fn
+          {:thinking, text, _collapsed, nil} -> {:thinking, text, true, duration}
+          {:thinking, text, _collapsed, recorded} -> {:thinking, text, true, recorded}
+          other -> other
+        end)
+      end)
+
+    %{updated | active_thinking: nil}
+  end
 
   @spec compute_duration(integer() | nil, integer() | nil) :: pos_integer() | nil
   defp compute_duration(nil, _now_ms), do: nil
   defp compute_duration(_started_at, nil), do: nil
-  defp compute_duration(started_at, now_ms), do: max(now_ms - started_at, 1)
+  defp compute_duration(started_at, now_ms), do: min(max(now_ms - started_at, 1), @max_u32)
 
   @doc "Transforms every message while preserving entry identity and order."
   @spec transform_messages(t(), (Message.t() -> Message.t())) :: t()
@@ -670,16 +708,12 @@ defmodule MingaAgent.Session.Transcript do
   @spec collapse_thinking(t(), integer() | nil) :: t()
   def collapse_thinking(%__MODULE__{} = transcript, now_ms \\ nil)
       when is_integer(now_ms) or is_nil(now_ms) do
-    duration = compute_duration(transcript.thinking_started_at, now_ms)
-
-    next =
-      transform_messages(transcript, fn
-        {:thinking, text, false, nil} -> {:thinking, text, true, duration}
-        {:thinking, text, false, recorded} -> {:thinking, text, true, recorded}
-        other -> other
-      end)
-
-    %{next | thinking_started_at: nil}
+    transcript
+    |> finalize_active_thinking(now_ms)
+    |> transform_messages(fn
+      {:thinking, text, false, recorded} -> {:thinking, text, true, recorded}
+      other -> other
+    end)
   end
 
   @doc "Adds one turn's usage to the transcript aggregate."
@@ -845,7 +879,7 @@ defmodule MingaAgent.Session.Transcript do
         revision: revision,
         pin_changes: :gb_trees.empty(),
         pin_revisions: %{},
-        thinking_started_at: nil
+        active_thinking: nil
     }
   end
 

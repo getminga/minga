@@ -36,6 +36,7 @@ defmodule MingaAgent.SessionStore do
   @version 6
   @legacy_version 2
   @envelope_version 7
+  @max_u32 0xFFFFFFFF
 
   @type draft_revision :: non_neg_integer()
   @typep presentation :: {draft_revision(), DraftSnapshot.t() | nil}
@@ -1959,7 +1960,8 @@ defmodule MingaAgent.SessionStore do
     duration_ms = Map.get(message, "duration_ms")
 
     is_binary(text) and is_boolean(collapsed) and
-      (is_nil(duration_ms) or (is_integer(duration_ms) and duration_ms >= 0))
+      (is_nil(duration_ms) or
+         (is_integer(duration_ms) and duration_ms >= 0 and duration_ms <= @max_u32))
   end
 
   defp valid_snapshot_message?(%{"type" => "assistant", "text" => text}, _version)

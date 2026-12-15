@@ -1625,10 +1625,23 @@ defmodule MingaAgent.SessionStoreTest do
                {:thinking, "Untimed thought", true, nil}
              ] = loaded.messages
 
-      bad_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], -5)
-      bad_path = Path.join(SessionStore.sessions_dir(dir), "bad-thinking-duration.json")
-      File.write!(bad_path, JSON.encode!(Map.put(bad_payload, "id", "bad-thinking-duration")))
-      assert {:error, :invalid_session_record} = SessionStore.load("bad-thinking-duration", dir)
+      max_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], 4_294_967_295)
+      max_path = Path.join(SessionStore.sessions_dir(dir), "max-thinking-duration.json")
+      File.write!(max_path, JSON.encode!(Map.put(max_payload, "id", "max-thinking-duration")))
+      assert {:ok, max_loaded} = SessionStore.load("max-thinking-duration", dir)
+
+      assert [
+               {:thinking, "Quick thought", true, 4_294_967_295},
+               {:thinking, "Untimed thought", true, nil}
+             ] = max_loaded.messages
+
+      for {suffix, invalid_ms} <- [{"neg", -5}, {"overflow", 4_294_967_296}] do
+        bad_id = "bad-thinking-duration-#{suffix}"
+        bad_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], invalid_ms)
+        bad_path = Path.join(SessionStore.sessions_dir(dir), "#{bad_id}.json")
+        File.write!(bad_path, JSON.encode!(Map.put(bad_payload, "id", bad_id)))
+        assert {:error, :invalid_session_record} = SessionStore.load(bad_id, dir)
+      end
     end
 
     test "rejects malformed preview payloads defensively", %{tmp_dir: dir} do

@@ -127,6 +127,45 @@ defmodule MingaAgent.Session.TranscriptTest do
     assert [{:thinking, "still thinking", true, 4_500}] = Transcript.messages(recollapsed)
   end
 
+  test "collapse_thinking times only the entry owning the clock and still times a manually folded live thought" do
+    # Expand an untimed legacy thought, start a new live thought, then stop:
+    # only the new live thought receives the elapsed duration.
+    legacy_expanded =
+      Transcript.new([{:thinking, "legacy", true, nil}, {:user, "next"}], @now, make_ref())
+      |> Transcript.toggle_message_collapse(1)
+      |> Transcript.append_stream_tail(:thinking, "new live", 1_000)
+      |> Transcript.collapse_thinking(5_500)
+
+    assert [
+             {:thinking, "legacy", true, nil},
+             {:user, "next"},
+             {:thinking, "new live", true, 4_500}
+           ] = Transcript.messages(legacy_expanded)
+
+    # Fold the active live thought before Stop: it still receives the elapsed duration.
+    folded_before_stop =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "live", 1_000)
+      |> Transcript.toggle_message_collapse(1)
+      |> Transcript.collapse_thinking(5_500)
+
+    assert [{:thinking, "live", true, 4_500}] = Transcript.messages(folded_before_stop)
+
+    # Fold the live thought mid-stream, receive more chunks, then transition to assistant:
+    # the live entry still records its elapsed duration.
+    folded_mid_stream =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "part 1", 1_000)
+      |> Transcript.toggle_message_collapse(1)
+      |> Transcript.append_stream_tail(:thinking, " part 2", 2_000)
+      |> Transcript.append_stream_tail(:assistant, "answer", 4_200)
+
+    assert [
+             {:thinking, "part 1 part 2", true, 3_200},
+             {:assistant, "answer"}
+           ] = Transcript.messages(folded_mid_stream)
+  end
+
   test "message transforms preserve identity and advance revisions only when content changes" do
     tool_call = %ToolCall{id: "tool-1", name: "shell", status: :running, collapsed: true}
 
