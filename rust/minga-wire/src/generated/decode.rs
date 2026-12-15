@@ -1285,6 +1285,94 @@ fn read_array_u8_which_key_hint(cursor: &mut Cursor<'_>) -> Result<Vec<WhichKeyH
     Ok(items)
 }
 
+fn read_array_u16_gutter_authored_region_into(cursor: &mut Cursor<'_>, items: &mut Vec<GutterAuthoredRegion>) -> Result<(), ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 21 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    if count > usize::MAX - items.len() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_authored_region(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn read_array_u16_gutter_diagnostic_mark_into(cursor: &mut Cursor<'_>, items: &mut Vec<GutterDiagnosticMark>) -> Result<(), ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 5 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    if count > usize::MAX - items.len() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_diagnostic_mark(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn read_array_u16_gutter_entry_into(cursor: &mut Cursor<'_>, items: &mut Vec<GutterEntry>) -> Result<(), ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 10 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    if count > usize::MAX - items.len() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_entry(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn read_array_u16_gutter_review_mark_into(cursor: &mut Cursor<'_>, items: &mut Vec<GutterReviewMark>) -> Result<(), ErrorKind> {
+    let count = match cursor.read_u16() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 9 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    if count > usize::MAX - items.len() {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut index = 0;
+    while index < count {
+        match decode_gutter_review_mark(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
 /// Decodes one `ThinkingOption`.
 pub fn decode_thinking_option(cursor: &mut Cursor<'_>) -> Result<ThinkingOption, ErrorKind> {
     let f_level = match cursor.read_string16() {
@@ -5840,12 +5928,21 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
-        5 => match decode_gui_gutter_resident_overrides(&mut section) {
-            Ok(v) => message.resident_overrides = Some(v),
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
+        5 => match &mut message.resident_overrides {
+            Some(existing) => match read_array_u16_gutter_entry_into(&mut section, existing) {
+                Ok(()) => {}
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
+            None => match decode_gui_gutter_resident_overrides(&mut section) {
+                Ok(v) => message.resident_overrides = Some(v),
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
         },
         6 => match decode_gui_gutter_authorship(&mut section) {
             Ok(v) => message.authorship = Some(v),
@@ -5854,19 +5951,37 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
-        7 => match decode_gui_gutter_authorship_added(&mut section) {
-            Ok(v) => message.authorship_added = Some(v),
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
+        7 => match &mut message.authorship_added {
+            Some(existing) => match read_array_u16_gutter_authored_region_into(&mut section, existing) {
+                Ok(()) => {}
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
+            None => match decode_gui_gutter_authorship_added(&mut section) {
+                Ok(v) => message.authorship_added = Some(v),
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
         },
-        8 => match decode_gui_gutter_authorship_removed(&mut section) {
-            Ok(v) => message.authorship_removed = Some(v),
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
+        8 => match &mut message.authorship_removed {
+            Some(existing) => match read_array_u16_gutter_authored_region_into(&mut section, existing) {
+                Ok(()) => {}
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
+            None => match decode_gui_gutter_authorship_removed(&mut section) {
+                Ok(v) => message.authorship_removed = Some(v),
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
         },
         9 => match decode_gui_gutter_cursor_diagnostic(&mut section) {
             Ok(v) => message.cursor_diagnostic = Some(v),
@@ -5882,19 +5997,37 @@ fn decode_gui_gutter_section(cursor: &mut Cursor<'_>, message: &mut GuiGutter) -
                 return Err(e);
             }
         },
-        11 => match decode_gui_gutter_diagnostic_overview_marks(&mut section) {
-            Ok(v) => message.diagnostic_overview_marks = Some(v),
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
+        11 => match &mut message.diagnostic_overview_marks {
+            Some(existing) => match read_array_u16_gutter_diagnostic_mark_into(&mut section, existing) {
+                Ok(()) => {}
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
+            None => match decode_gui_gutter_diagnostic_overview_marks(&mut section) {
+                Ok(v) => message.diagnostic_overview_marks = Some(v),
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
         },
-        12 => match decode_gui_gutter_review_marks(&mut section) {
-            Ok(v) => message.review_marks = Some(v),
-            Err(e) => {
-                cursor.pos = section.pos;
-                return Err(e);
-            }
+        12 => match &mut message.review_marks {
+            Some(existing) => match read_array_u16_gutter_review_mark_into(&mut section, existing) {
+                Ok(()) => {}
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
+            None => match decode_gui_gutter_review_marks(&mut section) {
+                Ok(v) => message.review_marks = Some(v),
+                Err(e) => {
+                    cursor.pos = section.pos;
+                    return Err(e);
+                }
+            },
         },
         13 => match decode_gui_gutter_authorship_labels(&mut section) {
             Ok(v) => message.authorship_labels = Some(v),

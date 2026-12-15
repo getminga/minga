@@ -28,4 +28,6 @@ mod corpus_tests;
 #[cfg(test)]
 mod golden_tests;
 #[cfg(test)]
+mod gutter_tests;
+#[cfg(test)]
 mod test_support;

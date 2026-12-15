@@ -55,6 +55,72 @@ defmodule Minga.Mix.ProtocolGeneratorTest do
     end
   end
 
+  test "validate_sections!/1 allows repeatable only as a boolean and true only on counted_array" do
+    counted = %{
+      "opcode" => "fixture_command",
+      "id" => 1,
+      "name" => "items",
+      "layout" => "counted_array",
+      "count_type" => "u16",
+      "element" => "fixture_item"
+    }
+
+    inline = %{
+      "opcode" => "fixture_command",
+      "id" => 1,
+      "name" => "header",
+      "fields" => [%{"name" => "id", "type" => "u8"}]
+    }
+
+    custom = %{
+      "opcode" => "fixture_command",
+      "id" => 1,
+      "name" => "blob",
+      "layout" => "custom"
+    }
+
+    assert :ok =
+             ProtocolGenerator.validate_sections!(
+               section_schema(Map.put(counted, "repeatable", true))
+             )
+
+    assert :ok =
+             ProtocolGenerator.validate_sections!(
+               section_schema(Map.put(counted, "repeatable", false))
+             )
+
+    assert :ok =
+             ProtocolGenerator.validate_sections!(
+               section_schema(Map.put(inline, "repeatable", false))
+             )
+
+    for bad_section <- [Map.put(inline, "repeatable", true), Map.put(custom, "repeatable", true)] do
+      assert_raise Mix.Error, ~r/counted_array/, fn ->
+        ProtocolGenerator.validate_sections!(section_schema(bad_section))
+      end
+    end
+
+    for bad_value <- ["yes", 1, nil] do
+      assert_raise Mix.Error, ~r/boolean/, fn ->
+        ProtocolGenerator.validate_sections!(
+          section_schema(Map.put(counted, "repeatable", bad_value))
+        )
+      end
+    end
+  end
+
+  defp section_schema(section) do
+    %{
+      "opcodes" => [
+        %{"name" => "fixture_command", "value" => 1, "direction" => "beam_to_frontend"}
+      ],
+      "structures" => [
+        %{"name" => "fixture_item", "fields" => [%{"name" => "id", "type" => "u8"}]}
+      ],
+      "sections" => [section]
+    }
+  end
+
   defp consumer_schema(declaration) do
     opcode =
       Map.merge(
