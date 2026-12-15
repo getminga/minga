@@ -61,11 +61,11 @@ defmodule MingaEditor.Input.Scoped do
   # passes through to the Mode FSM, which gives ⌘ no meaning.
   def handle_key(%{workspace: %{keymap_scope: :editor}} = state, cp, mods) do
     cond do
-      Minga.Editing.owns_next_key?(state) ->
-        {:passthrough, state}
-
       Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
         resolve_editor_key(state, :cua, {cp, mods})
+
+      Minga.Editing.owns_next_key?(state) ->
+        {:passthrough, state}
 
       Bitwise.band(mods, @cmd) != 0 or (Bitwise.band(mods, @ctrl) != 0 and cp in [13, 127]) ->
         resolve_editor_key(state, :normal, {cp, mods})
@@ -247,9 +247,7 @@ defmodule MingaEditor.Input.Scoped do
            keymap_server: state.interaction.keymap_server
          ) do
       {:command, command} ->
-        if MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command),
-          do: {:handled, Commands.execute(state, command)},
-          else: {:handled, state}
+        dispatch_editor_command(state, vim_state, command)
 
       {:prefix, _node} ->
         {:handled, state}
@@ -258,6 +256,26 @@ defmodule MingaEditor.Input.Scoped do
         {:passthrough, state}
     end
   end
+
+  @spec dispatch_editor_command(EditorState.t(), :cua | :normal, atom()) ::
+          MingaEditor.Input.Handler.result()
+  defp dispatch_editor_command(state, vim_state, command) do
+    cond do
+      MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command) ->
+        state = clear_normal_pending(state, vim_state)
+        {:handled, Commands.execute(state, command)}
+
+      Minga.Editing.owns_next_key?(state) ->
+        {:passthrough, state}
+
+      true ->
+        {:handled, state}
+    end
+  end
+
+  @spec clear_normal_pending(EditorState.t(), :cua | :normal) :: EditorState.t()
+  defp clear_normal_pending(state, :normal), do: MingaEditor.KeyDispatch.cancel_pending(state)
+  defp clear_normal_pending(state, :cua), do: state
 
   @spec resolve_scope_key(
           EditorState.t(),

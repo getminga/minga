@@ -207,6 +207,69 @@ defmodule MingaEditor.Input.InFileReviewChordsTest do
       send_key_sync(ctx, @enter, @cmd)
       assert {:ok, _, {:minga, "task-1"}, 1} = Buffer.prepare_review(buf, {:cursor, 1})
     end
+
+    test "CUA search and command modes keep Ctrl+C interrupt working while ignoring review chords" do
+      {ctx, buf} =
+        editor_with_minga_edit("alpha\nbeta\ngamma", 1, 0, "BETA", 4,
+          editing_model: :cua,
+          rendering: :enabled
+        )
+
+      send_gui_action(ctx, {:execute_command, "which_key_open"})
+      send_gui_action(ctx, {:which_key_press, "SPC", ?s, 0})
+      send_gui_action(ctx, {:which_key_press, "SPC s", ?s, 0})
+      assert editor_mode(ctx) == :search
+
+      send_key_sync(ctx, @enter, @cmd)
+      send_key_sync(ctx, @enter, @ctrl)
+      assert editor_mode(ctx) == :search
+      assert {:ok, _, {:minga, "task-1"}, 1} = Buffer.prepare_review(buf, {:cursor, 1})
+
+      send_keys_sync(ctx, "al")
+      send_key_sync(ctx, @backspace, @cmd)
+      assert minibuffer(ctx) == "/a"
+      assert buffer_content(ctx) == "alpha\nBETA\ngamma"
+      assert {:ok, _, {:minga, "task-1"}, 1} = Buffer.prepare_review(buf, :latest)
+
+      send_key_sync(ctx, ?c, @ctrl)
+      assert editor_mode(ctx) == :normal
+      assert buffer_content(ctx) == "alpha\nBETA\ngamma"
+      assert {:ok, _, {:minga, "task-1"}, 1} = Buffer.prepare_review(buf, {:cursor, 1})
+
+      send_gui_action(ctx, {:execute_command, "which_key_open"})
+      send_gui_action(ctx, {:which_key_press, "SPC", ?s, 0})
+      send_gui_action(ctx, {:which_key_press, "SPC s", ?r, 0})
+      assert editor_mode(ctx) == :command
+      send_key_sync(ctx, @enter, @cmd)
+      send_key_sync(ctx, @enter, @ctrl)
+      send_key_sync(ctx, @backspace, @cmd)
+      assert editor_mode(ctx) == :command
+      assert minibuffer(ctx) == ":%s"
+      assert {:ok, _, {:minga, "task-1"}, 1} = Buffer.prepare_review(buf, {:cursor, 1})
+    end
+
+    test "Vim Normal pending find cancels on Cmd+Return and numeric count is disarmed when review chord runs" do
+      {ctx, buf} = editor_with_minga_edit("alpha\nbeta\ngamma\ndelta", 1, 0, "BETA", 4)
+
+      send_keys_sync(ctx, "f")
+      assert editor_state(ctx).workspace.editing.mode_state.pending == {:find, :f}
+      assert Minga.Editing.owns_next_key?(editor_state(ctx))
+
+      send_key_sync(ctx, @enter, @cmd)
+      assert editor_state(ctx).workspace.editing.mode_state.pending == nil
+      refute Minga.Editing.owns_next_key?(editor_state(ctx))
+      assert {:ok, _, {:minga, "task-1"}, 1} = Buffer.prepare_review(buf, {:cursor, 1})
+
+      send_keys_sync(ctx, "2")
+      assert editor_state(ctx).workspace.editing.mode_state.count == 2
+
+      send_key_sync(ctx, @enter, @cmd)
+      assert :empty = Buffer.prepare_review(buf, {:cursor, 1})
+      assert editor_state(ctx).workspace.editing.mode_state.count == nil
+
+      send_keys_sync(ctx, "j")
+      assert buffer_cursor(ctx) == {2, 0}
+    end
   end
 
   describe "focus isolation with agent split, composer, and drawers" do
