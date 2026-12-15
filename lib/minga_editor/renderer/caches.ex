@@ -126,6 +126,16 @@ defmodule MingaEditor.Renderer.Caches do
     }
   end
 
+  @doc "Clears adapter encoder caches for one window on targeted window recovery."
+  @spec invalidate_window(t(), non_neg_integer()) :: t()
+  def invalidate_window(%__MODULE__{} = caches, window_id)
+      when is_integer(window_id) and window_id >= 0 do
+    %{
+      caches
+      | adapter_gui_caches: GUICaches.invalidate_window(caches.adapter_gui_caches, window_id)
+    }
+  end
+
   @spec reset_frontend_state(t(), non_neg_integer()) :: t()
   def reset_frontend_state(%__MODULE__{} = caches, recovery_generation)
       when is_integer(recovery_generation) and recovery_generation >= 0 do

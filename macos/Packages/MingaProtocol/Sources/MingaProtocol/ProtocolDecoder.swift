@@ -120,7 +120,7 @@ public enum RenderCommand: Sendable {
     case presentationTarget(PresentationTarget)
     /// Out-of-band registration for one authenticated local operation.
     case presentationOperation(PresentationOperation)
-    /// Out-of-band handshake probe sent when the BEAM connects over surviving pipes; handled as a wire-only decode before activation.
+    /// Out-of-band handshake probe sent when the BEAM connects over surviving pipes; frontend resets state and answers with epoch-tagged `ready`.
     case resetProbe(epoch: UInt32)
     case setCursorShape(CursorShape)
     case setTitle(String)

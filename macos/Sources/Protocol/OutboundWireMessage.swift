@@ -10,8 +10,14 @@ extension OutboundAction {
     /// The descriptor the Rust encoder builds this action's message from.
     package nonisolated var wireMessage: MingaOutboundMessage {
         switch self {
-        case .ready(let cols, let rows, let textInset):
-            return MingaOutboundMessage(opcode: OP_READY, u8s: [textInset], flags: [true], u16s: [cols, rows])
+        case .ready(let cols, let rows, let textInset, let connEpoch):
+            return MingaOutboundMessage(
+                opcode: OP_READY,
+                u8s: [textInset],
+                flags: [true, connEpoch != nil],
+                u16s: [cols, rows],
+                u32s: connEpoch.map { [$0] } ?? []
+            )
         case .keyPress(let codepoint, let modifiers, let sequence, let composerOffer):
             return MingaOutboundMessage(opcode: OP_KEY_PRESS, u8s: [modifiers], u32s: [codepoint, sequence], u64s: [composerOffer])
         case .resize(let cols, let rows, let textInset):

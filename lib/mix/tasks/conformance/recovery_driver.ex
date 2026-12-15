@@ -42,6 +42,13 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
         end
       )
 
+    epoch =
+      receive do
+        {^capture, :batch, <<0x63, probe_epoch::32>>} -> probe_epoch
+      after
+        5_000 -> raise "Manager did not emit reset_probe on connected start"
+      end
+
     port = :sys.get_state(manager).port
     cols = Keyword.get(opts, :cols, 80)
     rows = Keyword.get(opts, :rows, 24)
@@ -50,7 +57,9 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
 
     send(
       manager,
-      {port, {:data, <<3, cols::16, rows::16, 1, 7, capabilities::binary, version::16>>}}
+      {port,
+       {:data,
+        <<3, cols::16, rows::16, 1, 7, capabilities::binary, version::16, 0::8, epoch::32>>}}
     )
 
     true = Manager.ready?(manager)
@@ -229,6 +238,15 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
   end
 
   def status(driver, {:frame_rejected, generation, seq, base, reason, disposition} = status) do
+    send(
+      driver.manager,
+      {driver.port,
+       {:data,
+        <<0x0B, generation::32, seq::32, base::32, reason_code(reason)::8,
+          disposition_code(disposition)::8>>}}
+    )
+
+    _ = Manager.output_pressure(driver.manager)
     Server.frame_status(driver.renderer, status)
 
     %{
@@ -243,6 +261,12 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
   end
 
   def status(driver, {:window_ref_miss, generation, seq, base, window_id} = status) do
+    send(
+      driver.manager,
+      {driver.port, {:data, <<0x0C, generation::32, seq::32, base::32, window_id::16>>}}
+    )
+
+    _ = Manager.output_pressure(driver.manager)
     Server.frame_status(driver.renderer, status)
 
     %{
@@ -269,6 +293,16 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
   @spec timeout(t(), map()) :: map()
   def timeout(driver, frame) do
     result = frame["expect"]["transaction_result"]
+    last_applied = Manager.output_pressure(driver.manager).last_applied_frame_seq
+
+    send(
+      driver.manager,
+      {driver.port,
+       {:data,
+        <<0x0B, result["generation"]::32, result["frame_seq"]::32, last_applied::32, 4::8, 1::8>>}}
+    )
+
+    _ = Manager.output_pressure(driver.manager)
     send(driver.renderer, {:frame_ack_timeout, result["generation"], result["frame_seq"]})
 
     %{

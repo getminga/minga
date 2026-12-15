@@ -173,8 +173,15 @@ struct OutboundWireMessageTests {
         return payload
     }
 
+    private static var macOSReadyWithEpoch: Data {
+        var payload = macOSReady
+        payload.append(contentsOf: [0x01, 0x02, 0x03, 0x04])
+        return payload
+    }
+
     private static let rows: [(OutboundAction, Expected)] = [
         (.ready(cols: 120, rows: 40, textInset: 3), .payload(macOSReady)),
+        (.ready(cols: 120, rows: 40, textInset: 3, connEpoch: 0x0102_0304), .payload(macOSReadyWithEpoch)),
         (.keyPress(codepoint: 13, modifiers: 0, sequence: 7, composerOffer: maxU64), .fixture("key_press.with_offer")),
         (.resize(cols: 120, rows: 40, textInset: 3), .fixture("resize.text_inset")),
         (.frontendForeground(true), .fixture("frontend_foreground.foreground")),

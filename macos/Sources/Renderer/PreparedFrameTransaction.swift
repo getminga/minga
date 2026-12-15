@@ -690,8 +690,8 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .chrome
             )
 
-        case .beginFrame, .commitFrame, .presentationOperation, .applicationQuitResponse,
-             .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult, .resetProbe:
+        case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .applicationQuitResponse,
+             .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
             break
         }
     }

@@ -4841,6 +4841,76 @@ struct CommandDispatcherStagingTests {
         )])
     }
 
+    @Test("reset_probe resets transaction authority while preserving live rows, theme, and chrome until replacement publishes")
+    @MainActor func resetProbePreservesLivePresentationAndEmitsEpoch() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        var probedEpochs: [UInt32] = []
+        var results: [FrameTransactionResult] = []
+        dispatcher.onResetProbe = { probedEpochs.append($0) }
+        dispatcher.onTransactionResult = { results.append($0) }
+        let missingTheme = GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue
+        let baseMismatch = GeneratedProtocol.FrameRejectionReason.baseSequenceMismatch.rawValue
+        let retryable = GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, generation: 4, [.guiWindowContent(data: try windowContent(windowId: 1))]),
+            to: dispatcher
+        )
+        let originalSnapshot = dispatcher.committedEditorSnapshot
+        let originalWindows = gui.windowContents
+        let originalBg = gui.themeColors.editorBg
+
+        // An open transaction is discarded and the core resets admission identity on reset_probe,
+        // while keeping the last committed rows, theme, and window chrome intact.
+        harness.send([
+            .beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 4),
+            .resetProbe(epoch: 77),
+        ], to: dispatcher)
+
+        #expect(probedEpochs == [77])
+        #expect(dispatcher.openFrameSeq == nil)
+        #expect(dispatcher.lastCommittedFrameSeq == 0)
+        #expect(dispatcher.lastCommittedGeneration == 0)
+        #expect(dispatcher.committedEditorSnapshot != nil)
+        #expect(originalSnapshot != nil)
+        #expect(gui.windowContents[1] != nil)
+        #expect(gui.windowContents.keys == originalWindows.keys)
+        #expect(gui.themeColors.editorBg == originalBg)
+
+        // A stale delta before replacement publishes is rejected with base 0 and preserves live chrome.
+        harness.send(CoreFrameHarness.delta(frameSeq: 1, base: 1, generation: 1), to: dispatcher)
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
+            reason: baseMismatch, disposition: retryable
+        ))
+        #expect(gui.windowContents[1] != nil)
+
+        // A rejected replacement keyframe still preserves the live committed presentation.
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
+            .commitFrame(frameSeq: 1, seq: 0),
+        ], to: dispatcher)
+        #expect(dispatcher.lastCommittedFrameSeq == 0)
+        #expect(gui.windowContents[1] != nil)
+        #expect(gui.themeColors.editorBg == originalBg)
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
+            reason: missingTheme, disposition: retryable
+        ))
+
+        // Valid replacement keyframe from generation 1, seq 2 publishes cleanly.
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 2, generation: 1, [.guiWindowContent(data: try windowContent(windowId: 2))]),
+            to: dispatcher
+        )
+        #expect(dispatcher.lastCommittedGeneration == 1)
+        #expect(dispatcher.lastCommittedFrameSeq == 2)
+        #expect(gui.windowContents[1] == nil)
+        #expect(gui.windowContents[2] != nil)
+    }
+
     @Test("incomplete, resource-rejected, and superseded frames replay no effects")
     @MainActor func nonPublishedFramesReplayNoEffects() throws {
         var effectCount = 0

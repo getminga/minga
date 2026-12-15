@@ -1625,6 +1625,41 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
+  def handle_info(
+        {:minga_input, {:frame_port_admitted, generation, seq}},
+        %{render: %{renderer: renderer}} = state
+      )
+      when is_pid(renderer) do
+    MingaEditor.Renderer.Server.frame_port_admitted(renderer, generation, seq)
+    {:noreply, state}
+  end
+
+  def handle_info({:minga_input, {:frame_port_admitted, _generation, _seq}}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info(
+        {:minga_input, {:frame_write_expired, failed_generation, failed_seq}},
+        %{render: %{renderer: renderer}, frontend: %{backend: backend}} = state
+      )
+      when is_pid(renderer) and backend != :headless do
+    MingaEditor.Renderer.Server.expire_unwritten_frame(renderer, failed_generation, failed_seq)
+    {:noreply, state}
+  end
+
+  def handle_info({:minga_input, {:frame_write_expired, _generation, _seq}}, state) do
+    new_state = %{
+      state
+      | render:
+          MingaEditor.State.Render.accept_correlation(
+            state.render,
+            MingaEditor.State.RenderCorrelation.request_keyframe(state.render.render_correlation)
+          )
+    }
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
