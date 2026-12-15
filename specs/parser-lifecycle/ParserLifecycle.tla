@@ -1,30 +1,34 @@
 -------------------------- MODULE ParserLifecycle --------------------------
-\* Lifecycle, incremental parsing, budget isolation, crash recovery, and Port barrier protocol between the BEAM parser worker (`Minga.Parser.Worker`) and the `minga-parser` Port process (`zig/src/parser_main.zig`, target Rust `minga-parser`).
+\* Lifecycle, incremental parsing, budget isolation, crash recovery, and Port barrier protocol between the BEAM worker and the Rust `minga-parser` process.
 \*
 \* The BEAM worker (`Worker`, `ParseSync`, `BufferLifecycle`, `RequestHandler`, `InFlight`, `PortLifecycle`, `EventRouter`) owns buffer registrations, generation identity, global parse admission, sequence-fenced requests, and crash/restart recovery. The `minga-parser` Port owns per-buffer source mirrors, tree-sitter parse trees, dynamic grammar state, budget enforcement, and FIFO execution of command frames followed by `query_language_at(0xFFFFFFFF, barrier_id)` barrier frames.
 \*
 \* Channels: `toParser` is the Port stdin pipe (command frames and barrier frames written by `PortLifecycle.write_unit/5`), `fromParser` is the Port stdout pipe (parse results, `budget_exceeded`, `request_reparse`, `grammar_loaded`, `request_result`, and `language_at_response` barriers), and `toBuffer[b]` is the per-buffer Erlang mailbox delivery channel from `Buffer.deliver_syntax/2`.
 \*
-\* Action to code map (BEAM paths under `lib/minga/`, current Zig under `zig/src/parser_main.zig`, and target Rust `minga-parser` daemon responsibilities):
-\* | Action | BEAM (`lib/minga/`) | Current Zig & Target Rust `minga-parser` |
+\* `seq` is ChangeLog's monotonically increasing text identity, including after undo, redo and restore. `ver` is a Port-local parse attempt, not the undoable document version; retries can parse the same sequence under another attempt. Sequence, base and query provenance on model messages annotate the BEAM ledger/FIFO, not the byte layout. The Port's live runtime (`port.rs`) and pure transition model (`state.rs`) must agree on usable trees and exact bases.
+\*
+\* Action to code map (BEAM paths under `lib/minga/`; Rust paths under `rust/`):
+\* | Action | BEAM (`lib/minga/`) | Rust |
 \* |---|---|---|
-\* | OpenOrRegisterBuffer | `parser/worker.ex` `handle_call({:register_buffer_correlated, ...})`; `parser/buffer_lifecycle.ex` `register/5`, `finish_registration/4`; `parser/buffer_registry.ex` `register/5`; `parser/parse_sync.ex` `pump/3` | Current Zig: `handleCloseBuffer` (`close_buffer(old_id)` on `{:replaced, old_id}`); Target Rust: remove `old_id` from `BufferMap` and drop its `SourceMirror` + `TSTree` when replaced |
-\* | BufferEdit | `buffer/process.ex` edit mutations bumping `ChangeLog` sequence and broadcasting `:buffer_changed`; `parser/worker.ex` `handle_info({:minga_event, :buffer_changed, ...})`; `parser/parse_sync.ex` `mark_dirty/4`, `pump/3` | Not on Port directly; advances editor ground-truth sequence and queues pumpable buffers without re-enabling `:syntax_off` buffers |
-\* | BufferSnapshotReply | `buffer/process.ex` `request_sync_snapshot/4`; `parser/worker.ex` `handle_info({:buffer_sync_snapshot, ...})`; `parser/parse_sync.ex` `handle_snapshot/3`, `apply_snapshot/5`, `snapshot_commands/4` | Receives `set_language` + queries + `parse_buffer` (`forceFull`) or `edit_buffer` (incremental) followed by `query_language_at(0xFFFFFFFF, barrier_id)` |
-\* | CloseOrEvictBuffer | `parser/worker.ex` `handle_call(:unregister_buffer, ...)`, `handle_call(:evict_inactive, ...)`, `handle_info({:DOWN, ...})`; `parser/buffer_lifecycle.ex` `unregister/4`, `evict_inactive/5`; `parser/port_lifecycle.ex` `close_buffer/3` | Current Zig: `handleCloseBuffer`; Target Rust: `close_buffer(buffer_id)` removes buffer entry and frees source mirror, outer tree, and injection layers |
-\* | WorkerConfigureGrammar | `parser/worker.ex` `load_grammar/3`, `configure_dynamic_grammar/4`, `handle_cast({:send_setup, ...})`; `parser/port_lifecycle.ex` `write_unit/5` | Current Zig: `handleCommand` `.load_grammar` / `.set_language(0, ...)`; Target Rust: register dynamic grammar / default language and reply `grammar_loaded` |
-\* | EnqueueRequest | `parser/worker.ex` `request_*` -> `enqueue_request/5`; `parser/request_handler.ex` `enqueue/7`, `defer/6`, `satisfy_fence/4` | Not on Port yet; request waits on sequence fence until `BufferRegistration.synchronized?/2` holds |
-\* | FlushReadyRequests | `parser/request_handler.ex` `flush_buffer/6`, `flush_ready/6`, `emit_request/5`; `parser/budgets.ex` `limit/2` | Receives `set_budget` + `request_*` + `query_language_at` barrier once buffer tree reflects `required_sequence` |
-\* | ParserHandleSetup | `parser/event_router.ex` `route/5` (`:grammar_loaded`) | Current Zig: `handleCommand` `.load_grammar`; Target Rust: load shared grammar into `Highlighter`, emit `grammar_loaded` |
-\* | CrashOnBadGrammar | `parser/worker.ex` `handle_info({port, {:exit_status, _}})`, `handle_parser_failure/2`, `contain/3` (`{:setup, key}` / `{:replay, key}`) | Current Zig / Target Rust: grammar load crash exits OS process; BEAM drops crashing grammar from `setup` and schedules restart |
-\* | ParserParseComplete | `parser/event_router.ex` `route/5` (`:highlight_line_spans`, `:parse_complete`) | Current Zig: `handleCommand` `.parse_buffer`, `handleEditBuffer`, `sendParseResults`, `sendParseComplete`; Target Rust: full or incremental parse within budget, emit `highlight_line_spans` + `parse_complete` |
-\* | ParserParseBudgetExceeded | `parser/budgets.ex`; `parser/event_router.ex` `exceed_budget/6` (`:parse`) | Current Zig: `stopParse`, `sendBudgetExceeded`; Target Rust: abort parse on `BudgetExceeded`, discard that buffer's trees, emit `budget_exceeded(:parse, id, version)` while keeping process and other buffers alive |
-\* | ParserStaleEdit | `parser/event_router.ex` `route/5` (`:request_reparse`); `parser/parse_sync.ex` `force_parse/3` | Current Zig: `handleEditBuffer` (`error.StaleEdit`), `discardTrees`, `encodeRequestReparse`; Target Rust: detect out-of-sync byte range in `apply_edits`, drop that buffer's trees/source, emit `request_reparse(buffer_id)` |
-\* | ParserHandleCloseBuffer | `parser/port_lifecycle.ex` `close_buffer/3` | Current Zig: `handleCloseBuffer`; Target Rust: remove `buffer_id` from `BufferMap`, freeing trees and source |
-\* | ParserHandleRequest | `parser/event_router.ex` `route/5` (`*_result`, `:budget_exceeded` `:request`) | Current Zig: `handleCommand` `.request_*`; Target Rust: query buffer's active tree (or emit `budget_exceeded(:request, ...)`), never disabling buffer syntax |
-\* | ParserHandleBarrier | `parser/in_flight.ex` `barrier_command/1`, `answer/2`; `parser/parse_sync.ex` `complete_unit/3` | Current Zig: `handleCommand` `.query_language_at`; Target Rust: answer `0xFFFFFFFF` barrier with `language_at_response(barrier_id, null)` after preceding frame commands |
+\* | OpenOrRegisterBuffer | `parser/worker.ex` `handle_call({:register_buffer_correlated, ...})`; `parser/buffer_lifecycle.ex` `register/5`, `finish_registration/4`; `parser/buffer_registry.ex` `register/5`; `parser/parse_sync.ex` `pump/3` | Drop the old source and trees on config replacement |
+\* | BufferEdit | `buffer/process.ex` mutations and `:buffer_changed`; `buffer/change_log.ex`; `parser/parse_sync.ex` `mark_dirty/4`, `pump/3` | Not a Port command |
+\* | BufferSnapshotReply | `buffer/process.ex` `request_sync_snapshot/4`; `parser/parse_sync.ex` `handle_snapshot/3`, `apply_snapshot/5`, `snapshot_commands/4` | Receives `set_language` + queries + `parse_buffer` (full) or `edit_buffer` (incremental) followed by a barrier |
+\* | CloseOrEvictBuffer | `parser/worker.ex` `handle_call(:unregister_buffer, ...)`, `handle_call(:evict_inactive, ...)`, `handle_info({:DOWN, ...})`; `parser/buffer_lifecycle.ex` `unregister/4`, `evict_inactive/5`; `parser/port_lifecycle.ex` `close_buffer/3` | Close drops source and trees |
+\* | WorkerConfigureGrammar | `parser/worker.ex` `load_grammar/3`, `configure_dynamic_grammar/4`, `handle_cast({:send_setup, ...})`; `parser/port_lifecycle.ex` `write_unit/5` | Register grammar/default language |
+\* | EnqueueRequest | `parser/worker.ex` `request_*`; `parser/request_handler.ex` `enqueue/7`, `defer/6`, `handle_snapshot/3` | Not on Port yet |
+\* | FlushReadyRequests | `parser/request_handler.ex` `flush_ready/6`, `emit_request/5`; `parser/request_state.ex`; `parser/buffer_registration.ex` `synchronized?/2` | Send only for exact synchronized sequence; a superseded request ends unavailable |
+\* | ParserHandleSetup | `parser/event_router.ex` `route/5` (`:grammar_loaded`) | `minga-parser/src/port.rs` `dispatch_command` (`LoadGrammar`) |
+\* | CrashOnBadGrammar | `parser/worker.ex` `handle_parser_failure/2`, `contain/3` | The worker removes the crashing grammar and schedules restart |
+\* | ParserParseComplete, ParserParseUnavailable | `parser/event_router.ex` `route/5`; `parser/parse_sync.ex` `complete_unit/3` | `minga-parser/src/port.rs` `handle_parse_buffer`, `handle_edit_buffer`; `minga-parser-core/src/state.rs` handlers of the same name. A parse without a usable tree must not establish a base; the barrier can trigger full repair |
+\* | ParserParseBudgetExceeded | `parser/budgets.ex`; `parser/event_router.ex` `exceed_budget/6` (`:parse`) | `minga-parser/src/port.rs` `stop_parse`; clear the tree but leave the Port alive |
+\* | ParserStaleEdit | `parser/event_router.ex` `route/5` (`:request_reparse`); `parser/parse_sync.ex` `force_parse/3` | `minga-parser/src/port.rs` and `minga-parser-core/src/state.rs` `handle_edit_buffer`; reject absent/wrong bases and invalid ranges, request full content |
+\* | ParserHandleCloseBuffer | `parser/port_lifecycle.ex` `close_buffer/3` | `minga-parser/src/port.rs` `dispatch_command` (`CloseBuffer`) |
+\* | ParserHandleRequest | `parser/event_router.ex` `route/5`; `parser/protocol.ex` `decode_event/1` | `minga-parser/src/port.rs` `run_packet`, `dispatch_command` (`RequestIndent` and other queries); `minga-parser-core/src/state.rs` `capture_fence`, `check_response_fence` |
+\* | ProbeUnusableIndent | Model-only caller exercising the raw Port boundary without worker admission | `minga-parser/src/port.rs` `run_packet` (`RequestIndent` after tree invalidation) |
+\* | WorkerTimeoutRequest | `parser/request_handler.ex` `timeout/2` | No response when an indent frame cannot be correlated; the Editor's own timeout is in `ParserKeyOrder.tla` |
+\* | ParserHandleBarrier | `parser/in_flight.ex` `barrier_command/1`, `answer/2`; `parser/parse_sync.ex` `complete_unit/3` | `minga-parser/src/port.rs` `dispatch_command` (`QueryLanguageAt`, `0xFFFFFFFF`) |
 \* | WorkerRecvFromPort | `parser/worker.ex` `handle_info({port, {:data, data}})`; `parser/event_router.ex` `route/5`, `deliver_registered/4`, `complete_parse/5`, `exceed_budget/6`, `complete_unit_or_broadcast/5`; `parser/parse_sync.ex` `complete_parse/4`, `exceed_parse_budget/3`, `report_stop/1`, `complete_unit/3`, `hold_in_place/4` | Consumes FIFO responses from parser stdout and routes syntax results or budget/barrier/reparse events |
-\* | RandomParserFailure | `parser/worker.ex` `handle_info({port, {:exit_status, _}})`, `handle_info({:EXIT, port, _})`, `handle_info({:parser_stalled, _})`, `handle_parser_failure/2`, `contain/3`; `parser/parse_sync.ex` `port_lost/1`, `hold/2`; `parser/port_lifecycle.ex` `kill/3`, `close/1`, `reset_units/1`, `fail_pending/2` | Current Zig / Target Rust: unexpected OS exit, signal, or hang requiring OS kill; worker isolates culprit (`:parse` -> `:syntax_off`, `:setup` -> removed) and schedules restart |
+\* | RandomParserFailure | `parser/worker.ex` `handle_info({port, {:exit_status, _}})`, `handle_info({:EXIT, port, _})`, `handle_info({:parser_stalled, _})`, `handle_parser_failure/2`, `contain/3`; `parser/parse_sync.ex` `port_lost/1`, `hold/2`; `parser/port_lifecycle.ex` `kill/3`, `close/1`, `reset_units/1`, `fail_pending/2` | Unexpected OS exit or stall; worker isolates culprit and schedules restart |
 \* | WorkerScheduledRestart | `parser/worker.ex` `handle_info(:restart_parser, _)`, `handle_scheduled_restart/1`, `finish_restart/1`; `parser/port_lifecycle.ex` `attempt_restart/3`; `parser/parse_sync.ex` `restart_pumps/2` | Spawns fresh `minga-parser` OS process, replays surviving `setup` grammars first, notifies buffers `:parser_restarted`, re-enqueues only open syntax-enabled buffers, sends `:unavailable` to `:syntax_off` buffers |
 \* | WorkerManualRestart | `parser/worker.ex` `handle_call(:restart, _)`, `handle_manual_restart/1`, `finish_restart/1`; `parser/parse_sync.ex` `turn_syntax_on/1`; `parser/port_lifecycle.ex` `manual_restart/2` | Stops old `minga-parser` if open, spawns fresh process, turns `:syntax_off` buffers back on, replays `setup`, and re-parses all open registered buffers |
 \* | BufferRecvSyntax | `buffer/process.ex` `handle_info({:deliver_syntax, _})`, `receive_syntax/2`, `next_syntax/2`; `buffer/syntax.ex` `for_registration/1`, `accept_result/4`, `accept_completion/2`, `clear_syntax/2`, `reset_parser_version/1` | Buffer process validates `(generation, version, sequence)` monotonicity and publishes accepted highlights/completion |
@@ -39,7 +43,7 @@ CONSTANTS
     MaxRegs,                  \* Maximum open/register/re-register operations
     MaxCrashes,               \* Maximum non-grammar-load parser crashes or stalls
     MaxBudgetStops,           \* Maximum budget_exceeded faults (parse or request)
-    MaxStaleEdits,            \* Maximum StaleEdit desync faults on edit_buffer
+    MaxStaleEdits,            \* Shared bound on invalid edit ranges and parses that leave no usable tree
     MaxManualRestarts,        \* Maximum manual :parser-restart calls
     MaxRequests,              \* Maximum sequence-fenced synchronous requests
     MaxCloses,                \* Maximum buffer close/eviction operations
@@ -62,6 +66,15 @@ OneGrammar == <<"g1">>
 TwoGrammars == <<"g1", "g2">>
 
 GrammarSet == {Grammars[i] : i \in 1..Len(Grammars)}
+
+ExactRequestSequence == TRUE
+ThroughSequenceIsEnough == FALSE \* Historical >= admission, for the wrong-sequence witness.
+CompleteWithoutTree == FALSE
+AcknowledgeEmptyParse == TRUE \* Historical failed-activation / failed-parse completion.
+RequestFrames == {"valid"}
+IndentRequestFrames == {"valid", "unavailable", "malformed_with_id", "malformed_without_id"}
+ProbeUnusableTree == FALSE
+ProbeEnabled == TRUE
 
 VARIABLES
     \* Editor / buffer processes (`Buffer.Process` + `Buffer.Syntax`)
@@ -94,7 +107,7 @@ VARIABLES
     fromParser,         \* Seq(event)
 
     \* Running `minga-parser` OS process state
-    parserBuffers,      \* Function mapping active parser buffer IDs to [has, sourceSeq, hasTree]
+    parserBuffers,      \* Function mapping parser buffer IDs to their installed attempt and revision
     parserGrammars,     \* SUBSET GrammarSet
     parserWedgedBudget, \* BOOLEAN (bug mode: sticky budget drops barrier after budget_exceeded)
 
@@ -107,7 +120,8 @@ VARIABLES
     budgetCausedRestart,       \* BOOLEAN
     disabledReplayedOnRestart, \* BOOLEAN
     closedReplayedAfterClose,  \* BOOLEAN
-    closedIds                  \* SUBSET Nat (parser buffer IDs whose close_buffer was emitted or closed on restart)
+    closedIds,                \* SUBSET Nat (parser buffer IDs whose close_buffer was emitted or closed on restart)
+    uncorrelatableRequests    \* Request IDs whose input frame was missing its complete ID
 
 bufferVars  == <<bufOpen, bufSeq, bufConfig, bufSyntax, toBuffer>>
 workerVars  == <<portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
@@ -116,8 +130,9 @@ workerVars  == <<portAlive, portRestartPending, portEpoch, workerSetup, triedGra
 channelVars == <<toParser, fromParser>>
 parserVars  == <<parserBuffers, parserGrammars, parserWedgedBudget>>
 boundVars   == <<regOps, edits, crashes, budgetStops, staleEdits, manualRestarts, reqCount, closeOps>>
-ghostVars   == <<staleAccepted, otherDisabledOnBudget, budgetCausedRestart,
+otherGhosts == <<staleAccepted, otherDisabledOnBudget, budgetCausedRestart,
                  disabledReplayedOnRestart, closedReplayedAfterClose, closedIds>>
+ghostVars   == <<otherGhosts, uncorrelatableRequests>>
 vars        == <<bufferVars, workerVars, channelVars, parserVars, boundVars, ghostVars>>
 
 -----------------------------------------------------------------------------
@@ -127,7 +142,16 @@ NoReg == [present |-> FALSE]
 
 EmptySyntax == [status |-> "none", gen |-> 0, epoch |-> 0, ver |-> 0, seq |-> 0, settled |-> FALSE]
 
-EmptyParserBuf == [has |-> FALSE, sourceSeq |-> 0, hasTree |-> FALSE]
+EmptyParserBuf == [sourceSeq |-> 0, ver |-> 0, hasTree |-> FALSE]
+
+ExactEditBase(msg, slot) ==
+    /\ slot.hasTree
+    /\ msg.baseSeq = slot.sourceSeq
+    /\ msg.seq > msg.baseSeq
+
+AdmitsParse(msg, slot) ==
+    IF msg.kind = "edits" THEN ExactEditBase(msg, slot)
+    ELSE msg.seq >= slot.sourceSeq
 
 MaxBufIds == MaxRegs + 1
 
@@ -290,6 +314,7 @@ Init ==
     /\ disabledReplayedOnRestart = FALSE
     /\ closedReplayedAfterClose = FALSE
     /\ closedIds = {}
+    /\ uncorrelatableRequests = {}
 
 -----------------------------------------------------------------------------
 (* Buffer & Worker actions *)
@@ -360,8 +385,10 @@ OpenOrRegisterBuffer(b, cfg) ==
                    nextParseVer, nextReqId, fromParser, parserBuffers, parserGrammars, parserWedgedBudget,
                    edits, crashes, budgetStops, staleEdits, manualRestarts, reqCount, closeOps,
                    staleAccepted, otherDisabledOnBudget, budgetCausedRestart,
-                   disabledReplayedOnRestart, closedReplayedAfterClose>>
+                   disabledReplayedOnRestart, closedReplayedAfterClose, uncorrelatableRequests>>
 
+\* Edits, undo, redo and restore all advance ChangeLog; document version is
+\* deliberately absent. A reset or a compacted log can require a full snapshot.
 BufferEdit(b) ==
     /\ bufOpen[b]
     /\ edits < MaxEdits
@@ -405,14 +432,15 @@ BufferSnapshotReply(b) ==
                        /\ schedQueue' = rel.queue
                        /\ schedActive' = rel.active
                        /\ UNCHANGED <<nextParseVer, toParser, inFlight, nextBarrierId>>
-               ELSE \* Write parse_buffer (full) or edit_buffer (incremental) + barrier
-                    LET kind  == IF r.forceFull THEN "full" ELSE "edits"
-                        ver   == nextParseVer + 1
+               ELSE \* The ChangeLog may no longer retain deltas from syncedSeq.
+                    \E kind \in (IF r.forceFull THEN {"full"} ELSE {"full", "edits"}) :
+                    LET ver   == nextParseVer + 1
                         rNext == [r EXCEPT !.phase = "parsing",
                                            !.parseVer = ver,
                                            !.parseSeq = curSeq,
                                            !.forceFull = (r.forceFull /\ kind # "full")]
-                        cmd   == [t |-> "parse", kind |-> kind, bufId |-> r.id, ver |-> ver, seq |-> curSeq]
+                        cmd   == [t |-> "parse", kind |-> kind, bufId |-> r.id, ver |-> ver, seq |-> curSeq,
+                                  baseSeq |-> r.syncedSeq]
                         bar   == [t |-> "barrier", bid |-> nextBarrierId]
                         unit  == [bid |-> nextBarrierId,
                                   owner |-> [kind |-> "parse", buf |-> b, gen |-> r.gen, ver |-> ver, seq |-> curSeq],
@@ -452,7 +480,8 @@ CloseOrEvictBuffer(b) ==
                    workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer, nextReqId,
                    fromParser, parserVars, regOps, edits, crashes, budgetStops, staleEdits,
                    manualRestarts, reqCount, staleAccepted, otherDisabledOnBudget,
-                   budgetCausedRestart, disabledReplayedOnRestart, closedReplayedAfterClose>>
+                   budgetCausedRestart, disabledReplayedOnRestart, closedReplayedAfterClose,
+                   uncorrelatableRequests>>
 
 WorkerConfigureGrammar(g) ==
     /\ g \in GrammarSet
@@ -488,6 +517,19 @@ EnqueueRequest(b) ==
                    channelVars, parserVars, regOps, edits, crashes, budgetStops, staleEdits,
                    manualRestarts, closeOps, ghostVars>>
 
+WriteRequest(rq, r, sequence, version) ==
+    LET fence == [bufId |-> r.id, gen |-> r.gen, ver |-> version,
+                  seq |-> sequence, epoch |-> portEpoch]
+    IN /\ pendingReqs' = (pendingReqs \ {rq}) \cup
+                         {[rid |-> rq.rid, buf |-> rq.buf, reqSeq |-> rq.reqSeq,
+                           state |-> "in_flight", fence |-> fence]}
+       /\ toParser' = toParser \o <<[t |-> "request", reqId |-> rq.rid, reqSeq |-> rq.reqSeq, fence |-> fence],
+                                    [t |-> "barrier", bid |-> nextBarrierId]>>
+       /\ inFlight' = Append(inFlight, [bid |-> nextBarrierId,
+                                        owner |-> [kind |-> "request", buf |-> rq.buf, reqId |-> rq.rid],
+                                        reported |-> FALSE])
+       /\ nextBarrierId' = nextBarrierId + 1
+
 FlushReadyRequests(b) ==
     /\ portAlive
     /\ reg[b].present
@@ -495,19 +537,46 @@ FlushReadyRequests(b) ==
           /\ rq.buf = b
           /\ rq.state = "deferred"
           /\ Synchronized(reg[b], rq.reqSeq)
-          /\ pendingReqs' = (pendingReqs \ {rq}) \cup {[rq EXCEPT !.state = "in_flight"]}
-          /\ toParser' = toParser \o <<[t |-> "request", bufId |-> reg[b].id, reqId |-> rq.rid],
-                                       [t |-> "barrier", bid |-> nextBarrierId]>>
-          /\ inFlight' = Append(inFlight,
-                                [bid |-> nextBarrierId,
-                                 owner |-> [kind |-> "request", buf |-> b, reqId |-> rq.rid],
-                                 reported |-> FALSE])
-          /\ nextBarrierId' = nextBarrierId + 1
+          /\ IF ExactRequestSequence /\ reg[b].syncedSeq # rq.reqSeq
+             THEN \* A later tree satisfies the wait to synchronize, but cannot answer this request.
+                  /\ pendingReqs' = pendingReqs \ {rq}
+                  /\ UNCHANGED <<toParser, inFlight, nextBarrierId>>
+             ELSE WriteRequest(rq, reg[b], reg[b].syncedSeq, reg[b].lastCompletedVer)
     /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
                    nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive, schedQueue,
                    nextReqId, fromParser, parserVars, boundVars, ghostVars>>
 
------------------------------------------------------------------------------
+\* A raw Port caller can probe before the next full snapshot is written. The old
+\* sequence and attempt still agree, but their tree was invalidated by a failure.
+ProbeUnusableIndent(b) ==
+    /\ ProbeUnusableTree
+    /\ portAlive
+    /\ reg[b].present
+    /\ reg[b].phase = "awaiting_snapshot"
+    /\ LET slot == parserBuffers[reg[b].id]
+       IN /\ ~slot.hasTree
+          /\ slot.ver > 0
+          /\ \E rq \in pendingReqs :
+                 /\ rq.buf = b
+                 /\ rq.state = "deferred"
+                 /\ rq.reqSeq = slot.sourceSeq
+                 /\ WriteRequest(rq, reg[b], slot.sourceSeq, slot.ver)
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
+                   nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive, schedQueue,
+                   nextReqId, fromParser, parserVars, boundVars, ghostVars>>
+
+\* The timer handles silence; a correlated reply is handled directly, before the
+\* reply's unit drains. Timing of the Editor continuation is outside this model.
+WorkerTimeoutRequest ==
+    /\ \E rq \in pendingReqs :
+          /\ rq.state = "in_flight"
+          /\ \A i \in 1..Len(inFlight) :
+                 inFlight[i].owner.kind = "request" => inFlight[i].owner.reqId # rq.rid
+          /\ pendingReqs' = pendingReqs \ {rq}
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
+                   nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive, schedQueue,
+                   inFlight, nextBarrierId, nextReqId, channelVars, parserVars, boundVars, ghostVars>>
+
 (* Parser Port (`minga-parser`) actions *)
 
 ParserHandleSetup ==
@@ -546,16 +615,40 @@ CrashOnBadGrammar ==
     /\ UNCHANGED <<bufferVars, portEpoch, triedGrammars, nextBufId, nextGen, nextParseVer,
                    reg, lastClosedReg, nextReqId, boundVars, ghostVars>>
 
+ParseDone(msg, base) ==
+    [t |-> "parse_done", bufId |-> msg.bufId, ver |-> msg.ver, seq |-> msg.seq,
+     kind |-> msg.kind, baseSeq |-> msg.baseSeq, previous |-> base]
+
 ParserParseComplete ==
     /\ portAlive
     /\ toParser # <<>>
     /\ Head(toParser).t = "parse"
-    /\ LET msg == Head(toParser)
-           id  == msg.bufId
-       IN /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![id] = [has |-> TRUE, sourceSeq |-> msg.seq, hasTree |-> TRUE]]
-          /\ fromParser' = Append(fromParser, [t |-> "parse_done", bufId |-> id, ver |-> msg.ver, seq |-> msg.seq])
+    /\ LET msg  == Head(toParser)
+           id   == msg.bufId
+           base == parserBuffers[id]
+       IN /\ AdmitsParse(msg, base)
+          /\ toParser' = Tail(toParser)
+          /\ parserBuffers' = [parserBuffers EXCEPT ![id] = [sourceSeq |-> msg.seq, ver |-> msg.ver, hasTree |-> TRUE]]
+          /\ fromParser' = Append(fromParser, ParseDone(msg, base))
     /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, parserWedgedBudget, boundVars, ghostVars>>
+
+\* Activation or parsing can fail without killing the Port. An empty highlight
+\* is not proof of a usable tree; the barrier must not turn it into a delta base.
+ParserParseUnavailable ==
+    /\ portAlive
+    /\ staleEdits < MaxStaleEdits
+    /\ toParser # <<>>
+    /\ Head(toParser).t = "parse"
+    /\ LET msg == Head(toParser)
+       IN /\ AdmitsParse(msg, parserBuffers[msg.bufId])
+          /\ toParser' = Tail(toParser)
+          /\ parserBuffers' = [parserBuffers EXCEPT ![msg.bufId].hasTree = FALSE]
+          /\ IF CompleteWithoutTree
+             THEN fromParser' = Append(fromParser, ParseDone(msg, parserBuffers[msg.bufId]))
+             ELSE UNCHANGED fromParser
+          /\ staleEdits' = staleEdits + 1
+    /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, parserWedgedBudget,
+                   regOps, edits, crashes, budgetStops, manualRestarts, reqCount, closeOps, ghostVars>>
 
 ParserParseBudgetExceeded ==
     /\ portAlive
@@ -564,7 +657,8 @@ ParserParseBudgetExceeded ==
     /\ Head(toParser).t = "parse"
     /\ LET msg == Head(toParser)
            id  == msg.bufId
-       IN /\ toParser' = Tail(toParser)
+       IN /\ AdmitsParse(msg, parserBuffers[id])
+          /\ toParser' = Tail(toParser)
           /\ parserBuffers' = [parserBuffers EXCEPT ![id].hasTree = FALSE]
           /\ fromParser' = Append(fromParser, [t |-> "budget_exceeded", subject |-> "parse", bufId |-> id, id |-> msg.ver])
           /\ budgetStops' = budgetStops + 1
@@ -574,16 +668,17 @@ ParserParseBudgetExceeded ==
 
 ParserStaleEdit ==
     /\ portAlive
-    /\ staleEdits < MaxStaleEdits
     /\ toParser # <<>>
     /\ Head(toParser).t = "parse"
     /\ Head(toParser).kind = "edits"
     /\ LET msg == Head(toParser)
            id  == msg.bufId
-       IN /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![id] = EmptyParserBuf]
+           exact == ExactEditBase(msg, parserBuffers[id])
+       IN /\ (~exact \/ staleEdits < MaxStaleEdits)
+          /\ toParser' = Tail(toParser)
+          /\ parserBuffers' = [parserBuffers EXCEPT ![id].hasTree = FALSE]
           /\ fromParser' = Append(fromParser, [t |-> "request_reparse", bufId |-> id])
-          /\ staleEdits' = staleEdits + 1
+          /\ staleEdits' = IF exact THEN staleEdits + 1 ELSE staleEdits
     /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, parserWedgedBudget,
                    regOps, edits, crashes, budgetStops, manualRestarts, reqCount, closeOps, ghostVars>>
 
@@ -596,19 +691,35 @@ ParserHandleCloseBuffer ==
           /\ parserBuffers' = [parserBuffers EXCEPT ![id] = EmptyParserBuf]
     /\ UNCHANGED <<bufferVars, workerVars, fromParser, parserGrammars, parserWedgedBudget, boundVars, ghostVars>>
 
-ParserHandleRequest ==
+QueryResult(msg, status) ==
+    LET slot == parserBuffers[msg.fence.bufId]
+    IN [t |-> "request_result", reqId |-> msg.reqId, reqSeq |-> msg.reqSeq, fence |-> msg.fence,
+        outcome |-> status, treeSeq |-> slot.sourceSeq, treeVer |-> slot.ver, treeUsable |-> slot.hasTree]
+
+\* "unavailable" includes an absent tree, failed activation, or failed indent
+\* computation. A malformed indent frame may or may not contain a complete ID.
+\* The FIFO barrier is a separate packet and is answered in all of these cases.
+ParserHandleRequest(frame) ==
     /\ portAlive
     /\ toParser # <<>>
     /\ Head(toParser).t = "request"
     /\ LET msg == Head(toParser)
        IN /\ toParser' = Tail(toParser)
-          /\ \/ /\ fromParser' = Append(fromParser, [t |-> "request_result", reqId |-> msg.reqId])
-                /\ UNCHANGED budgetStops
-             \/ /\ budgetStops < MaxBudgetStops
-                /\ fromParser' = Append(fromParser, [t |-> "budget_exceeded", subject |-> "request", bufId |-> msg.bufId, id |-> msg.reqId])
-                /\ budgetStops' = budgetStops + 1
+          /\ IF frame = "malformed_without_id"
+             THEN /\ uncorrelatableRequests' = uncorrelatableRequests \cup {msg.reqId}
+                  /\ UNCHANGED <<fromParser, budgetStops>>
+             ELSE IF frame # "valid" \/ ~parserBuffers[msg.fence.bufId].hasTree
+                  THEN /\ fromParser' = Append(fromParser, QueryResult(msg, "unavailable"))
+                       /\ UNCHANGED budgetStops
+                  ELSE \/ /\ fromParser' = Append(fromParser, QueryResult(msg, "available"))
+                          /\ UNCHANGED budgetStops
+                       \/ /\ budgetStops < MaxBudgetStops
+                          /\ fromParser' = Append(fromParser, [t |-> "budget_exceeded", subject |-> "request",
+                                                               bufId |-> msg.fence.bufId, id |-> msg.reqId])
+                          /\ budgetStops' = budgetStops + 1
+          /\ (frame # "malformed_without_id") => UNCHANGED uncorrelatableRequests
     /\ UNCHANGED <<bufferVars, workerVars, parserBuffers, parserGrammars, parserWedgedBudget,
-                   regOps, edits, crashes, staleEdits, manualRestarts, reqCount, closeOps, ghostVars>>
+                   regOps, edits, crashes, staleEdits, manualRestarts, reqCount, closeOps, otherGhosts>>
 
 ParserHandleBarrier ==
     /\ portAlive
@@ -635,7 +746,7 @@ WorkerRecvFromPort ==
                LET b == ResolveBufId(reg, ev.bufId)
                IN /\ IF b # 0
                      THEN LET r        == reg[b]
-                              curMatch == (r.phase = "parsing" /\ r.parseVer = ev.ver)
+                              curMatch == (r.phase = "parsing" /\ r.parseVer = ev.ver /\ r.parseSeq = ev.seq)
                           IN IF CheckVersionAndGen
                              THEN IF curMatch
                                   THEN LET rDone == [r EXCEPT !.phase = "idle",
@@ -675,7 +786,7 @@ WorkerRecvFromPort ==
                                  lastClosedReg, inFlight, nextBarrierId, pendingReqs, nextReqId,
                                  toParser, parserVars, boundVars, otherDisabledOnBudget,
                                  budgetCausedRestart, disabledReplayedOnRestart,
-                                 closedReplayedAfterClose, closedIds>>
+                                 closedReplayedAfterClose, closedIds, uncorrelatableRequests>>
 
              [] ev.t = "budget_exceeded" ->
                /\ IF ev.subject = "parse"
@@ -766,7 +877,8 @@ WorkerRecvFromPort ==
                               lastClosedReg, nextBarrierId, nextReqId, toParser, parserVars, boundVars, ghostVars>>
 
              [] ev.t = "request_result" ->
-               /\ pendingReqs' = {rq \in pendingReqs : rq.rid # ev.reqId}
+               /\ pendingReqs' = {rq \in pendingReqs :
+                     ~(rq.state = "in_flight" /\ rq.rid = ev.reqId /\ rq.fence = ev.fence)}
                /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup,
                               triedGrammars, nextBufId, nextGen, nextParseVer, reg, lastClosedReg,
                               schedActive, schedQueue, inFlight, nextBarrierId, nextReqId,
@@ -834,7 +946,8 @@ FinishRestart(rBase, isManual) ==
                         THEN <<>>
                         ELSE LET cb == CHOOSE b \in closedToReplay : TRUE
                                  cr == lastClosedReg[cb]
-                             IN <<[t |-> "parse", kind |-> "full", bufId |-> cr.id, ver |-> 1, seq |-> bufSeq[cb]],
+                             IN <<[t |-> "parse", kind |-> "full", bufId |-> cr.id, ver |-> 1, seq |-> bufSeq[cb],
+                                   baseSeq |-> 0],
                                   [t |-> "barrier", bid |-> replay.nextBid]>>
         closedUnits  == IF closedToReplay = {}
                         THEN <<>>
@@ -869,7 +982,7 @@ WorkerScheduledRestart ==
     /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, workerSetup, triedGrammars,
                    nextBufId, nextGen, lastClosedReg, pendingReqs, nextReqId,
                    parserVars, boundVars, staleAccepted, otherDisabledOnBudget,
-                   budgetCausedRestart, closedIds>>
+                   budgetCausedRestart, closedIds, uncorrelatableRequests>>
 
 WorkerManualRestart ==
     /\ manualRestarts < MaxManualRestarts
@@ -884,7 +997,7 @@ WorkerManualRestart ==
     /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, workerSetup, triedGrammars,
                    nextBufId, nextGen, lastClosedReg, nextReqId,
                    regOps, edits, crashes, budgetStops, staleEdits, reqCount, closeOps,
-                   staleAccepted, otherDisabledOnBudget, budgetCausedRestart, closedIds>>
+                   staleAccepted, otherDisabledOnBudget, budgetCausedRestart, closedIds, uncorrelatableRequests>>
 
 -----------------------------------------------------------------------------
 (* Buffer process consumes syntax deliveries from `toBuffer[b]` *)
@@ -947,7 +1060,7 @@ BufferRecvSyntax(b) ==
                                ELSE UNCHANGED staleAccepted
     /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, workerVars, channelVars, parserVars, boundVars,
                    otherDisabledOnBudget, budgetCausedRestart, disabledReplayedOnRestart,
-                   closedReplayedAfterClose, closedIds>>
+                   closedReplayedAfterClose, closedIds, uncorrelatableRequests>>
 
 -----------------------------------------------------------------------------
 (* Next-state relation and fairness *)
@@ -974,13 +1087,16 @@ Next ==
     \/ \E g \in GrammarSet : WorkerConfigureGrammar(g)
     \/ \E b \in Buffers : EnqueueRequest(b)
     \/ \E b \in Buffers : FlushReadyRequests(b)
+    \/ \E b \in Buffers : ProbeUnusableIndent(b)
+    \/ WorkerTimeoutRequest
     \/ ParserHandleSetup
     \/ CrashOnBadGrammar
     \/ ParserParseComplete
+    \/ ParserParseUnavailable
     \/ ParserParseBudgetExceeded
     \/ ParserStaleEdit
     \/ ParserHandleCloseBuffer
-    \/ ParserHandleRequest
+    \/ \E frame \in RequestFrames : ParserHandleRequest(frame)
     \/ ParserHandleBarrier
     \/ WorkerRecvFromPort
     \/ RandomParserFailure
@@ -995,9 +1111,10 @@ Fairness ==
     /\ \A b \in Buffers : WF_vars(BufferRecvSyntax(b))
     /\ WF_vars(ParserHandleSetup)
     /\ WF_vars(CrashOnBadGrammar)
-    /\ WF_vars(ParserParseComplete)
+    /\ WF_vars(ParserParseComplete \/ ParserStaleEdit)
     /\ WF_vars(ParserHandleCloseBuffer)
-    /\ WF_vars(ParserHandleRequest)
+    /\ WF_vars(\E frame \in RequestFrames : ParserHandleRequest(frame))
+    /\ WF_vars(WorkerTimeoutRequest)
     /\ WF_vars(ParserHandleBarrier)
     /\ WF_vars(WorkerRecvFromPort)
     /\ WF_vars(WorkerScheduledRestart)
@@ -1076,6 +1193,63 @@ NoClosedBufferReplayed ==
               IN \/ (b # 0 /\ reg[b].present /\ bufOpen[b])
                  \/ (pid \in closedIds /\ \E j \in (i + 1)..Len(toParser) : toParser[j].t = "close_buffer" /\ toParser[j].bufId = pid)
 
+\* The worker's acknowledged base is installed on this Port, and any applied
+\* edit used the actual source/tree for the snapshot cursor.
+NoWrongEditBase ==
+    /\ \A b \in Buffers :
+           LET r == reg[b]
+           IN (portAlive /\ r.present /\ r.phase = "idle" /\ ~r.forceFull) =>
+                 LET slot == parserBuffers[r.id]
+                 IN /\ slot.hasTree
+                    /\ slot.sourceSeq = r.syncedSeq
+                    /\ slot.ver = r.lastCompletedVer
+    /\ toParser # <<>> =>
+           LET msg == Head(toParser)
+           IN \* The first queued parse to reach an invalidated slot must already be full.
+              (msg.t = "parse" /\ ~parserBuffers[msg.bufId].hasTree) => msg.kind = "full"
+    /\ \A i \in 1..Len(fromParser) :
+           LET ev == fromParser[i]
+           IN (ev.t = "parse_done" /\ ev.kind = "edits") =>
+                 /\ ev.previous.hasTree
+                 /\ ev.baseSeq = ev.previous.sourceSeq
+                 /\ ev.baseSeq < ev.seq
+
+\* FIFO ownership identifies the tree read by an ID-only wire response. Neither
+\* a newer tree nor a different attempt can masquerade as the requested one.
+ExactQueryRevision ==
+    \A i \in 1..Len(fromParser) :
+        LET ev == fromParser[i]
+        IN (ev.t = "request_result" /\ ev.outcome = "available") =>
+              /\ ev.treeUsable
+              /\ ev.reqSeq = ev.treeSeq
+              /\ ev.fence.seq = ev.treeSeq
+              /\ ev.fence.ver = ev.treeVer
+
+\* Check the payload against the incoming command, independently of QueryResult.
+UnavailableReplyFor(reqId) ==
+    /\ Len(fromParser') = Len(fromParser) + 1
+    /\ SubSeq(fromParser', 1, Len(fromParser)) = fromParser
+    /\ LET reply == fromParser'[Len(fromParser')]
+       IN /\ reply.t = "request_result"
+          /\ reply.reqId = reqId
+          /\ reply.outcome = "unavailable"
+
+\* A correlatable failure ends by reply, never by timeout. An uncorrelatable
+\* frame sends nothing and is the only request this model lets time out.
+IndentFailureContract ==
+    [][ /\ \A frame \in {"unavailable", "malformed_with_id"} :
+                  ParserHandleRequest(frame) => UnavailableReplyFor(Head(toParser).reqId)
+        /\ (ParserHandleRequest("valid") /\ ~parserBuffers[Head(toParser).fence.bufId].hasTree) =>
+                  UnavailableReplyFor(Head(toParser).reqId)
+        /\ ParserHandleRequest("malformed_without_id") => fromParser' = fromParser
+        /\ WorkerTimeoutRequest =>
+              \A rq \in pendingReqs \ pendingReqs' : rq.rid \in uncorrelatableRequests
+        /\ (WorkerRecvFromPort /\ Head(fromParser).t = "request_result") =>
+              LET ev == Head(fromParser)
+              IN \A rq \in pendingReqs :
+                     (rq.state = "in_flight" /\ rq.rid = ev.reqId /\ rq.fence = ev.fence) =>
+                         rq \notin pendingReqs' ]_vars
+
 -----------------------------------------------------------------------------
 (* Liveness property *)
 
@@ -1093,6 +1267,9 @@ EventualSync ==
                      /\ reg[b].phase = "idle"
                      /\ ~reg[b].forceFull
                      /\ reg[b].syncedSeq = bufSeq[b]
+                     /\ parserBuffers[reg[b].id].hasTree
+                     /\ parserBuffers[reg[b].id].sourceSeq = bufSeq[b]
+                     /\ parserBuffers[reg[b].id].ver = reg[b].lastCompletedVer
                      /\ bufSyntax[b].status = "valid"
                      /\ bufSyntax[b].gen = reg[b].gen
                      /\ bufSyntax[b].seq = bufSeq[b]
