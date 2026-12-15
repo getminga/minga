@@ -15,6 +15,13 @@ defmodule Minga.Session.Swap.Recovery do
 
   alias Minga.Session.Swap
 
+  @typedoc "Outcome of matching a swap record's review checkpoints against the file bytes on disk."
+  @type attachable_review ::
+          {:ok, Swap.saved_review(), Swap.metadata()}
+          | {:rebase, Swap.saved_review(), binary(), Swap.metadata()}
+          | :none
+          | {:error, :invalid_review, String.t()}
+
   @typedoc "A recoverable swap file entry."
   @type entry :: %{
           path: String.t(),
@@ -217,11 +224,21 @@ defmodule Minga.Session.Swap.Recovery do
   @spec review_lost(Swap.metadata()) :: :remove | :hold | :restorable
   defp review_lost(%{review: :invalid}), do: :hold
 
-  defp review_lost(%{path: path, review: %{text: nil} = review}) do
-    if unreviewed_record?(review), do: disk_lost(path, review), else: :restorable
+  defp review_lost(%{path: path, review: review}) when is_map(review) do
+    cond do
+      has_rebasable_text?(review) -> :restorable
+      unreviewed_record?(review) -> disk_lost(path, review)
+      true -> :restorable
+    end
   end
 
   defp review_lost(_restorable_legacy_or_unknown), do: :restorable
+
+  @spec has_rebasable_text?(Swap.review()) :: boolean()
+  defp has_rebasable_text?(review) do
+    (review[:saved] != nil and is_binary(review[:text])) or
+      match?(%{saved: {_, _}, text: text} when is_binary(text), review[:pending])
+  end
 
   @spec unreviewed_record?(Swap.review()) :: boolean()
   defp unreviewed_record?(%{unreviewed: true}), do: true
@@ -419,11 +436,16 @@ defmodule Minga.Session.Swap.Recovery do
   defp newer_review?(%{revision: {owner, gen, time}}, {%{revision: {other, n, written}}, _text}),
     do: {time, owner, gen} > {written, other, n}
 
-  @spec attachable_review({Swap.metadata(), binary()} | nil, binary()) ::
-          {:ok, Swap.saved_review(), Swap.metadata()}
-          | {:rebase, Swap.saved_review(), binary(), Swap.metadata()}
-          | :none
-          | {:error, :invalid_review, String.t()}
+  @doc """
+  Determines whether an already-read swap record (`meta` and `content`) provides an attachable or rebasable review checkpoint for `disk`.
+  """
+  @spec attachable_review_for(Swap.metadata(), binary(), binary()) :: attachable_review()
+  def attachable_review_for(meta, content, disk)
+      when is_map(meta) and is_binary(content) and is_binary(disk) do
+    attachable_review({meta, content}, disk)
+  end
+
+  @spec attachable_review({Swap.metadata(), binary()} | nil, binary()) :: attachable_review()
   defp attachable_review({%{kind: :clean, review: %{} = review} = meta, ""}, disk) do
     digest = :crypto.hash(:sha256, disk)
     pending = pending_checkpoint(review, digest)
@@ -435,24 +457,28 @@ defmodule Minga.Session.Swap.Recovery do
       pending != nil ->
         {:ok, pending, meta}
 
-      review.saved != nil and is_binary(review[:text]) ->
-        {:rebase, review.saved, review.text, meta}
-
       true ->
-        :none
+        nearest_rebase(review, disk, meta)
     end
   end
 
-  defp attachable_review({%{kind: :dirty, review: %{} = review} = meta, disk}, disk) do
+  defp attachable_review({%{kind: :dirty, review: %{} = review} = meta, content}, disk) do
     digest = :crypto.hash(:sha256, disk)
     pending = pending_checkpoint(review, digest)
+    matches_base? = Swap.matches_disk_base?(meta, digest) or match?({^digest, _}, review.saved)
 
     cond do
-      is_binary(review.dirty) and Swap.matches_disk_base?(meta, digest) ->
+      content == disk and is_binary(review.dirty) and Swap.matches_disk_base?(meta, digest) ->
         {:ok, {digest, review.dirty}, meta}
 
       pending != nil ->
         {:ok, pending, meta}
+
+      content == disk ->
+        nearest_rebase(review, disk, meta)
+
+      not matches_base? ->
+        nearest_rebase(review, disk, meta)
 
       true ->
         :none
@@ -466,6 +492,71 @@ defmodule Minga.Session.Swap.Recovery do
     do: {:error, :invalid_review, path}
 
   defp attachable_review(_no_match, _disk), do: :none
+
+  # Picks the closer rebasable checkpoint between committed (`review.saved`) and pending (`review.pending`), breaking ties in favor of the committed checkpoint.
+  @spec nearest_rebase(Swap.review(), binary(), Swap.metadata()) ::
+          {:rebase, Swap.saved_review(), binary(), Swap.metadata()} | :none
+  defp nearest_rebase(review, disk, meta) do
+    committed =
+      if review[:saved] != nil and is_binary(review[:text]),
+        do: {review.saved, review.text},
+        else: nil
+
+    pending =
+      case review[:pending] do
+        %{saved: {_, _} = saved, text: text} when is_binary(text) -> {saved, text}
+        _ -> nil
+      end
+
+    case {committed, pending} do
+      {nil, nil} ->
+        :none
+
+      {{saved, text}, nil} ->
+        {:rebase, saved, text, meta}
+
+      {nil, {saved, text}} ->
+        {:rebase, saved, text, meta}
+
+      {{c_saved, c_text}, {p_saved, p_text}} ->
+        if text_distance(p_text, disk) < text_distance(c_text, disk),
+          do: {:rebase, p_saved, p_text, meta},
+          else: {:rebase, c_saved, c_text, meta}
+    end
+  end
+
+  @spec text_distance(binary(), binary()) :: non_neg_integer()
+  defp text_distance(same, same), do: 0
+
+  defp text_distance(a, b) when byte_size(a) <= 16_384 and byte_size(b) <= 16_384 do
+    if String.valid?(a) and String.valid?(b) do
+      a
+      |> String.myers_difference(b)
+      |> Enum.reduce(0, fn
+        {:eq, _chunk}, acc -> acc
+        {_op, chunk}, acc -> acc + String.length(chunk)
+      end)
+    else
+      byte_size(a) + byte_size(b)
+    end
+  end
+
+  defp text_distance(a, b) do
+    if String.valid?(a) and String.valid?(b) do
+      List.myers_difference(String.split(a, "\n"), String.split(b, "\n"))
+      |> Enum.reduce(0, fn
+        {:eq, _lines}, acc -> acc
+        {_op, lines}, acc -> acc + lines_distance(lines)
+      end)
+    else
+      byte_size(a) + byte_size(b)
+    end
+  end
+
+  @spec lines_distance([String.t()]) :: non_neg_integer()
+  defp lines_distance(lines) do
+    Enum.reduce(lines, 0, fn line, sum -> sum + String.length(line) + 1 end)
+  end
 
   # A save or a Minga write records its checkpoint as pending before it writes the file.
   # When the file holds those bytes, the write happened and the run stopped before it promoted the checkpoint.

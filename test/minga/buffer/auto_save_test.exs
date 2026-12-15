@@ -7,6 +7,7 @@ defmodule Minga.Buffer.AutoSaveTest do
 
   use ExUnit.Case, async: true
 
+  alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
@@ -133,14 +134,16 @@ defmodule Minga.Buffer.AutoSaveTest do
     end
   end
 
-  test "auto-save skips when a missing file appears on disk before the debounce fires", %{
-    tmp_dir: dir
-  } do
+  test "auto-save raises a conflict prompt when a missing file appears on disk before the debounce fires",
+       %{
+         tmp_dir: dir
+       } do
     path = Path.join(dir, "externally-created.txt")
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
     Events.subscribe(:log_message)
+    Events.subscribe(:buffer_save_conflict)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "buffer")
@@ -148,24 +151,35 @@ defmodule Minga.Buffer.AutoSaveTest do
 
       assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
 
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{
+                        buffer: ^pid,
+                        path: ^path,
+                        reason: :file_changed
+                      }}
+
       assert_log_contains(
-        "Auto-save skipped for #{Path.relative_to_cwd(path)}: file changed on disk"
+        "Auto-save paused for #{Path.relative_to_cwd(path)}: file changed on disk"
       )
 
+      assert BufferProcess.save_conflict_blocked?(pid)
       assert File.read!(path) == "external"
       assert BufferProcess.dirty?(pid)
     after
+      Events.unsubscribe(:buffer_save_conflict)
       Events.unsubscribe(:log_message)
     end
   end
 
-  test "auto-save skips when an existing file changes before the debounce fires", %{tmp_dir: dir} do
+  test "auto-save raises a conflict prompt when an existing file changes before the debounce fires",
+       %{tmp_dir: dir} do
     path = Path.join(dir, "externally-modified.txt")
     File.write!(path, "hello")
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
     Events.subscribe(:log_message)
+    Events.subscribe(:buffer_save_conflict)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
@@ -173,26 +187,37 @@ defmodule Minga.Buffer.AutoSaveTest do
 
       assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
 
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{
+                        buffer: ^pid,
+                        path: ^path,
+                        reason: :file_changed
+                      }}
+
       assert_log_contains(
-        "Auto-save skipped for #{Path.relative_to_cwd(path)}: file changed on disk"
+        "Auto-save paused for #{Path.relative_to_cwd(path)}: file changed on disk"
       )
 
+      assert BufferProcess.save_conflict_blocked?(pid)
       assert File.read!(path) == "HELLO"
       assert BufferProcess.dirty?(pid)
     after
+      Events.unsubscribe(:buffer_save_conflict)
       Events.unsubscribe(:log_message)
     end
   end
 
-  test "auto-save skips when an existing file is deleted before the debounce fires", %{
-    tmp_dir: dir
-  } do
+  test "auto-save raises a conflict prompt when an existing file is deleted before the debounce fires",
+       %{
+         tmp_dir: dir
+       } do
     path = Path.join(dir, "externally-deleted.txt")
     File.write!(path, "hello")
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
 
     Events.subscribe(:log_message)
+    Events.subscribe(:buffer_save_conflict)
 
     try do
       assert :ok = BufferProcess.insert_text(pid, "!")
@@ -200,14 +225,164 @@ defmodule Minga.Buffer.AutoSaveTest do
 
       assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
 
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{
+                        buffer: ^pid,
+                        path: ^path,
+                        reason: :deleted
+                      }}
+
       assert_log_contains(
-        "Auto-save skipped for #{Path.relative_to_cwd(path)}: file was deleted on disk"
+        "Auto-save paused for #{Path.relative_to_cwd(path)}: file was deleted on disk"
       )
 
+      assert BufferProcess.save_conflict_blocked?(pid)
       refute File.exists?(path)
       assert BufferProcess.dirty?(pid)
     after
+      Events.unsubscribe(:buffer_save_conflict)
       Events.unsubscribe(:log_message)
+    end
+  end
+
+  test "auto-save conflict blocks further debounces and resolving with force_save unblocks parked Minga edits",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "parked-conflict.txt")
+    File.write!(path, "hello")
+    pid = start_buffer(file_path: path)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+
+    Events.subscribe(:buffer_save_conflict)
+
+    try do
+      assert :ok = BufferProcess.insert_text(pid, "!")
+      {content, version} = BufferProcess.content_with_version(pid)
+      expected_rev = FileMutation.revision(content, version, {:buffer, path})
+      source = Minga.Buffer.EditSource.minga("task-conflict", "step-1")
+
+      waiting =
+        Task.async(fn ->
+          BufferProcess.conditional_mutate(
+            pid,
+            expected_rev,
+            {:edit, [{"hello", "HELLO"}]},
+            {:buffer, path},
+            source
+          )
+        end)
+
+      :sys.get_state(pid, :infinity)
+      File.write!(path, "external")
+
+      assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{buffer: ^pid, reason: :file_changed}}
+
+      assert BufferProcess.save_conflict_blocked?(pid)
+
+      # Subsequent edits while blocked do not spam duplicate conflict broadcasts or re-arm auto-save.
+      assert :ok = BufferProcess.insert_text(pid, "+")
+      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+
+      refute_receive {:minga_event, :buffer_save_conflict, %Events.BufferSaveConflictEvent{}},
+                     @no_event_timeout
+
+      assert :ok = BufferProcess.force_save(pid)
+      refute BufferProcess.save_conflict_blocked?(pid)
+      assert {:ok, _receipt} = Task.await(waiting, :infinity)
+      assert File.read!(path) == "!+HELLO"
+    after
+      Events.unsubscribe(:buffer_save_conflict)
+    end
+  end
+
+  test "auto-save deletion conflict blocks until resolved with force_save or reload", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "deleted-conflict-parked.txt")
+    File.write!(path, "hello")
+    pid = start_buffer(file_path: path)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+
+    Events.subscribe(:buffer_save_conflict)
+
+    try do
+      assert :ok = BufferProcess.insert_text(pid, "!")
+      {content, version} = BufferProcess.content_with_version(pid)
+      expected_rev = FileMutation.revision(content, version, {:buffer, path})
+      source = Minga.Buffer.EditSource.minga("task-del-conflict", "step-1")
+
+      waiting =
+        Task.async(fn ->
+          BufferProcess.conditional_mutate(
+            pid,
+            expected_rev,
+            {:edit, [{"!", "?"}]},
+            {:buffer, path},
+            source
+          )
+        end)
+
+      :sys.get_state(pid, :infinity)
+      File.rm!(path)
+
+      assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{buffer: ^pid, reason: :deleted}}
+
+      assert BufferProcess.save_conflict_blocked?(pid)
+      assert :ok = BufferProcess.force_save(pid)
+      refute BufferProcess.save_conflict_blocked?(pid)
+      assert {:ok, _receipt} = Task.await(waiting, :infinity)
+      assert File.read!(path) == "?hello"
+    after
+      Events.unsubscribe(:buffer_save_conflict)
+    end
+  end
+
+  test "resolving an auto-save conflict with reload clears the block and runs parked Minga edits",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "reload-conflict-parked.txt")
+    File.write!(path, "hello world")
+    pid = start_buffer(file_path: path)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+
+    Events.subscribe(:buffer_save_conflict)
+
+    try do
+      assert :ok = BufferProcess.insert_text(pid, "!")
+      {content, version} = BufferProcess.content_with_version(pid)
+      expected_rev = FileMutation.revision(content, version, {:buffer, path})
+      source = Minga.Buffer.EditSource.minga("task-reload-conflict", "step-1")
+
+      waiting =
+        Task.async(fn ->
+          BufferProcess.conditional_mutate(
+            pid,
+            expected_rev,
+            {:edit, [{"world", "WORLD"}]},
+            {:buffer, path},
+            source
+          )
+        end)
+
+      :sys.get_state(pid, :infinity)
+      File.write!(path, "external world")
+
+      assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{buffer: ^pid, reason: :file_changed}}
+
+      assert BufferProcess.save_conflict_blocked?(pid)
+      assert :ok = BufferProcess.reload(pid)
+      refute BufferProcess.save_conflict_blocked?(pid)
+      assert {:ok, _receipt} = Task.await(waiting, :infinity)
+      assert File.read!(path) == "external WORLD"
+    after
+      Events.unsubscribe(:buffer_save_conflict)
     end
   end
 

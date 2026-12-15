@@ -75,6 +75,7 @@ defmodule MingaAgent.Session do
   alias MingaAgent.Session.ModelSwitch
   alias MingaAgent.Session.FileChange
   alias MingaAgent.Session.LiveEffects
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.EffectAdmission
   alias Minga.Buffer.FileMutation.Admission
   alias MingaAgent.Session.Outcome
@@ -417,6 +418,7 @@ defmodule MingaAgent.Session do
   @doc "Aborts only when the Session still has the expected identity."
   @spec abort_for_id(GenServer.server(), String.t()) :: :ok | {:error, :session_id_changed}
   def abort_for_id(session, expected_session_id) when is_binary(expected_session_id) do
+    CancellationGate.cancel_for_id(session, expected_session_id)
     GenServer.call(session, {:abort_for_id, expected_session_id})
   end
 
@@ -429,6 +431,7 @@ defmodule MingaAgent.Session do
           :ok | {:error, :session_id_changed | :stale_turn}
   def abort_for_id(session, expected_session_id, request_id)
       when is_binary(expected_session_id) and is_binary(request_id) do
+    CancellationGate.cancel_turn(session, {expected_session_id, request_id})
     GenServer.call(session, {:abort_for_id, expected_session_id, request_id})
   end
 
@@ -438,13 +441,18 @@ defmodule MingaAgent.Session do
   The Session reports the status `:stopped` until the next turn starts; the queue is sent after that turn, as it would have been after the stopped one.
   """
   @spec stop_turn(GenServer.server(), {String.t(), String.t()}) :: :ok | {:error, :stale_turn}
-  def stop_turn(session, target), do: GenServer.call(session, {:stop_turn, target}, :infinity)
+  def stop_turn(session, target) do
+    CancellationGate.cancel_turn(session, target)
+    GenServer.call(session, {:stop_turn, target}, :infinity)
+  end
 
   @doc "Starts `stop_turn/2` without blocking the caller; the reply is its answer, or the Session's exit."
   @spec request_stop_turn(pid(), {String.t(), String.t()}) :: :gen_server.request_id()
   def request_stop_turn(session, {_, _} = target)
-      when is_pid(session) and node(session) == node(),
-      do: :gen_server.send_request(session, {:stop_turn, target})
+      when is_pid(session) and node(session) == node() do
+    CancellationGate.cancel_turn(session, target)
+    :gen_server.send_request(session, {:stop_turn, target})
+  end
 
   @doc "Continues the exact stopped request for a trusted local caller, preserving draft and queue."
   @spec continue_stopped(GenServer.server(), {String.t(), String.t()}) :: :ok | {:error, term()}
@@ -467,13 +475,16 @@ defmodule MingaAgent.Session do
   @doc "Aborts the current agent operation."
   @spec abort(GenServer.server()) :: :ok
   def abort(session) do
+    CancellationGate.cancel_session(session)
     GenServer.call(session, :abort)
   end
 
   @doc "Aborts the current operation on a session without blocking the caller."
   @spec request_abort(pid()) :: :gen_server.request_id()
-  def request_abort(session) when is_pid(session) and node(session) == node(),
-    do: :gen_server.send_request(session, :abort)
+  def request_abort(session) when is_pid(session) and node(session) == node() do
+    CancellationGate.cancel_session(session)
+    :gen_server.send_request(session, :abort)
+  end
 
   @doc "Starts a fresh conversation."
   @spec new_session(GenServer.server()) :: :ok | {:error, term()}
@@ -3769,8 +3780,18 @@ defmodule MingaAgent.Session do
     case live_admitted_invocation(state, invocation, worker) do
       :ok ->
         id = invocation.call_id
+
+        turn_gate =
+          case active_turn_target(state) do
+            {session_id, _request_id} = target ->
+              CancellationGate.ensure_turn_gate(self(), session_id, target)
+
+            nil ->
+              nil
+          end
+
         cursor_turn = state.cursor_turn || EffectAdmission.new_cursor_turn()
-        admission = EffectAdmission.new(self(), id, owner, effect, cursor_turn)
+        admission = EffectAdmission.new(self(), id, owner, effect, cursor_turn, turn_gate)
 
         effects =
           Map.get(state.live_effects, id, %LiveEffects{})
@@ -5659,6 +5680,9 @@ defmodule MingaAgent.Session do
   @spec reset_new_session(state(), String.t()) :: state()
   defp reset_new_session(state, session_id) do
     # A send still being admitted belongs to the conversation that is being replaced.
+    CancellationGate.cancel_session(self())
+    CancellationGate.retire_session(self(), state.session_id, active_turn_target(state))
+
     state =
       state
       |> cancel_admission({:error, admission_replaced_message()})
@@ -6451,6 +6475,8 @@ defmodule MingaAgent.Session do
 
   @spec abort_turn(state(), interruption()) :: state()
   defp abort_turn(state, cause) do
+    CancellationGate.cancel_session(self())
+    CancellationGate.cancel_turn(self(), active_turn_target(state))
     source_execution = state.turn_execution
     execution = interrupted_execution(source_execution, cause)
 
@@ -7235,6 +7261,8 @@ defmodule MingaAgent.Session do
   @spec restore_turn_execution(state(), TurnExecution.t()) :: state()
   defp restore_turn_execution(state, execution) do
     # A send still being admitted belongs to the conversation that is being replaced.
+    CancellationGate.cancel_session(self())
+    CancellationGate.retire_session(self(), state.session_id, active_turn_target(state))
     state = cancel_admission(state, {:error, admission_replaced_message()})
     source_execution = state.turn_execution
 
@@ -7290,10 +7318,13 @@ defmodule MingaAgent.Session do
       end
 
     projected = %{state | turn_execution: execution}
+    prev_target = active_turn_target(state)
+    next_target = active_turn_target(projected)
+    CancellationGate.sync_turn(self(), projected.session_id, prev_target, next_target)
 
     state
     |> announce_display_status_change(previous, next)
-    |> broadcast({:stop_target_changed, active_turn_target(projected)})
+    |> broadcast({:stop_target_changed, next_target})
     |> announce_continue_target(projected)
   end
 
@@ -8577,7 +8608,15 @@ defmodule MingaAgent.Session do
         {admission.request_id, admission.task_target}
       )
     else
-      {:error, reason} -> reply_to_prompt_admission_failure(state, reason)
+      {:error, reason} ->
+        CancellationGate.sync_turn(
+          self(),
+          state.session_id,
+          {state.session_id, admission.request_id},
+          nil
+        )
+
+        reply_to_prompt_admission_failure(state, reason)
     end
   end
 
@@ -8622,8 +8661,16 @@ defmodule MingaAgent.Session do
   @spec end_admission_without_provider(state()) :: state()
   defp end_admission_without_provider(%{admission: nil} = state), do: state
 
-  defp end_admission_without_provider(%{admission: %{from: from}} = state) do
+  defp end_admission_without_provider(%{admission: %{from: from, request_id: request_id}} = state) do
     GenServer.reply(from, {:error, :provider_not_ready})
+
+    CancellationGate.sync_turn(
+      self(),
+      state.session_id,
+      {state.session_id, request_id},
+      nil
+    )
+
     state = %{state | admission: nil}
 
     case TurnExecution.end_admission(state.turn_execution) do
@@ -12119,6 +12166,12 @@ defmodule MingaAgent.Session do
 
     case save_result do
       :ok ->
+        CancellationGate.ensure_turn_gate(
+          self(),
+          persisted.session_id,
+          {persisted.session_id, request.request_id}
+        )
+
         {:ok, request, persisted}
 
       {:error, reason} ->
@@ -12153,6 +12206,13 @@ defmodule MingaAgent.Session do
           {:error, term(), state()}
   defp persist_provider_dispatch_failure(request_state, provider_reason) do
     interrupted = cancel_provider_request(request_state)
+
+    CancellationGate.sync_turn(
+      self(),
+      request_state.session_id,
+      active_turn_target(request_state),
+      active_turn_target(interrupted)
+    )
 
     case commit_session_transition(request_state, interrupted) do
       {:ok, committed} ->
@@ -15707,6 +15767,8 @@ defmodule MingaAgent.Session do
   @impl GenServer
   @spec terminate(term(), state()) :: :ok
   def terminate(reason, state) do
+    CancellationGate.cancel_session(self())
+    CancellationGate.retire_session(self(), state.session_id, active_turn_target(state))
     retire_edit_cursors(state)
 
     record_critical_event(state, :session_stopped, %{

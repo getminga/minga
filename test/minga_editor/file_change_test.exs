@@ -349,6 +349,35 @@ defmodule MingaEditor.FileChangeTest do
     assert_receive {:file_changed_on_disk, ^project_file}
   end
 
+  @tag :tmp_dir
+  test "auto-save conflict event opens the conflict prompt and force save resolves it", %{
+    tmp_dir: tmp_dir
+  } do
+    path = Path.join(tmp_dir, "autosave-conflict.txt")
+    File.write!(path, "before\n")
+    ctx = start_editor("before\n", file_path: path)
+    send_keys_sync(ctx, "iuser <Esc>")
+    File.write!(path, "external\n")
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: ctx.buffer,
+         path: path,
+         reason: :file_changed
+       }}
+    )
+
+    _ = editor_state(ctx)
+    assert conflict_open?(ctx)
+    assert notice_message(ctx) =~ "[f]orce save / [r]eload / [k]eep"
+
+    send_keys_sync(ctx, "f")
+    refute conflict_open?(ctx)
+    assert File.read!(path) == "user before\n"
+  end
+
   defp atomic_replace(path, content) do
     replacement = path <> ".replacement"
     File.write!(replacement, content)

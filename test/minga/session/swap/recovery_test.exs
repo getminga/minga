@@ -252,6 +252,114 @@ defmodule Minga.Session.Swap.RecoveryTest do
     end
   end
 
+  describe "nearest checkpoint and externally modified dirty recovery" do
+    test "on clean swap with external changes, rebases from pending when pending is closer to disk",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "nearest.txt")
+      File.write!(file, "alpha\nbeta patched\n")
+
+      committed_text = "before\nother\n"
+      pending_text = "alpha\nbeta\n"
+      committed_saved = {:crypto.hash(:sha256, committed_text), "committed review"}
+      pending_saved = {:crypto.hash(:sha256, pending_text), "pending review"}
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: committed_saved,
+        text: committed_text,
+        unreviewed: true,
+        pending: %{saved: pending_saved, text: pending_text, unreviewed: true}
+      }
+
+      opts = [swap_dir: dir, os_pid: 99_999, incarnation: 2, generation: 3, review: review]
+      assert :ok = Swap.write(file, "", opts)
+
+      assert {:rebase, ^pending_saved, ^pending_text, _meta} =
+               Recovery.clean_for(file, "alpha\nbeta patched\n", scan_opts(dir))
+    end
+
+    test "on clean swap with external changes, breaks equidistant ties in favor of committed checkpoint",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "tie.txt")
+      File.write!(file, "X")
+
+      committed_saved = {:crypto.hash(:sha256, "A"), "committed review"}
+      pending_saved = {:crypto.hash(:sha256, "B"), "pending review"}
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: committed_saved,
+        text: "A",
+        unreviewed: true,
+        pending: %{saved: pending_saved, text: "B", unreviewed: true}
+      }
+
+      opts = [swap_dir: dir, os_pid: 99_999, incarnation: 2, generation: 3, review: review]
+      assert :ok = Swap.write(file, "", opts)
+
+      assert {:rebase, ^committed_saved, "A", _meta} =
+               Recovery.clean_for(file, "X", scan_opts(dir))
+    end
+
+    test "lost_review_marks preserves a clean swap whose pending checkpoint has rebasable text",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "pending-rebase.txt")
+      File.write!(file, "changed outside")
+      pending_saved = {:crypto.hash(:sha256, "pending text"), "pending review"}
+
+      review = %{
+        kind: :clean,
+        dirty: nil,
+        saved: {:crypto.hash(:sha256, "old digest"), "committed review"},
+        text: nil,
+        unreviewed: true,
+        pending: %{saved: pending_saved, text: "pending text", unreviewed: true}
+      }
+
+      opts = [swap_dir: dir, os_pid: 99_999, incarnation: 1, generation: 1, review: review]
+      assert :ok = Swap.write(file, "", opts)
+      swap = Swap.swap_path(file, opts)
+
+      assert Recovery.lost_review_marks(scan_opts(dir)) == 0
+      assert File.exists?(swap)
+
+      assert {:rebase, ^pending_saved, "pending text", _meta} =
+               Recovery.clean_for(file, "changed outside", scan_opts(dir))
+    end
+
+    test "on dirty swap with external disk modification, preserves review attribution via nearest rebase",
+         %{tmp_dir: dir} do
+      file = Path.join(dir, "dirty-external.txt")
+      File.write!(file, "AFTER\nexternal\n")
+      committed_saved = {:crypto.hash(:sha256, "AFTER\nother\n"), "committed review"}
+
+      review = %{
+        kind: :dirty,
+        dirty: "dirty review",
+        saved: committed_saved,
+        text: "AFTER\nother\n",
+        unreviewed: true,
+        pending: nil
+      }
+
+      opts = [
+        swap_dir: dir,
+        os_pid: 99_999,
+        incarnation: 4,
+        generation: 2,
+        review: review,
+        disk_base: :crypto.hash(:sha256, "AFTER\nother\n")
+      ]
+
+      assert :ok = Swap.write(file, "AFTER\nUSER\n", opts)
+
+      assert {:rebase, ^committed_saved, "AFTER\nother\n", _meta} =
+               Recovery.clean_for(file, "AFTER\nexternal\n", scan_opts(dir))
+    end
+  end
+
   describe "lost_review_marks/1" do
     test "counts and removes a dead run's unreviewed record that can no longer restore", %{
       tmp_dir: dir

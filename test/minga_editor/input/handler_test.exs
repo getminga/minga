@@ -53,6 +53,21 @@ defmodule MingaEditor.Input.HandlerTest do
       assert new_state.shell_runtime.state.notice.message =~ "reloaded"
     end
 
+    test "handles 'f' key during conflict by force saving", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "force_save.txt")
+      File.write!(path, "hello\nworld")
+      state = base_state(buffer_opts: [file_path: path])
+      buf = state.workspace.buffers.active
+      :ok = Minga.Buffer.insert_text(buf, "local ")
+      File.write!(path, "external")
+      state = ModalWorkflow.open(state, {:conflict, ConflictPayload.new(buf, path)})
+
+      assert {:handled, new_state} = ConflictPrompt.handle_key(state, ?f, 0)
+      refute ModalOverlay.match(new_state.shell_runtime.state.modal, :conflict)
+      assert new_state.shell_runtime.state.notice.message =~ "Wrote"
+      assert File.read!(path) == "local hello\nworld"
+    end
+
     test "handles 'k' key during conflict by keeping local", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "conflict_test.txt")
       File.write!(path, "hello\nworld")

@@ -599,7 +599,7 @@ defmodule MingaAgent.Tools do
   # How a wait for the user's save ended without the edit (ADR-0012, decision 13).
   @spec wait_refusal(
           String.t(),
-          :changed_while_waiting | :stopped_while_waiting | :buffer_stopped
+          :changed_while_waiting | :stopped_while_waiting | :buffer_stopped | :stopped
         ) ::
           String.t()
   defp wait_refusal(shown, :changed_while_waiting),
@@ -609,6 +609,9 @@ defmodule MingaAgent.Tools do
   defp wait_refusal(shown, :stopped_while_waiting),
     do: "Stopped while waiting for the user to save #{shown}; the edit was not made."
 
+  defp wait_refusal(shown, :stopped),
+    do: "Stopped; the edit to #{shown} was not made."
+
   defp wait_refusal(shown, :buffer_stopped),
     do:
       "#{shown} was closed while you waited for the user to save it, so your edit was not made. Read the file again before editing it."
@@ -616,7 +619,7 @@ defmodule MingaAgent.Tools do
   @spec mutation_refusal(String.t(), String.t(), Minga.Buffer.FileMutation.operation(), term()) ::
           String.t()
   defp mutation_refusal(_path, shown, _operation, reason)
-       when reason in [:changed_while_waiting, :stopped_while_waiting, :buffer_stopped],
+       when reason in [:changed_while_waiting, :stopped_while_waiting, :buffer_stopped, :stopped],
        do: wait_refusal(shown, reason)
 
   defp mutation_refusal(path, _shown, _operation, :git_metadata),

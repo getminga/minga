@@ -60,6 +60,7 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   @file_events [
     :git_status_changed,
     :buffer_saved,
+    :buffer_save_conflict,
     :buffer_path_changed,
     :buffer_changed,
     :file_written,

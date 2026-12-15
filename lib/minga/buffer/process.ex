@@ -50,6 +50,7 @@ defmodule Minga.Buffer.Process do
   alias Minga.Buffer.FileMutation.Admission
 
   alias Minga.Buffer.Author
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.DocumentChange
   alias Minga.Buffer.EditDelta
   alias Minga.Buffer.EditSource
@@ -968,6 +969,12 @@ defmodule Minga.Buffer.Process do
   @spec acknowledge_disk_change(GenServer.server()) :: :ok
   def acknowledge_disk_change(server) do
     GenServer.call(server, :acknowledge_disk_change, @file_io_call_timeout)
+  end
+
+  @doc "Returns true when auto-save is paused on an unresolved external disk conflict."
+  @spec save_conflict_blocked?(GenServer.server()) :: boolean()
+  def save_conflict_blocked?(server) do
+    GenServer.call(server, :save_conflict_blocked?)
   end
 
   @doc "Returns the full text content of the buffer."
@@ -2831,6 +2838,8 @@ defmodule Minga.Buffer.Process do
       when is_binary(path) do
     case minga_write(state, {expected, operation, identity, checked}, source) do
       {:wait, read} ->
+        {_target, admission} = checked
+
         wait = %{
           reply_to: reply_to,
           monitor: Process.monitor(caller),
@@ -2838,7 +2847,8 @@ defmodule Minga.Buffer.Process do
           operation: operation,
           source: source,
           path: path,
-          checked: checked
+          checked: checked,
+          turn_gate: CancellationGate.gate_for(source, admission)
         }
 
         # A clean buffer parks only behind earlier waits, which run now in arrival order.
@@ -2867,13 +2877,13 @@ defmodule Minga.Buffer.Process do
     content = Document.content(state.document)
     generation = mutation_generation(identity, state)
 
-    case FileMutation.prepare({:ok, content}, generation, identity, expected, operation) do
-      {:ok, new_content, geometry} when is_binary(new_content) ->
-        receipt = FileMutation.Receipt.committed({:ok, content}, new_content)
-        {:reply, {:ok, receipt}, replace_content_by_changes(state, new_content, source, geometry)}
-
-      {:error, _} = error ->
-        {:reply, error, state}
+    with :ok <- CancellationGate.check_mutation(self(), source, nil),
+         {:ok, new_content, geometry} when is_binary(new_content) <-
+           FileMutation.prepare({:ok, content}, generation, identity, expected, operation) do
+      receipt = FileMutation.Receipt.committed({:ok, content}, new_content)
+      {:reply, {:ok, receipt}, replace_content_by_changes(state, new_content, source, geometry)}
+    else
+      {:error, _} = error -> {:reply, error, state}
     end
   end
 
@@ -3305,6 +3315,7 @@ defmodule Minga.Buffer.Process do
     new_state =
       new_state
       |> checkpoint_saved(new_content)
+      |> cancel_auto_save_timer()
       |> rebuild_conflict_index()
       |> record_replacement(state)
 
@@ -3312,18 +3323,29 @@ defmodule Minga.Buffer.Process do
     {:reply, :ok, new_state, {:continue, :retry_minga_waits}}
   end
 
+  def handle_call(:save_conflict_blocked?, _from, state) do
+    {:reply, BufState.save_conflict_blocked?(state), state}
+  end
+
   def handle_call(:acknowledge_disk_change, _from, %{file_path: nil} = state) do
-    {:reply, :ok, state}
+    {:reply, :ok, BufState.clear_save_conflict(state)}
   end
 
   def handle_call(:acknowledge_disk_change, _from, state) do
-    case Persistence.file_info(state, state.file_path) do
-      {:ok, %{mtime: mtime, size: size}} ->
-        {:reply, :ok, BufState.acknowledge_disk_metadata(state, {mtime, size})}
+    next =
+      case Persistence.file_info(state, state.file_path) do
+        {:ok, %{mtime: mtime, size: size}} ->
+          BufState.acknowledge_disk_metadata(state, {mtime, size})
 
-      {:error, _reason} ->
-        {:reply, :ok, state}
-    end
+        {:error, :enoent} ->
+          BufState.acknowledge_disk_metadata(state, {nil, nil})
+
+        {:error, _reason} ->
+          BufState.clear_save_conflict(state)
+      end
+
+    next = if BufState.dirty?(next), do: schedule_auto_save(next), else: next
+    {:reply, :ok, next}
   end
 
   def handle_call(:content, _from, state) do
@@ -5000,6 +5022,7 @@ defmodule Minga.Buffer.Process do
     new_state =
       new_state
       |> checkpoint_saved(text)
+      |> cancel_auto_save_timer()
       |> rebuild_conflict_index()
       |> record_replacement(state)
 
@@ -5023,11 +5046,16 @@ defmodule Minga.Buffer.Process do
   # So does a buffer that has edits waiting already, so a later request never runs ahead of an earlier one.
   @spec minga_write(state(), minga_request(), BufState.edit_source()) ::
           {minga_reply(), state()} | {:wait, FileMutation.source()}
-  defp minga_write(state, {expected, operation, identity, {target, _} = checked}, source) do
+  defp minga_write(
+         state,
+         {expected, operation, identity, {target, admission} = checked},
+         source
+       ) do
     read = buffer_source(state)
     generation = mutation_generation(identity, state)
 
-    with :ok <- check_minga_target(state.file_path, target, :admit),
+    with :ok <- CancellationGate.check_mutation(self(), source, admission),
+         :ok <- check_minga_target(state.file_path, target, :admit),
          :ok <- writable_by_minga(state),
          {:ok, new, geometry} <-
            FileMutation.prepare(read, generation, identity, expected, operation) do
@@ -5089,9 +5117,14 @@ defmodule Minga.Buffer.Process do
   @spec retry_minga_wait(MingaWaits.wait(), state()) :: state()
   defp retry_minga_wait(wait, state) do
     if Process.demonitor(wait.monitor, [:flush, :info]) do
-      {reply, state} = rewrite_after_wait(state, wait)
-      answer_minga_wait(wait, reply)
-      state
+      if CancellationGate.wait_cancelled?(self(), wait) do
+        answer_minga_wait(wait, {:error, :stopped_while_waiting})
+        state
+      else
+        {reply, state} = rewrite_after_wait(state, wait)
+        answer_minga_wait(wait, reply)
+        state
+      end
     else
       state
     end
@@ -5171,23 +5204,18 @@ defmodule Minga.Buffer.Process do
        ) do
     {entry, backing} = if target, do: elem(target, 0), else: {state.file_path, state.file_path}
 
-    case disk_state(state, backing) do
-      :same ->
-        case check_minga_target(state.file_path, target, :recheck) do
-          :ok ->
-            commit_minga_write(
-              state,
-              read,
-              prepared,
-              source,
-              {entry, backing},
-              {target, admission}
-            )
-
-          {:error, _reason} = error ->
-            {error, state}
-        end
-
+    with :ok <- CancellationGate.check_mutation(self(), source, admission),
+         :same <- disk_state(state, backing),
+         :ok <- check_minga_target(state.file_path, target, :recheck) do
+      commit_minga_write(
+        state,
+        read,
+        prepared,
+        source,
+        {entry, backing},
+        {target, admission}
+      )
+    else
       {:changed, disk} ->
         changed_on_disk(state, request, disk, source, attempt)
 
@@ -6025,11 +6053,16 @@ defmodule Minga.Buffer.Process do
         %{buffer_type: :file, file_path: path, auto_save_token: token} = state
       )
       when is_binary(path) do
-    if BufState.dirty?(state) and auto_save_enabled?(state) do
-      auto_save_file(state, path)
-    else
-      # Nothing to save, for example after you undid back to the saved text: Minga's waiting edits can run.
-      {:noreply, clear_auto_save_timer(state), {:continue, :retry_minga_waits}}
+    cond do
+      BufState.save_conflict_blocked?(state) ->
+        {:noreply, clear_auto_save_timer(state)}
+
+      BufState.dirty?(state) and auto_save_enabled?(state) ->
+        auto_save_file(state, path)
+
+      true ->
+        # Nothing to save, for example after you undid back to the saved text: Minga's waiting edits can run.
+        {:noreply, clear_auto_save_timer(state), {:continue, :retry_minga_waits}}
     end
   end
 
@@ -6369,9 +6402,10 @@ defmodule Minga.Buffer.Process do
     result =
       case state.swap.saved do
         {_, _} = saved ->
-          if BufState.dirty?(state) or map_size(state.swap.sources) > 0,
-            do: write_saved_swap(state, saved),
-            else: :ok
+          if BufState.dirty?(state) or map_size(state.swap.sources) > 0 or
+               state.swap.checkpoint_pending_commit?,
+             do: write_saved_swap(state, saved),
+             else: :ok
 
         nil ->
           delete_swap_file(state)
@@ -6574,15 +6608,40 @@ defmodule Minga.Buffer.Process do
   @spec take_over_saved_review(state(), UndoHistory.saved_checkpoint(), Swap.metadata()) ::
           state()
   defp take_over_saved_review(state, saved, original) do
-    state = track_review_source(state, Swap.identity(original, ""))
+    retireable? = original.kind == :clean or pending_written_meta?(original, state)
 
+    state =
+      if retireable?,
+        do: track_review_source(state, Swap.identity(original, "")),
+        else: state
+
+    commit_saved_review_takeover(state, saved)
+  end
+
+  @spec pending_written_meta?(Swap.metadata(), state()) :: boolean()
+  defp pending_written_meta?(%{kind: :dirty, review: %{pending: %{saved: {digest, _}}}}, state),
+    do: digest == BufState.file_hash(state)
+
+  defp pending_written_meta?(_meta, _state), do: false
+
+  @spec commit_saved_review_takeover(state(), UndoHistory.saved_checkpoint()) :: state()
+  defp commit_saved_review_takeover(state, saved) do
     case write_saved_swap(state, saved) do
       :ok ->
         review_swap_published(state)
 
       {:error, reason} ->
         log_swap_failure(state, {:review_takeover_failed, reason})
-        state
+
+        log_to_messages(
+          state,
+          "Opened #{display_path(state.file_path)}, but could not commit its review checkpoint (#{inspect(reason)}).",
+          :warning
+        )
+
+        if state.swap.held_for_recovery,
+          do: state,
+          else: %{state | swap: SwapState.mark_checkpoint_uncommitted(state.swap)}
     end
   end
 
@@ -6593,7 +6652,15 @@ defmodule Minga.Buffer.Process do
     do: %{state | swap: SwapState.track_source(state.swap, source)}
 
   @spec review_swap_published(state()) :: state()
-  defp review_swap_published(%{swap: %{sources: sources, held_for_recovery: false}} = state)
+  defp review_swap_published(
+         %{
+           swap: %{
+             sources: sources,
+             held_for_recovery: false,
+             checkpoint_pending_commit?: false
+           }
+         } = state
+       )
        when map_size(sources) == 0,
        do: state
 
@@ -6667,7 +6734,10 @@ defmodule Minga.Buffer.Process do
           hold_unadopted_swap(state, original.swap_path, "invalid recovery text")
       end
     else
-      hold_unadopted_swap(state, original.swap_path, "the file has changed since the swap")
+      state =
+        hold_unadopted_swap(state, original.swap_path, "the file has changed since the swap")
+
+      attach_held_dirty_review(state, content, original)
     end
   end
 
@@ -6683,6 +6753,67 @@ defmodule Minga.Buffer.Process do
 
       :ok = warn_if_file_is_newer(state, kept)
       put_recovered_text(state, content)
+    end
+  end
+
+  @spec attach_held_dirty_review(state(), binary(), Swap.metadata()) :: state()
+  defp attach_held_dirty_review(state, content, original) do
+    disk = Document.content(state.document)
+
+    case SwapRecovery.attachable_review_for(original, content, disk) do
+      {:ok, {_digest, snapshot}, ^original} ->
+        case UndoHistory.restore_snapshot(state.undo_history, snapshot, disk) do
+          {:ok, history} ->
+            state = %{revoke_swap_writes(state) | undo_history: history}
+            commit_held_dirty_review(state, disk)
+
+          {:error, _reason} ->
+            lost_review_snapshot(state, original.swap_path)
+        end
+
+      {:rebase, {_digest, snapshot}, text, ^original} ->
+        rebase_held_dirty_review(state, snapshot, text, disk, original.swap_path)
+
+      {:error, :invalid_review, swap_path} ->
+        lost_review_snapshot(state, swap_path)
+
+      :none ->
+        attach_saved_review(state, SwapState.backend_options(state.swap, 0))
+    end
+  end
+
+  @spec rebase_held_dirty_review(
+          state(),
+          binary(),
+          binary(),
+          binary(),
+          String.t()
+        ) ::
+          state()
+  defp rebase_held_dirty_review(state, snapshot, text, disk, swap_path) do
+    case UndoHistory.restore_snapshot(state.undo_history, snapshot, text) do
+      {:ok, history} ->
+        history = UndoHistory.reload(history, Document.new(text), state.document)
+
+        if UndoHistory.unreviewed?(history) do
+          state = %{revoke_swap_writes(state) | undo_history: history}
+          commit_held_dirty_review(state, disk)
+        else
+          state
+        end
+
+      {:error, _reason} ->
+        lost_review_snapshot(state, swap_path)
+    end
+  end
+
+  @spec commit_held_dirty_review(state(), binary()) :: state()
+  defp commit_held_dirty_review(state, disk) do
+    if state.swap.held_for_recovery do
+      state
+    else
+      {state, saved} = capture_saved_review(state, disk)
+      commit_saved_review_takeover(state, saved)
     end
   end
 
@@ -8512,7 +8643,12 @@ defmodule Minga.Buffer.Process do
   defp restore_swap(state) do
     if BufState.dirty?(state),
       do: state |> schedule_swap_write() |> schedule_auto_save(),
-      else: state |> checkpoint_saved() |> cancel_auto_save_timer() |> retry_minga_waits_soon()
+      else:
+        state
+        |> BufState.clear_save_conflict()
+        |> checkpoint_saved()
+        |> cancel_auto_save_timer()
+        |> retry_minga_waits_soon()
   end
 
   # Undoing back to the saved text leaves nothing to save, so Minga's waiting edits run once this request is done.
@@ -8546,7 +8682,15 @@ defmodule Minga.Buffer.Process do
     case commit_review_swap(state, next, state.swap.saved) do
       {:ok, next} ->
         # The review checkpoint is durable, but a review decision must not save the project file.
-        next = cancel_auto_save_timer(next)
+        next =
+          if BufState.dirty?(next),
+            do: cancel_auto_save_timer(next),
+            else:
+              next
+              |> BufState.clear_save_conflict()
+              |> cancel_auto_save_timer()
+              |> retry_minga_waits_soon()
+
         publish_review_changed(next)
 
         next = carry_installed_cursors(next, state)
@@ -9441,7 +9585,7 @@ defmodule Minga.Buffer.Process do
         if is_nil(BufState.mtime(state)) do
           write_auto_save_file(state, path)
         else
-          skip_auto_save(state, path, "file was deleted on disk")
+          raise_auto_save_conflict(state, path, :deleted)
         end
 
       {:error, reason} ->
@@ -9453,10 +9597,34 @@ defmodule Minga.Buffer.Process do
           auto_save_reply()
   defp maybe_write_auto_save_file(state, path, disk_mtime, disk_size) do
     if Persistence.changed_since_saved?(state, disk_mtime, disk_size) do
-      skip_auto_save(state, path, "file changed on disk")
+      raise_auto_save_conflict(state, path, :file_changed)
     else
       write_auto_save_file(state, path)
     end
+  end
+
+  @spec raise_auto_save_conflict(state(), String.t(), Events.BufferSaveConflictEvent.reason()) ::
+          {:noreply, state()}
+  defp raise_auto_save_conflict(state, path, reason) do
+    detail =
+      case reason do
+        :deleted -> "file was deleted on disk"
+        :file_changed -> "file changed on disk"
+      end
+
+    log_to_messages(
+      state,
+      "Auto-save paused for #{display_path(path)}: #{detail}; force save (:w!), reload (:e!), or keep.",
+      :warning
+    )
+
+    Events.broadcast(
+      :buffer_save_conflict,
+      %Events.BufferSaveConflictEvent{buffer: self(), path: path, reason: reason},
+      state.events_registry
+    )
+
+    {:noreply, state |> clear_auto_save_timer() |> BufState.block_save_conflict()}
   end
 
   @spec skip_auto_save(state(), String.t(), String.t()) :: {:noreply, state()}
@@ -9546,17 +9714,21 @@ defmodule Minga.Buffer.Process do
   # Schedule a debounced auto-save. A value of 0 disables auto-save.
   @spec schedule_auto_save(state()) :: state()
   defp schedule_auto_save(%{buffer_type: :file, file_path: path} = state) when is_binary(path) do
-    delay_ms = resolve_option(state, :auto_save_delay_ms)
+    if BufState.save_conflict_blocked?(state) do
+      cancel_auto_save_timer(state)
+    else
+      delay_ms = resolve_option(state, :auto_save_delay_ms)
 
-    case delay_ms do
-      delay when is_integer(delay) and delay > 0 ->
-        state = cancel_auto_save_timer(state)
-        token = make_ref()
-        timer = Process.send_after(self(), {:auto_save, token}, delay)
-        %{state | auto_save_timer: timer, auto_save_token: token}
+      case delay_ms do
+        delay when is_integer(delay) and delay > 0 ->
+          state = cancel_auto_save_timer(state)
+          token = make_ref()
+          timer = Process.send_after(self(), {:auto_save, token}, delay)
+          %{state | auto_save_timer: timer, auto_save_token: token}
 
-      _ ->
-        cancel_auto_save_timer(state)
+        _ ->
+          cancel_auto_save_timer(state)
+      end
     end
   end
 

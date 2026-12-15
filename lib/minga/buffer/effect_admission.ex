@@ -1,11 +1,19 @@
 defmodule Minga.Buffer.EffectAdmission do
   @moduledoc "Owns the one-shot gate and delivers the effect owner's outcome to the Session."
 
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.FileMutation.Admission
 
-  @spec new(pid(), String.t(), pid(), Admission.effect(), Admission.cursor_turn()) ::
+  @spec new(
+          pid(),
+          String.t(),
+          pid(),
+          Admission.effect(),
+          Admission.cursor_turn(),
+          :atomics.atomics_ref() | nil
+        ) ::
           Admission.t()
-  def new(session, call, owner, effect, cursor_turn \\ new_cursor_turn()),
+  def new(session, call, owner, effect, cursor_turn \\ new_cursor_turn(), turn_gate \\ nil),
     do: %Admission{
       gate: :atomics.new(1, []),
       session: session,
@@ -13,7 +21,8 @@ defmodule Minga.Buffer.EffectAdmission do
       ref: make_ref(),
       owner: owner,
       effect: effect,
-      cursor_turn: cursor_turn
+      cursor_turn: cursor_turn,
+      turn_gate: turn_gate
     }
 
   @doc "Creates a revocable cursor generation shared by all admitted effects of a turn."
@@ -37,10 +46,15 @@ defmodule Minga.Buffer.EffectAdmission do
   @spec claim(Admission.t() | nil) :: :ok | {:error, :stopped}
   def claim(nil), do: :ok
 
-  def claim(%Admission{gate: gate, owner: owner}) when owner == self() do
-    case :atomics.compare_exchange(gate, 1, 0, 1) do
-      :ok -> :ok
-      2 -> {:error, :stopped}
+  def claim(%Admission{gate: gate, turn_gate: turn_gate, owner: owner}) when owner == self() do
+    if CancellationGate.cancelled_ref?(turn_gate) do
+      _ = :atomics.compare_exchange(gate, 1, 0, 2)
+      {:error, :stopped}
+    else
+      case :atomics.compare_exchange(gate, 1, 0, 1) do
+        :ok -> :ok
+        2 -> {:error, :stopped}
+      end
     end
   end
 

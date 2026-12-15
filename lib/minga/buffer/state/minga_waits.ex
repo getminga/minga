@@ -17,13 +17,14 @@ defmodule Minga.Buffer.State.MingaWaits do
   `reply_to` is the caller's reply alias, `monitor` the buffer's monitor of the caller, `read` the text the request's revision was checked against, `source` who makes the edit, and `path` the file the buffer held when the request arrived.
   """
   @type wait :: %{
-          reply_to: reference(),
-          monitor: reference(),
-          read: FileMutation.source(),
-          operation: FileMutation.operation(),
-          source: EditSource.undo_source(),
-          path: String.t(),
-          checked: {FileMutation.target() | nil, FileMutation.Admission.t() | nil}
+          required(:reply_to) => reference(),
+          required(:monitor) => reference(),
+          required(:read) => FileMutation.source(),
+          required(:operation) => FileMutation.operation(),
+          required(:source) => EditSource.undo_source(),
+          required(:path) => String.t(),
+          required(:checked) => {FileMutation.target() | nil, FileMutation.Admission.t() | nil},
+          optional(:turn_gate) => :atomics.atomics_ref() | nil
         }
 
   @typedoc "The parked requests, newest first."

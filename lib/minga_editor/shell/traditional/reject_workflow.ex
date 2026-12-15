@@ -328,12 +328,12 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   end
 
   @doc """
-  `y` on the `SPC a u` prompt. With unsaved files, it stops the task if it is still running, drops its parked edits, and saves the files one by one before it rejects.
+  `y` on the `SPC a u` prompt. Stops the task if it is still running, saves any unsaved files one by one, and then rejects the task in every file.
   """
   @spec confirm_task(EditorState.t(), task_context()) :: EditorState.t()
   def confirm_task(state, context) do
     if origin(state) == context.origin and current_offer?(context.offer) do
-      if context.unsaved != [], do: stop_running(state, context.task)
+      stop_running(state, context.task)
       save_next(state, context)
     else
       NoticeWorkflow.publish(state, "Nothing rejected: the changes moved; run SPC a u again.")
