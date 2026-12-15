@@ -4,8 +4,11 @@ lib/minga/editing.ex
 lib/minga/editing/model/vim.ex
 lib/minga/mode.ex
 lib/minga/mode/**
+lib/minga/keymap.ex
+lib/minga/keymap/bindings.ex
 lib/minga/keymap/scope.ex
 lib/minga/keymap/scope/prompt.ex
+lib/minga/keymap/prompt_keys.ex
 lib/minga/keymap/active.ex
 lib/minga_editor/input.ex
 lib/minga_editor/key_dispatch.ex
@@ -17,9 +20,11 @@ lib/minga_editor/prompt_ui.ex
 lib/minga_editor/file_watcher_helpers.ex
 lib/minga_editor/commands/buffer_management.ex
 lib/minga_editor/commands/file_tree.ex
+lib/minga_editor/commands/search.ex
 lib/minga_editor/vim_state.ex
 lib/minga_editor/focus_owner.ex
 lib/minga_editor/state/session.ex
+lib/minga_editor/session/state.ex
 lib/minga_editor/state/quit_prompt.ex
 lib/minga_editor/state/tab/context.ex
 lib/minga_editor/state/whichkey.ex
