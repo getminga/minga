@@ -12,7 +12,9 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   alias MingaAgent.Session
   alias MingaAgent.ToolApproval.{Preview, Public, Target}
   alias MingaEditor.Agent.QueueSurface
+  alias MingaEditor.Agent.QueueWorkflow
   alias MingaEditor.Agent.Tasks
+  alias MingaEditor.EffectScheduler
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.FocusOwner
   alias MingaEditor.State.Conversations
@@ -761,18 +763,22 @@ defmodule MingaEditor.Journeys.ComposerKeysTest do
   end
 
   defp await_queue(ctx, pending, removed) do
+    scheduler = editor_state(ctx).effect_scheduler
+
     wait_until(
       ctx,
       fn state ->
         case state.workspace.agent_ui.queue do
           %QueueSurface{contents: %{pending: shown_pending, removed: shown_removed}} ->
             Enum.map(shown_pending, & &1.preview) == pending and
-              Enum.map(shown_removed, & &1.preview) == removed
+              Enum.map(shown_removed, & &1.preview) == removed and
+              not EffectScheduler.active?(scheduler, QueueWorkflow)
 
           %QueueSurface{} ->
             false
         end
       end,
+      observe: if(is_pid(scheduler), do: [scheduler], else: []),
       message: "expected the displayed queue and removed rows to match"
     )
   end
