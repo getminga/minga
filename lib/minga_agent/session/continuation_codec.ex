@@ -23,6 +23,18 @@ defmodule MingaAgent.Session.ContinuationCodec do
   @version 4
   @legacy_version 2
 
+  @typep decoded_checkpoint :: %{
+           required(:version) => pos_integer(),
+           required(:checkpoint_id) => String.t(),
+           required(:request_id) => String.t(),
+           required(:messages) => [Message.t()],
+           required(:calls) => [Continuation.checkpoint_call()],
+           required(:epoch_id) => PrefixStore.epoch_ref(),
+           optional(:tail) => pos_integer(),
+           optional(:steering) => [Message.t()],
+           optional(:notice) => Message.t()
+         }
+
   # Version-four structural tags must decode before their lazy-loaded owners run.
   # Provider payload atoms remain subject to the existing-atom safety contract.
   @prefix_atoms Map.new(
@@ -246,11 +258,11 @@ defmodule MingaAgent.Session.ContinuationCodec do
   defp decode_next_boundary_id(_encoded), do: {:ok, []}
 
   @spec fill_legacy_checkpoint_tail(
-          map() | nil,
+          decoded_checkpoint() | nil,
           [Continuation.boundary()],
           %{String.t() => Continuation.branch_snapshot()},
           term()
-        ) :: map() | nil
+        ) :: Continuation.tool_checkpoint() | nil
   defp fill_legacy_checkpoint_tail(nil, _boundaries, _branches, _active_request), do: nil
 
   defp fill_legacy_checkpoint_tail(%{tail: _tail} = checkpoint, _boundaries, _branches, _req),
@@ -472,7 +484,7 @@ defmodule MingaAgent.Session.ContinuationCodec do
     do: %{"kind" => "completed", "result_message" => encode_term(result_message)}
 
   @spec decode_checkpoint(term()) ::
-          {:ok, Continuation.tool_checkpoint() | nil} | {:error, term()}
+          {:ok, decoded_checkpoint() | nil} | {:error, term()}
   defp decode_checkpoint(nil), do: {:ok, nil}
 
   defp decode_checkpoint(
@@ -519,8 +531,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
 
   defp decode_checkpoint_tail(_encoded), do: {:ok, %{}}
 
-  @spec decode_checkpoint_steering(Continuation.tool_checkpoint(), map()) ::
-          {:ok, Continuation.tool_checkpoint()} | {:error, :invalid_steering}
+  @spec decode_checkpoint_steering(decoded_checkpoint(), map()) ::
+          {:ok, decoded_checkpoint()} | {:error, :invalid_steering}
   defp decode_checkpoint_steering(%{version: 1} = checkpoint, encoded)
        when not is_map_key(encoded, "steering") and not is_map_key(encoded, "notice"),
        do: {:ok, checkpoint}
@@ -537,8 +549,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
   defp decode_checkpoint_steering(_checkpoint, _encoded), do: {:error, :invalid_steering}
 
   # Continuation validates the decoded notice when it restores the checkpoint.
-  @spec decode_checkpoint_notice(Continuation.tool_checkpoint(), map()) ::
-          {:ok, Continuation.tool_checkpoint()} | {:error, term()}
+  @spec decode_checkpoint_notice(decoded_checkpoint(), map()) ::
+          {:ok, decoded_checkpoint()} | {:error, term()}
   defp decode_checkpoint_notice(checkpoint, %{"notice" => encoded}) do
     with {:ok, notice} <- decode_term(encoded), do: {:ok, Map.put(checkpoint, :notice, notice)}
   end

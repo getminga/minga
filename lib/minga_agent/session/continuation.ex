@@ -1173,12 +1173,9 @@ defmodule MingaAgent.Session.Continuation do
     end
   end
 
-  defp validate_active_request(_request, _revision, _messages, _checkpoint),
-    do: {:error, :invalid_active_request}
-
   @spec valid_request_fields?(Request.t()) :: boolean()
-  defp valid_request_fields?(%Request{version: 1, request_id: request_id, turn_id: turn_id}),
-    do: is_binary(request_id) and request_id != "" and is_integer(turn_id) and turn_id > 0
+  defp valid_request_fields?(%Request{version: 1, request_id: request_id}),
+    do: request_id != ""
 
   defp valid_request_fields?(_request), do: false
 
@@ -1251,7 +1248,11 @@ defmodule MingaAgent.Session.Continuation do
 
   def checkpoint_tool_group(
         %__MODULE__{
-          active_request: %Request{request_id: request_id, conversation_revision: conv_rev},
+          active_request: %Request{
+            request_id: request_id,
+            turn_id: turn_id,
+            conversation_revision: conv_rev
+          },
           revision: conv_rev,
           dispatch:
             {_owner, %Dispatch{request_id: request_id, status: {:admitted, _digest, _evidence}}}
@@ -1267,7 +1268,7 @@ defmodule MingaAgent.Session.Continuation do
          :ok <- validate_checkpoint_progression(continuation, messages, call_ids) do
       checkpoint_id = checkpoint_id(request_id, messages, calls)
       min_tail_id = Keyword.get(opts, :min_tail_id, 1)
-      tail = max(min_tail_id, min_next_boundary_id(continuation))
+      tail = max(min_tail_id, min_next_boundary_id(continuation, turn_id))
 
       checkpoint = %{
         version: 1,
@@ -1916,17 +1917,11 @@ defmodule MingaAgent.Session.Continuation do
 
   defp ensure_active_checkpoint_request(%__MODULE__{}, _request_id), do: {:error, :stale_request}
 
-  @spec min_next_boundary_id(t()) :: pos_integer()
-  defp min_next_boundary_id(%__MODULE__{} = continuation) do
-    request_id =
-      case continuation.active_request do
-        %Request{turn_id: turn_id} -> turn_id
-        nil -> 0
-      end
-
+  @spec min_next_boundary_id(t(), pos_integer()) :: pos_integer()
+  defp min_next_boundary_id(%__MODULE__{} = continuation, turn_id) do
     max(
       continuation.next_boundary_id,
-      max(max_recorded_boundary_id(continuation), request_id) + 1
+      max(max_recorded_boundary_id(continuation), turn_id) + 1
     )
   end
 
