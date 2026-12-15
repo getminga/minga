@@ -21,16 +21,16 @@ BranchAt                               | session.ex:3631 session_call(:branch_at
 SwitchBranch                           | session.ex:3664 session_call(:switch_branch), :5573 reply_to_switch_branch; session/transcript.ex:605 switch_branch; session/continuation.ex:712 switch_branch
 Reload, Restore                        | session.ex:2853 load_session, :15292-15348 reconcile_loaded_checkpoint; session_store.ex:1747 load_recoverable
 Save, SaveStopped, FailSave            | session.ex:6300 save_session, :7041 persist_completed_boundary, :7055 persist_boundary_candidate, :13994 recover_durable_retry, :14021 commit_effect_snapshot; session/persistence.ex:64 saved, :70 failed; session_store.ex:151 save, :501 commit_conversation, :1264 encode_record, :1582 validate_record_facts, :2620 ContinuationCodec.decode; session/continuation_codec.ex:163 encode, :188 decode
-Effect admission/storage FailSave      | session.ex:3802 session_call(:tool_storage_failed), :4100 record_tool_storage_failure, :4121 admit_tool_effect_capture, :4272 start_tool_invocation, :6817 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :8033 admit_prompt (rejects Send); tool/context.ex:217 capture_file, :247 conditional_mutate; tool_router.ex:56 capture_file, :74 conditional_mutate
+Effect admission/storage FailSave, ProviderAbort | providers/native.ex:2860 tool_storage_failed, :4152 reported_error, :4163 error_event; session.ex:3802 session_call(:tool_storage_failed), :4100 record_tool_storage_failure, :4121 admit_tool_effect_capture, :4272 start_tool_invocation, :6582 complete_provider_turn, :6754 apply_provider_outcome, :6817 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :8033 admit_prompt (rejects Send); tool/context.ex:217 capture_file, :247 conditional_mutate; tool_router.ex:56 capture_file, :74 conditional_mutate
 Quiesce                                | settled Session (idle or durably saved stopped state) awaiting another user input
 
-Only counts of canonical model messages are needed for ordering. Display IDs are positions, with gaps abstracted away: one user entry on Send, one further entry for a tool group or final response. A Stop notice is another display entry. Each request adds one model user prompt; a tool group adds an assistant tool-call message and one result per call. A single group per request contains 1..MaxCalls calls (each an ordinary effect or a question), where calls can advance independently to produce mixed completed, admitted, and pending checkpoints on interruption. The request and its group are durable before dispatch/effects. The pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch or artifact semantics are modeled.
+Only counts of canonical model messages are needed for ordering. Display IDs are positions, with gaps abstracted away: one user entry on Send, one further entry for a tool group or final response. A Stop notice is another display entry. Each request adds one model user prompt; a tool group adds an assistant tool-call message and one result per call. A single group per request contains 1..MaxCalls calls (each an ordinary effect or a question), where calls can advance independently to produce mixed completed, admitted, and pending checkpoints on interruption. The request, its group, and each tool effect admission or completion are persisted synchronously via Commit before advancing (matching Session.commit_effect_snapshot/3); failed persistence leaves disk and continuation unchanged and enters effectFailed. The pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch or artifact semantics are modeled.
 
 A branch stores the original message count, snapshot revision, and exact boundaries, plus the last user/display positions. The allocator's high-water mark remains monotone across branches. The extra user field on a boundary is ghost data for restoring the last visible user position. These abstractions retain the distinction between display and model history, strict boundary ID uniqueness, empty compaction and reuse of earlier turn IDs.
 
 User Continue requires a stopped request. OverflowRetry abstracts the successful provider-error, interruption/reconciliation, compaction and retry path as one transition, consuming both a maintenance operation and a request admission. It does not follow a successful provider response or an ordinary save failure. The retried field is ghost runtime data; the retry cannot itself trigger another overflow retry. Normal compaction installs at least a summary message; the zero-count Compact case deliberately also exercises the replace_messages/2 API contract for an empty replacement.
 
-Bounds count request admissions (including Continue), maintenance operations (compact, branch and switch), voluntary reloads, transient write failures, and maximum calls per tool group. A user can Stop any active turn, including on the final bounded request, without being blocked by request bounds. Stop after an effect storage failure always leads to a retained checkpoint that can be reloaded, even after the voluntary reload budget is spent. The model assumes a writable conversation, a working provider which supports Continue, and eventual successful storage.
+Bounds count request admissions (including Continue), maintenance operations (compact, branch and switch), voluntary reloads, transient write failures, and maximum calls per tool group. A user can Stop any active turn, including on the final bounded request, without being blocked by request bounds. User Stop is never required for liveness: after an effect storage failure, the provider loop reports the error and ends the turn (ProviderAbort) or explicit error recovery reloads the retained checkpoint, even after the voluntary reload budget is spent. The model assumes a writable conversation, a working provider which supports Continue, and eventual successful storage.
 *)
 EXTENDS Naturals, Sequences
 
@@ -72,8 +72,8 @@ ValidBoundaries(bs, n, rev) ==
            /\ bs[i-1].count <= bs[i].count
            /\ bs[i-1].rev < bs[i].rev
 
-\* validate_branches/1, validate_branch_snapshot/2, valid_branch_boundaries?/2 (continuation.ex:1637-1675).
-\* Branch boundary revisions MUST validate against BOTH the branch's own monotonic bounds AND the continuation revision bound c.rev.
+\* validate_branches/1, validate_branch_snapshot/2, valid_branch_boundaries?/2 (continuation.ex:1637-1675), and validate_active_request/4 (continuation.ex:981-1012).
+\* Branch boundary revisions MUST validate against BOTH the branch's own monotonic bounds AND the continuation revision bound c.rev. Any active tool checkpoint MUST retain its owning req > 0 (no orphan {req = 0, cpN > 0} in live or saved state).
 Valid(c) ==
     /\ ValidBoundaries(c.bounds, c.n, c.rev)
     /\ IF c.branch.exists
@@ -83,16 +83,11 @@ Valid(c) ==
             /\ ValidBoundaries(c.branch.bounds, c.branch.n, c.rev)
        ELSE c.branch = NoBranch
     /\ (c.cpN = 0) <=> (c.calls = <<>>)
-    /\ (c.cpN > 0) => (c.cpN > c.n /\ Len(c.calls) \in 1..MaxCalls)
-
-ValidCommitted(c) ==
-    /\ Valid(c)
-    /\ (c.cpN > 0) => (c.req > 0)
+    /\ (c.cpN > 0) => (c.cpN > c.n /\ Len(c.calls) \in 1..MaxCalls /\ c.req > 0)
 
 ContinuationValid == Valid(live)
-SavedContinuationValid == ValidCommitted(disk)
+SavedContinuationValid == Valid(disk)
 SaveCandidatesValid == ~badSave
-CheckpointDurability == (live.cpN > 0) => (disk.cpN = live.cpN /\ disk.calls = live.calls)
 BoundaryIdsFresh ==
     /\ (Len(live.bounds) > 0) => Last(live.bounds).id < nextId
     /\ (live.branch.exists /\ Len(live.branch.bounds) > 0) => Last(live.branch.bounds).id < nextId
@@ -103,7 +98,7 @@ BoundaryIdsFresh ==
 
 \* SessionStore validates the candidate before replacing disk. Keep a ghost bit for a rejected candidate so the invariant cannot pass merely because the store rejected an invalid record.
 Commit(c, p) ==
-    IF ValidCommitted(c)
+    IF Valid(c)
     THEN /\ live' = c /\ disk' = c /\ phase' = p /\ UNCHANGED badSave
     ELSE /\ badSave' = TRUE /\ UNCHANGED <<live, disk, phase>>
 
@@ -189,11 +184,13 @@ QuestionAnswer == /\ phase = "question"
 
 ReusedTurn(c) == c.req > 0 /\ Len(c.bounds) > 0 /\ c.req <= Last(c.bounds).id
 
-\* The #5236 fix: preserve the existing exact display boundary if the new request refers to an earlier (or equal) user entry. Its model prompt still belongs to the continuation.
+\* The #5236 fix: preserve the existing exact display boundary if the new request refers to an earlier (or equal) user entry. When an active tool checkpoint exists (c.cpN > 0), keep c.req non-zero until Reconcile settles the checkpoint and clears both req and cpN atomically.
 Interrupt(c) ==
     IF c.req = 0 THEN c
     ELSE LET n == c.n + 1
-         IN [c EXCEPT !.n = n, !.rev = @ + 1, !.req = 0, !.retried = FALSE,
+         IN [c EXCEPT !.n = n, !.rev = @ + 1,
+                     !.req = IF c.cpN = 0 THEN 0 ELSE @,
+                     !.retried = FALSE,
                      !.bounds = IF PreserveEarlierBoundary /\ ReusedTurn(c)
                                 THEN @ ELSE Append(@, Boundary(c.req, n, c.rev + 1, c.user))]
 
@@ -212,12 +209,20 @@ Stop == /\ phase \in {"running", "question", "answered", "effectFailed"}
                    /\ UNCHANGED nextId
         /\ UNCHANGED <<disk, requests, maintenance, reloads, failures, badSave>>
 
-\* Reconciliation uses the checkpoint's model messages, not the interrupted prompt count, and appends one result for every call (completed, indeterminate or not executed). It MUST allocate the fresh display boundary ID c.tail (strictly greater than all prior boundary IDs, never colliding with or clamping to an earlier boundary).
+\* When tool effect admission or storage fails, the provider loop emits the error and ends the turn without a valid outcome; Session preserves the checkpoint and its owning request until reload.
+ProviderAbort ==
+    /\ phase = "effectFailed"
+    /\ live' = [Interrupt(live) EXCEPT !.tail = nextId]
+    /\ phase' = "blocked"
+    /\ nextId' = nextId + 1
+    /\ UNCHANGED <<disk, requests, maintenance, reloads, failures, badSave>>
+
+\* Reconciliation uses the checkpoint's model messages, not the interrupted prompt count, and appends one result for every call (completed, indeterminate or not executed). It MUST allocate the fresh display boundary ID c.tail (strictly greater than all prior boundary IDs, never colliding with or clamping to an earlier boundary), clearing req and cpN atomically.
 Reconciled(c) == ClearRequest(AppendBoundary(c, c.cpN + Calls(c), c.tail, c.user))
 Reconcile ==
     /\ phase = "stopping" /\ live.cpN > 0
     /\ LET candidate == Reconciled(live)
-       IN IF ValidCommitted(candidate)
+       IN IF Valid(candidate)
           THEN /\ disk' = candidate
                /\ live' = [candidate EXCEPT !.tail = nextId]
                /\ phase' = "stopped"
@@ -232,7 +237,7 @@ Save == /\ phase \in {"finishing", "saveFailed"}
         /\ Commit(live, "idle")
         /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
-\* One transient failure: the prior durable snapshot survives. Effect admission or tool storage failure records entry.failure, so Stop skips reconciliation entirely and cannot clear the checkpoint. Neither Send nor Continue can run until reload. A reconciliation save failure also blocks, but reports an explicit reload message.
+\* One transient failure: the prior durable snapshot survives. Effect admission or tool storage failure records entry.failure, so Stop or ProviderAbort skips reconciliation and retains the checkpoint with its owning request until reload. A reconciliation save failure also blocks until reload.
 EffectAdmissionOrStorage ==
     \/ /\ phase = "running"
        /\ \E idx \in 1..Len(live.calls): live.calls[idx].status \in {"pending", "admitted"}
@@ -272,11 +277,11 @@ Compact ==
 \* Successful overflow recovery after a provider error (not a successful ProviderResponse). An interrupted request is persisted and any completed tool group reconciled before compaction installs a nonempty context and dispatches Continue.
 OverflowRetry ==
     /\ phase = "running" /\ EffectsDone(live) /\ ~live.retried
-    /\ live.n > 0 /\ requests < MaxRequests /\ maintenance < MaxMaintenance
+    /\ (live.n > 0 \/ live.cpN > 0) /\ requests < MaxRequests /\ maintenance < MaxMaintenance
     /\ LET interrupted == Interrupt(live)
            settled == IF live.cpN = 0 THEN interrupted ELSE Reconciled(interrupted)
            candidate == [Compacted(settled, 1) EXCEPT !.req = live.user, !.retried = TRUE]
-       IN IF Valid(interrupted) /\ ValidCommitted(settled)
+       IN IF Valid(interrupted) /\ Valid(settled)
           THEN Commit(candidate, "running")
           ELSE /\ badSave' = TRUE /\ UNCHANGED <<live, disk, phase>>
     /\ requests' = requests + 1
@@ -284,7 +289,7 @@ OverflowRetry ==
     /\ UNCHANGED <<nextId, reloads, failures>>
 
 BranchAt ==
-    /\ CanMaintain /\ ~live.branch.exists
+    /\ CanMaintain
     /\ \E i \in 1..Len(live.bounds):
            LET b == live.bounds[i]
            IN Commit([live EXCEPT !.branch = [exists |-> TRUE, n |-> live.n, rev |-> live.rev,
@@ -301,12 +306,12 @@ SwitchBranch ==
     /\ maintenance' = maintenance + 1
     /\ UNCHANGED <<nextId, requests, reloads, failures>>
 
-\* Reload abstracts process loss followed by opening the last durable record. A blocked Stop requires it; optional reloads also explore discarding a dirty completion/stop or losing a request at any provider/tool stage. Loaded active checkpoints are reconciled directly, not interrupted first (session.ex:15292-15348).
+\* Reload abstracts process loss followed by opening the last durable record. Explicit error recovery from blocked or effectFailed never depends on voluntary reload budget; optional reloads also explore discarding a dirty completion/stop or losing a request at any provider/tool stage. Loaded active checkpoints are reconciled directly, not interrupted first (session.ex:15292-15348).
 Reload ==
-    /\ phase = "blocked" \/ (reloads < MaxReloads /\ phase # "restoring")
+    /\ phase \in {"blocked", "effectFailed"} \/ (reloads < MaxReloads /\ phase # "restoring")
     /\ live' = disk
     /\ phase' = IF disk.req = 0 /\ disk.cpN = 0 THEN "idle" ELSE "restoring"
-    /\ reloads' = IF phase = "blocked" THEN reloads ELSE reloads + 1
+    /\ reloads' = IF phase \in {"blocked", "effectFailed"} THEN reloads ELSE reloads + 1
     /\ UNCHANGED <<disk, nextId, requests, maintenance, failures, badSave>>
 
 Restore ==
@@ -318,19 +323,19 @@ Restore ==
 Settled == phase \in {"idle", "stopped"} /\ live.req = 0 /\ live.cpN = 0 /\ live = disk
 Quiesce == Settled /\ UNCHANGED vars
 
-NonStop == Send \/ Continue \/ OverflowRetry \/ ProviderResponse \/ ToolGroup \/ EffectStart \/ EffectFinish
-           \/ QuestionPending \/ QuestionAnswer \/ Reconcile \/ Save \/ FailSave
-           \/ SaveStopped \/ Compact \/ BranchAt \/ SwitchBranch \/ Reload \/ Restore \/ Quiesce
+NonStop == Send \/ Continue \/ OverflowRetry \/ ProviderResponse \/ ProviderAbort \/ ToolGroup
+           \/ EffectStart \/ EffectFinish \/ QuestionPending \/ QuestionAnswer \/ Reconcile
+           \/ Save \/ FailSave \/ SaveStopped \/ Compact \/ BranchAt \/ SwitchBranch
+           \/ Reload \/ Restore \/ Quiesce
 Next == NonStop \/ Stop
 
 \* A witness for the historical bug with the second admitted request stopped while a question is waiting. Restrict only the bug witness, never the must-pass spec.
 QuestionTraceNext == NonStop \/ ((requests # 2 \/ phase = "question") /\ Stop)
 
-\* Provider/tool replies, question answers, reconciliation, durable saves, and recovery from failed reconciliation must eventually happen when enabled. Send and Continue remain unconstrained user choices; Advance and Recover alone drive all in-flight, unsaved, failed, or blocked work to Settled.
-StopOnEffectFailure == phase = "effectFailed" /\ Stop
-Advance == ProviderResponse \/ EffectStart \/ EffectFinish \/ QuestionPending \/ QuestionAnswer
-           \/ Reconcile \/ Save \/ SaveStopped \/ Restore \/ StopOnEffectFailure
-Recover == phase = "blocked" /\ Reload
+\* Provider/tool replies, provider abort on effect failure, question answers, reconciliation, durable saves, and explicit error reload recovery must eventually happen when enabled. User Stop and Send/Continue remain unconstrained user choices.
+Advance == ProviderResponse \/ ProviderAbort \/ EffectStart \/ EffectFinish \/ QuestionPending
+           \/ QuestionAnswer \/ Reconcile \/ Save \/ SaveStopped \/ Restore
+Recover == phase \in {"blocked", "effectFailed"} /\ Reload
 Spec == Init /\ [][Next]_vars /\ WF_vars(Advance) /\ WF_vars(Recover)
 
 Progress == []<>Settled
@@ -349,12 +354,12 @@ BranchPreservesBoundaries(before, after, br) ==
     /\ PrefixOf(after, before)
     /\ Len(after) \in 1..Len(before)
 
-\* Boundary transcript_ids are strictly increasing (<), so duplicate IDs fail ValidBoundaries and SaveCandidatesValid loudly. PreservedReusedBoundary additionally ensures interrupting/reconciling a reused turn never alters or collides with earlier boundaries across Stop, Reconcile, Restore, and BranchAt.
+\* Boundary transcript_ids are strictly increasing (<), so duplicate IDs fail ValidBoundaries and SaveCandidatesValid loudly. PreservedReusedBoundary additionally ensures interrupting/reconciling a reused turn never alters or collides with earlier boundaries across Stop, ProviderAbort, Reconcile, Restore, and BranchAt.
 PreservedReusedBoundary ==
-    [][ /\ ((Stop \/ (Restore /\ live.cpN = 0)) /\ ReusedTurn(live)) => live'.bounds = live.bounds
+    [][ /\ ((Stop \/ ProviderAbort \/ (Restore /\ live.cpN = 0)) /\ ReusedTurn(live)) => live'.bounds = live.bounds
         /\ (((phase = "stopping" /\ phase' = "stopped") \/ (phase = "restoring" /\ phase' = "idle" /\ live.cpN > 0)) /\ ~badSave')
                => ReconcilePreservesPrefix(live.bounds, live'.bounds)
-        /\ (~live.branch.exists /\ live'.branch.exists /\ ~badSave')
+        /\ (live'.branch.exists /\ live'.branch.rev # live.branch.rev /\ ~badSave')
                => BranchPreservesBoundaries(live.bounds, live'.bounds, live'.branch)
       ]_vars
 

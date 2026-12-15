@@ -1,7 +1,8 @@
-# Session, continuation validation, durable checkpoint, tool effect admission, and transcript position owners.
+# Session, continuation validation, durable checkpoint, tool effect admission, provider error abort, and transcript position owners.
 lib/minga_agent/session.ex
 lib/minga_agent/session/**
 lib/minga_agent/session_store.ex
 lib/minga_agent/compaction.ex
+lib/minga_agent/providers/native.ex
 lib/minga_agent/tool/context.ex
 lib/minga_agent/tool_router.ex
