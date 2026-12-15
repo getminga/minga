@@ -50,7 +50,7 @@ pub enum Decision {
 /// 1. **Generation.** A frame whose generation is lower than the committed frame's is dropped with no status, whatever else is wrong with it.
 /// 2. **The transaction is whole.** A frame with an agent conversation command the macOS decoder refuses (`crate::conversation::is_refused`) is a frame that did not decode, and is rejected with `decode_failure` however it ends. A truncated frame is rejected with `truncation`, a frame that did not decode with `decode_failure`, and a frame whose `commit_frame` names another `frame_seq` with `commit_sequence_mismatch`.
 /// 3. **The frame is new.** A `frame_seq` that is not greater than the committed one is rejected with `frame_sequence_not_increasing`, in any generation that is not older.
-/// 4. **The base is the committed frame.** A delta whose `base_frame_seq` is not the committed `frame_seq`, or that arrives before any frame is committed, is rejected with `base_sequence_mismatch`.
+/// 4. **The base is the committed frame in this generation.** A delta whose generation or `base_frame_seq` differs from the committed frame, or that arrives before any frame is committed, is rejected with `base_sequence_mismatch`. A newer generation starts with a keyframe.
 /// 5. **Every command stages.** The frame gets its own copy of the state. A keyframe's copy starts with no windows and no subagent peek, whatever is retained; the theme, the fonts, the agent chat and the main transcript are kept. The commands are staged onto the copy in order (`stage_command`), and the first fault stops the frame.
 /// 6. **The finished state is valid** (`finish`).
 /// 7. **A hidden chat drops the main transcript.** When the last `gui_agent_chat` of a frame that passed leaves the chat hidden, the main transcript the frame publishes is one that is not seeded, wherever in the frame its transcript commands were.
@@ -104,7 +104,10 @@ pub fn decide_with(
 
     if !frame.is_keyframe() {
         let base_is_committed = match &committed.identity {
-            Some(identity) => frame.base_frame_seq() == identity.frame_seq,
+            Some(identity) => {
+                frame.generation() == identity.generation
+                    && frame.base_frame_seq() == identity.frame_seq
+            }
             None => false,
         };
         if !base_is_committed {
