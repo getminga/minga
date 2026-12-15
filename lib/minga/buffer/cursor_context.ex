@@ -7,8 +7,8 @@ defmodule Minga.Buffer.CursorContext do
   to treat a byte offset as a `String.slice/3` index.
   """
 
+  alias Minga.Buffer.ChangeLog
   alias Minga.Buffer.Document
-  alias Minga.Buffer.TextSnapshot
 
   @enforce_keys [
     :line,
@@ -40,13 +40,15 @@ defmodule Minga.Buffer.CursorContext do
           line_text: String.t(),
           line_prefix: String.t(),
           version: non_neg_integer(),
-          sequence: Minga.Buffer.ChangeLog.sequence(),
+          sequence: ChangeLog.sequence(),
           file_path: String.t() | nil,
           filetype: atom()
         }
 
+  @typep text_identity :: {String.t() | nil, non_neg_integer(), ChangeLog.sequence()}
+
   @doc "Builds a coherent cursor-local snapshot from buffer-owned state."
-  @spec new(Document.t(), TextSnapshot.identity(), atom()) :: t()
+  @spec new(Document.t(), text_identity(), atom()) :: t()
   def new(%Document{} = document, {file_path, version, sequence}, filetype)
       when is_integer(version) and version >= 0 and (is_binary(file_path) or is_nil(file_path)) and
              is_atom(filetype) do
@@ -68,7 +70,7 @@ defmodule Minga.Buffer.CursorContext do
   end
 
   @doc "Returns the exact file and text revision used to read this cursor and line."
-  @spec identity(t()) :: TextSnapshot.identity()
+  @spec identity(t()) :: text_identity()
   def identity(%__MODULE__{file_path: path, version: version, sequence: sequence}),
     do: {path, version, sequence}
 

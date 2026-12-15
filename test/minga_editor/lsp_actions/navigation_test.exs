@@ -64,9 +64,10 @@ defmodule MingaEditor.LspActions.NavigationTest do
     send_keys_sync(ctx, "<CR>")
     assert_target(ctx, path)
     target = active_buffer(ctx)
+    on_exit(fn -> Buffer.close_if_clean(target) end)
 
-    assert_received {:minga_event, :buffer_opened,
-                     %Events.BufferEvent{path: ^path, buffer: ^target}}
+    assert_receive {:minga_event, :buffer_opened,
+                    %Events.BufferEvent{path: ^path, buffer: ^target}}
   end
 
   @tag :tmp_dir
