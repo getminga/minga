@@ -165,6 +165,14 @@ theorem framing.skip_edit_buffer_body.spec (cursor : codec.Cursor) :
   all_goals (try cases r)
   all_goals first | (simp_all; done) | (simp_all; exact Or.inr (by omega)) | (simp_all; omega)
 
+set_option linter.unreachableTactic false in
+parser_protocol ancestor_chain {
+
+theorem framing.skip_command_body.ancestor_chain (cursor : codec.Cursor) :
+    framing.skip_command_body cursor 0x47#u8 = codec.Cursor.skip cursor 16#usize := by rfl
+
+}
+
 @[step]
 theorem framing.skip_command_body.spec (cursor : codec.Cursor) (opcode : U8) (hpos : 1 ≤ cursor.pos.val) :
     framing.skip_command_body cursor opcode ⦃ r cursor' => codec.Cursor.Skipped cursor cursor' r ⦄ := by

@@ -7,6 +7,25 @@ open Aeneas Aeneas.Std Result
 set_option linter.unusedTactic false
 set_option linter.unnecessarySeqFocus false
 
+open Lean Elab Command in
+/-- Stage the #5768 proofs before #4128 changes the translation. Only the complete legacy and
+complete ancestor-chain shapes are accepted; a partial migration may not skip the new goals.
+Scoped `unreachableTactic` settings account for the intentionally unselected syntax. The
+selected declarations are still elaborated by Lean and checked by the same axiom audits. -/
+elab "parser_protocol " shape:ident " {" cmds:command* "}" : command => do
+  let env ← getEnv
+  let old := env.contains `minga_parser_core.types.StructuralNavAction.Ancestor
+  let request := env.contains `minga_parser_core.types.ParserCommand.RequestAncestorChain
+  let reply := env.contains `minga_parser_core.types.ParserEvent.AncestorChainResult
+  unless (old && !request && !reply) || (!old && request && reply) do
+    throwError "expected the legacy parser protocol or the complete ancestor-chain protocol"
+  let selected ← match shape.getId with
+    | `legacy => pure old
+    | `ancestor_chain => pure reply
+    | _ => throwErrorAt shape "expected legacy or ancestor_chain"
+  if selected then
+    for cmd in cmds do elabCommand cmd
+
 namespace minga_parser_core
 
 /-! # Byte primitives, closed enums, and codec round-trips for `minga-parser-core`
@@ -713,6 +732,9 @@ theorem types.TextobjectDirection.roundtrip (d : types.TextobjectDirection) :
   cases d <;> simp [types.TextobjectDirection.to_wire, types.TextobjectDirection.from_wire, global_simps] <;>
     split <;> first | rfl | (exfalso; exact absurd rfl (by assumption)) | (exfalso; revert ‹_›; decide)
 
+set_option linter.unreachableTactic false in
+parser_protocol legacy {
+
 @[step]
 theorem types.StructuralNavAction.from_wire.spec (raw : U8) :
     types.StructuralNavAction.from_wire raw ⦃ _ => True ⦄ := by
@@ -815,6 +837,58 @@ theorem types.StructuralNavAction.roundtrip (a : types.StructuralNavAction)
       · omega
       · omega
       · simp [h4, hn15, hsubb]
+}
+
+set_option linter.unreachableTactic false in
+parser_protocol ancestor_chain {
+
+@[step]
+theorem types.StructuralNavAction.from_wire.spec (raw : U8) :
+    types.StructuralNavAction.from_wire raw ⦃ _ => True ⦄ := by
+  unfold types.StructuralNavAction.from_wire
+  split <;> simp
+
+@[step]
+theorem types.StructuralNavAction.to_wire.spec (self : types.StructuralNavAction) :
+    types.StructuralNavAction.to_wire self ⦃ _ => True ⦄ := by
+  unfold types.StructuralNavAction.to_wire
+  cases self <;> simp
+
+theorem types.StructuralNavAction.from_wire_reserved (raw : U8) (hlo : 4 ≤ raw.val) :
+    types.StructuralNavAction.from_wire raw = ok none := by
+  unfold types.StructuralNavAction.from_wire
+  have h0 : (0#8#uscalar : U8).val = 0 := rfl
+  have h1 : (1#8#uscalar : U8).val = 1 := rfl
+  have h2 : (2#8#uscalar : U8).val = 2 := rfl
+  have h3 : (3#8#uscalar : U8).val = 3 := rfl
+  split <;> first | rfl | omega
+
+theorem types.StructuralNavAction.roundtrip (a : types.StructuralNavAction) :
+    let b : U8 := match a with
+      | .Parent => 0#u8
+      | .FirstChild => 1#u8
+      | .NextSibling => 2#u8
+      | .PrevSibling => 3#u8
+    types.StructuralNavAction.to_wire a = ok b ∧ types.StructuralNavAction.from_wire b = ok (some a) := by
+  cases a <;> constructor <;> rfl
+
+theorem types.ParserCommand.ancestor_chain_opcode (req : types.RequestAncestorChain) :
+    types.ParserCommand.opcode (.RequestAncestorChain req) = ok 0x47#u8 := by
+  simp [types.ParserCommand.opcode, global_simps]
+
+theorem types.ParserEvent.ancestor_chain_opcode (ev : types.AncestorChainResult) :
+    types.ParserEvent.opcode (.AncestorChainResult ev) = ok 0x48#u8 := by
+  simp [types.ParserEvent.opcode, global_simps]
+
+}
+
+theorem types.ParserCommand.structural_nav_opcode (req : types.RequestStructuralNav) :
+    types.ParserCommand.opcode (.RequestStructuralNav req) = ok 0x2F#u8 := by
+  simp [types.ParserCommand.opcode, global_simps]
+
+theorem types.ParserEvent.node_info_opcode (ev : types.NodeInfo) :
+    types.ParserEvent.opcode (.NodeInfo ev) = ok 0x3D#u8 := by
+  simp [types.ParserEvent.opcode, global_simps]
 
 @[step]
 theorem types.SymbolKind.from_wire.spec (raw : U8) :

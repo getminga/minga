@@ -313,28 +313,47 @@ defmodule Minga.Test.ProtocolGolden.Parser do
 
   @spec request_structural_nav_fixtures() :: [Messages.fixture()]
   defp request_structural_nav_fixtures do
-    for {label, action} <- [
-          {"parent", 0},
-          {"first_child", 1},
-          {"next_sibling", 2},
-          {"prev_sibling", 3},
-          {"ancestor_self", Protocol.ancestor_action(0)},
-          {"ancestor_depth_2", Protocol.ancestor_action(2)},
-          {"ancestor_max", Protocol.ancestor_action(239)}
-        ] do
-      inbound(
-        "request_structural_nav",
-        label,
-        Protocol.encode_request_structural_nav(7, 42, 3, 11, action),
-        record(
-          buffer_id: u32(7),
-          request_id: u32(42),
-          row: u32(3),
-          col: u32(11),
-          action: u8(action)
+    movements =
+      for {label, action} <- [
+            {"parent", 0},
+            {"first_child", 1},
+            {"next_sibling", 2},
+            {"prev_sibling", 3}
+          ] do
+        structural_nav_fixture(
+          label,
+          action,
+          Protocol.encode_request_structural_nav(7, 42, 3, 11, action)
         )
+      end
+
+    # Preserve the historical packets so the single-chain cutover can prove they are rejected without calling the retired encoder path.
+    legacy =
+      for {label, action} <- [
+            {"ancestor_self", 16},
+            {"ancestor_depth_2", 18},
+            {"ancestor_max", 255}
+          ] do
+        structural_nav_fixture(label, action, <<0x2F, 7::32, 42::32, 3::32, 11::32, action>>)
+      end
+
+    movements ++ legacy
+  end
+
+  @spec structural_nav_fixture(String.t(), non_neg_integer(), binary()) :: Messages.fixture()
+  defp structural_nav_fixture(label, action, payload) do
+    inbound(
+      "request_structural_nav",
+      label,
+      payload,
+      record(
+        buffer_id: u32(7),
+        request_id: u32(42),
+        row: u32(3),
+        col: u32(11),
+        action: u8(action)
       )
-    end
+    )
   end
 
   @spec request_textobject_target_fixtures() :: [Messages.fixture()]

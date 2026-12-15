@@ -1,15 +1,18 @@
 --------------------------- MODULE ParserKeyOrder ---------------------------
 \* First-principles TLA+ specification of Minga's non-blocking Editor <-> Parser / LSP request-ordering and version-correlation contract.
 \*
-\* Covers all ParserManager.request_* paths (request_textobject_target, request_textobject, request_match_item, request_structural_nav, request_syntax_ancestor, request_indent, request_document_symbols), LSP navigation requests, operator-pending waits, macro and dot-repeat replay (including nested macros), multi-round syntax queries, non-monotonic Buffer.version vs monotonic ChangeLog.sequence across undo/redo and external restores, buffer switching/closing, picker scope targeting, Ctrl-G cancellation, timeouts, and parser restarts.
+\* Covers parser-backed motions and selections, indentation, document symbols, LSP navigation, operator-pending waits, nested macro and dot-repeat replay, multi-round queries, undo/redo with version reuse, buffer switching and closing, picker scope targeting, Ctrl-G, timeouts, and restarts.
 \*
-\* The main config (ParserKeyOrder.cfg) and checks/*.cfg verify the ideal non-blocking first-principles contract; intentional current-code bugs and rejected candidates are quarantined in bugs/*.cfg.
+\* A complete syntax ancestor chain is one parser request and uses the single-reply parser_motion fence. The multi_query actions still exercise counted match operators and reindent, which can need several replies at a consistent revision.
+\*
+\* The main config and checks/*.cfg verify the non-blocking contract. The configs in bugs/ switch off parts of it to reproduce historical bugs and rejected designs; they must fail for the rule each config names.
 \*
 \* Action-to-code map (sources.txt lists every file named here):
 \*   FrontendSend: docs/PROTOCOL.md (key_press 0x01, input_barrier 0x5E); lib/minga_editor/frontend/protocol.ex; lib/minga_editor/frontend/manager/output_handler.ex
 \*   EditorReceive, EditorCancel: lib/minga_editor.ex (handle_info {:minga_input, {:key_press, ...}}); lib/minga_editor/input/router.ex; lib/minga_editor/input/ordered.ex (admit, admit_behind_wait, drain); lib/minga_editor/input/target.ex (focus, capture, current?, text_target); lib/minga_editor/mouse/target/text.ex; lib/minga_editor/input/interrupt.ex; lib/minga_editor/input/clipboard_paste.ex; lib/minga_editor/state/interaction.ex; lib/minga_editor/key_dispatch.ex
 \*   EditorDispatch, ExpandMacro: lib/minga_editor/key_dispatch.ex; lib/minga_editor/input/ordered.ex (complete, replay_step, continue_replay, after_replay); lib/minga_editor/input/text_commit.ex; lib/minga_editor/macro_replay.ex; lib/minga_editor/change_tracking.ex; lib/minga/config/advice.ex (on_completion); lib/minga_editor/commands/macros.ex; lib/minga_editor/commands/operators.ex
-\*   Request paths (parser_motion, op_wait, indent, multi_query, picker, lsp_nav): lib/minga_editor/input/parser_query.ex (origin, file_origin, ask, step); lib/minga_editor/state/parser.ex; lib/minga_editor/commands.ex (goto_textobject); lib/minga_editor/commands/operators.ex (delete_motion, change_motion, apply_text_object); lib/minga_editor/commands/helpers.ex (apply_operator_motion, request_textobject, request_match_item); lib/minga_editor/commands/movement.ex (match_bracket, structural_nav); lib/minga_editor/commands/editing.ex (reindent_range, request_indent_on_keystroke); lib/minga_editor/commands/visual.ex; lib/minga_editor/syntax_selection.ex (ranges, first_child); lib/minga_editor/indent.ex (compute_for_line); lib/minga_editor/ui/picker/symbol_source.ex (open); lib/minga_editor/picker_ui.ex (Ordered.picker_failed); lib/minga_editor/commands/lsp.ex; lib/minga_editor/lsp_actions.ex (goto_definition, peek_definition, find_references, send_navigation_request); lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga/lsp/client/metadata.ex; lib/minga/lsp/document_context.ex; lib/minga/buffer/cursor_context.ex; lib/minga/parser/manager.ex; lib/minga/parser/worker.ex (default_parser_path resolves priv/minga-parser built by mix/compilers/minga_rust_parser.ex from rust/minga-parser and rust/minga-parser-core, or rust/target/release/minga-parser); lib/minga/parser/protocol.ex
+\*   Parser request paths (parser_motion, op_wait, indent, multi_query, picker): lib/minga_editor/input/parser_query.ex (origin, file_origin, ask, step); lib/minga_editor/state/parser.ex; lib/minga_editor/commands.ex (goto_textobject); lib/minga_editor/commands/operators.ex; lib/minga_editor/commands/helpers.ex (apply_operator_motion, query_text_object, query_match_range); lib/minga_editor/commands/movement.ex; lib/minga_editor/commands/editing.ex (open_indented_line); lib/minga_editor/commands/visual.ex; lib/minga_editor/syntax_selection.ex (ranges, first_child); lib/minga_editor/indent.ex (request_line, reindent); lib/minga_editor/ui/picker/symbol_source.ex (open); lib/minga_editor/picker_ui.ex (Ordered.picker_failed); lib/minga/parser/manager.ex; lib/minga/parser/worker.ex; lib/minga/parser/protocol.ex
+\*   LSP request paths (lsp_nav): lib/minga_editor/commands/lsp.ex; lib/minga_editor/lsp_actions.ex (goto_definition, peek_definition, find_references, send_navigation_request); lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga/lsp/client/metadata.ex; lib/minga/lsp/document_context.ex; lib/minga/buffer/cursor_context.ex
 \*   ParseSyncStep, ParserAnswer, ParserDropReply, ServerRestart: lib/minga/parser/parse_sync.ex; lib/minga/buffer/sync_snapshot.ex; lib/minga/parser/event_router.ex; lib/minga/parser/event_correlation.ex; lib/minga/parser/buffer_registry.ex; lib/minga/parser/request_handler.ex; lib/minga/parser/request_state.ex; lib/minga/parser/buffer_registration.ex; lib/minga/parser/in_flight.ex; lib/minga/parser/port_lifecycle.ex; rust/minga-parser/src/port.rs (run_packet, RequestIndent); rust/minga-parser-core/src/state.rs (capture_fence, check_response_fence, handle_parse_buffer, handle_edit_buffer, missing_request_outcome); mix/compilers/minga_rust_parser.ex
 \*   LspSyncStep, LspAnswer: lib/minga/lsp/sync_server.ex; lib/minga/lsp/client.ex; lib/minga/lsp/client/metadata.ex; lib/minga/lsp/client/open_document.ex; lib/minga/lsp/document_context.ex
 \*   EditorAnswer, EditorTimeout: lib/minga_editor/input/parser_query.ex (response, timeout, current?); lib/minga_editor/input/ordered.ex (expire, complete, observe_focus); lib/minga_editor/state/interaction.ex; lib/minga/config/advice.ex; lib/minga/parser/worker.ex; lib/minga/parser/request_handler.ex; lib/minga_editor/handlers/lsp_event_handler.ex (response_current?, signature_help_current?, completion_resolve_current?); lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga/buffer/cursor_context.ex; lib/minga/lsp/document_context.ex; lib/minga_editor/state/lsp.ex; lib/minga_editor/state/lsp/pending_requests.ex
@@ -26,12 +29,12 @@ CONSTANTS
     MaxInputs,             \* maximum physical inputs sent by frontend
     MaxExternalEdits,      \* maximum external edits or restores
     MaxRestarts,           \* maximum parser restarts
-    MaxDrops,              \* maximum dropped parser replies (e.g. rust/minga-parser RequestIndent and rust/minga-parser-core missing_request_outcome for RequestKind::Indent)
+    MaxDrops,              \* maximum dropped parser replies, including a lost indent reply
     MaxCloses,             \* maximum buffer closes
     MaxSwitches,           \* maximum buffer switches
     MaxFaults,             \* shared total budget across external edits/restores, restarts, drops, closes, and switches
     MaxMacros,             \* maximum outer macro keys sent by frontend
-    BlockingParserCalls,   \* TRUE: synchronous GenServer.call blocks EditorReceive on parser requests (current lib/minga_editor bug)
+    BlockingParserCalls,   \* TRUE: reintroduce synchronous parser calls that block EditorReceive
     BlockingLspCalls,      \* TRUE: synchronous blocking on LSP requests disables EditorReceive (rejected synchronous-LSP fix)
     QueueBehindWait,       \* TRUE: Editor queues later keys while a request waits (FALSE: NoOrdering / TodayLSP bug)
     ReplayAtHead,          \* TRUE: macro/dot-repeat keys expand at head of pending (FALSE: tail bug)
@@ -1075,7 +1078,7 @@ ExactSequenceCorrelation ==
         /\ (e.outcome = "fallback" =>
                e.originSeq = e.commitSeq)
 
-\* Rule 5: Multi-round syntax queries (SyntaxSelection.ranges, multi-line reindent) never mix results from different buffer revisions.
+\* Rule 5: Commands that need multiple parser replies, such as counted match operators and multi-line reindent, never mix results from different buffer revisions.
 MultiQueryConsistentSnapshot ==
     \A i \in 1..Len(log) :
         LET e == log[i] IN

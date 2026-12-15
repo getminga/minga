@@ -9,7 +9,7 @@ open MingaProofs
 
 /-! # Axiom audit for `MingaParserProofs`
 
-Every translated function across `codec`, `types`, `framing`, `decode`, and `state`, plus 50 of the 53 functions in `encode`, must have a `.spec` theorem resting on Lean's three standard axioms only (`propext`, `Classical.choice`, `Quot.sound`). The three top-level dispatchers (`encode_event_body`, `encode_event`, `encode_event_into`) call the opaque axiom `encode_fold_ranges` (`Parser/FunsExternal.lean`), so their theorems cover all non-`FoldRanges` variants and are audited to depend only on the standard axioms and that declaration. -/
+Every translated function across `codec`, `types`, `framing`, `decode`, `encode`, and `state` must have a `.spec` or `.total` theorem resting on Lean's three standard axioms only (`propext`, `Classical.choice`, `Quot.sound`), except the three existing top-level dispatchers. These (`encode_event_body`, `encode_event`, `encode_event_into`) call the opaque axiom `encode_fold_ranges` (`Parser/FunsExternal.lean`), so their theorems cover all non-`FoldRanges` variants and are audited to depend only on the standard axioms and that declaration. -/
 
 audit_total minga_parser_core.codec
 audit_total minga_parser_core.types
@@ -29,6 +29,8 @@ audit_theorems
   minga_parser_core.types.TextobjectDirection.roundtrip
   minga_parser_core.types.StructuralNavAction.from_wire_reserved
   minga_parser_core.types.StructuralNavAction.roundtrip
+  minga_parser_core.types.ParserCommand.structural_nav_opcode
+  minga_parser_core.types.ParserEvent.node_info_opcode
   minga_parser_core.types.SymbolKind.roundtrip
   minga_parser_core.types.BudgetSubject.roundtrip
   minga_parser_core.types.LogLevel.roundtrip
@@ -37,6 +39,19 @@ audit_theorems
   minga_parser_core.decode.decode_command.spec
   minga_parser_core.decode.decode_packet.spec
   minga_parser_core.state.validate_edit_deltas.spec
+
+parser_protocol ancestor_chain {
+audit_theorems
+  minga_parser_core.types.ParserCommand.ancestor_chain_opcode
+  minga_parser_core.types.ParserEvent.ancestor_chain_opcode
+  minga_parser_core.framing.skip_command_body.ancestor_chain
+  minga_parser_core.decode.decode_command_body.ancestor_chain
+
+-- These statements mention the same two top-level dispatchers as the generic specs below.
+audit_parser_theorems_ext
+  minga_parser_core.encode.encode_event.ancestor_chain
+  minga_parser_core.encode.encode_event_into.ancestor_chain
+}
 
 audit_parser_theorems_ext
   minga_parser_core.encode.encode_event.spec

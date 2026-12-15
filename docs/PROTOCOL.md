@@ -112,6 +112,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x43` | request_document_symbols | 9 | Request the buffer's document symbols |
 | `0x44` | set_budget | 5 | Time budget of the commands after it in the frame |
 | `0x46` | prepare_language | 3 + name_len | Compile a language's color queries before a buffer of it arrives |
+| `0x47` | request_ancestor_chain | 17 | Request the complete syntax selection chain at a point |
 
 ### Frontend → BEAM (Input Events)
 
@@ -157,6 +158,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x3F` | parse_complete | 9 | The last message of a parse |
 | `0x41` | highlight_line_spans | 13 + line_count × 4 + records × 19 | A highlight result's spans grouped by line, each clipped to its line |
 | `0x45` | budget_exceeded | 10 | A parse or request stopped by its time budget; replaces `parse_complete` or the request's answer |
+| `0x48` | ancestor_chain_result | 5 or 9 + count × 16 | An ordered chain from one syntax tree, or a correlated unavailable result |
 
 ### Frontend → BEAM (Diagnostics)
 
@@ -715,7 +717,7 @@ milliseconds: u32          the budget; 0 means no limit
 
 Total size: 5 bytes.
 
-**Behavior:** The deadline starts when the parser reads the command and covers every command after it in the same frame. Each frame starts with no deadline, so a budget never reaches later work, and a frame without `set_budget` runs without a limit. `Minga.Parser.Manager` writes it right before the command it covers: the `parse_buffer` or `edit_buffer` of a buffer's parse (after any language and query setup in the same frame), the request command of a request, and the `parse_buffer` of a snippet highlight. The parser checks the deadline from tree-sitter's progress callbacks, every 100 parse actions and every 100 steps of a query cursor, and every 16th injected layer. The parses and queries it covers are the outer parse, each injected layer's parse, the highlight, injection, injected highlight and fold queries, and the indent, text object, text object target and document symbols requests. `request_match_item` and `request_structural_nav` walk the tree without a query and are not checked. No callback runs inside an external scanner, the lexing of one token, a grammar initializer, `set_language` or query compilation; the BEAM's stall timer covers those. When the deadline passes, the parser stops the work and sends `budget_exceeded` (`0x45`) in place of `parse_complete` or the request's answer; that section says which results of a stopped parse may precede it.
+**Behavior:** The deadline starts when the parser reads the command and covers every command after it in the same frame. Each frame starts with no deadline, so a budget never reaches later work, and a frame without `set_budget` runs without a limit. `Minga.Parser.Manager` writes it right before the command it covers: the `parse_buffer` or `edit_buffer` of a buffer's parse (after any language and query setup in the same frame), the request command of a request, and the `parse_buffer` of a snippet highlight. The parser checks the deadline from tree-sitter's progress callbacks, every 100 parse actions and every 100 steps of a query cursor, and every 16th injected layer. This covers the outer parse, each injected layer's parse, the highlight, injection, injected highlight and fold queries, and the indent, text object, text object target and document symbols requests. `request_ancestor_chain` checks the deadline during its walk. `request_match_item` and `request_structural_nav` do not check it. No callback runs inside an external scanner, the lexing of one token, a grammar initializer, `set_language` or query compilation; the BEAM's stall timer covers those. When the deadline passes, the parser stops the work and sends `budget_exceeded` (`0x45`) in place of `parse_complete` or the request's answer; that section says which results of a stopped parse may precede it.
 
 ---
 
@@ -972,13 +974,43 @@ buffer_id:  u32           parser buffer id
 request_id: u32           caller-chosen correlation id
 row:        u32           0-indexed line number
 col:        u32           0-indexed byte column
-action:     u8            0=parent, 1=first child, 2=next sibling, 3=previous sibling,
-                          16+n=the n-th named ancestor (16 is the node itself)
+action:     u8            0=parent, 1=first child, 2=next sibling, 3=previous sibling
 ```
 
 Total size: 18 bytes.
 
-**Behavior:** Anonymous and punctuation nodes are skipped by starting with `ts_node_named_descendant_for_point_range` and moving through named parents, children, or siblings. If the parser has no buffer, no grammar, or no target node, it responds with `node_info` and `found = 0`. Actions 16 to 255 return the deepest named node itself (16) or its n-th meaningful named parent (16 + n), stopping below the root; smart selection (`SPC c v` / `SPC c V`) walks them outward when no language server serves the buffer. Action bytes 4 to 15 are malformed protocol commands.
+**Behavior:** Anonymous and punctuation nodes are skipped by starting with `ts_node_named_descendant_for_point_range` and moving through named parents, children, or siblings. If the parser has no buffer, no grammar, or no target node, it responds with `node_info` and `found = 0`. Action bytes 4 through 255 are invalid. Smart selection uses `request_ancestor_chain` to fetch the whole chain instead of requesting one depth at a time. Shrink without a saved chain still uses the first-child action.
+
+### `0x47` request_ancestor_chain
+
+Smart selection uses this request when no language server can supply selection ranges. The parser finds the deepest named node at the given point, then returns its range and each named ancestor's range, from the smallest node outwards. The root is never included, even when the point resolves to the root itself. Distinct nodes may share the same range. The parser reads one tree for the entire request and does not use a depth cutoff.
+
+The Worker sends the request only when the parser has a completed tree for the exact `ChangeLog.sequence` the Editor captured. It correlates the answer with that tree through the pending request, without adding a revision field to the packet. The Editor filters the ranges against the whole current selection and rejects the reply if the original pane, caret or buffer revision no longer matches.
+
+```
+opcode:     u8  = 0x47
+buffer_id:  u32           parser buffer ID
+request_id: u32           caller-chosen correlation ID
+row:        u32           0-indexed line number
+col:        u32           0-indexed byte column
+```
+
+Total size: 17 bytes. Use the same named-node point probe as structural navigation. A malformed request gets a correlated unavailable reply only if the parser can read its complete request ID at the failed command's offset. It does not guess an ID or search later commands for one.
+
+### `0x48` ancestor_chain_result
+
+The parser sends one packet with the request ID and the complete ordered chain. An empty chain means the parser read a usable tree but found no selectable node. An unavailable result ends immediately after the request ID, so it cannot be confused with an empty chain.
+
+```
+opcode:     u8  = 0x48
+request_id: u32           correlation ID from the request
+count:      u32           omitted when unavailable
+ranges:     [count]range  omitted when unavailable
+```
+
+Each `range` is four `u32` values in order: start row, start byte column, end row, end byte column. Integers are big-endian. Positions are zero-based and each end is exclusive. The payload is 5 bytes when unavailable, otherwise `9 + 16 × count` bytes, before the Port length prefix. The decoder checks the full size before reading any record. It rejects partial counts, truncated ranges and trailing bytes without delivering a partial chain.
+
+A missing buffer, failed activation, missing usable tree, or chain too large for the 64 MiB packet limit returns unavailable. The limit allows up to 4,194,303 ranges. The parser never sends a prefix in place of the full chain. A request stopped by its budget sends only `budget_exceeded` with its request ID. If a malformed reply has a complete ID matching the pending request, the Editor settles that request as unavailable; an uncorrelatable packet cannot settle it.
 
 ### `0x3C` match_item_result
 
