@@ -1,7 +1,7 @@
 //! How the committed model is published: a frame installs its whole model in one step or nothing at all, a published model never changes afterwards, a new one shares what did not change, and the connection's items are answered with the frame's numbers.
 
 use minga_reference::bugs::text_window;
-use minga_reference::build::{indent_guides, register_font};
+use minga_reference::build::{indent_guides, register_font, theme};
 use minga_reference::frame::Frame as ReferenceFrameOf;
 use minga_reference::generate::full_window;
 use minga_reference::state::{StoreMode, Window as NeutralWindow};
@@ -94,6 +94,56 @@ fn a_frame_publishes_whole_or_not_at_all() {
     ));
     assert_ne!(neutral(&model), before);
     assert_eq!(super::super::neutral::to_neutral(&held), before);
+}
+
+#[test]
+fn only_a_keyframe_can_start_a_new_generation() {
+    let mut model = Model::new();
+    applied(apply(&mut model, &keyframe(10, Vec::new())));
+    let before = neutral(&model);
+
+    let incoming = ReferenceFrameOf::committed(2, 11, 10, vec![theme(2)]);
+    let (status, kept) = model.handle_checked(&transaction(&incoming), |_, _| Ok("chrome"));
+    assert_eq!(
+        status,
+        Some(Outbound::FrameRejected(FrameRejected {
+            generation: 2,
+            frame_seq: 11,
+            last_applied_frame_seq: 10,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: 1,
+        }))
+    );
+    assert_eq!(kept, None);
+    assert_eq!(neutral(&model), before);
+
+    let malformed = incoming.with_end(minga_reference::FrameEnd::Commit(CommitFrame {
+        frame_seq: 99,
+        input_seq: 0,
+    }));
+    assert_eq!(
+        rejected(apply(&mut model, &malformed)),
+        FrameRejectionReason::CommitSequenceMismatch
+    );
+    assert_eq!(neutral(&model), before);
+
+    let current = ReferenceFrameOf::committed(1, 12, 10, vec![theme(3)]);
+    assert_eq!(
+        model.handle(&transaction(&current)),
+        Some(Outbound::FrameApplied(FrameApplied {
+            generation: 1,
+            frame_seq: 12,
+        }))
+    );
+
+    let recovery = ReferenceFrameOf::committed(2, 13, 0, vec![theme(4)]);
+    assert_eq!(
+        model.handle(&transaction(&recovery)),
+        Some(Outbound::FrameApplied(FrameApplied {
+            generation: 2,
+            frame_seq: 13,
+        }))
+    );
 }
 
 /// A one-row delta to a large window shares the row vector's structure with the model before it: every leaf of the new vector but the few the splice touched is the same memory as a leaf of the old one, and the rows in it share their content. A rebuilt vector would have no leaf in common. `tests/sharing.rs` bounds what the whole apply allocates, which also covers the row-id index, and `benches/apply.rs` times it.

@@ -736,13 +736,14 @@ package final class CommandDispatcher {
         }
 
         let baseValid = openBaseFrameSeq == 0 ||
-            (hasCommitted && openBaseFrameSeq == lastCommittedFrameSeq)
+            (hasCommitted && openBaseFrameSeq == lastCommittedFrameSeq &&
+             openGeneration == lastCommittedGeneration)
         guard baseValid else {
-            reject(
-                .baseSequenceMismatch(expectedFrameSeq: lastCommittedFrameSeq, actualBaseFrameSeq: openBaseFrameSeq),
-                frameSeq: frameSeq,
-                logReason: "base_frame_seq \(openBaseFrameSeq) != last committed \(lastCommittedFrameSeq)"
+            let rejection = PreparedFrameRejection.baseSequenceMismatch(
+                expectedGeneration: lastCommittedGeneration, expectedFrameSeq: lastCommittedFrameSeq,
+                actualGeneration: openGeneration, actualBaseFrameSeq: openBaseFrameSeq
             )
+            reject(rejection, frameSeq: frameSeq, logReason: rejection.logDescription)
             return
         }
         guard let transactionBuilder else {

@@ -1,4 +1,4 @@
-//! The admission rule: whether a frame may be staged on the committed model at all, from its identity and how its transaction ended. `crate::frame::validate` asks this one function and nothing else decides it. The checks and their order are the reference model's (`rust/reference/src/reference.rs`, `decide`), steps 1 to 4 of the list on `crate::frame::validate`.
+//! Structural admission for a frame envelope: its identity, base sequence and transaction ending. `crate::frame::validate` checks that a structurally admitted delta is in the committed generation before staging it.
 
 use minga_wire::generated::enums::FrameRejectionReason;
 
@@ -29,11 +29,11 @@ pub enum Admission {
     Reject(FrameRejectionReason),
     /// The frame stages from no windows (`base_frame_seq` 0).
     Keyframe,
-    /// The frame stages on the committed model.
+    /// The frame names the committed base sequence and still needs its generation checked.
     Delta,
 }
 
-/// Admits a frame whose `begin_frame` carries `generation`, `frame_seq` and `base_frame_seq` and whose transaction ended as `end`, against the committed frame `committed` (`None` before the first). The first check that fails decides:
+/// Checks the envelope of a frame whose `begin_frame` carries `generation`, `frame_seq` and `base_frame_seq` and whose transaction ended as `end`, against the committed frame `committed` (`None` before the first). The first check that fails decides:
 ///
 /// 1. a generation lower than the committed one is dropped;
 /// 2. a truncated transaction is `truncation`, one that did not decode is `decode_failure`, and a `commit_frame` for another `frame_seq` is `commit_sequence_mismatch`;

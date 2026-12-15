@@ -90,7 +90,10 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
     case commitWithoutBegin(frameSeq: UInt32)
     case commitSequenceMismatch(openFrameSeq: UInt32, commitFrameSeq: UInt32)
     case frameSequenceNotIncreasing(lastFrameSeq: UInt32, incomingFrameSeq: UInt32)
-    case baseSequenceMismatch(expectedFrameSeq: UInt32, actualBaseFrameSeq: UInt32)
+    case baseSequenceMismatch(
+        expectedGeneration: UInt32, expectedFrameSeq: UInt32,
+        actualGeneration: UInt32, actualBaseFrameSeq: UInt32
+    )
     case missingTheme
     case incompleteTheme(missingSlots: [UInt8])
     case missingWindowReference(windowId: UInt16)
@@ -152,8 +155,8 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
             return "commit_frame seq \(commit) != open begin seq \(open)"
         case .frameSequenceNotIncreasing(let last, let incoming):
             return "frame_seq \(incoming) is not newer than \(last)"
-        case .baseSequenceMismatch(let expected, let actual):
-            return "base_frame_seq \(actual) != last committed \(expected)"
+        case .baseSequenceMismatch(let expectedGeneration, let expectedSeq, let actualGeneration, let actualSeq):
+            return "delta base \(actualGeneration)/\(actualSeq) does not match last committed \(expectedGeneration)/\(expectedSeq) (generation/frame_seq)"
         case .missingTheme:
             return "missing gui_theme in keyframe"
         case .incompleteTheme(let slots):
