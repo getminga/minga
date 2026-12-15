@@ -24,6 +24,7 @@ defmodule MingaEditor.Commands.SyntaxMotionTest do
       ctx = open_file("sample.ex", @source)
 
       send_keys_sync(ctx, "%")
+      await_input(ctx)
 
       assert buffer_cursor(ctx) == {3, 0}
       assert colored?(ctx)
@@ -33,6 +34,7 @@ defmodule MingaEditor.Commands.SyntaxMotionTest do
       ctx = open_file("sample.ex", @source)
 
       send_keys_sync(ctx, "y%")
+      await_input(ctx)
 
       assert buffer_content(ctx) == @source
 
@@ -47,6 +49,7 @@ defmodule MingaEditor.Commands.SyntaxMotionTest do
       start_relay(ctx)
 
       send_keys_sync(ctx, "j^f(d%")
+      await_input(ctx)
 
       assert buffer_content(ctx) ==
                "defmodule Sample do\n  def first, do: a\n  def second, do: :ok\nend\n"
@@ -59,6 +62,7 @@ defmodule MingaEditor.Commands.SyntaxMotionTest do
       ctx = open_file("sample.ex", @source)
 
       send_keys_sync(ctx, "j^]n")
+      await_input(ctx)
 
       assert buffer_cursor(ctx) == {1, 6}
       assert colored?(ctx)

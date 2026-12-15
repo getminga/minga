@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.CommentInjectionTest do
 
   alias Minga.Buffer
   alias Minga.Test.TempDir
+  alias MingaEditor.Input.Ordered
 
   # The shared parser runs priv/minga-parser; test/test_helper.exs excludes this tag when the binary is missing.
   @moduletag :parser_binary
@@ -72,6 +73,10 @@ defmodule MingaEditor.Commands.CommentInjectionTest do
       send_keys_async(ctx, "ggO")
       send(ctx.editor, {:minga_input, {:paste_event, String.duplicate("t", 200)}})
       send_keys_async(ctx, "<Esc>#{line + 2}Ggcc")
+
+      wait_until(ctx, &is_nil(Ordered.waiting_for(&1)),
+        message: "the open-line indent never released the queued comment command"
+      )
 
       toggled = ctx |> buffer_content() |> String.split("\n") |> Enum.at(line + 1)
       expected = String.split(tag.text, "\n") |> Enum.at(line)
