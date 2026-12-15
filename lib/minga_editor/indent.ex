@@ -17,11 +17,15 @@ defmodule MingaEditor.Indent do
   @spec request_line(State.t(), ParserQuery.origin(), non_neg_integer(), String.t(), commit()) ::
           State.t()
   def request_line(state, origin, row, fallback, commit) do
-    unit = indent_unit(origin.buffer)
-
     ParserQuery.ask(state, origin, {:indent, row}, @timeout, fn
-      state, {:error, :stale} -> {:abort, state}
-      state, result -> commit.(state, whitespace(result, unit, fallback))
+      state, {:error, :stale} ->
+        {:abort, state}
+
+      state, {:ok, level} when is_integer(level) and level >= 0 ->
+        commit.(state, String.duplicate(indent_unit(origin.buffer), level))
+
+      state, _miss ->
+        commit.(state, fallback)
     end)
   end
 

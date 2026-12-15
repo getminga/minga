@@ -129,6 +129,8 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     source_buffer = ctx.buffer
     :ok = Minga.API.open(destination, ctx.editor)
     destination_buffer = active_buffer(ctx)
+    assert Buffer.file_path(destination_buffer) == destination
+    release_opened_buffer_on_exit(destination_buffer)
     :ok = Minga.API.open(source, ctx.editor)
     steps = Enum.map(~c"%:bnext\r", &{&1, 0})
 
@@ -213,6 +215,7 @@ defmodule MingaEditor.Commands.ParserOrderTest do
 
     assert_receive {:parser_query, second_reply, second_buffer, _, {:match_item, {0, 0}}, _}
     assert Buffer.file_path(second_buffer) == second
+    release_opened_buffer_on_exit(second_buffer)
     assert Buffer.content(first_buffer) == "(a)yz"
     assert Buffer.content(second_buffer) == content
     GenServer.reply(second_reply, {:ok, {0, 2}})
@@ -551,6 +554,11 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     do: ctx |> editor_state() |> Editing.registers() |> Registers.get("")
 
   defp deadline, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp release_opened_buffer_on_exit(buffer) do
+    # The application supervises opened files, and ExUnit reuses :tmp_dir on repeat.
+    on_exit(fn -> DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, buffer) end)
+  end
 
   defp node({row, col}, {last, end_col}),
     do: %StructuralNavResult{
