@@ -267,8 +267,8 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "stopping a turn while thinking is live folds it and records duration" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "Working out the answer..."})
 

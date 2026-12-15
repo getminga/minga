@@ -1309,7 +1309,7 @@ Typed body payloads:
 0x10 (user_sent_now): type(1) + text_len(4) + text. Your message sent into a working turn, which Minga read after a step (protocol 109, #5433). Same layout as `0x01`; frontends draw it inside Minga's reply, under a "You ↑ sent now" line, not as a new turn of yours.
 ```
 
-For `thinking` (`0x03`, duration added in protocol 112 for #5494), `duration_ms` is the big-endian `u32` number of milliseconds the thought remained live before folding. `0` means unrecorded (live or legacy session without timing), `1..999` renders as `"Thought for <1 s"`, and `>= 1000` renders as `"Thought for N s"` where `N` is whole seconds (`duration_ms / 1000`). While thinking is still live and `duration_ms == 0`, frontends continue to draw `"Thinking…"`.
+For `thinking` (`0x03`, duration added in protocol 114 for #5494), `duration_ms` is the big-endian `u32` number of milliseconds the thought remained live before folding. `0` means unrecorded (live or legacy session without timing), `1..999` renders as `"Thought for <1 s"`, and `>= 1000` renders as `"Thought for N s"` where `N` is whole seconds (`duration_ms / 1000`). While thinking is still live and `duration_ms == 0`, frontends continue to draw `"Thinking…"`.
 
 For `0x0D`, draw the stopped step and the action even when the card is collapsed. The BEAM supplies the full reason in `step`. Keep the action readable when the pane narrows and omit an empty key hint. Activating the action sends the exact message ID and offer from the displayed row; the frontend does not choose or grant folder access.
 
