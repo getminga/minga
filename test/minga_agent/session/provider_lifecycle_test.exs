@@ -34,11 +34,18 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     assert replaced.provider_name == "openai"
     assert replaced.opts[:model] == "openai:gpt-5"
 
-    assert {:stop_provider, stopped, pid, ^monitor_ref, ^lease, health_timer} =
+    assert {:stop_provider, stopping, pid, ^monitor_ref, health_timer} =
              ProviderLifecycle.stop(replaced)
 
     assert health_timer == ProviderLifecycle.health_timer(replaced)
     assert pid == self()
+    assert ProviderLifecycle.phase(stopping) == :stopping
+    assert ProviderLifecycle.lease(stopping) == lease
+    assert ProviderLifecycle.monitor_ref(stopping) == monitor_ref
+
+    assert {:stopped, stopped, ^lease, nil} =
+             ProviderLifecycle.process_down(stopping, pid, monitor_ref)
+
     assert_stopped(stopped)
   end
 
@@ -76,23 +83,52 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     end
   end
 
-  test "failure accepts startup and running phases and rejects every detached phase" do
+  test "failure releases starting leases directly, retains running leases in stopping until DOWN, and rejects detached phases" do
     phases = lifecycle_phases()
+    starting_lease = ProviderLifecycle.lease(phases.starting)
 
-    for name <- [:starting, :running] do
-      lifecycle = Map.fetch!(phases, name)
-      expected_lease = ProviderLifecycle.lease(lifecycle)
+    assert {:failed, failed_starting, ^starting_lease} =
+             ProviderLifecycle.failure(phases.starting, :crashed)
 
-      assert {:failed, failed, ^expected_lease} = ProviderLifecycle.failure(lifecycle, :crashed)
-      assert ProviderLifecycle.phase(failed) == :stopped
-      assert ProviderLifecycle.failure_reason(failed) == :crashed
-      assert ProviderLifecycle.lease(failed) == nil
-    end
+    assert ProviderLifecycle.phase(failed_starting) == :stopped
+    assert ProviderLifecycle.failure_reason(failed_starting) == :crashed
+    assert ProviderLifecycle.lease(failed_starting) == nil
+
+    running_lease = ProviderLifecycle.lease(phases.running)
+    running_pid = ProviderLifecycle.pid(phases.running)
+    running_ref = ProviderLifecycle.monitor_ref(phases.running)
+
+    assert {:stopping, stopping, nil} = ProviderLifecycle.failure(phases.running, :crashed)
+    assert ProviderLifecycle.phase(stopping) == :stopping
+    assert ProviderLifecycle.failure_reason(stopping) == :crashed
+    assert ProviderLifecycle.lease(stopping) == running_lease
+    assert ProviderLifecycle.monitor_ref(stopping) == running_ref
+
+    # Stale DOWN notifications cannot release the retained lease or transition :stopping.
+    assert {:stale, ^stopping} = ProviderLifecycle.process_down(stopping, running_pid, make_ref())
+
+    assert {:stale, ^stopping} =
+             ProviderLifecycle.process_down(
+               stopping,
+               spawn(fn -> :ok end),
+               running_ref
+             )
+
+    assert ProviderLifecycle.lease(stopping) == running_lease
+
+    assert {:failed, settled_failed, ^running_lease, nil} =
+             ProviderLifecycle.process_down(stopping, running_pid, running_ref, :crashed)
+
+    assert ProviderLifecycle.phase(settled_failed) == :stopped
+    assert ProviderLifecycle.failure_reason(settled_failed) == :crashed
+    assert ProviderLifecycle.lease(settled_failed) == nil
 
     for name <- [:stopped, :retrying, :terminal_failure] do
       lifecycle = Map.fetch!(phases, name)
       assert {:invalid_phase, ^lifecycle} = ProviderLifecycle.failure(lifecycle, :crashed)
     end
+
+    assert {:invalid_phase, ^stopping} = ProviderLifecycle.failure(stopping, :again)
   end
 
   test "repeated startup failures exhaust retries without an attachment" do
@@ -129,25 +165,40 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
 
     starting = retry_due(first_retry)
     pid = self()
-    {:ok, running} = ProviderLifecycle.attach(starting, pid, make_ref())
+    first_ref = make_ref()
+    {:ok, running} = ProviderLifecycle.attach(starting, pid, first_ref)
     assert ProviderLifecycle.health_check_delay(running) == 1_001
     first_health_timer = make_ref()
     {:ok, running} = ProviderLifecycle.install_health_timer(running, first_health_timer)
-    {:failed, crashed, nil} = ProviderLifecycle.failure(running, :crashed)
+    {:stopping, stopping, ^first_health_timer} = ProviderLifecycle.failure(running, :crashed)
+    {:failed, crashed, nil, nil} = ProviderLifecycle.process_down(stopping, pid, first_ref)
     assert {:retry, second_retry, 20} = ProviderLifecycle.retry(crashed)
 
-    {:ok, replacement} = second_retry |> retry_due() |> ProviderLifecycle.attach(pid, make_ref())
+    second_ref = make_ref()
+    {:ok, replacement} = second_retry |> retry_due() |> ProviderLifecycle.attach(pid, second_ref)
     replacement_timer = make_ref()
     {:ok, replacement} = ProviderLifecycle.install_health_timer(replacement, replacement_timer)
 
     assert :stale = ProviderLifecycle.health_check_due(replacement, first_health_timer)
 
-    assert {:check, ^pid, due} =
+    assert {:check, ^pid, replacement_gen, due} =
              ProviderLifecycle.health_check_due(replacement, replacement_timer)
 
+    assert replacement_gen == ProviderLifecycle.generation(replacement)
     assert :stale = ProviderLifecycle.health_check_due(due, replacement_timer)
-    {:reset, healthy, nil} = ProviderLifecycle.reset_retry(due)
-    {:failed, crashed, nil} = ProviderLifecycle.failure(healthy, :crashed)
+
+    # A stale reset from generation 1 cannot clear generation 2's retry state.
+    assert {:stale, ^due} =
+             ProviderLifecycle.reset_retry(due, {pid, ProviderLifecycle.generation(running)})
+
+    assert {:stale, ^due} =
+             ProviderLifecycle.reset_retry(due, {spawn(fn -> :ok end), replacement_gen})
+
+    assert {:stale, ^due} = ProviderLifecycle.reset_retry(due)
+
+    {:reset, healthy, nil} = ProviderLifecycle.reset_retry(due, {pid, replacement_gen})
+    {:stopping, stopping_again, nil} = ProviderLifecycle.failure(healthy, :crashed)
+    {:failed, crashed, nil, nil} = ProviderLifecycle.process_down(stopping_again, pid, second_ref)
     assert {:retry, reset, 10} = ProviderLifecycle.retry(crashed)
     assert ProviderLifecycle.retry_attempts(reset) == 1
   end
@@ -200,14 +251,28 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     end
   end
 
-  test "retry reset is exhaustive, preserves starting and running leases, clears retrying/terminal leases, and exposes timer cancellation" do
+  test "retry reset fences running resets on generation/pid, preserves starting/stopping leases, and resets detached phases" do
     phases = lifecycle_phases()
     running = phases.running
+    pid = ProviderLifecycle.pid(running)
+    gen = ProviderLifecycle.generation(running)
 
-    assert {:reset, reset_running, nil} = ProviderLifecycle.reset_retry(running)
-    assert ProviderLifecycle.pid(reset_running) == ProviderLifecycle.pid(running)
+    assert {:stale, ^running} = ProviderLifecycle.reset_retry(running)
+
+    assert {:stale, ^running} =
+             ProviderLifecycle.reset_retry(running, {spawn(fn -> :ok end), gen})
+
+    assert {:stale, ^running} = ProviderLifecycle.reset_retry(running, gen + 1)
+
+    assert {:reset, reset_running, nil} = ProviderLifecycle.reset_retry(running, {pid, gen})
+    assert ProviderLifecycle.pid(reset_running) == pid
     assert ProviderLifecycle.monitor_ref(reset_running) == ProviderLifecycle.monitor_ref(running)
     assert ProviderLifecycle.lease(reset_running) == ProviderLifecycle.lease(running)
+
+    {:stopping, stopping, nil} = ProviderLifecycle.failure(running, :crashed)
+    assert {:stale, ^stopping} = ProviderLifecycle.reset_retry(stopping)
+    assert {:stale, ^stopping} = ProviderLifecycle.reset_retry(stopping, {pid, gen})
+    assert ProviderLifecycle.lease(stopping) == ProviderLifecycle.lease(running)
 
     assert {:reset, reset_starting, nil} = ProviderLifecycle.reset_retry(phases.starting)
     assert ProviderLifecycle.phase(reset_starting) == :starting
@@ -247,18 +312,24 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
              ProviderLifecycle.install_health_timer(armed, make_ref())
   end
 
-  test "stop returns active health timer from running phase and clears it" do
+  test "stop returns active health timer and retains lease in stopping until process DOWN arrives" do
     phases = lifecycle_phases()
     timer_ref = make_ref()
     {:ok, running} = ProviderLifecycle.install_health_timer(phases.running, timer_ref)
+    expected_lease = ProviderLifecycle.lease(running)
 
-    assert {:stop_provider, stopped, pid, monitor_ref, lease, ^timer_ref} =
+    assert {:stop_provider, stopping, pid, monitor_ref, ^timer_ref} =
              ProviderLifecycle.stop(running)
 
     assert pid == ProviderLifecycle.pid(running)
     assert monitor_ref == ProviderLifecycle.monitor_ref(running)
-    assert lease == ProviderLifecycle.lease(running)
-    assert ProviderLifecycle.health_timer(stopped) == nil
+    assert ProviderLifecycle.phase(stopping) == :stopping
+    assert ProviderLifecycle.lease(stopping) == expected_lease
+    assert ProviderLifecycle.health_timer(stopping) == nil
+
+    assert {:stopped, stopped, ^expected_lease, nil} =
+             ProviderLifecycle.process_down(stopping, pid, monitor_ref)
+
     assert_stopped(stopped)
   end
 
@@ -272,11 +343,16 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
       assert replaced.provider_name == "new-provider"
 
       case {name, ProviderLifecycle.stop(lifecycle)} do
-        {:running, {:stop_provider, stopped, pid, monitor_ref, lease, health_timer}} ->
+        {:running, {:stop_provider, stopping, pid, monitor_ref, health_timer}} ->
           assert pid == ProviderLifecycle.pid(lifecycle)
           assert monitor_ref == ProviderLifecycle.monitor_ref(lifecycle)
-          assert lease == ProviderLifecycle.lease(lifecycle)
+          assert ProviderLifecycle.lease(stopping) == ProviderLifecycle.lease(lifecycle)
           assert health_timer == ProviderLifecycle.health_timer(lifecycle)
+
+          assert {:stopped, stopped, lease, nil} =
+                   ProviderLifecycle.process_down(stopping, pid, monitor_ref)
+
+          assert lease == ProviderLifecycle.lease(lifecycle)
           assert_stopped(stopped)
 
         {_detached, {:stop_detached, stopped, lease, retry_timer}} ->

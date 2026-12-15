@@ -37,6 +37,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
       child: child,
       session_id: "session-1",
       phase: {:awaiting, 0, true},
+      run_seq: 1,
       stop_target: nil,
       last_error: nil
     }
@@ -48,7 +49,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
     {:noreply, state} = Runner.handle_cast({:steer, "also check x"}, awaiting(child))
     # The idle event of the turn that ended before the message arrived.
     {:noreply, state} = Runner.handle_info({:agent_event, child, {:status_changed, :idle}}, state)
-    refute_received {:child_agent_event, "agent-1", _runner, {:settled, _outcome, _text}}
+    refute_received {:child_agent_event, "agent-1", _runner, {:settled, _outcome, _text, _seq}}
 
     {:noreply, state} =
       Runner.handle_info({:agent_event, child, {:status_changed, :thinking}}, state)
@@ -56,7 +57,24 @@ defmodule MingaAgent.Subagent.RunnerTest do
     {:noreply, _state} =
       Runner.handle_info({:agent_event, child, {:status_changed, :idle}}, state)
 
-    assert_received {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text}}
+    assert_received {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text, 1}}
+  end
+
+  test "follow_up updates run_seq and tags the subsequent settled event with the new sequence" do
+    child = fake_child()
+    idle = %{awaiting(child) | phase: :idle, run_seq: 1}
+
+    {:noreply, running} = Runner.handle_cast({:follow_up, "second pass", 4}, idle)
+
+    {:noreply, running} =
+      Runner.handle_info({:agent_event, child, {:status_changed, :thinking}}, running)
+
+    {:noreply, settled} =
+      Runner.handle_info({:agent_event, child, {:status_changed, :idle}}, running)
+
+    assert settled.phase == :idle
+
+    assert_received {:child_agent_event, "agent-1", _runner, {:settled, :completed, _text, 4}}
   end
 
   test "a message for a child that went idle and whose runner has settled goes back to the parent" do
@@ -174,7 +192,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
       send(runner, {:agent_event, child, {:status_changed, :idle}})
 
       assert_receive {:child_agent_event, "agent-1", ^runner,
-                      {:settled, :completed, "All 42 Linux tests passed."}}
+                      {:settled, :completed, "All 42 Linux tests passed.", 1}}
     end
 
     test "explicit remote target refuses draining without falling back locally" do
@@ -207,7 +225,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
            end}
         )
 
-      assert_receive {:child_agent_event, "agent-2", ^runner, {:settled, :failed, msg}}
+      assert_receive {:child_agent_event, "agent-2", ^runner, {:settled, :failed, msg, 1}}
       assert msg =~ "draining"
     end
 
@@ -229,7 +247,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
       assert updated.child == nil
 
-      assert_received {:child_agent_event, "agent-1", _runner, {:settled, :failed, message}}
+      assert_received {:child_agent_event, "agent-1", _runner, {:settled, :failed, message, 1}}
       assert message =~ "Lost connection to remote host basement"
       assert message =~ "minga/subagent/agent-1"
       assert message =~ "/srv/worktrees/agent-1"
@@ -426,7 +444,7 @@ defmodule MingaAgent.Subagent.RunnerTest do
 
       assert_receive {:cleaned_remote_session, "remote-sess-named"}
       assert_receive {:cleaned_remote_worktree, "/srv/worktrees/agent-5"}
-      assert_receive {:child_agent_event, "agent-5", ^runner, {:settled, :failed, msg}}
+      assert_receive {:child_agent_event, "agent-5", ^runner, {:settled, :failed, msg, 1}}
       assert msg =~ "Could not attach to remote child on basement"
       refute_receive {:local_fallback_started, _}, 50
     end

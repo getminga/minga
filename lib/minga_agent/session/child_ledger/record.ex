@@ -42,7 +42,8 @@ defmodule MingaAgent.Session.ChildLedger.Record do
           started_at: DateTime.t(),
           finished_at: DateTime.t() | nil,
           notice: notice(),
-          pending_notice_count: non_neg_integer()
+          pending_notice_count: non_neg_integer(),
+          run_seq: pos_integer()
         }
 
   @enforce_keys [:id, :agent, :task, :context, :started_at]
@@ -67,7 +68,8 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     prompt: nil,
     status: :queued,
     notice: :none,
-    pending_notice_count: 0
+    pending_notice_count: 0,
+    run_seq: 1
   ]
 
   @doc "Builds a queued child for an admitted task. `call` is the `task` tool call that started it, when one did."
@@ -91,7 +93,8 @@ defmodule MingaAgent.Session.ChildLedger.Record do
       started_at: now,
       host: Keyword.get(opts, :host, :auto),
       platform: Keyword.get(opts, :platform, :any),
-      worktree: Keyword.get(opts, :worktree)
+      worktree: Keyword.get(opts, :worktree),
+      run_seq: Keyword.get(opts, :run_seq, 1)
     }
   end
 
@@ -144,10 +147,11 @@ defmodule MingaAgent.Session.ChildLedger.Record do
 
   def settle(%__MODULE__{} = record, _outcome, _output, _now), do: record
 
-  @doc "Queues a follow-up for an ended child that still has its session, preserving any unconsumed notice."
-  @spec follow_up(t(), String.t()) :: t()
-  def follow_up(%__MODULE__{status: {:ended, _outcome}} = record, prompt) when is_binary(prompt),
-    do: %{record | status: :queued, prompt: prompt, finished_at: nil}
+  @doc "Queues a follow-up for an ended child that still has its session, preserving any unconsumed notice and recording its new run sequence."
+  @spec follow_up(t(), String.t(), pos_integer()) :: t()
+  def follow_up(%__MODULE__{status: {:ended, _outcome}} = record, prompt, run_seq)
+      when is_binary(prompt) and is_integer(run_seq) and run_seq >= 1,
+      do: %{record | status: :queued, prompt: prompt, finished_at: nil, run_seq: run_seq}
 
   @doc "Marks one pending notice delivered. Other notice states are unchanged."
   @spec deliver_notice(t()) :: t()

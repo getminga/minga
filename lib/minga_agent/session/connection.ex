@@ -30,6 +30,7 @@ defmodule MingaAgent.Session.Connection do
           | :cancelled
           | :already_committed
           | :method_mismatch
+          | :unauthorized_writer
           | :not_pending
           | :operation_pending
           | :worker_already_registered
@@ -157,12 +158,17 @@ defmodule MingaAgent.Session.Connection do
 
   @doc "Checks the credential writer against the method that was admitted."
   @spec match_method(t(), method() | :oauth) :: :ok | {:error, :method_mismatch}
-  def match_method(%__MODULE__{operation: {:pending, _, _, method, _, _}}, :oauth)
-      when method in [:oauth_browser, :oauth_manual],
-      do: :ok
+  def match_method(%__MODULE__{operation: {:pending, _, _, op_method, _, _}}, method) do
+    if method_matches?(op_method, method), do: :ok, else: {:error, :method_mismatch}
+  end
 
-  def match_method(%__MODULE__{operation: {:pending, _, _, method, _, _}}, method), do: :ok
   def match_method(%__MODULE__{}, _method), do: {:error, :method_mismatch}
+
+  @spec method_matches?(method(), method() | :oauth) :: boolean()
+  defp method_matches?(op_method, :oauth) when op_method in [:oauth_browser, :oauth_manual],
+    do: true
+
+  defp method_matches?(op_method, method), do: op_method == method
 
   @doc "Binds acquisition once when pending, never replacing an already owned worker."
   @spec register_worker(t(), dependency()) ::
@@ -187,37 +193,82 @@ defmodule MingaAgent.Session.Connection do
   def cancel(%__MODULE__{operation: {:failed, _, _}}), do: {:error, :credential_store_failed}
   def cancel(%__MODULE__{operation: :none}), do: {:error, :superseded}
 
-  @doc "Retains a secret-free receipt only after the credential writer succeeds on the current target and epoch."
-  @spec committed(t()) :: {:committed, t()} | {:error, refusal()}
-  def committed(%__MODULE__{epoch: epoch, operation: {:pending, ref, target, _, _, _}} = c) do
-    if target.epoch == epoch do
-      {:committed, %{c | operation: {:committed, ref, target}, provider_problem: nil}}
-    else
-      {:error, :stale_target}
+  @doc "Retains a secret-free receipt only after target/epoch freshness, exact registered writer, admitted method, and store success."
+  @spec committed(
+          t(),
+          ConnectionTarget.t(),
+          reference(),
+          pid() | dependency(),
+          method() | :oauth,
+          :ok | {:error, term()}
+        ) :: {:committed, t()} | {:error, refusal()}
+  def committed(
+        %__MODULE__{} = c,
+        %ConnectionTarget{} = current,
+        ref,
+        writer,
+        method,
+        store_result \\ :ok
+      ) do
+    cond do
+      stale_operation_target?(c.operation, current, c.epoch) ->
+        {:error, :stale_target}
+
+      not (is_reference(ref) and MapSet.member?(c.issued_refs, ref)) ->
+        {:error, :invalid_ref}
+
+      true ->
+        commit_issued_ref(c, ref, writer, method, store_result)
     end
   end
 
-  def committed(%__MODULE__{
-        epoch: epoch,
-        operation: {tag, _ref, %ConnectionTarget{epoch: target_epoch}}
-      })
-      when tag in [:committed, :cancelled, :failed] and target_epoch != epoch,
-      do: {:error, :stale_target}
+  @spec commit_issued_ref(
+          t(),
+          reference(),
+          pid() | dependency(),
+          method() | :oauth,
+          :ok | {:error, term()}
+        ) ::
+          {:committed, t()} | {:error, refusal()}
+  defp commit_issued_ref(
+         %__MODULE__{operation: {:pending, ref, target, op_method, _admission, worker}} = c,
+         ref,
+         writer,
+         method,
+         store_result
+       ) do
+    cond do
+      not matching_writer?(worker, writer) ->
+        {:error, :unauthorized_writer}
 
-  def committed(%__MODULE__{operation: {:committed, _, _}}), do: {:error, :already_committed}
-  def committed(%__MODULE__{operation: {:cancelled, _, _}}), do: {:error, :cancelled}
-  def committed(%__MODULE__{operation: {:failed, _, _}}), do: {:error, :credential_store_failed}
-  def committed(%__MODULE__{operation: :none}), do: {:error, :superseded}
+      not method_matches?(op_method, method) ->
+        {:error, :method_mismatch}
 
-  @doc "Retains a secret-free receipt only when target matches the exact current connection target and epoch."
-  @spec committed(t(), ConnectionTarget.t()) :: {:committed, t()} | {:error, refusal()}
-  def committed(%__MODULE__{} = c, %ConnectionTarget{} = current) do
-    if stale_operation_target?(c.operation, current, c.epoch) do
-      {:error, :stale_target}
-    else
-      committed(c)
+      store_result != :ok ->
+        {:error, :credential_store_failed}
+
+      true ->
+        {:committed, %{c | operation: {:committed, ref, target}, provider_problem: nil}}
     end
   end
+
+  defp commit_issued_ref(%__MODULE__{operation: {:committed, ref, _}}, ref, _w, _m, _s),
+    do: {:error, :already_committed}
+
+  defp commit_issued_ref(%__MODULE__{operation: {:cancelled, ref, _}}, ref, _w, _m, _s),
+    do: {:error, :cancelled}
+
+  defp commit_issued_ref(%__MODULE__{operation: {:failed, ref, _}}, ref, _w, _m, _s),
+    do: {:error, :credential_store_failed}
+
+  defp commit_issued_ref(%__MODULE__{}, _ref, _writer, _method, _store_result),
+    do: {:error, :superseded}
+
+  @spec matching_writer?(dependency() | nil, pid() | dependency()) :: boolean()
+  defp matching_writer?({worker_pid, _mon} = worker, writer) when is_pid(worker_pid),
+    do: writer == worker or writer == worker_pid
+
+  defp matching_writer?(_worker, _writer), do: false
 
   @doc "Retires a failed writer without retaining its material or error text."
   @spec failed(t()) :: {:failed, t()} | {:error, refusal()}

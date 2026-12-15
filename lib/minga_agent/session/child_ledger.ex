@@ -71,7 +71,8 @@ defmodule MingaAgent.Session.ChildLedger do
               now,
               host: Map.get(spec, :host, :auto),
               platform: Map.get(spec, :platform, :any),
-              worktree: Map.get(spec, :worktree)
+              worktree: Map.get(spec, :worktree),
+              run_seq: seq
             )
 
           {record,
@@ -122,16 +123,25 @@ defmodule MingaAgent.Session.ChildLedger do
     end)
   end
 
-  @doc "Applies a runner's report that the running child's latest request ended. Other statuses or runners are ignored."
-  @spec settle(t(), Record.id(), pid(), Record.outcome(), String.t(), DateTime.t()) :: t()
-  def settle(%__MODULE__{} = ledger, id, runner, outcome, output, now) do
-    update(ledger, id, fn
-      %Record{status: :running, runner: ^runner} = record ->
-        Record.settle(record, outcome, output, now)
+  @doc "Applies a runner's report that the running child's current request ended when runner and run sequence match. Other statuses, runners, or stale sequences are ignored."
+  @spec settle(
+          t(),
+          Record.id(),
+          pid(),
+          pos_integer(),
+          Record.outcome(),
+          String.t(),
+          DateTime.t()
+        ) :: t()
+  def settle(%__MODULE__{} = ledger, id, runner, rep_seq, outcome, output, now)
+      when is_integer(rep_seq) and rep_seq >= 1 do
+    case Map.fetch(ledger.records, id) do
+      {:ok, {^rep_seq, %Record{status: :running, runner: ^runner, run_seq: ^rep_seq} = record}} ->
+        put(ledger, rep_seq, Record.settle(record, outcome, output, now))
 
-      record ->
-        record
-    end)
+      _stale_or_missing ->
+        ledger
+    end
   end
 
   @doc "Ends a queued child whose runner could not start."
@@ -196,7 +206,7 @@ defmodule MingaAgent.Session.ChildLedger do
       {:ok, {_seq, %Record{status: {:ended, _outcome}, runner: runner} = record}}
       when is_pid(runner) ->
         seq = ledger.next_seq
-        {:ok, %{put(ledger, seq, Record.follow_up(record, prompt)) | next_seq: seq + 1}}
+        {:ok, %{put(ledger, seq, Record.follow_up(record, prompt, seq)) | next_seq: seq + 1}}
 
       {:ok, {_seq, %Record{status: {:ended, _outcome}}}} ->
         {:error, :child_session_gone}

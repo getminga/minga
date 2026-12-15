@@ -597,6 +597,47 @@ defmodule MingaAgent.SessionRecoveryTest do
     assert Session.editor_snapshot(session).connection.provider_phase == :terminal_failure
   end
 
+  test "a late health check from generation 1 cannot clear generation 2's retry state" do
+    {:ok, session} =
+      Session.start_link(
+        provider: CrashableProvider,
+        provider_opts: [test_pid: self()],
+        subscribers: [{self(), []}],
+        persist?: false,
+        hooks_enabled?: false,
+        provider_restart_backoff_base_ms: 1,
+        provider_restart_backoff_max_ms: 1,
+        provider_restart_max_attempts: 2,
+        provider_restart_window_ms: 30_000
+      )
+
+    on_exit(fn -> if Process.alive?(session), do: Process.exit(session, :kill) end)
+
+    assert_receive {:crashable_provider_started, first}
+    Process.exit(first, :kill)
+    assert_receive {:crashable_provider_started, second}
+    second_state = await_provider_startup(session)
+    second_timer = ProviderLifecycle.health_timer(second_state.provider)
+    second_gen = ProviderLifecycle.generation(second_state.provider)
+    assert ProviderLifecycle.retry_attempts(second_state.provider) == 1
+    assert is_reference(second_timer)
+
+    Process.exit(second, :kill)
+    assert_receive {:crashable_provider_started, third}
+    third_state = await_provider_startup(session)
+    assert ProviderLifecycle.retry_attempts(third_state.provider) == 2
+    assert ProviderLifecycle.generation(third_state.provider) > second_gen
+
+    # Stale health timer or direct stale-generation reset for generation 2 leaves generation 3 intact.
+    send(session, {:timeout, second_timer, :provider_health})
+    settled = Call.state(session).provider
+    assert Session.get_provider(session) == third
+    assert ProviderLifecycle.retry_attempts(settled) == 2
+
+    assert {:stale, ^settled} = ProviderLifecycle.reset_retry(settled, {second, second_gen})
+    assert ProviderLifecycle.retry_attempts(settled) == 2
+  end
+
   test "a due retry waits for missing credentials and starts on a later refresh" do
     {session, checker} =
       start_session(
