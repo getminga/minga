@@ -90,7 +90,8 @@ defmodule MingaAgent.Session.Transcript.Legacy do
 
   # Branch snapshots keep their own display state. It isn't identity evidence.
   @spec substantive_message(Message.t()) :: Message.t()
-  defp substantive_message({:thinking, text, _collapsed}), do: {:thinking, text, false}
+  defp substantive_message({:thinking, text, _collapsed, _duration_ms}),
+    do: {:thinking, text, false, nil}
 
   defp substantive_message({:tool_call, tool}),
     do: {:tool_call, ToolCall.set_collapsed(tool, false)}

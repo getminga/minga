@@ -2474,7 +2474,7 @@ public enum Wire {
         case styledAssistant(lines: [[StyledTextRun]])
         /// Assistant message with BEAM-authored semantic markdown blocks.
         case assistantMarkdown(blocks: [AgentMarkdownBlock])
-        case thinking(text: String, collapsed: Bool)
+        case thinking(text: String, collapsed: Bool, durationMs: UInt32 = 0)
         case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
         /// Tool call with pre-styled result runs from tree-sitter.
         case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())

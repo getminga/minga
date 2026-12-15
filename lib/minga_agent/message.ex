@@ -21,7 +21,7 @@ defmodule MingaAgent.Message do
           | {:user, String.t(), [image_attachment()]}
           | {:user, String.t(), [image_attachment()], :sent_now}
           | {:assistant, String.t()}
-          | {:thinking, String.t(), boolean()}
+          | {:thinking, String.t(), boolean(), non_neg_integer() | nil}
           | {:tool_call, ToolCall.t()}
           | {:system, String.t(), system_level()}
           | {:usage, TurnUsage.t()}
@@ -60,9 +60,13 @@ defmodule MingaAgent.Message do
   @spec assistant(String.t()) :: t()
   def assistant(text \\ ""), do: {:assistant, text}
 
-  @doc "Creates a new thinking message (initially empty, expanded)."
-  @spec thinking(String.t(), boolean()) :: t()
-  def thinking(text \\ "", collapsed \\ false), do: {:thinking, text, collapsed}
+  @doc "Creates a new thinking message (initially empty, expanded, with optional duration in ms)."
+  @spec thinking(String.t(), boolean(), non_neg_integer() | nil) :: t()
+  def thinking(text \\ "", collapsed \\ false, duration_ms \\ nil)
+      when is_binary(text) and is_boolean(collapsed) and
+             (is_nil(duration_ms) or (is_integer(duration_ms) and duration_ms >= 0)) do
+    {:thinking, text, collapsed, duration_ms}
+  end
 
   @doc "Creates a system message (session events, status changes)."
   @spec system(String.t(), system_level()) :: t()
@@ -76,7 +80,7 @@ defmodule MingaAgent.Message do
   def text({:user, t, _attachments}), do: t
   def text({:user, t, _attachments, :sent_now}), do: t
   def text({:assistant, t}), do: t
-  def text({:thinking, t, _collapsed}), do: t
+  def text({:thinking, t, _collapsed, _duration_ms}), do: t
   def text({:tool_call, tc}), do: "#{tc.name}: #{tc.result}"
   def text({:system, t, _level}), do: t
   def text({:usage, u}), do: TurnUsage.format_short(u)

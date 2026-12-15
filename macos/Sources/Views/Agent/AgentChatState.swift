@@ -13,7 +13,7 @@ public enum ChatMessageEntry: Identifiable {
     case styledAssistant(id: Int, lines: [[Wire.StyledTextRun]])
     /// Assistant message with BEAM-authored semantic markdown blocks.
     case assistantMarkdown(id: Int, blocks: [Wire.AgentMarkdownBlock])
-    case thinking(id: Int, text: String, collapsed: Bool)
+    case thinking(id: Int, text: String, collapsed: Bool, durationMs: UInt32 = 0)
     case toolCall(id: Int, name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, step: Wire.ToolStep = Wire.ToolStep())
     case styledToolCall(id: Int, name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[Wire.StyledTextRun]], previewKind: UInt8, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, step: Wire.ToolStep = Wire.ToolStep())
     case approvalToolCall(id: Int, name: String, summary: String, toolCallId: String, sessionId: String, requestId: String, previewKind: UInt8, previewLines: [String], offer: Wire.ApprovalOffer)
@@ -24,7 +24,7 @@ public enum ChatMessageEntry: Identifiable {
         switch self {
         case .user(let id, _), .sentNow(let id, _), .assistant(let id, _), .styledAssistant(let id, _),
              .assistantMarkdown(let id, _),
-             .thinking(let id, _, _),
+             .thinking(let id, _, _, _),
              .toolCall(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
              .styledToolCall(let id, _, _, _, _, _, _, _, _, _, _, _, _, _),
              .approvalToolCall(let id, _, _, _, _, _, _, _, _),
@@ -38,7 +38,7 @@ public enum ChatMessageEntry: Identifiable {
     public func resourceWeight() throws -> FrameResourceWeight {
         var tally = FrameOwnedPayloadTally()
         switch self {
-        case .user(_, let text), .sentNow(_, let text), .assistant(_, let text), .thinking(_, let text, _), .system(_, let text, _):
+        case .user(_, let text), .sentNow(_, let text), .assistant(_, let text), .thinking(_, let text, _, _), .system(_, let text, _):
             try tally.add(text)
         case .styledAssistant(_, let lines):
             try Wire.StyledTextRun.measureOwnedPayload(lines: lines, into: &tally)
@@ -1135,8 +1135,8 @@ public final class AgentChatState {
             return .styledAssistant(id: id, lines: lines)
         case .assistantMarkdown(let blocks):
             return .assistantMarkdown(id: id, blocks: blocks)
-        case .thinking(let text, let collapsed):
-            return .thinking(id: id, text: text, collapsed: collapsed)
+        case .thinking(let text, let collapsed, let durationMs):
+            return .thinking(id: id, text: text, collapsed: collapsed, durationMs: durationMs)
         case .toolCall(let name, let summary, let st, let isError, let collapsed, let autoApprovedScope, let duration, let result, let previewKind, let previewLines, let step):
             return .toolCall(id: id, name: name, summary: summary, status: st, isError: isError, collapsed: collapsed, autoApprovedScope: autoApprovedScope, durationMs: duration, result: result, previewKind: previewKind, previewLines: previewLines, retainedOutputOffer: msg.retainedOutputOffer, sourceOffer: msg.sourceOffer, step: step)
         case .styledToolCall(let name, let summary, let st, let isError, let collapsed, let autoApprovedScope, let duration, let resultLines, let previewKind, let previewLines, let step):

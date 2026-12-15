@@ -58,11 +58,12 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
     |> Writer.finish()
   end
 
-  def encode_message_body({:thinking, text, collapsed}) do
+  def encode_message_body({:thinking, text, collapsed, duration_ms}) do
     Writer.new(@command)
     |> Writer.uint8(:message_kind, 0x03)
     |> Writer.uint8(:collapsed, bool_byte(collapsed))
     |> Writer.string32(:text, text)
+    |> Writer.uint32(:duration_ms, duration_ms || 0)
     |> Writer.finish()
   end
 

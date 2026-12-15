@@ -64,7 +64,7 @@ defmodule MingaAgent.SessionStoreTest do
            started_at: nil,
            duration_ms: 42
          }},
-        {:thinking, "Let me think about this...", true},
+        {:thinking, "Let me think about this...", true, 4_200},
         {:usage, %TurnUsage{input: 100, output: 50, cache_read: 200, cache_write: 0, cost: 0.003}}
       ],
       message_ids: [10, 20, 30, 40, 50, 60],
@@ -1593,6 +1593,42 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:error, :legacy_import_required} = SessionStore.load("bad-atoms", dir)
       assert {:error, :invalid_session_record} = SessionStore.load_legacy("bad-atoms", dir)
+    end
+
+    test "round-trips thinking duration_ms, treats absent duration as nil, and rejects invalid values",
+         %{tmp_dir: dir} do
+      data = %{
+        sample_data("thinking-duration")
+        | messages: [
+            {:thinking, "Quick thought", true, 450},
+            {:thinking, "Untimed thought", true, nil}
+          ],
+          message_ids: [1, 2],
+          pinned_ids: MapSet.new()
+      }
+
+      assert :ok = SessionStore.save(data, dir)
+
+      raw =
+        Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+        |> File.read!()
+        |> JSON.decode!()
+
+      [saved_timed, saved_untimed] = raw["messages"]
+      assert saved_timed["duration_ms"] == 450
+      refute Map.has_key?(saved_untimed, "duration_ms")
+
+      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+
+      assert [
+               {:thinking, "Quick thought", true, 450},
+               {:thinking, "Untimed thought", true, nil}
+             ] = loaded.messages
+
+      bad_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], -5)
+      bad_path = Path.join(SessionStore.sessions_dir(dir), "bad-thinking-duration.json")
+      File.write!(bad_path, JSON.encode!(Map.put(bad_payload, "id", "bad-thinking-duration")))
+      assert {:error, :invalid_session_record} = SessionStore.load("bad-thinking-duration", dir)
     end
 
     test "rejects malformed preview payloads defensively", %{tmp_dir: dir} do

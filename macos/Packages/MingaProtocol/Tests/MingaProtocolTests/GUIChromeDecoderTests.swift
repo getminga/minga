@@ -3795,10 +3795,11 @@ struct AgentTranscriptDecoderTests {
         return d
     }
 
-    private func thinkingBody(_ text: String, collapsed: Bool) -> Data {
+    private func thinkingBody(_ text: String, collapsed: Bool, durationMs: UInt32 = 0) -> Data {
         var d = Data([0x03, collapsed ? UInt8(1) : UInt8(0)])
         appendU32(&d, UInt32(text.utf8.count))
         d.append(contentsOf: text.utf8)
+        appendU32(&d, durationMs)
         return d
     }
 
@@ -3888,7 +3889,7 @@ struct AgentTranscriptDecoderTests {
     @Test("retained body kinds decode representative fields")
     func retainedBodyKindsDecodeRepresentativeFields() throws {
         let data = buildFullReplace(epoch: 8, entries: [
-            (id: 1, body: thinkingBody("thought", collapsed: true)),
+            (id: 1, body: thinkingBody("thought", collapsed: true, durationMs: 4_200)),
             (id: 2, body: systemBody("system", isError: true)),
             (id: 3, body: usageBody()),
             (id: 4, body: styledAssistantBody()),
@@ -3900,7 +3901,7 @@ struct AgentTranscriptDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
         guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd else { Issue.record("Expected .guiAgentTranscript"); return }
-        guard case .thinking("thought", true) = messages[0].content else { Issue.record("Expected thinking"); return }
+        guard case .thinking("thought", true, 4_200) = messages[0].content else { Issue.record("Expected thinking"); return }
         guard case .system("system", true) = messages[1].content else { Issue.record("Expected system"); return }
         guard case .usage(1, 2, 3, 4, 5) = messages[2].content else { Issue.record("Expected usage"); return }
         guard case .styledAssistant(let lines) = messages[3].content else { Issue.record("Expected styled assistant"); return }
@@ -3918,6 +3919,31 @@ struct AgentTranscriptDecoderTests {
         ]))
         guard case .assistantMarkdown(let blocks) = messages[6].content else { Issue.record("Expected markdown"); return }
         #expect(blocks[0].isComplete)
+    }
+
+    @Test("thinking entry decodes recorded and unrecorded duration_ms and rejects truncated trailer")
+    func thinkingDurationDecoding() throws {
+        let data = buildFullReplace(epoch: 8, entries: [
+            (id: 1, body: thinkingBody("live", collapsed: false, durationMs: 0)),
+            (id: 2, body: thinkingBody("brief", collapsed: true, durationMs: 450)),
+            (id: 3, body: thinkingBody("long", collapsed: true, durationMs: 6_200))
+        ])
+
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+        guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd else { Issue.record("Expected .guiAgentTranscript"); return }
+        guard case .thinking("live", false, 0) = messages[0].content else { Issue.record("Expected live thinking"); return }
+        guard case .thinking("brief", true, 450) = messages[1].content else { Issue.record("Expected brief thinking"); return }
+        guard case .thinking("long", true, 6_200) = messages[2].content else { Issue.record("Expected long thinking"); return }
+
+        var truncatedBody = Data([0x03, 1])
+        appendU32(&truncatedBody, 5)
+        truncatedBody.append(contentsOf: "short".utf8)
+        truncatedBody.append(contentsOf: [0x00, 0x01]) // 2 bytes instead of 4-byte duration_ms
+        let bad = buildFullReplace(epoch: 8, entries: [(id: 1, body: truncatedBody)])
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: bad, offset: 0)
+        }
     }
 
     @Test("Plain and styled tools decode every committed outcome without using the error boolean",

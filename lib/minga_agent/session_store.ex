@@ -1953,10 +1953,14 @@ defmodule MingaAgent.SessionStore do
   end
 
   defp valid_snapshot_message?(
-         %{"type" => "thinking", "text" => text, "collapsed" => collapsed},
+         %{"type" => "thinking", "text" => text, "collapsed" => collapsed} = message,
          _version
-       ),
-       do: is_binary(text) and is_boolean(collapsed)
+       ) do
+    duration_ms = Map.get(message, "duration_ms")
+
+    is_binary(text) and is_boolean(collapsed) and
+      (is_nil(duration_ms) or (is_integer(duration_ms) and duration_ms >= 0))
+  end
 
   defp valid_snapshot_message?(%{"type" => "assistant", "text" => text}, _version)
        when is_binary(text),
@@ -2586,8 +2590,18 @@ defmodule MingaAgent.SessionStore do
   defp serialize_message({:user, text}), do: %{"type" => "user", "text" => text}
   defp serialize_message({:assistant, text}), do: %{"type" => "assistant", "text" => text}
 
-  defp serialize_message({:thinking, text, collapsed}) do
+  defp serialize_message({:thinking, text, collapsed, nil}) do
     %{"type" => "thinking", "text" => text, "collapsed" => collapsed}
+  end
+
+  defp serialize_message({:thinking, text, collapsed, duration_ms})
+       when is_integer(duration_ms) and duration_ms >= 0 do
+    %{
+      "type" => "thinking",
+      "text" => text,
+      "collapsed" => collapsed,
+      "duration_ms" => duration_ms
+    }
   end
 
   defp serialize_message({:tool_call, tc}) do
@@ -2887,10 +2901,16 @@ defmodule MingaAgent.SessionStore do
     do: {:assistant, text}
 
   defp deserialize_message(
-         %{"type" => "thinking", "text" => text, "collapsed" => collapsed},
+         %{"type" => "thinking", "text" => text, "collapsed" => collapsed} = raw,
          _paths
        ) do
-    {:thinking, text, collapsed}
+    duration_ms =
+      case raw["duration_ms"] do
+        ms when is_integer(ms) and ms >= 0 -> ms
+        _ -> nil
+      end
+
+    {:thinking, text, collapsed, duration_ms}
   end
 
   defp deserialize_message(%{"type" => "tool_call"} = raw, source_paths) do

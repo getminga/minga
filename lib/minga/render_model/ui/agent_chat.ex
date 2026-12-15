@@ -30,7 +30,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
     * `{:assistant, text}`
     * `{:styled_assistant, styled_lines}`
     * `{:assistant_markdown, markdown_blocks}`
-    * `{:thinking, text, collapsed?}`
+    * `{:thinking, text, collapsed?, duration_ms}`
     * `{:tool_call, %AgentChat.ToolCallView{}}`
     * `{:styled_tool_call, %AgentChat.ToolCallView{}, styled_lines}`
     * `{:approval_tool_call, %AgentChat.ApprovalView{}}`
@@ -87,7 +87,7 @@ defmodule Minga.RenderModel.UI.AgentChat do
           | {:assistant, String.t()}
           | {:styled_assistant, [styled_line()]}
           | {:assistant_markdown, [MarkdownBlock.t()]}
-          | {:thinking, String.t(), boolean()}
+          | {:thinking, String.t(), boolean(), non_neg_integer() | nil}
           | {:tool_call, ToolCallView.t()}
           | {:styled_tool_call, ToolCallView.t(), [styled_line()]}
           | {:approval_tool_call, ApprovalView.t()}

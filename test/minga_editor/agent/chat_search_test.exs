@@ -8,7 +8,7 @@ defmodule MingaEditor.Agent.ChatSearchTest do
       {101, {:assistant, "pinned result"}, nil},
       {4_000_000_001, {:system, "── pinned ──", :info}, nil},
       {205, {:user, "result result"}, nil},
-      {130, {:thinking, "Another RESULT", false}, nil}
+      {130, {:thinking, "Another RESULT", false, nil}, nil}
     ]
 
     assert ChatSearch.find_matches(items, "result") == [

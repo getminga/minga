@@ -249,8 +249,10 @@ defmodule MingaEditor.Agent.SemanticUI.Entry do
   defp transcript_body({:assistant, text} = body) when is_binary(text), do: {:ok, body}
   defp transcript_body({:styled_assistant, lines} = body), do: styled_transcript_body(body, lines)
 
-  defp transcript_body({:thinking, text, collapsed?} = body)
-       when is_binary(text) and is_boolean(collapsed?), do: {:ok, body}
+  defp transcript_body({:thinking, text, collapsed?, duration_ms} = body)
+       when is_binary(text) and is_boolean(collapsed?) and
+              (is_nil(duration_ms) or (is_integer(duration_ms) and duration_ms >= 0)),
+       do: {:ok, body}
 
   defp transcript_body({:tool_call, %AgentChat.ToolCallView{}} = body), do: {:ok, body}
 

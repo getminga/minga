@@ -388,7 +388,7 @@ defmodule MingaEditor.Control.Screen do
     text_message("assistant", text)
   end
 
-  defp message({:thinking, text, _streaming?}), do: text_message("thinking", text)
+  defp message({:thinking, text, _streaming?, _duration_ms}), do: text_message("thinking", text)
   defp message({:tool_call, %ToolCallView{} = view}), do: tool_message(view)
   defp message({:styled_tool_call, %ToolCallView{} = view, _lines}), do: tool_message(view)
 

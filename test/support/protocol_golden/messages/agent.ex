@@ -556,7 +556,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       {1, {:user, "Hello λ"}},
       {2, {:user, "with attachments", [:ignored]}},
       {3, {:assistant, "Hi there"}},
-      {4, {:thinking, "Considering…", true}},
+      {4, {:thinking, "Considering…", true, 4_200}},
       {5, {:tool_call, tool}},
       {6,
        {:tool_call,
@@ -645,8 +645,14 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp body_node({:assistant, text}), do: record(type: u8(0x02), text: str32(text))
 
-  defp body_node({:thinking, text, collapsed}),
-    do: record(type: u8(0x03), collapsed: u8(bool(collapsed)), text: str32(text))
+  defp body_node({:thinking, text, collapsed, duration_ms}),
+    do:
+      record(
+        type: u8(0x03),
+        collapsed: u8(bool(collapsed)),
+        text: str32(text),
+        duration_ms: u32(duration_ms || 0)
+      )
 
   defp body_node({:system, text, level}),
     do: record(type: u8(0x05), level: u8(if(level == :error, do: 1, else: 0)), text: str32(text))

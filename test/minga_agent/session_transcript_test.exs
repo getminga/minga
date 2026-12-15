@@ -232,11 +232,11 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       thinking =
         Enum.find(messages, fn
-          {:thinking, _, _} -> true
+          {:thinking, _, _, _} -> true
           _ -> false
         end)
 
-      assert {:thinking, _, false} = thinking
+      assert {:thinking, _, false, nil} = thinking
 
       # TextDelta arrives: the thinking folds to its one row so the answer reads from its first word
       send_provider_event(session, %Event.TextDelta{delta: "Here is my answer"})
@@ -245,11 +245,12 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       thinking =
         Enum.find(messages, fn
-          {:thinking, _, _} -> true
+          {:thinking, _, _, _} -> true
           _ -> false
         end)
 
-      assert {:thinking, _, true} = thinking
+      assert {:thinking, _, true, duration_ms} = thinking
+      assert is_integer(duration_ms) and duration_ms >= 1
 
       # AgentEnd: thinking collapses now that the turn is complete
       send_provider_event(session, %Event.AgentEnd{usage: nil})
@@ -258,11 +259,29 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       thinking =
         Enum.find(messages, fn
-          {:thinking, _, _} -> true
+          {:thinking, _, _, _} -> true
           _ -> false
         end)
 
-      assert {:thinking, _, true} = thinking
+      assert {:thinking, _, true, ^duration_ms} = thinking
+    end
+
+    test "stopping a turn while thinking is live folds it and records duration" do
+      session = start_subscribed_session()
+      assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
+      send_provider_event(session, %Event.ThinkingDelta{delta: "Working out the answer..."})
+
+      assert :ok = Session.abort(session)
+
+      thinking =
+        Enum.find(Session.messages(session), fn
+          {:thinking, _, _, _} -> true
+          _ -> false
+        end)
+
+      assert {:thinking, "Working out the answer...", true, duration_ms} = thinking
+      assert is_integer(duration_ms) and duration_ms >= 1
     end
 
     test "toggle_all_tool_collapses also toggles thinking blocks" do
@@ -287,14 +306,24 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       # Both should be collapsed
       messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:thinking, _, true}, &1))
+
+      assert Enum.any?(
+               messages,
+               &match?({:thinking, _, true, duration_ms} when is_integer(duration_ms), &1)
+             )
+
       assert Enum.any?(messages, &match?({:tool_call, %{collapsed: true}}, &1))
 
-      # Toggle all should expand both
+      # Toggle all should expand both while preserving recorded thinking duration
       :ok = Session.toggle_all_tool_collapses(session)
 
       messages = Session.messages(session)
-      assert Enum.any?(messages, &match?({:thinking, _, false}, &1))
+
+      assert Enum.any?(
+               messages,
+               &match?({:thinking, _, false, duration_ms} when is_integer(duration_ms), &1)
+             )
+
       assert Enum.any?(messages, &match?({:tool_call, %{collapsed: false}}, &1))
     end
   end
@@ -385,7 +414,7 @@ defmodule MingaAgent.SessionTranscriptTest do
 
       pairs_thinking = Session.messages_with_ids(session)
       assert Enum.map(pairs_thinking, &elem(&1, 0)) == [1, 2, 3]
-      assert {3, {:thinking, "hmm ok", _collapsed}} = Enum.at(pairs_thinking, -1)
+      assert {3, {:thinking, "hmm ok", _collapsed, nil}} = Enum.at(pairs_thinking, -1)
 
       send_provider_event(session, %Event.TextDelta{delta: "answer"})
       pairs_with_assistant = Session.messages_with_ids(session)

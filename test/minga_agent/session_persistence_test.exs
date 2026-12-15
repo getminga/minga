@@ -261,6 +261,31 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert %{title: ^prompt, first_prompt: ^prompt, message_count: 5, turn_count: 2} =
                Session.metadata(session)
 
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   original
+                   | id: "thinking-duration-record",
+                     messages: [
+                       {:user, "Check timings"},
+                       {:thinking, "Measured reasoning", true, 3_400},
+                       {:assistant, "Done"}
+                     ],
+                     message_ids: [1, 2, 3]
+                 },
+                 dir
+               )
+
+      assert :ok = Session.load_session(session, "thinking-duration-record")
+
+      assert [
+               {:user, "Check timings"},
+               {:thinking, "Measured reasoning", true, 3_400},
+               {:assistant, "Done"}
+             ] = Session.messages(session)
+
+      assert :ok = Session.load_session(session, original.id)
+
       target = Session.editor_snapshot(session).connection.target
       assert {:ok, "Release review"} = Session.rename_conversation(target, "Release review")
       assert Session.metadata(session).title == "Release review"
@@ -677,7 +702,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {thinking_id, {:thinking, _, false}},
+               {thinking_id, {:thinking, _, false, nil}},
                {tool_id, {:tool_call, %{collapsed: false}}},
                {shared_id, {:assistant, "Shared reply"}},
                {notice_id, {:system, "Imported legacy display history." <> _, :info}}
@@ -694,7 +719,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {^thinking_id, {:thinking, _, true}},
+               {^thinking_id, {:thinking, _, true, nil}},
                {^tool_id, {:tool_call, %{collapsed: true}}},
                ^shared_pin,
                {prompt_a, {:user, "Explore A"}},
@@ -714,7 +739,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {^thinking_id, {:thinking, _, true}},
+               {^thinking_id, {:thinking, _, true, nil}},
                {^tool_id, {:tool_call, %{collapsed: true}}},
                ^shared_pin,
                {prompt_b, {:user, "Explore B"}},

@@ -29,10 +29,10 @@ defmodule MingaEditor.Agent.ProvenanceJumpTest do
     defp pairs do
       [
         {1, {:user, "add auth"}},
-        {2, {:thinking, "use middleware", false}},
+        {2, {:thinking, "use middleware", false, nil}},
         {3, {:assistant, "Adding it."}},
         {4, {:tool_call, %{id: "tc_auth", name: "apply_diff", result: ""}}},
-        {5, {:thinking, "now rate limit", false}},
+        {5, {:thinking, "now rate limit", false, nil}},
         {6, {:tool_call, %{id: "tc_rate", name: "apply_diff", result: ""}}}
       ]
     end
@@ -47,7 +47,7 @@ defmodule MingaEditor.Agent.ProvenanceJumpTest do
 
     test "uses thinking when there is no preceding user message at all" do
       agent_initiated = [
-        {10, {:thinking, "proactive cleanup", false}},
+        {10, {:thinking, "proactive cleanup", false, nil}},
         {11, {:tool_call, %{id: "tc_x", name: "apply_diff", result: ""}}}
       ]
 

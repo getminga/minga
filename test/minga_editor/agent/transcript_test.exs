@@ -26,7 +26,8 @@ defmodule MingaEditor.Agent.TranscriptTest do
   end
 
   test "separates thinking, notices and usage from regular text" do
-    assert types({:thinking, "one\ntwo", false}) == [:thinking, :thinking]
+    assert types({:thinking, "one\ntwo", false, nil}) == [:thinking, :thinking]
+    assert types({:thinking, "one\ntwo", true, 2_500}) == [:thinking, :thinking]
     assert types({:system, "API key status:\n  ✗ Anthropic", :info}) == [:system, :system]
     assert types({:usage, MingaAgent.TurnUsage.new()}) == [:usage]
   end

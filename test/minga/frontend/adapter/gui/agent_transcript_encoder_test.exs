@@ -155,7 +155,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
       }
 
       messages = [
-        {1, {:thinking, "thinking", true}},
+        {1, {:thinking, "thinking", true, 4_200}},
         {2, {:system, "oops", :error}},
         {3, {:usage, usage}},
         {4, {:tool_call, tool}},
@@ -179,7 +179,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
                0x0A
              ]
 
-      assert Enum.at(bodies, 0) == <<0x03, 1, 8::32, "thinking">>
+      assert Enum.at(bodies, 0) == <<0x03, 1, 8::32, "thinking", 4_200::32>>
       assert Enum.at(bodies, 1) == <<0x05, 1, 4::32, "oops">>
       assert Enum.at(bodies, 2) == <<0x06, 10::32, 20::32, 3::32, 4::32, 500::32>>
       assert Enum.at(bodies, 3) =~ "read"
@@ -238,8 +238,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
 
       assert <<0x02, 5::32, "hello">> = Codec.encode_message_body({:assistant, "hello"})
 
-      assert <<0x03, 1, 8::32, "thinking">> =
-               Codec.encode_message_body({:thinking, "thinking", true})
+      assert <<0x03, 1, 8::32, "thinking", 0::32>> =
+               Codec.encode_message_body({:thinking, "thinking", true, nil})
+
+      assert <<0x03, 1, 8::32, "thinking", 4_200::32>> =
+               Codec.encode_message_body({:thinking, "thinking", true, 4_200})
 
       assert <<0x05, 1, 4::32, "oops">> = Codec.encode_message_body({:system, "oops", :error})
 

@@ -28,7 +28,7 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
     next =
       source
       |> Transcript.update_at(0, fn _ -> {:user, "revised"} end)
-      |> Transcript.append_many([{:thinking, "reason", false}, {:assistant, "a"}])
+      |> Transcript.append_many([{:thinking, "reason", false, nil}, {:assistant, "a"}])
       |> Transcript.append_stream_tail(:assistant, ["b", "c"])
       |> Transcript.append_stream_tail(:assistant, ["d"])
 
@@ -36,7 +36,7 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
 
     assert pairs(changes.entries) == [
              {1, {:user, "revised"}},
-             {3, {:thinking, "reason", false}},
+             {3, {:thinking, "reason", false, nil}},
              {4, {:assistant, "abcd"}}
            ]
 
@@ -161,7 +161,7 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
 
   test "preview and collapse facts remain distinct from content revisions" do
     tool = %ToolCall{id: "tool", name: "shell"}
-    source = new([{:tool_call, tool}, {:thinking, "reason", false}, {:assistant, "tail"}])
+    source = new([{:tool_call, tool}, {:thinking, "reason", false, nil}, {:assistant, "tail"}])
     next = Transcript.update_tool_call(source, "tool", &ToolCall.update_partial(&1, "text"))
     text_revision = next.revision
     cursor = Transcript.cursor(next)
