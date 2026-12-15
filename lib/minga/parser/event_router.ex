@@ -375,7 +375,7 @@ defmodule Minga.Parser.EventRouter do
         ) :: ParseSync.t()
   defp broadcast_editor_event(event, work, _port, subscribers) do
     case buffer_event_identity(event) do
-      {buffer_id, version} -> deliver_registered(work.buffers, buffer_id, version, event)
+      {buffer_id, version} -> deliver_registered(work, buffer_id, version, event)
       :global -> broadcast(subscribers, {:minga_highlight, event})
     end
 
@@ -393,21 +393,52 @@ defmodule Minga.Parser.EventRouter do
   defp buffer_event_identity(_event), do: :global
 
   @spec deliver_registered(
-          BufferRegistry.t(),
+          ParseSync.t(),
           non_neg_integer(),
           pos_integer() | :unversioned,
           term()
         ) ::
           :ok
-  defp deliver_registered(buffers, buffer_id, version, event) do
-    with buffer_pid when is_pid(buffer_pid) <- BufferRegistry.resolve(buffers, buffer_id),
-         {:ok, registration} <- BufferRegistry.fetch(buffers, buffer_pid),
-         {:ok, correlation} <- BufferRegistration.correlation_for(registration, version) do
+  defp deliver_registered(work, buffer_id, version, event) do
+    with buffer_pid when is_pid(buffer_pid) <- BufferRegistry.resolve(work.buffers, buffer_id),
+         {:ok, %BufferRegistration{id: ^buffer_id} = registration} <-
+           BufferRegistry.fetch(work.buffers, buffer_pid),
+         {:ok, correlation} <-
+           correlate_registered(work.in_flight, buffer_pid, registration, version) do
       Buffer.deliver_syntax(buffer_pid, {:result, parse(correlation), syntax_output(event)})
     end
 
     :ok
   end
+
+  # Unversioned frames carry no wire version, so they must match the head FIFO :parse unit.
+  # Without this guard, force_parse advances phase while older frames remain unread.
+  @spec correlate_registered(
+          InFlight.t(),
+          pid(),
+          BufferRegistration.t(),
+          pos_integer() | :unversioned
+        ) :: {:ok, EventCorrelation.t()} | :stale
+  defp correlate_registered(
+         in_flight,
+         buffer_pid,
+         %BufferRegistration{generation: generation, phase: {:parsing, version, sequence}} =
+           registration,
+         :unversioned
+       ) do
+    case InFlight.head(in_flight) do
+      {_barrier, {:parse, ^buffer_pid, ^generation, ^version, ^sequence}} ->
+        BufferRegistration.correlation_for(registration, :unversioned)
+
+      _other_unit ->
+        :stale
+    end
+  end
+
+  defp correlate_registered(_in_flight, _buffer_pid, _registration, :unversioned), do: :stale
+
+  defp correlate_registered(_in_flight, _buffer_pid, registration, version),
+    do: BufferRegistration.correlation_for(registration, version)
 
   @spec syntax_output(term()) :: term()
   defp syntax_output({:highlight_names, _id, names}), do: {:names, names}

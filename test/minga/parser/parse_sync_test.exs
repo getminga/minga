@@ -7,6 +7,7 @@ defmodule Minga.Parser.ParseSyncTest do
   alias Minga.Buffer.EditDelta
   alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.SyncSnapshot
+  alias Minga.Language.Highlight.InjectionRange
   alias Minga.Parser.Budgets
   alias Minga.Parser.BufferConfig
   alias Minga.Parser.BufferRegistration
@@ -20,6 +21,7 @@ defmodule Minga.Parser.ParseSyncTest do
   alias Minga.Parser.RequestHandler
   alias Minga.Parser.RequestState
   alias Minga.Parser.SnippetState
+  alias Minga.Protocol.Opcodes
 
   test "a completion flushes fenced requests before repumping a dirty registration" do
     port = open_port()
@@ -480,6 +482,114 @@ defmodule Minga.Parser.ParseSyncTest do
     assert held.phase == :syntax_off
   end
 
+  test "force_parse drops superseded parse unversioned metadata until the new parse reaches the FIFO head" do
+    port = open_port()
+    buffer = self()
+    {id, work} = register_buffer(buffer)
+    {:ok, %{generation: generation}} = BufferRegistry.fetch(work.buffers, buffer)
+
+    work = ParseSync.pump(work, port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token1}
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token1) | sequence: 1})
+    assert {1, {:parse, ^buffer, ^generation, 1, 1}} = InFlight.head(work.in_flight)
+
+    work = ParseSync.force_parse(work, port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token2}
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token2) | sequence: 2})
+
+    # Parse 2 owns the registration, while parse 1 still sits at the head of the Port FIFO.
+    assert {:ok, %BufferRegistration{phase: {:parsing, 2, 2}}} =
+             BufferRegistry.fetch(work.buffers, buffer)
+
+    assert {1, {:parse, ^buffer, ^generation, 1, 1}} = InFlight.head(work.in_flight)
+
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(id, ["old1"]))
+      |> route_payload(port, injection_ranges_frame(id, 0, 3, "sql"))
+
+    refute_received {:deliver_syntax, _}
+
+    work =
+      work
+      |> route_payload(port, <<Opcodes.parse_complete(), id::32, 1::32>>)
+      |> route_payload(port, <<Opcodes.language_at_response(), 1::32, 0::16>>)
+
+    refute_received {:deliver_syntax, _}
+    assert {2, {:parse, ^buffer, ^generation, 2, 2}} = InFlight.head(work.in_flight)
+
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(id, ["new2"]))
+      |> route_payload(port, injection_ranges_frame(id, 0, 4, "heex"))
+      |> route_payload(port, <<Opcodes.parse_complete(), id::32, 2::32>>)
+
+    expected_parse = {generation, 2, 2}
+
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:names, ["new2"]}}}
+
+    assert_receive {:deliver_syntax,
+                    {:result, ^expected_parse,
+                     {:injections,
+                      [%InjectionRange{start_byte: 0, end_byte: 4, language: "heex"}]}}}
+
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, :parse_complete}}
+
+    assert {:ok, work} = ParseSync.complete_unit(work, port, 2)
+    refute InFlight.busy?(work.in_flight)
+    Port.close(port)
+  end
+
+  test "unversioned metadata is dropped when the FIFO head belongs to a different unit or is idle" do
+    port = open_port()
+    first = start_forwarder()
+    second = self()
+    {first_id, work} = register_buffer(first)
+    {second_id, work} = register_buffer(work, second)
+    {:ok, %{generation: second_gen}} = BufferRegistry.fetch(work.buffers, second)
+
+    work = ParseSync.pump(work, port, first)
+    assert_receive {:forwarded, {:request_sync_snapshot, :full, ^second, token1}}
+
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(first, token1) | sequence: 1})
+    assert {1, {:parse, ^first, _, 1, 1}} = InFlight.head(work.in_flight)
+
+    # Second is marked :parsing manually (no matching FIFO head yet), so unversioned frames for it drop.
+    {:ok, second_reg} = BufferRegistry.fetch(work.buffers, second)
+
+    second_parsing =
+      second_reg
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(2, 5, true)
+
+    work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, second, second_parsing))
+
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(second_id, ["stray"]))
+      |> route_payload(port, injection_ranges_frame(second_id, 0, 2, "json"))
+
+    refute_received {:deliver_syntax, _}
+
+    # First's matching FIFO head delivers cleanly; once idle, second's unversioned events still drop.
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(first_id, ["first"]))
+      |> route_payload(port, <<Opcodes.language_at_response(), 1::32, 0::16>>)
+
+    assert_receive {:forwarded, {:deliver_syntax, {:result, {_, 1, 1}, {:names, ["first"]}}}}
+    assert InFlight.head(work.in_flight) == :idle
+
+    work = route_payload(work, port, highlight_names_frame(second_id, ["idle_stray"]))
+    refute_received {:deliver_syntax, _}
+
+    assert {:ok, %BufferRegistration{generation: ^second_gen}} =
+             BufferRegistry.fetch(work.buffers, second)
+
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
   defp ancestor_command(id, request_id),
     do: Protocol.encode_request_ancestor_chain(id, request_id, 0, 1)
 
@@ -511,10 +621,24 @@ defmodule Minga.Parser.ParseSyncTest do
   end
 
   defp route_payload(work, port, payload) do
-    {work, _snippets} =
-      EventRouter.route(Protocol.decode_event(payload), port, work, SnippetState.new(), %{})
+    case EventRouter.route(Protocol.decode_event(payload), port, work, SnippetState.new(), %{}) do
+      {:parsed, work, _snippets} -> work
+      {work, _snippets} -> work
+    end
+  end
 
-    work
+  defp highlight_names_frame(buffer_id, names) do
+    encoded =
+      for name <- names, into: <<>> do
+        <<byte_size(name)::16, name::binary>>
+      end
+
+    <<Opcodes.highlight_names(), buffer_id::32, length(names)::16, encoded::binary>>
+  end
+
+  defp injection_ranges_frame(buffer_id, start_byte, end_byte, language) do
+    <<Opcodes.injection_ranges(), buffer_id::32, 1::32, start_byte::32, end_byte::32,
+      byte_size(language)::16, language::binary>>
   end
 
   defp fenced_request(requests, buffer, token, tag, sequence \\ 0, handle \\ RenderRevision.new()) do
