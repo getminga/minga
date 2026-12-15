@@ -5,7 +5,9 @@ defmodule MingaEditor.CompletionTrigger do
 
   alias Minga.Buffer
   alias Minga.Buffer.CursorContext
+  alias Minga.Buffer.TextSnapshot
   alias Minga.LSP.Client
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.PositionEncoding
   alias Minga.LSP.SyncServer
   alias Minga.Editing.Completion
@@ -23,19 +25,25 @@ defmodule MingaEditor.CompletionTrigger do
 
   @typedoc "Request tracking fact returned to the Editor-global LSP owner."
   @type tracking_fact ::
-          {reference(), response_role(), Item.provider_id(), pid(), pid(), non_neg_integer(),
-           reference(), non_neg_integer(), position()}
+          {reference(), response_role(), Item.provider_id(), pid(), pid(),
+           TextSnapshot.identity(), reference(), non_neg_integer(), position()}
 
   @typedoc "Exclusive completion trigger phase tracked in the Editor."
   @type phase ::
           :idle
-          | {:debounced, reference(), [pid()], pid(), non_neg_integer(), position()}
+          | {:debounced, reference(), [pid()], pid(), TextSnapshot.identity(), position()}
           | {:pending, position()}
 
-  defstruct phase: :idle, gen: 0, session: nil
+  @typep attempts :: %{reference() => pid()}
+  defstruct phase: :idle, gen: 0, session: nil, attempts: %{}
 
   @typedoc "Completion bridge state tracked in the Editor."
-  @type t :: %__MODULE__{phase: phase(), gen: non_neg_integer(), session: Session.t() | nil}
+  @type t :: %__MODULE__{
+          phase: phase(),
+          gen: non_neg_integer(),
+          session: Session.t() | nil,
+          attempts: attempts()
+        }
 
   @doc "Returns initial completion bridge state."
   @spec new() :: t()
@@ -53,6 +61,11 @@ defmodule MingaEditor.CompletionTrigger do
   @spec put_session(t(), Session.t()) :: t()
   def put_session(%__MODULE__{} = bridge, %Session{} = session),
     do: %__MODULE__{bridge | session: session, gen: session.generation}
+
+  @doc "Releases the cancellation handle when a specific request settles."
+  @spec finish_attempt(t(), reference()) :: t()
+  def finish_attempt(%__MODULE__{} = bridge, ref),
+    do: %{bridge | attempts: Map.delete(bridge.attempts, ref)}
 
   @doc "Checks whether the given character should trigger completion."
   @spec maybe_trigger(t(), String.t(), pid(), CursorContext.t()) :: {t(), [tracking_fact()]}
@@ -90,17 +103,16 @@ defmodule MingaEditor.CompletionTrigger do
   @spec flush_debounce(t(), non_neg_integer()) :: {t(), [tracking_fact()]}
   def flush_debounce(
         %__MODULE__{
-          phase: {:debounced, _timer, clients, buffer_pid, version, trigger_pos},
+          phase: {:debounced, _timer, clients, buffer_pid, identity, trigger_pos},
           gen: gen
         } = bridge,
         gen
       ) do
-    case cursor_context(buffer_pid) do
-      %CursorContext{version: ^version} = context ->
-        send_completion_requests(bridge, clients, buffer_pid, gen, trigger_pos, context, nil)
-
-      _ ->
-        {dismiss(bridge), []}
+    with %CursorContext{} = context <- cursor_context(buffer_pid),
+         ^identity <- CursorContext.identity(context) do
+      send_completion_requests(bridge, clients, buffer_pid, gen, trigger_pos, context, nil)
+    else
+      _ -> {dismiss(bridge), []}
     end
   end
 
@@ -110,8 +122,8 @@ defmodule MingaEditor.CompletionTrigger do
   @spec dismiss(t()) :: t()
   def dismiss(%__MODULE__{} = bridge) do
     bridge = cancel_debounce(bridge)
-    cancel_session(bridge.session)
-    %__MODULE__{bridge | phase: :idle, session: nil}
+    cancel_session(bridge)
+    %__MODULE__{bridge | phase: :idle, session: nil, attempts: %{}}
   end
 
   @doc "Synchronizes session selection after a user navigation transition."
@@ -305,44 +317,110 @@ defmodule MingaEditor.CompletionTrigger do
       %CursorContext{file_path: nil} ->
         {bridge, []}
 
-      %CursorContext{file_path: path, version: version} ->
-        uri = SyncServer.path_to_uri(path)
+      %CursorContext{version: version} ->
         cursor = CursorContext.position(context)
         trigger_pos = captured_trigger_pos || cursor
-
-        requests =
-          Enum.map(clients, fn client ->
-            position = PositionEncoding.to_lsp(cursor, context.line_text, client_encoding(client))
-            params = completion_params(uri, position, request_context)
-            ref = Client.request(client, "textDocument/completion", params)
-            {provider_id(client), client, ref}
-          end)
+        identity = CursorContext.identity(context)
 
         bridge = supersede_session(bridge)
         session = session_for_request(bridge, gen, buffer_pid, version, trigger_pos)
 
-        session = Session.register_requests(session, requests, {cursor, context.line_text})
-        facts = tracking_facts(requests, session)
+        {requests, attempts} =
+          Enum.flat_map_reduce(clients, %{}, fn client, attempts ->
+            queue_request(
+              provider_id(client),
+              client,
+              buffer_pid,
+              identity,
+              cursor,
+              context.line_text,
+              request_context,
+              attempts
+            )
+          end)
 
-        {%__MODULE__{bridge | phase: {:pending, trigger_pos}, gen: gen, session: session}, facts}
+        case requests do
+          [] ->
+            {dismiss(bridge), []}
+
+          [_ | _] ->
+            session = Session.register_requests(session, requests, {cursor, context.line_text})
+            facts = tracking_facts(requests, session, identity)
+
+            {%{
+               bridge
+               | phase: {:pending, trigger_pos},
+                 gen: gen,
+                 session: session,
+                 attempts: attempts
+             }, facts}
+        end
     end
   end
 
-  @spec tracking_facts([{Item.provider_id(), pid(), reference()}], Session.t()) ::
+  @spec queue_request(
+          Item.provider_id(),
+          pid(),
+          pid(),
+          TextSnapshot.identity(),
+          position(),
+          String.t(),
+          map() | nil,
+          attempts()
+        ) :: {[{Item.provider_id(), pid(), reference()}], attempts()}
+  defp queue_request(
+         provider_id,
+         client,
+         buffer,
+         {path, _, _} = identity,
+         cursor,
+         line_text,
+         request_context,
+         attempts
+       ) do
+    case Metadata.get(client) do
+      %Metadata{encoding: encoding} ->
+        uri = SyncServer.path_to_uri(path)
+        position = PositionEncoding.to_lsp(cursor, line_text, encoding)
+        params = completion_params(uri, position, request_context)
+
+        {ref, worker} =
+          SyncServer.request_document_async(
+            buffer,
+            client,
+            identity,
+            "textDocument/completion",
+            params
+          )
+
+        {[{provider_id, client, ref}], Map.put(attempts, ref, worker)}
+
+      nil ->
+        {[], attempts}
+    end
+  end
+
+  @spec tracking_facts(
+          [{Item.provider_id(), pid(), reference()}],
+          Session.t(),
+          TextSnapshot.identity()
+        ) ::
           [tracking_fact()]
+  defp tracking_facts([], _session, _identity), do: []
+
   defp tracking_facts(
          [{_, _, primary_ref} | _] = requests,
          %Session{
            buffer: buffer,
-           buffer_version: version,
            id: session_id,
            generation: gen,
            trigger_position: trigger_pos
-         }
+         },
+         identity
        ) do
     Enum.map(requests, fn {provider_id, client, ref} ->
       role = if ref == primary_ref, do: :primary, else: :secondary
-      {ref, role, provider_id, client, buffer, version, session_id, gen, trigger_pos}
+      {ref, role, provider_id, client, buffer, identity, session_id, gen, trigger_pos}
     end)
   end
 
@@ -364,7 +442,7 @@ defmodule MingaEditor.CompletionTrigger do
       CursorContext.position(context),
       byte_size(prefix),
       String.length(prefix),
-      context.version
+      CursorContext.identity(context)
     )
   end
 
@@ -375,7 +453,7 @@ defmodule MingaEditor.CompletionTrigger do
           position(),
           non_neg_integer(),
           non_neg_integer(),
-          non_neg_integer()
+          TextSnapshot.identity()
         ) ::
           {t(), [tracking_fact()]}
   defp schedule_debounced_trigger(
@@ -385,7 +463,7 @@ defmodule MingaEditor.CompletionTrigger do
          {line, col},
          prefix_bytes,
          prefix_graphemes,
-         version
+         {_, version, _} = identity
        )
        when is_integer(prefix_graphemes) and prefix_graphemes >= 2 do
     gen = bridge.gen + 1
@@ -398,7 +476,7 @@ defmodule MingaEditor.CompletionTrigger do
 
     {%__MODULE__{
        bridge
-       | phase: {:debounced, timer, clients, buffer_pid, version, trigger_pos},
+       | phase: {:debounced, timer, clients, buffer_pid, identity, trigger_pos},
          gen: gen,
          session: session
      }, []}
@@ -411,13 +489,13 @@ defmodule MingaEditor.CompletionTrigger do
          _position,
          _prefix_bytes,
          _prefix_graphemes,
-         _version
+         _identity
        ),
        do: {bridge, []}
 
   @spec cancel_debounce(t()) :: t()
   defp cancel_debounce(
-         %__MODULE__{phase: {:debounced, timer, _clients, _buffer, _version, _position}} = bridge
+         %__MODULE__{phase: {:debounced, timer, _clients, _buffer, _identity, _position}} = bridge
        ) do
     Process.cancel_timer(timer)
 
@@ -448,18 +526,23 @@ defmodule MingaEditor.CompletionTrigger do
          providers
        )
        when is_binary(path) do
-    cancel_provider_requests(session.provider_requests)
+    cancel_attempts(bridge.attempts)
     generation = session.generation + 1
-    uri = SyncServer.path_to_uri(path)
+    identity = CursorContext.identity(context)
     cursor = CursorContext.position(context)
 
-    requests =
-      Enum.map(providers, fn {provider_id, client} ->
-        position = PositionEncoding.to_lsp(cursor, context.line_text, client_encoding(client))
-
-        params = completion_params(uri, position, %{"triggerKind" => 3})
-        ref = Client.request(client, "textDocument/completion", params)
-        {provider_id, client, ref}
+    {requests, attempts} =
+      Enum.flat_map_reduce(providers, %{}, fn {provider_id, client}, attempts ->
+        queue_request(
+          provider_id,
+          client,
+          session.buffer,
+          identity,
+          cursor,
+          context.line_text,
+          %{"triggerKind" => 3},
+          attempts
+        )
       end)
 
     session =
@@ -471,13 +554,14 @@ defmodule MingaEditor.CompletionTrigger do
         {cursor, context.line_text}
       )
 
-    facts = tracking_facts(requests, session)
+    facts = tracking_facts(requests, session, identity)
 
     {%__MODULE__{
        bridge
        | phase: {:pending, session.trigger_position},
          gen: generation,
-         session: session
+         session: session,
+         attempts: attempts
      }, facts}
   end
 
@@ -505,32 +589,27 @@ defmodule MingaEditor.CompletionTrigger do
        when is_reference(timer),
        do: bridge
 
-  defp supersede_session(%__MODULE__{session: %Session{} = session} = bridge) do
-    cancel_session(session)
-    %{bridge | session: nil}
+  defp supersede_session(%__MODULE__{session: %Session{}} = bridge) do
+    cancel_session(bridge)
+    %{bridge | session: nil, attempts: %{}}
   end
 
   defp supersede_session(%__MODULE__{} = bridge), do: bridge
 
-  @spec cancel_session(Session.t() | nil) :: :ok
-  defp cancel_session(%Session{} = session) do
-    {_session, requests, timers} = Session.teardown(session)
-
-    cancel_provider_requests(
-      Map.new(Enum.with_index(requests), fn {request, index} -> {index, request} end)
-    )
-
-    Enum.each(timers, &Process.cancel_timer/1)
-    :ok
+  @spec cancel_session(t()) :: :ok
+  defp cancel_session(%__MODULE__{session: %Session{} = session, attempts: attempts}) do
+    {_session, resolve_request, resolve_timer} = Session.clear_resolve(session)
+    cancel_request(resolve_request)
+    cancel_timer(resolve_timer)
+    cancel_timer(session.debounce_timer)
+    cancel_attempts(attempts)
   end
 
-  defp cancel_session(nil), do: :ok
+  defp cancel_session(%__MODULE__{session: nil}), do: :ok
 
-  @spec cancel_provider_requests(%{term() => Session.provider_request()}) :: :ok
-  defp cancel_provider_requests(requests) do
-    Enum.each(requests, fn {_provider_id, {client, ref}} -> Client.cancel_request(client, ref) end)
-
-    :ok
+  @spec cancel_attempts(attempts()) :: :ok
+  defp cancel_attempts(attempts) do
+    Enum.each(attempts, fn {_ref, worker} -> SyncServer.cancel_document_request(worker) end)
   end
 
   @spec cancel_request(Session.provider_request() | nil) :: :ok
@@ -557,12 +636,10 @@ defmodule MingaEditor.CompletionTrigger do
 
   @spec get_trigger_characters(pid()) :: [String.t()]
   defp get_trigger_characters(client) do
-    client
-    |> Client.capabilities()
-    |> get_in(["completionProvider", "triggerCharacters"])
-    |> List.wrap()
-  catch
-    :exit, _ -> ["."]
+    case Metadata.get(client) do
+      %Metadata{completion_triggers: triggers} -> triggers
+      nil -> []
+    end
   end
 
   @spec cursor_context(pid()) :: CursorContext.t() | :stale
@@ -570,13 +647,6 @@ defmodule MingaEditor.CompletionTrigger do
     Buffer.cursor_context(buffer_pid)
   catch
     :exit, _ -> :stale
-  end
-
-  @spec client_encoding(pid()) :: Minga.LSP.PositionEncoding.encoding()
-  defp client_encoding(client) do
-    Client.encoding(client)
-  catch
-    :exit, _ -> :utf16
   end
 
   @spec identifier_prefix(String.t()) :: String.t()

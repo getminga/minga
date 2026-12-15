@@ -179,6 +179,114 @@ defmodule Minga.LSP.SyncServer do
   end
 
   @doc """
+  Starts an independently cancellable document request without waiting for synchronization or for the server.
+
+  The worker owns the attempt from the snapshot read through the server reply. Its ref identifies
+  the attempt, not a confirmed admission. Both refusal and the eventual response arrive as
+  `{:lsp_response, ref, result}`. Cancelling the worker needs neither SyncServer nor Client to reply.
+  """
+  @spec request_document_async(
+          pid(),
+          pid(),
+          TextSnapshot.identity(),
+          String.t(),
+          map(),
+          GenServer.server()
+        ) :: {reference(), pid()}
+  def request_document_async(
+        buffer,
+        client,
+        {_, _, _} = identity,
+        method,
+        params,
+        server \\ __MODULE__
+      )
+      when is_pid(buffer) and is_pid(client) and is_binary(method) and is_map(params) do
+    caller = self()
+    ref = make_ref()
+
+    {:ok, worker} =
+      Task.start(fn ->
+        caller_monitor = Process.monitor(caller)
+        client_monitor = Process.monitor(client)
+
+        result =
+          with {:ok, uri, snapshot} <-
+                 prepare_document_request(server, buffer, client, identity, params),
+               :ok <- before_document_dispatch(caller_monitor, client_monitor) do
+            Client.request_document_async(
+              client,
+              uri,
+              buffer,
+              snapshot,
+              method,
+              params,
+              self(),
+              ref
+            )
+
+            await_document_reply(client, ref, caller_monitor, client_monitor)
+          end
+
+        send(caller, {:lsp_response, ref, result})
+      end)
+
+    {ref, worker}
+  end
+
+  @doc "Cancels a request worker, whether or not its Client has admitted the request."
+  @spec cancel_document_request(pid()) :: :ok
+  def cancel_document_request(worker) when is_pid(worker) do
+    send(worker, :cancel_document_request)
+    :ok
+  end
+
+  @spec prepare_document_request(GenServer.server(), pid(), pid(), TextSnapshot.identity(), map()) ::
+          {:ok, String.t(), TextSnapshot.t()} | {:error, atom()}
+  defp prepare_document_request(server, buffer, client, identity, params) do
+    GenServer.call(server, {:prepare_document_request, buffer, client, identity, params})
+  catch
+    :exit, {:timeout, {GenServer, :call, _args}} -> {:error, :sync_timeout}
+    :exit, {_reason, {GenServer, :call, _args}} -> {:error, :sync_unavailable}
+  end
+
+  @spec before_document_dispatch(reference(), reference()) :: :ok | {:error, term()}
+  defp before_document_dispatch(caller_monitor, client_monitor) do
+    receive do
+      :cancel_document_request -> {:error, :canceled}
+      {:DOWN, ^caller_monitor, :process, _caller, _reason} -> {:error, :canceled}
+      {:DOWN, ^client_monitor, :process, _client, reason} -> {:error, {:client_exited, reason}}
+    after
+      0 -> :ok
+    end
+  end
+
+  @spec await_document_reply(pid(), reference(), reference(), reference()) ::
+          {:ok, term()} | {:error, term()}
+  defp await_document_reply(client, ref, caller_monitor, client_monitor) do
+    receive do
+      {:lsp_response, ^ref, result} ->
+        result
+
+      {:DOWN, ^client_monitor, :process, ^client, reason} ->
+        {:error, {:client_exited, reason}}
+
+      :cancel_document_request ->
+        Client.cancel_request(client, ref)
+        {:error, :canceled}
+
+      {:DOWN, ^caller_monitor, :process, _caller, _reason} ->
+        Client.cancel_request(client, ref)
+        {:error, :canceled}
+    after
+      # Includes time waiting in the Client mailbox, before its wire timer starts.
+      Client.request_timeout() ->
+        Client.cancel_request(client, ref)
+        {:error, :timeout}
+    end
+  end
+
+  @doc """
   Opens `buffer`'s document with its language servers if it has none yet, and returns once they are attached.
 
   A buffer opened only for Minga's edits gets no document when it opens (ADR-0012, decision 8). Minga calls this when it asks for diagnostics on that file. A buffer that already has a document is left as it is.
@@ -277,22 +385,36 @@ defmodule Minga.LSP.SyncServer do
     state = flush_did_change(state, buffer)
 
     reply =
-      with :ok <- require_attached_client(state, buffer, client),
-           %TextSnapshot{file_path: path} = snapshot when is_binary(path) <-
-             safe_text_snapshot(buffer),
-           ^identity <- TextSnapshot.identity(snapshot),
-           uri = path_to_uri(path),
-           :ok <- require_request_uri(params, uri) do
+      with {:ok, uri, snapshot} <-
+             document_request_snapshot(state, buffer, client, identity, params) do
         Client.request_document(client, uri, buffer, snapshot, method, params, response_to)
-      else
-        {:error, _reason} = error -> error
-        %TextSnapshot{file_path: nil} -> {:error, :unknown_document}
-        _stale -> {:error, :stale_document}
       end
 
     {:reply, reply, state}
   catch
     :exit, _ -> {:reply, {:error, :client_unavailable}, state}
+  end
+
+  def handle_call({:prepare_document_request, buffer, client, identity, params}, _from, state) do
+    state = flush_did_change(state, buffer)
+    {:reply, document_request_snapshot(state, buffer, client, identity, params), state}
+  end
+
+  @spec document_request_snapshot(state(), pid(), pid(), TextSnapshot.identity(), map()) ::
+          {:ok, String.t(), TextSnapshot.t()} | {:error, atom()}
+  defp document_request_snapshot(state, buffer, client, identity, params) do
+    with :ok <- require_attached_client(state, buffer, client),
+         %TextSnapshot{file_path: path} = snapshot when is_binary(path) <-
+           safe_text_snapshot(buffer),
+         ^identity <- TextSnapshot.identity(snapshot),
+         uri = path_to_uri(path),
+         :ok <- require_request_uri(params, uri) do
+      {:ok, uri, snapshot}
+    else
+      {:error, _reason} = error -> error
+      %TextSnapshot{file_path: nil} -> {:error, :unknown_document}
+      _stale -> {:error, :stale_document}
+    end
   end
 
   @spec require_request_uri(map(), String.t()) :: :ok | {:error, :stale_document}

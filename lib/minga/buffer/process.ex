@@ -1119,6 +1119,15 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :cursor)
   end
 
+  @doc "Returns the cursor and requested line contents, excluding terminators, together with their exact file revision."
+  @spec cursor_lines(GenServer.server(), non_neg_integer() | nil) ::
+          {Minga.Buffer.TextSnapshot.identity(), Document.position(),
+           %{non_neg_integer() => String.t()}}
+  def cursor_lines(server, other_line \\ nil)
+      when is_nil(other_line) or (is_integer(other_line) and other_line >= 0) do
+    GenServer.call(server, {:cursor_lines, other_line})
+  end
+
   @doc "Sets a local named mark at the current document cursor."
   @spec set_local_mark(GenServer.server(), String.t()) :: :ok
   def set_local_mark(server, name), do: GenServer.call(server, {:set_local_mark, name})
@@ -3484,6 +3493,22 @@ defmodule Minga.Buffer.Process do
 
   def handle_call(:cursor, _from, state) do
     {:reply, Document.cursor(state.document), state}
+  end
+
+  def handle_call({:cursor_lines, other_line}, _from, state) do
+    document = state.document
+    {line, _col} = cursor = Document.cursor(document)
+    line_numbers = if other_line in [nil, line], do: [line], else: [line, other_line]
+    line_count = Document.line_count(document)
+
+    lines =
+      for number <- line_numbers, number < line_count, into: %{} do
+        start = Lines.start_of(document, number)
+        length = Lines.content_length(document, number)
+        {number, Document.slice_byte_range(document, start, length)}
+      end
+
+    {:reply, {file_snapshot_identity(state), cursor, lines}, state}
   end
 
   def handle_call({:set_local_mark, name}, _from, state) do

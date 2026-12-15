@@ -192,6 +192,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted
+          sparse-checkout: |
+            scripts
+            packaging
           persist-credentials: false
       - name: Verify the qualifying CI attempt before preparing this package
         if: github.event_name == 'workflow_run' || inputs.publish == true
@@ -355,8 +358,12 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: source/rust/target
-          key: &release-rust-target-key release-cargo-target-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}
-          restore-keys: release-cargo-target-v1-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml') }}-
+          key: &release-rust-target-key release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-${{ hashFiles('source/rust/**', '!source/rust/target/**', 'source/config/language_aliases.json', 'source/priv/queries/**') }}
+          restore-keys: |
+            release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml', 'source/rust/Cargo.lock') }}-
+            release-cargo-target-v2-${{ matrix.os }}-${{ matrix.arch }}-${{ steps.erts-env.outputs.env_key }}-${{ hashFiles('source/rust/rust-toolchain.toml') }}-
+      - name: Restore Rust input mtimes for cached target
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" restore "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
       - name: Restore cached pinned local ERTS input
         id: erts-cache
         uses: actions/cache/restore@v6
@@ -445,6 +452,33 @@ jobs:
           "$GITHUB_WORKSPACE/trusted/scripts/check-release-contents" "$app/Contents/Resources/release" "${version_args[@]}"
           xcodebuild -version > "$CANDIDATE_ROOT/xcode.txt"
           jq --arg xcode "$(cat "$CANDIDATE_ROOT/xcode.txt")" '. + {xcode:$xcode}' "$CANDIDATE_ROOT/toolchains.json" > "$CANDIDATE_ROOT/toolchains-dmg.json"
+      - name: Record Rust input mtimes for macOS target cache
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
+      - name: Save downloaded Rust crates (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-rust-crates-paths
+          key: *release-rust-crates-key
+      - name: Save Rust release target (macOS)
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: source/rust/target
+          key: *release-rust-target-key
+      - name: Save SwiftPM packages
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *release-swiftpm-path
+          key: *release-swiftpm-key
+      - name: Save Xcode compiler results
+        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
+          key: *release-xcode-cas-key
       # Apple credentials exist only in these trusted, reviewed signing/notary steps.
       - name: Import temporary Developer ID signing identity
         if: matrix.gui
@@ -749,30 +783,21 @@ jobs:
           retention-days: ${{ env.RETENTION_DAYS }}
           compression-level: 0
           overwrite: false
-      - name: Save downloaded Rust crates
-        if: github.ref == 'refs/heads/main' && steps.release-rust-crates.outputs.cache-hit != 'true'
+      - name: Record Rust input mtimes for Linux target cache
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-target.outputs.cache-hit != 'true'
+        run: python3 "$GITHUB_WORKSPACE/trusted/scripts/rust_cache_mtimes.py" save "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/source/rust/target/.release-source-manifest.json"
+      - name: Save downloaded Rust crates (Linux)
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-crates.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: *release-rust-crates-paths
           key: *release-rust-crates-key
-      - name: Save Rust release target
-        if: github.ref == 'refs/heads/main' && steps.release-rust-target.outputs.cache-hit != 'true'
+      - name: Save Rust release target (Linux)
+        if: github.ref == 'refs/heads/main' && !matrix.gui && steps.release-rust-target.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: source/rust/target
           key: *release-rust-target-key
-      - name: Save SwiftPM packages
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-swiftpm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: *release-swiftpm-path
-          key: *release-swiftpm-key
-      - name: Save Xcode compiler results
-        if: matrix.gui && github.ref == 'refs/heads/main' && steps.release-xcode-cas.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.CANDIDATE_ROOT }}/swift-compiler-cas
-          key: *release-xcode-cas-key
       - name: Preserve sanitized partial diagnostics only
         if: failure()
         uses: actions/upload-artifact@v4
