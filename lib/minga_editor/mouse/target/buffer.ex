@@ -8,6 +8,7 @@ defmodule MingaEditor.Mouse.Target.Buffer do
   @type t :: %__MODULE__{
           window_id: Window.id(),
           buffer: pid(),
+          snapshot: Minga.Buffer.TextSnapshot.identity(),
           line: non_neg_integer(),
           col: non_neg_integer(),
           local_row: non_neg_integer(),
@@ -15,8 +16,8 @@ defmodule MingaEditor.Mouse.Target.Buffer do
           viewport: Viewport.t()
         }
 
-  @enforce_keys [:window_id, :buffer, :line, :col, :local_row, :local_col, :viewport]
-  defstruct [:window_id, :buffer, :line, :col, :local_row, :local_col, :viewport]
+  @enforce_keys [:window_id, :buffer, :snapshot, :line, :col, :local_row, :local_col, :viewport]
+  defstruct @enforce_keys
 
   @spec new(map()) :: t()
   def new(attrs), do: struct!(__MODULE__, attrs)

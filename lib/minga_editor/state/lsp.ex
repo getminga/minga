@@ -30,7 +30,6 @@ defmodule MingaEditor.State.LSP do
   @type current_origin_response_kind ::
           :document_highlight
           | :code_action
-          | :prepare_rename
           | :document_symbol
           | :workspace_symbol
           | :prepare_call_hierarchy
@@ -608,6 +607,29 @@ defmodule MingaEditor.State.LSP do
   def retire_buffer(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
     lsp = drop_semantic_tokens(lsp, buffer)
     %{lsp | pending_requests: PendingRequests.retire_buffer(lsp.pending_requests, buffer)}
+  end
+
+  @doc "Tracks a prepare-rename reply with the exact target the prompt will confirm."
+  @spec track_prepare_rename(
+          t(),
+          reference(),
+          Minga.Mode.CommandState.rename_target(),
+          Minga.LSP.PositionEncoding.encoding(),
+          MingaEditor.State.Tab.id() | nil,
+          PendingRequests.position()
+        ) :: t()
+  def track_prepare_rename(lsp, ref, target, encoding, tab_id, cursor) do
+    accept_pending(
+      lsp,
+      PendingRequests.track_prepare_rename(
+        lsp.pending_requests,
+        ref,
+        target,
+        encoding,
+        tab_id,
+        cursor
+      )
+    )
   end
 
   @doc "Tracks a code-action response with its producing document context."

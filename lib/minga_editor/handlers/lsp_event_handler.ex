@@ -241,6 +241,20 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     end
   end
 
+  defp dispatch_pending_response(
+         {:prepare_rename, target, encoding, tab_id, cursor},
+         state,
+         result
+       ) do
+    %{buffer: buffer, client: client, identity: identity} = target
+
+    if positioned_response_current?(state, buffer, client, identity, tab_id, cursor) do
+      LspActions.handle_prepare_rename_response(state, result, target, encoding)
+    else
+      state
+    end
+  end
+
   defp dispatch_pending_response({:completion_result, fact}, state, result) do
     CompletionHandling.handle_completion_result(state, fact, result)
   end
@@ -478,9 +492,6 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp dispatch_lsp_response(:code_action, state, result),
     do: LspActions.handle_code_action_response(state, result)
 
-  defp dispatch_lsp_response(:prepare_rename, state, result),
-    do: LspActions.handle_prepare_rename_response(state, result)
-
   defp dispatch_lsp_response(:document_symbol, state, result),
     do: LspActions.handle_document_symbol_response(state, result)
 
@@ -608,25 +619,44 @@ defmodule MingaEditor.Handlers.LspEventHandler do
           MingaEditor.State.Tab.id() | nil,
           {non_neg_integer(), non_neg_integer()}
         ) :: boolean()
-  defp navigation_current?(
-         state,
-         %DocumentContext{client: client, buffer: buffer} = context,
-         tab_id,
-         cursor
-       ) do
+  defp navigation_current?(state, context, tab_id, cursor) do
+    positioned_response_current?(
+      state,
+      context.buffer,
+      context.client,
+      DocumentContext.identity(context),
+      tab_id,
+      cursor
+    )
+  end
+
+  @spec positioned_response_current?(
+          EditorState.t(),
+          pid(),
+          pid(),
+          TextSnapshot.identity(),
+          MingaEditor.State.Tab.id() | nil,
+          Buffer.position()
+        ) :: boolean()
+  defp positioned_response_current?(state, buffer, client, identity, tab_id, cursor) do
     active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
 
     operation_response_current?(tab_id, active_tab) and
       state.workspace.buffers.active == buffer and
       match?([^client | _], SyncServer.clients_for_buffer(buffer)) and
-      case buffer_value(buffer, &Buffer.cursor_context/1) do
-        %CursorContext{} = current ->
-          CursorContext.identity(current) == DocumentContext.identity(context) and
-            CursorContext.position(current) == cursor
+      document_cursor_current?(buffer, identity, cursor)
+  end
 
-        :stale ->
-          false
-      end
+  @spec document_cursor_current?(pid(), TextSnapshot.identity(), Buffer.position()) :: boolean()
+  defp document_cursor_current?(buffer, identity, cursor) do
+    case buffer_value(buffer, &Buffer.cursor_context/1) do
+      %CursorContext{} = current ->
+        CursorContext.identity(current) == identity and
+          CursorContext.position(current) == cursor
+
+      :stale ->
+        false
+    end
   end
 
   @spec workspace_response_current?(
@@ -646,17 +676,23 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         context.buffer,
         generation
       ) and
-      workspace_context_current?(state, context) and
-      buffer_value(context.buffer, &Minga.Buffer.cursor/1) == cursor
+      workspace_source_attached?(state, context) and
+      document_cursor_current?(context.buffer, DocumentContext.identity(context), cursor) and
+      Client.context_current?(context)
   end
 
-  @spec workspace_context_current?(EditorState.t(), Minga.LSP.DocumentContext.t()) :: boolean()
+  @spec workspace_context_current?(EditorState.t(), DocumentContext.t()) :: boolean()
   defp workspace_context_current?(state, context) do
-    state.workspace.buffers.active == context.buffer and
-      context.client in Minga.LSP.SyncServer.clients_for_buffer(context.buffer) and
-      buffer_value(context.buffer, &Minga.Buffer.sync_revision/1) ==
+    workspace_source_attached?(state, context) and
+      buffer_value(context.buffer, &Buffer.sync_revision/1) ==
         {context.buffer_revision, context.buffer_sequence} and
-      Minga.LSP.Client.context_current?(context)
+      Client.context_current?(context)
+  end
+
+  @spec workspace_source_attached?(EditorState.t(), DocumentContext.t()) :: boolean()
+  defp workspace_source_attached?(state, context) do
+    state.workspace.buffers.active == context.buffer and
+      context.client in SyncServer.clients_for_buffer(context.buffer)
   end
 
   defp inlay_viewport_current?(state, top, rows) do

@@ -39,6 +39,8 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           | {:navigation, MingaEditor.State.LSP.navigation_kind(), DocumentContext.t(),
              MingaEditor.State.Tab.id() | nil, position(),
              MingaEditor.Input.Ordered.focus_stamp()}
+          | {:prepare_rename, Minga.Mode.CommandState.rename_target(),
+             Minga.LSP.PositionEncoding.encoding(), MingaEditor.State.Tab.id() | nil, position()}
           | {:selection_range, selection_origin()}
           | {:inlay_hint, pid(), pid(), non_neg_integer(), MingaEditor.State.Tab.id() | nil,
              non_neg_integer(), pos_integer()}
@@ -189,7 +191,6 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                :hover,
                :document_highlight,
                :code_action,
-               :prepare_rename,
                :prepare_call_hierarchy,
                :prepare_outgoing_hierarchy
              ] and
@@ -220,6 +221,18 @@ defmodule MingaEditor.State.LSP.PendingRequests do
              (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
              valid_cursor_guard(cursor) do
     track_request(pending, ref, {:navigation, kind, context, tab_id, cursor, focus})
+  end
+
+  @spec track_prepare_rename(
+          t(),
+          reference(),
+          Minga.Mode.CommandState.rename_target(),
+          Minga.LSP.PositionEncoding.encoding(),
+          MingaEditor.State.Tab.id() | nil,
+          position()
+        ) :: {:ok, t()} | {:error, :duplicate_ref}
+  def track_prepare_rename(pending, ref, target, encoding, tab_id, cursor) do
+    track_request(pending, ref, {:prepare_rename, target, encoding, tab_id, cursor})
   end
 
   @doc "Tracks only the newest smart-selection request."

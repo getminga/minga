@@ -73,6 +73,22 @@ defmodule Minga.LSP.TextEditTest do
     assert TextEdit.apply("a\r\nb", [edit(0, 2, 0, 2, "X")], :utf8) == {:ok, "aX\r\nb"}
   end
 
+  test "encodes a UTF-32 range identically with the gap inside or outside CRLF" do
+    content = "é😀\r\n😀x\ry"
+    start = %{"line" => 0, "character" => 2}
+    finish = %{"line" => 1, "character" => 1}
+
+    for gap <- [0, 6, 7, 8, 12, byte_size(content)] do
+      left = binary_part(content, 0, gap)
+      right = binary_part(content, gap, byte_size(content) - gap)
+
+      assert TextEdit.positions_at({left, right}, [7, 12], :utf32) == [start, finish]
+    end
+
+    assert TextEdit.text_at_range(content, %{"start" => start, "end" => finish}, :utf32) ==
+             {:ok, "\r\n😀"}
+  end
+
   test "rejects positions inside variable-width encoding units" do
     assert TextEdit.apply("é", [edit(0, 1, 0, 2, "x")], :utf8) ==
              {:error, :invalid_edit}

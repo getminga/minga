@@ -130,9 +130,9 @@ defmodule MingaEditor.Commands.Visual do
         {:visual_text_object, modifier, :minga_change}
       ) do
     case Buffer.review_text_object(buf, modifier, :select) do
-      {:selected, kind, start} ->
+      {:selected, kind, start, snapshot} ->
         type = if kind == :linewise, do: :line, else: :char
-        set_object_selection(state, vim, ms, start, type)
+        set_object_selection(state, vim, ms, start, type, {buf, snapshot})
 
       :empty ->
         state
@@ -143,14 +143,15 @@ defmodule MingaEditor.Commands.Visual do
         %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{}}}} = state,
         {:visual_text_object, modifier, {:structural, type}}
       ) do
-    origin = ParserQuery.origin(state, buf)
+    origin = ParserQuery.file_origin(state, buf)
 
     Helpers.query_text_object(state, origin, modifier, type, fn
       state, {first, last} when first <= last ->
         case Buffer.move_to_at_marker(buf, origin.marker, last) do
           :ok ->
             vim = state.workspace.editing
-            {:resume, set_object_selection(state, vim, vim.mode_state, first, :char)}
+            source = {buf, origin.snapshot}
+            {:resume, set_object_selection(state, vim, vim.mode_state, first, :char, source)}
 
           {:error, :stale} ->
             {:abort, state}
@@ -168,8 +169,8 @@ defmodule MingaEditor.Commands.Visual do
           state,
         {:visual_text_object, modifier, spec}
       ) do
+    {{_, version, sequence} = snapshot, cursor} = Buffer.file_cursor_marker(buf)
     gb = Buffer.snapshot(buf)
-    cursor = Document.cursor(gb)
 
     range =
       Helpers.compute_text_object_range(
@@ -188,16 +189,21 @@ defmodule MingaEditor.Commands.Visual do
         state
 
       {start_pos, end_pos} ->
-        # Move the cursor to the end, then install the visual anchor.
-        Buffer.move_to(buf, end_pos)
+        case Buffer.move_to_at_marker(buf, {version, sequence, cursor}, end_pos) do
+          :ok ->
+            type = visual_type_for_text_object(spec)
+            set_object_selection(state, vim, ms, start_pos, type, {buf, snapshot})
 
-        set_object_selection(state, vim, ms, start_pos, visual_type_for_text_object(spec))
+          {:error, :stale} ->
+            state
+        end
     end
   end
 
   # ── Select all ─────────────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :select_all) when is_pid(buf) do
+    {{_, version, sequence} = snapshot, cursor} = Buffer.file_cursor_marker(buf)
     line_count = Buffer.line_count(buf)
     last_line = max(line_count - 1, 0)
 
@@ -207,19 +213,15 @@ defmodule MingaEditor.Commands.Visual do
         _ -> 0
       end
 
-    # Enter visual line mode with anchor at start, cursor at end
-    Buffer.move_to(buf, {last_line, last_col})
+    case Buffer.move_to_at_marker(buf, {version, sequence, cursor}, {last_line, last_col}) do
+      :ok ->
+        visual = VisualState.new(:line, {0, 0}, {buf, snapshot})
+        workspace = MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual)
+        %{state | workspace: workspace}
 
-    visual_state = %VisualState{
-      visual_anchor: {0, 0},
-      visual_type: :line
-    }
-
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.transition_mode(state.workspace, :visual, visual_state)
-    }
+      {:error, :stale} ->
+        state
+    end
   end
 
   @spec set_object_selection(
@@ -227,11 +229,12 @@ defmodule MingaEditor.Commands.Visual do
           VimState.t(),
           VisualState.t(),
           Document.position(),
-          :char | :line
+          VisualState.selection_type(),
+          VisualState.anchor_source()
         ) ::
           state()
-  defp set_object_selection(state, vim, mode, anchor, type) do
-    mode = %{mode | visual_anchor: anchor, visual_type: type}
+  defp set_object_selection(state, vim, mode, anchor, type, source) do
+    mode = mode |> VisualState.set_anchor(anchor, source) |> VisualState.set_type(type)
 
     %{
       state

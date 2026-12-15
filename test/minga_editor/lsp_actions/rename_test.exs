@@ -6,9 +6,13 @@ defmodule MingaEditor.LspActions.RenameTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Command.Parser
   alias Minga.LSP.SyncServer
+  alias Minga.Mode.CommandState
   alias Minga.Test.WorkspaceLsp
+  alias MingaEditor.Editing
   alias MingaEditor.Handlers.LspEventHandler
+  alias MingaEditor.KeyDispatch
   alias MingaEditor.LspActions
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
@@ -26,43 +30,6 @@ defmodule MingaEditor.LspActions.RenameTest do
         theme: MingaEditor.UI.Theme.get!(:catppuccin_frappe)
       }
     }
-  end
-
-  describe "handle_prepare_rename_response/2" do
-    test "keeps non-operation prepare notices unchanged" do
-      error_state = LspActions.handle_prepare_rename_response(stub_state(), {:error, "invalid"})
-      nil_state = LspActions.handle_prepare_rename_response(stub_state(), {:ok, nil})
-
-      assert error_state.shell_runtime.state.notice.message == "Cannot rename at this position"
-      assert nil_state.shell_runtime.state.notice.message == "Cannot rename at this position"
-    end
-
-    test "successful prepare enters command mode with rename prompt" do
-      result = %{
-        "range" => %{
-          "start" => %{"line" => 5, "character" => 4},
-          "end" => %{"line" => 5, "character" => 12}
-        },
-        "placeholder" => "my_func"
-      }
-
-      state = LspActions.handle_prepare_rename_response(stub_state(), {:ok, result})
-      assert state.workspace.editing.mode == :command
-      assert state.workspace.editing.mode_state.input == "rename my_func"
-      assert state.workspace.editing.mode_state.cursor == 14
-    end
-
-    test "prepare with range-only response enters command mode" do
-      result = %{
-        "start" => %{"line" => 5, "character" => 4},
-        "end" => %{"line" => 5, "character" => 12}
-      }
-
-      state = LspActions.handle_prepare_rename_response(stub_state(), {:ok, result})
-      assert state.workspace.editing.mode == :command
-      assert state.workspace.editing.mode_state.input == "rename "
-      assert state.workspace.editing.mode_state.cursor == 7
-    end
   end
 
   describe "handle_rename_response/3" do
@@ -327,14 +294,93 @@ defmodule MingaEditor.LspActions.RenameTest do
     @describetag :tmp_dir
     @source "é😀old_name\n"
 
-    setup %{tmp_dir: dir} do
+    setup %{tmp_dir: dir} = tags do
       path = Path.join(dir, "rename.txt")
       File.write!(path, @source)
       state = file_state(path, @source)
       buffer = state.workspace.buffers.active
       :ok = Buffer.move_to(buffer, {0, 6})
-      :ok = WorkspaceLsp.attach(buffer)
+      :ok = WorkspaceLsp.attach(buffer, Map.get(tags, :encoding, :utf16))
       %{state: state, buffer: buffer, path: path, uri: SyncServer.path_to_uri(path)}
+    end
+
+    test "opens a prepared prompt from the exact encoded range and renames its target after cursor movement",
+         ctx do
+      :ok = Buffer.replace_content(ctx.buffer, "é😀old_name other\n")
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+      range = text_edit(0, 3, 0, 11, "")["range"]
+      state = prepare_rename(ctx, {:ok, range})
+      assert state.workspace.editing.mode == :command
+      assert state.workspace.editing.mode_state.input == "rename old_name"
+
+      :ok = Buffer.move_to(ctx.buffer, {0, 15})
+      state = submit_command(state, "rename new_name")
+
+      assert_receive {:workspace_lsp_request, "textDocument/rename",
+                      %{"position" => %{"line" => 0, "character" => 3}, "newName" => "new_name"},
+                      ref}
+
+      {state, _effects} =
+        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, request_rename_edit(ctx.uri)}})
+
+      assert Buffer.content(ctx.buffer) == "é😀new_name other\n"
+      assert %{status: :success} = OperationFeedback.selected(state.feedback.operation_feedback)
+    end
+
+    test "rejects a prepared rename after an external edit, while a directly typed rename is fresh",
+         ctx do
+      state = prepare_rename(ctx, {:ok, %{"placeholder" => "old_name"}})
+      assert state.workspace.editing.mode_state.input == "rename old_name"
+
+      :ok = Buffer.replace_content(ctx.buffer, "é😀bar\n", :agent)
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+      state = submit_command(state, "rename new_name")
+
+      refute_received {:workspace_lsp_request, "textDocument/rename", _, _}
+
+      assert %{
+               status: :error,
+               message: "Rename request rejected because the document changed"
+             } = OperationFeedback.selected(state.feedback.operation_feedback)
+
+      assert Buffer.content(ctx.buffer) == "é😀bar\n"
+
+      state = state |> KeyDispatch.handle_key(?:, 0) |> submit_command("rename baz")
+
+      assert_receive {:workspace_lsp_request, "textDocument/rename",
+                      %{"position" => %{"line" => 0, "character" => 3}, "newName" => "baz"}, ref}
+
+      edit = %{"changes" => %{ctx.uri => [text_edit(0, 3, 0, 6, "baz")]}}
+      LspEventHandler.handle(state, {:lsp_response, ref, {:ok, edit}})
+      assert Buffer.content(ctx.buffer) == "é😀baz\n"
+    end
+
+    test "drops an async prepare result after the source revision changes", ctx do
+      {state, worker, ref} = request_prepare_rename(ctx)
+      :ok = Buffer.replace_content(ctx.buffer, "é😀bar\n", :agent)
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+
+      state = receive_prepare_rename(state, worker, ref, {:ok, %{"placeholder" => "old_name"}})
+
+      assert state.workspace.editing.mode == :normal
+    end
+
+    @tag encoding: :initializing
+    test "rename and prepare rename refuse an unnegotiated client", ctx do
+      for request <- [&LspActions.rename(&1, "new_name"), &LspActions.prepare_rename/1] do
+        assert NoticeWorkflow.message(request.(ctx.state)) == "Language server is not ready"
+      end
+
+      refute_received {:workspace_lsp_request, _, _, _}
+      refute_received {:workspace_lsp_async_request, _, _, _, _}
+    end
+
+    test "reports when a prepared rename has no valid target", ctx do
+      for response <- [{:error, "invalid"}, {:ok, nil}] do
+        state = prepare_rename(ctx, response)
+        assert state.workspace.editing.mode == :normal
+        assert state.shell_runtime.state.notice.message == "Cannot rename at this position"
+      end
     end
 
     test "renames the captured symbol even when the cursor moves after capture", ctx do
@@ -359,18 +405,30 @@ defmodule MingaEditor.LspActions.RenameTest do
       assert %{status: :success} = OperationFeedback.selected(state.feedback.operation_feedback)
     end
 
-    test "ends the UTF-16 position before CRLF but counts a literal CR at EOF", ctx do
-      for {content, character} <- [{"é😀\n", 3}, {"é😀", 4}] do
-        :ok = Buffer.replace_content(ctx.buffer, content)
-        :ok = Buffer.move_to(ctx.buffer, {0, 6})
-        :ok = Buffer.insert_text(ctx.buffer, "\r")
-        assert Buffer.cursor(ctx.buffer) == {0, 7}
+    test "requests and applies a mixed-ending rename to the symbol the cursor is on", ctx do
+      :ok = Buffer.replace_content(ctx.buffer, "a\rb\ncat\n")
+      :ok = Buffer.move_to(ctx.buffer, {1, 0})
+      state = LspActions.rename(ctx.state, "dog")
 
-        _state = LspActions.rename(ctx.state, "new_name")
+      assert_receive {:workspace_lsp_request, "textDocument/rename",
+                      %{"position" => %{"line" => line, "character" => col}, "newName" => "dog"},
+                      ref}
 
-        assert_receive {:workspace_lsp_request, "textDocument/rename",
-                        %{"position" => %{"line" => 0, "character" => ^character}}, _ref}
-      end
+      edit = %{"changes" => %{ctx.uri => [text_edit(line, col, line, col + 3, "dog")]}}
+      {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, edit}})
+
+      assert {line, col} == {2, 0}
+      assert Buffer.content(ctx.buffer) == "a\rb\ndog\n"
+      assert %{status: :success} = OperationFeedback.selected(state.feedback.operation_feedback)
+    end
+
+    test "clamps a UTF-16 caret inside CRLF and treats a bare CR at EOF as a line break", ctx do
+      assert_rename_line_endings(ctx, 3)
+    end
+
+    @tag encoding: :utf8
+    test "clamps a UTF-8 caret inside CRLF and treats a bare CR at EOF as a line break", ctx do
+      assert_rename_line_endings(ctx, 6)
     end
 
     test "does not send a rename after an edit and undo reuse the captured version", ctx do
@@ -413,6 +471,47 @@ defmodule MingaEditor.LspActions.RenameTest do
       assert Buffer.content(ctx.buffer) == @source
       assert File.read!(ctx.path) == @source
     end
+  end
+
+  defp assert_rename_line_endings(ctx, end_of_line) do
+    for {content, line, character} <- [{"é😀\n", 0, end_of_line}, {"é😀", 1, 0}] do
+      :ok = Buffer.replace_content(ctx.buffer, content)
+      :ok = Buffer.move_to(ctx.buffer, {0, 6})
+      :ok = Buffer.insert_text(ctx.buffer, "\r")
+      assert Buffer.cursor(ctx.buffer) == {0, 7}
+
+      LspActions.rename(ctx.state, "new_name")
+
+      assert_receive {:workspace_lsp_request, "textDocument/rename",
+                      %{"position" => %{"line" => ^line, "character" => ^character}}, _ref}
+    end
+  end
+
+  defp prepare_rename(ctx, response) do
+    {state, worker, ref} = request_prepare_rename(ctx)
+    receive_prepare_rename(state, worker, ref, response)
+  end
+
+  defp request_prepare_rename(ctx) do
+    state = LspActions.prepare_rename(ctx.state)
+
+    assert_receive {:workspace_lsp_async_request, "textDocument/prepareRename",
+                    %{"position" => %{"line" => 0, "character" => 3}}, worker, ref}
+
+    {state, worker, ref}
+  end
+
+  defp receive_prepare_rename(state, worker, ref, response) do
+    send(worker, {:lsp_response, ref, response})
+    assert_receive {:lsp_response, ^ref, ^response} = reply
+    {state, _effects} = LspEventHandler.handle(state, reply)
+    state
+  end
+
+  defp submit_command(state, input) do
+    state
+    |> Editing.update_mode_state(&CommandState.replace_input(&1, input))
+    |> KeyDispatch.handle_key(13, 0)
   end
 
   @spec request_rename_edit(String.t()) :: map()

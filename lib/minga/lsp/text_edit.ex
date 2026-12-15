@@ -19,6 +19,37 @@ defmodule Minga.LSP.TextEdit do
 
   @type line_meta :: %{start_offset: non_neg_integer(), text: String.t()}
   @type error :: :invalid_edit | :overlapping_edits
+  @typep text_parts :: {binary(), binary()}
+  @typep separator :: {non_neg_integer(), 1 | 2} | nil
+
+  @doc "Encodes one absolute byte offset or two ordered endpoints using the line coordinates used to decode edits."
+  @spec positions_at(text_parts(), nonempty_list(non_neg_integer()), PositionEncoding.encoding()) ::
+          [map()]
+  def positions_at({before, after_cursor}, points, encoding) do
+    limit =
+      case points do
+        [point] -> point
+        [_start, finish] -> finish
+      end
+
+    pattern = :binary.compile_pattern(["\r", "\n"])
+    source = {before, after_cursor, byte_size(before), limit, pattern}
+
+    encode_positions(points, source, 0, 0, next_separator(source, 0), encoding)
+  end
+
+  @doc "Reads an exclusive LSP range from one document snapshot."
+  @spec text_at_range(String.t(), map(), PositionEncoding.encoding()) ::
+          {:ok, String.t()} | {:error, error()}
+  def text_at_range(content, range, encoding) do
+    case normalize(%{"range" => range, "newText" => ""}, 0, index_lines(content), encoding) do
+      {:ok, %{start_offset: start, end_offset: finish}} ->
+        {:ok, binary_part(content, start, finish - start)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
 
   @doc "Applies a list of LSP TextEdit maps to `content` using `encoding`."
   @spec apply(String.t(), [map()], PositionEncoding.encoding()) ::
@@ -142,45 +173,112 @@ defmodule Minga.LSP.TextEdit do
   defp units(codepoint, :utf16) when codepoint <= 0xFFFF, do: 1
   defp units(_codepoint, :utf16), do: 2
 
+  @typep line_source ::
+           {binary(), binary(), non_neg_integer(), non_neg_integer(), :binary.cp()}
+
   @spec index_lines(String.t()) :: tuple()
   defp index_lines(content) do
-    content
-    |> scan_lines(content, 0, 0, [])
+    # A flat document and the two halves of the editor's gap buffer use the same
+    # separator scanner, including when the gap falls between CR and LF.
+    size = byte_size(content)
+    source = {content, "", size, size, :binary.compile_pattern(["\r", "\n"])}
+
+    source
+    |> index_lines(0, [])
     |> Enum.reverse()
     |> List.to_tuple()
   end
 
-  @spec scan_lines(binary(), String.t(), non_neg_integer(), non_neg_integer(), [line_meta()]) ::
-          [line_meta()]
-  defp scan_lines(<<>>, content, offset, line_start, lines) do
-    [
-      %{start_offset: line_start, text: binary_part(content, line_start, offset - line_start)}
-      | lines
-    ]
+  @spec index_lines(line_source(), non_neg_integer(), [line_meta()]) :: [line_meta()]
+  defp index_lines({content, _, _, size, _} = source, start, lines) do
+    case next_separator(source, start) do
+      {stop, width} ->
+        line = %{start_offset: start, text: binary_part(content, start, stop - start)}
+        index_lines(source, stop + width, [line | lines])
+
+      nil ->
+        [%{start_offset: start, text: binary_part(content, start, size - start)} | lines]
+    end
   end
 
-  defp scan_lines(<<"\r\n", rest::binary>>, content, offset, line_start, lines) do
-    line = %{
-      start_offset: line_start,
-      text: binary_part(content, line_start, offset - line_start)
-    }
+  @spec next_separator(line_source(), non_neg_integer()) :: separator()
+  defp next_separator({_, _, _, limit, _}, start) when start >= limit, do: nil
 
-    scan_lines(rest, content, offset + 2, offset + 2, [line | lines])
+  defp next_separator({before, after_cursor, gap, limit, pattern} = source, start)
+       when start < gap do
+    case :binary.match(before, pattern, scope: {start, min(gap, limit) - start}) do
+      {point, 1} when point + 1 == gap ->
+        {point, separator_width(:binary.at(before, point), first_byte(after_cursor))}
+
+      {point, 1} ->
+        {point, separator_width(:binary.at(before, point), :binary.at(before, point + 1))}
+
+      :nomatch ->
+        next_separator(source, gap)
+    end
   end
 
-  defp scan_lines(<<separator, rest::binary>>, content, offset, line_start, lines)
-       when separator in [?\n, ?\r] do
-    line = %{
-      start_offset: line_start,
-      text: binary_part(content, line_start, offset - line_start)
-    }
+  defp next_separator({_, after_cursor, gap, limit, pattern}, start) do
+    case :binary.match(after_cursor, pattern, scope: {start - gap, limit - start}) do
+      {point, 1} ->
+        next = if point + 1 < byte_size(after_cursor), do: :binary.at(after_cursor, point + 1)
+        {gap + point, separator_width(:binary.at(after_cursor, point), next)}
 
-    scan_lines(rest, content, offset + 1, offset + 1, [line | lines])
+      :nomatch ->
+        nil
+    end
   end
 
-  defp scan_lines(<<_byte, rest::binary>>, content, offset, line_start, lines) do
-    scan_lines(rest, content, offset + 1, line_start, lines)
+  @spec separator_width(byte(), byte() | nil) :: 1 | 2
+  defp separator_width(?\r, ?\n), do: 2
+  defp separator_width(_separator, _next), do: 1
+
+  @spec first_byte(binary()) :: byte() | nil
+  defp first_byte(<<byte, _::binary>>), do: byte
+  defp first_byte(<<>>), do: nil
+
+  @spec encode_positions(
+          [non_neg_integer()],
+          line_source(),
+          non_neg_integer(),
+          non_neg_integer(),
+          separator(),
+          PositionEncoding.encoding()
+        ) :: [map()]
+  defp encode_positions([], _source, _line, _start, _separator, _encoding), do: []
+
+  defp encode_positions([point | _] = points, source, line, _start, {stop, width}, encoding)
+       when stop + width <= point do
+    start = stop + width
+    encode_positions(points, source, line + 1, start, next_separator(source, start), encoding)
   end
+
+  defp encode_positions([point | rest], source, line, start, separator, encoding) do
+    # A point inside CRLF belongs to the preceding line, at its end.
+    finish = if separator, do: min(point, elem(separator, 0)), else: point
+    col = finish - start
+
+    position =
+      case encoding do
+        :utf8 ->
+          %{"line" => line, "character" => col}
+
+        _ ->
+          PositionEncoding.to_lsp({line, col}, slice_text(source, start, finish), encoding)
+      end
+
+    [position | encode_positions(rest, source, line, start, separator, encoding)]
+  end
+
+  @spec slice_text(line_source(), non_neg_integer(), non_neg_integer()) :: binary()
+  defp slice_text({before, _, gap, _, _}, start, finish) when finish <= gap,
+    do: binary_part(before, start, finish - start)
+
+  defp slice_text({_, after_cursor, gap, _, _}, start, finish) when start >= gap,
+    do: binary_part(after_cursor, start - gap, finish - start)
+
+  defp slice_text({before, after_cursor, gap, _, _}, start, finish),
+    do: binary_part(before, start, gap - start) <> binary_part(after_cursor, 0, finish - gap)
 
   @spec validate_non_overlapping([t()]) :: :ok | {:error, :overlapping_edits}
   defp validate_non_overlapping([%{end_offset: left_end}, %{start_offset: right_start} | _])
