@@ -19,11 +19,12 @@ defmodule Minga.Buffer.AutoSaveTest do
   @no_event_timeout 150
 
   test "a debounced auto-save archives the notice once in both logs", %{tmp_dir: dir} do
-    path = Path.join(dir, "auto-save.txt")
+    unique = System.unique_integer([:positive])
+    path = Path.join(dir, "auto-save-#{unique}.txt")
     File.write!(path, "hello")
     pid = start_buffer(file_path: path)
     assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
-    debug_path = Path.join(dir, "debug.log")
+    debug_path = Path.join(dir, "debug-#{unique}.log")
     debug_log = start_supervised!({Minga.DebugLog, path: debug_path, name: nil})
 
     Events.subscribe(:buffer_saved)
