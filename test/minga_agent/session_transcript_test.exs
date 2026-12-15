@@ -7,6 +7,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "toggles collapsed state of tool call messages" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -43,6 +44,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "stable ID targets later tool without toggling earlier full-transcript entry" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -96,6 +98,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "tool auto-expands on first ToolUpdate" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -122,6 +125,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "tool re-collapses on ToolEnd with duration" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -164,6 +168,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "captures file diff preview on the matching tool call" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -393,6 +398,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "tool updates keep a stable tool message ID" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -424,6 +430,7 @@ defmodule MingaAgent.SessionTranscriptTest do
     test "message mutations preserve existing IDs" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "thinking..."})
 
       send_provider_event(

@@ -28,23 +28,35 @@ defmodule MingaAgent.Session.ConnectionTest do
     }
   end
 
-  test "every operation tag admits replacement work with a fresh receipt", context do
-    for {_tag, connection} <- context.tags do
-      assert {:ok, next, ref} =
-               Connection.begin(
+  test "non-pending tags admit fresh work while pending refuses overwriting dependencies",
+       context do
+    for {tag, connection} <- context.tags do
+      if tag == :pending do
+        assert Connection.begin(
                  connection,
                  context.target,
                  {:api_key, "anthropic"},
                  context.owner
-               )
+               ) == {:error, :operation_pending}
+      else
+        assert {:ok, next, ref} =
+                 Connection.begin(
+                   connection,
+                   context.target,
+                   {:api_key, "anthropic"},
+                   context.owner
+                 )
 
-      assert ref != context.ref
-      assert Connection.authorize(next, context.target, ref, context.target) == :ok
+        assert ref != context.ref
+        assert Connection.authorize(next, context.target, ref, context.target) == :ok
 
-      assert Connection.authorize(next, context.target, context.ref, context.target) ==
-               {:error, :superseded}
+        expected_old = if tag == :none, do: {:error, :invalid_ref}, else: {:error, :superseded}
 
-      assert Connection.activity(next) == {:connecting, ref}
+        assert Connection.authorize(next, context.target, context.ref, context.target) ==
+                 expected_old
+
+        assert Connection.activity(next) == {:connecting, ref}
+      end
     end
   end
 
@@ -76,7 +88,7 @@ defmodule MingaAgent.Session.ConnectionTest do
     for {tag, connection} <- context.tags do
       expected =
         %{
-          none: {:error, :superseded},
+          none: {:error, :invalid_ref},
           pending: :ok,
           cancelled: {:error, :cancelled},
           committed: {:error, :already_committed},
@@ -87,7 +99,7 @@ defmodule MingaAgent.Session.ConnectionTest do
                expected
 
       assert Connection.authorize(connection, context.target, make_ref(), context.target) ==
-               {:error, :superseded}
+               {:error, :invalid_ref}
 
       other = ConnectionTarget.new(self(), "other", nil, make_ref())
 
@@ -120,7 +132,7 @@ defmodule MingaAgent.Session.ConnectionTest do
 
         _terminal ->
           assert Connection.register_worker(connection, worker) ==
-                   {:error, :worker_already_registered}
+                   {:error, :not_pending}
 
           assert Connection.dependency_down(connection, worker) == :unrelated
           assert Connection.pending(connection) == nil
@@ -138,7 +150,7 @@ defmodule MingaAgent.Session.ConnectionTest do
     end
   end
 
-  test "every tag invalidates on replacement, while own-refresh preserves committed receipt",
+  test "every tag invalidates on replacement, and selection refresh makes target stale before receipt checks",
        context do
     for {tag, connection} <- context.tags do
       next = Connection.invalidate(connection)
@@ -152,12 +164,25 @@ defmodule MingaAgent.Session.ConnectionTest do
 
       refreshed = Connection.selection_changed(connection)
       assert refreshed.epoch != connection.epoch
-      expected = if tag == :committed, do: :already_committed, else: :stale_target
       current = ConnectionTarget.new(self(), "conversation", nil, refreshed.epoch)
 
       assert Connection.authorize(refreshed, context.target, context.ref, current) ==
-               {:error, expected}
+               {:error, :stale_target}
+
+      expected_current =
+        if tag == :none, do: {:error, :invalid_ref}, else: {:error, :stale_target}
+
+      assert Connection.authorize(refreshed, current, context.ref, current) ==
+               expected_current
     end
+
+    {:committed, committed} = Connection.committed(context.pending, context.target)
+    refreshed = Connection.selection_changed(committed)
+    stale_current = ConnectionTarget.new(self(), "conversation", nil, refreshed.epoch)
+    assert Connection.committed(refreshed, stale_current) == {:error, :stale_target}
+
+    assert Connection.committed(Connection.selection_changed(context.pending)) ==
+             {:error, :stale_target}
   end
 
   test "problem facts retain typed resolution and provider kinds but ignore ordinary turn errors" do

@@ -892,7 +892,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     {:ok, checkpoint_id, target_continuation} =
       Continuation.checkpoint_tool_group(
-        target_continuation,
+        admit_continuation_dispatch(target_continuation, target_request.request_id),
         target_request.request_id,
         Enum.concat(target_request.messages, [assistant]),
         [
@@ -971,7 +971,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     {:ok, checkpoint_id, checkpointed} =
       Continuation.checkpoint_tool_group(
-        continuation,
+        admit_continuation_dispatch(continuation, request.request_id),
         request.request_id,
         Enum.concat(request.messages, [assistant]),
         [%{tool_call_id: call_id, name: "read_file", arguments: arguments}]
@@ -1510,6 +1510,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.send_prompt(session, "inspect")
     assert_receive {:continuation_request, request}
+    :ok = admit_stub_dispatch!(session, request.request_id)
 
     sessions_dir = SessionStore.sessions_dir(dir)
     blocked_path = sessions_dir <> ".blocked"
@@ -1694,6 +1695,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert :ok = Session.send_prompt(session, "mutate files")
     assert_receive {:continuation_request, request}
+    :ok = admit_stub_dispatch!(session, request.request_id)
 
     cases = [
       {"failed", :error, :admitted, :unavailable},
@@ -1721,6 +1723,8 @@ defmodule MingaAgent.SessionPersistenceTest do
                {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
                 calls}
              )
+
+    send_provider_event(session, %Event.AgentStart{})
 
     for {id, outcome, admission, after_side} <- cases do
       identity = {request.request_id, checkpoint_id, id}
@@ -1758,23 +1762,33 @@ defmodule MingaAgent.SessionPersistenceTest do
         })
 
       completion =
-        {:complete_tool_effect, request.request_id, checkpoint_id, id, result, change}
-
-      if id == "unsaved" do
-        sessions_dir = SessionStore.sessions_dir(dir)
-        backup = sessions_dir <> ".before-mutation"
-        File.rename!(sessions_dir, backup)
-        File.write!(sessions_dir, "snapshot directory unavailable")
-
-        try do
-          assert {:error, {:tool_outcome_persistence_failed, _reason}} =
-                   Call.call(session, completion)
-        after
-          File.rm!(sessions_dir)
-          File.rename!(backup, sessions_dir)
+        if admission == :pending and outcome == :denied do
+          {:cancel_unadmitted_tool, request.request_id, checkpoint_id, id, result}
+        else
+          {:complete_tool_effect, request.request_id, checkpoint_id, id, result, change}
         end
-      else
-        assert :ok = Call.call(session, completion)
+
+      cond do
+        id == "unsaved" ->
+          sessions_dir = SessionStore.sessions_dir(dir)
+          backup = sessions_dir <> ".before-mutation"
+          File.rename!(sessions_dir, backup)
+          File.write!(sessions_dir, "snapshot directory unavailable")
+
+          try do
+            assert {:error, {:tool_outcome_persistence_failed, _reason}} =
+                     Call.call(session, completion)
+          after
+            File.rm!(sessions_dir)
+            File.rename!(backup, sessions_dir)
+          end
+
+        id == "unadmitted" ->
+          assert {:error, {:tool_outcome_persistence_failed, :effect_not_admitted}} =
+                   Call.call(session, completion)
+
+        true ->
+          assert :ok = Call.call(session, completion)
       end
 
       assert {:tool_call, %ToolCall{source: nil}} =
@@ -1823,7 +1837,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     assert {:ok, checkpoint_id, checkpoint} =
              Continuation.checkpoint_tool_group(
-               continuation,
+               admit_continuation_dispatch(continuation, request.request_id),
                request.request_id,
                Enum.concat(request.messages, [assistant]),
                calls
@@ -1831,37 +1845,43 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     completed =
       Enum.reduce(cases, checkpoint, fn {id, outcome, reason}, candidate ->
-        candidate =
-          if outcome == :denied or reason == :approval_timeout do
-            candidate
-          else
-            assert {:ok, admitted} =
-                     Continuation.admit_tool_effect(
-                       candidate,
-                       request.request_id,
-                       checkpoint_id,
-                       id,
-                       "write_file",
-                       arguments
-                     )
-
-            admitted
-          end
-
         metadata = %{is_error: outcome != :complete, tool_outcome: outcome}
         metadata = if reason, do: Map.put(metadata, :tool_outcome_reason, reason), else: metadata
         result = ReqLLM.Context.tool_result_message("write_file", id, "saved #{id}", metadata)
 
-        assert {:ok, updated} =
-                 Continuation.complete_tool_effect(
-                   candidate,
-                   request.request_id,
-                   checkpoint_id,
-                   id,
-                   result
-                 )
+        if outcome == :denied or reason == :approval_timeout do
+          assert {:ok, updated} =
+                   Continuation.cancel_unadmitted_tool(
+                     candidate,
+                     request.request_id,
+                     checkpoint_id,
+                     id,
+                     result
+                   )
 
-        updated
+          updated
+        else
+          assert {:ok, admitted} =
+                   Continuation.admit_tool_effect(
+                     candidate,
+                     request.request_id,
+                     checkpoint_id,
+                     id,
+                     "write_file",
+                     arguments
+                   )
+
+          assert {:ok, updated} =
+                   Continuation.complete_tool_effect(
+                     admitted,
+                     request.request_id,
+                     checkpoint_id,
+                     id,
+                     result
+                   )
+
+          updated
+        end
       end)
 
     record_id = "saved-before-display"
@@ -2008,6 +2028,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       record_id = Session.session_id(session)
       assert :ok = Session.send_prompt(session, "inspect")
       assert_receive {:continuation_request, request}
+      :ok = admit_stub_dispatch!(session, request.request_id)
       args = %{"command" => "pwd"}
       call_ids = ["retained-stop", "legacy-stop", "unadmitted-stop", "saved-stop"]
       calls = Enum.map(call_ids, &%{tool_call_id: &1, name: "shell", arguments: args})
@@ -2023,6 +2044,8 @@ defmodule MingaAgent.SessionPersistenceTest do
                  {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
                   calls}
                )
+
+      send_provider_event(session, %Event.AgentStart{})
 
       for id <- call_ids do
         send_provider_event(session, %Event.ToolStart{tool_call_id: id, name: "shell", args: args})
@@ -2279,7 +2302,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     {:ok, checkpoint_id, checkpointed} =
       Continuation.checkpoint_tool_group(
-        continuation,
+        admit_continuation_dispatch(continuation, request.request_id),
         request.request_id,
         Enum.concat(request.messages, [assistant]),
         [
@@ -2552,6 +2575,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.subscribe(session)
     assert :ok = Session.send_prompt(session, "inspect")
     assert_receive {:continuation_request, request}
+    :ok = admit_stub_dispatch!(session, request.request_id)
     args = %{"command" => "pwd"}
 
     assistant =
@@ -2565,6 +2589,8 @@ defmodule MingaAgent.SessionPersistenceTest do
                {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
                 [%{tool_call_id: "expiry-call", name: "shell", arguments: args}]}
              )
+
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "expiry-call",
@@ -2595,8 +2621,7 @@ defmodule MingaAgent.SessionPersistenceTest do
           :expire ->
             Call.call(
               session,
-              {:complete_tool_effect, request.request_id, checkpoint_id, "expiry-call", result,
-               nil}
+              {:cancel_unadmitted_tool, request.request_id, checkpoint_id, "expiry-call", result}
             )
         end
       end)

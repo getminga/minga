@@ -365,6 +365,15 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def interrupt_question(%__MODULE__{}), do: :no_question
 
+  @doc "Withdraws a pending approval without resolving or trusting it."
+  @spec interrupt_approval(t()) :: {:interrupted, ToolApproval.t(), t()} | :no_approval
+  def interrupt_approval(
+        %__MODULE__{phase: {:active, activity, %ToolApproval{} = approval, error}} = execution
+      ),
+      do: {:interrupted, approval, %{execution | phase: {:active, activity, nil, error}}}
+
+  def interrupt_approval(%__MODULE__{}), do: :no_approval
+
   @doc """
   Resolves the matching pending approval and restores the active runtime phase.
 
@@ -432,23 +441,23 @@ defmodule MingaAgent.Session.TurnExecution do
     {:approved, approval_from_event(event), next}
   end
 
-  @doc "Starts one tool and records its stable identity."
+  @doc "Starts one tool after provider start when no blocking interaction is pending, recording its stable identity."
   @spec tool_started(t(), Event.ToolStart.t()) ::
           {:ok, trust_scope() | nil, t()} | {:error, :invalid_phase | :tool_already_active}
   def tool_started(
         %__MODULE__{
-          phase: {:active, {:tool_execution, tools}, approval, error}
+          phase: {:active, {:tool_execution, tools}, nil, error}
         } = execution,
         %Event.ToolStart{} = event
       ),
-      do: start_tool(execution, tools, approval, error, event)
+      do: start_tool(execution, tools, nil, error, event)
 
   def tool_started(
-        %__MODULE__{phase: {:active, activity, approval, error}} = execution,
+        %__MODULE__{phase: {:active, activity, nil, error}} = execution,
         %Event.ToolStart{} = event
       )
-      when activity in [:starting, :thinking, :completion],
-      do: start_tool(execution, [], approval, error, event)
+      when activity in [:thinking, :completion],
+      do: start_tool(execution, [], nil, error, event)
 
   def tool_started(%__MODULE__{}, %Event.ToolStart{}),
     do: {:error, :invalid_phase}
@@ -1218,10 +1227,10 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def recover(%__MODULE__{}), do: :unchanged
 
-  @doc "Moves an admitted turn into completion."
+  @doc "Moves an admitted turn without active tools or pending interactions into completion."
   @spec begin_completion(t()) :: {:ok, t()} | {:error, :invalid_phase}
-  def begin_completion(%__MODULE__{phase: {:active, activity, _, _}} = execution)
-      when activity != :admitting,
+  def begin_completion(%__MODULE__{phase: {:active, activity, nil, _error}} = execution)
+      when activity in [:starting, :thinking, :completion],
       do: {:ok, activate(execution, :completion)}
 
   def begin_completion(%__MODULE__{}), do: {:error, :invalid_phase}
@@ -1602,8 +1611,8 @@ defmodule MingaAgent.Session.TurnExecution do
     do: %{execution | phase: {:active, activity, nil, nil}}
 
   @spec completed_tool_activity([active_tool()]) ::
-          :completion | {:tool_execution, [active_tool(), ...]}
-  defp completed_tool_activity([]), do: :completion
+          :thinking | {:tool_execution, [active_tool(), ...]}
+  defp completed_tool_activity([]), do: :thinking
   defp completed_tool_activity([_tool | _rest] = tools), do: {:tool_execution, tools}
 
   @spec activity_phase(activity()) ::

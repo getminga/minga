@@ -594,43 +594,51 @@ defmodule MingaAgent.Session.Continuation do
   def interrupt_request(%__MODULE__{} = continuation), do: continuation
 
   @doc "Completes an external provider turn at the assistant message boundary so branching can target it."
-  @spec complete_external(t(), pos_integer()) :: t()
+  @spec complete_external(t(), pos_integer()) ::
+          {:ok, t()}
+          | {:error,
+             :duplicate_outcome
+             | :effect_reconciliation_required
+             | :dispatch_active
+             | :invalid_continuation_boundaries}
+  def complete_external(%__MODULE__{tool_checkpoint: %{}}, _transcript_id),
+    do: {:error, :effect_reconciliation_required}
+
+  def complete_external(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _transcript_id),
+    do: {:error, :dispatch_active}
+
+  def complete_external(%__MODULE__{active_request: nil}, _transcript_id),
+    do: {:error, :duplicate_outcome}
+
   def complete_external(
         %__MODULE__{active_request: %Request{messages: messages, epoch_id: epoch_id}} =
           continuation,
         transcript_id
       )
       when is_integer(transcript_id) and transcript_id > 0 do
-    revision = continuation.revision + 1
+    with :ok <- validate_boundary_transcript_id(continuation.boundaries, transcript_id) do
+      revision = continuation.revision + 1
 
-    boundary = %{
-      transcript_id: transcript_id,
-      message_count: length(messages),
-      revision: revision,
-      epoch_id: epoch_id
-    }
-
-    boundaries =
-      case Enum.reverse(continuation.boundaries) do
-        [%{transcript_id: previous} | _rest] when transcript_id <= previous ->
-          continuation.boundaries
-
-        _other ->
-          Enum.concat(continuation.boundaries, [boundary])
-      end
-
-    %{
-      continuation
-      | messages: messages,
+      boundary = %{
+        transcript_id: transcript_id,
+        message_count: length(messages),
         revision: revision,
-        active_request: nil,
-        tool_checkpoint: nil,
-        dispatch: nil,
-        boundaries: boundaries
-    }
-  end
+        epoch_id: epoch_id
+      }
 
-  def complete_external(%__MODULE__{} = continuation, _transcript_id), do: continuation
+      next = %{
+        continuation
+        | messages: messages,
+          revision: revision,
+          active_request: nil,
+          tool_checkpoint: nil,
+          dispatch: nil,
+          boundaries: Enum.concat(continuation.boundaries, [boundary])
+      }
+
+      {:ok, next}
+    end
+  end
 
   @doc "Marks the current completed boundary as durably committed."
   @spec mark_durable(t()) :: t()
@@ -668,7 +676,17 @@ defmodule MingaAgent.Session.Continuation do
 
   @doc "Snapshots the original branch and selects the exact boundary for a display entry."
   @spec branch_at(t(), String.t(), pos_integer()) ::
-          {:ok, t()} | {:error, :branch_not_resumable}
+          {:ok, t()}
+          | {:error, :request_active | :effect_reconciliation_required | :branch_not_resumable}
+  def branch_at(%__MODULE__{tool_checkpoint: %{}}, _branch_name, _transcript_id),
+    do: {:error, :effect_reconciliation_required}
+
+  def branch_at(%__MODULE__{active_request: %Request{}}, _branch_name, _transcript_id),
+    do: {:error, :request_active}
+
+  def branch_at(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _branch_name, _transcript_id),
+    do: {:error, :request_active}
+
   def branch_at(%__MODULE__{} = continuation, branch_name, transcript_id)
       when is_binary(branch_name) and is_integer(transcript_id) and transcript_id > 0 do
     branch_snapshot = %{
@@ -708,7 +726,18 @@ defmodule MingaAgent.Session.Continuation do
   end
 
   @doc "Restores the lossless model values captured for a named display branch."
-  @spec switch_branch(t(), String.t()) :: {:ok, t()} | {:error, :branch_not_resumable}
+  @spec switch_branch(t(), String.t()) ::
+          {:ok, t()}
+          | {:error, :request_active | :effect_reconciliation_required | :branch_not_resumable}
+  def switch_branch(%__MODULE__{tool_checkpoint: %{}}, _branch_name),
+    do: {:error, :effect_reconciliation_required}
+
+  def switch_branch(%__MODULE__{active_request: %Request{}}, _branch_name),
+    do: {:error, :request_active}
+
+  def switch_branch(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _branch_name),
+    do: {:error, :request_active}
+
   def switch_branch(%__MODULE__{} = continuation, branch_name) when is_binary(branch_name) do
     case Map.fetch(continuation.branch_messages, branch_name) do
       {:ok, %{messages: messages, boundaries: boundaries} = snapshot} ->
@@ -743,6 +772,7 @@ defmodule MingaAgent.Session.Continuation do
           | {:error,
              :request_active
              | :effect_reconciliation_required
+             | :stale_dispatch
              | :invalid_attachment
              | :invalid_message}
   def replace_messages(%__MODULE__{active_request: %Request{}}, _messages),
@@ -751,13 +781,19 @@ defmodule MingaAgent.Session.Continuation do
   def replace_messages(%__MODULE__{tool_checkpoint: %{}}, _messages),
     do: {:error, :effect_reconciliation_required}
 
-  def replace_messages(%__MODULE__{} = continuation, messages) when is_list(messages) do
+  def replace_messages(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _messages),
+    do: {:error, :stale_dispatch}
+
+  def replace_messages(%__MODULE__{}, []),
+    do: {:error, :invalid_message}
+
+  def replace_messages(%__MODULE__{} = continuation, [_ | _] = messages) do
     with :ok <- validate_messages(messages) do
       revision = continuation.revision + 1
 
       boundaries =
-        case {messages, List.last(continuation.boundaries)} do
-          {[_ | _], %{transcript_id: transcript_id}} ->
+        case List.last(continuation.boundaries) do
+          %{transcript_id: transcript_id} ->
             [
               %{
                 transcript_id: transcript_id,
@@ -767,7 +803,7 @@ defmodule MingaAgent.Session.Continuation do
               }
             ]
 
-          _ ->
+          nil ->
             []
         end
 
@@ -1050,7 +1086,11 @@ defmodule MingaAgent.Session.Continuation do
   @spec checkpoint_tool_group(t(), String.t(), [Message.t()], [map()]) ::
           {:ok, String.t(), t()} | {:error, term()}
   def checkpoint_tool_group(
-        %__MODULE__{active_request: %Request{request_id: request_id}} = continuation,
+        %__MODULE__{
+          active_request: %Request{request_id: request_id},
+          dispatch:
+            {_owner, %Dispatch{request_id: request_id, status: {:admitted, _digest, _evidence}}}
+        } = continuation,
         request_id,
         messages,
         calls
@@ -1081,6 +1121,14 @@ defmodule MingaAgent.Session.Continuation do
       {:ok, checkpoint_id, %{continuation | tool_checkpoint: checkpoint, dispatch: nil}}
     end
   end
+
+  def checkpoint_tool_group(
+        %__MODULE__{active_request: %Request{request_id: request_id}},
+        request_id,
+        _messages,
+        _calls
+      ),
+      do: {:error, :dispatch_not_admitted}
 
   def checkpoint_tool_group(%__MODULE__{}, _request_id, _messages, _calls),
     do: {:error, :stale_request}
@@ -1292,7 +1340,9 @@ defmodule MingaAgent.Session.Continuation do
   end
 
   @spec complete_checkpoint_call(t(), checkpoint_selection(), String.t(), Message.t()) ::
-          {:ok, t()} | {:error, :tool_result_identity_mismatch | :conflicting_tool_outcome}
+          {:ok, t()}
+          | {:error,
+             :effect_not_admitted | :tool_result_identity_mismatch | :conflicting_tool_outcome}
   defp complete_checkpoint_call(continuation, {_, _, call} = selection, tool_call_id, result) do
     with :ok <- validate_tool_result_identity(call, tool_call_id, result) do
       case call.status do
@@ -1302,13 +1352,16 @@ defmodule MingaAgent.Session.Continuation do
         {:completed, _different_message} ->
           {:error, :conflicting_tool_outcome}
 
-        status when status in [:pending, :admitted] ->
+        :admitted ->
           {:ok, replace_checkpoint_status(continuation, selection, {:completed, result})}
+
+        :pending ->
+          {:error, :effect_not_admitted}
       end
     end
   end
 
-  @doc "Records explicit Stop only for the exact still-unadmitted checkpoint call."
+  @doc "Records explicit Stop or pre-admission refusal only for the exact still-unadmitted checkpoint call."
   @spec cancel_unadmitted_tool(t(), String.t(), String.t(), String.t()) ::
           {:ok, t()} | {:already_completed, Message.t()} | {:error, term()}
   def cancel_unadmitted_tool(
@@ -1320,16 +1373,46 @@ defmodule MingaAgent.Session.Continuation do
         checkpoint_id,
         tool_call_id
       ) do
-    with {:ok, selection} <- select_checkpoint_call(checkpoint, tool_call_id) do
-      cancel_checkpoint_call(continuation, selection)
+    with {:ok, {_, _, call} = selection} <- select_checkpoint_call(checkpoint, tool_call_id) do
+      result =
+        Context.tool_result_message(call.name, call.tool_call_id, "Cancelled before approval", %{
+          tool_outcome: :cancelled,
+          is_error: true,
+          minga_effect_status: :not_executed
+        })
+
+      cancel_checkpoint_call(continuation, selection, result)
     end
   end
 
   def cancel_unadmitted_tool(%__MODULE__{}, _request, _checkpoint, _tool),
     do: {:error, :stale_checkpoint}
 
+  @doc "Records a pre-admission denial, refusal, or timeout result only for a still-unadmitted checkpoint call."
+  @spec cancel_unadmitted_tool(t(), String.t(), String.t(), String.t(), Message.t()) ::
+          {:ok, t()} | {:already_completed, Message.t()} | {:error, term()}
+  def cancel_unadmitted_tool(
+        %__MODULE__{
+          active_request: %Request{request_id: request_id},
+          tool_checkpoint: %{request_id: request_id, checkpoint_id: checkpoint_id} = checkpoint
+        } = continuation,
+        request_id,
+        checkpoint_id,
+        tool_call_id,
+        %Message{} = result_message
+      ) do
+    with {:ok, {_, _, call} = selection} <- select_checkpoint_call(checkpoint, tool_call_id),
+         :ok <- validate_tool_result_identity(call, tool_call_id, result_message),
+         :ok <- validate_unadmitted_outcome(result_message) do
+      cancel_checkpoint_call(continuation, selection, result_message)
+    end
+  end
+
+  def cancel_unadmitted_tool(%__MODULE__{}, _request, _checkpoint, _tool, %Message{}),
+    do: {:error, :stale_checkpoint}
+
   @doc """
-  Records the settled outcome of a running tool when stopped. Its receipt can show that part of the effect already happened.
+  Records the settled outcome of an admitted running tool when stopped for the exact active request and checkpoint.
 
   The call ends cancelled with `text` as its result, the result the model sees, instead of an indeterminate outcome.
   """
@@ -1337,50 +1420,88 @@ defmodule MingaAgent.Session.Continuation do
           t(),
           String.t(),
           String.t(),
+          String.t(),
+          String.t(),
           :not_executed | :partially_executed | :indeterminate
         ) ::
           {:ok, t()} | {:error, term()}
-  def stop_waiting_tool(continuation, tool_call_id, text, status \\ :not_executed)
+  def stop_waiting_tool(
+        continuation,
+        request_id,
+        checkpoint_id,
+        tool_call_id,
+        text,
+        status \\ :not_executed
+      )
 
   def stop_waiting_tool(
-        %__MODULE__{tool_checkpoint: %{} = checkpoint} = continuation,
+        %__MODULE__{
+          active_request: %Request{request_id: request_id},
+          tool_checkpoint: %{request_id: request_id, checkpoint_id: checkpoint_id} = checkpoint
+        } = continuation,
+        request_id,
+        checkpoint_id,
         tool_call_id,
         text,
         status
       )
-      when is_binary(tool_call_id) and is_binary(text) do
+      when is_binary(request_id) and is_binary(checkpoint_id) and is_binary(tool_call_id) and
+             is_binary(text) and status in [:not_executed, :partially_executed, :indeterminate] do
     with {:ok, {_, _, call} = selection} <- select_checkpoint_call(checkpoint, tool_call_id) do
-      result =
-        Context.tool_result_message(call.name, call.tool_call_id, text, %{
-          tool_outcome: :cancelled,
-          is_error: true,
-          minga_effect_status: status
-        })
+      case call.status do
+        :admitted ->
+          result =
+            Context.tool_result_message(call.name, call.tool_call_id, text, %{
+              tool_outcome: :cancelled,
+              is_error: true,
+              minga_effect_status: status
+            })
 
-      complete_checkpoint_call(continuation, selection, tool_call_id, result)
+          {:ok, replace_checkpoint_status(continuation, selection, {:completed, result})}
+
+        :pending ->
+          {:error, :effect_not_admitted}
+
+        {:completed, _existing} ->
+          {:error, :effect_already_completed}
+      end
     end
   end
 
-  def stop_waiting_tool(%__MODULE__{}, _tool_call_id, _text, _status),
+  def stop_waiting_tool(%__MODULE__{tool_checkpoint: nil}, _req, _cp, _id, _text, _status),
     do: {:error, :missing_tool_checkpoint}
 
-  @spec cancel_checkpoint_call(t(), checkpoint_selection()) ::
-          {:ok, t()} | {:already_completed, Message.t()} | {:error, term()}
-  defp cancel_checkpoint_call(continuation, {_, _, %{status: :pending} = call} = selection) do
-    result =
-      Context.tool_result_message(call.name, call.tool_call_id, "Cancelled before approval", %{
-        tool_outcome: :cancelled,
-        is_error: true,
-        minga_effect_status: :not_executed
-      })
+  def stop_waiting_tool(%__MODULE__{}, _req, _cp, _id, _text, _status),
+    do: {:error, :stale_checkpoint}
 
-    complete_checkpoint_call(continuation, selection, call.tool_call_id, result)
+  @spec validate_unadmitted_outcome(Message.t()) :: :ok | {:error, :effect_not_admitted}
+  defp validate_unadmitted_outcome(%Message{metadata: %{tool_outcome: outcome} = metadata})
+       when outcome in [:cancelled, :denied] do
+    if Map.get(metadata, :minga_effect_status) in [nil, :not_executed],
+      do: :ok,
+      else: {:error, :effect_not_admitted}
   end
 
-  defp cancel_checkpoint_call(_continuation, {_, _, %{status: :admitted}}),
+  defp validate_unadmitted_outcome(%Message{
+         metadata: %{tool_outcome: :error, is_error: true} = metadata
+       }) do
+    if Map.get(metadata, :minga_effect_status) in [nil, :not_executed],
+      do: :ok,
+      else: {:error, :effect_not_admitted}
+  end
+
+  defp validate_unadmitted_outcome(_message), do: {:error, :effect_not_admitted}
+
+  @spec cancel_checkpoint_call(t(), checkpoint_selection(), Message.t()) ::
+          {:ok, t()} | {:already_completed, Message.t()} | {:error, term()}
+  defp cancel_checkpoint_call(continuation, {_, _, %{status: :pending}} = selection, result) do
+    {:ok, replace_checkpoint_status(continuation, selection, {:completed, result})}
+  end
+
+  defp cancel_checkpoint_call(_continuation, {_, _, %{status: :admitted}}, _result),
     do: {:error, :effect_already_admitted}
 
-  defp cancel_checkpoint_call(_continuation, {_, _, %{status: {:completed, result}}}),
+  defp cancel_checkpoint_call(_continuation, {_, _, %{status: {:completed, result}}}, _result),
     do: {:already_completed, result}
 
   @spec replace_checkpoint_status(t(), checkpoint_selection(), tool_call_status()) :: t()
@@ -1575,8 +1696,8 @@ defmodule MingaAgent.Session.Continuation do
   @spec validate_boundary_transcript_id([boundary()], pos_integer()) ::
           :ok | {:error, :invalid_continuation_boundaries}
   defp validate_boundary_transcript_id(boundaries, transcript_id) do
-    case List.last(boundaries) do
-      %{transcript_id: previous} when transcript_id < previous ->
+    case Enum.reverse(boundaries) do
+      [%{transcript_id: previous} | _rest] when transcript_id <= previous ->
         {:error, :invalid_continuation_boundaries}
 
       _other ->
@@ -1586,9 +1707,9 @@ defmodule MingaAgent.Session.Continuation do
 
   @spec monotonic_transcript_id([boundary()], pos_integer()) :: pos_integer()
   defp monotonic_transcript_id(boundaries, transcript_id) do
-    case List.last(boundaries) do
-      %{transcript_id: previous} -> max(transcript_id, previous)
-      nil -> transcript_id
+    case Enum.reverse(boundaries) do
+      [%{transcript_id: previous} | _rest] -> max(transcript_id, previous)
+      [] -> transcript_id
     end
   end
 

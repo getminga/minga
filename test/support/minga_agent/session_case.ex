@@ -181,6 +181,133 @@ defmodule Minga.Test.SessionCase do
     end)
   end
 
+  @doc "Runs begin_native_dispatch and assess_native_dispatch on a mock Session before checkpointing."
+  @spec admit_stub_dispatch!(
+          pid(),
+          String.t(),
+          MingaAgent.Session.Dispatch.source()
+        ) :: :ok
+  def admit_stub_dispatch!(session, request_id, source \\ :initial) do
+    selection = MingaAgent.Test.ModelSelectionFixture.selection(model_provider: "test")
+    identity = MingaAgent.ModelSelection.replay_identity(selection, %{kind: :none})
+
+    {:ok, prefix} =
+      MingaAgent.Session.PrefixStore.candidate("test", [], identity)
+
+    Call.replace_state(session, fn state ->
+      continuation =
+        case state.continuation.active_request do
+          %MingaAgent.Session.Request{
+            request_id: ^request_id,
+            prefix: %MingaAgent.Session.Prefix{}
+          } ->
+            state.continuation
+
+          %MingaAgent.Session.Request{request_id: ^request_id} = request ->
+            %{state.continuation | active_request: %{request | prefix: prefix}}
+
+          _other ->
+            state.continuation
+        end
+
+      %{
+        state
+        | model_selection: state.model_selection || selection,
+          continuation: continuation
+      }
+    end)
+
+    {:ok, dispatch, _messages} =
+      Call.call(session, {:begin_native_dispatch, request_id, source})
+
+    limits = selection.policy.limits
+
+    evidence =
+      MingaAgent.ModelSelection.Policy.RequestCapacity.assess(
+        limits,
+        {:provider_count, 1},
+        {:encoded, 16},
+        100_000
+      )
+
+    digest = :crypto.hash(:sha256, "test-dispatch")
+    :ok = Call.call(session, {:assess_native_dispatch, dispatch, digest, evidence})
+    :ok
+  end
+
+  @doc "Selects a deterministic fixture prefix on a pure Continuation for unit tests."
+  @spec seed_continuation_prefix(MingaAgent.Session.Continuation.t()) ::
+          MingaAgent.Session.Continuation.t()
+  def seed_continuation_prefix(%MingaAgent.Session.Continuation{} = continuation) do
+    selection = MingaAgent.Test.ModelSelectionFixture.selection(model_provider: "test")
+    identity = MingaAgent.ModelSelection.replay_identity(selection, %{kind: :none})
+    {:ok, prefix} = MingaAgent.Session.PrefixStore.candidate("test", [], identity)
+    {:ok, :applied, seeded} = MingaAgent.Session.Continuation.change_prefix(continuation, prefix)
+    seeded
+  end
+
+  @doc "Admits a Dispatch attempt directly on a pure Continuation for unit tests."
+  @spec admit_continuation_dispatch(
+          MingaAgent.Session.Continuation.t(),
+          String.t(),
+          MingaAgent.Session.Dispatch.source()
+        ) :: MingaAgent.Session.Continuation.t()
+  def admit_continuation_dispatch(continuation, request_id, source \\ :initial) do
+    continuation =
+      case continuation.active_request do
+        %MingaAgent.Session.Request{prefix: %MingaAgent.Session.Prefix{}} ->
+          continuation
+
+        %MingaAgent.Session.Request{} = request ->
+          selection = MingaAgent.Test.ModelSelectionFixture.selection(model_provider: "test")
+          identity = MingaAgent.ModelSelection.replay_identity(selection, %{kind: :none})
+
+          {:ok, prefix} =
+            MingaAgent.Session.PrefixStore.candidate("test", [], identity)
+
+          prefixes = MingaAgent.Session.PrefixStore.select(continuation.prefixes, prefix)
+
+          %{
+            continuation
+            | prefixes: prefixes,
+              active_request: %{request | prefix: prefix, epoch_id: prefix.epoch_id}
+          }
+      end
+
+    {:ok, dispatch, _messages, assessing} =
+      MingaAgent.Session.Continuation.begin_dispatch(
+        continuation,
+        request_id,
+        source,
+        [],
+        nil,
+        self()
+      )
+
+    {:ok, limits} =
+      MingaAgent.ModelSelection.Policy.Limits.new(%{
+        input: nil,
+        context: nil,
+        output: nil,
+        request_output: 16
+      })
+
+    evidence =
+      MingaAgent.ModelSelection.Policy.RequestCapacity.assess(
+        limits,
+        {:provider_count, 10},
+        {:encoded, 16},
+        100
+      )
+
+    digest = :crypto.hash(:sha256, "test-dispatch")
+
+    {:ok, admitted} =
+      MingaAgent.Session.Continuation.assess_dispatch(assessing, dispatch, digest, evidence)
+
+    admitted
+  end
+
   @spec native_session_credentials(keyword()) :: keyword()
   defp native_session_credentials(opts) do
     case Keyword.get(opts, :provider) do
@@ -209,4 +336,70 @@ defmodule Minga.Test.SessionCase do
   end
 
   defp native_provider_opts(_provider, provider_opts), do: provider_opts
+
+  @doc """
+  Runs `options[:on_finch_request]` when present so in-memory `llm_client` mocks exercise hosted admission.
+  """
+  @spec admit_mock_request!(term(), keyword()) ::
+          :ok | {:error, {:request_admission_refused, term()}}
+  def admit_mock_request!(messages, options) when is_list(options) do
+    case Keyword.get(options, :on_finch_request) do
+      hook when is_function(hook, 1) ->
+        max_tokens =
+          case Keyword.get(options, :max_tokens) do
+            cap when is_integer(cap) and cap > 0 -> cap
+            _other -> 16
+          end
+
+        message_list =
+          case messages do
+            %ReqLLM.Context{messages: msgs} when is_list(msgs) -> msgs
+            msgs when is_list(msgs) -> msgs
+            other -> List.wrap(other)
+          end
+
+        body =
+          JSON.encode!(%{
+            "messages" => Enum.map(message_list, &mock_message_json/1),
+            "max_tokens" => max_tokens
+          })
+
+        request = Finch.build(:post, "https://localhost/mock", [], body)
+
+        try do
+          _request = hook.(request)
+          :ok
+        rescue
+          error in MingaAgent.Providers.Native.HostedAdmission.RefusedError ->
+            {:error, {:request_admission_refused, error.reason}}
+        end
+
+      _other ->
+        :ok
+    end
+  end
+
+  @spec mock_message_json(term()) :: map() | binary()
+  defp mock_message_json(%{} = message) do
+    %{
+      "role" => message |> Map.get(:role, :user) |> to_string(),
+      "content" => mock_content_json(Map.get(message, :content, ""))
+    }
+  end
+
+  defp mock_message_json(other) when is_binary(other), do: other
+  defp mock_message_json(other), do: inspect(other)
+
+  @spec mock_content_json(term()) :: binary() | [term()]
+  defp mock_content_json(content) when is_binary(content), do: content
+
+  defp mock_content_json(parts) when is_list(parts) do
+    Enum.map(parts, fn
+      %{text: text} when is_binary(text) -> %{"type" => "text", "text" => text}
+      part when is_binary(part) -> part
+      part -> inspect(part)
+    end)
+  end
+
+  defp mock_content_json(other), do: inspect(other)
 end

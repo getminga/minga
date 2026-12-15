@@ -170,27 +170,31 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       |> Keyword.delete(:credential_snapshot)
 
     client = fn model, messages, options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:transport_request, count, messages, options})
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(calls, 1, 1)
+        send(owner, {:transport_request, count, messages, options})
 
-      chunks =
-        if count == 1 do
-          [
-            StreamChunk.thinking("opaque fixture summary", %{
-              signature: "fixture-refused-opaque",
-              encrypted?: true,
-              provider: :openai_codex,
-              format: "openai-responses-v1",
-              provider_data: %{"type" => "reasoning", "id" => "rs_refused_fixture"}
-            }),
-            StreamChunk.tool_call("prefix_write", %{"path" => "effect.txt"}, %{id: "prefix-call"}),
-            StreamChunk.meta(%{finish_reason: :tool_use})
-          ]
-        else
-          [StreamChunk.text("refused"), StreamChunk.meta(%{finish_reason: :stop})]
-        end
+        chunks =
+          if count == 1 do
+            [
+              StreamChunk.thinking("opaque fixture summary", %{
+                signature: "fixture-refused-opaque",
+                encrypted?: true,
+                provider: :openai_codex,
+                format: "openai-responses-v1",
+                provider_data: %{"type" => "reasoning", "id" => "rs_refused_fixture"}
+              }),
+              StreamChunk.tool_call("prefix_write", %{"path" => "effect.txt"}, %{
+                id: "prefix-call"
+              }),
+              StreamChunk.meta(%{finish_reason: :tool_use})
+            ]
+          else
+            [StreamChunk.text("refused"), StreamChunk.meta(%{finish_reason: :stop})]
+          end
 
-      stream_response(model, chunks)
+        stream_response(model, chunks)
+      end
     end
 
     session =
@@ -1337,33 +1341,35 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, _} =
              Options.set(context.options_name, :agent_tool_permissions, %{"prefix_write" => :ask})
 
-    client = fn model, messages, _options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:reuse_group_request, count, messages})
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(calls, 1, 1)
+        send(owner, {:reuse_group_request, count, messages})
 
-      chunks =
-        case count do
-          1 ->
-            [
-              StreamChunk.tool_call("prefix_write", %{"path" => "effect.txt"}, %{
-                id: "prefix-call"
-              }),
-              StreamChunk.meta(%{finish_reason: :tool_use})
-            ]
+        chunks =
+          case count do
+            1 ->
+              [
+                StreamChunk.tool_call("prefix_write", %{"path" => "effect.txt"}, %{
+                  id: "prefix-call"
+                }),
+                StreamChunk.meta(%{finish_reason: :tool_use})
+              ]
 
-          2 ->
-            [
-              StreamChunk.tool_call("prefix_write", %{"path" => "different.txt"}, %{
-                id: "prefix-call"
-              }),
-              StreamChunk.meta(%{finish_reason: :tool_use})
-            ]
+            2 ->
+              [
+                StreamChunk.tool_call("prefix_write", %{"path" => "different.txt"}, %{
+                  id: "prefix-call"
+                }),
+                StreamChunk.meta(%{finish_reason: :tool_use})
+              ]
 
-          _ ->
-            [StreamChunk.text("finished"), StreamChunk.meta(%{finish_reason: :stop})]
-        end
+            _ ->
+              [StreamChunk.text("finished"), StreamChunk.meta(%{finish_reason: :stop})]
+          end
 
-      stream_response(model, chunks)
+        stream_response(model, chunks)
+      end
     end
 
     session = start_session(context, provider_opts: [llm_client: client])
@@ -1584,15 +1590,17 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, _} = Options.set(context.options_name, :agent_tool_approval, :all)
     requests = :atomics.new(1, [])
 
-    client = fn model, _messages, _options ->
-      case :atomics.add_get(requests, 1, 1) do
-        1 ->
-          stream_response(model, response_chunks(true, 1, []))
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        case :atomics.add_get(requests, 1, 1) do
+          1 ->
+            stream_response(model, response_chunks(true, 1, []))
 
-        2 ->
-          send(owner, {:after_timeout, self()})
-          receive do: (:finish -> :ok)
-          stream_response(model, response_chunks(false, 2, []))
+          2 ->
+            send(owner, {:after_timeout, self()})
+            receive do: (:finish -> :ok)
+            stream_response(model, response_chunks(false, 2, []))
+        end
       end
     end
 
@@ -1617,7 +1625,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       count,
       {:in,
        {:"$gen_call", _from,
-        {:complete_tool_effect, request_id, checkpoint_id, call_id, result, _change}}},
+        {:cancel_unadmitted_tool, request_id, checkpoint_id, call_id, result}}},
       _extra ->
         next = count + 1
 
@@ -2348,12 +2356,14 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
     assert {:ok, _} =
              Options.set(context.options_name, :agent_tool_permissions, %{"write_file" => :ask})
 
-    client = fn model, messages, _options ->
-      reversed = Enum.reverse(messages)
-      user = Enum.find(reversed, &(&1.role == :user))
-      prompt = Enum.map_join(user.content, "", & &1.text)
-      path = if prompt == "first\n", do: "first.txt", else: "second.txt"
-      stream_response(model, file_writer_chunks(path, reversed, "reused"))
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        reversed = Enum.reverse(messages)
+        user = Enum.find(reversed, &(&1.role == :user))
+        prompt = Enum.map_join(user.content, "", & &1.text)
+        path = if prompt == "first\n", do: "first.txt", else: "second.txt"
+        stream_response(model, file_writer_chunks(path, reversed, "reused"))
+      end
     end
 
     session = start_session(context, provider_opts: [project_view: view, llm_client: client])
@@ -2439,8 +2449,9 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
   end
 
   defp file_writer_client(path) do
-    fn model, messages, _options ->
-      stream_response(model, file_writer_chunks(path, Enum.reverse(messages), nil))
+    fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options),
+           do: stream_response(model, file_writer_chunks(path, Enum.reverse(messages), nil))
     end
   end
 

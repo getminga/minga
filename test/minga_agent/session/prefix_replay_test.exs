@@ -330,18 +330,20 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     attempts = :atomics.new(1, [])
     owner = self()
 
-    client = fn model, messages, _options ->
+    client = fn model, messages, options ->
       case :atomics.add_get(attempts, 1, 1) do
         1 ->
           {:error, :model_not_found}
 
         _ ->
-          send(owner, {:recovered_request, model, messages})
+          with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+            send(owner, {:recovered_request, model, messages})
 
-          stream_response(model, [
-            StreamChunk.text("recovered"),
-            StreamChunk.meta(%{finish_reason: :stop})
-          ])
+            stream_response(model, [
+              StreamChunk.text("recovered"),
+              StreamChunk.meta(%{finish_reason: :stop})
+            ])
+          end
       end
     end
 
@@ -460,7 +462,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
         send(owner, {:openrouter_request, wire})
       end
 
-      stream_response(model, response_chunks(false, count, []))
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options),
+           do: stream_response(model, response_chunks(false, count, []))
     end
 
     session =
@@ -594,22 +597,24 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     requests = :atomics.new(1, [])
     task = %{"id" => "verify", "description" => "Verify the build"}
 
-    client = fn model, _messages, _options ->
-      chunks =
-        case :atomics.add_get(requests, 1, 1) do
-          1 ->
-            args = %{"expected_revision" => 0, "tasks" => [Map.put(task, "status", "done")]}
-            response_chunks(true, 1, tool_calls: [{"todo_write", args, "branch-initial"}])
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        chunks =
+          case :atomics.add_get(requests, 1, 1) do
+            1 ->
+              args = %{"expected_revision" => 0, "tasks" => [Map.put(task, "status", "done")]}
+              response_chunks(true, 1, tool_calls: [{"todo_write", args, "branch-initial"}])
 
-          3 ->
-            args = %{"expected_revision" => 1, "tasks" => [Map.put(task, "status", "blocked")]}
-            response_chunks(true, 3, tool_calls: [{"todo_write", args, "branch-later"}])
+            3 ->
+              args = %{"expected_revision" => 1, "tasks" => [Map.put(task, "status", "blocked")]}
+              response_chunks(true, 3, tool_calls: [{"todo_write", args, "branch-later"}])
 
-          count ->
-            response_chunks(false, count, [])
-        end
+            count ->
+              response_chunks(false, count, [])
+          end
 
-      stream_response(model, chunks)
+        stream_response(model, chunks)
+      end
     end
 
     session = start_session(context, provider_opts: [llm_client: client])
@@ -746,7 +751,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
         send(owner, {:anthropic_request, wire})
       end
 
-      stream_response(model, response_chunks(count == 1, count, opaque?: true))
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options),
+           do: stream_response(model, response_chunks(count == 1, count, opaque?: true))
     end
 
     session = start_session(context, provider_opts: [llm_client: client])

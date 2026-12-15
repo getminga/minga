@@ -56,8 +56,9 @@ defmodule MingaAgent.ProviderLifecycleLaws do
   defp retry_after_replacement_failure(timer_ref, token) do
     {:retry, waiting, _delay_ms} = retry_startup_failure(new(1))
     {:ok, waiting} = ProviderLifecycle.install_retry_timer(waiting, timer_ref, token)
-    {:ready, ready} = ProviderLifecycle.retry_due(waiting, token)
-    {:terminal_failure, terminal} = retry_startup_failure(ready)
+    {:ready, starting} = ProviderLifecycle.retry_due(waiting, token)
+    {:failed, stopped, nil} = ProviderLifecycle.failure(starting, :startup_failed)
+    {:terminal_failure, terminal} = ProviderLifecycle.retry(stopped)
     {ProviderLifecycle.phase(terminal), ProviderLifecycle.retry_attempts(terminal)}
   end
 

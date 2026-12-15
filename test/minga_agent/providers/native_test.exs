@@ -238,25 +238,44 @@ defmodule MingaAgent.Providers.NativeTest do
 
       {:"$gen_call", from,
        {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, _change}} ->
-        send(
-          owner,
-          {:terminal_persistence_attempt, request_id, checkpoint_id, tool_call_id, result_message}
-        )
-
-        [terminal_reply | remaining_replies] = terminal_replies
-
-        if terminal_reply == :ok do
-          remember_completed_result(request_id, checkpoint_id, tool_call_id, result_message)
-        end
-
-        GenServer.reply(from, terminal_reply)
+        remaining_replies =
+          handle_terminal_persistence(
+            owner,
+            from,
+            request_id,
+            checkpoint_id,
+            tool_call_id,
+            result_message,
+            terminal_replies
+          )
 
         effect_barrier_subscriber_loop(
           owner,
           owner_ref,
           checkpoint_reply,
           admission_reply,
-          if(remaining_replies == [], do: [:ok], else: remaining_replies)
+          remaining_replies
+        )
+
+      {:"$gen_call", from,
+       {:cancel_unadmitted_tool, request_id, checkpoint_id, tool_call_id, result_message}} ->
+        remaining_replies =
+          handle_terminal_persistence(
+            owner,
+            from,
+            request_id,
+            checkpoint_id,
+            tool_call_id,
+            result_message,
+            terminal_replies
+          )
+
+        effect_barrier_subscriber_loop(
+          owner,
+          owner_ref,
+          checkpoint_reply,
+          admission_reply,
+          remaining_replies
         )
 
       {:"$gen_call", from, {:register_test_request, request}} ->
@@ -325,6 +344,30 @@ defmodule MingaAgent.Providers.NativeTest do
       {:DOWN, ^owner_ref, :process, ^owner, _reason} ->
         :ok
     end
+  end
+
+  defp handle_terminal_persistence(
+         owner,
+         from,
+         request_id,
+         checkpoint_id,
+         tool_call_id,
+         result_message,
+         terminal_replies
+       ) do
+    send(
+      owner,
+      {:terminal_persistence_attempt, request_id, checkpoint_id, tool_call_id, result_message}
+    )
+
+    [terminal_reply | remaining_replies] = terminal_replies
+
+    if terminal_reply == :ok do
+      remember_completed_result(request_id, checkpoint_id, tool_call_id, result_message)
+    end
+
+    GenServer.reply(from, terminal_reply)
+    if(remaining_replies == [], do: [:ok], else: remaining_replies)
   end
 
   # A custom tool whose Spec declares its scheduling effect explicitly.

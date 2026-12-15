@@ -24,6 +24,7 @@ defmodule MingaEditor.Agent.ConnectionInputTest do
          recover_interrupted_work?: false}
       )
 
+    assert :ok = Session.subscribe(session)
     target = Session.editor_snapshot(session).connection.target
     {:ok, operation} = Session.begin_connection(session, target, @method, self())
     supervisor = start_supervised!({Task.Supervisor, []})

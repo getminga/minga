@@ -41,7 +41,8 @@ defmodule MingaAgent.Session.ChildLedger.Record do
           output: String.t() | nil,
           started_at: DateTime.t(),
           finished_at: DateTime.t() | nil,
-          notice: notice()
+          notice: notice(),
+          pending_notice_count: non_neg_integer()
         }
 
   @enforce_keys [:id, :agent, :task, :context, :started_at]
@@ -65,7 +66,8 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     branch: nil,
     prompt: nil,
     status: :queued,
-    notice: :none
+    notice: :none,
+    pending_notice_count: 0
   ]
 
   @doc "Builds a queued child for an admitted task. `call` is the `task` tool call that started it, when one did."
@@ -113,10 +115,12 @@ defmodule MingaAgent.Session.ChildLedger.Record do
     }
   end
 
-  @doc "Binds the runner process before its session exists."
+  @doc "Binds the runner process before the queued child starts. Non-queued or already-bound records are unchanged."
   @spec bind_runner(t(), pid()) :: t()
-  def bind_runner(%__MODULE__{} = record, runner) when is_pid(runner),
+  def bind_runner(%__MODULE__{status: :queued, runner: nil} = record, runner) when is_pid(runner),
     do: %{record | runner: runner}
+
+  def bind_runner(%__MODULE__{} = record, _runner), do: record
 
   @doc """
   Records how the child's latest request ended, with its final answer, and owes the parent a notice.
@@ -133,21 +137,36 @@ defmodule MingaAgent.Session.ChildLedger.Record do
         prompt: nil,
         output: output,
         finished_at: now,
-        notice: :pending
+        notice: :pending,
+        pending_notice_count: record.pending_notice_count + 1
     }
   end
 
   def settle(%__MODULE__{} = record, _outcome, _output, _now), do: record
 
-  @doc "Queues a follow-up for an ended child that still has its session."
+  @doc "Queues a follow-up for an ended child that still has its session, preserving any unconsumed notice."
   @spec follow_up(t(), String.t()) :: t()
   def follow_up(%__MODULE__{status: {:ended, _outcome}} = record, prompt) when is_binary(prompt),
-    do: %{record | status: :queued, prompt: prompt, finished_at: nil, notice: :none}
+    do: %{record | status: :queued, prompt: prompt, finished_at: nil}
 
-  @doc "Marks a pending notice delivered. Other notice states are unchanged."
+  @doc "Marks one pending notice delivered. Other notice states are unchanged."
   @spec deliver_notice(t()) :: t()
-  def deliver_notice(%__MODULE__{notice: :pending} = record), do: %{record | notice: :delivered}
+  def deliver_notice(%__MODULE__{pending_notice_count: count} = record) when count > 1,
+    do: %{record | pending_notice_count: count - 1, notice: :pending}
+
+  def deliver_notice(%__MODULE__{pending_notice_count: 1} = record),
+    do: %{record | pending_notice_count: 0, notice: :delivered}
+
+  def deliver_notice(%__MODULE__{status: {:ended, _outcome}, notice: :pending} = record),
+    do: %{record | notice: :delivered}
+
   def deliver_notice(%__MODULE__{} = record), do: record
+
+  @doc "Returns true while the child owes at least one pending notice to the parent."
+  @spec pending_notice?(t()) :: boolean()
+  def pending_notice?(%__MODULE__{pending_notice_count: count}) when count > 0, do: true
+  def pending_notice?(%__MODULE__{status: {:ended, _outcome}, notice: :pending}), do: true
+  def pending_notice?(%__MODULE__{}), do: false
 
   @doc "Returns true while the child occupies a running slot."
   @spec running?(t()) :: boolean()
@@ -161,7 +180,7 @@ defmodule MingaAgent.Session.ChildLedger.Record do
 
   @doc "Returns true when the record may be evicted: it ended and owes no notice. Evicting it ends any session it still holds."
   @spec evictable?(t()) :: boolean()
-  def evictable?(%__MODULE__{status: {:ended, _outcome}, notice: notice})
+  def evictable?(%__MODULE__{status: {:ended, _outcome}, notice: notice, pending_notice_count: 0})
       when notice != :pending,
       do: true
 

@@ -89,54 +89,69 @@ defmodule MingaAgent.Session.ChildLedger do
   """
   @spec start_ready(t()) :: {[{Record.t(), String.t() | nil}], t()}
   def start_ready(%__MODULE__{} = ledger) do
-    free = @max_running - running_count(ledger)
+    free = max(@max_running - running_count(ledger), 0)
 
     ledger
     |> ordered()
     |> Enum.filter(fn {_seq, record} -> record.status == :queued end)
-    |> Enum.take(max(free, 0))
+    |> Enum.take_while(fn {_seq, record} -> is_pid(record.runner) end)
+    |> Enum.take(free)
     |> Enum.map_reduce(ledger, fn {seq, record}, acc ->
       {prompt, running} = Record.run(record)
       {{running, prompt}, put(acc, seq, running)}
     end)
   end
 
-  @doc "Binds the runner process that drives a child."
+  @doc "Binds the runner process that drives a queued child without an existing runner, refusing duplicate runner pids."
   @spec bind_runner(t(), Record.id(), pid()) :: t()
-  def bind_runner(%__MODULE__{} = ledger, id, runner),
-    do: update(ledger, id, &Record.bind_runner(&1, runner))
+  def bind_runner(%__MODULE__{} = ledger, id, runner) when is_binary(id) and is_pid(runner) do
+    if runner_bound?(ledger, runner),
+      do: ledger,
+      else: update(ledger, id, &Record.bind_runner(&1, runner))
+  end
 
-  @doc "Records the session a child's runner started. Reports from any other runner are ignored."
+  @doc "Records the session a child's runner started. Reports from any other runner or ended records are ignored."
   @spec attach(t(), Record.id(), pid(), String.t(), String.t() | nil, map()) :: t()
   def attach(%__MODULE__{} = ledger, id, runner, session_id, model, meta \\ %{}) do
     update(ledger, id, fn
-      %Record{runner: ^runner} = record -> Record.attach(record, runner, session_id, model, meta)
-      record -> record
+      %Record{status: status, runner: ^runner} = record when status in [:queued, :running] ->
+        Record.attach(record, runner, session_id, model, meta)
+
+      record ->
+        record
     end)
   end
 
-  @doc "Applies a runner's report that the child's latest request ended. Reports from any other runner are ignored."
+  @doc "Applies a runner's report that the running child's latest request ended. Other statuses or runners are ignored."
   @spec settle(t(), Record.id(), pid(), Record.outcome(), String.t(), DateTime.t()) :: t()
   def settle(%__MODULE__{} = ledger, id, runner, outcome, output, now) do
     update(ledger, id, fn
-      %Record{runner: ^runner} = record -> Record.settle(record, outcome, output, now)
-      record -> record
+      %Record{status: :running, runner: ^runner} = record ->
+        Record.settle(record, outcome, output, now)
+
+      record ->
+        record
     end)
   end
 
-  @doc "Ends a child whose runner could not start."
+  @doc "Ends a queued child whose runner could not start."
   @spec fail_start(t(), Record.id(), String.t(), DateTime.t()) :: t()
   def fail_start(%__MODULE__{} = ledger, id, message, now) do
     update(ledger, id, fn
-      %Record{runner: nil} = record -> Record.settle(record, :failed, message, now)
-      record -> record
+      %Record{status: :queued, runner: nil} = record ->
+        Record.settle(record, :failed, message, now)
+
+      record ->
+        record
     end)
   end
 
   @doc """
   Records that a runner exited. A child it was still driving ends failed, and its session is gone.
   """
-  @spec runner_down(t(), pid(), term(), DateTime.t()) :: t()
+  @spec runner_down(t(), pid() | nil, term(), DateTime.t()) :: t()
+  def runner_down(%__MODULE__{} = ledger, nil, _reason, _now), do: ledger
+
   def runner_down(%__MODULE__{} = ledger, runner, reason, now) when is_pid(runner) do
     records =
       Map.new(ledger.records, fn
@@ -152,22 +167,19 @@ defmodule MingaAgent.Session.ChildLedger do
   end
 
   @doc """
-  Cancels a queued child that never started. Running and ended children are unchanged.
+  Cancels a queued child before it starts running, clearing any bound runner reference. Running and ended children are unchanged.
   """
   @spec cancel_queued(t(), Record.id(), DateTime.t()) :: {:ok, t()} | {:error, :not_queued}
   def cancel_queued(%__MODULE__{} = ledger, id, now) do
     case Map.fetch(ledger.records, id) do
-      {:ok, {seq, %Record{status: :queued, runner: nil} = record}} ->
-        {:ok,
-         put(ledger, seq, Record.settle(record, :cancelled, "Stopped before it started.", now))}
-
       {:ok, {seq, %Record{status: :queued} = record}} ->
-        {:ok,
-         put(
-           ledger,
-           seq,
-           Record.settle(record, :cancelled, "Stopped before the follow-up ran.", now)
-         )}
+        message =
+          if is_pid(record.runner),
+            do: "Stopped before the follow-up ran.",
+            else: "Stopped before it started."
+
+        settled = %{Record.settle(record, :cancelled, message, now) | runner: nil}
+        {:ok, put(ledger, seq, settled)}
 
       _other ->
         {:error, :not_queued}
@@ -175,15 +187,16 @@ defmodule MingaAgent.Session.ChildLedger do
   end
 
   @doc """
-  Queues a follow-up for an ended child whose session is still open.
+  Queues a follow-up at the tail of the FIFO queue for an ended child whose session is still open.
   """
   @spec follow_up(t(), Record.id(), String.t()) ::
           {:ok, t()} | {:error, :child_not_found | :child_busy | :child_session_gone}
   def follow_up(%__MODULE__{} = ledger, id, prompt) when is_binary(prompt) do
     case Map.fetch(ledger.records, id) do
-      {:ok, {seq, %Record{status: {:ended, _outcome}, runner: runner} = record}}
+      {:ok, {_seq, %Record{status: {:ended, _outcome}, runner: runner} = record}}
       when is_pid(runner) ->
-        {:ok, put(ledger, seq, Record.follow_up(record, prompt))}
+        seq = ledger.next_seq
+        {:ok, %{put(ledger, seq, Record.follow_up(record, prompt)) | next_seq: seq + 1}}
 
       {:ok, {_seq, %Record{status: {:ended, _outcome}}}} ->
         {:error, :child_session_gone}
@@ -196,10 +209,10 @@ defmodule MingaAgent.Session.ChildLedger do
     end
   end
 
-  @doc "Returns ended records whose notice is pending, oldest first."
+  @doc "Returns records that owe a pending notice to the parent, oldest queue order first."
   @spec pending_notices(t()) :: [Record.t()]
   def pending_notices(%__MODULE__{} = ledger),
-    do: ledger |> list() |> Enum.filter(&(Record.ended?(&1) and &1.notice == :pending))
+    do: ledger |> list() |> Enum.filter(&Record.pending_notice?/1)
 
   @doc "Marks the notices of the given records delivered. Unknown ids are ignored."
   @spec mark_notices_delivered(t(), [Record.id()]) :: t()
@@ -234,6 +247,13 @@ defmodule MingaAgent.Session.ChildLedger do
 
   @spec ordered(t()) :: [{pos_integer(), Record.t()}]
   defp ordered(ledger), do: ledger.records |> Map.values() |> Enum.sort_by(&elem(&1, 0))
+
+  @spec runner_bound?(t(), pid()) :: boolean()
+  defp runner_bound?(ledger, runner) do
+    Enum.any?(ledger.records, fn {_id, {_seq, %Record{runner: existing}}} ->
+      existing == runner
+    end)
+  end
 
   @spec make_room(t(), pos_integer()) :: {:ok, t()} | {:error, limit_error()}
   defp make_room(%__MODULE__{records: records} = ledger, count)

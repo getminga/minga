@@ -20,7 +20,9 @@ defmodule MingaAgent.Session.JobLedger do
 
   @typedoc "Why the ledger refused an admission."
   @type limit_error ::
-          {:job_limit, :session, pos_integer()} | {:job_limit, :retained, pos_integer()}
+          {:job_limit, :session, pos_integer()}
+          | {:job_limit, :retained, pos_integer()}
+          | {:service_already_running, String.t()}
 
   @type t :: %__MODULE__{
           records: %{Record.id() => {pos_integer(), Record.t()}},
@@ -54,7 +56,8 @@ defmodule MingaAgent.Session.JobLedger do
   @spec admit(t(), Record.spec(), Record.epoch(), DateTime.t()) ::
           {:ok, Record.t(), t()} | {:error, limit_error()}
   def admit(%__MODULE__{} = ledger, spec, epoch, %DateTime{} = now) do
-    with :ok <- check_running_limit(ledger),
+    with :ok <- check_unique_running_service(ledger, spec),
+         :ok <- check_running_limit(ledger),
          {:ok, ledger} <- make_room(ledger) do
       seq = ledger.next_seq
       record = Record.admit(job_id(seq), epoch, spec, now)
@@ -173,7 +176,7 @@ defmodule MingaAgent.Session.JobLedger do
       )
       when map_size(encoded) == 3 and is_integer(next_seq) and next_seq > 0 and is_list(records) do
     with :ok <- check_retained_count(records),
-         {:ok, records} <- decode_entries(records, next_seq, %{}) do
+         {:ok, records} <- decode_entries(records, next_seq, %{}, 0, %{}) do
       {:ok, %__MODULE__{records: records, next_seq: next_seq}}
     end
   end
@@ -186,28 +189,88 @@ defmodule MingaAgent.Session.JobLedger do
   end
 
   @typep records :: %{Record.id() => {pos_integer(), Record.t()}}
-  @spec decode_entries([term()], pos_integer(), records()) ::
+  @spec decode_entries([term()], pos_integer(), records(), non_neg_integer(), %{
+          String.t() => true
+        }) ::
           {:ok, records()} | {:error, :invalid_job_ledger}
-  defp decode_entries([], _next_seq, acc), do: {:ok, acc}
+  defp decode_entries([], _next_seq, acc, _running_count, _running_names), do: {:ok, acc}
 
   defp decode_entries(
          [%{"seq" => seq, "record" => %{"id" => id} = encoded} = entry | rest],
          next_seq,
-         acc
+         acc,
+         running_count,
+         running_names
        )
        when map_size(entry) == 2 and is_integer(seq) and seq > 0 and seq < next_seq and
               not is_map_key(acc, id) do
     if id == job_id(seq) do
       case Record.decode(encoded) do
-        {:ok, record} -> decode_entries(rest, next_seq, Map.put(acc, id, {seq, record}))
-        {:error, :invalid_job_record} -> {:error, :invalid_job_ledger}
+        {:ok, record} ->
+          decode_valid_entry(rest, next_seq, acc, id, seq, record, running_count, running_names)
+
+        {:error, :invalid_job_record} ->
+          {:error, :invalid_job_ledger}
       end
     else
       {:error, :invalid_job_ledger}
     end
   end
 
-  defp decode_entries(_invalid, _next_seq, _acc), do: {:error, :invalid_job_ledger}
+  defp decode_entries(_invalid, _next_seq, _acc, _running_count, _running_names),
+    do: {:error, :invalid_job_ledger}
+
+  @spec decode_valid_entry(
+          [term()],
+          pos_integer(),
+          records(),
+          Record.id(),
+          pos_integer(),
+          Record.t(),
+          non_neg_integer(),
+          %{String.t() => true}
+        ) :: {:ok, records()} | {:error, :invalid_job_ledger}
+  defp decode_valid_entry(
+         rest,
+         next_seq,
+         acc,
+         id,
+         seq,
+         %Record{status: :running, name: name} = record,
+         running_count,
+         running_names
+       )
+       when running_count < @max_running do
+    if is_binary(name) and is_map_key(running_names, name) do
+      {:error, :invalid_job_ledger}
+    else
+      next_names = if is_binary(name), do: Map.put(running_names, name, true), else: running_names
+
+      decode_entries(
+        rest,
+        next_seq,
+        Map.put(acc, id, {seq, record}),
+        running_count + 1,
+        next_names
+      )
+    end
+  end
+
+  defp decode_valid_entry(
+         _rest,
+         _next_seq,
+         _acc,
+         _id,
+         _seq,
+         %Record{status: :running},
+         _running_count,
+         _running_names
+       ),
+       do: {:error, :invalid_job_ledger}
+
+  defp decode_valid_entry(rest, next_seq, acc, id, seq, record, running_count, running_names) do
+    decode_entries(rest, next_seq, Map.put(acc, id, {seq, record}), running_count, running_names)
+  end
 
   @spec job_id(pos_integer()) :: Record.id()
   defp job_id(seq), do: "job-" <> Integer.to_string(seq)
@@ -218,15 +281,22 @@ defmodule MingaAgent.Session.JobLedger do
     ledger |> list() |> Enum.filter(&(&1.notice == :pending))
   end
 
-  @doc "Marks the notices of the given records delivered. Unknown ids are ignored."
+  @doc "Marks the oldest FIFO prefix of pending job notices delivered. Out-of-order deliveries leave the ledger unchanged."
   @spec mark_notices_delivered(t(), [Record.id()]) :: t()
   def mark_notices_delivered(%__MODULE__{} = ledger, ids) when is_list(ids) do
-    Enum.reduce(ids, ledger, fn id, acc ->
-      case Map.fetch(acc.records, id) do
-        {:ok, {seq, record}} -> put(acc, seq, Record.deliver_notice(record))
-        :error -> acc
-      end
-    end)
+    expected_pending = ledger |> pending_notices() |> Enum.map(& &1.id)
+    expected_set = MapSet.new(expected_pending)
+    delivered_pending = Enum.filter(ids, &MapSet.member?(expected_set, &1))
+
+    if length(Enum.uniq(delivered_pending)) == length(delivered_pending) and
+         Enum.take(expected_pending, length(delivered_pending)) == delivered_pending do
+      Enum.reduce(delivered_pending, ledger, fn id, acc ->
+        {:ok, {seq, record}} = Map.fetch(acc.records, id)
+        put(acc, seq, Record.deliver_notice(record))
+      end)
+    else
+      ledger
+    end
   end
 
   @doc "Fetches one record by id."
@@ -253,6 +323,20 @@ defmodule MingaAgent.Session.JobLedger do
   @spec running_count(t()) :: non_neg_integer()
   def running_count(%__MODULE__{} = ledger) do
     Enum.count(ledger.records, fn {_id, {_seq, record}} -> Record.running?(record) end)
+  end
+
+  @spec check_unique_running_service(t(), Record.spec()) ::
+          :ok | {:error, {:service_already_running, String.t()}}
+  defp check_unique_running_service(ledger, spec) do
+    case Map.get(spec, :name) do
+      name when is_binary(name) ->
+        if running_service(ledger, name) == nil,
+          do: :ok,
+          else: {:error, {:service_already_running, name}}
+
+      _unnamed ->
+        :ok
+    end
   end
 
   @spec check_running_limit(t()) :: :ok | {:error, limit_error()}

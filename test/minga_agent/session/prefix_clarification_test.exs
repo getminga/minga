@@ -38,6 +38,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
                Session.respond_to_question_as(session, self(), target, :cancel)
 
       assert :ok = Session.claim_driver(session, self())
+      assert :ok = Session.subscribe(session, self(), questions?: true)
 
       assert {:error, :invalid_answer} =
                Session.respond_to_question_as(session, self(), target, {:choice, 12})
@@ -350,23 +351,14 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     calls = :atomics.new(1, [])
     owner = self()
 
-    client = fn model, messages, _options ->
-      count = :atomics.add_get(calls, 1, 1)
-      send(owner, {:recovery_request, count, messages})
+    client = fn model, messages, options ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(calls, 1, 1)
+        send(owner, {:recovery_request, count, messages})
 
-      chunks =
-        if count == 2 do
-          response_chunks(true, count,
-            tool_calls: [
-              {"task_stop", %{"id" => "missing-child"}, "failed-child"},
-              {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
-            ]
-          )
-        else
-          response_chunks(false, count, [])
-        end
-
-      stream_response(model, chunks)
+        chunks = recovery_chunks(count)
+        stream_response(model, chunks)
+      end
     end
 
     # Stopping a child that does not exist fails before any child or model route can start.
@@ -497,4 +489,15 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     Process.exit(worker, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
   end
+
+  defp recovery_chunks(2) do
+    response_chunks(true, 2,
+      tool_calls: [
+        {"task_stop", %{"id" => "missing-child"}, "failed-child"},
+        {"ask_user", %{"prompt" => "Which output?"}, "pending-question"}
+      ]
+    )
+  end
+
+  defp recovery_chunks(count), do: response_chunks(false, count, [])
 end

@@ -214,14 +214,16 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     item = %{"type" => "compaction", "encrypted_content" => "opaque"}
 
     client = fn model, messages, options ->
-      if server_compaction_request?(messages) do
-        send(owner, {:server_compaction_request, messages})
-        part = ReqLLM.Message.ContentPart.provider_block(:openai, item)
-        stream_response(model, [ReqLLM.StreamChunk.content_part(part)])
-      else
-        count = :atomics.add_get(attempts, 1, 1)
-        send(owner, {:transport_request, count, messages, options})
-        stream_response(model, response_chunks(false, count, []))
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        if server_compaction_request?(messages) do
+          send(owner, {:server_compaction_request, messages})
+          part = ReqLLM.Message.ContentPart.provider_block(:openai, item)
+          stream_response(model, [ReqLLM.StreamChunk.content_part(part)])
+        else
+          count = :atomics.add_get(attempts, 1, 1)
+          send(owner, {:transport_request, count, messages, options})
+          stream_response(model, response_chunks(false, count, []))
+        end
       end
     end
 
@@ -265,10 +267,12 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     attempts = :atomics.new(1, [])
 
     client = fn model, messages, options ->
-      count = :atomics.add_get(attempts, 1, 1)
-      send(owner, {:transport_request, count, messages, options})
-      call? = count == 1
-      stream_response(model, response_chunks(call?, count, opaque?: true))
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+        count = :atomics.add_get(attempts, 1, 1)
+        send(owner, {:transport_request, count, messages, options})
+        call? = count == 1
+        stream_response(model, response_chunks(call?, count, opaque?: true))
+      end
     end
 
     session = start_session(context, provider_opts: [llm_client: client])
@@ -556,8 +560,10 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
       end
     end
 
-    call? = Keyword.get(opts, :tool_call?, true) and count == 1
-    stream_response(model, response_chunks(call?, count, []))
+    with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+      call? = Keyword.get(opts, :tool_call?, true) and count == 1
+      stream_response(model, response_chunks(call?, count, []))
+    end
   end
 
   # Adds "openai:small-model", which has a 50,000-token window.

@@ -71,7 +71,6 @@ lib/minga_agent/session.ex	2073f23f1cda1b3723bf1e10c2f3e8ab36bf8cf732588bf64099e
 lib/minga_agent/session.ex	23b7aebace01c7c0c6afcd34f52e65943a1ffb2a159941047a7c7a26023c26e3	"name == invocation.name and arguments == invocation.arguments and status == phase"
 lib/minga_agent/session.ex	296163ec0659cf10c3c03718ef58a22789d3a561ca6c23a7a80c9ef45c40ce0f	"current == declaration"
 lib/minga_agent/session.ex	38bb9d859ed3921c0621aa3d820a1a2ad47b8dac9b024310fab169f43a1632b6	"request.request_id == invocation.request_id and checkpoint.request_id == invocation.request_id and\n  checkpoint.checkpoint_id == invocation.checkpoint_id and checkpoint.epoch_id == request.epoch_id"
-lib/minga_agent/session.ex	4a631594ea6aa89fe23373cd11c232b0b8bb8366753bca1fc01756b26fcefd7b	"registration == entry.registration and current == declaration"
 lib/minga_agent/session.ex	7bd483b636fb4ef52647bda035bfb6191f6e565bd1be8eaf83d1260c07e84a53	"Persistence.enabled?(state.persistence) || {:error, :not_persistent}"
 lib/minga_agent/session.ex	7dc7ba4218d17d4f33ae7db3a7704cfa1c549d85af7f30e8a4fed76f2d290fc2	"(is_binary(source) and String.valid?(source)) || {:error, :invalid_queue_text}"
 lib/minga_agent/session.ex	94b84cb3b40cf4b686c837282718a9d494dae14c1fefc62ed6c7a91e10fcd924	"revision == expected or {:error, {:stale_revision, revision}}"

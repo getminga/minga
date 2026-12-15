@@ -49,6 +49,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   test "cancel before commit refuses storage and cancels only the bound worker reference",
        context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
     {:ok, first} = Session.begin_connection(session, target, {:api_key, "openai"}, self())
     worker = cancellation_worker()
@@ -106,6 +107,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   test "manual OAuth retries malformed input and commits only from the admitted worker",
        context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
     owner = self()
     path = Keyword.fetch!(context.credential_opts, :oauth_path)
@@ -159,6 +161,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert :ok = Credentials.store("openai", "synthetic-prior", context.credential_opts)
     before = File.read!(context.credential_path)
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
     {:ok, first} = Session.begin_connection(session, target, {:api_key, "openai"}, self())
     worker = cancellation_worker()
@@ -222,6 +225,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
         ]
       )
 
+    assert :ok = Session.subscribe(session)
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
     assert :ok = Session.set_model(session, model_b, Call.timeout())
@@ -250,6 +254,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
   test "failed load preserves the live target, committed same-record loads always invalidate",
        context do
     session = start_session(context, session_store_dir: context.tmp_dir)
+    assert :ok = Session.subscribe(session)
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
     assert {:error, _reason} = Session.load_session(session, "missing-record")
@@ -283,6 +288,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
   test "new conversation makes even an earlier committed operation stale", context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     original = target(session)
     {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
     assert :ok = Session.register_connection_worker(session, original, ref, self())
@@ -312,6 +318,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
     previous = Session.editor_snapshot(session)
     assert previous.model_selection != nil
+    assert :ok = Session.subscribe(session)
     directory = Path.dirname(context.credential_path)
     File.chmod!(directory, 0o500)
 
@@ -358,6 +365,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     session = start_session(context)
     target = target(session)
     owner = start_supervised!({Agent, fn -> nil end})
+    assert :ok = Session.subscribe(session, owner, role: :driver)
     worker = cancellation_worker()
     {:ok, ref} = Session.begin_connection(session, target, {:api_key, "openai"}, owner)
 
@@ -401,6 +409,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     end
 
     first = start_session(context, credentials_snapshot_fn: snapshot)
+    assert :ok = Session.subscribe(first)
     second = start_session(context, credentials_snapshot_fn: snapshot)
     assert_receive {:acquired, ^first, false}
     assert_receive {:acquired, ^second, false}
@@ -426,6 +435,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
 
   test "method mismatch and malformed material never persist or replace the selection", context do
     session = start_session(context)
+    assert :ok = Session.subscribe(session)
     target = target(session)
 
     assert {:error, :unsupported_method} =
@@ -544,6 +554,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
       )
 
     before = Session.editor_snapshot(session).connection
+    assert :ok = Session.subscribe(session)
     assert %{credential: %{account_id: "original-account"}} = before.model_selection
     assert {:ok, ref} = Session.begin_connection(session, before.target, :oauth_manual, self())
     assert :ok = Session.register_connection_worker(session, before.target, ref, self())
@@ -726,6 +737,7 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
         ]
       )
 
+    assert :ok = Session.subscribe(session)
     original = target(session)
     assert original.selection_id == nil
     assert {:ok, ref} = Session.begin_connection(session, original, {:api_key, "openai"}, self())
@@ -890,6 +902,20 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert connection.credential_readiness == :configured
     assert :ok = Session.retry_connection(session, connection.target)
     assert Session.editor_snapshot(session).connection.problem == nil
+  end
+
+  test "begin_connection requires an active driver", context do
+    session = start_session(context)
+    target = target(session)
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, self())
+
+    assert :ok = Session.subscribe(session, Process.whereis(:init), role: :driver)
+    assert :ok = Session.subscribe(session, self(), role: :viewer)
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, self())
   end
 
   defp resolver_opts do

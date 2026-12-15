@@ -3,6 +3,7 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
 
   alias MingaAgent.Session.SubscriberAttachment
   alias MingaAgent.Session.SubscriberLifecycle
+  alias MingaAgent.Session.TurnExecution
 
   test "canonical attachments derive subscriber membership and one driver" do
     driver = self()
@@ -171,18 +172,20 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
   test "reclaim scheduling installs and cancels exact OTP timer identity" do
     lifecycle = SubscriberLifecycle.new()
     timer_ref = make_ref()
+    reclaimable = TurnExecution.new()
+    {:ok, active} = TurnExecution.begin_turn(reclaimable)
 
     assert {:start_timer, preparation} =
-             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, true)
+             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, reclaimable)
 
     assert {:ok, scheduled} =
              SubscriberLifecycle.complete_reclaim_schedule(lifecycle, preparation, timer_ref)
 
     assert SubscriberLifecycle.reclaim_timer(scheduled) == timer_ref
-    assert :unchanged = SubscriberLifecycle.reconcile_reclaim(scheduled, true, true)
+    assert :unchanged = SubscriberLifecycle.reconcile_reclaim(scheduled, true, reclaimable)
 
     assert {:cancel_timer, ^timer_ref, cancelled} =
-             SubscriberLifecycle.reconcile_reclaim(scheduled, true, false)
+             SubscriberLifecycle.reconcile_reclaim(scheduled, true, active)
 
     assert SubscriberLifecycle.reclaim_timer(cancelled) == nil
   end
@@ -190,9 +193,10 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
   test "timer completion rejects stale, occupied, and already scheduled lifecycle states" do
     lifecycle = SubscriberLifecycle.new()
     subscriber = self()
+    reclaimable = TurnExecution.new()
 
     assert {:start_timer, preparation} =
-             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, true)
+             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, reclaimable)
 
     attached = attach(lifecycle, subscriber, :driver, make_ref())
 
@@ -220,21 +224,28 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
              SubscriberLifecycle.complete_subscribe(scheduled, preparation, make_ref())
 
     assert SubscriberLifecycle.reclaim_timer(attached) == nil
-    assert {:error, :stale_timer} = SubscriberLifecycle.reclaim_timeout(attached, timer_ref, true)
+
+    assert {:error, :stale_timer} =
+             SubscriberLifecycle.reclaim_timeout(attached, timer_ref, TurnExecution.new())
   end
 
   test "timeout accepts only the installed timer and rechecks turn activity" do
     timer_ref = make_ref()
+    reclaimable = TurnExecution.new()
+    {:ok, active} = TurnExecution.begin_turn(reclaimable)
     scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
 
     assert {:error, :stale_timer} =
-             SubscriberLifecycle.reclaim_timeout(scheduled, make_ref(), true)
+             SubscriberLifecycle.reclaim_timeout(scheduled, make_ref(), reclaimable)
 
-    assert {:keep, kept} = SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, false)
+    assert {:keep, kept} = SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, active)
     assert SubscriberLifecycle.reclaim_timer(kept) == nil
 
     scheduled = install_timer(SubscriberLifecycle.new(), timer_ref)
-    assert {:reclaim, reclaimed} = SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, true)
+
+    assert {:reclaim, reclaimed} =
+             SubscriberLifecycle.reclaim_timeout(scheduled, timer_ref, reclaimable)
+
     assert SubscriberLifecycle.reclaim_timer(reclaimed) == nil
   end
 
@@ -309,7 +320,8 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
                reserve_monitor
              )
 
-    assert :unchanged = SubscriberLifecycle.reconcile_reclaim(reserved, true, true)
+    assert :unchanged =
+             SubscriberLifecycle.reconcile_reclaim(reserved, true, TurnExecution.new())
 
     assert {:error, :subscriber_attached} =
              SubscriberLifecycle.complete_reclaim_schedule(reserved, reserved, make_ref())
@@ -321,7 +333,11 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
              SubscriberLifecycle.reserve_editor(scheduled, endpoint, reservation, reserve_monitor)
 
     assert {:cancel_timer, ^timer_ref, cancelled} =
-             SubscriberLifecycle.reconcile_reclaim(scheduled_with_reservation, true, true)
+             SubscriberLifecycle.reconcile_reclaim(
+               scheduled_with_reservation,
+               true,
+               TurnExecution.new()
+             )
 
     assert SubscriberLifecycle.reclaim_timer(cancelled) == nil
   end
@@ -338,9 +354,39 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
              SubscriberLifecycle.reserve_editor(scheduled, endpoint, reservation, reserve_monitor)
 
     assert {:keep, kept} =
-             SubscriberLifecycle.reclaim_timeout(scheduled_with_reservation, timer_ref, true)
+             SubscriberLifecycle.reclaim_timeout(
+               scheduled_with_reservation,
+               timer_ref,
+               TurnExecution.new()
+             )
 
     assert SubscriberLifecycle.reclaim_timer(kept) == nil
+  end
+
+  test "question access is restricted to driver and cleared on demotion to viewer" do
+    driver = self()
+    viewer = Process.whereis(:init)
+
+    lifecycle =
+      SubscriberLifecycle.new()
+      |> attach(driver, :driver, make_ref())
+      |> SubscriberLifecycle.support_questions(driver)
+      |> attach(viewer, :viewer, make_ref())
+      |> SubscriberLifecycle.support_questions(viewer)
+
+    assert SubscriberLifecycle.question_driver?(lifecycle, driver)
+    refute SubscriberLifecycle.question_driver?(lifecycle, viewer)
+
+    assert %SubscriberAttachment{question_access: :none} =
+             Map.fetch!(lifecycle.attachments, viewer)
+
+    demoted =
+      SubscriberAttachment.new(driver, :driver, make_ref())
+      |> SubscriberAttachment.support_questions()
+      |> SubscriberAttachment.assign_role(:viewer)
+
+    assert demoted.role == :viewer
+    assert demoted.question_access == :none
   end
 
   defp attach(lifecycle, pid, role, monitor_ref) do
@@ -354,7 +400,7 @@ defmodule MingaAgent.Session.SubscriberLifecycleTest do
 
   defp install_timer(lifecycle, timer_ref) do
     assert {:start_timer, preparation} =
-             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, true)
+             SubscriberLifecycle.reconcile_reclaim(lifecycle, true, TurnExecution.new())
 
     assert {:ok, next} =
              SubscriberLifecycle.complete_reclaim_schedule(lifecycle, preparation, timer_ref)

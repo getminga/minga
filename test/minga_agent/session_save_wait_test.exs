@@ -16,6 +16,7 @@ defmodule MingaAgent.SessionSaveWaitTest do
   } do
     session = start_subscribed_session()
     assert :ok = Session.continue(session)
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "tc1",
@@ -56,6 +57,7 @@ defmodule MingaAgent.SessionSaveWaitTest do
   } do
     session = start_subscribed_session()
     assert :ok = Session.continue(session)
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "tc1",

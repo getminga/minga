@@ -105,6 +105,7 @@ defmodule MingaAgent.SessionApprovalTest do
     test "explicit denial updates the current call before retiring controls and ignores late partials" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(session, %Event.ToolStart{tool_call_id: "tc1", name: "shell", args: %{}})
 
@@ -418,6 +419,7 @@ defmodule MingaAgent.SessionApprovalTest do
     test "auto-approved scope survives active updates and completion" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
       assert :ok = Session.set_tool_trust(session, "shell", :turn)
 
       approval = %Event.ToolApproval{
@@ -532,57 +534,59 @@ defmodule MingaAgent.SessionApprovalTest do
       start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts})
       {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
 
-      client = fn _model, _messages, _opts ->
-        count = :counters.get(call_count, 1)
-        :counters.add(call_count, 1, 1)
+      client = fn _model, messages, opts ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+          count = :counters.get(call_count, 1)
+          :counters.add(call_count, 1, 1)
 
-        chunks =
-          case count do
-            0 ->
-              [
-                ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
-                  id: "tc_1",
-                  index: 0
-                }),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ]
+          chunks =
+            case count do
+              0 ->
+                [
+                  ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                    id: "tc_1",
+                    index: 0
+                  }),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ]
 
-            1 ->
-              [
-                ReqLLM.StreamChunk.text("first turn done"),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
-              ]
+              1 ->
+                [
+                  ReqLLM.StreamChunk.text("first turn done"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ]
 
-            2 ->
-              [
-                ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
-                  id: "tc_2",
-                  index: 0
-                }),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ]
+              2 ->
+                [
+                  ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                    id: "tc_2",
+                    index: 0
+                  }),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ]
 
-            _ ->
-              [
-                ReqLLM.StreamChunk.text("follow-up done"),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
-              ]
-          end
+              _ ->
+                [
+                  ReqLLM.StreamChunk.text("follow-up done"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ]
+            end
 
-        # Observe consumption in Native, not construction of the mocked StreamResponse.
-        stream =
-          Stream.transform(
-            chunks,
-            fn -> count end,
-            fn chunk, call -> {[chunk], call} end,
-            fn call ->
-              send(test_pid, {:queued_response_stream_exhausted, call})
-              {[], call}
-            end,
-            fn _call -> :ok end
-          )
+          # Observe consumption in Native, not construction of the mocked StreamResponse.
+          stream =
+            Stream.transform(
+              chunks,
+              fn -> count end,
+              fn chunk, call -> {[chunk], call} end,
+              fn call ->
+                send(test_pid, {:queued_response_stream_exhausted, call})
+                {[], call}
+              end,
+              fn _call -> :ok end
+            )
 
-        build_stream_response(stream)
+          build_stream_response(stream)
+        end
       end
 
       tools = MingaAgent.Tools.all(project_root: dir)
