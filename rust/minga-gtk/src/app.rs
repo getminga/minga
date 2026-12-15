@@ -24,8 +24,8 @@ use minga_gtk::shell::quit::{QuitHandshake, QuitOutcome};
 use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
-    Placement, Presented, Surface, act_menu, agent, drawers, file_tree, minibuffer, modeline,
-    panels, picker, popups, task_review, tasks_drawer, which_key,
+    Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
+    minibuffer, modeline, panels, picker, popups, task_review, tasks_drawer, which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};

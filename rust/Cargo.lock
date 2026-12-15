@@ -555,11 +555,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "minga-frontend-core"
+version = "0.0.0"
+dependencies = [
+ "minga-model",
+ "minga-reference",
+ "minga-wire",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "minga-gtk"
 version = "0.0.0"
 dependencies = [
  "gdk4-x11",
  "gtk4",
+ "minga-frontend-core",
  "minga-model",
  "minga-reference",
  "minga-wire",
@@ -577,6 +588,7 @@ dependencies = [
 name = "minga-macos-core"
 version = "0.0.0"
 dependencies = [
+ "minga-frontend-core",
  "minga-model",
  "minga-wire",
 ]

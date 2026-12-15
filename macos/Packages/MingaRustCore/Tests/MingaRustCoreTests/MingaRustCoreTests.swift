@@ -261,4 +261,125 @@ struct MingaRustCoreTests {
         )
         #expect(execPacket == Data([0, 0, 0, 8, 0x07, 0x16, 0, 4, 0x73, 0x61, 0x76, 0x65]))
     }
+
+    @Test("tracks picker open surface and focus/commit owner across corpus steps")
+    func pickerCorpusTracksOpenSurfaceAndFocusOwner() throws {
+        let transcript = try Self.loadCorpusJSON("test/conformance/corpus/focus/picker_open_close.json")
+        let steps = try #require(transcript["steps"] as? [[String: Any]])
+        #expect(steps.count >= 2)
+
+        var session = MingaCoreSession()
+        var sawPickerOpen = false
+        for step in steps {
+            let base64 = try #require(step["payload_base64"] as? String)
+            let payload = try #require(Data(base64Encoded: base64))
+            let status = session.feedData(Self.packet4(payload))
+            #expect(status.ok)
+            if session.chromeSummary.isOpen(.picker) {
+                sawPickerOpen = true
+            }
+        }
+        #expect(sawPickerOpen)
+        // After the open-close corpus ends, picker is closed and editor document owns focus again.
+        let summary = session.chromeSummary
+        #expect(!summary.isOpen(.picker))
+        #expect(summary.focusOwner != nil)
+    }
+
+    @Test("exposes chrome, authorship strand, effects, and quit handshake across Swift FFI")
+    func chromeAuthorshipEffectsAndQuitHandshake() throws {
+        var session = MingaCoreSession()
+        #expect(session.beginQuit() == 1)
+        // Duplicate close joins active quit request rather than starting a second one.
+        #expect(session.beginQuit() == nil)
+        #expect(session.isQuitProceeding == false)
+
+        // Build out-of-band commands: set_title, window_bg, clipboard, needs_decision, proceeding, shutdown.
+        func len16(_ opcode: UInt8, _ body: Data) -> Data {
+            var cmd = Data([opcode])
+            var len = UInt16(body.count).bigEndian
+            cmd.append(Data(bytes: &len, count: 2))
+            cmd.append(body)
+            return cmd
+        }
+        func len32(_ opcode: UInt8, _ body: Data) -> Data {
+            var cmd = Data([opcode])
+            var len = UInt32(body.count).bigEndian
+            cmd.append(Data(bytes: &len, count: 4))
+            cmd.append(body)
+            return cmd
+        }
+
+        let titleCmd = len16(0x16, Data("notes.md - Minga".utf8))
+        let bgCmd = Data([0x17, 0x1E, 0x20, 0x29])
+        var clipBody = Data([0]) // General
+        var clipLen = UInt32(5).bigEndian
+        clipBody.append(Data(bytes: &clipLen, count: 4))
+        clipBody.append(Data("hello".utf8))
+        let clipCmd = len32(0x90, clipBody)
+
+        var needsDecisionBody = Data()
+        var req1 = UInt32(1).bigEndian
+        needsDecisionBody.append(Data(bytes: &req1, count: 4))
+        needsDecisionBody.append(0) // NeedsDecision
+        var dirty = UInt16(2).bigEndian
+        needsDecisionBody.append(Data(bytes: &dirty, count: 2))
+        var bLen = UInt16(8).bigEndian
+        needsDecisionBody.append(Data(bytes: &bLen, count: 2))
+        needsDecisionBody.append(Data("notes.md".utf8))
+        var dLen = UInt16(0).bigEndian
+        needsDecisionBody.append(Data(bytes: &dLen, count: 2))
+        let needsDecisionCmd = len16(0x1A, needsDecisionBody)
+
+        var staleProceedBody = Data()
+        var req2 = UInt32(2).bigEndian
+        staleProceedBody.append(Data(bytes: &req2, count: 4))
+        staleProceedBody.append(1) // Proceeding
+        var zero16 = UInt16(0).bigEndian
+        staleProceedBody.append(Data(bytes: &zero16, count: 2))
+        staleProceedBody.append(Data(bytes: &zero16, count: 2))
+        staleProceedBody.append(Data(bytes: &zero16, count: 2))
+        let staleProceedCmd = len16(0x1A, staleProceedBody)
+
+        // Stale quit response for request 2 must not transition state or enter effect queue.
+        #expect(session.feedData(Self.packet4(staleProceedCmd)).ok)
+        #expect(session.isQuitProceeding == false)
+        #expect(session.drainEffects().isEmpty)
+
+        var proceedBody = Data()
+        proceedBody.append(Data(bytes: &req1, count: 4))
+        proceedBody.append(1) // Proceeding
+        proceedBody.append(Data(bytes: &zero16, count: 2))
+        proceedBody.append(Data(bytes: &zero16, count: 2))
+        proceedBody.append(Data(bytes: &zero16, count: 2))
+        let proceedCmd = len16(0x1A, proceedBody)
+
+        let shutdownCmd = Data([0x14])
+
+        for cmd in [titleCmd, bgCmd, clipCmd, needsDecisionCmd] {
+            let status = session.feedData(Self.packet4(cmd))
+            #expect(status.ok)
+        }
+        #expect(session.isQuitProceeding == false)
+        // Still blocked in Deciding state until Proceeding arrives.
+        #expect(session.beginQuit() == nil)
+
+        #expect(session.feedData(Self.packet4(proceedCmd)).ok)
+        #expect(session.isQuitProceeding == true)
+
+        let shutdownStatus = session.feedData(Self.packet4(shutdownCmd))
+        #expect(shutdownStatus.ok)
+        #expect(shutdownStatus.shutdownRequested)
+
+        let effects = session.drainEffects()
+        #expect(effects == [
+            .title("notes.md - Minga"),
+            .windowBackground(0x1E2029),
+            .clipboard(target: 0, text: "hello"),
+            .quitResponse(requestID: 1, outcome: 0, dirtyCount: 2, bufferName: "notes.md", detail: ""),
+            .quitResponse(requestID: 1, outcome: 1, dirtyCount: 0, bufferName: "", detail: ""),
+            .shutdown
+        ])
+        #expect(session.drainEffects().isEmpty)
+    }
 }

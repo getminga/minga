@@ -28,7 +28,7 @@ use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::act_menu::{ActMenu, AnchorContext};
 use minga_gtk::surface::agent_approval_card::AgentApprovalCard;
 use minga_gtk::surface::tasks_drawer::TasksDrawer;
-use minga_gtk::surface::{Placement, Presented, Surface, SurfaceKind};
+use minga_gtk::surface::{Placement, Presented, Surface, SurfaceKind, SurfacePlacement};
 use minga_model::{Frame, FrameEnd, Model};
 use minga_reference::bugs::text_window;
 use minga_reference::build::theme_slots;

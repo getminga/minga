@@ -126,20 +126,7 @@ pub struct MingaCaret {
     pub target: String,
 }
 
-/// How the gutter is laid out, in cells (`gui_gutter` section 0x02).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GutterLayout {
-    /// Cells for line numbers, including one spacing cell; 0 when numbers are hidden.
-    pub line_number_width: u16,
-    /// 0 for no signs, 2 for signs, 3 for signs and a fold column.
-    pub sign_col_width: u16,
-}
-
-impl GutterLayout {
-    pub fn cells(&self) -> u16 {
-        self.line_number_width + self.sign_col_width
-    }
-}
+pub use minga_frontend_core::gutter::{GutterLayout, LineNumberStyle};
 
 /// A gutter sign (`docs/GUI_PROTOCOL.md`, 0x7B "Sign type values").
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,27 +163,6 @@ pub struct GutterCell {
     pub bold: bool,
     pub sign: Option<Sign>,
     pub fold: Option<FoldMark>,
-}
-
-/// Line number style (`docs/GUI_PROTOCOL.md`, 0x7B "Line number style values").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LineNumberStyle {
-    #[default]
-    Hybrid,
-    Absolute,
-    Relative,
-    None,
-}
-
-impl LineNumberStyle {
-    pub fn from_wire(raw: u8) -> LineNumberStyle {
-        match raw {
-            1 => LineNumberStyle::Absolute,
-            2 => LineNumberStyle::Relative,
-            3 => LineNumberStyle::None,
-            _ => LineNumberStyle::Hybrid,
-        }
-    }
 }
 
 impl GutterCell {

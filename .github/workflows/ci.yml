@@ -124,7 +124,7 @@ jobs:
               "lib/minga/render_model/**", "lib/minga/session/**", "lib/minga_editor/**",
               # The Rust GTK app's end-to-end smoke builds these crates and runs them against the BEAM.
               "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**",
-              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-gtk/**", "rust/minga-helpers/**",
+              "rust/minga-wire/**", "rust/minga-model/**", "rust/minga-frontend-core/**", "rust/minga-gtk/**", "rust/minga-helpers/**",
               "rust/minga-parser/**", "rust/minga-parser-core/**", "rust/minga-treesitter-sys/**", "scripts/smoke-rust-gtk",
           ]
 
@@ -257,6 +257,7 @@ jobs:
               "rust/.cargo/**",
               "rust/minga-wire/**",
               "rust/minga-model/**",
+              "rust/minga-frontend-core/**",
               "rust/minga-gtk/**",
               "macos/Resources/bin/minga*",
               "test/scripts/release_erts_producer_test.py",

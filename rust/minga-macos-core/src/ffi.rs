@@ -10,6 +10,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 
+use minga_frontend_core::columns::checked_text;
+use minga_frontend_core::{CommitOwner, Effect};
 use minga_model::pure::rows::StoreMode;
 use minga_model::window::Window;
 use minga_wire::generated::messages::Rect;
@@ -196,6 +198,72 @@ pub struct MingaRowSpan {
     pub attrs: u8,
     pub font_weight: u8,
     pub font_id: u8,
+}
+
+/// Chrome summary published alongside the committed model (`minga-frontend-core::Chrome`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaChromeSummary {
+    pub has_focus_owner: bool,
+    pub focus_surface: u8,
+    pub focus_responder: u8,
+    pub focus_window_id: u32,
+    pub focus_generation: u32,
+    pub commit_owner_kind: u8,
+    pub has_commit_owner_window_id: bool,
+    pub commit_owner_window_id: u16,
+    pub has_commit_owner_presentation_id: bool,
+    pub commit_owner_presentation_id: u64,
+    pub commit_owner_aux_id: u64,
+    pub has_cursor_animation: bool,
+    pub cursor_animation_enabled: bool,
+    pub line_spacing_x100: u16,
+    pub last_input_seq: u32,
+    pub needs_you_count: u16,
+    pub open_surfaces_mask: u32,
+}
+
+/// Per-window chrome metadata.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaWindowChromeMeta {
+    pub has_gutter: bool,
+    pub gutter_active: bool,
+    pub line_number_width: u16,
+    pub sign_col_width: u16,
+    pub line_number_style: u8,
+    pub has_cursor_line: bool,
+    pub cursor_line: u32,
+    pub gutter_entry_count: usize,
+    pub has_authorship: bool,
+    pub has_indent_guides: bool,
+    pub has_presentation_id: bool,
+    pub presentation_id: u64,
+    pub accessibility_generation: u64,
+}
+
+/// Resolved authorship strand for one source line in a window.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaAuthorshipStrand {
+    pub role: u8,
+    pub unit: u64,
+    pub first_line: u32,
+    pub first_column: u32,
+    pub last_line: u32,
+    pub is_head: bool,
+    pub shared_with_user: bool,
+}
+
+/// Queued post-frame or out-of-band effect returned by `minga_core_take_effect`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaCoreEffect {
+    pub kind: u8,
+    pub u32_arg: u32,
+    pub u32_aux: u32,
+    pub text_buf: MingaByteBuffer,
+    pub detail_buf: MingaByteBuffer,
 }
 
 /// Frontend capabilities sent in `ready`.
@@ -584,6 +652,7 @@ pub unsafe extern "C" fn minga_core_font(handle: *const MingaCoreHandle) -> Ming
         // SAFETY: `handle` is non-null and shared for the duration of this call.
         let core = &unsafe { &*handle }.0;
         let sidecar = core.sidecar();
+        let line_spacing_x100 = core.chrome().line_spacing_x100();
         match &sidecar.font {
             Some(font) => {
                 let bytes = font.family.as_bytes();
@@ -598,11 +667,11 @@ pub unsafe extern "C" fn minga_core_font(handle: *const MingaCoreHandle) -> Ming
                     size: font.size,
                     weight: font.weight,
                     ligatures: font.ligatures,
-                    line_spacing_x100: sidecar.line_spacing_x100,
+                    line_spacing_x100,
                 }
             }
             None => MingaFontConfig {
-                line_spacing_x100: sidecar.line_spacing_x100,
+                line_spacing_x100,
                 ..MingaFontConfig::default()
             },
         }
@@ -827,6 +896,334 @@ pub unsafe extern "C" fn minga_core_window_row_span(
             };
         }
         true
+    }))
+    .unwrap_or(false)
+}
+
+/// Returns committed chrome summary metadata.
+///
+/// # Safety
+/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_chrome_summary(
+    handle: *const MingaCoreHandle,
+) -> MingaChromeSummary {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return MingaChromeSummary::default();
+        }
+        // SAFETY: `handle` is non-null and shared for the duration of this call.
+        let core = &unsafe { &*handle }.0;
+        let chrome = core.chrome();
+        let (has_focus_owner, focus_surface, focus_responder, focus_window_id, focus_generation) =
+            match chrome.focus() {
+                Some(f) => (true, f.surface, f.responder, f.window_id, f.generation),
+                None => (false, 0, 0, 0, 0),
+            };
+        let (
+            commit_owner_kind,
+            has_commit_owner_window_id,
+            commit_owner_window_id,
+            has_commit_owner_presentation_id,
+            commit_owner_presentation_id,
+            commit_owner_aux_id,
+        ) = match chrome.commit_owner() {
+            CommitOwner::Unknown => (0, false, 0, false, 0, 0),
+            CommitOwner::Document {
+                window_id,
+                presentation_id,
+            } => (
+                1,
+                window_id.is_some(),
+                window_id.unwrap_or(0),
+                presentation_id.is_some(),
+                presentation_id.unwrap_or(0),
+                0,
+            ),
+            CommitOwner::ActMenuBound { offer_id } => (2, false, 0, false, 0, offer_id),
+            CommitOwner::SubagentPeek {
+                window_id,
+                token_hash,
+            } => (3, true, window_id, false, 0, token_hash),
+            CommitOwner::Other => (4, false, 0, false, 0, 0),
+        };
+        MingaChromeSummary {
+            has_focus_owner,
+            focus_surface,
+            focus_responder,
+            focus_window_id,
+            focus_generation,
+            commit_owner_kind,
+            has_commit_owner_window_id,
+            commit_owner_window_id,
+            has_commit_owner_presentation_id,
+            commit_owner_presentation_id,
+            commit_owner_aux_id,
+            has_cursor_animation: chrome.cursor_animation().is_some(),
+            cursor_animation_enabled: chrome.cursor_animation().unwrap_or(true),
+            line_spacing_x100: chrome.line_spacing_x100(),
+            last_input_seq: chrome.last_input_seq(),
+            needs_you_count: chrome.needs_you_count(),
+            open_surfaces_mask: chrome.open_surfaces_mask(),
+        }
+    }))
+    .unwrap_or_default()
+}
+
+/// Populates per-window chrome metadata for `window_id`.
+///
+/// # Safety
+/// `handle` and `out_meta` (when non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_window_chrome(
+    handle: *const MingaCoreHandle,
+    window_id: u16,
+    out_meta: *mut MingaWindowChromeMeta,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_meta.is_null() {
+            return false;
+        }
+        // SAFETY: `handle` is non-null and shared for the duration of this call.
+        let core = &unsafe { &*handle }.0;
+        let Some(win) = core.chrome().window(window_id) else {
+            return false;
+        };
+        let meta = match win.gutter.as_deref() {
+            Some(g) => MingaWindowChromeMeta {
+                has_gutter: true,
+                gutter_active: g.window.is_active != 0,
+                line_number_width: g.layout.line_number_width,
+                sign_col_width: g.layout.sign_col_width,
+                line_number_style: g.number_style.to_wire(),
+                has_cursor_line: g.cursor_line.is_some(),
+                cursor_line: g.cursor_line.unwrap_or(0),
+                gutter_entry_count: g.entries.len(),
+                has_authorship: g.authorship.is_some(),
+                has_indent_guides: win.guides.is_some(),
+                has_presentation_id: win.presentation_id.is_some(),
+                presentation_id: win.presentation_id.unwrap_or(0),
+                accessibility_generation: win.accessibility_generation,
+            },
+            None => MingaWindowChromeMeta {
+                has_gutter: false,
+                gutter_active: false,
+                line_number_width: 0,
+                sign_col_width: 0,
+                line_number_style: 0,
+                has_cursor_line: false,
+                cursor_line: 0,
+                gutter_entry_count: 0,
+                has_authorship: false,
+                has_indent_guides: win.guides.is_some(),
+                has_presentation_id: win.presentation_id.is_some(),
+                presentation_id: win.presentation_id.unwrap_or(0),
+                accessibility_generation: win.accessibility_generation,
+            },
+        };
+        // SAFETY: `out_meta` was checked non-null.
+        unsafe { *out_meta = meta };
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Resolves the authorship strand at `buf_line` for `window_id`.
+///
+/// # Safety
+/// `handle` and `out_strand` (when non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_window_authorship_strand(
+    handle: *const MingaCoreHandle,
+    window_id: u16,
+    buf_line: u32,
+    pin: bool,
+    continuation: bool,
+    out_strand: *mut MingaAuthorshipStrand,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_strand.is_null() {
+            return false;
+        }
+        // SAFETY: `handle` is non-null and shared for the duration of this call.
+        let core = &unsafe { &*handle }.0;
+        let Some(authorship) = core
+            .chrome()
+            .window(window_id)
+            .and_then(|w| w.gutter.as_deref())
+            .and_then(|g| g.authorship.as_deref())
+        else {
+            return false;
+        };
+        let Some(mark) = authorship.mark(buf_line, pin, continuation) else {
+            return false;
+        };
+        // SAFETY: `out_strand` was checked non-null.
+        unsafe {
+            *out_strand = MingaAuthorshipStrand {
+                role: mark.region.role as u8,
+                unit: mark.region.unit,
+                first_line: mark.region.first_line,
+                first_column: mark.region.first_column,
+                last_line: mark.region.last_line,
+                is_head: mark.head,
+                shared_with_user: mark.shared,
+            };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Pops the next queued effect into `out_effect`.
+///
+/// # Safety
+/// `handle` and `out_effect` (when non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_take_effect(
+    handle: *mut MingaCoreHandle,
+    out_effect: *mut MingaCoreEffect,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_effect.is_null() {
+            return false;
+        }
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        let core = &mut unsafe { &mut *handle }.0;
+        let Some(effect) = core.take_effect() else {
+            return false;
+        };
+        let ffi_effect = match effect {
+            Effect::Title(title) => MingaCoreEffect {
+                kind: 0,
+                text_buf: into_byte_buffer(title.into_bytes()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::WindowBackground(rgb) => MingaCoreEffect {
+                kind: 1,
+                u32_arg: rgb,
+                ..MingaCoreEffect::default()
+            },
+            Effect::Clipboard { target, text } => MingaCoreEffect {
+                kind: 2,
+                u32_arg: u32::from(target.to_wire()),
+                text_buf: into_byte_buffer(text.into_bytes()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::Font(font) => MingaCoreEffect {
+                kind: 3,
+                u32_arg: u32::from(font.size),
+                u32_aux: u32::from(font.weight.to_wire()) | if font.ligatures { 0x100 } else { 0 },
+                text_buf: into_byte_buffer(checked_text(&font.name).into_owned().into_bytes()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::FontFallback(families) => MingaCoreEffect {
+                kind: 4,
+                text_buf: into_byte_buffer(families.join("\n").into_bytes()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::ProtocolError(msg) => MingaCoreEffect {
+                kind: 5,
+                text_buf: into_byte_buffer(msg.into_bytes()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::QuitResponse(resp) => MingaCoreEffect {
+                kind: 6,
+                u32_arg: resp.request_id,
+                u32_aux: u32::from(resp.outcome.to_wire()) | (u32::from(resp.dirty_count) << 8),
+                text_buf: into_byte_buffer(
+                    checked_text(&resp.buffer_name).into_owned().into_bytes(),
+                ),
+                detail_buf: into_byte_buffer(checked_text(&resp.detail).into_owned().into_bytes()),
+            },
+            Effect::AgentDesktopNotification(notification) => MingaCoreEffect {
+                kind: 7,
+                u32_aux: u32::from(notification.kind.to_wire()),
+                text_buf: into_byte_buffer(notification.identity.to_vec()),
+                ..MingaCoreEffect::default()
+            },
+            Effect::Shutdown => MingaCoreEffect {
+                kind: 8,
+                ..MingaCoreEffect::default()
+            },
+            Effect::NeedsYouCount(count) => MingaCoreEffect {
+                kind: 9,
+                u32_arg: u32::from(count),
+                ..MingaCoreEffect::default()
+            },
+        };
+        // SAFETY: `out_effect` was checked non-null.
+        unsafe { *out_effect = ffi_effect };
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Frees buffers owned by a `MingaCoreEffect`.
+///
+/// # Safety
+/// Any non-null buffers inside `effect` must have come from `minga_core_take_effect` and not yet been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_free_effect(effect: MingaCoreEffect) {
+    // SAFETY: Caller guarantees `text_buf` and `detail_buf` came from this library and are not double-freed.
+    unsafe {
+        minga_core_free_bytes(effect.text_buf);
+        minga_core_free_bytes(effect.detail_buf);
+    }
+}
+
+/// Begins a quit handshake, writing the request ID to `out_request_id`.
+///
+/// # Safety
+/// `handle` and `out_request_id` (when non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_quit_begin(
+    handle: *mut MingaCoreHandle,
+    out_request_id: *mut u32,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_request_id.is_null() {
+            return false;
+        }
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        let core = &mut unsafe { &mut *handle }.0;
+        let Some(request_id) = core.quit_begin() else {
+            return false;
+        };
+        // SAFETY: `out_request_id` was checked non-null.
+        unsafe { *out_request_id = request_id };
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Marks the active quit request as failed to send so future close requests can retry.
+///
+/// # Safety
+/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_quit_failed(handle: *mut MingaCoreHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        unsafe { &mut *handle }.0.quit_failed();
+    }));
+}
+
+/// Returns whether the BEAM confirmed that quitting is proceeding.
+///
+/// # Safety
+/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_quit_proceeding(handle: *const MingaCoreHandle) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return false;
+        }
+        // SAFETY: `handle` is non-null and shared for the duration of this call.
+        unsafe { &*handle }.0.quit_proceeding()
     }))
     .unwrap_or(false)
 }

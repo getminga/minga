@@ -180,6 +180,77 @@ typedef struct MingaRowSpan {
 } MingaRowSpan;
 
 /**
+ * Chrome summary published alongside the committed model (`minga-frontend-core::Chrome`).
+ */
+typedef struct MingaChromeSummary {
+    bool has_focus_owner;
+    uint8_t focus_surface;
+    uint8_t focus_responder;
+    uint32_t focus_window_id;
+    uint32_t focus_generation;
+    /** 0 = Unknown, 1 = Document, 2 = ActMenuBound, 3 = SubagentPeek, 4 = Other. */
+    uint8_t commit_owner_kind;
+    bool has_commit_owner_window_id;
+    uint16_t commit_owner_window_id;
+    bool has_commit_owner_presentation_id;
+    uint64_t commit_owner_presentation_id;
+    uint64_t commit_owner_aux_id;
+    bool has_cursor_animation;
+    bool cursor_animation_enabled;
+    uint16_t line_spacing_x100;
+    uint32_t last_input_seq;
+    uint16_t needs_you_count;
+    uint32_t open_surfaces_mask;
+} MingaChromeSummary;
+
+/**
+ * Per-window chrome metadata (gutter layout, authorship presence, indent guides, presentation identity).
+ */
+typedef struct MingaWindowChromeMeta {
+    bool has_gutter;
+    bool gutter_active;
+    uint16_t line_number_width;
+    uint16_t sign_col_width;
+    /** Wire LineNumberStyle value (0=Hybrid, 1=Absolute, 2=Relative, 3=None). */
+    uint8_t line_number_style;
+    bool has_cursor_line;
+    uint32_t cursor_line;
+    size_t gutter_entry_count;
+    bool has_authorship;
+    bool has_indent_guides;
+    bool has_presentation_id;
+    uint64_t presentation_id;
+    uint64_t accessibility_generation;
+} MingaWindowChromeMeta;
+
+/**
+ * Resolved authorship strand for a single source line in a window.
+ */
+typedef struct MingaAuthorshipStrand {
+    /** Wire AuthorRole value (0=Pending, 1=Deletion, 2=Kept, 3=You, 4=Shared). */
+    uint8_t role;
+    uint64_t unit;
+    uint32_t first_line;
+    uint32_t first_column;
+    uint32_t last_line;
+    bool is_head;
+    bool shared_with_user;
+} MingaAuthorshipStrand;
+
+/**
+ * Queued post-frame or out-of-band side effect emitted by Chrome staging.
+ * Release buffers with `minga_core_free_effect`.
+ */
+typedef struct MingaCoreEffect {
+    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount. */
+    uint8_t kind;
+    uint32_t u32_arg;
+    uint32_t u32_aux;
+    MingaByteBuffer text_buf;
+    MingaByteBuffer detail_buf;
+} MingaCoreEffect;
+
+/**
  * Frontend capabilities sent in the `ready` handshake.
  */
 typedef struct MingaCapabilities {
@@ -333,6 +404,43 @@ bool minga_core_window_row_span(
     size_t span_index,
     MingaRowSpan *out_span
 );
+
+/* --- Shared chrome, authorship, effects, and quit handshake --- */
+
+/** Returns the committed chrome summary (focus, commit owner, cursor animation, spacing, open surfaces). */
+MingaChromeSummary minga_core_chrome_summary(const MingaCoreHandle *handle);
+
+/** Populates per-window chrome metadata for `window_id`. Returns false if `window_id` has no chrome. */
+bool minga_core_window_chrome(
+    const MingaCoreHandle *handle,
+    uint16_t window_id,
+    MingaWindowChromeMeta *out_meta
+);
+
+/** Resolves the authorship strand at `buf_line` for `window_id`. Returns false if no strand covers that line. */
+bool minga_core_window_authorship_strand(
+    const MingaCoreHandle *handle,
+    uint16_t window_id,
+    uint32_t buf_line,
+    bool pin,
+    bool continuation,
+    MingaAuthorshipStrand *out_strand
+);
+
+/** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
+bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
+
+/** Frees buffers owned by a `MingaCoreEffect`. Safe on empty/zero structs. */
+void minga_core_free_effect(MingaCoreEffect effect);
+
+/** Begins a quit handshake, writing the request ID to `out_request_id`. Returns false if one is already active. */
+bool minga_core_quit_begin(MingaCoreHandle *handle, uint32_t *out_request_id);
+
+/** Marks the active quit request as failed to send so the next close attempt can retry. */
+void minga_core_quit_failed(MingaCoreHandle *handle);
+
+/** Returns true if the BEAM has confirmed quit is proceeding. */
+bool minga_core_quit_proceeding(const MingaCoreHandle *handle);
 
 /* --- Outbound queue & packet4 encoders --- */
 

@@ -123,6 +123,8 @@ jobs:
             if [ -d "$HOME/.cache/mix/installs" ]; then
               cp -a "$HOME/.cache/mix/installs" "$lynx_work/w$i/mix/installs"
             fi
+          done
+          for i in 1 2 3 4; do
             (
               rc=0
               XDG_CACHE_HOME="$lynx_work/w$i" elixir scripts/lynx/check.exs --partition "$i/4" >"$lynx_work/$i.log" 2>&1 || rc=$?

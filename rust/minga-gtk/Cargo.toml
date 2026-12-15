@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 # 4.14 for `GtkAccessibleText`, which the editor widget implements so Orca reads its text and caret (#5483).
 gtk4 = { version = "=0.11.5", features = ["v4_14"] }
+minga-frontend-core = { path = "../minga-frontend-core" }
 minga-model = { path = "../minga-model" }
 minga-wire = { path = "../minga-wire" }
 # The X11 backend, to give the window class the app ID whole.

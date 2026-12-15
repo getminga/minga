@@ -1,0 +1,868 @@
+//! What the shell keeps beside the committed model: the chrome commands `minga_model::Committed` does not hold, staged with the same frame and published with it.
+//!
+//! The model holds the windows' rows, the theme and the fonts. A frame also carries each window's gutter, indent guides and text presentation identity, the focus owner, cursor animation, line spacing and the surfaces' payloads. [`Chrome::stage`] builds the chrome a frame leaves from the chrome before it, as `minga_model::frame::validate` builds the model, and refuses the frame when a retained gutter does not match what it retains (`docs/GUI_PROTOCOL.md`, 0x7B). The shell runs it inside `Model::handle_checked`, so a refusal publishes neither the text nor the chrome.
+//!
+//! A keyframe starts from empty retained chrome, as it starts from no windows; the cursor animation and line spacing, which are settings rather than retained state, are kept until a frame changes them.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use minga_model::{Committed, Frame, FrameEnd};
+use minga_wire::Command;
+use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::messages::{
+    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
+    GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
+    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
+    GutterEntry, KeyHint, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, PickerKey,
+    Rect,
+};
+use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
+use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
+use minga_wire::hand::clipboard_write::ClipboardTarget;
+use minga_wire::hand::gui_agent_chat::AgentChatSection;
+use minga_wire::hand::gui_agent_help::GuiAgentHelp;
+use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
+use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
+use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
+use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
+use minga_wire::hand::gui_status_bar::GuiStatusBar;
+use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
+use minga_wire::hand::set_font::SetFont;
+use minga_wire::hand::window_rows::WindowSections;
+
+use crate::authorship::Authorship;
+use crate::columns::checked_text;
+use crate::gutter::{GutterLayout, LineNumberStyle};
+use crate::keys::CommitOwner;
+use crate::surface::SurfaceKind;
+
+const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
+
+/// One window's committed gutter.
+#[derive(Clone, Debug)]
+pub struct Gutter {
+    pub window: GuiGutterWindow,
+    pub layout: GutterLayout,
+    /// The source line of the cursor, from the config section; `None` when the gutter sent no config.
+    pub cursor_line: Option<u32>,
+    pub number_style: LineNumberStyle,
+    /// The dense entries or the resident exceptions, by source line.
+    pub entries: Arc<HashMap<u32, GutterEntry>>,
+    /// `(content_epoch, line_count)` of a resident gutter.
+    pub resident: Option<(u32, u32)>,
+    pub authorship: Option<Arc<Authorship>>,
+    /// The revision of the committed diagnostic overview, which a later retain must name.
+    pub overview_revision: Option<u64>,
+}
+
+/// What the shell keeps for one window beside its committed content.
+#[derive(Clone, Debug, Default)]
+pub struct WindowChrome {
+    pub gutter: Option<Arc<Gutter>>,
+    pub guides: Option<Arc<GuiIndentGuides>>,
+    /// The last `gui_text_presentation` identity, which pointer and input method intents name.
+    pub presentation_id: Option<u64>,
+    pub file_identity: Option<PaneFileIdentity>,
+    pub file_icon: Option<PaneFileIcon>,
+    pub review_source: Option<PaneReviewSource>,
+    /// Generation of the last `accessibility` section (0x0C), mirrored in `PaneRowFit` / geometry tracking.
+    pub accessibility_generation: u64,
+}
+
+/// The committed picker payload retained across deltas until closed or replaced by a keyframe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerChrome {
+    pub header: GuiPickerHeader,
+    pub query: GuiPickerQuery,
+    pub items: Vec<PickerItem>,
+    pub mode_prefix: Vec<u8>,
+    pub load_status: GuiPickerLoadStatus,
+    pub empty: Option<GuiPickerEmpty>,
+    pub keys: Vec<PickerKey>,
+    pub enter_selects: bool,
+    pub hints: Vec<KeyHint>,
+    pub selected_item_id: u32,
+}
+
+/// The chrome a published frame left.
+#[derive(Clone, Debug, Default)]
+pub struct Chrome {
+    windows: BTreeMap<u16, WindowChrome>,
+    focus: Option<GuiFocusOwner>,
+    cursor_animation: Option<bool>,
+    /// Line spacing times 100.
+    line_spacing: Option<u16>,
+    status_bar: Option<Arc<GuiStatusBar>>,
+    search_state: Option<Arc<GuiSearchState>>,
+    /// Which surfaces the BEAM last said are open.
+    open: BTreeMap<SurfaceKind, bool>,
+    extension_overlay_open: bool,
+    extension_panel_open: bool,
+    which_key: Option<Arc<WhichKeyPanel>>,
+    which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
+    minibuffer: Option<Arc<MinibufferPanel>>,
+    picker: Option<Arc<PickerChrome>>,
+    picker_preview: Option<Arc<Vec<PreviewLine>>>,
+    last_input_seq: u32,
+    tasks_drawer: Option<Arc<GuiTasksDrawer>>,
+    surface_layout: Option<Arc<GuiSurfaceLayout>>,
+    agent_queue: Option<Arc<GuiAgentQueue>>,
+    agent_help: Option<Arc<GuiAgentHelp>>,
+    subagent_peek: Option<Arc<GuiSubagentPeek>>,
+    task_review: Option<Arc<GuiTaskReview>>,
+    agent_pane_target: Option<GuiAgentChatPaneTarget>,
+    split_separators: Option<Arc<GuiSplitSeparators>>,
+    act_menu: Option<Arc<GuiActMenu>>,
+}
+
+/// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    Title(String),
+    WindowBackground(u32),
+    Clipboard {
+        target: ClipboardTarget,
+        text: String,
+    },
+    Font(SetFont),
+    FontFallback(Vec<String>),
+    ProtocolError(String),
+    QuitResponse(ApplicationQuitResponse),
+    AgentDesktopNotification(AgentDesktopNotification),
+    NeedsYouCount(u16),
+    Shutdown,
+}
+
+/// What a frame leaves: its chrome, and the effects to run once it is published.
+#[derive(Clone, Debug, Default)]
+pub struct Staged {
+    pub chrome: Chrome,
+    pub effects: Vec<Effect>,
+}
+
+impl Chrome {
+    pub fn window(&self, window_id: u16) -> Option<&WindowChrome> {
+        self.windows.get(&window_id)
+    }
+
+    pub fn focus(&self) -> Option<&GuiFocusOwner> {
+        self.focus.as_ref()
+    }
+
+    pub fn cursor_animation(&self) -> Option<bool> {
+        self.cursor_animation
+    }
+
+    /// The BEAM's line spacing multiplier, at least 1.
+    pub fn line_spacing(&self) -> f64 {
+        self.line_spacing
+            .map_or(1.0, |x100| (f64::from(x100) / 100.0).max(1.0))
+    }
+
+    /// The raw line spacing multiplier times 100 (`100` when unset).
+    pub fn line_spacing_x100(&self) -> u16 {
+        self.line_spacing.unwrap_or(100)
+    }
+
+    pub fn status_bar(&self) -> Option<&GuiStatusBar> {
+        self.status_bar.as_deref()
+    }
+
+    /// How many tasks need attention, from `gui_status_bar` `0x14` or a `needs_you` modeline segment.
+    pub fn needs_you_count(&self) -> u16 {
+        self.status_bar
+            .as_deref()
+            .map_or(0, status_bar_needs_you_count)
+    }
+
+    pub fn search_state(&self) -> Option<&GuiSearchState> {
+        self.search_state.as_deref()
+    }
+
+    /// Whether the BEAM last said `kind` is open.
+    pub fn is_open(&self, kind: SurfaceKind) -> bool {
+        self.open.get(&kind).copied().unwrap_or(false)
+    }
+
+    pub fn which_key(&self) -> Option<&WhichKeyPanel> {
+        self.which_key.as_deref()
+    }
+
+    pub fn which_key_panel(&self) -> Option<&GuiWhichKeyPanel> {
+        self.which_key_panel.as_deref()
+    }
+
+    pub fn minibuffer(&self) -> Option<&MinibufferPanel> {
+        self.minibuffer.as_deref()
+    }
+
+    pub fn picker(&self) -> Option<&PickerChrome> {
+        self.picker.as_deref()
+    }
+
+    pub fn picker_preview(&self) -> Option<&[PreviewLine]> {
+        self.picker_preview.as_deref().map(Vec::as_slice)
+    }
+
+    pub fn last_input_seq(&self) -> u32 {
+        self.last_input_seq
+    }
+
+    /// Whether the open picker uses the bottom Switcher drawer presentation (`presentation == 1`).
+    pub fn is_switcher_open(&self) -> bool {
+        self.is_open(SurfaceKind::Picker)
+            && self
+                .picker
+                .as_deref()
+                .is_some_and(|p| p.header.presentation == 1)
+    }
+
+    /// Whether the picker's editable query field owns keyboard input (`gui_focus_owner`: `surface == 8 && responder == 1`), not covered by which-key or act menu.
+    pub fn picker_query_owns_focus(&self) -> bool {
+        self.is_open(SurfaceKind::Picker)
+            && self
+                .focus
+                .as_ref()
+                .is_some_and(|f| f.surface == 8 && f.responder == 1)
+            && !self.is_open(SurfaceKind::WhichKey)
+            && !self.is_open(SurfaceKind::ActMenu)
+    }
+
+    pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
+        self.tasks_drawer.as_deref()
+    }
+
+    pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
+        self.surface_layout.as_deref()
+    }
+
+    pub fn task_review(&self) -> Option<&GuiTaskReview> {
+        self.task_review.as_deref()
+    }
+
+    pub fn agent_queue(&self) -> Option<&GuiAgentQueue> {
+        self.agent_queue.as_deref()
+    }
+
+    pub fn agent_help(&self) -> Option<&GuiAgentHelp> {
+        self.agent_help.as_deref()
+    }
+
+    pub fn subagent_peek(&self) -> Option<&GuiSubagentPeek> {
+        self.subagent_peek.as_deref()
+    }
+
+    pub fn agent_pane_target(&self) -> Option<GuiAgentChatPaneTarget> {
+        self.agent_pane_target.clone()
+    }
+
+    pub fn split_separators(&self) -> Option<&GuiSplitSeparators> {
+        self.split_separators.as_deref()
+    }
+
+    pub fn act_menu(&self) -> Option<&GuiActMenu> {
+        self.act_menu.as_deref()
+    }
+
+    /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
+    pub fn active_subagent_peek_insert_target(&self) -> Option<(u16, &[u8])> {
+        if !self.focus.as_ref().is_some_and(|f| f.surface == 2) {
+            return None;
+        }
+        let pane = self.subagent_peek.as_deref()?.panes.first()?;
+        if pane.flags & 0x03 == 0x03 && pane.window_id != 0 && !pane.token.is_empty() {
+            Some((pane.window_id, pane.token.as_slice()))
+        } else {
+            None
+        }
+    }
+
+    /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
+    pub fn commit_owner(&self) -> CommitOwner {
+        match self.focus.as_ref() {
+            None => CommitOwner::Unknown,
+            Some(focus) if focus.surface == 0 => {
+                let window_id = u16::try_from(focus.window_id).ok();
+                let presentation_id = window_id
+                    .and_then(|id| self.window(id))
+                    .and_then(|w| w.presentation_id);
+                CommitOwner::Document {
+                    window_id,
+                    presentation_id,
+                }
+            }
+            Some(focus) if focus.surface == 16 => {
+                if let Some(menu) = self.act_menu.as_deref()
+                    && menu.visible != 0
+                    && menu.bound_keys != 0
+                {
+                    CommitOwner::ActMenuBound {
+                        offer_id: menu.offer_id,
+                    }
+                } else {
+                    CommitOwner::Other
+                }
+            }
+            Some(_) => {
+                if let Some((window_id, token)) = self.active_subagent_peek_insert_target() {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    token.hash(&mut hasher);
+                    CommitOwner::SubagentPeek {
+                        window_id,
+                        token_hash: hasher.finish(),
+                    }
+                } else {
+                    CommitOwner::Other
+                }
+            }
+        }
+    }
+
+    /// Returns the last placement rect for `surface_id` in the published `gui_surface_layout`.
+    pub fn surface_rect(&self, surface_id: u16) -> Option<Rect> {
+        self.surface_layout
+            .as_deref()?
+            .placements
+            .as_deref()?
+            .iter()
+            .rev()
+            .find(|placement| placement.surface_id == surface_id)
+            .map(|placement| placement.rect.clone())
+    }
+
+    /// The surfaces that are open, in [`SurfaceKind`] order.
+    pub fn open_surfaces(&self) -> impl Iterator<Item = SurfaceKind> + '_ {
+        self.open
+            .iter()
+            .filter_map(|(kind, open)| open.then_some(*kind))
+    }
+
+    /// Bitmask of open surfaces, indexed by [`SurfaceKind::bit`].
+    pub fn open_surfaces_mask(&self) -> u32 {
+        self.open_surfaces()
+            .fold(0u32, |mask, kind| mask | kind.bit())
+    }
+
+    /// The chrome `frame` leaves on top of this one, given `next`, the model the frame leaves, or the reason the frame is rejected.
+    pub fn stage(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        let keyframe = frame.is_keyframe();
+        let previous_needs_you = self.needs_you_count();
+        let mut chrome = if keyframe {
+            Chrome {
+                cursor_animation: self.cursor_animation,
+                line_spacing: self.line_spacing,
+                ..Chrome::default()
+            }
+        } else {
+            self.clone()
+        };
+        if let FrameEnd::Commit(commit) = frame.end {
+            chrome.last_input_seq = commit.input_seq;
+        }
+        let mut effects = Vec::new();
+        let mut gutters_seen = HashSet::new();
+        for command in frame.commands {
+            match command {
+                Command::GuiGutter(gutter) => {
+                    let window_id = gutter.window.as_ref().ok_or(INVALID_ROWS)?.window_id;
+                    if !gutters_seen.insert(window_id) {
+                        return Err(INVALID_ROWS);
+                    }
+                    // A retain is always against the published gutter, never one the same frame staged.
+                    let previous = if keyframe {
+                        None
+                    } else {
+                        self.windows
+                            .get(&window_id)
+                            .and_then(|w| w.gutter.as_deref())
+                    };
+                    let staged = stage_gutter(previous, gutter, next)?;
+                    chrome.windows.entry(window_id).or_default().gutter = Some(Arc::new(staged));
+                }
+                Command::GuiIndentGuides(guides) => {
+                    chrome.windows.entry(guides.window_id).or_default().guides =
+                        Some(Arc::new(guides.clone()));
+                }
+                Command::GuiTextPresentation(presentation) => {
+                    chrome
+                        .windows
+                        .entry(presentation.window_id)
+                        .or_default()
+                        .presentation_id = Some(presentation.presentation_id);
+                }
+                Command::GuiFocusOwner(owner) => chrome.focus = Some(owner.clone()),
+                Command::GuiCursorAnimation(animation) => {
+                    chrome.cursor_animation = Some(animation.enabled)
+                }
+                Command::GuiLineSpacing(spacing) => {
+                    chrome.line_spacing = Some(spacing.spacing_x100)
+                }
+                Command::GuiStatusBar(bar) => {
+                    chrome.status_bar = Some(Arc::new(bar.clone()));
+                }
+                Command::GuiSearchState(search) => {
+                    chrome.search_state = Some(Arc::new(search.clone()));
+                }
+                Command::GuiWhichKey(which_key) => match which_key {
+                    GuiWhichKey::Hidden => {
+                        chrome.open.insert(SurfaceKind::WhichKey, false);
+                        chrome.which_key = None;
+                        chrome.which_key_panel = None;
+                    }
+                    GuiWhichKey::Visible(panel) => {
+                        chrome.open.insert(SurfaceKind::WhichKey, true);
+                        chrome.which_key = Some(Arc::new(panel.clone()));
+                    }
+                },
+                Command::GuiWhichKeyPanel(panel) => {
+                    if panel.visible == 0 {
+                        chrome.open.insert(SurfaceKind::WhichKey, false);
+                        chrome.which_key_panel = None;
+                        chrome.which_key = None;
+                    } else {
+                        chrome.open.insert(SurfaceKind::WhichKey, true);
+                        chrome.which_key_panel = Some(Arc::new(panel.clone()));
+                    }
+                }
+                Command::GuiMinibuffer(minibuffer) => match minibuffer {
+                    GuiMinibuffer::Hidden => {
+                        chrome.open.insert(SurfaceKind::Minibuffer, false);
+                        chrome.minibuffer = None;
+                    }
+                    GuiMinibuffer::Visible(panel) => {
+                        chrome.open.insert(SurfaceKind::Minibuffer, true);
+                        chrome.minibuffer = Some(Arc::new(panel.clone()));
+                    }
+                },
+                Command::GuiPicker(picker) => {
+                    let open = picker.header.as_ref().is_some_and(|h| h.visible != 0);
+                    if !open {
+                        chrome.open.insert(SurfaceKind::Picker, false);
+                        chrome.picker = None;
+                        chrome.picker_preview = None;
+                    } else {
+                        let mut header = picker.header.clone().unwrap_or_default();
+                        let items = picker.items.clone().unwrap_or_default();
+                        if items.is_empty() {
+                            header.selected_index = 0;
+                        } else {
+                            let max_idx = items.len().saturating_sub(1) as u16;
+                            header.selected_index = header.selected_index.min(max_idx);
+                        }
+                        let selected_item_id = items
+                            .get(usize::from(header.selected_index))
+                            .map_or(0, |it| it.activation_id);
+                        let hints = picker
+                            .hints
+                            .clone()
+                            .or_else(|| picker.empty.as_ref().map(|e| e.hints.clone()))
+                            .unwrap_or_default();
+                        chrome.open.insert(SurfaceKind::Picker, true);
+                        chrome.picker = Some(Arc::new(PickerChrome {
+                            header,
+                            query: picker.query.clone().unwrap_or_default(),
+                            items,
+                            mode_prefix: picker
+                                .mode_prefix
+                                .as_ref()
+                                .map_or_else(Vec::new, |m| m.text.clone()),
+                            load_status: picker.load_status.clone().unwrap_or_default(),
+                            empty: picker.empty.clone(),
+                            keys: picker.keys.clone().unwrap_or_default(),
+                            enter_selects: picker
+                                .enter_selection
+                                .as_ref()
+                                .is_some_and(|e| e.selects != 0),
+                            hints,
+                            selected_item_id,
+                        }));
+                    }
+                }
+                Command::GuiPickerSelection(selection) => {
+                    if let Some(current) = chrome.picker.as_deref()
+                        && selection.activation_generation != 0
+                        && selection.activation_generation == current.header.activation_generation
+                        && let Some(idx) = current
+                            .items
+                            .iter()
+                            .position(|item| item.activation_id == selection.selected_item_id)
+                    {
+                        let mut updated = current.clone();
+                        updated.header.selected_index = idx as u16;
+                        updated.selected_item_id = selection.selected_item_id;
+                        chrome.picker = Some(Arc::new(updated));
+                    }
+                }
+                Command::GuiPickerPreview(preview) => match preview {
+                    GuiPickerPreview::Hidden => {
+                        chrome.picker_preview = None;
+                    }
+                    GuiPickerPreview::Visible(lines) => {
+                        chrome.picker_preview = Some(Arc::new(lines.clone()));
+                    }
+                },
+                Command::GuiTasksDrawer(drawer) => {
+                    let open = drawer.visible != 0;
+                    chrome.open.insert(SurfaceKind::TasksDrawer, open);
+                    chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
+                }
+                Command::GuiActMenu(menu) => {
+                    let open = menu.visible != 0;
+                    chrome.open.insert(SurfaceKind::ActMenu, open);
+                    chrome.act_menu = open.then(|| Arc::new(menu.clone()));
+                }
+                Command::GuiSurfaceLayout(layout) => {
+                    chrome.surface_layout = Some(Arc::new(layout.clone()));
+                }
+                Command::GuiAgentQueue(queue) => {
+                    let open = queue.visible != 0;
+                    chrome.open.insert(SurfaceKind::AgentQueue, open);
+                    chrome.agent_queue = open.then(|| Arc::new(queue.clone()));
+                }
+                Command::GuiAgentHelp(help) => match help {
+                    GuiAgentHelp::Hidden => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, false);
+                        chrome.agent_help = None;
+                    }
+                    GuiAgentHelp::Visible(_) => {
+                        chrome.open.insert(SurfaceKind::AgentHelp, true);
+                        chrome.agent_help = Some(Arc::new(help.clone()));
+                    }
+                },
+                Command::GuiSubagentPeek(peek) => {
+                    let open = !peek.panes.is_empty() || !peek.steps.is_empty();
+                    chrome.open.insert(SurfaceKind::SubagentPeek, open);
+                    chrome.subagent_peek = open.then(|| Arc::new(peek.clone()));
+                }
+                Command::GuiTaskReview(review) => {
+                    if review.generation == 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, false);
+                        chrome.task_review = None;
+                    } else if review.replace_nodes != 0 {
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Arc::new(review.clone()));
+                    } else {
+                        let prev = chrome
+                            .task_review
+                            .as_ref()
+                            .filter(|prev| {
+                                prev.window_id == review.window_id
+                                    && prev.generation == review.generation
+                                    && review.nodes.is_empty()
+                            })
+                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let mut merged = review.clone();
+                        merged.nodes = prev.nodes.clone();
+                        merged.replace_nodes = 1;
+                        chrome.open.insert(SurfaceKind::TaskReview, true);
+                        chrome.task_review = Some(Arc::new(merged));
+                    }
+                }
+                Command::GuiWindowContent(content) => {
+                    if let Some(header) = content.header.as_ref() {
+                        apply_window_sections(
+                            chrome.windows.entry(header.window_id).or_default(),
+                            &content.sections,
+                            true,
+                        );
+                    }
+                }
+                Command::GuiWindowViewportDelta(delta) => {
+                    if let Some(header) = delta.header.as_ref() {
+                        apply_window_sections(
+                            chrome.windows.entry(header.window_id).or_default(),
+                            &delta.sections,
+                            false,
+                        );
+                    }
+                }
+                Command::GuiWindowRowsDelta(delta) => {
+                    if let Some(header) = delta.header.as_ref() {
+                        apply_window_sections(
+                            chrome.windows.entry(header.window_id).or_default(),
+                            &delta.sections,
+                            false,
+                        );
+                    }
+                }
+                Command::GuiAgentChat(chat) => {
+                    let mut pane_target = None;
+                    let mut visible = false;
+                    for section in &chat.sections {
+                        match section {
+                            AgentChatSection::Header(h) => visible = h.visible != 0,
+                            AgentChatSection::PaneTarget(target) => {
+                                pane_target = Some(target.clone())
+                            }
+                            _ => {}
+                        }
+                    }
+                    chrome.agent_pane_target = if visible { pane_target } else { None };
+                    if let Some((kind, open)) = SurfaceKind::of(command)
+                        && let Some(open) = open
+                    {
+                        chrome.open.insert(kind, open);
+                    }
+                }
+                Command::GuiSplitSeparators(separators) => {
+                    chrome.split_separators = Some(Arc::new(separators.clone()));
+                }
+                Command::GuiExtensionOverlay(overlay) => {
+                    chrome.extension_overlay_open = !overlay.entries.is_empty();
+                    chrome.open.insert(
+                        SurfaceKind::Extension,
+                        chrome.extension_overlay_open || chrome.extension_panel_open,
+                    );
+                }
+                Command::GuiExtensionPanel(panel) => {
+                    chrome.extension_panel_open = !panel.panels.is_empty();
+                    chrome.open.insert(
+                        SurfaceKind::Extension,
+                        chrome.extension_overlay_open || chrome.extension_panel_open,
+                    );
+                }
+                other => {
+                    if let Some((kind, open)) = SurfaceKind::of(other) {
+                        if let Some(open) = open {
+                            chrome.open.insert(kind, open);
+                        }
+                    } else if let Some(effect) = effect_of(other) {
+                        effects.push(effect);
+                    }
+                }
+            }
+        }
+        // Chrome for a window the model no longer holds goes with it.
+        chrome
+            .windows
+            .retain(|window_id, _| next.window(*window_id).is_some());
+        let next_needs_you = chrome.needs_you_count();
+        if next_needs_you != previous_needs_you {
+            effects.push(Effect::NeedsYouCount(next_needs_you));
+        }
+        Ok(Staged { chrome, effects })
+    }
+}
+
+/// The effect of a command that is not frame state, or `None` for one that is.
+pub fn effect_of(command: &Command) -> Option<Effect> {
+    let effect = match command {
+        Command::SetTitle(title) => Effect::Title(checked_text(&title.title).into_owned()),
+        Command::SetWindowBg(bg) => Effect::WindowBackground(
+            (u32::from(bg.r) << 16) | (u32::from(bg.g) << 8) | u32::from(bg.b),
+        ),
+        Command::ClipboardWrite(write) => Effect::Clipboard {
+            target: write.target,
+            text: checked_text(&write.text).into_owned(),
+        },
+        Command::SetFont(font) => Effect::Font(font.clone()),
+        Command::SetFontFallback(fallback) => Effect::FontFallback(
+            fallback
+                .families
+                .iter()
+                .map(|f| checked_text(f).into_owned())
+                .filter(|f| !f.is_empty())
+                .collect(),
+        ),
+        Command::ProtocolError(error) => {
+            Effect::ProtocolError(checked_text(&error.message).into_owned())
+        }
+        Command::ApplicationQuitResponse(response) => Effect::QuitResponse(response.clone()),
+        Command::AgentDesktopNotification(notification) => {
+            Effect::AgentDesktopNotification(notification.clone())
+        }
+        Command::RendererShutdown(_) => Effect::Shutdown,
+        _ => return None,
+    };
+    Some(effect)
+}
+
+/// Extracts the needs-you count from `gui_status_bar`: prefers section `0x14`, falling back to a `needs_you` modeline segment.
+pub fn status_bar_needs_you_count(bar: &GuiStatusBar) -> u16 {
+    if let Some(ny) = bar.needs_you {
+        return ny.needs_you_count;
+    }
+    let Some(modeline) = &bar.modeline else {
+        return 0;
+    };
+    let segment = modeline
+        .left_segments
+        .iter()
+        .chain(modeline.right_segments.iter())
+        .find(|seg| seg.name == b"needs_you");
+    let Some(seg) = segment else {
+        return 0;
+    };
+    parse_segment_count(&seg.compact)
+        .or_else(|| parse_segment_count(&seg.text))
+        .unwrap_or(1)
+}
+
+fn parse_segment_count(bytes: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let digits: String = text
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())?
+        .to_string();
+    digits.parse::<u16>().ok()
+}
+
+/// The gutter one `gui_gutter` leaves, checked against `previous`, the window's published gutter (`None` on a keyframe), and `next`, the model the frame leaves.
+fn stage_gutter(
+    previous: Option<&Gutter>,
+    gutter: &GuiGutter,
+    next: &Committed,
+) -> Result<Gutter, FrameRejectionReason> {
+    let window = gutter.window.clone().ok_or(INVALID_ROWS)?;
+    let (layout, cursor_line, number_style) = match &gutter.config {
+        Some(config) => (
+            GutterLayout {
+                line_number_width: u16::from(config.line_number_width),
+                sign_col_width: u16::from(config.sign_col_width),
+            },
+            Some(config.cursor_line),
+            LineNumberStyle::from_wire(config.line_number_style),
+        ),
+        None => (GutterLayout::default(), None, LineNumberStyle::Hybrid),
+    };
+    let (entries, resident) = match &gutter.resident {
+        None => {
+            if gutter.resident_overrides.is_some() {
+                return Err(INVALID_ROWS);
+            }
+            let mut entries = HashMap::new();
+            for entry in gutter.entries.iter().flatten() {
+                entries
+                    .entry(entry.buf_line)
+                    .or_insert_with(|| entry.clone());
+            }
+            (Arc::new(entries), None)
+        }
+        Some(resident) => {
+            if gutter.entries.is_some() {
+                return Err(INVALID_ROWS);
+            }
+            // A resident gutter follows the final staged resident store of its window: same epoch, same source-line count.
+            let staged = next.window(window.window_id).ok_or(INVALID_ROWS)?;
+            if staged.mode() == minga_model::pure::rows::StoreMode::Windowed
+                || staged.content_epoch() != resident.content_epoch
+                || staged.store().line_total() != u64::from(resident.line_count)
+            {
+                return Err(INVALID_ROWS);
+            }
+            let identity = (resident.content_epoch, resident.line_count);
+            let entries = if resident.retain_overrides == 1 {
+                if gutter.resident_overrides.is_some() {
+                    return Err(INVALID_ROWS);
+                }
+                match previous {
+                    Some(prior) if prior.resident == Some(identity) => Arc::clone(&prior.entries),
+                    _ => return Err(INVALID_ROWS),
+                }
+            } else {
+                let overrides = gutter.resident_overrides.as_ref().ok_or(INVALID_ROWS)?;
+                let mut entries = HashMap::with_capacity(overrides.len());
+                for entry in overrides {
+                    if entry.buf_line >= resident.line_count
+                        || entries.insert(entry.buf_line, entry.clone()).is_some()
+                    {
+                        return Err(INVALID_ROWS);
+                    }
+                }
+                Arc::new(entries)
+            };
+            (entries, Some(identity))
+        }
+    };
+    let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
+        .map_err(|_| INVALID_ROWS)?
+        .map(Arc::new);
+    let overview_revision = match &gutter.diagnostic_overview {
+        None => None,
+        Some(overview) if overview.retain == 1 => {
+            if gutter.diagnostic_overview_marks.is_some()
+                || previous.and_then(|p| p.overview_revision) != Some(overview.revision)
+            {
+                return Err(INVALID_ROWS);
+            }
+            Some(overview.revision)
+        }
+        Some(overview) => {
+            if overview.revision == 0 || gutter.diagnostic_overview_marks.is_none() {
+                return Err(INVALID_ROWS);
+            }
+            Some(overview.revision)
+        }
+    };
+    Ok(Gutter {
+        window,
+        layout,
+        cursor_line,
+        number_style,
+        entries,
+        resident,
+        authorship,
+        overview_revision,
+    })
+}
+
+#[cfg(test)]
+mod tests;
+
+fn is_empty_file_identity(identity: &PaneFileIdentity) -> bool {
+    identity.flags == 0
+        && identity.basename.is_empty()
+        && identity.directory.is_empty()
+        && identity.qualifier.is_empty()
+}
+
+fn is_empty_file_icon(icon: &PaneFileIcon) -> bool {
+    icon.icon.is_empty() && icon.color == 0
+}
+
+fn is_empty_review_source(source: &PaneReviewSource) -> bool {
+    source.ordinal == 0 && source.total == 0 && source.path.is_empty()
+}
+
+fn apply_window_sections(
+    window: &mut WindowChrome,
+    sections: &WindowSections,
+    is_full_content: bool,
+) {
+    if is_full_content {
+        window.file_identity = sections
+            .file_identity
+            .as_ref()
+            .and_then(|s| (!is_empty_file_identity(&s.identity)).then(|| s.identity.clone()));
+        window.file_icon = sections
+            .file_icon
+            .as_ref()
+            .and_then(|s| (!is_empty_file_icon(&s.icon)).then(|| s.icon.clone()));
+        window.review_source = sections
+            .review_source
+            .as_ref()
+            .and_then(|s| (!is_empty_review_source(&s.source)).then(|| s.source.clone()));
+        window.accessibility_generation =
+            sections.accessibility.as_ref().map_or(0, |a| a.generation);
+    } else {
+        if let Some(s) = sections.file_identity.as_ref() {
+            window.file_identity =
+                (!is_empty_file_identity(&s.identity)).then(|| s.identity.clone());
+        }
+        if let Some(s) = sections.file_icon.as_ref() {
+            window.file_icon = (!is_empty_file_icon(&s.icon)).then(|| s.icon.clone());
+        }
+        if let Some(s) = sections.review_source.as_ref() {
+            window.review_source = (!is_empty_review_source(&s.source)).then(|| s.source.clone());
+        }
+        if let Some(a) = sections.accessibility.as_ref() {
+            window.accessibility_generation = a.generation;
+        }
+    }
+}
