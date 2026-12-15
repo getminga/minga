@@ -20,6 +20,11 @@ System.put_env("GIT_CONFIG_COUNT", "1")
 System.put_env("GIT_CONFIG_KEY_0", "init.defaultBranch")
 System.put_env("GIT_CONFIG_VALUE_0", "main")
 
+# Keep TERM-to-KILL grace short in tests so TERM-resistant shell cancellation tests do not wait a full second each.
+if is_nil(System.get_env("MINGA_SHELL_KILL_GRACE_MS")) do
+  System.put_env("MINGA_SHELL_KILL_GRACE_MS", "50")
+end
+
 # Keep direct test invocations hermetic if config/test.exs was not loaded first.
 unless System.get_env("XDG_CONFIG_HOME") do
   Config.Reader.read!(Path.expand("../config/test.exs", __DIR__))

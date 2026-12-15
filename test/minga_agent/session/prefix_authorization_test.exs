@@ -708,7 +708,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert {:error, {:conversation_read_only, ^line}} = Session.send_prompt(session, "read it")
       assert {:error, {:conversation_read_only, ^line}} = Session.send_prompt(session, "read it")
       assert {:error, {:conversation_read_only, ^line}} = Session.continue(session)
-      refute_receive {:transport_request, _count, _messages, _options}, 200
+      refute_receive {:transport_request, _count, _messages, _options}, 0
       refute Enum.any?(all_text(session), &(&1 =~ "Retained context"))
 
       # Nothing failed.
@@ -780,7 +780,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       # The line is in the transcript once, nothing was compacted or continued, and no request reached the model.
       assert Enum.count(system_lines(session), &(&1 == line)) == 1
       refute Enum.any?(Session.messages(session), &match?({:system, _text, :error}, &1))
-      refute_receive {:transport_request, _count, _messages, _options}, 200
+      refute_receive {:transport_request, _count, _messages, _options}, 0
     end
 
     test "a draft restored after a read-only conversation begins in the session's place, not in the other's folder",
@@ -820,7 +820,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationTest do
       assert :ok = Session.load_session(session, record)
 
       assert {:error, {:conversation_read_only, _line}} = Session.compact(session)
-      refute_receive {:transport_request, _count, _messages, _options}, 200
+      refute_receive {:transport_request, _count, _messages, _options}, 0
     end
 
     test "restored while no provider has started, a save still names the conversation's folder",

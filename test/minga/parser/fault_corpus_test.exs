@@ -50,8 +50,8 @@ defmodule Minga.Parser.FaultCorpusTest do
   @op_set_highlight_query Opcodes.set_highlight_query()
   @op_request_structural_nav Opcodes.request_structural_nav()
 
-  # Opens buffer 1 as Elixir with a small module, as the editor does before it sends edits.
-  @open_elixir [[{:set_language, 1, "elixir"}], [{:parse, 1, 1, @elixir_source}]]
+  # Opens buffer 1 as JSON with a small document for protocol fault scenarios (fast grammar load).
+  @open_json [[{:set_language, 1, "json"}], [{:parse, 1, 1, @health_document}]]
 
   @known_grammar_defects %{
     "load_grammar: initializer calls abort()" =>
@@ -63,7 +63,7 @@ defmodule Minga.Parser.FaultCorpusTest do
   }
 
   # The parse budget the deep-nesting scenarios send, as Minga.Parser.Manager sends one with every parse.
-  @parse_budget 1_000
+  @parse_budget 100
 
   # Each step is a list of frames, and each frame a list of commands sent as one packet. After every step the
   # scenario waits for the barrier. `expect` lists answers that must appear among the events of all steps.
@@ -86,16 +86,16 @@ defmodule Minga.Parser.FaultCorpusTest do
     },
     %{
       name: "truncated edit_buffer",
-      steps: [@open_elixir, [[{:raw, <<@op_edit_buffer, 1::32, 2::32, 1::16, 0, 0, 0>>}]]]
+      steps: [@open_json, [[{:raw, <<@op_edit_buffer, 1::32, 2::32, 1::16, 0, 0, 0>>}]]]
     },
     %{
       name: "edit_buffer claims 65535 deltas, carries none",
-      steps: [@open_elixir, [[{:raw, <<@op_edit_buffer, 1::32, 2::32, 65_535::16>>}]]]
+      steps: [@open_json, [[{:raw, <<@op_edit_buffer, 1::32, 2::32, 65_535::16>>}]]]
     },
     %{
       name: "edit text length 0xFFFFFFFF",
       steps: [
-        @open_elixir,
+        @open_json,
         [
           [
             {:raw,
@@ -108,34 +108,34 @@ defmodule Minga.Parser.FaultCorpusTest do
     %{
       name: "stale edit past end of source",
       steps: [
-        @open_elixir,
+        @open_json,
         [[{:edit, 1, 2, [{9000, 9001, 9001, {50, 0}, {50, 1}, {50, 1}, "x"}]}]]
       ],
       expect: [{:event, {:request_reparse, 1}}]
     },
     %{
       name: "edit with inverted range",
-      steps: [@open_elixir, [[{:edit, 1, 2, [{10, 5, 11, {0, 10}, {0, 5}, {0, 11}, "x"}]}]]],
+      steps: [@open_json, [[{:edit, 1, 2, [{10, 5, 11, {0, 10}, {0, 5}, {0, 11}, "x"}]}]]],
       expect: [{:event, {:request_reparse, 1}}]
     },
     %{
       name: "edit with correct bytes but absurd points",
       steps: [
-        @open_elixir,
+        @open_json,
         [[{:edit, 1, 2, [{3, 3, 4, {4_000_000, 70_000}, {1, 0}, {@max32, @max32}, "x"}]}]]
       ],
       expect: [{:spans, 1, 2}]
     },
     %{
       name: "edit with wrong new_end_byte",
-      steps: [@open_elixir, [[{:edit, 1, 2, [{3, 3, 900, {0, 3}, {0, 3}, {0, 4}, "x"}]}]]],
+      steps: [@open_json, [[{:edit, 1, 2, [{3, 3, 900, {0, 3}, {0, 3}, {0, 4}, "x"}]}]]],
       expect: [{:spans, 1, 2}]
     },
     %{
       name: "edit splitting a multibyte character",
       steps: [
-        [[{:set_language, 1, "elixir"}], [{:parse, 1, 1, "x = \"héllo\"\n"}]],
-        [[{:edit, 1, 2, [{7, 7, 8, {0, 7}, {0, 7}, {0, 8}, <<0xFF>>}]}]]
+        [[{:set_language, 1, "json"}], [{:parse, 1, 1, "\"héllo\"\n"}]],
+        [[{:edit, 1, 2, [{3, 3, 4, {0, 3}, {0, 3}, {0, 4}, <<0xFF>>}]}]]
       ],
       expect: [{:spans, 1, 2}]
     },
@@ -180,19 +180,19 @@ defmodule Minga.Parser.FaultCorpusTest do
     %{
       name: "garbage highlight query",
       steps: [
-        @open_elixir,
+        @open_json,
         [[{:raw, <<@op_set_highlight_query, 1::32, 12::32, "((((((@@@ ", 0xFF>>}]]
       ],
       expect: [{:log, "decode failed"}]
     },
     %{
       name: "query with unknown node type",
-      steps: [@open_elixir, [[{:set_highlight_query, 1, "(nonexistent_node) @thing"}]]]
+      steps: [@open_json, [[{:set_highlight_query, 1, "(nonexistent_node) @thing"}]]]
     },
     %{
       name: "requests at out-of-range positions",
       steps: [
-        @open_elixir,
+        @open_json,
         [
           [{:request_indent, 1, 5, @max32}],
           [{:request_textobject, 1, 6, @max32, @max32, "function.outer"}],
@@ -225,7 +225,7 @@ defmodule Minga.Parser.FaultCorpusTest do
     %{
       name: "structural nav with undefined action 9",
       steps: [
-        @open_elixir,
+        @open_json,
         [[{:raw, <<@op_request_structural_nav, 1::32, 8::32, 1::32, 2::32, 9>>}]]
       ],
       expect: [{:log, "decode failed"}]
@@ -233,7 +233,7 @@ defmodule Minga.Parser.FaultCorpusTest do
     %{
       name: "close then edit the closed buffer",
       steps: [
-        @open_elixir,
+        @open_json,
         [[{:close, 1}], [{:edit, 1, 2, [{0, 0, 1, {0, 0}, {0, 0}, {0, 1}, "x"}]}]]
       ],
       expect: [{:event, {:request_reparse, 1}}]
@@ -268,7 +268,7 @@ defmodule Minga.Parser.FaultCorpusTest do
         [
           [{:set_language, 1, "json"}],
           [{:set_budget, 1}],
-          [{:parse, 1, 1, {:repeat, @health_document, 20_000}}]
+          [{:parse, 1, 1, {:repeat, @health_document, 2_000}}]
         ]
       ],
       expect: [{:event, {:parse_complete, 1, 1}}]

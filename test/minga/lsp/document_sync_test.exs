@@ -28,37 +28,70 @@ defmodule Minga.LSP.DocumentSyncTest do
   @filetype :document_sync_mock
   @root_marker "document-sync-root"
 
-  # Each test owns its LSP supervisor, diagnostics store, event bus, options and SyncServer.
-  setup context do
+  setup_all do
     dir = Minga.Test.TempDir.create!()
+    File.write!(Path.join(dir, @root_marker), "")
+    id = System.unique_integer([:positive])
+
+    clients =
+      for sync_kind <- [:incremental, :full], into: %{} do
+        events = :"document_sync_shared_events_#{sync_kind}_#{id}"
+        start_supervised!(Events.child_spec(name: events), id: {:shared_events, sync_kind})
+
+        diag_pid =
+          start_supervised!(
+            {Diagnostics, name: :"document_sync_diag_#{sync_kind}_#{id}"},
+            id: {:shared_diag, sync_kind}
+          )
+
+        lsp_supervisor = :"document_sync_lsp_#{sync_kind}_#{id}"
+
+        start_supervised!(
+          {LSPSupervisor, name: lsp_supervisor},
+          id: {:shared_lsp_sup, sync_kind}
+        )
+
+        server_config = MockLSPServer.server_config(incremental_sync: sync_kind == :incremental)
+        config = %{server_config | root_markers: [@root_marker]}
+        root = RootDetector.find_root(Path.join(dir, "probe.txt"), config.root_markers)
+
+        Events.subscribe(:lsp_status_changed, events)
+
+        {:ok, client} =
+          LSPSupervisor.ensure_client(lsp_supervisor, config, root,
+            diagnostics: diag_pid,
+            events_registry: events
+          )
+
+        assert_receive {:minga_event, :lsp_status_changed,
+                        %Events.LspStatusEvent{status: :ready}}
+
+        assert Client.sync_kind(client) == sync_kind
+        assert Client.encoding(client) == :utf8
+
+        {sync_kind,
+         %{client: client, lsp_supervisor: lsp_supervisor, config: config, client_events: events}}
+      end
+
+    %{dir: dir, shared_clients: clients}
+  end
+
+  # Each test owns its event bus, options and SyncServer, sharing the MockLSPServer per sync_kind.
+  setup context do
     id = System.unique_integer([:positive])
     events = :"document_sync_events_#{id}"
     start_supervised!(Events.child_spec(name: events))
     options = start_supervised!({Options, name: nil, events_registry: events}, id: :options)
     {:ok, true} = Options.set(options, :lsp_auto_start, true)
-    diagnostics = start_supervised!({Diagnostics, name: :"document_sync_diag_#{id}"})
-    lsp_supervisor = :"document_sync_lsp_#{id}"
-    start_supervised!({LSPSupervisor, name: lsp_supervisor})
 
-    File.write!(Path.join(dir, @root_marker), "")
     sync_kind = Map.get(context, :sync_kind, :incremental)
-    server_config = MockLSPServer.server_config(incremental_sync: sync_kind == :incremental)
-    config = %{server_config | root_markers: [@root_marker]}
 
-    root = RootDetector.find_root(Path.join(dir, "probe.txt"), config.root_markers)
-
-    Events.subscribe(:lsp_status_changed, events)
-
-    {:ok, client} =
-      LSPSupervisor.ensure_client(lsp_supervisor, config, root,
-        diagnostics: diagnostics,
-        events_registry: events
-      )
-
-    assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
-
-    assert Client.sync_kind(client) == sync_kind
-    assert Client.encoding(client) == :utf8
+    %{
+      client: client,
+      lsp_supervisor: lsp_supervisor,
+      config: config,
+      client_events: client_events
+    } = context.shared_clients[sync_kind]
 
     sync = %{
       name: :"document_sync_server_#{id}",
@@ -70,7 +103,7 @@ defmodule Minga.LSP.DocumentSyncTest do
     }
 
     start_sync_server(sync)
-    %{sync: sync, client: client, dir: dir}
+    %{sync: sync, client: client, client_events: client_events, dir: context.dir}
   end
 
   for sync_kind <- [:incremental, :full] do
@@ -309,7 +342,7 @@ defmodule Minga.LSP.DocumentSyncTest do
 
     test "the open and each flushed change publish the text the server holds, for a registered client",
          ctx do
-      Events.subscribe(:lsp_document_synced, ctx.sync.events)
+      Events.subscribe(:lsp_document_synced, ctx.client_events)
       doc = open_document(ctx, "base\n")
       client = ctx.client
       buffer = doc.buffer

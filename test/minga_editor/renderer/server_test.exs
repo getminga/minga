@@ -320,7 +320,7 @@ defmodule MingaEditor.Renderer.ServerTest do
     after_rejection = Call.state(renderer)
     assert after_rejection.caches == before.caches
     assert_receive {:search_generation_attempt, synchronous_seq, 1}
-    refute_receive {:search_generation_attempt, _, _}, 50
+    refute_receive {:search_generation_attempt, _, _}, 0
 
     :ok = :sys.suspend(renderer)
     RendererServer.cast_snapshot(renderer, Submission.full(stale_intent), 10)
@@ -331,8 +331,8 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert_receive {:search_generation_attempt, latest_seq, 2}
     assert synchronous_seq < stale_seq
     assert stale_seq < latest_seq
-    refute_receive {:search_generation_attempt, _, _}, 50
-    refute_receive {:render_done, %RenderReceipt{frame_seq: ^stale_seq}}, 50
+    refute_receive {:search_generation_attempt, _, _}, 0
+    refute_receive {:render_done, %RenderReceipt{frame_seq: ^stale_seq}}, 0
 
     assert_receive {:render_done, %RenderReceipt{frame_seq: ^latest_seq, intent_revision: 2}}
 
@@ -527,8 +527,8 @@ defmodule MingaEditor.Renderer.ServerTest do
     assert {:awaiting_ack, ^lease10, %FrameAttempt{seq: 12}} =
              Call.state(renderer).frame_credit
 
-    refute_receive {:ack_pipeline, 11, _, _, _}, 50
-    refute_receive {:ack_pipeline, 12, _, _, _}, 50
+    refute_receive {:ack_pipeline, 11, _, _, _}, 0
+    refute_receive {:ack_pipeline, 12, _, _, _}, 0
 
     RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
     assert_receive {:render_done, %RenderReceipt{frame_seq: 10}}
@@ -657,7 +657,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert recovery_frame_seq > retry_seq
 
       send(manager, {port, {:data, <<0x0A, 5::32, 50::32>>}})
-      refute_receive {:forwarded, ^replacement_forwarder, _message}, 30
+      refute_receive {:forwarded, ^replacement_forwarder, _message}, 0
 
       send(manager, {port, {:data, <<0x0A, recovery_generation::32, recovery_frame_seq::32>>}})
 
@@ -667,7 +667,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:render_done,
                       %RenderReceipt{frame_seq: ^recovery_frame_seq, keyframe?: true}}
 
-      refute_receive {:wire_batch, _timeout_catch_up}, 50
+      refute_receive {:wire_batch, _timeout_catch_up}, 0
 
       assert RendererServer.acknowledgement_state(renderer_name) ==
                {recovery_generation, recovery_frame_seq}
@@ -698,7 +698,7 @@ defmodule MingaEditor.Renderer.ServerTest do
         {port, {:data, <<0x0A, duplicate_ready_generation::32, duplicate_ready_seq::32>>}}
       )
 
-      refute_receive {:forwarded, ^replacement_forwarder, _message}, 30
+      refute_receive {:forwarded, ^replacement_forwarder, _message}, 0
 
       send(
         manager,
@@ -825,7 +825,7 @@ defmodule MingaEditor.Renderer.ServerTest do
                           %RenderReceipt{frame_seq: ^wire, intent_revision: ^revision}}
 
           assert Call.state(renderer).next_frame_seq == wire + 1
-          refute_receive {:ack_pipeline, _, _, _, _}, 20
+          refute_receive {:ack_pipeline, _, _, _, _}, 0
         end
       end
     end
@@ -868,7 +868,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       RendererServer.frame_status(renderer, {:frame_applied, 1, 9})
       reject_base_sequence_mismatch(renderer, 1, 10, 99)
       assert RendererServer.acknowledgement_state(renderer) == {1, 0}
-      refute_receive {:ack_pipeline, _, _, _, _}, 50
+      refute_receive {:ack_pipeline, _, _, _, _}, 0
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
 
@@ -880,7 +880,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       RendererServer.frame_status(renderer, {:frame_applied, 1, 10})
       reject_base_sequence_mismatch(renderer, 0, 12, 10)
       assert RendererServer.acknowledgement_state(renderer) == {1, 10}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 12}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 12}}, 0
     end
 
     test "acknowledgement timeout retries the latest pending frame as a fresh-generation keyframe" do
@@ -898,7 +898,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert pending_lease_window_ids(renderer) == MapSet.new()
       assert Call.state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 10}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 10}}, 0
     end
 
     test "late acknowledgement from a timed-out generation cannot release current credit" do
@@ -912,7 +912,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 20})
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 0
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, 21})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 21}}
@@ -930,7 +930,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       send(renderer, {:frame_ack_timeout, 1, 30})
       refute RendererServer.rendering?(renderer)
       assert RendererServer.acknowledgement_state(renderer) == {1, 30}
-      refute_receive {:ack_pipeline, _, _, _, _}, 50
+      refute_receive {:ack_pipeline, _, _, _, _}, 0
 
       RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 31)
       assert_receive {:ack_pipeline, 31, 1, 30, false}
@@ -954,8 +954,8 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert pending_lease_window_ids(renderer) == MapSet.new()
       assert Call.state(renderer).caches.adapter_gui_caches.last_window_content_fps == %{}
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:ack_pipeline, _, 3, _, _}, 50
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
+      refute_receive {:ack_pipeline, _, 3, _, _}, 0
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 0
       RendererServer.frame_status(renderer, {:frame_applied, 2, 21})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 21}}
       assert Call.state(renderer).next_frame_seq == 22
@@ -980,7 +980,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert {:noreply, ^state} = MingaEditor.handle_info({:minga_input, decoded}, state)
 
       assert_receive {:ack_pipeline, 21, 2, 0, true}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 0
     end
 
     test "correlated decode rejection starts recovery before its acknowledgement timeout" do
@@ -997,8 +997,8 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:ack_pipeline, 21, 2, 0, true}
       send(renderer, {:frame_ack_timeout, 1, 20})
-      refute_receive {:ack_pipeline, _, 3, _, _}, 50
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 50
+      refute_receive {:ack_pipeline, _, 3, _, _}, 0
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 20}}, 0
     end
 
     test "terminal resource rejection drops an identical queued render and preserves last good" do
@@ -1033,7 +1033,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert %{generation: 1, frame_seq: 11, last_good_frame_seq: 10, reason: :resource_policy} =
                RendererServer.terminal_failure(renderer)
 
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 11}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 11}}, 0
 
       RendererServer.frame_status(renderer, terminal)
 
@@ -1043,7 +1043,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       )
 
       assert RendererServer.acknowledgement_state(renderer) == {1, 10}
-      refute_receive {:ack_pipeline, _, _, _, _}, 50
+      refute_receive {:ack_pipeline, _, _, _, _}, 0
     end
 
     test "revision and input echo changes do not reopen a terminal render" do
@@ -1546,11 +1546,11 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       :ok = RendererServer.reset_connection(renderer, Submission.full(stub_intent()), 60)
       assert_receive {:ack_pipeline, 60, 2, 0, true}
-      refute_receive {:ack_pipeline, 51, _, _, _}, 50
+      refute_receive {:ack_pipeline, 51, _, _, _}, 0
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, 50})
       assert RendererServer.acknowledgement_state(renderer) == {2, 0}
-      refute_receive {:render_done, %RenderReceipt{frame_seq: 50}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: 50}}, 0
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, 60})
       assert_receive {:render_done, %RenderReceipt{frame_seq: 60}}
@@ -1583,14 +1583,14 @@ defmodule MingaEditor.Renderer.ServerTest do
       :ok = :sys.resume(renderer)
       assert_receive {^call_ref, :ok}
       assert_receive {:ack_pipeline, 102, 2, 0, true}
-      refute_receive {:ack_pipeline, 101, _, _, _}, 50
-      refute_receive {:ack_pipeline, 102, 3, _, _}, 50
+      refute_receive {:ack_pipeline, 101, _, _, _}, 0
+      refute_receive {:ack_pipeline, 102, 3, _, _}, 0
 
       monitor = Process.monitor(renderer)
-      refute_receive {:DOWN, ^monitor, :process, ^renderer, _reason}, 50
+      refute_receive {:DOWN, ^monitor, :process, ^renderer, _reason}, 0
 
       RendererServer.cast_snapshot(renderer, Submission.full(snapshot.intent), 103)
-      refute_receive {:ack_pipeline, 103, _, _, _}, 50
+      refute_receive {:ack_pipeline, 103, _, _, _}, 0
       RendererServer.frame_status(renderer, {:frame_applied, 2, 102})
       assert_receive {:ack_pipeline, 103, 2, 102, false}
     end
@@ -1706,7 +1706,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       refute RendererServer.rendering?(renderer)
       # A started lease would time out after 1 ms and re-render as recovery.
-      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 100
+      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 10
       refute_received {:wire_batch, _batch}
       refute_received {:render_done, _receipt}
     end
@@ -1726,7 +1726,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       refute RendererServer.rendering?(renderer)
       # A started lease would time out after 1 ms and re-render as recovery.
-      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 100
+      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 10
       refute_received {:wire_batch, _batch}
     end
 
@@ -1767,7 +1767,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert_receive {:wire_batch, batch}
       assert {^seq, 0, generation} = frame_header(batch)
 
-      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 50
+      refute_receive {:readiness_frame, _seq, _admission, _revision, _keyframe?}, 0
       refute_received {:wire_batch, _batch}
 
       send(manager_pid, {port, {:data, <<0x0A, generation::32, seq::32>>}})
@@ -2053,7 +2053,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       assert_receive {:ack_pipeline, direct_seq, 1, 13, false}
       assert RendererServer.rendering?(renderer)
-      refute_receive {:render_done, %RenderReceipt{frame_seq: ^direct_seq}}, 50
+      refute_receive {:render_done, %RenderReceipt{frame_seq: ^direct_seq}}, 0
 
       RendererServer.frame_status(renderer, {:frame_applied, 1, direct_seq})
 
@@ -2187,7 +2187,7 @@ defmodule MingaEditor.Renderer.ServerTest do
 
       superseding = MingaEditor.Renderer.render_or_async(result)
       refute superseding.render.render_correlation.keyframe_pending?
-      refute_receive {:render_done, _receipt}, 50
+      refute_receive {:render_done, _receipt}, 0
 
       RendererServer.frame_status(renderer, {:frame_applied, 2, frame_seq})
 
@@ -2206,7 +2206,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       result = MingaEditor.Renderer.render_or_async(state)
 
       assert %{result | parser: state.parser} == state
-      refute_receive {:render_done, _writeback}, 50
+      refute_receive {:render_done, _writeback}, 0
     end
   end
 

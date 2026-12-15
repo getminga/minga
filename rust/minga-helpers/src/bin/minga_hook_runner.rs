@@ -263,7 +263,7 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
                 ControlRequest::None => {}
                 ControlRequest::Cancel => {
                     sys::kill_process_group(pid, libc::SIGTERM);
-                    sys::sleep_ms(SHELL_KILL_GRACE_MS)?;
+                    wait_for_exit_or_grace(pid, shell_kill_grace_ms())?;
                     sys::kill_process_group(pid, libc::SIGKILL);
                     break;
                 }
@@ -293,6 +293,36 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
     sys::kill_process_group(pid, libc::SIGKILL);
     let (_, status) = sys::waitpid_blocking(pid)?;
     Ok(status.shell_exit_code())
+}
+
+fn shell_kill_grace_ms() -> i32 {
+    parse_shell_kill_grace_ms(std::env::var("MINGA_SHELL_KILL_GRACE_MS").ok().as_deref())
+}
+
+fn parse_shell_kill_grace_ms(raw: Option<&str>) -> i32 {
+    match raw.and_then(|value| value.trim().parse::<i32>().ok()) {
+        Some(ms) if (0..=60_000).contains(&ms) => ms,
+        _ => SHELL_KILL_GRACE_MS,
+    }
+}
+
+fn wait_for_exit_or_grace(pid: libc::pid_t, grace_ms: i32) -> io::Result<()> {
+    if grace_ms <= 0 {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_millis(grace_ms as u64);
+    loop {
+        if sys::waitid_pid(pid, libc::WEXITED | libc::WNOWAIT | libc::WNOHANG)?.is_some() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(());
+        }
+        let remaining_ms = deadline.saturating_duration_since(now).as_millis();
+        let step_ms = remaining_ms.clamp(1, 10) as i32;
+        sys::sleep_ms(step_ms)?;
+    }
 }
 
 fn read_shell_control(
@@ -642,5 +672,18 @@ mod tests {
         let mut out = String::new();
         push_json_bytes(&mut out, b"hello \"world\"\n");
         assert_eq!(out, "\"hello \\\"world\\\"\\n\"");
+    }
+
+    #[test]
+    fn parse_shell_kill_grace_ms_uses_override_or_default() {
+        assert_eq!(parse_shell_kill_grace_ms(None), SHELL_KILL_GRACE_MS);
+        assert_eq!(parse_shell_kill_grace_ms(Some("50")), 50);
+        assert_eq!(parse_shell_kill_grace_ms(Some("0")), 0);
+        assert_eq!(parse_shell_kill_grace_ms(Some("-1")), SHELL_KILL_GRACE_MS);
+        assert_eq!(
+            parse_shell_kill_grace_ms(Some("999999")),
+            SHELL_KILL_GRACE_MS
+        );
+        assert_eq!(parse_shell_kill_grace_ms(Some("abc")), SHELL_KILL_GRACE_MS);
     }
 }
