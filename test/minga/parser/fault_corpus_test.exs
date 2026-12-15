@@ -142,7 +142,7 @@ defmodule Minga.Parser.FaultCorpusTest do
     %{
       name: "edit on a buffer that never existed",
       steps: [[[{:edit, 4242, 1, [{0, 0, 1, {0, 0}, {0, 0}, {0, 1}, "x"}]}]]],
-      expect: [{:log, "activation failed for buffer 4242"}]
+      expect: [{:event, {:request_reparse, 4242}}]
     },
     %{
       name: "invalid UTF-8 source",
@@ -216,7 +216,11 @@ defmodule Minga.Parser.FaultCorpusTest do
           [{:request_structural_nav, 555, 8, 0, 0, 0}]
         ]
       ],
-      expect: [{:event, {:match_item_result, 7, nil}}, {:event, {:node_info, 8, nil}}]
+      expect: [
+        {:event, {:indent_unavailable, 5}},
+        {:event, {:match_item_result, 7, nil}},
+        {:event, {:node_info, 8, nil}}
+      ]
     },
     %{
       name: "structural nav with undefined action 9",
@@ -232,7 +236,7 @@ defmodule Minga.Parser.FaultCorpusTest do
         @open_elixir,
         [[{:close, 1}], [{:edit, 1, 2, [{0, 0, 1, {0, 0}, {0, 0}, {0, 1}, "x"}]}]]
       ],
-      expect: [{:log, "activation failed for buffer 1"}]
+      expect: [{:event, {:request_reparse, 1}}]
     },
     %{
       name: "500k nested JSON arrays",

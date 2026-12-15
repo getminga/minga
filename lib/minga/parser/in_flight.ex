@@ -4,7 +4,7 @@ defmodule Minga.Parser.InFlight do
 
   Every write to the parser is one unit: the unit's command frame followed by a barrier frame of its own. The barrier is a `query_language_at` for a buffer ID that is never registered, which the parser always answers, after every earlier command, with a `language_at_response` carrying the barrier's request ID. The parser reads frames in order and handles one command at a time, so a barrier answer proves that every command written before it is finished. The unit at the head of this record is therefore exactly the work the parser is doing, or about to do, and nothing else can be.
 
-  The barrier is a separate frame because the parser drops the rest of a frame after a command it cannot decode. Commands with no answer of their own (`set_language`, query setup, `close_buffer`) and commands that do not always answer (`request_indent` on a missing buffer, `edit_buffer` that cannot be decoded) are covered the same way.
+  The barrier is a separate frame because the parser drops the rest of a frame after a command it cannot decode. A malformed indent command with no complete request ID cannot answer, but its barrier still does. Commands with no answer of their own (`set_language`, query setup, `close_buffer`) are covered the same way.
 
   The record is per parser process: a restart starts a new one, and answers from an old process never reach it.
 
@@ -16,6 +16,7 @@ defmodule Minga.Parser.InFlight do
   """
 
   alias Minga.Buffer.ChangeLog
+  alias Minga.Parser.EventCorrelation
 
   @barrier_buffer_id 0xFFFFFFFF
   @max_id 0xFFFFFFFF
@@ -29,7 +30,7 @@ defmodule Minga.Parser.InFlight do
   What a unit asked the parser to do.
 
     * `{:parse, buffer, generation, version, sequence}`: an admitted parse of an editor buffer registration, reading the buffer through `sequence`.
-    * `{:request, buffer, generation, sequence}`: a sequence-fenced request that runs on the tree of the buffer through `sequence`.
+    * `{:request, request_id, {buffer, buffer_id}, sequence, tree}`: the request ID, requested sequence, and the identity of the completed tree on which this FIFO unit runs.
     * `{:snippet, key}`: a snippet highlight.
     * `{:setup, key}`: setup every parser process needs, such as a grammar load, which the manager sends again after a restart.
     * `{:replay, key}`: that setup sent again to a restarted parser. A grammar it loads again is not announced again.
@@ -39,7 +40,8 @@ defmodule Minga.Parser.InFlight do
   """
   @type owner ::
           {:parse, pid(), reference(), pos_integer(), ChangeLog.sequence()}
-          | {:request, pid(), reference(), ChangeLog.sequence()}
+          | {:request, pos_integer(), {pid(), pos_integer()}, ChangeLog.sequence(),
+             EventCorrelation.t()}
           | {:snippet, term()}
           | {:setup, term()}
           | {:replay, term()}

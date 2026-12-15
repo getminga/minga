@@ -74,7 +74,7 @@ defmodule Minga.Parser.ParseSync do
   @doc """
   Consumes the answer to a unit's barrier.
 
-  A parse the parser finished without a `parse_complete`, such as an edit it could not decode, is still in flight when its barrier is answered. It is abandoned: the buffer releases admission and is parsed again from a full snapshot, which always completes. The `BufferRegistration.max_abandons/0`-th abandon in a row turns the buffer's syntax off instead, without a restart, and is returned as `{:held, ...}` so the manager announces it.
+  A parse the parser finished without a `parse_complete`, such as an edit it could not decode or a parse that produced no usable tree, is still in flight when its barrier is answered. It is abandoned: the buffer releases admission and retries from a full snapshot. The `BufferRegistration.max_abandons/0`-th abandon in a row turns the buffer's syntax off instead, without a restart, and is returned as `{:held, ...}` so the manager announces it.
   """
   @spec complete_unit(t(), port() | nil, InFlight.barrier_id()) :: unit_result()
   def complete_unit(work, port, barrier_id) do
@@ -233,8 +233,8 @@ defmodule Minga.Parser.ParseSync do
     case RequestHandler.handle_snapshot(work.requests, work.buffers, snapshot) do
       {:handled, requests, buffers, buffer_pid} ->
         %{work | requests: requests, buffers: buffers}
-        |> pump(port, buffer_pid)
         |> flush_buffer(port, buffer_pid)
+        |> pump(port, buffer_pid)
 
       :unhandled ->
         handle_admitted_snapshot(work, port, snapshot)

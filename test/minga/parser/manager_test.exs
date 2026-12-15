@@ -30,7 +30,7 @@ defmodule Minga.Parser.ManagerTest do
       assert Manager.request_document_symbols(buffer, server) == []
     end
 
-    test "answers the definitions of the built-in tags query, and the edited ones right after an edit" do
+    test "answers the exact definitions immediately after an edit, undo, redo and snapshot restore" do
       server = start_parser_manager()
 
       buffer =
@@ -44,11 +44,30 @@ defmodule Minga.Parser.ManagerTest do
       assert {:module, "Foo"} in symbols
       assert {:function, "foo"} in symbols
 
+      original = Minga.Buffer.snapshot(buffer)
+      {original_version, original_sequence} = Minga.Buffer.sync_revision(buffer)
+
       :ok = Minga.Buffer.apply_edit(buffer, 1, 6, 1, 8, "bar")
 
-      edited = kinds_and_names(Manager.request_document_symbols(buffer, server))
-      assert {:function, "bar"} in edited
-      refute {:function, "foo"} in edited
+      assert kinds_and_names(Manager.request_document_symbols(buffer, server)) ==
+               [module: "Foo", function: "bar"]
+
+      {edited_version, edited_sequence} = Minga.Buffer.sync_revision(buffer)
+
+      :ok = Minga.Buffer.undo(buffer)
+      assert {^original_version, undone_sequence} = Minga.Buffer.sync_revision(buffer)
+      assert original_sequence < edited_sequence and edited_sequence < undone_sequence
+      assert kinds_and_names(Manager.request_document_symbols(buffer, server)) == symbols
+
+      :ok = Minga.Buffer.redo(buffer)
+      assert {^edited_version, redone_sequence} = Minga.Buffer.sync_revision(buffer)
+      assert redone_sequence > undone_sequence
+
+      assert kinds_and_names(Manager.request_document_symbols(buffer, server)) ==
+               [module: "Foo", function: "bar"]
+
+      :ok = Minga.Buffer.commit_snapshot(buffer, original)
+      assert kinds_and_names(Manager.request_document_symbols(buffer, server)) == symbols
     end
   end
 
@@ -305,24 +324,30 @@ defmodule Minga.Parser.ManagerTest do
       refute_received {:minga_highlight, {:buffer_event, ^buffer, _correlation, _payload}}
     end
 
-    test "parser-side parse failure emits completion and leaves the registration pumpable" do
+    test "a parse without a usable tree retries and turns syntax off for only that registration" do
       server = start_parser_manager()
-      :ok = Manager.subscribe(server)
-      buffer = start_buffer("content")
+      buffer = setup_buffer(server, "defmodule Before do\nend\n")
+      prior = await_syntax(buffer, &Syntax.parse_settled?/1)
+      assert Syntax.has_records?(prior)
+
+      healthy = setup_buffer(server, "defmodule Healthy do\nend\n")
 
       _id =
         Manager.register_buffer(buffer, %BufferConfig{language: "missing-language"},
           server: server
         )
 
-      # A language the parser lacks gives one line with no records.
-      assert LineSpans.lines(Syntax.line_store(await_lines(buffer))) == {""}
-      settled = await_syntax(buffer, &Syntax.parse_settled?/1)
+      await_syntax(buffer, &(Syntax.parse_settled?(&1) and not Syntax.has_records?(&1)))
+      assert Manager.request_document_symbols(buffer, server) == []
 
-      assert :ok = Manager.request_parse(buffer, server)
+      assert kinds_and_names(Manager.request_document_symbols(healthy, server)) ==
+               [module: "Healthy"]
 
-      assert LineSpans.lines(Syntax.line_store(await_lines(buffer))) == {""}
-      assert await_syntax(buffer, &Syntax.parse_settled?/1).version > settled.version
+      # Re-registering supplies a full source again, not a delta from the failed parse.
+      _id = Manager.register_buffer(buffer, %BufferConfig{language: "elixir"}, server: server)
+
+      assert kinds_and_names(Manager.request_document_symbols(buffer, server)) ==
+               [module: "Before"]
     end
 
     test "parser-requested recovery autonomously forces a fresh full parse" do
@@ -701,7 +726,8 @@ defmodule Minga.Parser.ManagerTest do
          token: token,
          version: 1,
          sequence: 1,
-         changes: {:full, content}
+         changes: {:full, content},
+         revision_handle: Minga.Buffer.RenderRevision.new()
        }}
     )
   end

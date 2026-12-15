@@ -10,6 +10,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
   @moduletag timeout: 60_000
 
+  alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Buffer.Syntax
   alias Minga.Events
@@ -473,6 +474,65 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     end
   end
 
+  test "a real undo invalidates a delayed parser result before its change notice arrives", ctx do
+    # Relay the buffer's real notice ourselves so it cannot reach the worker before the Port answer.
+    buffer_events = :"parser_delayed_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Events, name: buffer_events}, id: buffer_events)
+    :ok = Events.subscribe(:buffer_changed, buffer_events)
+    server = start_manager(ctx)
+
+    buffer =
+      start_supervised!(
+        {Minga.Buffer, content: "x = 1\n", filetype: :elixir, events_registry: buffer_events}
+      )
+
+    {original_version, _sequence} = Minga.Buffer.sync_revision(buffer)
+    :ok = Minga.Buffer.apply_edit(buffer, 0, 4, 0, 4, "2")
+    {edited_version, edited_sequence} = Minga.Buffer.sync_revision(buffer)
+    assert edited_version > original_version
+
+    assert_receive {:minga_event, :buffer_changed,
+                    %Events.BufferChangedEvent{buffer: ^buffer, sequence: ^edited_sequence}}
+
+    id = Manager.register_buffer(buffer, @elixir, server: server)
+    wait_for_head(server, &match?({:parse, ^buffer, _, _, ^edited_sequence}, &1))
+    %{port: %{handle: port}, work: work} = Call.state(server)
+
+    {_barrier, {:parse, ^buffer, _generation, version, ^edited_sequence}} =
+      InFlight.head(work.in_flight)
+
+    send(server, {port, {:data, <<Opcodes.parse_complete(), id::32, version::32>>}})
+    answer_barrier(server)
+
+    request = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    wait_for_head(server, &match?({:request, _, {^buffer, ^id}, ^edited_sequence, _}, &1))
+
+    {_barrier, {:request, request_id, _, _, _}} = InFlight.head(Call.state(server).work.in_flight)
+
+    :ok = :sys.suspend(server)
+
+    change =
+      try do
+        # The old Port answer is already queued before the restore commits.
+        send(server, indent_frame(port, request_id, 4))
+
+        :ok = Minga.Buffer.undo(buffer)
+        assert {^original_version, restored_sequence} = Minga.Buffer.sync_revision(buffer)
+
+        assert_receive {:minga_event, :buffer_changed,
+                        %Events.BufferChangedEvent{buffer: ^buffer, sequence: ^restored_sequence}} =
+                         change
+
+        change
+      after
+        :ok = :sys.resume(server)
+      end
+
+    assert Task.await(request, wait_timeout()) == nil
+    answer_barrier(server)
+    send(server, change)
+  end
+
   describe "a parser that dies on a request" do
     test "answers the request nil, restarts, keeps the buffer's colors, and tries the next request",
          ctx do
@@ -743,6 +803,44 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     end
   end
 
+  test "only a correlated unavailable indent can end the wait without its timeout", ctx do
+    server = start_manager(ctx)
+    buffer = register(server, "lib/indent.ex")
+    parse_round(server, buffer, 1)
+    request = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    fenced_request_written(server, buffer, 1)
+
+    %{port: %{handle: port}, work: work} = Call.state(server)
+    {_barrier, {:request, id, _buffer, _sequence, _tree}} = InFlight.head(work.in_flight)
+    send(server, {port, {:data, <<Opcodes.indent_result(), id + 1::32>>}})
+    send(server, {port, {:data, <<Opcodes.indent_result(), id::24>>}})
+    Call.state(server)
+    assert Task.yield(request, 0) == nil
+
+    send(server, {port, {:data, <<Opcodes.indent_result(), id::32>>}})
+    assert Task.await(request, wait_timeout()) == nil
+    answer_barrier(server)
+
+    timed_out = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    fenced_request_written(server, buffer, 1)
+    %{work: work} = Call.state(server)
+    {_barrier, {:request, expired_id, _, _, _}} = InFlight.head(work.in_flight)
+    %{token: timeout_token} = Map.fetch!(work.requests.in_flight, expired_id)
+
+    send(server, {port, {:data, <<Opcodes.indent_result(), expired_id::24>>}})
+    answer_barrier(server)
+    assert Task.yield(timed_out, 0) == nil
+    send(server, {:buffer_request_timeout, timeout_token})
+    assert Task.await(timed_out, wait_timeout()) == nil
+
+    next = Task.async(fn -> Manager.request_indent(buffer, 0, server, 60_000) end)
+    fenced_request_written(server, buffer, 1)
+    send(server, indent_frame(port, expired_id, 6))
+    answer_indent(server, -1)
+    assert Task.await(next, wait_timeout()) == -1
+    answer_barrier(server)
+  end
+
   describe "a request that runs past its time budget" do
     test "is answered nil at once, the buffer's requests are never refused, and the next one reaches the parser",
          ctx do
@@ -860,20 +958,43 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   # A snapshot provider stands in for the buffer process and forwards the manager's snapshot requests.
   defp register(server, label) do
     test = self()
-    buffer = start_supervised!({Task, fn -> relay(test) end}, id: {:buffer, label, make_ref()})
+
+    buffer =
+      start_supervised!({Task, fn -> relay(test, RenderRevision.new()) end},
+        id: {:buffer, label, make_ref()}
+      )
+
     _id = Manager.register_buffer(buffer, @elixir, server: server, label: label)
     buffer
   end
 
-  defp relay(test) do
+  defp relay(test, handle) do
     receive do
       {:request_sync_snapshot, cursor, _manager, token} ->
         send(test, {:snapshot_requested, self(), cursor, token})
-        relay(test)
+        relay(test, handle)
 
       {:deliver_syntax, delivery} ->
         send(test, {:syntax_delivered, self(), delivery})
-        relay(test)
+        relay(test, handle)
+
+      {:make_snapshot, token, sequence, changes} ->
+        :ok = RenderRevision.publish(handle, sequence)
+
+        send(
+          test,
+          {:snapshot,
+           %SyncSnapshot{
+             buffer: self(),
+             token: token,
+             version: sequence,
+             sequence: sequence,
+             changes: changes,
+             revision_handle: handle
+           }}
+        )
+
+        relay(test, handle)
     end
   end
 
@@ -892,14 +1013,11 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
     do:
       send(server, {:buffer_sync_snapshot, snapshot(buffer, token, sequence, {:full, "x = 1\n"})})
 
-  defp snapshot(buffer, token, sequence, changes),
-    do: %SyncSnapshot{
-      buffer: buffer,
-      token: token,
-      version: sequence,
-      sequence: sequence,
-      changes: changes
-    }
+  defp snapshot(buffer, token, sequence, changes) do
+    send(buffer, {:make_snapshot, token, sequence, changes})
+    assert_receive {:snapshot, %SyncSnapshot{buffer: ^buffer, token: ^token} = snapshot}
+    snapshot
+  end
 
   defp edit(server, buffer, sequence) do
     event = %Events.BufferChangedEvent{buffer: buffer, source: :user, sequence: sequence}
@@ -916,7 +1034,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   defp fenced_request_written(server, buffer, sequence) do
     {fence, ^sequence} = await_snapshot(buffer)
     send(server, {:buffer_sync_snapshot, snapshot(buffer, fence, sequence, :unchanged)})
-    wait_for_head(server, &match?({:request, ^buffer, _, ^sequence}, &1))
+    wait_for_head(server, &match?({:request, _, {^buffer, _}, ^sequence, _}, &1))
   end
 
   defp unit_owners(server) do
@@ -960,19 +1078,23 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   # Plays a parser that stopped the head unit, a request, for running past its budget.
   defp exceed_request_budget(server) do
     %{port: %{handle: port}, work: work} = Call.state(server)
-    {_barrier, {:request, buffer, _generation, _sequence}} = InFlight.head(work.in_flight)
-    [request_id] = Map.keys(work.requests.in_flight)
-    id = Manager.buffer_id(buffer, server)
+
+    {_barrier, {:request, request_id, {_buffer, id}, _sequence, _tree}} =
+      InFlight.head(work.in_flight)
+
     send(server, {port, {:data, <<Opcodes.budget_exceeded(), 1, id::32, request_id::32>>}})
     Call.state(server)
   end
 
   defp answer_indent(server, level) do
     %{port: %{handle: port}, work: work} = Call.state(server)
-    [request_id] = Map.keys(work.requests.in_flight)
-    send(server, {port, {:data, <<Opcodes.indent_result(), request_id::32, 0::32, level::32>>}})
+    {_barrier, {:request, request_id, _buffer, _sequence, _tree}} = InFlight.head(work.in_flight)
+    send(server, indent_frame(port, request_id, level))
     Call.state(server)
   end
+
+  defp indent_frame(port, request_id, level),
+    do: {port, {:data, <<Opcodes.indent_result(), request_id::32, 0::32, level::32-signed>>}}
 
   defp grammar_loaded(server, success?, name) do
     %{port: %{handle: port}} = Call.state(server)

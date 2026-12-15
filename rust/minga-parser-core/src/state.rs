@@ -1,7 +1,7 @@
 //! Pure, HashMap-free per-buffer parser state machine modeling `ParserLifecycle.tla` and `ParserKeyOrder.tla`.
 //!
 //! Tracks bounded buffer slots with generation fencing across close/reopen,
-//! monotonic version fencing, incremental edit range bounds validation,
+//! monotonic parse-attempt fencing, incremental edit range bounds validation,
 //! `prepare_language` / grammar availability readiness, per-frame `set_budget`
 //! tracking in microseconds, and synchronous FIFO barrier responses.
 
@@ -39,6 +39,8 @@ pub enum RequestKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     EmitEvent(ParserEvent),
+    /// Sends the short form of `indent_result` with the incoming request ID.
+    IndentUnavailable(u32),
     LoadGrammar {
         name: Vec<u8>,
         path: Vec<u8>,
@@ -103,11 +105,12 @@ pub struct TransitionOutcome {
     pub effects: Vec<Effect>,
 }
 
-/// Snapshot of a buffer's `(buffer_id, generation, version)` attached to an async request (`ParserKeyOrder.tla`).
+/// Identity of a usable tree attached to an async request (`ParserKeyOrder.tla`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestFence {
     pub buffer_id: u32,
     pub generation: u64,
+    /// The worker's parse-attempt ID, not the editor buffer's restorable version.
     pub version: u32,
 }
 
@@ -118,6 +121,7 @@ pub enum FenceVerdict {
     StaleClosed,
     StaleGeneration,
     StaleVersion,
+    UnusableTree,
 }
 
 /// Per-frame microsecond budget state (`set_budget` 0x44).
@@ -322,13 +326,13 @@ impl ParserState {
         self.languages.get(idx)
     }
 
-    /// Captures the current `(buffer_id, generation, version)` fence for an active buffer.
+    /// Captures the current `(buffer_id, generation, version)` fence for a usable tree.
     pub fn capture_fence(&self, buffer_id: u32) -> Option<RequestFence> {
         let slot = match self.buffer(buffer_id) {
             Some(s) => s,
             None => return None,
         };
-        if !slot.active {
+        if !slot.active || !slot.has_tree {
             return None;
         }
         Some(RequestFence {
@@ -350,8 +354,11 @@ impl ParserState {
         if slot.generation != fence.generation {
             return FenceVerdict::StaleGeneration;
         }
-        if !slot.has_parsed || slot.current_version != fence.version {
+        if slot.current_version != fence.version {
             return FenceVerdict::StaleVersion;
+        }
+        if !slot.has_tree {
+            return FenceVerdict::UnusableTree;
         }
         FenceVerdict::Valid
     }
@@ -368,7 +375,7 @@ impl ParserState {
         if slot.generation != generation {
             return false;
         }
-        version >= slot.current_version
+        slot.has_tree && version == slot.current_version
     }
 
     /// Applies one decoded `ParserCommand` with zero simulated work cost.
@@ -560,6 +567,12 @@ impl ParserState {
                 effects: Vec::new(),
             };
         }
+        if self.slots[slot_idx].language.is_none() {
+            return TransitionOutcome {
+                status: TransitionStatus::LanguageUnavailable,
+                effects: Vec::new(),
+            };
+        }
         let exceeded = self.budget.charge(work_micros);
         self.slots[slot_idx].current_version = cmd.version;
         self.slots[slot_idx].has_parsed = true;
@@ -606,8 +619,11 @@ impl ParserState {
                 effects: Vec::new(),
             };
         }
+        if !self.slots[slot_idx].has_tree {
+            return stale_edit_outcome(cmd.buffer_id);
+        }
         let new_len = match validate_edit_deltas(self.slots[slot_idx].source_len, &cmd.edits) {
-            Some(len) if self.slots[slot_idx].has_tree => len,
+            Some(len) => len,
             _ => {
                 self.slots[slot_idx].has_tree = false;
                 self.slots[slot_idx].source_len = 0;
@@ -904,7 +920,7 @@ fn stale_edit_outcome(buffer_id: u32) -> TransitionOutcome {
 
 fn missing_request_outcome(kind: RequestKind, request_id: u32) -> TransitionOutcome {
     let effects = match kind {
-        RequestKind::Indent => Vec::new(),
+        RequestKind::Indent => vec![Effect::IndentUnavailable(request_id)],
         RequestKind::LanguageAt => vec![Effect::EmitEvent(ParserEvent::LanguageAtResponse(
             LanguageAtResponse {
                 request_id,

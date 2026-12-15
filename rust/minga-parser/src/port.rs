@@ -8,12 +8,12 @@ use minga_parser_core::{
     BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, ConcealSpan as CoreConcealSpan, ConcealSpans,
     DocumentSymbolsResult, EditBufferRef, EditDeltaRef, FoldRanges, GrammarLoaded, HighlightNames,
     IndentResult, InjectionRanges, LanguageAtResponse, LogLevel, LogMessage, MAX_PACKET_BYTES,
-    MatchItemResult, NodeInfo, ParseBufferRef, ParseComplete, ParserCommandRef, ParserEvent,
-    RequestReparse, TextobjectResult, TextobjectTargetResult, decode_command_ref_at,
-    encode_budget_exceeded_fixed, encode_event_into, encode_indent_result_fixed,
-    encode_match_item_result_fixed, encode_packet_into, encode_parse_complete_fixed,
-    encode_request_reparse_fixed, encode_textobject_result_fixed,
-    encode_textobject_target_result_fixed,
+    MatchItemResult, NodeInfo, OP_REQUEST_INDENT, ParseBufferRef, ParseComplete, ParserCommandRef,
+    ParserEvent, RequestIndent, RequestReparse, TextobjectResult, TextobjectTargetResult,
+    decode_command_ref_at, encode_budget_exceeded_fixed, encode_event_into,
+    encode_indent_result_fixed, encode_indent_unavailable_fixed, encode_match_item_result_fixed,
+    encode_packet_into, encode_parse_complete_fixed, encode_request_reparse_fixed,
+    encode_textobject_result_fixed, encode_textobject_target_result_fixed,
 };
 use minga_treesitter_sys::Tree;
 
@@ -259,6 +259,11 @@ impl ParserRuntime {
                         LogLevel::Err,
                         format!("parser command decode failed: {err:?}"),
                     );
+                    // The failed command starts at `offset`. Only an indent
+                    // command with all four ID bytes can receive a reply.
+                    if let [OP_REQUEST_INDENT, _, _, _, _, a, b, c, d, ..] = packet[offset..] {
+                        send_indent_unavailable(sink, u32::from_be_bytes([a, b, c, d]));
+                    }
                     break;
                 }
             }
@@ -306,31 +311,7 @@ impl ParserRuntime {
             ParserCommandRef::SetTagsQuery(stq) => {
                 self.handle_set_query(stq.buffer_id, stq.query, |hl, src| hl.set_tags_query(src));
             }
-            ParserCommandRef::RequestIndent(req) => {
-                let Some(bs) = self.buffers.get_mut(&req.buffer_id) else {
-                    return;
-                };
-                if !activate_buffer(&mut self.hl, bs) {
-                    return;
-                }
-                let level = self.hl.compute_indent(req.line);
-                save_tree_to_buffer(&mut self.hl, bs);
-                if self.hl.budget.is_exceeded() {
-                    self.send_budget_exceeded(
-                        sink,
-                        BudgetSubject::Request,
-                        req.buffer_id,
-                        req.request_id,
-                    );
-                    return;
-                }
-                let frame = encode_indent_result_fixed(&IndentResult {
-                    request_id: req.request_id,
-                    line: req.line,
-                    indent_level: level,
-                });
-                let _ = write_and_flush(sink, &frame);
-            }
+            ParserCommandRef::RequestIndent(req) => self.handle_request_indent(*req, sink),
             ParserCommandRef::RequestTextobject(req) => {
                 let Ok(cap_name) = std::str::from_utf8(req.capture_name) else {
                     let (frame, len) = encode_textobject_result_fixed(&TextobjectResult {
@@ -348,7 +329,7 @@ impl ParserRuntime {
                     let _ = write_and_flush(sink, &frame[..len]);
                     return;
                 };
-                if !activate_buffer(&mut self.hl, bs) {
+                if !activate_tree(&mut self.hl, bs) {
                     let (frame, len) = encode_textobject_result_fixed(&TextobjectResult {
                         request_id: req.request_id,
                         range: None,
@@ -385,7 +366,7 @@ impl ParserRuntime {
                     let _ = write_and_flush(sink, &frame[..len]);
                     return;
                 };
-                if !activate_buffer(&mut self.hl, bs) {
+                if !activate_tree(&mut self.hl, bs) {
                     let (frame, len) =
                         encode_textobject_target_result_fixed(&TextobjectTargetResult {
                             request_id: req.request_id,
@@ -429,7 +410,7 @@ impl ParserRuntime {
                     );
                     return;
                 };
-                if !activate_buffer(&mut self.hl, bs) {
+                if !activate_tree(&mut self.hl, bs) {
                     self.send_event(
                         sink,
                         &ParserEvent::DocumentSymbolsResult(DocumentSymbolsResult {
@@ -454,7 +435,7 @@ impl ParserRuntime {
             }
             ParserCommandRef::RequestMatchItem(req) => {
                 let position = self.buffers.get_mut(&req.buffer_id).and_then(|bs| {
-                    if !activate_buffer(&mut self.hl, bs) {
+                    if !activate_tree(&mut self.hl, bs) {
                         return None;
                     }
                     let res = self.hl.find_matching_item(&bs.source, req.row, req.col);
@@ -469,7 +450,7 @@ impl ParserRuntime {
             }
             ParserCommandRef::RequestStructuralNav(req) => {
                 let info = self.buffers.get_mut(&req.buffer_id).and_then(|bs| {
-                    if !activate_buffer(&mut self.hl, bs) {
+                    if !activate_tree(&mut self.hl, bs) {
                         return None;
                     }
                     let res = self.hl.structural_nav(req.row, req.col, req.action);
@@ -503,7 +484,7 @@ impl ParserRuntime {
                     None
                 } else {
                     self.buffers.get_mut(&q.buffer_id).and_then(|bs| {
-                        if !activate_buffer(&mut self.hl, bs) {
+                        if !activate_tree(&mut self.hl, bs) {
                             return None;
                         }
                         let lang = self
@@ -528,6 +509,32 @@ impl ParserRuntime {
         }
     }
 
+    fn handle_request_indent<S: PortSink>(&mut self, req: RequestIndent, sink: &mut S) {
+        let Some(bs) = self.buffers.get_mut(&req.buffer_id) else {
+            send_indent_unavailable(sink, req.request_id);
+            return;
+        };
+        if !activate_tree(&mut self.hl, bs) {
+            send_indent_unavailable(sink, req.request_id);
+            return;
+        }
+        let level = self.hl.compute_indent(req.line);
+        save_tree_to_buffer(&mut self.hl, bs);
+
+        if self.hl.budget.is_exceeded() {
+            self.send_budget_exceeded(sink, BudgetSubject::Request, req.buffer_id, req.request_id);
+        } else if let Some(indent_level) = level {
+            let frame = encode_indent_result_fixed(&IndentResult {
+                request_id: req.request_id,
+                line: req.line,
+                indent_level,
+            });
+            let _ = write_and_flush(sink, &frame);
+        } else {
+            send_indent_unavailable(sink, req.request_id);
+        }
+    }
+
     fn handle_set_query<F>(&mut self, buffer_id: u32, query_bytes: &[u8], setter: F)
     where
         F: FnOnce(&mut Highlighter, &str) -> Result<(), HighlightError>,
@@ -548,9 +555,9 @@ impl ParserRuntime {
 
     fn handle_parse_buffer<S: PortSink>(&mut self, pb: ParseBufferRef<'_>, sink: &mut S) {
         let bs = self.buffers.entry(pb.buffer_id).or_default();
-        bs.set_source(pb.source);
 
         if !activate_buffer(&mut self.hl, bs) {
+            bs.discard_trees();
             self.emit_log(
                 sink,
                 LogLevel::Err,
@@ -559,16 +566,11 @@ impl ParserRuntime {
                     pb.buffer_id
                 ),
             );
-            self.send_empty_highlight(pb.buffer_id, pb.version, sink);
-            self.send_parse_complete(sink, pb.buffer_id, pb.version);
             return;
         }
 
-        let parse_res = {
-            let bs = self.buffers.get_mut(&pb.buffer_id).expect("inserted above");
-            self.hl.parse_full(&bs.source, Some(&mut bs.injections))
-        };
-        if let Err(err) = parse_res {
+        bs.set_source(pb.source);
+        if let Err(err) = self.hl.parse_full(&bs.source, Some(&mut bs.injections)) {
             if err == HighlightError::BudgetExceeded {
                 self.stop_parse(pb.buffer_id, pb.version, sink);
                 return;
@@ -581,11 +583,7 @@ impl ParserRuntime {
                     pb.buffer_id
                 ),
             );
-            if let Some(bs) = self.buffers.get_mut(&pb.buffer_id) {
-                save_tree_to_buffer(&mut self.hl, bs);
-            }
-            self.send_empty_highlight(pb.buffer_id, pb.version, sink);
-            self.send_parse_complete(sink, pb.buffer_id, pb.version);
+            self.discard_parse(pb.buffer_id);
             return;
         }
 
@@ -596,72 +594,38 @@ impl ParserRuntime {
     }
 
     fn handle_edit_buffer<S: PortSink>(&mut self, eb: &EditBufferRef<'_>, sink: &mut S) {
-        let bs = self.buffers.entry(eb.buffer_id).or_default();
+        let Some(bs) = self.buffers.get_mut(&eb.buffer_id) else {
+            self.request_reparse(sink, eb.buffer_id);
+            return;
+        };
 
-        if bs.apply_edits(eb.edits.iter()).is_err() {
-            bs.discard_trees();
+        // FIFO and parse completion give the worker the base identity. An edit
+        // cannot establish that base, even if all its byte ranges happen to fit.
+        if !activate_tree(&mut self.hl, bs) || bs.apply_edits(eb.edits.iter()).is_err() {
             bs.source.clear();
-            self.emit_log(
-                sink,
-                LogLevel::Warn,
-                format!(
-                    "edit_buffer: stale deltas for buffer {}, requesting full reparse",
-                    eb.buffer_id
-                ),
-            );
-            let frame = encode_request_reparse_fixed(&RequestReparse {
-                buffer_id: eb.buffer_id,
-            });
-            let _ = write_and_flush(sink, &frame);
+            self.discard_parse(eb.buffer_id);
+            self.request_reparse(sink, eb.buffer_id);
             return;
         }
 
-        if !activate_buffer(&mut self.hl, bs) {
-            bs.discard_trees();
-            self.emit_log(
-                sink,
-                LogLevel::Err,
-                format!("edit_buffer: activation failed for buffer {}", eb.buffer_id),
-            );
-            self.send_empty_highlight(eb.buffer_id, eb.version, sink);
-            self.send_parse_complete(sink, eb.buffer_id, eb.version);
-            return;
-        }
-
-        let parse_res = {
-            let bs = self.buffers.get_mut(&eb.buffer_id).expect("inserted above");
+        if let Err(err) =
             self.hl
                 .parse_incremental(eb.edits.iter(), &bs.source, Some(&mut bs.injections))
-        };
-        if let Err(inc_err) = parse_res {
-            if inc_err == HighlightError::BudgetExceeded {
+        {
+            if err == HighlightError::BudgetExceeded {
                 self.stop_parse(eb.buffer_id, eb.version, sink);
                 return;
             }
-            let full_res = {
-                let bs = self.buffers.get_mut(&eb.buffer_id).expect("inserted above");
-                self.hl.parse_full(&bs.source, Some(&mut bs.injections))
-            };
-            if let Err(err) = full_res {
-                if err == HighlightError::BudgetExceeded {
-                    self.stop_parse(eb.buffer_id, eb.version, sink);
-                    return;
-                }
-                self.emit_log(
-                    sink,
-                    LogLevel::Err,
-                    format!(
-                        "edit_buffer: incremental and full parse failed for buffer {}: {err:?}",
-                        eb.buffer_id
-                    ),
-                );
-                if let Some(bs) = self.buffers.get_mut(&eb.buffer_id) {
-                    save_tree_to_buffer(&mut self.hl, bs);
-                }
-                self.send_empty_highlight(eb.buffer_id, eb.version, sink);
-                self.send_parse_complete(sink, eb.buffer_id, eb.version);
-                return;
-            }
+            self.emit_log(
+                sink,
+                LogLevel::Err,
+                format!(
+                    "edit_buffer: parse failed for buffer {}: {err:?}",
+                    eb.buffer_id
+                ),
+            );
+            self.discard_parse(eb.buffer_id);
+            return;
         }
 
         self.send_parse_results(eb.buffer_id, eb.version, sink);
@@ -864,13 +828,25 @@ impl ParserRuntime {
         }
     }
 
-    fn stop_parse<S: PortSink>(&mut self, buffer_id: u32, version: u32, sink: &mut S) {
+    fn request_reparse<S: PortSink>(&mut self, sink: &mut S, buffer_id: u32) {
+        self.emit_log(
+            sink,
+            LogLevel::Warn,
+            format!("edit_buffer: no usable base or stale deltas for buffer {buffer_id}, requesting full reparse"),
+        );
+        let frame = encode_request_reparse_fixed(&RequestReparse { buffer_id });
+        let _ = write_and_flush(sink, &frame);
+    }
+
+    fn discard_parse(&mut self, buffer_id: u32) {
+        self.hl.tree = None;
         if let Some(bs) = self.buffers.get_mut(&buffer_id) {
-            save_tree_to_buffer(&mut self.hl, bs);
             bs.discard_trees();
-        } else {
-            self.hl.tree = None;
         }
+    }
+
+    fn stop_parse<S: PortSink>(&mut self, buffer_id: u32, version: u32, sink: &mut S) {
+        self.discard_parse(buffer_id);
         self.send_budget_exceeded(sink, BudgetSubject::Parse, buffer_id, version);
     }
 
@@ -965,6 +941,10 @@ pub fn emit_panic_log_to_stdout(msg: &str) {
     let _ = stdout.flush();
 }
 
+fn activate_tree(hl: &mut Highlighter, bs: &mut BufferState) -> bool {
+    bs.tree.is_some() && activate_buffer(hl, bs)
+}
+
 fn activate_buffer(hl: &mut Highlighter, bs: &mut BufferState) -> bool {
     let Some(ref lang_name) = bs.language_name else {
         return false;
@@ -983,6 +963,10 @@ fn activate_buffer(hl: &mut Highlighter, bs: &mut BufferState) -> bool {
 
 fn save_tree_to_buffer(hl: &mut Highlighter, bs: &mut BufferState) {
     bs.tree = hl.tree.take();
+}
+
+fn send_indent_unavailable<S: PortSink>(sink: &mut S, request_id: u32) {
+    let _ = write_and_flush(sink, &encode_indent_unavailable_fixed(request_id));
 }
 
 fn write_and_flush<S: PortSink>(sink: &mut S, payload: &[u8]) -> io::Result<()> {
@@ -1013,8 +997,8 @@ mod tests {
         OP_EDIT_BUFFER, OP_PARSE_BUFFER, OP_SET_LANGUAGE, ParseBuffer, ParserCommand,
         QueryLanguageAt, RequestDocumentSymbols, RequestIndent, RequestMatchItem,
         RequestStructuralNav, RequestTextobject, RequestTextobjectTarget, SetBudget,
-        SetHighlightQuery, SetLanguage, StructuralNavAction, TextobjectDirection, TextobjectKind,
-        encode_packet_into, types::MAX_NODE_TYPE_NAME_BYTES,
+        SetHighlightQuery, SetIndentQuery, SetLanguage, StructuralNavAction, TextobjectDirection,
+        TextobjectKind, encode_packet_into, types::MAX_NODE_TYPE_NAME_BYTES,
     };
 
     use super::*;
@@ -1038,6 +1022,12 @@ mod tests {
             }
             ParserCommand::SetHighlightQuery(c) => {
                 out.push(minga_parser_core::OP_SET_HIGHLIGHT_QUERY);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&(c.query.len() as u32).to_be_bytes());
+                out.extend_from_slice(&c.query);
+            }
+            ParserCommand::SetIndentQuery(c) => {
+                out.push(minga_parser_core::OP_SET_INDENT_QUERY);
                 out.extend_from_slice(&c.buffer_id.to_be_bytes());
                 out.extend_from_slice(&(c.query.len() as u32).to_be_bytes());
                 out.extend_from_slice(&c.query);
@@ -1075,7 +1065,7 @@ mod tests {
                 }
             }
             ParserCommand::RequestIndent(c) => {
-                out.push(minga_parser_core::OP_REQUEST_INDENT);
+                out.push(OP_REQUEST_INDENT);
                 out.extend_from_slice(&c.buffer_id.to_be_bytes());
                 out.extend_from_slice(&c.request_id.to_be_bytes());
                 out.extend_from_slice(&c.line.to_be_bytes());
@@ -1408,13 +1398,30 @@ mod tests {
     }
 
     #[test]
-    fn port_edit_without_language_logs_activation_failed_and_completes() {
+    fn port_unavailable_parse_does_not_establish_an_incremental_base() {
         let mut rt = ParserRuntime::new();
-        let frames = run_cmds(
+        let unavailable = run_cmds(
             &mut rt,
-            &[ParserCommand::EditBuffer(EditBuffer {
+            &[ParserCommand::ParseBuffer(ParseBuffer {
                 buffer_id: 4242,
                 version: 1,
+                source: b"defmodule Unusable do\nend\n".to_vec(),
+            })],
+        );
+        assert!(
+            unavailable
+                .iter()
+                .all(|frame| frame[0] != minga_parser_core::OP_PARSE_COMPLETE)
+        );
+
+        let language = ParserCommand::SetLanguage(SetLanguage {
+            buffer_id: 4242,
+            name: b"elixir".to_vec(),
+        });
+        let edit = |version| {
+            ParserCommand::EditBuffer(EditBuffer {
+                buffer_id: 4242,
+                version,
                 edits: vec![EditDelta {
                     start_byte: 0,
                     old_end_byte: 0,
@@ -1425,18 +1432,47 @@ mod tests {
                     old_end_col: 0,
                     new_end_row: 0,
                     new_end_col: 1,
-                    text: b"x".to_vec(),
+                    text: b"#".to_vec(),
                 }],
-            })],
+            })
+        };
+
+        let rejected = run_cmds(&mut rt, &[language, edit(2)]);
+        assert_eq!(
+            rejected.last().unwrap(),
+            &encode_request_reparse_fixed(&RequestReparse { buffer_id: 4242 })
         );
-        assert_eq!(frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
-        let msg = std::str::from_utf8(&frames[0][4..]).unwrap();
-        assert!(
-            msg.contains("activation failed for buffer 4242"),
-            "got {msg}"
+
+        let repaired = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 4242,
+                    version: 3,
+                    source: b"x = 1\n".to_vec(),
+                }),
+                edit(4),
+            ],
         );
-        assert_eq!(frames[1][0], minga_parser_core::OP_HIGHLIGHT_LINE_SPANS);
-        assert_eq!(frames[2][0], minga_parser_core::OP_PARSE_COMPLETE);
+        let completions: Vec<_> = repaired
+            .iter()
+            .filter(|frame| frame[0] == minga_parser_core::OP_PARSE_COMPLETE)
+            .map(Vec::as_slice)
+            .collect();
+        assert_eq!(
+            completions,
+            [
+                &encode_parse_complete_fixed(&ParseComplete {
+                    buffer_id: 4242,
+                    version: 3
+                }),
+                &encode_parse_complete_fixed(&ParseComplete {
+                    buffer_id: 4242,
+                    version: 4
+                }),
+            ]
+        );
+        assert_eq!(rt.buffers[&4242].source, b"#x = 1\n");
     }
 
     #[test]
@@ -1621,6 +1657,154 @@ mod tests {
             .find(|f| f[0] == minga_parser_core::OP_GRAMMAR_LOADED)
             .unwrap();
         assert_eq!(lg_frame[1], 0);
+    }
+
+    #[test]
+    fn port_indent_distinguishes_unavailable_signed_results_and_budget() {
+        let mut rt = ParserRuntime::new();
+        let indent = |buffer_id, request_id, line| RequestIndent {
+            buffer_id,
+            request_id,
+            line,
+        };
+        let request = |buffer_id, request_id, line| {
+            ParserCommand::RequestIndent(indent(buffer_id, request_id, line))
+        };
+
+        let absent = run_cmds(&mut rt, &[request(1, 77, 0)]);
+        assert_eq!(absent, [encode_indent_unavailable_fixed(77)]);
+
+        let language = ParserCommand::SetLanguage(SetLanguage {
+            buffer_id: 1,
+            name: b"elixir".to_vec(),
+        });
+        let invalid = run_cmds(&mut rt, &[language, request(1, 78, 0)]);
+        assert_eq!(invalid, [encode_indent_unavailable_fixed(78)]);
+
+        let signed = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetIndentQuery(SetIndentQuery {
+                    buffer_id: 1,
+                    query: b"(identifier) @outdent".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source: b"name\n".to_vec(),
+                }),
+                request(1, 79, 0),
+                request(1, 80, 1),
+            ],
+        );
+        assert_eq!(
+            &signed[signed.len() - 2..],
+            &[
+                encode_indent_result_fixed(&IndentResult {
+                    request_id: 79,
+                    line: 0,
+                    indent_level: -1,
+                }),
+                encode_indent_result_fixed(&IndentResult {
+                    request_id: 80,
+                    line: 1,
+                    indent_level: 0,
+                }),
+            ]
+        );
+
+        // Drive the query cursor past its 1,000-work callback interval on one line.
+        let matches = format!("[{}name]\n", "name, ".repeat(1024));
+        run_cmds(
+            &mut rt,
+            &[ParserCommand::ParseBuffer(ParseBuffer {
+                buffer_id: 1,
+                version: 2,
+                source: matches.into_bytes(),
+            })],
+        );
+
+        rt.hl.budget.set_checks_left(0);
+        let mut sink = RecordingSink::default();
+        rt.dispatch_command(
+            &ParserCommandRef::RequestIndent(indent(1, 81, 0)),
+            &mut sink,
+        );
+        assert_eq!(
+            rt.hl.budget.stopped_in(),
+            Some(crate::budget::BudgetStage::Indent)
+        );
+        assert_eq!(
+            sink.frames,
+            [encode_budget_exceeded_fixed(&BudgetExceeded {
+                subject: BudgetSubject::Request,
+                buffer_id: 1,
+                id: 81,
+            })]
+        );
+
+        let no_indent_capture = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 2,
+                    name: b"json".to_vec(),
+                }),
+                ParserCommand::SetIndentQuery(SetIndentQuery {
+                    buffer_id: 2,
+                    query: b"(number) @variable".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 2,
+                    version: 2,
+                    source: b"1".to_vec(),
+                }),
+                request(2, 82, 0),
+            ],
+        );
+        assert_eq!(
+            no_indent_capture[no_indent_capture.len() - 2][0],
+            minga_parser_core::OP_PARSE_COMPLETE
+        );
+        assert_eq!(
+            no_indent_capture.last().map(Vec::as_slice),
+            Some(&encode_indent_unavailable_fixed(82)[..])
+        );
+    }
+
+    #[test]
+    fn port_truncated_indent_replies_only_with_a_complete_id() {
+        let mut rt = ParserRuntime::new();
+        let request_id = 0x0102_0304;
+        let request = encode_command_bytes(&ParserCommand::RequestIndent(RequestIndent {
+            buffer_id: 1,
+            request_id,
+            line: 2,
+        }));
+        let earlier =
+            encode_command_bytes(&ParserCommand::SetBudget(SetBudget { milliseconds: 0 }));
+
+        for length in 1..request.len() {
+            let mut packet = earlier.clone();
+            packet.extend_from_slice(&request[..length]);
+            let mut sink = RecordingSink::default();
+            rt.run_packet(&packet, &mut sink);
+
+            let results: Vec<_> = sink
+                .frames
+                .iter()
+                .filter(|frame| frame[0] != minga_parser_core::OP_LOG_MESSAGE)
+                .map(Vec::as_slice)
+                .collect();
+            if length >= 9 {
+                assert_eq!(results, [&encode_indent_unavailable_fixed(request_id)]);
+            } else {
+                assert!(
+                    results.is_empty(),
+                    "invented a reply with only {length} bytes"
+                );
+            }
+        }
     }
 
     #[test]

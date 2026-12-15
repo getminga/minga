@@ -7,10 +7,12 @@ defmodule Minga.Parser.RequestHandler do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Parser.Budgets
   alias Minga.Parser.BufferRegistration
   alias Minga.Parser.BufferRegistry
+  alias Minga.Parser.EventCorrelation
   alias Minga.Parser.InFlight
   alias Minga.Parser.PortLifecycle
   alias Minga.Parser.RequestState
@@ -55,9 +57,10 @@ defmodule Minga.Parser.RequestHandler do
   def handle_snapshot(requests, buffers, %SyncSnapshot{
         token: token,
         buffer: buffer_pid,
-        sequence: sequence
+        sequence: sequence,
+        revision_handle: handle
       }) do
-    case RequestState.satisfy_fence(requests, token, buffer_pid, sequence) do
+    case RequestState.satisfy_fence(requests, token, buffer_pid, {sequence, handle}) do
       {:ok, requests} ->
         buffers =
           case BufferRegistry.fetch(buffers, buffer_pid) do
@@ -80,9 +83,9 @@ defmodule Minga.Parser.RequestHandler do
   end
 
   @doc """
-  Emits all deferred requests whose sequence fence has been satisfied, recording each as parser work.
+  Writes deferred requests for the exact completed sequence, recording each as parser work.
 
-  Each request is written with the time budget `budget_ms` (`Minga.Parser.Budgets`).
+  A request for a superseded sequence is answered `nil`. Each written request has the time budget `budget_ms` (`Minga.Parser.Budgets`).
   """
   @spec flush_buffer(
           port() | nil,
@@ -115,16 +118,58 @@ defmodule Minga.Parser.RequestHandler do
     end
   end
 
-  @doc "Replies to a parser result and removes its in-flight request."
-  @spec reply(RequestState.t(), non_neg_integer(), term()) :: {:noreply, RequestState.t()}
-  def reply(requests, request_id, result) do
+  @doc "Fails an in-flight request without accepting a tree result."
+  @spec fail_request(RequestState.t(), non_neg_integer()) :: RequestState.t()
+  def fail_request(requests, request_id) do
     case RequestState.pop_in_flight(requests, request_id) do
-      {nil, _requests} ->
-        {:noreply, requests}
+      {nil, requests} ->
+        requests
 
       {request, requests} ->
-        GenServer.reply(request.from, result)
-        {:noreply, requests}
+        GenServer.reply(request.from, nil)
+        requests
+    end
+  end
+
+  @doc "Accepts a result only for its original tree, at the buffer's live sequence."
+  @spec complete_result(
+          RequestState.t(),
+          BufferRegistry.t(),
+          non_neg_integer(),
+          pos_integer(),
+          EventCorrelation.t(),
+          term()
+        ) :: RequestState.t()
+  def complete_result(requests, buffers, request_id, buffer_id, tree, result) do
+    case RequestState.pop_in_flight(requests, request_id) do
+      {nil, requests} ->
+        requests
+
+      {request, requests} ->
+        GenServer.reply(request.from, live_result(buffers, request, buffer_id, tree, result))
+        requests
+    end
+  end
+
+  @spec live_result(
+          BufferRegistry.t(),
+          RequestState.in_flight_request(),
+          pos_integer(),
+          EventCorrelation.t(),
+          term()
+        ) :: term()
+  defp live_result(buffers, %{buffer: buffer, revision_handle: handle}, buffer_id, tree, result) do
+    case BufferRegistry.fetch(buffers, buffer) do
+      {:ok, %BufferRegistration{id: ^buffer_id} = registration} ->
+        # This read linearizes acceptance. The buffer publishes its revision
+        # before replying to edits, even when its change notice is queued.
+        if BufferRegistration.current_tree?(registration, tree) and
+             RenderRevision.read(handle, buffer) == {:ok, tree.sequence},
+           do: result,
+           else: nil
+
+      _gone_or_replaced ->
+        nil
     end
   end
 
@@ -161,7 +206,7 @@ defmodule Minga.Parser.RequestHandler do
       from: from,
       buffer: buffer_pid,
       command_builder: command_builder,
-      required_sequence: nil
+      fence: nil
     }
 
     {:noreply, RequestState.defer(requests, token, request)}
@@ -176,9 +221,9 @@ defmodule Minga.Parser.RequestHandler do
           Budgets.milliseconds()
         ) :: {RequestState.t(), InFlight.t()}
   defp flush_ready(port, requests, in_flight, buffer_pid, registration, budget_ms) do
-    ready? = fn request ->
-      is_integer(request.required_sequence) and
-        BufferRegistration.synchronized?(registration, request.required_sequence)
+    ready? = fn
+      %{fence: {sequence, _handle}} -> BufferRegistration.synchronized?(registration, sequence)
+      %{fence: nil} -> false
     end
 
     {ready, requests} = RequestState.take_ready(requests, buffer_pid, ready?)
@@ -197,11 +242,18 @@ defmodule Minga.Parser.RequestHandler do
           {reference(), RequestState.deferred_request()},
           {RequestState.t(), InFlight.t()}
         ) :: {RequestState.t(), InFlight.t()}
-  defp emit_request(port, registration, budget_ms, {token, request}, {requests, in_flight}) do
-    pending = %{from: request.from, buffer: request.buffer, token: token}
+  defp emit_request(
+         port,
+         %BufferRegistration{synced_sequence: sequence} = registration,
+         budget_ms,
+         {token, %{fence: {sequence, handle}} = request},
+         {requests, in_flight}
+       ) do
+    pending = %{from: request.from, buffer: request.buffer, token: token, revision_handle: handle}
     {request_id, sent_requests} = RequestState.emit(requests, pending)
     commands = Budgets.limit(budget_ms, request.command_builder.(registration.id, request_id))
-    owner = {:request, request.buffer, registration.generation, registration.synced_sequence}
+    tree = BufferRegistration.completed_correlation(registration)
+    owner = {:request, request_id, {request.buffer, registration.id}, sequence, tree}
 
     case PortLifecycle.write_unit(port, in_flight, owner, commands, budget_ms) do
       {:ok, in_flight} ->
@@ -211,6 +263,11 @@ defmodule Minga.Parser.RequestHandler do
         GenServer.reply(request.from, nil)
         {requests, in_flight}
     end
+  end
+
+  defp emit_request(_port, _registration, _budget_ms, {_token, request}, pending) do
+    GenServer.reply(request.from, nil)
+    pending
   end
 
   @spec timeout_in_flight(RequestState.t(), reference()) :: RequestState.t()

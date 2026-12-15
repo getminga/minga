@@ -85,7 +85,8 @@ defmodule Minga.Parser.ManagerRegistryTest do
          token: make_ref(),
          version: 1,
          sequence: 1,
-         changes: {:full, "ignored"}
+         changes: {:full, "ignored"},
+         revision_handle: Minga.Buffer.RenderRevision.new()
        }}
     )
 

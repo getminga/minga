@@ -363,6 +363,13 @@ pub fn encode_indent_result_fixed(ev: &IndentResult) -> [u8; 13] {
     ]
 }
 
+/// Encodes the short, unavailable form of `indent_result` (`0x37`).
+#[inline]
+pub fn encode_indent_unavailable_fixed(request_id: u32) -> [u8; 5] {
+    let [a, b, c, d] = request_id.to_be_bytes();
+    [OP_INDENT_RESULT, a, b, c, d]
+}
+
 /// Encodes `match_item_result` (`0x3C`) into a fixed 14-byte stack buffer, returning `(buf, len)`.
 #[inline]
 pub fn encode_match_item_result_fixed(ev: &MatchItemResult) -> ([u8; 14], usize) {

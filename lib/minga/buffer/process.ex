@@ -5836,7 +5836,8 @@ defmodule Minga.Buffer.Process do
          token: token,
          version: version,
          sequence: sequence,
-         changes: changes
+         changes: changes,
+         revision_handle: state.render_revision
        }}
     )
 

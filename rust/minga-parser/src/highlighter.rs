@@ -1611,20 +1611,16 @@ impl Highlighter {
         }
     }
 
-    /// Computes the indent delta for `line` (0-indexed) using the language's indent query.
-    pub fn compute_indent(&mut self, line: u32) -> i32 {
+    /// Computes the indent delta for `line` (0-indexed), if the active tree and query can answer.
+    pub fn compute_indent(&mut self, line: u32) -> Option<i32> {
         self.ensure_indent_query();
-        let Some(ref iq) = self.indent_query else {
-            return 0;
-        };
-        let Some(ref tree) = self.tree else {
-            return 0;
-        };
+        let iq = self.indent_query.as_ref()?;
+        let tree = self.tree.as_ref()?;
 
         let indent_id = iq.capture_index_for_name("indent");
         let outdent_id = iq.capture_index_for_name("outdent");
         if indent_id.is_none() && outdent_id.is_none() {
-            return 0;
+            return None;
         }
 
         let root = tree.root_node();
@@ -1664,7 +1660,7 @@ impl Highlighter {
             }
         }
 
-        indent_count
+        Some(indent_count)
     }
 
     /// Finds the smallest text object matching `capture_name` containing `(row, col)`.
