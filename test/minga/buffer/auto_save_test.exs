@@ -386,6 +386,87 @@ defmodule Minga.Buffer.AutoSaveTest do
     end
   end
 
+  test "deleted conflict + acknowledge_disk_change keeps deletion protection on auto-save and :w",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "deleted-keep.txt")
+    File.write!(path, "original")
+    pid = start_buffer(file_path: path)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+
+    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:buffer_saved)
+
+    try do
+      assert :ok = BufferProcess.insert_text(pid, "local ")
+      File.rm!(path)
+      assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{buffer: ^pid, reason: :deleted}}
+
+      assert :ok = BufferProcess.acknowledge_disk_change(pid)
+      assert BufferProcess.save_conflict_blocked?(pid)
+      refute File.exists?(path)
+      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+
+      # Subsequent edits do not re-arm auto-save or silently recreate the deleted file.
+      assert :ok = BufferProcess.insert_text(pid, "+")
+      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+      refute_buffer_saved(path)
+      refute File.exists?(path)
+
+      # Plain :w also refuses while deletion conflict remains unforced; :w! resolves it.
+      assert {:error, :file_changed} = BufferProcess.save(pid)
+      refute File.exists?(path)
+
+      assert :ok = BufferProcess.force_save(pid)
+      refute BufferProcess.save_conflict_blocked?(pid)
+      assert File.read!(path) == "local +original"
+    after
+      Events.unsubscribe(:buffer_saved)
+      Events.unsubscribe(:buffer_save_conflict)
+    end
+  end
+
+  test "file_changed + acknowledge_disk_change pauses auto-save instead of looping conflicts", %{
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "changed-keep.txt")
+    File.write!(path, "original")
+    pid = start_buffer(file_path: path)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+
+    Events.subscribe(:buffer_save_conflict)
+
+    try do
+      assert :ok = BufferProcess.insert_text(pid, "local ")
+      File.write!(path, "external modification")
+      assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{buffer: ^pid, reason: :file_changed}}
+
+      assert :ok = BufferProcess.acknowledge_disk_change(pid)
+      assert BufferProcess.save_conflict_blocked?(pid)
+      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+
+      # Edits while keeping local state do not re-arm auto-save or reopen the prompt in a loop.
+      assert :ok = BufferProcess.insert_text(pid, "more ")
+      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+
+      refute_receive {:minga_event, :buffer_save_conflict, %Events.BufferSaveConflictEvent{}},
+                     @no_event_timeout
+
+      assert {:error, :file_changed} = BufferProcess.save(pid)
+      assert File.read!(path) == "external modification"
+      assert :ok = BufferProcess.force_save(pid)
+      refute BufferProcess.save_conflict_blocked?(pid)
+      assert File.read!(path) == "local more original"
+    after
+      Events.unsubscribe(:buffer_save_conflict)
+    end
+  end
+
   defp start_buffer(opts) do
     start_supervised!({BufferProcess, opts}, id: {:buffer, make_ref()})
   end

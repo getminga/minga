@@ -116,6 +116,11 @@ defmodule Minga.Buffer.State.Swap do
   def mark_checkpoint_uncommitted(%__MODULE__{} = state),
     do: %{state | checkpoint_pending_commit?: true}
 
+  @doc "Clears the pending commit marker once the saved review checkpoint is durable."
+  @spec checkpoint_committed(t()) :: t()
+  def checkpoint_committed(%__MODULE__{} = state),
+    do: %{state | checkpoint_pending_commit?: false}
+
   @doc "Retains the exact source until the replacement generation is durable."
   @spec track_source(t(), source() | nil) :: t()
   def track_source(%__MODULE__{} = state, nil), do: state

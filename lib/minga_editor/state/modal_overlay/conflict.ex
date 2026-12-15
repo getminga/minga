@@ -18,11 +18,12 @@ defmodule MingaEditor.State.ModalOverlay.Conflict do
           buffer: pid(),
           message: String.t(),
           owner: owner(),
-          opened_at: integer()
+          opened_at: integer(),
+          allow_keep?: boolean()
         }
 
   @enforce_keys [:buffer, :message, :owner]
-  defstruct [:buffer, :message, :owner, opened_at: 0]
+  defstruct [:buffer, :message, :owner, opened_at: 0, allow_keep?: true]
 
   @doc """
   Builds a conflict payload from the legacy `{buffer_pid, message}` tuple.
@@ -35,7 +36,8 @@ defmodule MingaEditor.State.ModalOverlay.Conflict do
       buffer: buffer,
       message: message,
       owner: Keyword.get(opts, :owner, buffer),
-      opened_at: Keyword.get(opts, :opened_at, 0)
+      opened_at: Keyword.get(opts, :opened_at, 0),
+      allow_keep?: Keyword.get(opts, :allow_keep?, true)
     }
   end
 end

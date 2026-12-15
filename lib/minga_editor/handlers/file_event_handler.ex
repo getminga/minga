@@ -84,19 +84,20 @@ defmodule MingaEditor.Handlers.FileEventHandler do
     if BufferRegistry.buffer_tracked?(state, buf) do
       name = Path.basename(path)
 
-      notice =
+      {notice, allow_keep?} =
         case reason do
           :deleted ->
-            "#{name} deleted on disk during auto-save. [f]orce save / [k]eep"
+            {"#{name} deleted on disk during auto-save. [f]orce save / [k]eep", true}
 
           :file_changed ->
-            "#{name} changed on disk during auto-save. [f]orce save / [r]eload / [k]eep"
+            {"#{name} changed on disk during auto-save. [f]orce save / [r]eload", false}
         end
 
       next =
         state
         |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
-          {:conflict, MingaEditor.State.ModalOverlay.Conflict.new(buf, path)}
+          {:conflict,
+           MingaEditor.State.ModalOverlay.Conflict.new(buf, path, allow_keep?: allow_keep?)}
         )
         |> NoticeWorkflow.publish(notice)
 

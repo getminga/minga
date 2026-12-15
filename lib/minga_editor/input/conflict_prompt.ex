@@ -77,7 +77,8 @@ defmodule MingaEditor.Input.ConflictPrompt do
   end
 
   def handle_key(
-        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
+        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf, allow_keep?: true}}}}} =
+          state,
         ?k,
         mods
       )

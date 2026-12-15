@@ -3791,7 +3791,9 @@ defmodule MingaAgent.Session do
           end
 
         cursor_turn = state.cursor_turn || EffectAdmission.new_cursor_turn()
-        admission = EffectAdmission.new(self(), id, owner, effect, cursor_turn, turn_gate)
+
+        admission =
+          EffectAdmission.new(self(), id, owner, effect, cursor_turn, turn_gate, state.session_id)
 
         effects =
           Map.get(state.live_effects, id, %LiveEffects{})

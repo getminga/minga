@@ -51,6 +51,7 @@ defmodule Minga.Buffer.CancellationGate do
         gate = ensure_turn_gate(session_pid, session_id, target)
         :ets.insert(@turn_table, {{:session_pid, session_pid}, {target, gate}})
         :ets.insert(@turn_table, {{:task_turn, session_id}, {target, gate}})
+        :ets.insert(@turn_table, {{:task_session, session_id}, {session_pid, target, gate}})
         gate
 
       nil ->
@@ -83,6 +84,7 @@ defmodule Minga.Buffer.CancellationGate do
 
     :ets.insert(@turn_table, {{:session_pid, session_pid}, {target, gate}})
     :ets.insert(@turn_table, {{:task_turn, session_id}, {target, gate}})
+    :ets.insert(@turn_table, {{:task_session, session_id}, {session_pid, target, gate}})
     gate
   end
 
@@ -96,9 +98,11 @@ defmodule Minga.Buffer.CancellationGate do
       case :ets.lookup(@turn_table, {:task_turn, session_id}) do
         [{{:task_turn, ^session_id}, {target, _gate}}] ->
           :ets.delete(@turn_table, {:task_turn, session_id})
+          :ets.delete(@turn_table, {:task_session, session_id})
           :ets.delete(@turn_table, {:turn, target})
 
         [] ->
+          :ets.delete(@turn_table, {:task_session, session_id})
           :ok
       end
 
@@ -224,6 +228,50 @@ defmodule Minga.Buffer.CancellationGate do
   def gate_for(_source, %Admission{turn_gate: gate}), do: gate
   def gate_for(source, _admission), do: task_turn_gate(source)
 
+  @doc "Returns the active local `{session_pid, target}` registered for `task_id`, if any."
+  @spec running_task_turn(String.t()) :: {pid(), turn_target()} | nil
+  def running_task_turn(task_id) when is_binary(task_id) do
+    if :ets.whereis(@turn_table) != :undefined do
+      :ets.lookup(@turn_table, {:task_session, task_id}) |> live_local_turn(task_id)
+    end
+  end
+
+  @spec live_local_turn(list(), String.t()) :: {pid(), turn_target()} | nil
+  defp live_local_turn([{{:task_session, task_id}, {session_pid, target, _gate}}], task_id)
+       when is_pid(session_pid) and node(session_pid) == node() do
+    if Process.alive?(session_pid), do: {session_pid, target}, else: nil
+  end
+
+  defp live_local_turn(_other, _task_id), do: nil
+
+  @doc "Returns true when an admission's turn stop gate or active reject-save flag is cancelled."
+  @spec cancelled_admission?(Admission.t() | nil) :: boolean()
+  def cancelled_admission?(nil), do: false
+
+  def cancelled_admission?(%Admission{
+        turn_gate: turn_gate,
+        owner: owner,
+        task_id: task_id,
+        session: session
+      }) do
+    cancelled_ref?(turn_gate) or
+      reject_save_active?(owner, task_id) or
+      session_cancelled_or_rejected?(owner, session, task_id)
+  end
+
+  @doc "Returns true when `task_or_source` has an active confirmation-time reject-save flag on `buffer`."
+  @spec reject_save_active?(pid(), EditSource.undo_source() | String.t() | nil) :: boolean()
+  def reject_save_active?(buffer, source) when is_pid(buffer) and Author.is_key(source) do
+    reject_save_active?(buffer, elem(source, 1))
+  end
+
+  def reject_save_active?(buffer, task_id) when is_pid(buffer) and is_binary(task_id) do
+    :ets.whereis(@reject_table) != :undefined and
+      :ets.member(@reject_table, {:reject_save, buffer, task_id})
+  end
+
+  def reject_save_active?(_buffer, _other), do: false
+
   @doc "Checks whether a buffer mutation for `source` and `admission` is cancelled by stop or reject-save."
   @spec check_mutation(pid(), EditSource.undo_source(), Admission.t() | nil) ::
           :ok | {:error, :stopped}
@@ -274,6 +322,7 @@ defmodule Minga.Buffer.CancellationGate do
     case :ets.lookup(@turn_table, {:task_turn, session_id}) do
       [{{:task_turn, ^session_id}, {^target, _gate}}] ->
         :ets.delete(@turn_table, {:task_turn, session_id})
+        :ets.delete(@turn_table, {:task_session, session_id})
 
       _ ->
         :ok
@@ -282,13 +331,35 @@ defmodule Minga.Buffer.CancellationGate do
     :ok
   end
 
-  @spec session_turn_gate(pid()) :: :atomics.atomics_ref() | nil
-  defp session_turn_gate(session_pid) do
+  @spec session_cancelled_or_rejected?(pid(), pid(), String.t() | nil) :: boolean()
+  defp session_cancelled_or_rejected?(owner, session, task_id)
+       when is_pid(session) and node(session) == node() do
+    case session_turn_entry(session) do
+      {{sid, _req}, gate} ->
+        cancelled_ref?(gate) or (is_nil(task_id) and reject_save_active?(owner, sid))
+
+      nil ->
+        false
+    end
+  end
+
+  defp session_cancelled_or_rejected?(_owner, _session, _task_id), do: false
+
+  @spec session_turn_entry(pid()) :: {turn_target(), :atomics.atomics_ref()} | nil
+  defp session_turn_entry(session_pid) do
     if :ets.whereis(@turn_table) != :undefined do
       case :ets.lookup(@turn_table, {:session_pid, session_pid}) do
-        [{{:session_pid, ^session_pid}, {_target, gate}}] -> gate
+        [{{:session_pid, ^session_pid}, entry}] -> entry
         [] -> nil
       end
+    end
+  end
+
+  @spec session_turn_gate(pid()) :: :atomics.atomics_ref() | nil
+  defp session_turn_gate(session_pid) do
+    case session_turn_entry(session_pid) do
+      {_target, gate} -> gate
+      nil -> nil
     end
   end
 
@@ -309,14 +380,6 @@ defmodule Minga.Buffer.CancellationGate do
   @spec admission_sealed?(Admission.t() | nil) :: boolean()
   defp admission_sealed?(%Admission{gate: gate}), do: :atomics.get(gate, 1) == 2
   defp admission_sealed?(nil), do: false
-
-  @spec reject_save_active?(pid(), EditSource.undo_source()) :: boolean()
-  defp reject_save_active?(buffer, source) when Author.is_key(source) do
-    :ets.whereis(@reject_table) != :undefined and
-      :ets.member(@reject_table, {:reject_save, buffer, elem(source, 1)})
-  end
-
-  defp reject_save_active?(_buffer, _source), do: false
 
   @spec local_pid(GenServer.server()) :: pid() | nil
   defp local_pid(pid) when is_pid(pid) and node(pid) == node(), do: pid

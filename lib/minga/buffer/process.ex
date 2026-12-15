@@ -3332,20 +3332,7 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call(:acknowledge_disk_change, _from, state) do
-    next =
-      case Persistence.file_info(state, state.file_path) do
-        {:ok, %{mtime: mtime, size: size}} ->
-          BufState.acknowledge_disk_metadata(state, {mtime, size})
-
-        {:error, :enoent} ->
-          BufState.acknowledge_disk_metadata(state, {nil, nil})
-
-        {:error, _reason} ->
-          BufState.clear_save_conflict(state)
-      end
-
-    next = if BufState.dirty?(next), do: schedule_auto_save(next), else: next
-    {:reply, :ok, next}
+    {:reply, :ok, acknowledge_disk_change_state(state)}
   end
 
   def handle_call(:content, _from, state) do
@@ -4468,6 +4455,32 @@ defmodule Minga.Buffer.Process do
     {:reply, state.decorations.version, state}
   end
 
+  @spec acknowledge_disk_change_state(state()) :: state()
+  defp acknowledge_disk_change_state(state) do
+    case Persistence.file_info(state, state.file_path) do
+      {:ok, %{mtime: mtime, size: size}} ->
+        updated = BufState.acknowledge_disk_metadata(state, {mtime, size})
+
+        if Persistence.changed_since_saved?(updated, mtime, size),
+          do: updated |> BufState.block_save_conflict() |> cancel_auto_save_timer(),
+          else: rearm_auto_save_if_dirty(updated)
+
+      {:error, :enoent} ->
+        if is_nil(BufState.mtime(state)),
+          do: state |> BufState.clear_save_conflict() |> rearm_auto_save_if_dirty(),
+          # Never clear mtime/file_size on :enoent so deletion protection stays active for auto-save and :w.
+          else: state |> BufState.block_save_conflict() |> cancel_auto_save_timer()
+
+      {:error, _reason} ->
+        state |> BufState.block_save_conflict() |> cancel_auto_save_timer()
+    end
+  end
+
+  @spec rearm_auto_save_if_dirty(state()) :: state()
+  defp rearm_auto_save_if_dirty(state) do
+    if BufState.dirty?(state), do: schedule_auto_save(state), else: state
+  end
+
   @spec move_to_utf16_reply(state(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
           {:reply,
            {:ok, Document.position()}
@@ -4911,7 +4924,8 @@ defmodule Minga.Buffer.Process do
   defp save_current_reply(state) do
     {disk_mtime, disk_size} = Persistence.file_metadata(state, state.file_path)
 
-    if Persistence.changed_since_saved?(state, disk_mtime, disk_size) do
+    if BufState.save_conflict_blocked?(state) or
+         Persistence.changed_since_saved?(state, disk_mtime, disk_size) do
       {:reply, {:error, :file_changed}, state}
     else
       save_file_reply(state, state.file_path)
@@ -5301,6 +5315,41 @@ defmodule Minga.Buffer.Process do
     path = committed_local_destination(state.storage, checked)
     receipt = FileMutation.Receipt.committed(read, new, path)
 
+    case CancellationGate.check_mutation(self(), source, admission) do
+      :ok ->
+        perform_minga_commit(
+          state,
+          read,
+          {new, geometry},
+          source,
+          target,
+          {checked, admission},
+          receipt
+        )
+
+      {:error, _reason} = error ->
+        {error, state}
+    end
+  end
+
+  @spec perform_minga_commit(
+          state(),
+          FileMutation.source(),
+          {binary() | :deleted, FileMutation.geometry()},
+          BufState.edit_source(),
+          FileMutation.destination(),
+          checked_write(),
+          FileMutation.Receipt.t()
+        ) :: {minga_reply(), state()}
+  defp perform_minga_commit(
+         state,
+         read,
+         {new, geometry},
+         source,
+         target,
+         {checked, admission},
+         receipt
+       ) do
     case disk_operation(read, new) do
       {content, :replace} when content == elem(read, 1) ->
         # The file already holds this text, so there is nothing to write.
@@ -5315,7 +5364,7 @@ defmodule Minga.Buffer.Process do
               disk_edit,
               source,
               geometry,
-              {disk_check(state, checked), admission}
+              {disk_check(state, checked, source, admission), admission}
             )
             |> report_minga_write(target, source, admission, receipt)
 
@@ -5388,11 +5437,24 @@ defmodule Minga.Buffer.Process do
     write_minga_file(staged, base, {entry, content, operation}, source, opts, admission)
   end
 
-  @spec disk_check(state(), FileMutation.target() | nil) :: keyword()
-  defp disk_check(_state, nil), do: []
+  @spec disk_check(
+          state(),
+          FileMutation.target() | nil,
+          BufState.edit_source(),
+          Admission.t() | nil
+        ) ::
+          keyword()
+  defp disk_check(%{file_path: path}, target, source, admission) do
+    buffer = self()
 
-  defp disk_check(%{file_path: path}, target),
-    do: [before_commit: fn -> check_minga_target(path, target, :recheck) end]
+    [
+      before_commit: fn ->
+        with :ok <- CancellationGate.check_mutation(buffer, source, admission) do
+          check_minga_target(path, target, :recheck)
+        end
+      end
+    ]
+  end
 
   @spec disk_operation(FileMutation.source(), binary() | :deleted) ::
           {binary(), disk_operation()}
@@ -6320,9 +6382,35 @@ defmodule Minga.Buffer.Process do
   @spec flush_swap_for_crash(state(), String.t()) :: {:kept, String.t()} | :clean | :not_kept
   defp flush_swap_for_crash(state, path) do
     cond do
-      not BufState.dirty?(state) -> :clean
-      not SwapState.configured?(state.swap) -> :not_kept
-      true -> write_crash_swap(state, path)
+      BufState.dirty?(state) ->
+        if SwapState.configured?(state.swap),
+          do: write_crash_swap(state, path),
+          else: :not_kept
+
+      state.swap.checkpoint_pending_commit? and is_tuple(state.swap.saved) ->
+        flush_pending_checkpoint_for_crash(state)
+
+      true ->
+        :clean
+    end
+  end
+
+  @spec flush_pending_checkpoint_for_crash(state()) :: :clean
+  defp flush_pending_checkpoint_for_crash(%{swap: %{held_for_recovery: true}}), do: :clean
+
+  defp flush_pending_checkpoint_for_crash(state) do
+    if SwapState.configured?(state.swap) do
+      case write_saved_swap(state, state.swap.saved) do
+        :ok ->
+          _retired = retire_review_sources(state)
+          :clean
+
+        {:error, reason} ->
+          log_swap_failure(state, {:crash_checkpoint_flush_failed, reason})
+          :clean
+      end
+    else
+      :clean
     end
   end
 
@@ -6413,7 +6501,7 @@ defmodule Minga.Buffer.Process do
 
     case result do
       :ok ->
-        retire_review_sources(state)
+        retire_review_sources(%{state | swap: SwapState.checkpoint_committed(state.swap)})
 
       {:error, reason} = error ->
         log_swap_failure(state, {:discard_failed, reason})
@@ -9384,7 +9472,7 @@ defmodule Minga.Buffer.Process do
     state
     |> BufState.mark_saved(metadata, content)
     |> revoke_swap_writes()
-    |> publish_saved_checkpoint(state.swap.saved)
+    |> publish_saved_checkpoint(state.swap.saved, false)
     |> finish_saved(content)
   end
 
@@ -9503,8 +9591,8 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @spec publish_saved_checkpoint(state(), UndoHistory.saved_checkpoint()) :: state()
-  defp publish_saved_checkpoint(state, saved) do
+  @spec publish_saved_checkpoint(state(), UndoHistory.saved_checkpoint(), boolean()) :: state()
+  defp publish_saved_checkpoint(state, saved, mark_uncommitted? \\ true) do
     case write_saved_swap(state, saved) do
       :ok ->
         review_swap_published(state)
@@ -9518,7 +9606,9 @@ defmodule Minga.Buffer.Process do
           :warning
         )
 
-        state
+        if mark_uncommitted? and not state.swap.held_for_recovery,
+          do: %{state | swap: SwapState.mark_checkpoint_uncommitted(state.swap)},
+          else: state
     end
   end
 

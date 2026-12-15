@@ -83,6 +83,24 @@ defmodule MingaEditor.Input.HandlerTest do
              )
     end
 
+    test "ignores 'k' key during auto-save file_changed conflict when keep is disallowed", %{
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "autosave_conflict_no_keep.txt")
+      File.write!(path, "hello\nworld")
+      state = base_state(buffer_opts: [file_path: path])
+      buf = state.workspace.buffers.active
+
+      state =
+        ModalWorkflow.open(
+          state,
+          {:conflict, ConflictPayload.new(buf, path, allow_keep?: false)}
+        )
+
+      assert {:handled, kept} = ConflictPrompt.handle_key(state, ?k, 0)
+      assert ModalOverlay.match(kept.shell_runtime.state.modal, :conflict)
+    end
+
     test "an answer held with Control, Alt or Command is not an answer" do
       state = base_state()
       buf = state.workspace.buffers.active

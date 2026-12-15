@@ -17,6 +17,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Test.HandledObserver
   alias MingaAgent.Session, as: AgentSession
   alias MingaAgent.SessionStore
+  alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
@@ -530,6 +531,39 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       prompt = open_offer(%{state | agent_connection: connection})
       assert label(prompt) =~ "Reject all 1 change in 1 file"
 
+      state = confirm_task(prompt)
+      assert AgentSession.status(session) == :stopped
+      assert File.read!(path) == "a\n"
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
+      assert File.read!(path) == "a\n"
+    end
+
+    test "on clean buffers halts running session even when Tasks.stoppable_task has no stop_target yet",
+         ctx do
+      session =
+        start_supervised!(
+          {AgentSession,
+           workdir: ctx.dir,
+           provider: Minga.Test.SessionMockProvider,
+           persist?: false,
+           hooks_enabled?: false,
+           session_start_hook_enabled?: false,
+           recover_interrupted_work?: false},
+          id: make_ref(),
+          restart: :temporary
+        )
+
+      assert :ok = AgentSession.continue(session)
+      task_id = AgentSession.session_id(session)
+      {path, buffer} = file_buffer(ctx, "clean-unobserved.txt", "a\n")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)
+      refute Buffer.dirty?(buffer)
+
+      state = state_with([buffer])
+      assert nil == Tasks.stoppable_task(state.agent_connection.tasks, task_id)
+
+      prompt = open_offer(state)
       state = confirm_task(prompt)
       assert AgentSession.status(session) == :stopped
       assert File.read!(path) == "a\n"

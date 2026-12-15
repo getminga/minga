@@ -10,6 +10,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   @behaviour MingaEditor.Effect
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.TaskReject
   alias Minga.Core.Plural
@@ -473,7 +474,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   # waits for (ADR-0012, decision 6).
   @spec stop_running(EditorState.t(), Minga.Buffer.UndoHistory.task()) :: :ok
   defp stop_running(state, {:minga, id}) when is_binary(id) do
-    case Tasks.stoppable_task(state.agent_connection.tasks, id) do
+    case Tasks.stoppable_task(state.agent_connection.tasks, id) ||
+           CancellationGate.running_task_turn(id) do
       {session, target} ->
         # minga:allow-blocking — SPC a u's y must not reject until the task has halted (ADR-0012, decision 6).
         _stopped = AgentSession.stop_turn(session, target)
