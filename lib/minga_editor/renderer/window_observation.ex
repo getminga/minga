@@ -3,6 +3,7 @@ defmodule MingaEditor.Renderer.WindowObservation do
 
   alias Minga.Buffer.ChangeLog
   alias Minga.Buffer.RenderRevision
+  alias Minga.Buffer.RenderSnapshot
   alias MingaEditor.Renderer.RenderWindow
   alias MingaEditor.Renderer.WindowCache
   alias MingaEditor.Viewport
@@ -29,7 +30,7 @@ defmodule MingaEditor.Renderer.WindowObservation do
         content: {:buffer, buffer},
         render_cache: %WindowCache{
           identity_buffer: buffer,
-          viewport_revision: {handle, sequence, version},
+          viewport_revision: {handle, sequence, version, _display_inputs},
           scroll_reanchor_auth_seq: reanchor_auth_seq
         },
         viewport: %Viewport{} = viewport
@@ -47,6 +48,22 @@ defmodule MingaEditor.Renderer.WindowObservation do
   end
 
   def from_window(%RenderWindow{}), do: nil
+
+  @type display_source ::
+          {pid(), RenderRevision.t(), ChangeLog.sequence(), RenderSnapshot.display_inputs()}
+
+  @doc "Returns the buffer inputs observed by the rendered window, without any row data."
+  @spec display_source(RenderWindow.t()) :: display_source() | nil
+  def display_source(%RenderWindow{
+        content: {:buffer, buffer},
+        render_cache: %WindowCache{
+          identity_buffer: buffer,
+          viewport_revision: {handle, sequence, _, inputs}
+        }
+      }),
+      do: {buffer, handle, sequence, inputs}
+
+  def display_source(%RenderWindow{}), do: nil
 
   @doc "Reads each observed buffer once, retaining the exact handle used for the read."
   @spec read_revisions(%{optional(RenderWindow.id()) => t()}) :: revision_reads()

@@ -30,10 +30,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
           "Frontend terminally rejected frame #{lease.attempt.seq}: #{reason}"
         )
 
-        AckLease.cancel_timer(lease)
-
-        {:noreply,
-         State.terminal_failure(state, state.caches.last_acknowledged_frame_seq, reason)}
+        FrameHandler.terminal_failure(state, state.caches.last_acknowledged_frame_seq, reason)
 
       {:retry, plan} ->
         Minga.Log.warning(
@@ -74,7 +71,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
     state =
       state
       |> State.reset_frontend(generation, :renderer_restart)
-      |> State.clear_rejection()
+      |> State.clear_adaptation()
 
     token = schedule_render()
     attempt = FrameAttempt.new(Intent.force_keyframe(intent), seq, pushed_at)
@@ -106,7 +103,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
 
     state
     |> State.reset_frontend(generation, :renderer_restart)
-    |> State.clear_rejection()
+    |> State.clear_adaptation()
     |> FrameHandler.render_sync(Intent.force_keyframe(intent), seq, pushed_at)
   end
 
@@ -156,7 +153,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
         adapted_transaction(adapted_state, adapted_intent, lease.attempt)
 
       :error ->
-        terminal_without_adaptation(state, last_applied, reason)
+        FrameHandler.terminal_failure(state, last_applied, reason)
     end
   end
 
@@ -262,13 +259,6 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
     state
     |> BufferChanges.invalidate_window(window_id)
     |> State.schedule_frame(attempt, schedule_render())
-  end
-
-  @spec terminal_without_adaptation(State.t(), non_neg_integer(), atom()) ::
-          {:noreply, State.t()}
-  defp terminal_without_adaptation(state, last_applied, reason) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {:noreply, State.terminal_failure(state, last_applied, reason)}
   end
 
   @spec schedule_render() :: reference()

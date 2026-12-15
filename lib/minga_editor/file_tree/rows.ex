@@ -148,7 +148,7 @@ defmodule MingaEditor.FileTree.Rows do
       |> Keyword.get_lazy(:diagnostics, fn ->
         diagnostic_map_for_root(tree.root, diagnostics_server)
       end)
-      |> propagated_diagnostics(tree.root)
+      |> roll_up_diagnostics(tree.root)
 
     heat_levels =
       opts
@@ -234,8 +234,9 @@ defmodule MingaEditor.FileTree.Rows do
     :exit, _ -> %{}
   end
 
-  @spec propagated_diagnostics(map(), String.t()) :: %{String.t() => Diagnostics.t()}
-  defp propagated_diagnostics(diagnostics, root) when is_map(diagnostics) do
+  @doc "Projects file counts onto rows, including ancestor directory badges."
+  @spec roll_up_diagnostics(map(), String.t()) :: %{String.t() => Diagnostics.t()}
+  def roll_up_diagnostics(diagnostics, root) when is_map(diagnostics) do
     expanded_root = Path.expand(root)
 
     Enum.reduce(diagnostics, %{}, fn {path, row_diagnostics}, acc ->
