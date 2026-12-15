@@ -320,19 +320,19 @@ macro "total_atom" : tactic =>
 /-- Takes the `Ok` and `Err` cases of a result the goal still speaks of as unknown, and closes each. -/
 macro "total_cases" : tactic =>
   `(tactic| (split <;> first
-    | (and_intros <;> total_leaf)
     | (simp_all [global_simps]; done)
-    | (simp_all [global_simps]; and_intros <;> total_leaf)))
+    | (simp_all [global_simps]; and_intros <;> total_leaf)
+    | (and_intros <;> total_leaf)))
 
 /-- Closes what is left after stepping through a function: facts about positions, lengths and counters, one conjunct at a time. `global_simps` gives the values of the crate's constants. When the function returns a callee's result as it is, the facts depend on whether that result is `Ok`, so the last two alternatives take its cases first. -/
 macro "total_close" : tactic =>
   `(tactic| first
     | trivial
-    | (and_intros <;> total_atom)
     | (simp_all [global_simps]; done)
     | (simp_all [global_simps]; and_intros <;> total_atom)
-    | (simp only [OkForward] at *; total_cases)
-    | (simp_all [global_simps]; simp only [OkForward] at *; total_cases))
+    | (and_intros <;> total_atom)
+    | (simp_all [global_simps]; simp only [OkForward] at *; total_cases)
+    | (simp only [OkForward] at *; total_cases))
 
 /-- Every byte is one of the 256 byte values. -/
 theorem U8.exists_ofNat (v : Aeneas.Std.U8) :
