@@ -20,7 +20,7 @@ use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::style::{self, RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::minibuffer::{Minibuffer, grapheme_byte_offset, grapheme_char_offset};
 use minga_gtk::surface::which_key::{ColumnFlow, WhichKey, WhichKeyHeader, is_light_rgb};
-use minga_gtk::surface::{Placement, Surface, SurfaceKind};
+use minga_gtk::surface::{Placement, Surface, SurfaceKind, SurfacePlacement};
 use minga_model::design_tokens::ColorRole;
 use minga_wire::generated::messages::{
     GuiWhichKeyPanel, WhichKeyCrumb, WhichKeyHint, WhichKeyPanelEntry,
