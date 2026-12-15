@@ -1,148 +1,195 @@
 -------------------------- MODULE ParserLifecycle --------------------------
-\* Lifecycle, incremental parsing, budget isolation, crash recovery, and Port barrier protocol between the BEAM worker and the Rust `minga-parser` process.
+\* First-principles TLA+ specification of Minga's tree-sitter parser pool, worker lifecycle, incremental synchronization, sequence-fenced requests, budget isolation, crash/restart containment, and buffer syntax correlation.
 \*
-\* The BEAM worker (`Worker`, `ParseSync`, `BufferLifecycle`, `RequestHandler`, `InFlight`, `PortLifecycle`, `EventRouter`) owns buffer registrations, generation identity, global parse admission, sequence-fenced requests, and crash/restart recovery. The `minga-parser` Port owns per-buffer source mirrors, tree-sitter parse trees, dynamic grammar state, budget enforcement, and FIFO execution of command frames followed by `query_language_at(0xFFFFFFFF, barrier_id)` barrier frames.
+\* Design boundary (docs/PROTOCOL.md, docs/ARCHITECTURE.md):
+\*   - The BEAM pool (`Minga.Parser.Pool` + `Minga.Parser.Manager`) routes each buffer deterministically by PID to one owning worker, while pool-wide operations (grammar loads, `prepare_language`, `set_visible`, `evict_inactive`, `restart`) fan out to every worker.
+\*   - Each BEAM worker (`Worker`, `ParseSync`, `BufferLifecycle`, `BufferRegistry`, `RequestHandler`, `InFlight`, `PortLifecycle`, `EventRouter`) exclusively owns buffer registrations, unique generation identity, `:syntax_off` containment policy, global parse admission, sequence-fenced requests, and crash/restart replay.
+\*   - The `minga-parser` OS process (`rust/minga-parser`, `rust/minga-parser-core`) owns per-buffer source mirrors, tree-sitter parse trees, dynamic grammar loading, budget enforcement, and FIFO command execution followed by `query_language_at(0xFFFFFFFF, barrier_id)` barriers. The parser process never owns `:syntax_off` policy and never silently drops lower-version `parse_buffer`/`edit_buffer` commands.
+\*   - Each buffer process (`Buffer.Process`, `Buffer.Syntax`) exclusively accepts or rejects syntax deliveries by registration generation, strictly positive parse version, and monotonic ChangeLog sequence.
+\*   - `seq` is ChangeLog's monotonically increasing text identity, including across undo, redo, and restore; `ver` is a Port-local parse attempt ID, not the undoable document version. An empty parse completion after failed activation or parsing must not establish a usable incremental tree base.
 \*
-\* Channels: `toParser` is the Port stdin pipe (command frames and barrier frames written by `PortLifecycle.write_unit/5`), `fromParser` is the Port stdout pipe (parse results, `budget_exceeded`, `request_reparse`, `grammar_loaded`, `request_result`, and `language_at_response` barriers), and `toBuffer[b]` is the per-buffer Erlang mailbox delivery channel from `Buffer.deliver_syntax/2`.
-\*
-\* `seq` is ChangeLog's monotonically increasing text identity, including after undo, redo and restore. `ver` is a Port-local parse attempt, not the undoable document version; retries can parse the same sequence under another attempt. Sequence, base and query provenance on model messages annotate the BEAM ledger/FIFO, not the byte layout. The Port's live runtime (`port.rs`) and pure transition model (`state.rs`) must agree on usable trees and exact bases.
-\*
-\* Action to code map (BEAM paths under `lib/minga/`; Rust paths under `rust/`):
-\* | Action | BEAM (`lib/minga/`) | Rust |
-\* |---|---|---|
-\* | OpenOrRegisterBuffer | `parser/worker.ex` `handle_call({:register_buffer_correlated, ...})`; `parser/buffer_lifecycle.ex` `register/5`, `finish_registration/4`; `parser/buffer_registry.ex` `register/5`; `parser/parse_sync.ex` `pump/3` | Drop the old source and trees on config replacement |
-\* | BufferEdit | `buffer/process.ex` mutations and `:buffer_changed`; `buffer/change_log.ex`; `parser/parse_sync.ex` `mark_dirty/4`, `pump/3` | Not a Port command |
-\* | BufferSnapshotReply | `buffer/process.ex` `request_sync_snapshot/4`; `parser/parse_sync.ex` `handle_snapshot/3`, `apply_snapshot/5`, `snapshot_commands/4` | Receives `set_language` + queries + `parse_buffer` (full) or `edit_buffer` (incremental) followed by a barrier |
-\* | CloseOrEvictBuffer | `parser/worker.ex` `handle_call(:unregister_buffer, ...)`, `handle_call(:evict_inactive, ...)`, `handle_info({:DOWN, ...})`; `parser/buffer_lifecycle.ex` `unregister/4`, `evict_inactive/5`; `parser/port_lifecycle.ex` `close_buffer/3` | Close drops source and trees |
-\* | WorkerConfigureGrammar | `parser/worker.ex` `load_grammar/3`, `configure_dynamic_grammar/4`, `handle_cast({:send_setup, ...})`; `parser/port_lifecycle.ex` `write_unit/5` | Register grammar/default language |
-\* | EnqueueRequest | `parser/worker.ex` `request_*`; `parser/request_handler.ex` `enqueue/7`, `defer/6`, `handle_snapshot/3` | Not on Port yet |
-\* | FlushReadyRequests | `parser/request_handler.ex` `flush_ready/6`, `emit_request/5`; `parser/request_state.ex`; `parser/buffer_registration.ex` `synchronized?/2` | Send only for exact synchronized sequence; a superseded request ends unavailable |
-\* | ParserHandleSetup | `parser/event_router.ex` `route/5` (`:grammar_loaded`) | `minga-parser/src/port.rs` `dispatch_command` (`LoadGrammar`) |
-\* | CrashOnBadGrammar | `parser/worker.ex` `handle_parser_failure/2`, `contain/3` | The worker removes the crashing grammar and schedules restart |
-\* | ParserParseComplete, ParserParseUnavailable | `parser/event_router.ex` `route/5`; `parser/parse_sync.ex` `complete_unit/3` | `minga-parser/src/port.rs` `handle_parse_buffer`, `handle_edit_buffer`; `minga-parser-core/src/state.rs` handlers of the same name. A parse without a usable tree must not establish a base; the barrier can trigger full repair |
-\* | ParserParseBudgetExceeded | `parser/budgets.ex`; `parser/event_router.ex` `exceed_budget/6` (`:parse`) | `minga-parser/src/port.rs` `stop_parse`; clear the tree but leave the Port alive |
-\* | ParserStaleEdit | `parser/event_router.ex` `route/5` (`:request_reparse`); `parser/parse_sync.ex` `force_parse/3` | `minga-parser/src/port.rs` and `minga-parser-core/src/state.rs` `handle_edit_buffer`; reject absent/wrong bases and invalid ranges, request full content |
-\* | ParserHandleCloseBuffer | `parser/port_lifecycle.ex` `close_buffer/3` | `minga-parser/src/port.rs` `dispatch_command` (`CloseBuffer`) |
-\* | ParserHandleRequest | `parser/event_router.ex` `route/5`; `parser/protocol.ex` `decode_event/1` | `minga-parser/src/port.rs` `run_packet`, `dispatch_command` (`RequestIndent` and other queries); `minga-parser-core/src/state.rs` `capture_fence`, `check_response_fence` |
-\* | ProbeUnusableIndent | Model-only caller exercising the raw Port boundary without worker admission | `minga-parser/src/port.rs` `run_packet` (`RequestIndent` after tree invalidation) |
-\* | WorkerTimeoutRequest | `parser/request_handler.ex` `timeout/2` | No response when an indent frame cannot be correlated; the Editor's own timeout is in `ParserKeyOrder.tla` |
-\* | ParserHandleBarrier | `parser/in_flight.ex` `barrier_command/1`, `answer/2`; `parser/parse_sync.ex` `complete_unit/3` | `minga-parser/src/port.rs` `dispatch_command` (`QueryLanguageAt`, `0xFFFFFFFF`) |
-\* | WorkerRecvFromPort | `parser/worker.ex` `handle_info({port, {:data, data}})`; `parser/event_router.ex` `route/5`, `deliver_registered/4`, `complete_parse/5`, `exceed_budget/6`, `complete_unit_or_broadcast/5`; `parser/parse_sync.ex` `complete_parse/4`, `exceed_parse_budget/3`, `report_stop/1`, `complete_unit/3`, `hold_in_place/4` | Consumes FIFO responses from parser stdout and routes syntax results or budget/barrier/reparse events |
-\* | RandomParserFailure | `parser/worker.ex` `handle_info({port, {:exit_status, _}})`, `handle_info({:EXIT, port, _})`, `handle_info({:parser_stalled, _})`, `handle_parser_failure/2`, `contain/3`; `parser/parse_sync.ex` `port_lost/1`, `hold/2`; `parser/port_lifecycle.ex` `kill/3`, `close/1`, `reset_units/1`, `fail_pending/2` | Unexpected OS exit or stall; worker isolates culprit and schedules restart |
-\* | WorkerScheduledRestart | `parser/worker.ex` `handle_info(:restart_parser, _)`, `handle_scheduled_restart/1`, `finish_restart/1`; `parser/port_lifecycle.ex` `attempt_restart/3`; `parser/parse_sync.ex` `restart_pumps/2` | Spawns fresh `minga-parser` OS process, replays surviving `setup` grammars first, notifies buffers `:parser_restarted`, re-enqueues only open syntax-enabled buffers, sends `:unavailable` to `:syntax_off` buffers |
-\* | WorkerManualRestart | `parser/worker.ex` `handle_call(:restart, _)`, `handle_manual_restart/1`, `finish_restart/1`; `parser/parse_sync.ex` `turn_syntax_on/1`; `parser/port_lifecycle.ex` `manual_restart/2` | Stops old `minga-parser` if open, spawns fresh process, turns `:syntax_off` buffers back on, replays `setup`, and re-parses all open registered buffers |
-\* | BufferRecvSyntax | `buffer/process.ex` `handle_info({:deliver_syntax, _})`, `receive_syntax/2`, `next_syntax/2`; `buffer/syntax.ex` `for_registration/1`, `accept_result/4`, `accept_completion/2`, `clear_syntax/2`, `reset_parser_version/1` | Buffer process validates `(generation, version, sequence)` monotonicity and publishes accepted highlights/completion |
+\* Action to code map (BEAM paths under `lib/minga/`, Rust paths under `rust/`):
+\*   OpenOrRegisterBuffer:        parser/pool.ex workers/1; parser/manager.ex worker_for/2, register_buffer_correlated/3, prepare_languages/2; parser/buffer_config.ex; parser/worker.ex handle_call({:register_buffer_correlated, ...}), handle_cast({:prepare_language, ...}); parser/buffer_lifecycle.ex register/5, finish_registration/4; parser/buffer_registry.ex register/5; parser/parse_sync.ex pump/3
+\*   BufferEdit:                  buffer/process.ex edit mutations; buffer/change_log.ex monotonic sequence across edit/undo/redo/restore; parser/worker.ex handle_info({:minga_event, :buffer_changed, ...}); parser/parse_sync.ex mark_dirty/4, pump/3
+\*   RequestParse:                parser/manager.ex request_parse/2; parser/worker.ex handle_cast({:request_parse, ...}); parser/parse_sync.ex force_parse/3
+\*   SetVisible:                  parser/manager.ex set_visible/2; parser/worker.ex handle_cast({:set_visible, ...}); parser/parse_scheduler.ex set_visible/2
+\*   BufferSnapshotReplyOk / PortClosed: buffer/process.ex request_sync_snapshot/4; parser/worker.ex handle_info({:buffer_sync_snapshot, ...}); parser/parse_sync.ex handle_snapshot/3, apply_snapshot/5, snapshot_commands/4
+\*   SnapshotTimeout:             parser/worker.ex handle_info({:parse_admission_timeout, ...}), handle_parse_timeout/3; parser/parse_sync.ex handle_timeout/3; parser/buffer_lifecycle.ex unregister/4
+\*   CloseBuffer / EvictBuffer:   parser/manager.ex unregister_buffer/2, evict_inactive/4; parser/worker.ex handle_call(:unregister_buffer, ...), handle_call(:evict_inactive, ...), handle_info({:DOWN, ...}); parser/buffer_lifecycle.ex unregister/4, handle_down/4, evict_inactive/5; parser/port_lifecycle.ex close_buffer/3
+\*   WorkerConfigureGrammar:      parser/manager.ex load_grammar/3; parser/worker.ex load_grammar/3, handle_cast({:send_setup, ...}); parser/port_lifecycle.ex write_unit/5; parser/in_flight.ex; parser/protocol.ex
+\*   EnqueueRequest:              parser/manager.ex request_*; parser/worker.ex request_* -> enqueue_request/5; parser/request_handler.ex enqueue/7, defer/6
+\*   BufferRequestFenceReply:     buffer/process.ex request_sync_snapshot/4; parser/request_handler.ex handle_snapshot/3; parser/request_state.ex satisfy_fence/4
+\*   FlushReadyRequests:          parser/request_handler.ex flush_buffer/6, flush_ready/6, emit_request/5; parser/buffer_registration.ex synchronized?/2; parser/budgets.ex limit/2
+\*   ProbeUnusableIndent:         model-only caller probing raw Port boundary (`rust/minga-parser/src/port.rs` run_packet) after tree invalidation
+\*   WorkerTimeoutRequest:        parser/worker.ex handle_info({:request_timeout, ...}), handle_info({:buffer_request_timeout, ...}); parser/request_handler.ex timeout/2
+\*   StartSnippet / SnippetTimeout: parser/manager.ex highlight_source/3; parser/worker.ex handle_call({:highlight_source, ...}), handle_info({:highlight_source_timeout, ...}); parser/event_router.ex start_highlight/7, timeout_highlight/4; parser/snippet_state.ex
+\*   ParserHandleSetup / CrashOnBadGrammar: rust/minga-parser/src/port.rs dispatch_command LoadGrammar; rust/minga-parser-core/src/state.rs complete_grammar_load; rust/minga-parser-core/src/types.rs
+\*   ParserHandlePrepareLanguage: rust/minga-parser/src/port.rs dispatch_command PrepareLanguage; rust/minga-parser-core/src/state.rs handle_prepare_language
+\*   ParserHandleParse* / Unavailable / StaleEdit: rust/minga-parser/src/port.rs handle_parse_buffer, handle_edit_buffer, send_parse_results, stop_parse; rust/minga-parser/src/work.rs; rust/minga-parser/src/budget.rs Budget::check; rust/minga-parser-core/src/state.rs handle_parse_buffer, handle_edit_buffer
+\*   ParserHandleCloseBuffer:     rust/minga-parser/src/port.rs dispatch_command CloseBuffer; rust/minga-parser-core/src/state.rs handle_close_buffer
+\*   ParserHandleRequest*:        rust/minga-parser/src/port.rs run_packet, dispatch_command RequestIndent/RequestTextobject/RequestTextobjectTarget/RequestDocumentSymbols/RequestMatchItem/RequestStructuralNav; rust/minga-parser/src/work.rs; rust/minga-parser-core/src/state.rs capture_fence, check_response_fence, handle_budgeted_request, handle_unbudgeted_request
+\*   ParserHandleSnippet*:        rust/minga-parser/src/port.rs handle_parse_buffer, send_highlight_completion, stop_parse
+\*   ParserHandleBarrier:         rust/minga-parser/src/port.rs dispatch_command QueryLanguageAt(BARRIER_BUFFER_ID); rust/minga-parser-core/src/state.rs handle_query_language_at
+\*   WorkerRecvFromPort:          parser/worker.ex handle_info({port, {:data, data}}), share_injected_languages/2; parser/event_router.ex route/5, deliver_registered/4, complete_parse/5, exceed_budget/6, complete_unit_or_broadcast/5; parser/event_correlation.ex; parser/buffer_registration.ex correlation_for/2; parser/parse_sync.ex complete_parse/4, exceed_parse_budget/3, report_stop/1, complete_unit/3, hold_in_place/4
+\*   ParserRandomCrash / WorkerPortExit / WorkerStallTimeout: parser/worker.ex handle_info({port, {:exit_status, _}}), handle_info({:EXIT, port, _}), handle_info({:parser_stalled, _}), handle_parser_failure/2, contain/3; parser/parse_sync.ex port_lost/1, hold/2; parser/port_lifecycle.ex kill/3, close/1, reset_units/1, fail_pending/2; parser/os_process.ex kill/2
+\*   WorkerScheduledRestart* / ManagerManualRestart: parser/pool.ex init/1; parser/manager.ex restart/1; parser/worker.ex handle_info(:restart_parser, _), handle_call(:restart, _), finish_restart/1; parser/port_lifecycle.ex attempt_restart/3, manual_restart/2; parser/port_state.ex; parser/parse_sync.ex restart_pumps/2, turn_syntax_on/1
+\*   BufferRecvSyntax:            buffer/process.ex handle_info({:deliver_syntax, _}), receive_syntax/2, next_syntax/2; buffer/syntax.ex for_registration/1, accept_names/3, accept_result/4, accept_injections/3, accept_completion/2, clear_syntax/2, reset_parser_version/1
 
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-    Buffers,                  \* Set of editor buffer IDs, e.g. {1, 2}
-    Grammars,                 \* Sequence of dynamic grammar keys, e.g. <<"g1", "g2">>
-    CrashingGrammars,         \* Subset of grammar keys that crash the parser on load
-    MaxEdits,                 \* Maximum buffer edit operations across the run
-    MaxRegs,                  \* Maximum open/register/re-register operations
-    MaxCrashes,               \* Maximum non-grammar-load parser crashes or stalls
-    MaxBudgetStops,           \* Maximum budget_exceeded faults (parse or request)
-    MaxStaleEdits,            \* Shared bound on invalid edit ranges and parses that leave no usable tree
-    MaxManualRestarts,        \* Maximum manual :parser-restart calls
-    MaxRequests,              \* Maximum sequence-fenced synchronous requests
-    MaxCloses,                \* Maximum buffer close/eviction operations
-    CheckVersionAndGen,       \* TRUE: enforce generation/version checks; FALSE: stale-highlight bug
-    BudgetReleasesAndAnswers, \* TRUE: budget_exceeded releases admission and parser answers barrier; FALSE: wedges in_flight/admission
-    RestartFiltersClosed,     \* TRUE: restart replays only open registered buffers; FALSE: replays closed buffers too
-    RestartFiltersDisabled    \* TRUE: restart leaves :syntax_off buffers disabled; FALSE: replays disabled buffers too
-
-ASSUME IsFiniteSet(Buffers) /\ Buffers # {}
-ASSUME MaxEdits \in Nat /\ MaxRegs \in Nat /\ MaxCrashes \in Nat
-ASSUME MaxBudgetStops \in Nat /\ MaxStaleEdits \in Nat /\ MaxManualRestarts \in Nat
-ASSUME MaxRequests \in Nat /\ MaxCloses \in Nat
-ASSUME CheckVersionAndGen \in BOOLEAN
-ASSUME BudgetReleasesAndAnswers \in BOOLEAN
-ASSUME RestartFiltersClosed \in BOOLEAN
-ASSUME RestartFiltersDisabled \in BOOLEAN
+    Workers,                      \* Non-empty finite set of pool worker indices, e.g. {0} or {0, 1}
+    Buffers,                      \* Non-empty finite set of buffer IDs (subset of Nat), e.g. {1, 2}
+    Configs,                      \* Non-empty finite set of buffer configs, e.g. {"c1", "c2"} \cup GrammarSet
+    Grammars,                     \* Sequence of dynamic grammar keys, e.g. <<"g1", "g2">>
+    CrashingGrammars,             \* Subset of GrammarSet that crashes the parser OS process on load
+    MaxRegs,                      \* Maximum buffer open / register / re-register operations
+    MaxEdits,                     \* Maximum buffer edit operations
+    MaxCloses,                    \* Maximum buffer close / eviction operations
+    MaxRequests,                  \* Maximum synchronous requests (indent / query)
+    MaxSnippets,                  \* Maximum synchronous snippet highlight requests
+    MaxCrashes,                   \* Maximum non-grammar-load parser crashes or watchdog stalls
+    MaxBudgetStops,               \* Maximum budget_exceeded faults (parse, request, or snippet)
+    MaxStaleEdits,                \* Maximum non-deterministic StaleEdit faults on edit_buffer
+    MaxSnapshotTimeouts,          \* Maximum snapshot admission timeouts
+    MaxMissingBinaries,           \* Maximum failed Port spawns (:binary_not_found)
+    MaxManualRestarts,            \* Maximum manual :parser-restart calls
+    MaxVisibleChanges,            \* Maximum set_visible priority updates
+    MaxForceParses,               \* Maximum forced full-reparse requests
+    CheckVersionAndGen,           \* TRUE: enforce generation/version checks; FALSE: stale-highlight bug
+    BudgetReleasesAndAnswers,     \* TRUE: budget_exceeded releases admission and answers barrier; FALSE: wedges in_flight
+    RestartFiltersClosed,         \* TRUE: restart replays only open registered buffers; FALSE: replays closed buffers too
+    RestartFiltersDisabled,       \* TRUE: scheduled restart leaves :syntax_off buffers disabled; FALSE: replays them
+    HoldRequiresParsingPhase,     \* TRUE: ParseSync.hold requires active matching (gen, phase="parsing", ver); FALSE: lib bug
+    FreshGenOnReregister,         \* TRUE: every registration allocates fresh generation and bufId; FALSE: :existing bug
+    StrictUnversionedCorrelation, \* TRUE: :unversioned requires parsing phase and Syntax requires ver > 0; FALSE: lib bug
+    NotifyBufferOnSnapshotTimeout,\* TRUE: snapshot timeout drop sends :unregistered to buffer; FALSE: lib bug
+    IndentRepliesWhenMissing,     \* TRUE: request_indent replies when tree/buffer missing; FALSE: Rust port.rs/state.rs bug
+    ParserAcceptsLowerVersion,    \* TRUE: parser processes lower-version parse/edit; FALSE: Rust state.rs IgnoredStaleVersion bug
+    AllowLowerVerReset            \* TRUE: allows fresh registration keeping closed-idle bufId to restart parse version from 1
 
 NoGrammars == <<>>
 OneGrammar == <<"g1">>
 TwoGrammars == <<"g1", "g2">>
-
 GrammarSet == {Grammars[i] : i \in 1..Len(Grammars)}
 
+ASSUME IsFiniteSet(Workers) /\ Workers # {} /\ Workers \subseteq Nat
+ASSUME IsFiniteSet(Buffers) /\ Buffers # {} /\ Buffers \subseteq Nat
+ASSUME IsFiniteSet(Configs) /\ Configs # {}
+ASSUME CrashingGrammars \subseteq GrammarSet
+ASSUME MaxRegs \in Nat /\ MaxEdits \in Nat /\ MaxCloses \in Nat
+ASSUME MaxRequests \in Nat /\ MaxSnippets \in Nat /\ MaxCrashes \in Nat
+ASSUME MaxBudgetStops \in Nat /\ MaxStaleEdits \in Nat /\ MaxSnapshotTimeouts \in Nat
+ASSUME MaxMissingBinaries \in Nat /\ MaxManualRestarts \in Nat /\ MaxVisibleChanges \in Nat /\ MaxForceParses \in Nat
+ASSUME CheckVersionAndGen \in BOOLEAN /\ BudgetReleasesAndAnswers \in BOOLEAN
+ASSUME RestartFiltersClosed \in BOOLEAN /\ RestartFiltersDisabled \in BOOLEAN
+ASSUME HoldRequiresParsingPhase \in BOOLEAN /\ FreshGenOnReregister \in BOOLEAN
+ASSUME StrictUnversionedCorrelation \in BOOLEAN /\ NotifyBufferOnSnapshotTimeout \in BOOLEAN
+ASSUME IndentRepliesWhenMissing \in BOOLEAN /\ ParserAcceptsLowerVersion \in BOOLEAN
+ASSUME AllowLowerVerReset \in BOOLEAN
+
+MaxBufIds == MaxRegs + 1
+InjLang == "inj"
+
 ExactRequestSequence == TRUE
-ThroughSequenceIsEnough == FALSE \* Historical >= admission, for the wrong-sequence witness.
+ThroughSequenceIsEnough == FALSE
 CompleteWithoutTree == FALSE
-AcknowledgeEmptyParse == TRUE \* Historical failed-activation / failed-parse completion.
+AcknowledgeEmptyParse == TRUE
 RequestFrames == {"valid"}
 IndentRequestFrames == {"valid", "unavailable", "malformed_with_id", "malformed_without_id"}
 ProbeUnusableTree == FALSE
 ProbeEnabled == TRUE
 
 VARIABLES
-    \* Editor / buffer processes (`Buffer.Process` + `Buffer.Syntax`)
-    bufOpen,        \* [b \in Buffers -> BOOLEAN]
-    bufSeq,         \* [b \in Buffers -> 0..MaxSeq]
-    bufConfig,      \* [b \in Buffers -> {1, 2}]
-    bufSyntax,      \* [b \in Buffers -> accepted syntax record]
-    toBuffer,       \* [b \in Buffers -> Seq(delivery)]
+    \* Topology & Buffer processes (`Buffer.Process` + `Buffer.Syntax`)
+    bufWorker,         \* [b \in Buffers -> Workers] (immutable pool hash affinity)
+    bufOpen,           \* [b \in Buffers -> BOOLEAN]
+    bufSeq,            \* [b \in Buffers -> 0..MaxEdits]
+    bufConfig,         \* [b \in Buffers -> Configs]
+    bufSyntax,         \* [b \in Buffers -> syntax state record]
+    toBuffer,          \* [b \in Buffers -> Seq(delivery)]
 
-    \* Parser worker (`Minga.Parser.Worker`, `ParseSync`, `BufferRegistry`, `ParseScheduler`, `InFlight`)
-    portAlive,          \* BOOLEAN
-    portRestartPending, \* BOOLEAN
-    portEpoch,          \* Nat (1..)
-    workerSetup,        \* SUBSET GrammarSet
-    triedGrammars,      \* SUBSET GrammarSet
-    nextBufId,          \* Nat
-    nextGen,            \* Nat
-    nextParseVer,       \* Nat
-    reg,                \* [b \in Buffers -> NoReg or registration record]
-    lastClosedReg,      \* [b \in Buffers -> NoReg or last closed registration (only used when ~RestartFiltersClosed)]
-    schedActive,        \* Buffers \cup {0}
-    schedQueue,         \* Seq(Buffers)
-    inFlight,           \* Seq(unit)
-    nextBarrierId,      \* Nat
-    pendingReqs,        \* SUBSET request record
-    nextReqId,          \* Nat
+    \* Per-worker BEAM Manager state (`Worker`, `ParseSync`, `BufferRegistry`, `ParseScheduler`, `InFlight`)
+    portAlive,         \* [w \in Workers -> BOOLEAN]
+    portRestartPending,\* [w \in Workers -> BOOLEAN]
+    portMissing,       \* [w \in Workers -> BOOLEAN]
+    portEpoch,         \* [w \in Workers -> Nat]
+    workerSetup,       \* [w \in Workers -> SUBSET GrammarSet]
+    triedGrammars,     \* [w \in Workers -> SUBSET GrammarSet]
+    prepared,          \* [w \in Workers -> SUBSET (Configs \cup {InjLang})]
+    nextBufId,         \* [w \in Workers -> Nat]
+    nextGen,           \* Nat
+    nextParseVer,      \* [w \in Workers -> Nat]
+    reg,               \* [w \in Workers -> [b \in Buffers -> NoReg or RegRec]]
+    lastClosedReg,     \* [w \in Workers -> [b \in Buffers -> NoReg or RegRec]]
+    visible,           \* [w \in Workers -> SUBSET Buffers]
+    schedActive,       \* [w \in Workers -> Buffers \cup {0}]
+    schedVisibleQueue, \* [w \in Workers -> Seq(Buffers)]
+    schedHiddenQueue,  \* [w \in Workers -> Seq(Buffers)]
+    inFlight,          \* [w \in Workers -> Seq(unit)]
+    nextBarrierId,     \* [w \in Workers -> Nat]
+    pendingReqs,       \* SUBSET request record
+    nextReqId,         \* Nat
+    pendingSnips,      \* [w \in Workers -> SUBSET Nat]
 
-    \* Port channels (stdin / stdout)
-    toParser,           \* Seq(frame)
-    fromParser,         \* Seq(event)
+    \* Per-worker Port channels
+    toParser,          \* [w \in Workers -> Seq(command)]
+    fromParser,        \* [w \in Workers -> Seq(event)]
 
-    \* Running `minga-parser` OS process state
-    parserBuffers,      \* Function mapping parser buffer IDs to their installed attempt and revision
-    parserGrammars,     \* SUBSET GrammarSet
-    parserWedgedBudget, \* BOOLEAN (bug mode: sticky budget drops barrier after budget_exceeded)
+    \* Per-worker `minga-parser` OS process (note: NO `syntax_off` lives here)
+    parserAlive,       \* [w \in Workers -> BOOLEAN]
+    parserGrammars,    \* [w \in Workers -> SUBSET GrammarSet]
+    parserBuffers,     \* [w \in Workers -> [id \in 1..MaxBufIds -> ParserBufRec]]
+    parserWedgedBudget,\* [w \in Workers -> BOOLEAN]
+    uncorrelatableRequests, \* SUBSET Nat (request IDs whose indent frame had no complete ID)
 
-    \* Bounded fault / workload counters
-    regOps, edits, crashes, budgetStops, staleEdits, manualRestarts, reqCount, closeOps,
+    \* Bounded workload and fault counters
+    regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+    staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses
 
-    \* Ghost state for properties
-    staleAccepted,             \* BOOLEAN
-    otherDisabledOnBudget,     \* BOOLEAN
-    budgetCausedRestart,       \* BOOLEAN
-    disabledReplayedOnRestart, \* BOOLEAN
-    closedReplayedAfterClose,  \* BOOLEAN
-    closedIds,                \* SUBSET Nat (parser buffer IDs whose close_buffer was emitted or closed on restart)
-    uncorrelatableRequests    \* Request IDs whose input frame was missing its complete ID
-
-bufferVars  == <<bufOpen, bufSeq, bufConfig, bufSyntax, toBuffer>>
-workerVars  == <<portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                 nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive,
-                 schedQueue, inFlight, nextBarrierId, pendingReqs, nextReqId>>
-channelVars == <<toParser, fromParser>>
-parserVars  == <<parserBuffers, parserGrammars, parserWedgedBudget>>
-boundVars   == <<regOps, edits, crashes, budgetStops, staleEdits, manualRestarts, reqCount, closeOps>>
-otherGhosts == <<staleAccepted, otherDisabledOnBudget, budgetCausedRestart,
-                 disabledReplayedOnRestart, closedReplayedAfterClose, closedIds>>
-ghostVars   == <<otherGhosts, uncorrelatableRequests>>
-vars        == <<bufferVars, workerVars, channelVars, parserVars, boundVars, ghostVars>>
+bufferVars     == <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax, toBuffer>>
+workerVars     == <<portAlive, portRestartPending, portMissing, portEpoch, workerSetup,
+                    triedGrammars, prepared, nextBufId, nextGen, nextParseVer, reg,
+                    lastClosedReg, visible, schedActive, schedVisibleQueue, schedHiddenQueue,
+                    inFlight, nextBarrierId, pendingReqs, nextReqId, pendingSnips>>
+channelVars    == <<toParser, fromParser>>
+parserProcVars == <<parserAlive, parserGrammars, parserBuffers, parserWedgedBudget>>
+parserVars     == <<parserProcVars, uncorrelatableRequests>>
+boundVars      == <<regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                    staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
+vars           == <<bufferVars, workerVars, channelVars, parserVars, boundVars>>
 
 -----------------------------------------------------------------------------
-(* Data constructors and helpers *)
+(* Data constructors and pure helpers *)
+
+AnyConfig == CHOOSE c \in Configs : TRUE
 
 NoReg == [present |-> FALSE]
 
-EmptySyntax == [status |-> "none", gen |-> 0, epoch |-> 0, ver |-> 0, seq |-> 0, settled |-> FALSE]
+EmptyFence == [bufId |-> 0, gen |-> 0, ver |-> 0, seq |-> 0, epoch |-> 0]
 
-EmptyParserBuf == [sourceSeq |-> 0, ver |-> 0, hasTree |-> FALSE]
+EmptySyntax ==
+    [status    |-> "none",
+     gen       |-> 0,
+     ver       |-> 0,
+     seq       |-> 0,
+     linesVer  |-> 0,
+     linesGen  |-> 0,
+     hasNames  |-> FALSE,
+     namesVer  |-> 0,
+     namesGen  |-> 0,
+     hasInject |-> FALSE,
+     injectGen |-> 0,
+     settled   |-> FALSE]
+
+EmptyParserBuf ==
+    [active    |-> FALSE,
+     lang      |-> "none",
+     sourceSeq |-> 0,
+     hasTree   |-> FALSE,
+     ver       |-> 0,
+     lastVer   |-> 0,
+     hasInj    |-> FALSE]
 
 ExactEditBase(msg, slot) ==
     /\ slot.hasTree
@@ -153,12 +200,13 @@ AdmitsParse(msg, slot) ==
     IF msg.kind = "edits" THEN ExactEditBase(msg, slot)
     ELSE msg.seq >= slot.sourceSeq
 
-MaxBufIds == MaxRegs + 1
+EmptyParserBufMap == [id \in 1..MaxBufIds |-> EmptyParserBuf]
 
-NewReg(id, gen, cfg, dirty) ==
+NewReg(id, gen, trueGen, cfg, dirty) ==
     [present          |-> TRUE,
      id               |-> id,
      gen              |-> gen,
+     trueGen          |-> trueGen,
      config           |-> cfg,
      phase            |-> "idle",
      parseVer         |-> 0,
@@ -167,6 +215,7 @@ NewReg(id, gen, cfg, dirty) ==
      dirtySeq         |-> dirty,
      lastCompletedVer |-> 0,
      forceFull        |-> TRUE,
+     freshReg         |-> TRUE,
      abandons         |-> 0]
 
 Pumpable(r) ==
@@ -184,36 +233,50 @@ InSeq(x, s) == \E i \in 1..Len(s) : s[i] = x
 
 RemoveFromSeq(x, s) == SelectSeq(s, LAMBDA y : y # x)
 
-EnqueueSeq(q, b, active) ==
-    IF active = b \/ InSeq(b, q) THEN q ELSE Append(q, b)
+EnqueueQueues(vq, hq, vis, b, active) ==
+    IF active = b \/ InSeq(b, vq) \/ InSeq(b, hq)
+    THEN [vq |-> vq, hq |-> hq]
+    ELSE IF b \in vis
+         THEN [vq |-> Append(vq, b), hq |-> hq]
+         ELSE [vq |-> vq, hq |-> Append(hq, b)]
 
-\* Dispatches the head of schedQueue if scheduler is idle; skips any non-pumpable entry.
-RECURSIVE DispatchFrom(_, _, _)
-DispatchFrom(rMap, q, active) ==
-    IF active # 0 \/ q = <<>>
-    THEN [reg |-> rMap, queue |-> q, active |-> active]
-    ELSE LET b == Head(q)
-         IN IF Pumpable(rMap[b])
-            THEN [reg    |-> [rMap EXCEPT ![b].phase = "awaiting_snapshot"],
-                  queue  |-> Tail(q),
-                  active |-> b]
-            ELSE DispatchFrom(rMap, Tail(q), 0)
+\* Dispatches head of visible queue first, then hidden queue; skips any non-pumpable entry.
+RECURSIVE DispatchFrom(_, _, _, _)
+DispatchFrom(rMap, vq, hq, active) ==
+    IF active # 0 \/ (vq = <<>> /\ hq = <<>>)
+    THEN [reg |-> rMap, vq |-> vq, hq |-> hq, active |-> active]
+    ELSE IF vq # <<>>
+         THEN LET b == Head(vq)
+              IN IF Pumpable(rMap[b])
+                 THEN [reg    |-> [rMap EXCEPT ![b].phase = "awaiting_snapshot"],
+                       vq     |-> Tail(vq),
+                       hq     |-> hq,
+                       active |-> b]
+                 ELSE DispatchFrom(rMap, Tail(vq), hq, 0)
+         ELSE LET b == Head(hq)
+              IN IF Pumpable(rMap[b])
+                 THEN [reg    |-> [rMap EXCEPT ![b].phase = "awaiting_snapshot"],
+                       vq     |-> <<>>,
+                       hq     |-> Tail(hq),
+                       active |-> b]
+                 ELSE DispatchFrom(rMap, <<>>, Tail(hq), 0)
 
-PumpOne(rMap, q, active, pAlive, b) ==
+PumpOne(rMap, vq, hq, vis, active, pAlive, b) ==
     IF ~pAlive
-    THEN [reg |-> rMap, queue |-> q, active |-> active]
-    ELSE LET q1 == IF Pumpable(rMap[b]) THEN EnqueueSeq(q, b, active) ELSE q
-         IN DispatchFrom(rMap, q1, active)
+    THEN [reg |-> rMap, vq |-> vq, hq |-> hq, active |-> active]
+    ELSE LET qs == IF Pumpable(rMap[b]) THEN EnqueueQueues(vq, hq, vis, b, active) ELSE [vq |-> vq, hq |-> hq]
+         IN DispatchFrom(rMap, qs.vq, qs.hq, active)
 
-ReleaseAndDispatch(rMap, q, active, pAlive, b) ==
+ReleaseAndDispatch(rMap, vq, hq, active, pAlive, b) ==
     LET nextActive == IF active = b THEN 0 ELSE active
-        nextQueue  == RemoveFromSeq(b, q)
+        nextVq     == RemoveFromSeq(b, vq)
+        nextHq     == RemoveFromSeq(b, hq)
     IN IF pAlive
-       THEN DispatchFrom(rMap, nextQueue, nextActive)
-       ELSE [reg |-> rMap, queue |-> nextQueue, active |-> nextActive]
+       THEN DispatchFrom(rMap, nextVq, nextHq, nextActive)
+       ELSE [reg |-> rMap, vq |-> nextVq, hq |-> nextHq, active |-> nextActive]
 
 ResetRegState(r) ==
-    [r EXCEPT !.syncedSeq = 0, !.lastCompletedVer = 0, !.forceFull = TRUE]
+    [r EXCEPT !.syncedSeq = 0, !.lastCompletedVer = 0, !.forceFull = TRUE, !.freshReg = FALSE]
 
 TurnSyntaxOffReg(r) ==
     [ResetRegState(r) EXCEPT !.phase = "syntax_off"]
@@ -229,16 +292,16 @@ RestartReg(r) ==
          THEN ResetRegState(r)
          ELSE [ResetRegState(r) EXCEPT !.phase = "idle"]
 
-\* Lookup buffer ID in current registrations. Returns 0 if not registered.
 ResolveBufId(rMap, bid) ==
     IF \E b \in Buffers : rMap[b].present /\ rMap[b].id = bid
     THEN CHOOSE b \in Buffers : rMap[b].present /\ rMap[b].id = bid
     ELSE 0
 
-\* Deterministic sequence of grammars currently in S, ordered by Grammars sequence.
+GrammarLoaded(gSet, cfg) ==
+    (cfg \in GrammarSet) => (cfg \in gSet)
+
 ReplayGrammarSeq(S) == SelectSeq(Grammars, LAMBDA g : g \in S)
 
-\* Build setup replay frames and in-flight units in deterministic order.
 RECURSIVE BuildReplay(_, _, _)
 BuildReplay(gSeq, bidStart, curFrames) ==
     IF gSeq = <<>>
@@ -252,17 +315,41 @@ BuildReplay(gSeq, bidStart, curFrames) ==
              units   |-> <<unit>> \o rest.units,
              nextBid |-> rest.nextBid]
 
-\* Ordered list of buffer IDs to replay on restart.
-RECURSIVE BufOrder(_, _)
-BufOrder(S, idx) ==
-    IF idx > MaxBufIds THEN <<>>
-    ELSE IF \E b \in S : b = idx
-         THEN <<idx>> \o BufOrder(S, idx + 1)
-         ELSE BufOrder(S, idx + 1)
+\* Deterministic sequence over any finite subset of Buffers (Nat), independent of buffer count or IDs.
+RECURSIVE SortedSeq(_)
+SortedSeq(S) ==
+    IF S = {} THEN <<>>
+    ELSE LET m == CHOOSE b \in S : \A x \in S : b <= x
+         IN <<m>> \o SortedSeq(S \ {m})
 
-OrderedBuffers(S) == SelectSeq(<<1, 2>>, LAMBDA b : b \in S)
+RECURSIVE BuildClosedReplay(_, _, _, _, _)
+BuildClosedReplay(cSeq, rMap, seqMap, bidStart, curFrames) ==
+    IF cSeq = <<>>
+    THEN [frames |-> curFrames, units |-> <<>>, nextBid |-> bidStart]
+    ELSE LET cb   == Head(cSeq)
+             cr   == rMap[cb]
+             f1   == [t |-> "parse", kind |-> "full", bufId |-> cr.id, cfg |-> cr.config,
+                      gen |-> cr.gen, trueGen |-> cr.trueGen, ver |-> 1, seq |-> seqMap[cb]]
+             f2   == [t |-> "barrier", bid |-> bidStart]
+             u    == [bid |-> bidStart,
+                      owner |-> [kind |-> "parse", buf |-> cb, bufId |-> cr.id, gen |-> cr.gen,
+                                 trueGen |-> cr.trueGen, ver |-> 1, seq |-> seqMap[cb]],
+                      reported |-> FALSE]
+             rest == BuildClosedReplay(Tail(cSeq), rMap, seqMap, bidStart + 1, curFrames \o <<f1, f2>>)
+         IN [frames  |-> rest.frames,
+             units   |-> <<u>> \o rest.units,
+             nextBid |-> rest.nextBid]
 
-\* Helpers for InFlightConsistentWithChannel
+RECURSIVE EnqueueAll(_, _, _, _, _, _)
+EnqueueAll(bSeq, rMap, vq, hq, vis, pAlive) ==
+    IF bSeq = <<>>
+    THEN [vq |-> vq, hq |-> hq]
+    ELSE LET b  == Head(bSeq)
+             qs == IF pAlive /\ Pumpable(rMap[b])
+                   THEN EnqueueQueues(vq, hq, vis, b, 0)
+                   ELSE [vq |-> vq, hq |-> hq]
+         IN EnqueueAll(Tail(bSeq), rMap, qs.vq, qs.hq, vis, pAlive)
+
 BarrierIdsInSeq(s, tag) ==
     LET filtered == SelectSeq(s, LAMBDA m : m.t = tag)
     IN [i \in 1..Len(filtered) |-> filtered[i].bid]
@@ -270,734 +357,1222 @@ BarrierIdsInSeq(s, tag) ==
 InFlightBarrierIds(inf) ==
     [i \in 1..Len(inf) |-> inf[i].bid]
 
+HasWorkForBufId(w, bid) ==
+    \/ (\E i \in 1..Len(toParser[w]) : toParser[w][i].t = "parse" /\ toParser[w][i].bufId = bid)
+    \/ (\E i \in 1..Len(fromParser[w]) : fromParser[w][i].t \in {"highlight_names", "highlight_line_spans", "injection_ranges", "parse_complete", "budget_exceeded", "request_reparse"} /\ fromParser[w][i].bufId = bid)
+    \/ (\E i \in 1..Len(inFlight[w]) : inFlight[w][i].owner.kind = "parse" /\ inFlight[w][i].owner.bufId = bid)
+
+Max(a, b) == IF a >= b THEN a ELSE b
+
 -----------------------------------------------------------------------------
 (* Initial state *)
 
 Init ==
+    /\ bufWorker \in [Buffers -> Workers]
     /\ bufOpen = [b \in Buffers |-> FALSE]
     /\ bufSeq = [b \in Buffers |-> 0]
-    /\ bufConfig = [b \in Buffers |-> 1]
+    /\ bufConfig = [b \in Buffers |-> AnyConfig]
     /\ bufSyntax = [b \in Buffers |-> EmptySyntax]
     /\ toBuffer = [b \in Buffers |-> <<>>]
-    /\ portAlive = TRUE
-    /\ portRestartPending = FALSE
-    /\ portEpoch = 1
-    /\ workerSetup = {}
-    /\ triedGrammars = {}
-    /\ nextBufId = 1
+    /\ portAlive = [w \in Workers |-> TRUE]
+    /\ portRestartPending = [w \in Workers |-> FALSE]
+    /\ portMissing = [w \in Workers |-> FALSE]
+    /\ portEpoch = [w \in Workers |-> 1]
+    /\ workerSetup = [w \in Workers |-> {}]
+    /\ triedGrammars = [w \in Workers |-> {}]
+    /\ prepared = [w \in Workers |-> {}]
+    /\ nextBufId = [w \in Workers |-> 1]
     /\ nextGen = 1
-    /\ nextParseVer = 0
-    /\ reg = [b \in Buffers |-> NoReg]
-    /\ lastClosedReg = [b \in Buffers |-> NoReg]
-    /\ schedActive = 0
-    /\ schedQueue = <<>>
-    /\ inFlight = <<>>
-    /\ nextBarrierId = 1
+    /\ nextParseVer = [w \in Workers |-> 0]
+    /\ reg = [w \in Workers |-> [b \in Buffers |-> NoReg]]
+    /\ lastClosedReg = [w \in Workers |-> [b \in Buffers |-> NoReg]]
+    /\ visible = [w \in Workers |-> {}]
+    /\ schedActive = [w \in Workers |-> 0]
+    /\ schedVisibleQueue = [w \in Workers |-> <<>>]
+    /\ schedHiddenQueue = [w \in Workers |-> <<>>]
+    /\ inFlight = [w \in Workers |-> <<>>]
+    /\ nextBarrierId = [w \in Workers |-> 1]
     /\ pendingReqs = {}
     /\ nextReqId = 1
-    /\ toParser = <<>>
-    /\ fromParser = <<>>
-    /\ parserBuffers = [id \in 1..MaxBufIds |-> EmptyParserBuf]
-    /\ parserGrammars = {}
-    /\ parserWedgedBudget = FALSE
+    /\ pendingSnips = [w \in Workers |-> {}]
+    /\ toParser = [w \in Workers |-> <<>>]
+    /\ fromParser = [w \in Workers |-> <<>>]
+    /\ parserAlive = [w \in Workers |-> TRUE]
+    /\ parserGrammars = [w \in Workers |-> {}]
+    /\ parserBuffers = [w \in Workers |-> EmptyParserBufMap]
+    /\ parserWedgedBudget = [w \in Workers |-> FALSE]
+    /\ uncorrelatableRequests = {}
     /\ regOps = 0
     /\ edits = 0
+    /\ closeOps = 0
+    /\ reqCount = 0
+    /\ snipCount = 0
     /\ crashes = 0
     /\ budgetStops = 0
     /\ staleEdits = 0
+    /\ snapTimeouts = 0
+    /\ missingBinOps = 0
     /\ manualRestarts = 0
-    /\ reqCount = 0
-    /\ closeOps = 0
-    /\ staleAccepted = FALSE
-    /\ otherDisabledOnBudget = FALSE
-    /\ budgetCausedRestart = FALSE
-    /\ disabledReplayedOnRestart = FALSE
-    /\ closedReplayedAfterClose = FALSE
-    /\ closedIds = {}
-    /\ uncorrelatableRequests = {}
+    /\ visChanges = 0
+    /\ forceParses = 0
 
 -----------------------------------------------------------------------------
-(* Buffer & Worker actions *)
+(* Buffer & Pool/Worker actions *)
 
 OpenOrRegisterBuffer(b, cfg) ==
     /\ regOps < MaxRegs
-    /\ nextBufId <= MaxBufIds
-    /\ (~reg[b].present => (cfg = 1 /\ (b = 1 \/ nextBufId > 1)))
-    /\ LET isNew      == ~reg[b].present
-           sameConfig == reg[b].present /\ reg[b].config = cfg
+    /\ LET w          == bufWorker[b]
+           isNew      == ~reg[w][b].present
+           sameConfig == reg[w][b].present /\ reg[w][b].config = cfg
            newSeq     == IF bufOpen[b] THEN bufSeq[b] ELSE 0
+           reuseIdOpt == AllowLowerVerReset /\ sameConfig /\ reg[w][b].phase = "idle" /\ ~HasWorkForBufId(w, reg[w][b].id)
        IN
+       /\ nextBufId[w] <= MaxBufIds
        /\ bufOpen' = [bufOpen EXCEPT ![b] = TRUE]
        /\ bufSeq' = [bufSeq EXCEPT ![b] = newSeq]
        /\ bufConfig' = [bufConfig EXCEPT ![b] = cfg]
        /\ bufSyntax' = IF bufOpen[b] THEN bufSyntax ELSE [bufSyntax EXCEPT ![b] = EmptySyntax]
        /\ regOps' = regOps + 1
        /\ IF isNew
-          THEN LET newId  == nextBufId
-                   newGen == nextGen
-                   r0     == NewReg(newId, newGen, cfg, newSeq)
-                   rMap1  == [reg EXCEPT ![b] = r0]
-                   disp   == PumpOne(rMap1, schedQueue, schedActive, portAlive, b)
-                   mbox   == IF bufOpen[b] THEN Append(toBuffer[b], [t |-> "registered", gen |-> newGen])
-                             ELSE <<[t |-> "registered", gen |-> newGen]>>
-               IN /\ nextBufId' = nextBufId + 1
+          THEN LET newId   == nextBufId[w]
+                   newGen  == nextGen
+                   r0      == NewReg(newId, newGen, newGen, cfg, newSeq)
+                   rMap1   == [reg[w] EXCEPT ![b] = r0]
+                   disp    == PumpOne(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], visible[w], schedActive[w], portAlive[w], b)
+                   mbox    == IF bufOpen[b]
+                              THEN Append(toBuffer[b], [t |-> "registered", gen |-> newGen, trueGen |-> newGen])
+                              ELSE <<[t |-> "registered", gen |-> newGen, trueGen |-> newGen]>>
+               IN /\ nextBufId' = [nextBufId EXCEPT ![w] = newId + 1]
                   /\ nextGen' = nextGen + 1
-                  /\ reg' = disp.reg
-                  /\ schedQueue' = disp.queue
-                  /\ schedActive' = disp.active
-                  /\ lastClosedReg' = [lastClosedReg EXCEPT ![b] = NoReg]
+                  /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                  /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                  /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                  /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                  /\ lastClosedReg' = [lastClosedReg EXCEPT ![w][b] = NoReg]
                   /\ toBuffer' = [toBuffer EXCEPT ![b] = mbox]
-                  /\ UNCHANGED <<toParser, inFlight, nextBarrierId, pendingReqs, closedIds>>
-          ELSE IF sameConfig
-               THEN LET r1    == RestartReg(TurnSyntaxOnReg(reg[b]))
-                        rMap1 == [reg EXCEPT ![b] = [r1 EXCEPT !.dirtySeq = newSeq]]
-                        rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                        disp  == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-                    IN /\ reg' = disp.reg
-                       /\ schedQueue' = disp.queue
-                       /\ schedActive' = disp.active
-                       /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "registered", gen |-> r1.gen])]
-                       /\ UNCHANGED <<nextBufId, nextGen, lastClosedReg, toParser, inFlight, nextBarrierId, pendingReqs, closedIds>>
-               ELSE \* Replaced registration (config changed)
-                    LET oldId  == reg[b].id
-                        newId  == nextBufId
-                        newGen == nextGen
-                        r0     == NewReg(newId, newGen, cfg, newSeq)
-                        rMap1  == [reg EXCEPT ![b] = r0]
-                        rel    == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                        disp   == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-                    IN /\ nextBufId' = nextBufId + 1
+                  /\ pendingReqs' = pendingReqs
+                  /\ prepared' = [w2 \in Workers |-> IF w2 = w \/ portAlive[w2] THEN prepared[w2] \cup {cfg} ELSE prepared[w2]]
+                  /\ toParser' = [w2 \in Workers |->
+                                    IF w2 # w /\ portAlive[w2] /\ cfg \notin prepared[w2]
+                                    THEN toParser[w2] \o <<[t |-> "prepare_language", lang |-> cfg],
+                                                           [t |-> "barrier", bid |-> nextBarrierId[w2]]>>
+                                    ELSE toParser[w2]]
+                  /\ inFlight' = [w2 \in Workers |->
+                                    IF w2 # w /\ portAlive[w2] /\ cfg \notin prepared[w2]
+                                    THEN Append(inFlight[w2], [bid |-> nextBarrierId[w2], owner |-> [kind |-> "command"], reported |-> FALSE])
+                                    ELSE inFlight[w2]]
+                  /\ nextBarrierId' = [w2 \in Workers |->
+                                         IF w2 # w /\ portAlive[w2] /\ cfg \notin prepared[w2]
+                                         THEN nextBarrierId[w2] + 1
+                                         ELSE nextBarrierId[w2]]
+          ELSE IF sameConfig /\ ~FreshGenOnReregister
+               THEN \* Current-code `:existing` bug: reuses generation and parser bufId without turning syntax on, failing requests, or closing oldId
+                    LET trueG == nextGen
+                        r1    == RestartReg(reg[w][b])
+                        rMap1 == [reg[w] EXCEPT ![b] = [r1 EXCEPT !.dirtySeq = newSeq, !.trueGen = trueG]]
+                        rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                        disp  == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+                    IN /\ nextBufId' = nextBufId
                        /\ nextGen' = nextGen + 1
-                       /\ reg' = disp.reg
-                       /\ schedQueue' = disp.queue
-                       /\ schedActive' = disp.active
-                       /\ lastClosedReg' = [lastClosedReg EXCEPT ![b] = NoReg]
+                       /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                       /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                       /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                       /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                       /\ lastClosedReg' = lastClosedReg
+                       /\ pendingReqs' = pendingReqs
+                       /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "registered", gen |-> r1.gen, trueGen |-> trueG])]
+                       /\ prepared' = [w2 \in Workers |-> IF w2 = w \/ portAlive[w2] THEN prepared[w2] \cup {cfg} ELSE prepared[w2]]
+                       /\ toParser' = [w2 \in Workers |->
+                                         IF w2 # w /\ portAlive[w2] /\ cfg \notin prepared[w2]
+                                         THEN toParser[w2] \o <<[t |-> "prepare_language", lang |-> cfg],
+                                                                [t |-> "barrier", bid |-> nextBarrierId[w2]]>>
+                                         ELSE toParser[w2]]
+                       /\ inFlight' = [w2 \in Workers |->
+                                         IF w2 # w /\ portAlive[w2] /\ cfg \notin prepared[w2]
+                                         THEN Append(inFlight[w2], [bid |-> nextBarrierId[w2], owner |-> [kind |-> "command"], reported |-> FALSE])
+                                         ELSE inFlight[w2]]
+                       /\ nextBarrierId' = [w2 \in Workers |->
+                                              IF w2 # w /\ portAlive[w2] /\ cfg \notin prepared[w2]
+                                              THEN nextBarrierId[w2] + 1
+                                              ELSE nextBarrierId[w2]]
+               ELSE \* Clean replacement / re-registration: allocates fresh generation, rotates bufId (or reuses idle bufId when AllowLowerVerReset), closes oldId, fails requests
+                    LET oldId  == reg[w][b].id
+                        keepId == reuseIdOpt
+                        newId  == IF keepId THEN oldId ELSE nextBufId[w]
+                        newGen == nextGen
+                        r0     == NewReg(newId, newGen, newGen, cfg, newSeq)
+                        rMap1  == [reg[w] EXCEPT ![b] = r0]
+                        rel    == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                        disp   == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+                        closeW == (~keepId) /\ portAlive[w]
+                    IN /\ nextBufId' = IF keepId THEN nextBufId ELSE [nextBufId EXCEPT ![w] = newId + 1]
+                       /\ nextGen' = nextGen + 1
+                       /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                       /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                       /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                       /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                       /\ lastClosedReg' = [lastClosedReg EXCEPT ![w][b] = NoReg]
                        /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
-                       /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "registered", gen |-> newGen])]
-                       /\ closedIds' = closedIds \cup {oldId}
-                       /\ IF portAlive
-                          THEN /\ toParser' = toParser \o <<[t |-> "close_buffer", bufId |-> oldId],
-                                                            [t |-> "barrier", bid |-> nextBarrierId]>>
-                               /\ inFlight' = Append(inFlight, [bid |-> nextBarrierId, owner |-> [kind |-> "command"], reported |-> FALSE])
-                               /\ nextBarrierId' = nextBarrierId + 1
-                          ELSE UNCHANGED <<toParser, inFlight, nextBarrierId>>
-    /\ UNCHANGED <<portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                   nextParseVer, nextReqId, fromParser, parserBuffers, parserGrammars, parserWedgedBudget,
-                   edits, crashes, budgetStops, staleEdits, manualRestarts, reqCount, closeOps,
-                   staleAccepted, otherDisabledOnBudget, budgetCausedRestart,
-                   disabledReplayedOnRestart, closedReplayedAfterClose, uncorrelatableRequests>>
+                       /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "registered", gen |-> newGen, trueGen |-> newGen])]
+                       /\ prepared' = [w2 \in Workers |-> IF w2 = w \/ portAlive[w2] THEN prepared[w2] \cup {cfg} ELSE prepared[w2]]
+                       /\ toParser' = [w2 \in Workers |->
+                                         IF w2 = w
+                                         THEN IF closeW
+                                              THEN toParser[w] \o <<[t |-> "close_buffer", bufId |-> oldId],
+                                                                    [t |-> "barrier", bid |-> nextBarrierId[w]]>>
+                                              ELSE toParser[w]
+                                         ELSE IF portAlive[w2] /\ cfg \notin prepared[w2]
+                                              THEN toParser[w2] \o <<[t |-> "prepare_language", lang |-> cfg],
+                                                                     [t |-> "barrier", bid |-> nextBarrierId[w2]]>>
+                                              ELSE toParser[w2]]
+                       /\ inFlight' = [w2 \in Workers |->
+                                         IF w2 = w
+                                         THEN IF closeW
+                                              THEN Append(inFlight[w], [bid |-> nextBarrierId[w], owner |-> [kind |-> "command"], reported |-> FALSE])
+                                              ELSE inFlight[w]
+                                         ELSE IF portAlive[w2] /\ cfg \notin prepared[w2]
+                                              THEN Append(inFlight[w2], [bid |-> nextBarrierId[w2], owner |-> [kind |-> "command"], reported |-> FALSE])
+                                              ELSE inFlight[w2]]
+                       /\ nextBarrierId' = [w2 \in Workers |->
+                                              IF w2 = w
+                                              THEN IF closeW THEN nextBarrierId[w] + 1 ELSE nextBarrierId[w]
+                                              ELSE IF portAlive[w2] /\ cfg \notin prepared[w2]
+                                                   THEN nextBarrierId[w2] + 1
+                                                   ELSE nextBarrierId[w2]]
+    /\ UNCHANGED <<bufWorker, portAlive, portRestartPending, portMissing, portEpoch,
+                   workerSetup, triedGrammars, nextParseVer, visible, nextReqId,
+                   pendingSnips, fromParser, parserVars,
+                   edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
 
-\* Edits, undo, redo and restore all advance ChangeLog; document version is
-\* deliberately absent. A reset or a compacted log can require a full snapshot.
 BufferEdit(b) ==
     /\ bufOpen[b]
     /\ edits < MaxEdits
-    /\ LET nextSeq == bufSeq[b] + 1
+    /\ LET w       == bufWorker[b]
+           nextSeq == bufSeq[b] + 1
        IN /\ bufSeq' = [bufSeq EXCEPT ![b] = nextSeq]
           /\ edits' = edits + 1
-          /\ IF reg[b].present /\ reg[b].dirtySeq < nextSeq
-             THEN LET rMap1 == [reg EXCEPT ![b].dirtySeq = nextSeq]
-                      disp  == PumpOne(rMap1, schedQueue, schedActive, portAlive, b)
-                  IN /\ reg' = disp.reg
-                     /\ schedQueue' = disp.queue
-                     /\ schedActive' = disp.active
-             ELSE UNCHANGED <<reg, schedQueue, schedActive>>
-    /\ UNCHANGED <<bufOpen, bufConfig, bufSyntax, toBuffer, portAlive, portRestartPending,
-                   portEpoch, workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer,
-                   lastClosedReg, inFlight, nextBarrierId, pendingReqs, nextReqId,
-                   channelVars, parserVars, regOps, crashes, budgetStops, staleEdits,
-                   manualRestarts, reqCount, closeOps, ghostVars>>
+          /\ IF reg[w][b].present /\ reg[w][b].dirtySeq < nextSeq
+             THEN LET rMap1 == [reg[w] EXCEPT ![b].dirtySeq = nextSeq]
+                      disp  == PumpOne(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], visible[w], schedActive[w], portAlive[w], b)
+                  IN /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                     /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                     /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                     /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+             ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive>>
+    /\ UNCHANGED <<bufWorker, bufOpen, bufConfig, bufSyntax, toBuffer,
+                   portAlive, portRestartPending, portMissing, portEpoch, workerSetup,
+                   triedGrammars, prepared, nextBufId, nextGen, nextParseVer, lastClosedReg,
+                   visible, inFlight, nextBarrierId, pendingReqs, nextReqId, pendingSnips,
+                   channelVars, parserVars,
+                   regOps, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
 
-BufferSnapshotReply(b) ==
-    /\ reg[b].present
-    /\ reg[b].phase = "awaiting_snapshot"
-    /\ schedActive = b
-    /\ LET curSeq == bufSeq[b]
-           r      == reg[b]
-       IN IF ~r.forceFull /\ curSeq <= r.syncedSeq
-          THEN \* :unchanged snapshot
-               LET rDone == [r EXCEPT !.phase = "idle", !.syncedSeq = curSeq]
-                   rMap1 == [reg EXCEPT ![b] = rDone]
-                   rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                   disp  == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-               IN /\ reg' = disp.reg
-                  /\ schedQueue' = disp.queue
-                  /\ schedActive' = disp.active
-                  /\ UNCHANGED <<nextParseVer, toParser, inFlight, nextBarrierId>>
-          ELSE IF ~portAlive
-               THEN \* Port died before snapshot write
-                    LET rMap1 == [reg EXCEPT ![b] = RestartReg(r)]
-                        rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, FALSE, b)
-                    IN /\ reg' = rel.reg
-                       /\ schedQueue' = rel.queue
-                       /\ schedActive' = rel.active
-                       /\ UNCHANGED <<nextParseVer, toParser, inFlight, nextBarrierId>>
-               ELSE \* The ChangeLog may no longer retain deltas from syncedSeq.
-                    \E kind \in (IF r.forceFull THEN {"full"} ELSE {"full", "edits"}) :
-                    LET ver   == nextParseVer + 1
-                        rNext == [r EXCEPT !.phase = "parsing",
-                                           !.parseVer = ver,
-                                           !.parseSeq = curSeq,
-                                           !.forceFull = (r.forceFull /\ kind # "full")]
-                        cmd   == [t |-> "parse", kind |-> kind, bufId |-> r.id, ver |-> ver, seq |-> curSeq,
-                                  baseSeq |-> r.syncedSeq]
-                        bar   == [t |-> "barrier", bid |-> nextBarrierId]
-                        unit  == [bid |-> nextBarrierId,
-                                  owner |-> [kind |-> "parse", buf |-> b, gen |-> r.gen, ver |-> ver, seq |-> curSeq],
-                                  reported |-> FALSE]
-                    IN /\ nextParseVer' = ver
-                       /\ reg' = [reg EXCEPT ![b] = rNext]
-                       /\ toParser' = toParser \o <<cmd, bar>>
-                       /\ inFlight' = Append(inFlight, unit)
-                       /\ nextBarrierId' = nextBarrierId + 1
-                       /\ UNCHANGED <<schedQueue, schedActive>>
-    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                   nextBufId, nextGen, lastClosedReg, pendingReqs, nextReqId, fromParser,
-                   parserVars, boundVars, ghostVars>>
+SetVisible(w, visSet) ==
+    /\ visChanges < MaxVisibleChanges
+    /\ \E b \in Buffers : bufWorker[b] = w /\ reg[w][b].present
+    /\ visSet \subseteq {b \in Buffers : bufWorker[b] = w /\ reg[w][b].present}
+    /\ visSet # visible[w]
+    /\ LET combined == schedVisibleQueue[w] \o schedHiddenQueue[w]
+       IN /\ visible' = [visible EXCEPT ![w] = visSet]
+          /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = SelectSeq(combined, LAMBDA b : b \in visSet)]
+          /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = SelectSeq(combined, LAMBDA b : b \notin visSet)]
+          /\ visChanges' = visChanges + 1
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                   workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                   reg, lastClosedReg, schedActive, inFlight, nextBarrierId, pendingReqs,
+                   nextReqId, pendingSnips, channelVars, parserVars,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, forceParses>>
 
-CloseOrEvictBuffer(b) ==
-    /\ closeOps < MaxCloses
-    /\ reg[b].present
-    /\ LET oldId  == reg[b].id
-           rMap1  == [reg EXCEPT ![b] = NoReg]
-           rel    == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-       IN /\ bufOpen' = [bufOpen EXCEPT ![b] = FALSE]
-          /\ reg' = rel.reg
-          /\ schedQueue' = rel.queue
-          /\ schedActive' = rel.active
-          /\ lastClosedReg' = [lastClosedReg EXCEPT ![b] = reg[b]]
-          /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
-          /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "unregistered"])]
-          /\ closeOps' = closeOps + 1
-          /\ closedIds' = closedIds \cup {oldId}
-          /\ IF portAlive
-             THEN /\ toParser' = toParser \o <<[t |-> "close_buffer", bufId |-> oldId],
-                                               [t |-> "barrier", bid |-> nextBarrierId]>>
-                  /\ inFlight' = Append(inFlight, [bid |-> nextBarrierId, owner |-> [kind |-> "command"], reported |-> FALSE])
-                  /\ nextBarrierId' = nextBarrierId + 1
-             ELSE UNCHANGED <<toParser, inFlight, nextBarrierId>>
-    /\ UNCHANGED <<bufSeq, bufConfig, bufSyntax, portAlive, portRestartPending, portEpoch,
-                   workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer, nextReqId,
-                   fromParser, parserVars, regOps, edits, crashes, budgetStops, staleEdits,
-                   manualRestarts, reqCount, staleAccepted, otherDisabledOnBudget,
-                   budgetCausedRestart, disabledReplayedOnRestart, closedReplayedAfterClose,
-                   uncorrelatableRequests>>
+RequestParse(b) ==
+    LET w == bufWorker[b]
+        r == reg[w][b]
+    IN /\ forceParses < MaxForceParses
+       /\ bufOpen[b]
+       /\ r.present
+       /\ r.phase # "syntax_off"
+       /\ forceParses' = forceParses + 1
+       /\ LET rMap1 == [reg[w] EXCEPT ![b] = RestartReg(r)]
+              rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+              disp  == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+          IN /\ reg' = [reg EXCEPT ![w] = disp.reg]
+             /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+             /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+             /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+       /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                      workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                      lastClosedReg, visible, inFlight, nextBarrierId, pendingReqs, nextReqId,
+                      pendingSnips, channelVars, parserVars,
+                      regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                      staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges>>
+
+EmitSnapshotParse(w, b, r, kind, curSeq, ver, nextWorkerVer) ==
+    LET rNext == [r EXCEPT !.phase = "parsing",
+                           !.parseVer = ver,
+                           !.parseSeq = curSeq,
+                           !.forceFull = (r.forceFull /\ kind # "full")]
+        cmd   == [t |-> "parse", kind |-> kind, bufId |-> r.id, cfg |-> r.config,
+                  gen |-> r.gen, trueGen |-> r.trueGen, ver |-> ver, seq |-> curSeq, baseSeq |-> r.syncedSeq]
+        bar   == [t |-> "barrier", bid |-> nextBarrierId[w]]
+        unit  == [bid |-> nextBarrierId[w],
+                  owner |-> [kind |-> "parse", buf |-> b, bufId |-> r.id, gen |-> r.gen,
+                             trueGen |-> r.trueGen, ver |-> ver, seq |-> curSeq],
+                  reported |-> FALSE]
+    IN /\ nextParseVer' = [nextParseVer EXCEPT ![w] = nextWorkerVer]
+       /\ reg' = [reg EXCEPT ![w][b] = rNext]
+       /\ toParser' = [toParser EXCEPT ![w] = @ \o <<cmd, bar>>]
+       /\ inFlight' = [inFlight EXCEPT ![w] = Append(@, unit)]
+       /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = @ + 1]
+       /\ UNCHANGED <<schedVisibleQueue, schedHiddenQueue, schedActive>>
+
+BufferSnapshotReplyOk(b) ==
+    LET w == bufWorker[b]
+        r == reg[w][b]
+    IN /\ r.present
+       /\ r.phase = "awaiting_snapshot"
+       /\ schedActive[w] = b
+       /\ LET curSeq == bufSeq[b]
+          IN IF ~r.forceFull /\ curSeq <= r.syncedSeq
+             THEN LET rDone == [r EXCEPT !.phase = "idle", !.syncedSeq = curSeq]
+                      rMap1 == [reg[w] EXCEPT ![b] = rDone]
+                      rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                      disp  == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+                  IN /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                     /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                     /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                     /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                     /\ UNCHANGED <<nextParseVer, toParser, inFlight, nextBarrierId>>
+             ELSE IF ~portAlive[w]
+                  THEN LET rMap1 == [reg[w] EXCEPT ![b] = RestartReg(r)]
+                           rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], FALSE, b)
+                       IN /\ reg' = [reg EXCEPT ![w] = rel.reg]
+                          /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = rel.vq]
+                          /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = rel.hq]
+                          /\ schedActive' = [schedActive EXCEPT ![w] = rel.active]
+                          /\ UNCHANGED <<nextParseVer, toParser, inFlight, nextBarrierId>>
+                  ELSE \E kind \in (IF r.forceFull THEN {"full"} ELSE {"full", "edits"}) :
+                       IF AllowLowerVerReset /\ kind = "full" /\ r.freshReg /\ r.forceFull /\ r.lastCompletedVer = 0 /\ nextParseVer[w] >= 1
+                       THEN \/ EmitSnapshotParse(w, b, r, kind, curSeq, nextParseVer[w] + 1, nextParseVer[w] + 1)
+                            \/ EmitSnapshotParse(w, b, r, kind, curSeq, 1, nextParseVer[w])
+                       ELSE EmitSnapshotParse(w, b, r, kind, curSeq, nextParseVer[w] + 1, nextParseVer[w] + 1)
+       /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                      workerSetup, triedGrammars, prepared, nextBufId, nextGen, lastClosedReg,
+                      visible, pendingReqs, nextReqId, pendingSnips, fromParser, parserVars, boundVars>>
+
+\* Write to a Port whose OS process just died before `{:exit_status, _}` reached the Worker mailbox (`parse_sync.ex:397-405`).
+BufferSnapshotReplyPortClosed(b) ==
+    LET w == bufWorker[b]
+        r == reg[w][b]
+    IN /\ portAlive[w]
+       /\ ~parserAlive[w]
+       /\ r.present
+       /\ r.phase = "awaiting_snapshot"
+       /\ schedActive[w] = b
+       /\ (r.forceFull \/ bufSeq[b] > r.syncedSeq)
+       /\ reg' = [reg EXCEPT ![w][b] = RestartReg(r)]
+       /\ schedActive' = [schedActive EXCEPT ![w] = 0]
+       /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = <<>>]
+       /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = <<>>]
+       /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                      workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                      lastClosedReg, visible, inFlight, nextBarrierId, pendingReqs, nextReqId,
+                      pendingSnips, channelVars, parserVars, boundVars>>
+
+SnapshotTimeout(b) ==
+    LET w == bufWorker[b]
+        r == reg[w][b]
+    IN /\ snapTimeouts < MaxSnapshotTimeouts
+       /\ r.present
+       /\ r.phase = "awaiting_snapshot"
+       /\ schedActive[w] = b
+       /\ snapTimeouts' = snapTimeouts + 1
+       /\ LET oldId == r.id
+              rMap1 == [reg[w] EXCEPT ![b] = NoReg]
+              rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+          IN /\ reg' = [reg EXCEPT ![w] = rel.reg]
+             /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = rel.vq]
+             /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = rel.hq]
+             /\ schedActive' = [schedActive EXCEPT ![w] = rel.active]
+             /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
+             /\ toBuffer' = IF NotifyBufferOnSnapshotTimeout /\ bufOpen[b]
+                            THEN [toBuffer EXCEPT ![b] = Append(@, [t |-> "unregistered"])]
+                            ELSE toBuffer
+             /\ IF portAlive[w]
+                THEN /\ toParser' = [toParser EXCEPT ![w] = @ \o <<[t |-> "close_buffer", bufId |-> oldId],
+                                                                  [t |-> "barrier", bid |-> nextBarrierId[w]]>>]
+                     /\ inFlight' = [inFlight EXCEPT ![w] = Append(@, [bid |-> nextBarrierId[w], owner |-> [kind |-> "command"], reported |-> FALSE])]
+                     /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = @ + 1]
+                ELSE UNCHANGED <<toParser, inFlight, nextBarrierId>>
+       /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                      portAlive, portRestartPending, portMissing, portEpoch, workerSetup,
+                      triedGrammars, prepared, nextBufId, nextGen, nextParseVer, lastClosedReg,
+                      visible, nextReqId, pendingSnips, fromParser, parserVars,
+                      regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                      staleEdits, missingBinOps, manualRestarts, visChanges, forceParses>>
+
+UnregisterBufferCommon(b, isClose) ==
+    LET w == bufWorker[b]
+        r == reg[w][b]
+    IN /\ closeOps < MaxCloses
+       /\ r.present
+       /\ LET oldId == r.id
+              rMap1 == [reg[w] EXCEPT ![b] = NoReg]
+              rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+          IN /\ closeOps' = closeOps + 1
+             /\ reg' = [reg EXCEPT ![w] = rel.reg]
+             /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = rel.vq]
+             /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = rel.hq]
+             /\ schedActive' = [schedActive EXCEPT ![w] = rel.active]
+             /\ lastClosedReg' = [lastClosedReg EXCEPT ![w][b] = r]
+             /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
+             /\ IF isClose
+                THEN /\ bufOpen' = [bufOpen EXCEPT ![b] = FALSE]
+                     /\ bufSyntax' = [bufSyntax EXCEPT ![b] = EmptySyntax]
+                     /\ toBuffer' = [toBuffer EXCEPT ![b] = <<>>]
+                ELSE /\ UNCHANGED <<bufOpen, bufSyntax>>
+                     /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "unregistered"])]
+             /\ IF portAlive[w]
+                THEN /\ toParser' = [toParser EXCEPT ![w] = @ \o <<[t |-> "close_buffer", bufId |-> oldId],
+                                                                  [t |-> "barrier", bid |-> nextBarrierId[w]]>>]
+                     /\ inFlight' = [inFlight EXCEPT ![w] = Append(@, [bid |-> nextBarrierId[w], owner |-> [kind |-> "command"], reported |-> FALSE])]
+                     /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = @ + 1]
+                ELSE UNCHANGED <<toParser, inFlight, nextBarrierId>>
+       /\ UNCHANGED <<bufWorker, bufSeq, bufConfig, portAlive, portRestartPending, portMissing,
+                      portEpoch, workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                      nextParseVer, visible, nextReqId, pendingSnips, fromParser, parserVars,
+                      regOps, edits, reqCount, snipCount, crashes, budgetStops, staleEdits,
+                      snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
+
+CloseBuffer(b) == UnregisterBufferCommon(b, TRUE)
+EvictBuffer(b) == UnregisterBufferCommon(b, FALSE)
 
 WorkerConfigureGrammar(g) ==
     /\ g \in GrammarSet
-    /\ g \notin triedGrammars
-    /\ triedGrammars' = triedGrammars \cup {g}
-    /\ workerSetup' = workerSetup \cup {g}
-    /\ IF portAlive
-       THEN /\ toParser' = toParser \o <<[t |-> "setup", grammar |-> g],
-                                         [t |-> "barrier", bid |-> nextBarrierId]>>
-            /\ inFlight' = Append(inFlight, [bid |-> nextBarrierId, owner |-> [kind |-> "setup", grammar |-> g], reported |-> FALSE])
-            /\ nextBarrierId' = nextBarrierId + 1
-       ELSE UNCHANGED <<toParser, inFlight, nextBarrierId>>
-    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, nextBufId, nextGen,
-                   nextParseVer, reg, lastClosedReg, schedActive, schedQueue, pendingReqs,
-                   nextReqId, fromParser, parserVars, boundVars, ghostVars>>
+    /\ \E w \in Workers : g \notin triedGrammars[w]
+    /\ triedGrammars' = [w \in Workers |-> triedGrammars[w] \cup {g}]
+    /\ workerSetup' = [w \in Workers |-> workerSetup[w] \cup {g}]
+    /\ toParser' = [w \in Workers |->
+                      IF portAlive[w]
+                      THEN toParser[w] \o <<[t |-> "setup", grammar |-> g],
+                                            [t |-> "barrier", bid |-> nextBarrierId[w]]>>
+                      ELSE toParser[w]]
+    /\ inFlight' = [w \in Workers |->
+                      IF portAlive[w]
+                      THEN Append(inFlight[w], [bid |-> nextBarrierId[w],
+                                                owner |-> [kind |-> IF w = 0 THEN "setup" ELSE "mirror", grammar |-> g],
+                                                reported |-> FALSE])
+                      ELSE inFlight[w]]
+    /\ nextBarrierId' = [w \in Workers |-> IF portAlive[w] THEN nextBarrierId[w] + 1 ELSE nextBarrierId[w]]
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                   prepared, nextBufId, nextGen, nextParseVer, reg, lastClosedReg,
+                   visible, schedActive, schedVisibleQueue, schedHiddenQueue, pendingReqs,
+                   nextReqId, pendingSnips, fromParser, parserVars, boundVars>>
 
-EnqueueRequest(b) ==
-    /\ reqCount < MaxRequests
-    /\ portAlive
-    /\ reg[b].present
-    /\ reg[b].phase # "syntax_off"
-    /\ LET curSeq == bufSeq[b]
-           rMap1  == IF curSeq > reg[b].dirtySeq THEN [reg EXCEPT ![b].dirtySeq = curSeq] ELSE reg
-           disp   == PumpOne(rMap1, schedQueue, schedActive, portAlive, b)
-       IN /\ reg' = disp.reg
-          /\ schedQueue' = disp.queue
-          /\ schedActive' = disp.active
-          /\ pendingReqs' = pendingReqs \cup {[rid |-> nextReqId, buf |-> b, reqSeq |-> curSeq, state |-> "deferred"]}
-          /\ nextReqId' = nextReqId + 1
-          /\ reqCount' = reqCount + 1
-    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                   nextBufId, nextGen, nextParseVer, lastClosedReg, inFlight, nextBarrierId,
-                   channelVars, parserVars, regOps, edits, crashes, budgetStops, staleEdits,
-                   manualRestarts, closeOps, ghostVars>>
+EnqueueRequest(b, kind) ==
+    LET w == bufWorker[b]
+        r == reg[w][b]
+    IN /\ reqCount < MaxRequests
+       /\ bufOpen[b]
+       /\ portAlive[w]
+       /\ r.present
+       /\ r.phase # "syntax_off"
+       /\ pendingReqs' = pendingReqs \cup {[rid     |-> nextReqId,
+                                            worker  |-> w,
+                                            buf     |-> b,
+                                            kind    |-> kind,
+                                            reqSeq  |-> 0,
+                                            fenced  |-> FALSE,
+                                            state   |-> "deferred",
+                                            fence   |-> EmptyFence]}
+       /\ nextReqId' = nextReqId + 1
+       /\ reqCount' = reqCount + 1
+       /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                      workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                      reg, lastClosedReg, visible, schedActive, schedVisibleQueue,
+                      schedHiddenQueue, inFlight, nextBarrierId, pendingSnips,
+                      channelVars, parserVars, regOps, edits, closeOps, snipCount,
+                      crashes, budgetStops, staleEdits, snapTimeouts, missingBinOps,
+                      manualRestarts, visChanges, forceParses>>
 
-WriteRequest(rq, r, sequence, version) ==
+BufferRequestFenceReply(b) ==
+    LET w == bufWorker[b]
+    IN /\ bufOpen[b]
+       /\ reg[w][b].present
+       /\ \E rq \in pendingReqs :
+             /\ rq.buf = b
+             /\ ~rq.fenced
+             /\ LET curSeq == bufSeq[b]
+                    rMap1  == IF reg[w][b].dirtySeq < curSeq THEN [reg[w] EXCEPT ![b].dirtySeq = curSeq] ELSE reg[w]
+                    disp   == PumpOne(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], visible[w], schedActive[w], portAlive[w], b)
+                IN /\ pendingReqs' = (pendingReqs \ {rq}) \cup {[rq EXCEPT !.fenced = TRUE, !.reqSeq = curSeq]}
+                   /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                   /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                   /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                   /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+       /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                      workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                      lastClosedReg, visible, inFlight, nextBarrierId, nextReqId,
+                      pendingSnips, channelVars, parserVars, boundVars>>
+
+WriteRequest(w, rq, r, sequence, version) ==
     LET fence == [bufId |-> r.id, gen |-> r.gen, ver |-> version,
-                  seq |-> sequence, epoch |-> portEpoch]
+                  seq |-> sequence, epoch |-> portEpoch[w]]
     IN /\ pendingReqs' = (pendingReqs \ {rq}) \cup
-                         {[rid |-> rq.rid, buf |-> rq.buf, reqSeq |-> rq.reqSeq,
-                           state |-> "in_flight", fence |-> fence]}
-       /\ toParser' = toParser \o <<[t |-> "request", reqId |-> rq.rid, reqSeq |-> rq.reqSeq, fence |-> fence],
-                                    [t |-> "barrier", bid |-> nextBarrierId]>>
-       /\ inFlight' = Append(inFlight, [bid |-> nextBarrierId,
-                                        owner |-> [kind |-> "request", buf |-> rq.buf, reqId |-> rq.rid],
-                                        reported |-> FALSE])
-       /\ nextBarrierId' = nextBarrierId + 1
+                         {[rq EXCEPT !.state = "in_flight", !.fence = fence]}
+       /\ toParser' = [toParser EXCEPT ![w] = @ \o <<[t |-> "request", bufId |-> r.id,
+                                                      reqId |-> rq.rid, kind |-> rq.kind,
+                                                      reqSeq |-> rq.reqSeq, fence |-> fence],
+                                                     [t |-> "barrier", bid |-> nextBarrierId[w]]>>]
+       /\ inFlight' = [inFlight EXCEPT ![w] = Append(@, [bid |-> nextBarrierId[w],
+                                                         owner |-> [kind |-> "request", buf |-> rq.buf, reqId |-> rq.rid],
+                                                         reported |-> FALSE])]
+       /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = @ + 1]
 
 FlushReadyRequests(b) ==
-    /\ portAlive
-    /\ reg[b].present
-    /\ \E rq \in pendingReqs :
-          /\ rq.buf = b
-          /\ rq.state = "deferred"
-          /\ Synchronized(reg[b], rq.reqSeq)
-          /\ IF ExactRequestSequence /\ reg[b].syncedSeq # rq.reqSeq
-             THEN \* A later tree satisfies the wait to synchronize, but cannot answer this request.
-                  /\ pendingReqs' = pendingReqs \ {rq}
-                  /\ UNCHANGED <<toParser, inFlight, nextBarrierId>>
-             ELSE WriteRequest(rq, reg[b], reg[b].syncedSeq, reg[b].lastCompletedVer)
-    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                   nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive, schedQueue,
-                   nextReqId, fromParser, parserVars, boundVars, ghostVars>>
+    LET w == bufWorker[b]
+    IN /\ portAlive[w]
+       /\ reg[w][b].present
+       /\ \E rq \in pendingReqs :
+             /\ rq.buf = b
+             /\ rq.fenced
+             /\ rq.state = "deferred"
+             /\ Synchronized(reg[w][b], rq.reqSeq)
+             /\ IF ExactRequestSequence /\ reg[w][b].syncedSeq # rq.reqSeq
+                THEN /\ pendingReqs' = pendingReqs \ {rq}
+                     /\ UNCHANGED <<toParser, inFlight, nextBarrierId>>
+                ELSE WriteRequest(w, rq, reg[w][b], reg[w][b].syncedSeq, reg[w][b].lastCompletedVer)
+       /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                      workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                      reg, lastClosedReg, visible, schedActive, schedVisibleQueue,
+                      schedHiddenQueue, nextReqId, pendingSnips, fromParser, parserVars, boundVars>>
 
-\* A raw Port caller can probe before the next full snapshot is written. The old
-\* sequence and attempt still agree, but their tree was invalidated by a failure.
 ProbeUnusableIndent(b) ==
     /\ ProbeUnusableTree
-    /\ portAlive
-    /\ reg[b].present
-    /\ reg[b].phase = "awaiting_snapshot"
-    /\ LET slot == parserBuffers[reg[b].id]
-       IN /\ ~slot.hasTree
-          /\ slot.ver > 0
-          /\ \E rq \in pendingReqs :
-                 /\ rq.buf = b
-                 /\ rq.state = "deferred"
-                 /\ rq.reqSeq = slot.sourceSeq
-                 /\ WriteRequest(rq, reg[b], slot.sourceSeq, slot.ver)
-    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                   nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive, schedQueue,
-                   nextReqId, fromParser, parserVars, boundVars, ghostVars>>
+    /\ LET w == bufWorker[b]
+           r == reg[w][b]
+       IN /\ portAlive[w]
+          /\ r.present
+          /\ r.phase = "awaiting_snapshot"
+          /\ LET slot == parserBuffers[w][r.id]
+             IN /\ ~slot.hasTree
+                /\ slot.ver > 0
+                /\ \E rq \in pendingReqs :
+                      /\ rq.buf = b
+                      /\ rq.fenced
+                      /\ rq.state = "deferred"
+                      /\ rq.reqSeq = slot.sourceSeq
+                      /\ WriteRequest(w, rq, r, slot.sourceSeq, slot.ver)
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                   workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                   reg, lastClosedReg, visible, schedActive, schedVisibleQueue,
+                   schedHiddenQueue, nextReqId, pendingSnips, fromParser, parserVars, boundVars>>
 
-\* The timer handles silence; a correlated reply is handled directly, before the
-\* reply's unit drains. Timing of the Editor continuation is outside this model.
 WorkerTimeoutRequest ==
     /\ \E rq \in pendingReqs :
           /\ rq.state = "in_flight"
-          /\ \A i \in 1..Len(inFlight) :
-                 inFlight[i].owner.kind = "request" => inFlight[i].owner.reqId # rq.rid
+          /\ \A i \in 1..Len(inFlight[rq.worker]) :
+                inFlight[rq.worker][i].owner.kind = "request" => inFlight[rq.worker][i].owner.reqId # rq.rid
           /\ pendingReqs' = pendingReqs \ {rq}
-    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup, triedGrammars,
-                   nextBufId, nextGen, nextParseVer, reg, lastClosedReg, schedActive, schedQueue,
-                   inFlight, nextBarrierId, nextReqId, channelVars, parserVars, boundVars, ghostVars>>
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                   workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                   reg, lastClosedReg, visible, schedActive, schedVisibleQueue,
+                   schedHiddenQueue, inFlight, nextBarrierId, nextReqId, pendingSnips,
+                   channelVars, parserVars, boundVars>>
 
-(* Parser Port (`minga-parser`) actions *)
+StartSnippet(w) ==
+    /\ snipCount < MaxSnippets
+    /\ portAlive[w]
+    /\ LET sid == snipCount + 1
+       IN /\ snipCount' = snipCount + 1
+          /\ pendingSnips' = [pendingSnips EXCEPT ![w] = @ \cup {sid}]
+          /\ toParser' = [toParser EXCEPT ![w] = @ \o <<[t |-> "snippet_parse", snipId |-> sid],
+                                                        [t |-> "barrier", bid |-> nextBarrierId[w]]>>]
+          /\ inFlight' = [inFlight EXCEPT ![w] = Append(@, [bid |-> nextBarrierId[w],
+                                                            owner |-> [kind |-> "snippet", snipId |-> sid],
+                                                            reported |-> FALSE])]
+          /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = @ + 1]
+    /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                   workerSetup, triedGrammars, prepared, nextBufId, nextGen, nextParseVer,
+                   reg, lastClosedReg, visible, schedActive, schedVisibleQueue,
+                   schedHiddenQueue, pendingReqs, nextReqId, fromParser, parserVars,
+                   regOps, edits, closeOps, reqCount, crashes, budgetStops, staleEdits,
+                   snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
 
-ParserHandleSetup ==
-    /\ portAlive
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "setup"
-    /\ Head(toParser).grammar \notin CrashingGrammars
-    /\ LET msg == Head(toParser)
-       IN /\ toParser' = Tail(toParser)
-          /\ parserGrammars' = parserGrammars \cup {msg.grammar}
-          /\ fromParser' = Append(fromParser, [t |-> "grammar_loaded", ok |-> TRUE, grammar |-> msg.grammar])
-    /\ UNCHANGED <<bufferVars, workerVars, parserBuffers, parserWedgedBudget, boundVars, ghostVars>>
+-----------------------------------------------------------------------------
+(* Parser OS process (`minga-parser`) actions *)
 
-CrashOnBadGrammar ==
-    /\ portAlive
-    /\ fromParser = <<>>
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "setup"
-    /\ Head(toParser).grammar \in CrashingGrammars
-    /\ inFlight # <<>>
-    /\ LET culprit == Head(inFlight)
-       IN /\ culprit.owner.kind \in {"setup", "replay"}
-          /\ workerSetup' = workerSetup \ {culprit.owner.grammar}
-          /\ portAlive' = FALSE
-          /\ portRestartPending' = TRUE
-          /\ toParser' = <<>>
-          /\ fromParser' = <<>>
-          /\ inFlight' = <<>>
-          /\ nextBarrierId' = 1
-          /\ schedActive' = 0
-          /\ schedQueue' = <<>>
-          /\ pendingReqs' = {}
-          /\ parserBuffers' = [id \in 1..MaxBufIds |-> EmptyParserBuf]
-          /\ parserGrammars' = {}
-          /\ parserWedgedBudget' = FALSE
-    /\ UNCHANGED <<bufferVars, portEpoch, triedGrammars, nextBufId, nextGen, nextParseVer,
-                   reg, lastClosedReg, nextReqId, boundVars, ghostVars>>
+ParserHandleSetup(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "setup"
+    /\ Head(toParser[w]).grammar \notin CrashingGrammars
+    /\ LET msg == Head(toParser[w])
+       IN /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ parserGrammars' = [parserGrammars EXCEPT ![w] = @ \cup {msg.grammar}]
+          /\ fromParser' = [fromParser EXCEPT ![w] = Append(@, [t |-> "grammar_loaded", ok |-> TRUE, grammar |-> msg.grammar])]
+    /\ UNCHANGED <<bufferVars, workerVars, parserAlive, parserBuffers, parserWedgedBudget, uncorrelatableRequests, boundVars>>
 
-ParseDone(msg, base) ==
-    [t |-> "parse_done", bufId |-> msg.bufId, ver |-> msg.ver, seq |-> msg.seq,
-     kind |-> msg.kind, baseSeq |-> msg.baseSeq, previous |-> base]
+\* OS process exits immediately on bad grammar; stdout already buffered in `fromParser` drains before Worker observes exit.
+ParserCrashOnBadGrammar(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "setup"
+    /\ Head(toParser[w]).grammar \in CrashingGrammars
+    /\ parserAlive' = [parserAlive EXCEPT ![w] = FALSE]
+    /\ UNCHANGED <<bufferVars, workerVars, channelVars, parserGrammars, parserBuffers, parserWedgedBudget, uncorrelatableRequests, boundVars>>
 
-ParserParseComplete ==
-    /\ portAlive
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "parse"
-    /\ LET msg  == Head(toParser)
+ParserHandlePrepareLanguage(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "prepare_language"
+    /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+    /\ UNCHANGED <<bufferVars, workerVars, fromParser, parserVars, boundVars>>
+
+ParserHandleParseNormal(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "parse"
+    /\ LET msg  == Head(toParser[w])
            id   == msg.bufId
-           base == parserBuffers[id]
-       IN /\ AdmitsParse(msg, base)
-          /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![id] = [sourceSeq |-> msg.seq, ver |-> msg.ver, hasTree |-> TRUE]]
-          /\ fromParser' = Append(fromParser, ParseDone(msg, base))
-    /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, parserWedgedBudget, boundVars, ghostVars>>
+           slot == parserBuffers[w][id]
+           hasG == GrammarLoaded(parserGrammars[w], msg.cfg)
+           dropLower == ~ParserAcceptsLowerVersion /\ slot.active /\ msg.ver < slot.lastVer
+       IN /\ ~dropLower
+          /\ hasG
+          /\ AdmitsParse(msg, slot)
+          /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ parserBuffers' = [parserBuffers EXCEPT ![w][id] =
+                                  [active |-> TRUE, lang |-> msg.cfg, sourceSeq |-> msg.seq,
+                                   hasTree |-> TRUE, ver |-> msg.ver, lastVer |-> msg.ver, hasInj |-> hasG]]
+          /\ fromParser' = [fromParser EXCEPT ![w] = @ \o <<
+                  [t |-> "highlight_names", bufId |-> id, originGen |-> msg.trueGen, originCfg |-> msg.cfg],
+                  [t |-> "highlight_line_spans", bufId |-> id, ver |-> msg.ver, seq |-> msg.seq, originGen |-> msg.trueGen, originCfg |-> msg.cfg],
+                  [t |-> "injection_ranges", bufId |-> id, originGen |-> msg.trueGen, originCfg |-> msg.cfg, hasInj |-> TRUE],
+                  [t |-> "parse_complete", bufId |-> id, ver |-> msg.ver, seq |-> msg.seq, originGen |-> msg.trueGen,
+                   kind |-> msg.kind, baseSeq |-> msg.baseSeq, previous |-> slot]>>]
+    /\ UNCHANGED <<bufferVars, workerVars, parserAlive, parserGrammars, parserWedgedBudget, uncorrelatableRequests, boundVars>>
 
-\* Activation or parsing can fail without killing the Port. An empty highlight
-\* is not proof of a usable tree; the barrier must not turn it into a delta base.
-ParserParseUnavailable ==
-    /\ portAlive
-    /\ staleEdits < MaxStaleEdits
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "parse"
-    /\ LET msg == Head(toParser)
-       IN /\ AdmitsParse(msg, parserBuffers[msg.bufId])
-          /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![msg.bufId].hasTree = FALSE]
+\* Rust `state.rs` bug (`IgnoredStaleVersion`): silently drops lower-version `parse_buffer`/`edit_buffer` commands with zero emitted events.
+ParserHandleParseIgnoredLowerVersion(w) ==
+    /\ ~ParserAcceptsLowerVersion
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "parse"
+    /\ LET msg  == Head(toParser[w])
+           slot == parserBuffers[w][msg.bufId]
+       IN /\ slot.active /\ msg.ver < slot.lastVer
+          /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+    /\ UNCHANGED <<bufferVars, workerVars, fromParser, parserVars, boundVars>>
+
+\* Activation (`~hasG`) or parsing fails without a usable tree; ideal Port omits `parse_complete` so the barrier forces full repair.
+ParserParseUnavailable(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "parse"
+    /\ LET msg  == Head(toParser[w])
+           id   == msg.bufId
+           slot == parserBuffers[w][id]
+           hasG == GrammarLoaded(parserGrammars[w], msg.cfg)
+           dropLower == ~ParserAcceptsLowerVersion /\ slot.active /\ msg.ver < slot.lastVer
+       IN /\ ~dropLower
+          /\ AdmitsParse(msg, slot)
+          /\ (~hasG \/ staleEdits < MaxStaleEdits)
+          /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ parserBuffers' = [parserBuffers EXCEPT ![w][id] =
+                                  [@ EXCEPT !.active = TRUE, !.lang = msg.cfg,
+                                            !.hasTree = FALSE, !.lastVer = msg.ver, !.hasInj = FALSE]]
           /\ IF CompleteWithoutTree
-             THEN fromParser' = Append(fromParser, ParseDone(msg, parserBuffers[msg.bufId]))
+             THEN fromParser' = [fromParser EXCEPT ![w] = @ \o <<
+                      [t |-> "highlight_line_spans", bufId |-> id, ver |-> msg.ver, seq |-> msg.seq, originGen |-> msg.trueGen, originCfg |-> msg.cfg],
+                      [t |-> "parse_complete", bufId |-> id, ver |-> msg.ver, seq |-> msg.seq, originGen |-> msg.trueGen,
+                       kind |-> msg.kind, baseSeq |-> msg.baseSeq, previous |-> slot]>>]
              ELSE UNCHANGED fromParser
-          /\ staleEdits' = staleEdits + 1
-    /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, parserWedgedBudget,
-                   regOps, edits, crashes, budgetStops, manualRestarts, reqCount, closeOps, ghostVars>>
+          /\ staleEdits' = IF hasG THEN staleEdits + 1 ELSE staleEdits
+    /\ UNCHANGED <<bufferVars, workerVars, parserAlive, parserGrammars, parserWedgedBudget, uncorrelatableRequests,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
 
-ParserParseBudgetExceeded ==
-    /\ portAlive
+\* Budget exceeded either before highlights (`pre`) or in fold query after highlights (`fold`), leaving `hasTree = FALSE` and `sourceSeq = msg.seq`.
+ParserHandleParseBudgetExceeded(w, stage) ==
+    /\ parserAlive[w]
     /\ budgetStops < MaxBudgetStops
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "parse"
-    /\ LET msg == Head(toParser)
-           id  == msg.bufId
-       IN /\ AdmitsParse(msg, parserBuffers[id])
-          /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![id].hasTree = FALSE]
-          /\ fromParser' = Append(fromParser, [t |-> "budget_exceeded", subject |-> "parse", bufId |-> id, id |-> msg.ver])
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "parse"
+    /\ LET msg  == Head(toParser[w])
+           id   == msg.bufId
+           slot == parserBuffers[w][id]
+           hasG == GrammarLoaded(parserGrammars[w], msg.cfg)
+       IN /\ hasG
+          /\ ~(~ParserAcceptsLowerVersion /\ slot.active /\ msg.ver < slot.lastVer)
+          /\ AdmitsParse(msg, slot)
+          /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ parserBuffers' = [parserBuffers EXCEPT ![w][id] =
+                                  [active |-> TRUE, lang |-> msg.cfg, sourceSeq |-> msg.seq,
+                                   hasTree |-> FALSE, ver |-> slot.ver, lastVer |-> msg.ver, hasInj |-> FALSE]]
+          /\ fromParser' = IF stage = "fold"
+                           THEN [fromParser EXCEPT ![w] = @ \o <<
+                                    [t |-> "highlight_names", bufId |-> id, originGen |-> msg.trueGen, originCfg |-> msg.cfg],
+                                    [t |-> "highlight_line_spans", bufId |-> id, ver |-> msg.ver, seq |-> msg.seq, originGen |-> msg.trueGen, originCfg |-> msg.cfg],
+                                    [t |-> "injection_ranges", bufId |-> id, originGen |-> msg.trueGen, originCfg |-> msg.cfg, hasInj |-> TRUE],
+                                    [t |-> "budget_exceeded", subject |-> "parse", bufId |-> id, id |-> msg.ver]>>]
+                           ELSE [fromParser EXCEPT ![w] = Append(@, [t |-> "budget_exceeded", subject |-> "parse", bufId |-> id, id |-> msg.ver])]
           /\ budgetStops' = budgetStops + 1
-          /\ parserWedgedBudget' = ~BudgetReleasesAndAnswers
-    /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, regOps, edits, crashes, staleEdits,
-                   manualRestarts, reqCount, closeOps, ghostVars>>
+          /\ parserWedgedBudget' = [parserWedgedBudget EXCEPT ![w] = ~BudgetReleasesAndAnswers]
+    /\ UNCHANGED <<bufferVars, workerVars, parserAlive, parserGrammars, uncorrelatableRequests,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
 
-ParserStaleEdit ==
-    /\ portAlive
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "parse"
-    /\ Head(toParser).kind = "edits"
-    /\ LET msg == Head(toParser)
-           id  == msg.bufId
-           exact == ExactEditBase(msg, parserBuffers[id])
-       IN /\ (~exact \/ staleEdits < MaxStaleEdits)
-          /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![id].hasTree = FALSE]
-          /\ fromParser' = Append(fromParser, [t |-> "request_reparse", bufId |-> id])
+\* Deterministic when an incremental edit has no exact usable base; non-deterministic invalid byte range otherwise.
+ParserStaleEdit(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "parse"
+    /\ Head(toParser[w]).kind = "edits"
+    /\ LET msg   == Head(toParser[w])
+           id    == msg.bufId
+           slot  == parserBuffers[w][id]
+           exact == ExactEditBase(msg, slot)
+       IN /\ ~(~ParserAcceptsLowerVersion /\ slot.active /\ msg.ver < slot.lastVer)
+          /\ (~exact \/ staleEdits < MaxStaleEdits)
+          /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ parserBuffers' = [parserBuffers EXCEPT ![w][id] =
+                                  [@ EXCEPT !.hasTree = FALSE, !.lastVer = msg.ver, !.hasInj = FALSE]]
+          /\ fromParser' = [fromParser EXCEPT ![w] = Append(@, [t |-> "request_reparse", bufId |-> id])]
           /\ staleEdits' = IF exact THEN staleEdits + 1 ELSE staleEdits
-    /\ UNCHANGED <<bufferVars, workerVars, parserGrammars, parserWedgedBudget,
-                   regOps, edits, crashes, budgetStops, manualRestarts, reqCount, closeOps, ghostVars>>
+    /\ UNCHANGED <<bufferVars, workerVars, parserAlive, parserGrammars, parserWedgedBudget, uncorrelatableRequests,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
 
-ParserHandleCloseBuffer ==
-    /\ portAlive
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "close_buffer"
-    /\ LET id == Head(toParser).bufId
-       IN /\ toParser' = Tail(toParser)
-          /\ parserBuffers' = [parserBuffers EXCEPT ![id] = EmptyParserBuf]
-    /\ UNCHANGED <<bufferVars, workerVars, fromParser, parserGrammars, parserWedgedBudget, boundVars, ghostVars>>
+ParserHandleCloseBuffer(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "close_buffer"
+    /\ LET id == Head(toParser[w]).bufId
+       IN /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ parserBuffers' = [parserBuffers EXCEPT ![w][id] = EmptyParserBuf]
+    /\ UNCHANGED <<bufferVars, workerVars, fromParser, parserAlive, parserGrammars, parserWedgedBudget, uncorrelatableRequests, boundVars>>
 
-QueryResult(msg, status) ==
-    LET slot == parserBuffers[msg.fence.bufId]
+QueryResult(w, msg, status) ==
+    LET slot == parserBuffers[w][msg.bufId]
     IN [t |-> "request_result", reqId |-> msg.reqId, reqSeq |-> msg.reqSeq, fence |-> msg.fence,
         outcome |-> status, treeSeq |-> slot.sourceSeq, treeVer |-> slot.ver, treeUsable |-> slot.hasTree]
 
-\* "unavailable" includes an absent tree, failed activation, or failed indent
-\* computation. A malformed indent frame may or may not contain a complete ID.
-\* The FIFO barrier is a separate packet and is answered in all of these cases.
-ParserHandleRequest(frame) ==
-    /\ portAlive
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "request"
-    /\ LET msg == Head(toParser)
-       IN /\ toParser' = Tail(toParser)
-          /\ IF frame = "malformed_without_id"
-             THEN /\ uncorrelatableRequests' = uncorrelatableRequests \cup {msg.reqId}
-                  /\ UNCHANGED <<fromParser, budgetStops>>
-             ELSE IF frame # "valid" \/ ~parserBuffers[msg.fence.bufId].hasTree
-                  THEN /\ fromParser' = Append(fromParser, QueryResult(msg, "unavailable"))
-                       /\ UNCHANGED budgetStops
-                  ELSE \/ /\ fromParser' = Append(fromParser, QueryResult(msg, "available"))
-                          /\ UNCHANGED budgetStops
-                       \/ /\ budgetStops < MaxBudgetStops
-                          /\ fromParser' = Append(fromParser, [t |-> "budget_exceeded", subject |-> "request",
-                                                               bufId |-> msg.fence.bufId, id |-> msg.reqId])
-                          /\ budgetStops' = budgetStops + 1
-          /\ (frame # "malformed_without_id") => UNCHANGED uncorrelatableRequests
-    /\ UNCHANGED <<bufferVars, workerVars, parserBuffers, parserGrammars, parserWedgedBudget,
-                   regOps, edits, crashes, staleEdits, manualRestarts, reqCount, closeOps, otherGhosts>>
+ParserHandleRequest(w, frame) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "request"
+    /\ LET msg     == Head(toParser[w])
+           slot    == parserBuffers[w][msg.bufId]
+           missing == ~slot.active \/ ~slot.hasTree
+           dropInd == missing /\ msg.kind = "indent" /\ ~IndentRepliesWhenMissing
+       IN /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ IF dropInd
+             THEN /\ UNCHANGED <<fromParser, uncorrelatableRequests>>
+             ELSE IF frame = "malformed_without_id"
+                  THEN /\ uncorrelatableRequests' = uncorrelatableRequests \cup {msg.reqId}
+                       /\ UNCHANGED fromParser
+                  ELSE /\ UNCHANGED uncorrelatableRequests
+                       /\ IF frame # "valid" \/ missing
+                          THEN fromParser' = [fromParser EXCEPT ![w] = Append(@, QueryResult(w, msg, "unavailable"))]
+                          ELSE fromParser' = [fromParser EXCEPT ![w] = Append(@, QueryResult(w, msg, "available"))]
+    /\ UNCHANGED <<bufferVars, workerVars, parserProcVars, boundVars>>
 
-ParserHandleBarrier ==
-    /\ portAlive
-    /\ toParser # <<>>
-    /\ Head(toParser).t = "barrier"
-    /\ LET msg == Head(toParser)
-       IN /\ toParser' = Tail(toParser)
-          /\ IF parserWedgedBudget
-             THEN /\ parserWedgedBudget' = FALSE
+ParserHandleRequestBudgetExceeded(w) ==
+    /\ parserAlive[w]
+    /\ budgetStops < MaxBudgetStops
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "request"
+    /\ LET msg  == Head(toParser[w])
+           slot == parserBuffers[w][msg.bufId]
+       IN /\ slot.active /\ slot.hasTree
+          /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ fromParser' = [fromParser EXCEPT ![w] = Append(@, [t |-> "budget_exceeded", subject |-> "request", bufId |-> msg.bufId, id |-> msg.reqId])]
+          /\ budgetStops' = budgetStops + 1
+    /\ UNCHANGED <<bufferVars, workerVars, parserVars,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
+
+ParserHandleSnippetNormal(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "snippet_parse"
+    /\ LET msg == Head(toParser[w])
+       IN /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ fromParser' = [fromParser EXCEPT ![w] = Append(@, [t |-> "snippet_result", snipId |-> msg.snipId])]
+    /\ UNCHANGED <<bufferVars, workerVars, parserVars, boundVars>>
+
+ParserHandleSnippetBudgetExceeded(w) ==
+    /\ parserAlive[w]
+    /\ budgetStops < MaxBudgetStops
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "snippet_parse"
+    /\ LET msg == Head(toParser[w])
+       IN /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ fromParser' = [fromParser EXCEPT ![w] = Append(@, [t |-> "budget_exceeded", subject |-> "snippet", bufId |-> 0, id |-> msg.snipId])]
+          /\ budgetStops' = budgetStops + 1
+    /\ UNCHANGED <<bufferVars, workerVars, parserVars,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
+
+ParserHandleBarrier(w) ==
+    /\ parserAlive[w]
+    /\ toParser[w] # <<>>
+    /\ Head(toParser[w]).t = "barrier"
+    /\ LET msg == Head(toParser[w])
+       IN /\ toParser' = [toParser EXCEPT ![w] = Tail(@)]
+          /\ IF parserWedgedBudget[w]
+             THEN /\ parserWedgedBudget' = [parserWedgedBudget EXCEPT ![w] = FALSE]
                   /\ UNCHANGED fromParser
-             ELSE /\ fromParser' = Append(fromParser, [t |-> "barrier_resp", bid |-> msg.bid])
+             ELSE /\ fromParser' = [fromParser EXCEPT ![w] = Append(@, [t |-> "barrier_resp", bid |-> msg.bid])]
                   /\ UNCHANGED parserWedgedBudget
-    /\ UNCHANGED <<bufferVars, workerVars, parserBuffers, parserGrammars, boundVars, ghostVars>>
+    /\ UNCHANGED <<bufferVars, workerVars, parserAlive, parserGrammars, parserBuffers, uncorrelatableRequests, boundVars>>
 
 -----------------------------------------------------------------------------
 (* Worker receives responses from Port (`EventRouter` + `ParseSync`) *)
 
-WorkerRecvFromPort ==
-    /\ portAlive
-    /\ fromParser # <<>>
-    /\ LET ev == Head(fromParser)
-       IN /\ fromParser' = Tail(fromParser)
-          /\ CASE ev.t = "parse_done" ->
-               LET b == ResolveBufId(reg, ev.bufId)
+CorrelateUnversioned(r) ==
+    IF r.phase = "parsing"
+    THEN [ok |-> TRUE, gen |-> r.gen, ver |-> r.parseVer, seq |-> r.parseSeq]
+    ELSE IF ~StrictUnversionedCorrelation
+         THEN [ok |-> TRUE, gen |-> r.gen, ver |-> r.lastCompletedVer, seq |-> r.syncedSeq]
+         ELSE [ok |-> FALSE, gen |-> 0, ver |-> 0, seq |-> 0]
+
+CorrelateVersioned(r, evVer) ==
+    IF r.phase = "parsing" /\ r.parseVer = evVer
+    THEN [ok |-> TRUE, gen |-> r.gen, ver |-> evVer, seq |-> r.parseSeq]
+    ELSE IF r.lastCompletedVer = evVer /\ evVer > 0
+         THEN [ok |-> TRUE, gen |-> r.gen, ver |-> evVer, seq |-> r.syncedSeq]
+         ELSE [ok |-> FALSE, gen |-> 0, ver |-> 0, seq |-> 0]
+
+WorkerRecvFromPort(w) ==
+    /\ portAlive[w]
+    /\ fromParser[w] # <<>>
+    /\ LET ev == Head(fromParser[w])
+       IN /\ fromParser' = [fromParser EXCEPT ![w] = Tail(@)]
+          /\ CASE ev.t \in {"highlight_names", "injection_ranges"} ->
+               LET b       == ResolveBufId(reg[w], ev.bufId)
+                   shareInj == ev.t = "injection_ranges" /\ ev.hasInj /\ InjLang \notin prepared[w]
                IN /\ IF b # 0
-                     THEN LET r        == reg[b]
+                     THEN LET r   == reg[w][b]
+                              cor == CorrelateUnversioned(r)
+                          IN IF cor.ok
+                             THEN toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> ev.t,
+                                                                               gen |-> cor.gen, ver |-> cor.ver,
+                                                                               seq |-> cor.seq, originGen |-> ev.originGen])]
+                             ELSE IF ~CheckVersionAndGen
+                                  THEN toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> ev.t,
+                                                                                    gen |-> r.gen, ver |-> r.lastCompletedVer,
+                                                                                    seq |-> r.syncedSeq, originGen |-> ev.originGen])]
+                                  ELSE UNCHANGED toBuffer
+                     ELSE UNCHANGED toBuffer
+                  /\ IF shareInj
+                     THEN /\ prepared' = [w2 \in Workers |-> IF w2 = w \/ portAlive[w2] THEN prepared[w2] \cup {InjLang} ELSE prepared[w2]]
+                          /\ toParser' = [w2 \in Workers |->
+                                            IF w2 # w /\ portAlive[w2] /\ InjLang \notin prepared[w2]
+                                            THEN toParser[w2] \o <<[t |-> "prepare_language", lang |-> InjLang],
+                                                                   [t |-> "barrier", bid |-> nextBarrierId[w2]]>>
+                                            ELSE toParser[w2]]
+                          /\ inFlight' = [w2 \in Workers |->
+                                            IF w2 # w /\ portAlive[w2] /\ InjLang \notin prepared[w2]
+                                            THEN Append(inFlight[w2], [bid |-> nextBarrierId[w2], owner |-> [kind |-> "command"], reported |-> FALSE])
+                                            ELSE inFlight[w2]]
+                          /\ nextBarrierId' = [w2 \in Workers |->
+                                                 IF w2 # w /\ portAlive[w2] /\ InjLang \notin prepared[w2]
+                                                 THEN nextBarrierId[w2] + 1
+                                                 ELSE nextBarrierId[w2]]
+                     ELSE UNCHANGED <<prepared, toParser, inFlight, nextBarrierId>>
+                  /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                                 portAlive, portRestartPending, portMissing, portEpoch,
+                                 workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer,
+                                 reg, lastClosedReg, visible, schedActive, schedVisibleQueue,
+                                 schedHiddenQueue, pendingReqs, nextReqId, pendingSnips,
+                                 parserVars, boundVars>>
+
+             [] ev.t = "highlight_line_spans" ->
+               LET b == ResolveBufId(reg[w], ev.bufId)
+               IN /\ IF b # 0
+                     THEN LET r   == reg[w][b]
+                              cor == CorrelateVersioned(r, ev.ver)
+                          IN IF cor.ok
+                             THEN toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> "line_spans",
+                                                                               gen |-> cor.gen, ver |-> cor.ver,
+                                                                               seq |-> cor.seq, originGen |-> ev.originGen])]
+                             ELSE IF ~CheckVersionAndGen
+                                  THEN toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> "line_spans",
+                                                                                    gen |-> r.gen, ver |-> ev.ver,
+                                                                                    seq |-> ev.seq, originGen |-> ev.originGen])]
+                                  ELSE UNCHANGED toBuffer
+                     ELSE UNCHANGED toBuffer
+                  /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                                 workerVars, toParser, parserVars, boundVars>>
+
+             [] ev.t = "parse_complete" ->
+               LET b == ResolveBufId(reg[w], ev.bufId)
+               IN /\ IF b # 0
+                     THEN LET r        == reg[w][b]
                               curMatch == (r.phase = "parsing" /\ r.parseVer = ev.ver /\ r.parseSeq = ev.seq)
-                          IN IF CheckVersionAndGen
-                             THEN IF curMatch
-                                  THEN LET rDone == [r EXCEPT !.phase = "idle",
-                                                              !.syncedSeq = r.parseSeq,
-                                                              !.lastCompletedVer = ev.ver,
-                                                              !.forceFull = FALSE,
-                                                              !.abandons = 0]
-                                           rMap1 == [reg EXCEPT ![b] = rDone]
-                                           rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                                           disp  == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-                                       IN /\ reg' = disp.reg
-                                          /\ schedQueue' = disp.queue
-                                          /\ schedActive' = disp.active
-                                          /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> "complete", gen |-> r.gen, epoch |-> portEpoch, ver |-> ev.ver, seq |-> r.parseSeq])]
-                                          /\ UNCHANGED staleAccepted
-                                  ELSE UNCHANGED <<reg, schedQueue, schedActive, toBuffer, staleAccepted>>
-                             ELSE \* Bug mode: deliver and/or complete without checking active version
-                                  /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> "complete", gen |-> r.gen, epoch |-> portEpoch, ver |-> ev.ver, seq |-> ev.seq])]
-                                  /\ IF curMatch
-                                     THEN LET rDone == [r EXCEPT !.phase = "idle",
-                                                                 !.syncedSeq = r.parseSeq,
-                                                                 !.lastCompletedVer = ev.ver,
-                                                                 !.forceFull = FALSE,
-                                                                 !.abandons = 0]
-                                              rMap1 == [reg EXCEPT ![b] = rDone]
-                                              rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                                              disp  == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-                                          IN /\ reg' = disp.reg
-                                             /\ schedQueue' = disp.queue
-                                             /\ schedActive' = disp.active
-                                             /\ UNCHANGED staleAccepted
-                                     ELSE /\ staleAccepted' = TRUE
-                                          /\ UNCHANGED <<reg, schedQueue, schedActive>>
-                     ELSE UNCHANGED <<reg, schedQueue, schedActive, toBuffer, staleAccepted>>
-                  /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, portAlive, portRestartPending,
-                                 portEpoch, workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer,
-                                 lastClosedReg, inFlight, nextBarrierId, pendingReqs, nextReqId,
-                                 toParser, parserVars, boundVars, otherDisabledOnBudget,
-                                 budgetCausedRestart, disabledReplayedOnRestart,
-                                 closedReplayedAfterClose, closedIds, uncorrelatableRequests>>
+                          IN IF curMatch
+                             THEN LET rDone == [r EXCEPT !.phase = "idle",
+                                                         !.syncedSeq = r.parseSeq,
+                                                         !.lastCompletedVer = ev.ver,
+                                                         !.forceFull = FALSE,
+                                                         !.abandons = 0]
+                                      rMap1 == [reg[w] EXCEPT ![b] = rDone]
+                                      rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                                      disp  == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+                                  IN /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                                     /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                                     /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                                     /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                                     /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> "parse_complete",
+                                                                                       gen |-> r.gen, ver |-> ev.ver,
+                                                                                       seq |-> r.parseSeq, originGen |-> ev.originGen])]
+                             ELSE IF ~CheckVersionAndGen
+                                  THEN /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "result", kind |-> "parse_complete",
+                                                                                    gen |-> r.gen, ver |-> ev.ver,
+                                                                                    seq |-> ev.seq, originGen |-> ev.originGen])]
+                                       /\ UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive>>
+                                  ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, toBuffer>>
+                     ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, toBuffer>>
+                  /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                                 portAlive, portRestartPending, portMissing, portEpoch,
+                                 workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                                 nextParseVer, lastClosedReg, visible, inFlight, nextBarrierId,
+                                 pendingReqs, nextReqId, pendingSnips, toParser, parserVars, boundVars>>
 
              [] ev.t = "budget_exceeded" ->
                /\ IF ev.subject = "parse"
-                     /\ inFlight # <<>>
-                     /\ Head(inFlight).owner.kind = "parse"
-                     /\ Head(inFlight).owner.ver = ev.id
-                  THEN LET b == Head(inFlight).owner.buf
-                           g == Head(inFlight).owner.gen
+                     /\ inFlight[w] # <<>>
+                     /\ Head(inFlight[w]).owner.kind = "parse"
+                     /\ Head(inFlight[w]).owner.ver = ev.id
+                  THEN LET b  == Head(inFlight[w]).owner.buf
+                           g  == Head(inFlight[w]).owner.gen
+                           r  == reg[w][b]
                        IN /\ IF BudgetReleasesAndAnswers
-                             THEN inFlight' = [inFlight EXCEPT ![1].reported = TRUE]
+                             THEN inFlight' = [inFlight EXCEPT ![w][1].reported = TRUE]
                              ELSE UNCHANGED inFlight
-                          /\ IF reg[b].present /\ reg[b].gen = g /\ reg[b].phase = "parsing" /\ reg[b].parseVer = ev.id
-                             THEN LET rHeld == TurnSyntaxOffReg(reg[b])
-                                      rMap1 == [reg EXCEPT ![b] = rHeld]
+                          /\ IF r.present /\ r.gen = g /\ r.phase = "parsing" /\ r.parseVer = ev.id
+                             THEN LET rHeld == TurnSyntaxOffReg(r)
+                                      rMap1 == [reg[w] EXCEPT ![b] = rHeld]
                                   IN IF BudgetReleasesAndAnswers
-                                     THEN LET rel == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                                          IN /\ reg' = rel.reg
-                                             /\ schedQueue' = rel.queue
-                                             /\ schedActive' = rel.active
+                                     THEN LET rel == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                                          IN /\ reg' = [reg EXCEPT ![w] = rel.reg]
+                                             /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = rel.vq]
+                                             /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = rel.hq]
+                                             /\ schedActive' = [schedActive EXCEPT ![w] = rel.active]
                                              /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
                                              /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "unavailable", gen |-> g])]
-                                     ELSE \* Bug mode: turns syntax off without releasing admission/requests
-                                          /\ reg' = rMap1
+                                     ELSE /\ reg' = [reg EXCEPT ![w] = rMap1]
                                           /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "unavailable", gen |-> g])]
-                                          /\ UNCHANGED <<schedQueue, schedActive, pendingReqs>>
-                             ELSE UNCHANGED <<reg, schedQueue, schedActive, pendingReqs, toBuffer>>
+                                          /\ UNCHANGED <<schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs>>
+                             ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs, toBuffer>>
+                          /\ UNCHANGED pendingSnips
                   ELSE IF ev.subject = "request"
-                          /\ inFlight # <<>>
-                          /\ Head(inFlight).owner.kind = "request"
-                          /\ Head(inFlight).owner.reqId = ev.id
-                       THEN /\ inFlight' = [inFlight EXCEPT ![1].reported = TRUE]
+                          /\ inFlight[w] # <<>>
+                          /\ Head(inFlight[w]).owner.kind = "request"
+                          /\ Head(inFlight[w]).owner.reqId = ev.id
+                       THEN /\ inFlight' = [inFlight EXCEPT ![w][1].reported = TRUE]
                             /\ pendingReqs' = {rq \in pendingReqs : rq.rid # ev.id}
-                            /\ UNCHANGED <<reg, schedQueue, schedActive, toBuffer>>
-                       ELSE UNCHANGED <<inFlight, reg, schedQueue, schedActive, pendingReqs, toBuffer>>
-               /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, portAlive, portRestartPending,
-                              portEpoch, workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer,
-                              lastClosedReg, nextBarrierId, nextReqId, toParser, parserVars, boundVars, ghostVars>>
+                            /\ UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, toBuffer, pendingSnips>>
+                       ELSE IF ev.subject = "snippet"
+                               /\ inFlight[w] # <<>>
+                               /\ Head(inFlight[w]).owner.kind = "snippet"
+                               /\ Head(inFlight[w]).owner.snipId = ev.id
+                            THEN /\ inFlight' = [inFlight EXCEPT ![w][1].reported = TRUE]
+                                 /\ pendingSnips' = [pendingSnips EXCEPT ![w] = @ \ {ev.id}]
+                                 /\ UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs, toBuffer>>
+                            ELSE UNCHANGED <<inFlight, reg, schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs, toBuffer, pendingSnips>>
+               /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                              portAlive, portRestartPending, portMissing, portEpoch,
+                              workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                              nextParseVer, lastClosedReg, visible, nextBarrierId,
+                              nextReqId, toParser, parserVars, boundVars>>
 
              [] ev.t = "request_reparse" ->
-               LET b == ResolveBufId(reg, ev.bufId)
+               LET b == ResolveBufId(reg[w], ev.bufId)
                IN /\ IF b # 0
-                     THEN LET r1    == RestartReg(reg[b])
-                              rMap1 == [reg EXCEPT ![b] = r1]
-                              rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                              disp  == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-                          IN /\ reg' = disp.reg
-                             /\ schedQueue' = disp.queue
-                             /\ schedActive' = disp.active
-                     ELSE UNCHANGED <<reg, schedQueue, schedActive>>
-                  /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup,
-                                 triedGrammars, nextBufId, nextGen, nextParseVer, lastClosedReg,
-                                 inFlight, nextBarrierId, pendingReqs, nextReqId, toParser,
-                                 parserVars, boundVars, ghostVars>>
-
-             [] ev.t = "barrier_resp" ->
-               /\ IF inFlight # <<>> /\ Head(inFlight).bid = ev.bid
-                  THEN LET hd   == Head(inFlight)
-                           rest == Tail(inFlight)
-                       IN /\ inFlight' = rest
-                          /\ IF hd.owner.kind = "parse" /\ ~hd.reported
-                             THEN LET b == hd.owner.buf
-                                      g == hd.owner.gen
-                                      v == hd.owner.ver
-                                  IN IF reg[b].present /\ reg[b].gen = g /\ reg[b].phase = "parsing" /\ reg[b].parseVer = v
-                                     THEN LET ab == reg[b].abandons + 1
-                                              r1 == [RestartReg(reg[b]) EXCEPT !.abandons = ab]
-                                          IN IF ab >= 2
-                                             THEN LET rOff  == [r1 EXCEPT !.phase = "syntax_off"]
-                                                      rMap1 == [reg EXCEPT ![b] = rOff]
-                                                      rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                                                  IN /\ reg' = rel.reg
-                                                     /\ schedQueue' = rel.queue
-                                                     /\ schedActive' = rel.active
-                                                     /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
-                                                     /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "unavailable", gen |-> g])]
-                                             ELSE LET rMap1 == [reg EXCEPT ![b] = r1]
-                                                      rel   == ReleaseAndDispatch(rMap1, schedQueue, schedActive, portAlive, b)
-                                                      disp  == PumpOne(rel.reg, rel.queue, rel.active, portAlive, b)
-                                                  IN /\ reg' = disp.reg
-                                                     /\ schedQueue' = disp.queue
-                                                     /\ schedActive' = disp.active
-                                                     /\ UNCHANGED <<pendingReqs, toBuffer>>
-                                     ELSE UNCHANGED <<reg, schedQueue, schedActive, pendingReqs, toBuffer>>
-                             ELSE UNCHANGED <<reg, schedQueue, schedActive, pendingReqs, toBuffer>>
-                  ELSE UNCHANGED <<inFlight, reg, schedQueue, schedActive, pendingReqs, toBuffer>>
-               /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, portAlive, portRestartPending,
-                              portEpoch, workerSetup, triedGrammars, nextBufId, nextGen, nextParseVer,
-                              lastClosedReg, nextBarrierId, nextReqId, toParser, parserVars, boundVars, ghostVars>>
+                     THEN LET r1    == RestartReg(reg[w][b])
+                              rMap1 == [reg[w] EXCEPT ![b] = r1]
+                              rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                              disp  == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+                          IN /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                             /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                             /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                             /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                     ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive>>
+                  /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                                 workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                                 nextParseVer, lastClosedReg, visible, inFlight, nextBarrierId,
+                                 pendingReqs, nextReqId, pendingSnips, toParser, parserVars, boundVars>>
 
              [] ev.t = "request_result" ->
                /\ pendingReqs' = {rq \in pendingReqs :
                      ~(rq.state = "in_flight" /\ rq.rid = ev.reqId /\ rq.fence = ev.fence)}
-               /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portEpoch, workerSetup,
-                              triedGrammars, nextBufId, nextGen, nextParseVer, reg, lastClosedReg,
-                              schedActive, schedQueue, inFlight, nextBarrierId, nextReqId,
-                              toParser, parserVars, boundVars, ghostVars>>
+               /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                              workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                              nextParseVer, reg, lastClosedReg, visible, schedActive,
+                              schedVisibleQueue, schedHiddenQueue, inFlight, nextBarrierId,
+                              nextReqId, pendingSnips, toParser, parserVars, boundVars>>
+
+             [] ev.t = "snippet_result" ->
+               /\ pendingSnips' = [pendingSnips EXCEPT ![w] = @ \ {ev.snipId}]
+               /\ UNCHANGED <<bufferVars, portAlive, portRestartPending, portMissing, portEpoch,
+                              workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                              nextParseVer, reg, lastClosedReg, visible, schedActive,
+                              schedVisibleQueue, schedHiddenQueue, inFlight, nextBarrierId,
+                              pendingReqs, nextReqId, toParser, parserVars, boundVars>>
 
              [] ev.t = "grammar_loaded" ->
-               /\ UNCHANGED <<bufferVars, workerVars, toParser, parserVars, boundVars, ghostVars>>
+               /\ UNCHANGED <<bufferVars, workerVars, toParser, parserVars, boundVars>>
+
+             [] ev.t = "barrier_resp" ->
+               /\ IF inFlight[w] # <<>> /\ Head(inFlight[w]).bid = ev.bid
+                  THEN LET hd   == Head(inFlight[w])
+                           rest == Tail(inFlight[w])
+                       IN /\ inFlight' = [inFlight EXCEPT ![w] = rest]
+                          /\ IF hd.owner.kind = "parse" /\ ~hd.reported
+                             THEN LET b == hd.owner.buf
+                                      g == hd.owner.gen
+                                      v == hd.owner.ver
+                                      r == reg[w][b]
+                                  IN IF r.present /\ r.gen = g /\ r.phase = "parsing" /\ r.parseVer = v
+                                     THEN LET ab == r.abandons + 1
+                                              r1 == [RestartReg(r) EXCEPT !.abandons = ab]
+                                          IN IF ab >= 2
+                                             THEN LET rOff  == [r1 EXCEPT !.phase = "syntax_off"]
+                                                      rMap1 == [reg[w] EXCEPT ![b] = rOff]
+                                                      rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                                                  IN /\ reg' = [reg EXCEPT ![w] = rel.reg]
+                                                     /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = rel.vq]
+                                                     /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = rel.hq]
+                                                     /\ schedActive' = [schedActive EXCEPT ![w] = rel.active]
+                                                     /\ pendingReqs' = {rq \in pendingReqs : rq.buf # b}
+                                                     /\ toBuffer' = [toBuffer EXCEPT ![b] = Append(@, [t |-> "unavailable", gen |-> g])]
+                                             ELSE LET rMap1 == [reg[w] EXCEPT ![b] = r1]
+                                                      rel   == ReleaseAndDispatch(rMap1, schedVisibleQueue[w], schedHiddenQueue[w], schedActive[w], portAlive[w], b)
+                                                      disp  == PumpOne(rel.reg, rel.vq, rel.hq, visible[w], rel.active, portAlive[w], b)
+                                                  IN /\ reg' = [reg EXCEPT ![w] = disp.reg]
+                                                     /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = disp.vq]
+                                                     /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = disp.hq]
+                                                     /\ schedActive' = [schedActive EXCEPT ![w] = disp.active]
+                                                     /\ UNCHANGED <<pendingReqs, toBuffer>>
+                                     ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs, toBuffer>>
+                             ELSE UNCHANGED <<reg, schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs, toBuffer>>
+                  ELSE UNCHANGED <<inFlight, reg, schedVisibleQueue, schedHiddenQueue, schedActive, pendingReqs, toBuffer>>
+               /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                              portAlive, portRestartPending, portMissing, portEpoch,
+                              workerSetup, triedGrammars, prepared, nextBufId, nextGen,
+                              nextParseVer, lastClosedReg, visible, nextBarrierId,
+                              nextReqId, pendingSnips, toParser, parserVars, boundVars>>
 
 -----------------------------------------------------------------------------
-(* Random parser crash / stall & scheduled / manual restarts *)
+(* Random parser crash, Port exit containment, Stall watchdog, and Restarts *)
 
-RandomParserFailure ==
-    /\ portAlive
-    /\ fromParser = <<>>
+ParserRandomCrash(w) ==
+    /\ parserAlive[w]
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
-    /\ portAlive' = FALSE
-    /\ portRestartPending' = TRUE
-    /\ toParser' = <<>>
-    /\ fromParser' = <<>>
-    /\ parserBuffers' = [id \in 1..MaxBufIds |-> EmptyParserBuf]
-    /\ parserGrammars' = {}
-    /\ parserWedgedBudget' = FALSE
-    /\ schedActive' = 0
-    /\ schedQueue' = <<>>
-    /\ pendingReqs' = {}
-    /\ inFlight' = <<>>
-    /\ nextBarrierId' = 1
-    /\ IF inFlight = <<>>
+    /\ parserAlive' = [parserAlive EXCEPT ![w] = FALSE]
+    /\ UNCHANGED <<bufferVars, workerVars, channelVars, parserGrammars, parserBuffers, parserWedgedBudget, uncorrelatableRequests,
+                   regOps, edits, closeOps, reqCount, snipCount, budgetStops,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
+
+WorkerContainFailure(w) ==
+    /\ portAlive' = [portAlive EXCEPT ![w] = FALSE]
+    /\ portRestartPending' = [portRestartPending EXCEPT ![w] = TRUE]
+    /\ toParser' = [toParser EXCEPT ![w] = <<>>]
+    /\ fromParser' = [fromParser EXCEPT ![w] = <<>>]
+    /\ parserAlive' = [parserAlive EXCEPT ![w] = FALSE]
+    /\ parserBuffers' = [parserBuffers EXCEPT ![w] = EmptyParserBufMap]
+    /\ parserGrammars' = [parserGrammars EXCEPT ![w] = {}]
+    /\ parserWedgedBudget' = [parserWedgedBudget EXCEPT ![w] = FALSE]
+    /\ prepared' = [prepared EXCEPT ![w] = {}]
+    /\ schedActive' = [schedActive EXCEPT ![w] = 0]
+    /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = <<>>]
+    /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = <<>>]
+    /\ pendingReqs' = {rq \in pendingReqs : rq.worker # w}
+    /\ pendingSnips' = [pendingSnips EXCEPT ![w] = {}]
+    /\ inFlight' = [inFlight EXCEPT ![w] = <<>>]
+    /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = 1]
+    /\ IF inFlight[w] = <<>>
        THEN UNCHANGED <<workerSetup, reg>>
-       ELSE LET hd == Head(inFlight)
+       ELSE LET hd == Head(inFlight[w])
             IN IF hd.reported
                THEN UNCHANGED <<workerSetup, reg>>
-               ELSE IF hd.owner.kind \in {"setup", "replay"}
-                    THEN /\ workerSetup' = workerSetup \ {hd.owner.grammar}
+               ELSE IF hd.owner.kind \in {"setup", "mirror", "replay"}
+                    THEN /\ workerSetup' = [workerSetup EXCEPT ![w] = @ \ {hd.owner.grammar}]
                          /\ UNCHANGED reg
                     ELSE IF hd.owner.kind = "parse"
                          THEN LET b == hd.owner.buf
                                   g == hd.owner.gen
-                              IN /\ IF reg[b].present /\ reg[b].gen = g
-                                    THEN reg' = [reg EXCEPT ![b] = TurnSyntaxOffReg(@)]
+                                  v == hd.owner.ver
+                                  r == reg[w][b]
+                                  match == IF HoldRequiresParsingPhase
+                                           THEN r.present /\ r.gen = g /\ r.phase = "parsing" /\ r.parseVer = v
+                                           ELSE r.present /\ r.gen = g
+                              IN /\ IF match
+                                    THEN reg' = [reg EXCEPT ![w][b] = TurnSyntaxOffReg(r)]
                                     ELSE UNCHANGED reg
                                  /\ UNCHANGED workerSetup
                          ELSE UNCHANGED <<workerSetup, reg>>
-    /\ UNCHANGED <<bufferVars, portEpoch, triedGrammars, nextBufId, nextGen, nextParseVer,
-                   lastClosedReg, nextReqId, regOps, edits, budgetStops, staleEdits, manualRestarts,
-                   reqCount, closeOps, ghostVars>>
 
-\* Shared restart completion helper: replays surviving setups, notifies buffers, restarts pumps.
-FinishRestart(rBase, isManual) ==
-    LET replay   == BuildReplay(ReplayGrammarSeq(workerSetup), 1, <<>>)
-        openBufs == {b \in Buffers : rBase[b].present}
+WorkerPortExit(w) ==
+    /\ portAlive[w]
+    /\ ~parserAlive[w]
+    /\ fromParser[w] = <<>>
+    /\ WorkerContainFailure(w)
+    /\ UNCHANGED <<bufferVars, portMissing, portEpoch, triedGrammars, nextBufId, nextGen,
+                   nextParseVer, lastClosedReg, visible, nextReqId, uncorrelatableRequests, boundVars>>
+
+WorkerStallTimeout(w) ==
+    /\ portAlive[w]
+    /\ inFlight[w] # <<>>
+    /\ crashes < MaxCrashes
+    /\ crashes' = crashes + 1
+    /\ WorkerContainFailure(w)
+    /\ UNCHANGED <<bufferVars, portMissing, portEpoch, triedGrammars, nextBufId, nextGen,
+                   nextParseVer, lastClosedReg, visible, nextReqId, uncorrelatableRequests,
+                   regOps, edits, closeOps, reqCount, snipCount, budgetStops,
+                   staleEdits, snapTimeouts, missingBinOps, manualRestarts, visChanges, forceParses>>
+
+SeqSmall(S) ==
+    IF S = {} THEN <<>>
+    ELSE LET m1 == CHOOSE b \in S : \A x \in S : b <= x
+             S2 == S \ {m1}
+         IN IF S2 = {} THEN <<m1>>
+            ELSE LET m2 == CHOOSE b \in S2 : \A x \in S2 : b <= x
+                     S3 == S2 \ {m2}
+                 IN IF S3 = {} THEN <<m1, m2>>
+                    ELSE <<m1, m2>> \o SortedSeq(S3)
+
+ReplayFrames(gSeq) ==
+    IF gSeq = <<>> THEN <<>>
+    ELSE IF Len(gSeq) = 1 THEN <<[t |-> "setup", grammar |-> gSeq[1]], [t |-> "barrier", bid |-> 1]>>
+    ELSE IF Len(gSeq) = 2 THEN <<[t |-> "setup", grammar |-> gSeq[1]], [t |-> "barrier", bid |-> 1],
+                                 [t |-> "setup", grammar |-> gSeq[2]], [t |-> "barrier", bid |-> 2]>>
+    ELSE BuildReplay(gSeq, 1, <<>>).frames
+
+ReplayUnits(gSeq) ==
+    IF gSeq = <<>> THEN <<>>
+    ELSE IF Len(gSeq) = 1 THEN <<[bid |-> 1, owner |-> [kind |-> "replay", grammar |-> gSeq[1]], reported |-> FALSE]>>
+    ELSE IF Len(gSeq) = 2 THEN <<[bid |-> 1, owner |-> [kind |-> "replay", grammar |-> gSeq[1]], reported |-> FALSE],
+                                [bid |-> 2, owner |-> [kind |-> "replay", grammar |-> gSeq[2]], reported |-> FALSE]>>
+    ELSE BuildReplay(gSeq, 1, <<>>).units
+
+FinishRestartFor(w, rBaseMap) ==
+    LET gSeq == ReplayGrammarSeq(workerSetup[w])
+        rFrames == ReplayFrames(gSeq)
+        rUnits == ReplayUnits(gSeq)
+        nextB0 == Len(gSeq) + 1
         rReset   == [b \in Buffers |->
-                        IF rBase[b].present
-                        THEN IF ~RestartFiltersDisabled /\ rBase[b].phase = "syntax_off"
-                             THEN [RestartReg(rBase[b]) EXCEPT !.phase = "idle"]
-                             ELSE RestartReg(rBase[b])
-                        ELSE rBase[b]]
-        \* Normal mode: enqueue only open, non-syntax_off buffers. Bug mode (~RestartFiltersClosed): also enqueue closed buffers with prior registration.
-        toEnq    == OrderedBuffers({b \in Buffers : Pumpable(rReset[b]) \/ (~RestartFiltersClosed /\ ~rBase[b].present /\ lastClosedReg[b].present)})
-        disp     == DispatchFrom(rReset, toEnq, 0)
-        \* If ~RestartFiltersClosed and DispatchFrom couldn't activate a closed buffer because Pumpable checked .present, explicitly emit stale parse_buffer frames for closed buffers!
-        closedToReplay == IF RestartFiltersClosed THEN {} ELSE {b \in Buffers : ~rBase[b].present /\ lastClosedReg[b].present}
-        closedFrames == IF closedToReplay = {}
-                        THEN <<>>
-                        ELSE LET cb == CHOOSE b \in closedToReplay : TRUE
-                                 cr == lastClosedReg[cb]
-                             IN <<[t |-> "parse", kind |-> "full", bufId |-> cr.id, ver |-> 1, seq |-> bufSeq[cb],
-                                   baseSeq |-> 0],
-                                  [t |-> "barrier", bid |-> replay.nextBid]>>
-        closedUnits  == IF closedToReplay = {}
-                        THEN <<>>
-                        ELSE LET cb == CHOOSE b \in closedToReplay : TRUE
-                                 cr == lastClosedReg[cb]
-                             IN <<[bid |-> replay.nextBid, owner |-> [kind |-> "parse", buf |-> cb, gen |-> cr.gen, ver |-> 1, seq |-> bufSeq[cb]], reported |-> FALSE]>>
-    IN /\ portAlive' = TRUE
-       /\ portRestartPending' = FALSE
-       /\ portEpoch' = portEpoch + 1
-       /\ nextParseVer' = 0
-       /\ toParser' = replay.frames \o closedFrames
-       /\ fromParser' = <<>>
-       /\ inFlight' = replay.units \o closedUnits
-       /\ nextBarrierId' = replay.nextBid + IF closedToReplay = {} THEN 0 ELSE 1
-       /\ reg' = disp.reg
-       /\ schedQueue' = disp.queue
-       /\ schedActive' = disp.active
-       /\ toBuffer' = [b \in Buffers |->
-                        IF rReset[b].present
-                        THEN LET afterRestart == Append(toBuffer[b], [t |-> "parser_restarted", epoch |-> portEpoch + 1])
-                             IN IF rReset[b].phase = "syntax_off"
-                                THEN Append(afterRestart, [t |-> "unavailable", gen |-> rReset[b].gen])
-                                ELSE afterRestart
-                        ELSE toBuffer[b]]
-       /\ closedReplayedAfterClose' = (closedReplayedAfterClose \/ (closedToReplay # {}))
-       /\ disabledReplayedOnRestart' = (disabledReplayedOnRestart \/ (~isManual /\ ~RestartFiltersDisabled /\ \E b \in Buffers : rBase[b].present /\ rBase[b].phase = "syntax_off"))
+                        IF rBaseMap[b].present
+                        THEN IF ~RestartFiltersDisabled /\ rBaseMap[b].phase = "syntax_off"
+                             THEN [RestartReg(rBaseMap[b]) EXCEPT !.phase = "idle"]
+                             ELSE RestartReg(rBaseMap[b])
+                        ELSE rBaseMap[b]]
+        visBs == {b \in Buffers : Pumpable(rReset[b]) /\ b \in visible[w]}
+        hidBs == {b \in Buffers : Pumpable(rReset[b]) /\ b \notin visible[w]}
+        pickB == IF visBs # {} THEN CHOOSE b \in visBs : \A x \in visBs : b <= x
+                 ELSE IF hidBs # {} THEN CHOOSE b \in hidBs : \A x \in hidBs : b <= x
+                 ELSE 0
+        vq == SeqSmall(visBs \ {pickB})
+        hq == SeqSmall(hidBs \ {pickB})
+        regNext == IF pickB = 0 THEN rReset ELSE [rReset EXCEPT ![pickB].phase = "awaiting_snapshot"]
+        closedReplay == IF RestartFiltersClosed
+                        THEN [frames |-> <<>>, units |-> <<>>, nextBid |-> nextB0]
+                        ELSE BuildClosedReplay(SortedSeq({b \in Buffers : bufWorker[b] = w /\ ~rBaseMap[b].present /\ lastClosedReg[w][b].present}), lastClosedReg[w], bufSeq, nextB0, <<>>)
+    IN [toParser      |-> rFrames \o closedReplay.frames,
+        inFlight      |-> rUnits \o closedReplay.units,
+        nextBarrierId |-> closedReplay.nextBid,
+        reg           |-> regNext,
+        schedVisQ     |-> vq,
+        schedHidQ     |-> hq,
+        schedActive   |-> pickB,
+        deliveries    |-> [b \in Buffers |->
+                             IF bufWorker[b] = w /\ rReset[b].present
+                             THEN LET afterR == Append(toBuffer[b], [t |-> "parser_restarted"])
+                                  IN IF rReset[b].phase = "syntax_off"
+                                     THEN Append(afterR, [t |-> "unavailable", gen |-> rReset[b].gen])
+                                     ELSE afterR
+                             ELSE toBuffer[b]]]
 
-WorkerScheduledRestart ==
-    /\ ~portAlive
-    /\ portRestartPending
-    /\ FinishRestart(reg, FALSE)
-    /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, workerSetup, triedGrammars,
-                   nextBufId, nextGen, lastClosedReg, pendingReqs, nextReqId,
-                   parserVars, boundVars, staleAccepted, otherDisabledOnBudget,
-                   budgetCausedRestart, closedIds, uncorrelatableRequests>>
+WorkerScheduledRestartSuccess(w) ==
+    /\ ~portAlive[w]
+    /\ portRestartPending[w]
+    /\ ~portMissing[w]
+    /\ portAlive' = [portAlive EXCEPT ![w] = TRUE]
+    /\ portRestartPending' = [portRestartPending EXCEPT ![w] = FALSE]
+    /\ portMissing' = [portMissing EXCEPT ![w] = FALSE]
+    /\ portEpoch' = [portEpoch EXCEPT ![w] = @ + 1]
+    /\ prepared' = [prepared EXCEPT ![w] = {}]
+    /\ nextParseVer' = [nextParseVer EXCEPT ![w] = 0]
+    /\ fromParser' = [fromParser EXCEPT ![w] = <<>>]
+    /\ parserAlive' = [parserAlive EXCEPT ![w] = TRUE]
+    /\ parserBuffers' = [parserBuffers EXCEPT ![w] = EmptyParserBufMap]
+    /\ parserGrammars' = [parserGrammars EXCEPT ![w] = {}]
+    /\ parserWedgedBudget' = [parserWedgedBudget EXCEPT ![w] = FALSE]
+    /\ LET res == FinishRestartFor(w, reg[w])
+       IN /\ toParser' = [toParser EXCEPT ![w] = res.toParser]
+          /\ inFlight' = [inFlight EXCEPT ![w] = res.inFlight]
+          /\ nextBarrierId' = [nextBarrierId EXCEPT ![w] = res.nextBarrierId]
+          /\ reg' = [reg EXCEPT ![w] = res.reg]
+          /\ schedVisibleQueue' = [schedVisibleQueue EXCEPT ![w] = res.schedVisQ]
+          /\ schedHiddenQueue' = [schedHiddenQueue EXCEPT ![w] = res.schedHidQ]
+          /\ schedActive' = [schedActive EXCEPT ![w] = res.schedActive]
+          /\ toBuffer' = res.deliveries
+    /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                   workerSetup, triedGrammars, nextBufId, nextGen, lastClosedReg,
+                   visible, pendingReqs, nextReqId, pendingSnips, uncorrelatableRequests, boundVars>>
 
-WorkerManualRestart ==
+WorkerScheduledRestartMissingBinary(w) ==
+    /\ ~portAlive[w]
+    /\ portRestartPending[w]
+    /\ ~portMissing[w]
+    /\ missingBinOps < MaxMissingBinaries
+    /\ portMissing' = [portMissing EXCEPT ![w] = TRUE]
+    /\ portRestartPending' = [portRestartPending EXCEPT ![w] = FALSE]
+    /\ missingBinOps' = missingBinOps + 1
+    /\ UNCHANGED <<bufferVars, portAlive, portEpoch, workerSetup, triedGrammars, prepared,
+                   nextBufId, nextGen, nextParseVer, reg, lastClosedReg, visible,
+                   schedActive, schedVisibleQueue, schedHiddenQueue, inFlight, nextBarrierId,
+                   pendingReqs, nextReqId, pendingSnips, channelVars, parserVars,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   staleEdits, snapTimeouts, manualRestarts, visChanges, forceParses>>
+
+\* `Manager.restart/1`: restarts every worker in the pool, turning `:syntax_off` buffers back on and retrying missing binaries.
+ManagerManualRestart ==
     /\ manualRestarts < MaxManualRestarts
-    /\ (~portAlive \/ \E b \in Buffers : reg[b].present /\ reg[b].phase = "syntax_off")
+    /\ \E w \in Workers : ~portAlive[w] \/ portMissing[w] \/ (\E b \in Buffers : reg[w][b].present /\ reg[w][b].phase = "syntax_off")
     /\ manualRestarts' = manualRestarts + 1
-    /\ parserBuffers' = [id \in 1..MaxBufIds |-> EmptyParserBuf]
-    /\ parserGrammars' = {}
-    /\ parserWedgedBudget' = FALSE
+    /\ portAlive' = [w \in Workers |-> TRUE]
+    /\ portRestartPending' = [w \in Workers |-> FALSE]
+    /\ portMissing' = [w \in Workers |-> FALSE]
+    /\ portEpoch' = [w \in Workers |-> portEpoch[w] + 1]
+    /\ prepared' = [w \in Workers |-> {}]
+    /\ nextParseVer' = [w \in Workers |-> 0]
+    /\ fromParser' = [w \in Workers |-> <<>>]
+    /\ parserAlive' = [w \in Workers |-> TRUE]
+    /\ parserBuffers' = [w \in Workers |-> EmptyParserBufMap]
+    /\ parserGrammars' = [w \in Workers |-> {}]
+    /\ parserWedgedBudget' = [w \in Workers |-> FALSE]
     /\ pendingReqs' = {}
-    /\ LET rTurnedOn == [b \in Buffers |-> TurnSyntaxOnReg(reg[b])]
-       IN FinishRestart(rTurnedOn, TRUE)
-    /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, bufSyntax, workerSetup, triedGrammars,
-                   nextBufId, nextGen, lastClosedReg, nextReqId,
-                   regOps, edits, crashes, budgetStops, staleEdits, reqCount, closeOps,
-                   staleAccepted, otherDisabledOnBudget, budgetCausedRestart, closedIds, uncorrelatableRequests>>
+    /\ pendingSnips' = [w \in Workers |-> {}]
+    /\ LET resMap == [w \in Workers |->
+                         FinishRestartFor(w, [b \in Buffers |-> TurnSyntaxOnReg(reg[w][b])])]
+       IN /\ toParser' = [w \in Workers |-> resMap[w].toParser]
+          /\ inFlight' = [w \in Workers |-> resMap[w].inFlight]
+          /\ nextBarrierId' = [w \in Workers |-> resMap[w].nextBarrierId]
+          /\ reg' = [w \in Workers |-> resMap[w].reg]
+          /\ schedVisibleQueue' = [w \in Workers |-> resMap[w].schedVisQ]
+          /\ schedHiddenQueue' = [w \in Workers |-> resMap[w].schedHidQ]
+          /\ schedActive' = [w \in Workers |-> resMap[w].schedActive]
+          /\ toBuffer' = [b \in Buffers |-> resMap[bufWorker[b]].deliveries[b]]
+    /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, bufSyntax,
+                   workerSetup, triedGrammars, nextBufId, nextGen, lastClosedReg,
+                   visible, nextReqId, uncorrelatableRequests,
+                   regOps, edits, closeOps, reqCount, snipCount, crashes, budgetStops,
+                   staleEdits, snapTimeouts, missingBinOps, visChanges, forceParses>>
 
 -----------------------------------------------------------------------------
 (* Buffer process consumes syntax deliveries from `toBuffer[b]` *)
@@ -1007,117 +1582,130 @@ BufferRecvSyntax(b) ==
     /\ LET d == Head(toBuffer[b])
        IN /\ toBuffer' = [toBuffer EXCEPT ![b] = Tail(@)]
           /\ IF ~bufOpen[b] /\ d.t # "unregistered"
-             THEN UNCHANGED <<bufSyntax, staleAccepted>>
+             THEN UNCHANGED bufSyntax
              ELSE CASE d.t = "registered" ->
-                    /\ bufSyntax' = [bufSyntax EXCEPT ![b] = [EmptySyntax EXCEPT !.gen = d.gen, !.epoch = portEpoch]]
-                    /\ UNCHANGED staleAccepted
+                    bufSyntax' = [bufSyntax EXCEPT ![b] = [EmptySyntax EXCEPT !.gen = d.gen]]
 
                   [] d.t = "unregistered" ->
-                    /\ bufSyntax' = [bufSyntax EXCEPT ![b] = EmptySyntax]
-                    /\ UNCHANGED staleAccepted
+                    bufSyntax' = [bufSyntax EXCEPT ![b] = EmptySyntax]
 
                   [] d.t = "parser_restarted" ->
-                    /\ bufSyntax' = [bufSyntax EXCEPT ![b] =
-                                        IF @.gen > 0
-                                        THEN [@ EXCEPT !.epoch = d.epoch, !.ver = 0, !.settled = FALSE]
-                                        ELSE @]
-                    /\ UNCHANGED staleAccepted
+                    bufSyntax' = [bufSyntax EXCEPT ![b] =
+                                    IF @.gen > 0
+                                    THEN [@ EXCEPT !.ver = 0, !.hasInject = FALSE, !.injectGen = 0, !.settled = FALSE]
+                                    ELSE @]
 
                   [] d.t = "unavailable" ->
-                    /\ IF bufSyntax[b].gen = d.gen
-                       THEN bufSyntax' = [bufSyntax EXCEPT ![b] = [@ EXCEPT !.status = "unavailable", !.settled = FALSE]]
-                       ELSE UNCHANGED bufSyntax
-                    /\ UNCHANGED staleAccepted
+                    IF bufSyntax[b].gen = d.gen
+                    THEN bufSyntax' = [bufSyntax EXCEPT ![b] =
+                                         [@ EXCEPT !.status = "unavailable",
+                                                   !.hasInject = FALSE,
+                                                   !.injectGen = 0,
+                                                   !.settled = TRUE]]
+                    ELSE UNCHANGED bufSyntax
 
                   [] d.t = "result" ->
-                    LET cur   == bufSyntax[b]
-                        valid == /\ d.gen = cur.gen
-                                 /\ d.seq <= bufSeq[b]
-                                 /\ d.seq >= cur.seq
-                                 /\ d.epoch = cur.epoch
-                                 /\ d.ver >= cur.ver
-                    IN IF CheckVersionAndGen
-                       THEN IF valid
-                            THEN /\ bufSyntax' = [bufSyntax EXCEPT ![b] =
-                                                    [status  |-> "valid",
-                                                     gen     |-> d.gen,
-                                                     epoch   |-> d.epoch,
-                                                     ver     |-> d.ver,
-                                                     seq     |-> d.seq,
-                                                     settled |-> (d.kind = "complete")]]
-                                 /\ UNCHANGED staleAccepted
-                            ELSE UNCHANGED <<bufSyntax, staleAccepted>>
-                       ELSE \* Bug mode: accept even if stale
-                            /\ bufSyntax' = [bufSyntax EXCEPT ![b] =
-                                                [status  |-> "valid",
-                                                 gen     |-> d.gen,
-                                                 epoch   |-> d.epoch,
-                                                 ver     |-> d.ver,
-                                                 seq     |-> d.seq,
-                                                 settled |-> (d.kind = "complete")]]
-                            /\ IF ~valid
-                               THEN staleAccepted' = TRUE
-                               ELSE UNCHANGED staleAccepted
-    /\ UNCHANGED <<bufOpen, bufSeq, bufConfig, workerVars, channelVars, parserVars, boundVars,
-                   otherDisabledOnBudget, budgetCausedRestart, disabledReplayedOnRestart,
-                   closedReplayedAfterClose, closedIds, uncorrelatableRequests>>
+                    LET cur       == bufSyntax[b]
+                        verOk     == IF StrictUnversionedCorrelation
+                                     THEN d.ver > 0 /\ d.ver >= cur.ver
+                                     ELSE d.ver >= cur.ver
+                        baseValid == /\ d.gen = cur.gen
+                                     /\ d.seq <= bufSeq[b]
+                                     /\ d.seq >= cur.seq
+                                     /\ verOk
+                        holdsRecs == /\ cur.status = "valid"
+                                     /\ cur.seq = d.seq
+                                     /\ cur.ver = d.ver
+                                     /\ ~cur.settled
+                        acceptIt  == IF ~CheckVersionAndGen
+                                     THEN TRUE
+                                     ELSE IF d.kind = "injection_ranges"
+                                          THEN baseValid /\ holdsRecs
+                                          ELSE baseValid
+                    IN IF ~acceptIt
+                       THEN UNCHANGED bufSyntax
+                       ELSE CASE d.kind = "highlight_names" ->
+                              bufSyntax' = [bufSyntax EXCEPT ![b] =
+                                              [@ EXCEPT !.ver = d.ver,
+                                                        !.hasNames = TRUE,
+                                                        !.namesVer = d.ver,
+                                                        !.namesGen = d.originGen]]
+
+                            [] d.kind = "line_spans" ->
+                              bufSyntax' = [bufSyntax EXCEPT ![b] =
+                                              [@ EXCEPT !.status = "valid",
+                                                        !.ver = d.ver,
+                                                        !.seq = d.seq,
+                                                        !.linesVer = d.ver,
+                                                        !.linesGen = d.originGen,
+                                                        !.settled = FALSE]]
+
+                            [] d.kind = "injection_ranges" ->
+                              bufSyntax' = [bufSyntax EXCEPT ![b] =
+                                              [@ EXCEPT !.hasInject = TRUE,
+                                                        !.injectGen = d.originGen]]
+
+                            [] d.kind = "parse_complete" ->
+                              bufSyntax' = [bufSyntax EXCEPT ![b] =
+                                              [@ EXCEPT !.ver = d.ver,
+                                                        !.settled = TRUE]]
+    /\ UNCHANGED <<bufWorker, bufOpen, bufSeq, bufConfig, workerVars, channelVars, parserVars, boundVars>>
 
 -----------------------------------------------------------------------------
 (* Next-state relation and fairness *)
 
-Quiescent ==
-    /\ portAlive
-    /\ toParser = <<>>
-    /\ fromParser = <<>>
-    /\ inFlight = <<>>
-    /\ schedActive = 0
-    /\ schedQueue = <<>>
-    /\ pendingReqs = {}
-    /\ \A b \in Buffers :
-          /\ toBuffer[b] = <<>>
-          /\ (bufOpen[b] /\ reg[b].present /\ reg[b].phase # "syntax_off") =>
-                (reg[b].phase = "idle" /\ ~reg[b].forceFull /\ reg[b].syncedSeq = bufSeq[b])
-    /\ UNCHANGED vars
+ProtocolStep ==
+    \/ \E b \in Buffers : BufferSnapshotReplyOk(b)
+    \/ \E b \in Buffers : BufferRequestFenceReply(b)
+    \/ \E b \in Buffers : FlushReadyRequests(b)
+    \/ WorkerTimeoutRequest
+    \/ \E b \in Buffers : BufferRecvSyntax(b)
+    \/ \E w \in Workers : ParserHandleSetup(w)
+    \/ \E w \in Workers : ParserCrashOnBadGrammar(w)
+    \/ \E w \in Workers : ParserHandlePrepareLanguage(w)
+    \/ \E w \in Workers : ParserHandleParseNormal(w)
+    \/ \E w \in Workers : ParserHandleParseIgnoredLowerVersion(w)
+    \/ \E w \in Workers :
+          (toParser[w] # <<>> /\ Head(toParser[w]).t = "parse"
+           /\ ~GrammarLoaded(parserGrammars[w], Head(toParser[w]).cfg))
+          /\ ParserParseUnavailable(w)
+    \/ \E w \in Workers :
+          (toParser[w] # <<>> /\ Head(toParser[w]).t = "parse" /\ Head(toParser[w]).kind = "edits"
+           /\ ~ExactEditBase(Head(toParser[w]), parserBuffers[w][Head(toParser[w]).bufId]))
+          /\ ParserStaleEdit(w)
+    \/ \E w \in Workers : ParserHandleCloseBuffer(w)
+    \/ \E w \in Workers, frame \in RequestFrames : ParserHandleRequest(w, frame)
+    \/ \E w \in Workers : ParserHandleSnippetNormal(w)
+    \/ \E w \in Workers : ParserHandleBarrier(w)
+    \/ \E w \in Workers : WorkerRecvFromPort(w)
+    \/ \E w \in Workers : WorkerPortExit(w)
+    \/ \E w \in Workers : WorkerScheduledRestartSuccess(w)
 
 Next ==
-    \/ \E b \in Buffers, cfg \in {1, 2} : OpenOrRegisterBuffer(b, cfg)
+    \/ ProtocolStep
+    \/ \E b \in Buffers, cfg \in Configs : OpenOrRegisterBuffer(b, cfg)
     \/ \E b \in Buffers : BufferEdit(b)
-    \/ \E b \in Buffers : BufferSnapshotReply(b)
-    \/ \E b \in Buffers : CloseOrEvictBuffer(b)
+    \/ \E b \in Buffers : RequestParse(b)
+    \/ \E w \in Workers, visSet \in SUBSET Buffers : SetVisible(w, visSet)
+    \/ \E b \in Buffers : BufferSnapshotReplyPortClosed(b)
+    \/ \E b \in Buffers : SnapshotTimeout(b)
+    \/ \E b \in Buffers : CloseBuffer(b)
+    \/ \E b \in Buffers : EvictBuffer(b)
     \/ \E g \in GrammarSet : WorkerConfigureGrammar(g)
-    \/ \E b \in Buffers : EnqueueRequest(b)
-    \/ \E b \in Buffers : FlushReadyRequests(b)
+    \/ \E b \in Buffers, kind \in (IF IndentRepliesWhenMissing THEN {"indent"} ELSE {"indent", "query"}) : EnqueueRequest(b, kind)
     \/ \E b \in Buffers : ProbeUnusableIndent(b)
-    \/ WorkerTimeoutRequest
-    \/ ParserHandleSetup
-    \/ CrashOnBadGrammar
-    \/ ParserParseComplete
-    \/ ParserParseUnavailable
-    \/ ParserParseBudgetExceeded
-    \/ ParserStaleEdit
-    \/ ParserHandleCloseBuffer
-    \/ \E frame \in RequestFrames : ParserHandleRequest(frame)
-    \/ ParserHandleBarrier
-    \/ WorkerRecvFromPort
-    \/ RandomParserFailure
-    \/ WorkerScheduledRestart
-    \/ WorkerManualRestart
-    \/ \E b \in Buffers : BufferRecvSyntax(b)
-    \/ Quiescent
+    \/ \E w \in Workers : StartSnippet(w)
+    \/ \E w \in Workers : ParserParseUnavailable(w)
+    \/ \E w \in Workers, stage \in {"pre", "fold"} : ParserHandleParseBudgetExceeded(w, stage)
+    \/ \E w \in Workers : ParserStaleEdit(w)
+    \/ \E w \in Workers : ParserHandleRequestBudgetExceeded(w)
+    \/ \E w \in Workers : ParserHandleSnippetBudgetExceeded(w)
+    \/ \E w \in Workers : ParserRandomCrash(w)
+    \/ \E w \in Workers : WorkerStallTimeout(w)
+    \/ \E w \in Workers : WorkerScheduledRestartMissingBinary(w)
+    \/ ManagerManualRestart
 
-Fairness ==
-    /\ \A b \in Buffers : WF_vars(BufferSnapshotReply(b))
-    /\ \A b \in Buffers : WF_vars(FlushReadyRequests(b))
-    /\ \A b \in Buffers : WF_vars(BufferRecvSyntax(b))
-    /\ WF_vars(ParserHandleSetup)
-    /\ WF_vars(CrashOnBadGrammar)
-    /\ WF_vars(ParserParseComplete \/ ParserStaleEdit)
-    /\ WF_vars(ParserHandleCloseBuffer)
-    /\ WF_vars(\E frame \in RequestFrames : ParserHandleRequest(frame))
-    /\ WF_vars(WorkerTimeoutRequest)
-    /\ WF_vars(ParserHandleBarrier)
-    /\ WF_vars(WorkerRecvFromPort)
-    /\ WF_vars(WorkerScheduledRestart)
+Fairness == WF_vars(ProtocolStep)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -1125,154 +1713,318 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 (* Safety invariants *)
 
 TypeOK ==
+    /\ bufWorker \in [Buffers -> Workers]
     /\ bufOpen \in [Buffers -> BOOLEAN]
     /\ bufSeq \in [Buffers -> 0..MaxEdits]
-    /\ bufConfig \in [Buffers -> {1, 2}]
-    /\ portAlive \in BOOLEAN
-    /\ portRestartPending \in BOOLEAN
-    /\ portEpoch \in 1..(MaxCrashes + Cardinality(CrashingGrammars) + MaxManualRestarts + 2)
-    /\ workerSetup \subseteq GrammarSet
-    /\ triedGrammars \subseteq GrammarSet
-    /\ nextBufId \in 1..(MaxBufIds + 1)
+    /\ bufConfig \in [Buffers -> Configs]
     /\ nextGen \in 1..(MaxRegs + 2)
-    /\ schedActive \in Buffers \cup {0}
-    /\ \A i \in 1..Len(schedQueue) : schedQueue[i] \in Buffers
+    /\ uncorrelatableRequests \subseteq Nat
     /\ regOps \in 0..MaxRegs
     /\ edits \in 0..MaxEdits
+    /\ closeOps \in 0..MaxCloses
+    /\ reqCount \in 0..MaxRequests
+    /\ snipCount \in 0..MaxSnippets
     /\ crashes \in 0..MaxCrashes
     /\ budgetStops \in 0..MaxBudgetStops
     /\ staleEdits \in 0..MaxStaleEdits
+    /\ snapTimeouts \in 0..MaxSnapshotTimeouts
+    /\ missingBinOps \in 0..MaxMissingBinaries
     /\ manualRestarts \in 0..MaxManualRestarts
-    /\ reqCount \in 0..MaxRequests
-    /\ closeOps \in 0..MaxCloses
-    /\ parserGrammars \subseteq GrammarSet
-    /\ staleAccepted \in BOOLEAN
-    /\ otherDisabledOnBudget \in BOOLEAN
-    /\ budgetCausedRestart \in BOOLEAN
-    /\ disabledReplayedOnRestart \in BOOLEAN
-    /\ closedReplayedAfterClose \in BOOLEAN
-    /\ \A b \in Buffers :
-          /\ bufSyntax[b].status \in {"none", "valid", "unavailable"}
-          /\ (reg[b].present => reg[b].phase \in {"idle", "awaiting_snapshot", "parsing", "syntax_off"})
+    /\ visChanges \in 0..MaxVisibleChanges
+    /\ forceParses \in 0..MaxForceParses
+    /\ \A b \in Buffers : bufSyntax[b].status \in {"none", "valid", "unavailable"}
+    /\ \A w \in Workers :
+          /\ portAlive[w] \in BOOLEAN
+          /\ portRestartPending[w] \in BOOLEAN
+          /\ portMissing[w] \in BOOLEAN
+          /\ portEpoch[w] \in 1..(MaxCrashes + Cardinality(CrashingGrammars) + MaxManualRestarts + 2)
+          /\ workerSetup[w] \subseteq GrammarSet
+          /\ triedGrammars[w] \subseteq GrammarSet
+          /\ prepared[w] \subseteq (Configs \cup {InjLang})
+          /\ nextBufId[w] \in 1..(MaxBufIds + 1)
+          /\ visible[w] \subseteq Buffers
+          /\ schedActive[w] \in Buffers \cup {0}
+          /\ \A i \in 1..Len(schedVisibleQueue[w]) : schedVisibleQueue[w][i] \in Buffers
+          /\ \A i \in 1..Len(schedHiddenQueue[w]) : schedHiddenQueue[w][i] \in Buffers
+          /\ parserAlive[w] \in BOOLEAN
+          /\ parserGrammars[w] \subseteq GrammarSet
+          /\ parserWedgedBudget[w] \in BOOLEAN
+          /\ \A b \in Buffers :
+                reg[w][b].present => reg[w][b].phase \in {"idle", "awaiting_snapshot", "parsing", "syntax_off"}
 
-\* No stale generation, stale version, or future sequence is ever delivered or accepted as current syntax.
+\* No stale generation, zero/stale version, future sequence, or cross-registration unversioned metadata is ever accepted into buffer syntax.
 NoStaleVersionDelivered ==
-    /\ ~staleAccepted
-    /\ \A b \in Buffers :
-          (bufOpen[b] /\ bufSyntax[b].status = "valid") =>
-              /\ bufSyntax[b].seq <= bufSeq[b]
-              /\ (toBuffer[b] = <<>> => (reg[b].present /\ bufSyntax[b].gen = reg[b].gen))
+    \A b \in Buffers :
+        LET w == bufWorker[b]
+            s == bufSyntax[b]
+        IN bufOpen[b] =>
+           /\ (s.hasNames => s.namesVer > 0)
+           /\ (s.hasInject => s.status = "valid" /\ s.injectGen = s.linesGen)
+           /\ (s.status = "valid") =>
+                 /\ s.seq <= bufSeq[b]
+                 /\ s.linesVer > 0
+                 /\ (s.hasNames => s.namesGen = s.linesGen)
+                 /\ (reg[w][b].present /\ toBuffer[b] = <<>>) => (s.gen = reg[w][b].gen /\ s.linesGen = reg[w][b].trueGen)
+           /\ (s.hasNames /\ toBuffer[b] = <<>> /\ reg[w][b].present) =>
+                 s.namesGen = reg[w][b].trueGen
 
-\* A per-parse budget_exceeded disables only the offending buffer, keeps the worker Port alive, leaves other buffers intact, and keeps disabled buffers out of automatic scheduling/restart replay.
+\* An open buffer whose registration was dropped (evicted or snapshot-timed-out) must clear its syntax once its mailbox drains.
+UnregisteredOpenBufferClearsSyntax ==
+    \A b \in Buffers :
+        LET w == bufWorker[b]
+        IN (bufOpen[b] /\ ~reg[w][b].present /\ toBuffer[b] = <<>>) => bufSyntax[b].status # "valid"
+
+\* Any buffer with :syntax_off stays out of admission queues, pending requests, and valid syntax display.
 BudgetStopIsolatesOffendingBuffer ==
-    /\ ~otherDisabledOnBudget
-    /\ ~budgetCausedRestart
-    /\ ~disabledReplayedOnRestart
-    /\ \A b \in Buffers :
-          (reg[b].present /\ reg[b].phase = "syntax_off") =>
-              /\ schedActive # b
-              /\ ~InSeq(b, schedQueue)
+    \A w \in Workers, b \in Buffers :
+        (reg[w][b].present /\ reg[w][b].phase = "syntax_off") =>
+            /\ schedActive[w] # b
+            /\ ~InSeq(b, schedVisibleQueue[w])
+            /\ ~InSeq(b, schedHiddenQueue[w])
+            /\ ~\E rq \in pendingReqs : rq.buf = b
+            /\ (portAlive[w] /\ toBuffer[b] = <<>> /\ bufOpen[b]) => bufSyntax[b].status = "unavailable"
 
-\* InFlight barrier IDs match the exact FIFO concatenation of barriers in fromParser and toParser, and no active/queued admission remains when the Port is closed.
+\* InFlight barriers match exact FIFO concatenation of barrier responses in fromParser and barriers in toParser; closed port leaves zero pending admission/in-flight/requests.
 InFlightConsistentWithChannel ==
-    /\ InFlightBarrierIds(inFlight) = BarrierIdsInSeq(fromParser, "barrier_resp") \o BarrierIdsInSeq(toParser, "barrier")
-    /\ (~portAlive) => (inFlight = <<>> /\ toParser = <<>> /\ fromParser = <<>> /\ schedActive = 0 /\ schedQueue = <<>>)
-    /\ schedActive # 0 => (reg[schedActive].present /\ reg[schedActive].phase \in {"awaiting_snapshot", "parsing"})
+    \A w \in Workers :
+        /\ InFlightBarrierIds(inFlight[w]) = BarrierIdsInSeq(fromParser[w], "barrier_resp") \o BarrierIdsInSeq(toParser[w], "barrier")
+        /\ (~portAlive[w]) =>
+              /\ inFlight[w] = <<>>
+              /\ toParser[w] = <<>>
+              /\ fromParser[w] = <<>>
+              /\ schedActive[w] = 0
+              /\ schedVisibleQueue[w] = <<>>
+              /\ schedHiddenQueue[w] = <<>>
+              /\ pendingSnips[w] = {}
+              /\ ~\E rq \in pendingReqs : rq.worker = w /\ rq.state = "in_flight"
+        /\ schedActive[w] # 0 => (reg[w][schedActive[w]].present /\ reg[w][schedActive[w]].phase \in {"awaiting_snapshot", "parsing"})
+        /\ ~InSeq(schedActive[w], schedVisibleQueue[w])
+        /\ ~InSeq(schedActive[w], schedHiddenQueue[w])
 
-\* A closed/unregistered buffer is never scheduled, never replayed on restart, and never has a parse queued unless its close_buffer is still queued behind it.
+\* Closed/unregistered/syntax_off buffers are never admitted or replayed in toParser unless a close_buffer trails behind.
 NoClosedBufferReplayed ==
-    /\ ~closedReplayedAfterClose
-    /\ \A b \in Buffers :
-          (~bufOpen[b] \/ ~reg[b].present) =>
-              /\ schedActive # b
-              /\ ~InSeq(b, schedQueue)
-    /\ \A i \in 1..Len(toParser) :
-          toParser[i].t = "parse" =>
-              LET pid == toParser[i].bufId
-                  b   == ResolveBufId(reg, pid)
-              IN \/ (b # 0 /\ reg[b].present /\ bufOpen[b])
-                 \/ (pid \in closedIds /\ \E j \in (i + 1)..Len(toParser) : toParser[j].t = "close_buffer" /\ toParser[j].bufId = pid)
+    \A w \in Workers :
+        /\ \A b \in Buffers :
+              (~bufOpen[b] \/ ~reg[w][b].present \/ bufWorker[b] # w) =>
+                  /\ schedActive[w] # b
+                  /\ ~InSeq(b, schedVisibleQueue[w])
+                  /\ ~InSeq(b, schedHiddenQueue[w])
+        /\ \A i \in 1..Len(toParser[w]) :
+              toParser[w][i].t = "parse" =>
+                  LET pid == toParser[w][i].bufId
+                      b   == ResolveBufId(reg[w], pid)
+                  IN \/ (b # 0 /\ reg[w][b].present /\ bufOpen[b] /\ reg[w][b].phase # "syntax_off")
+                     \/ (\E j \in (i + 1)..Len(toParser[w]) : toParser[w][j].t = "close_buffer" /\ toParser[w][j].bufId = pid)
 
-\* The worker's acknowledged base is installed on this Port, and any applied
-\* edit used the actual source/tree for the snapshot cursor.
+\* Pool affinity: each buffer belongs strictly to its owning worker.
+PoolIsolationAndAffinity ==
+    \A b \in Buffers, w \in Workers :
+        w # bufWorker[b] =>
+            /\ ~reg[w][b].present
+            /\ schedActive[w] # b
+            /\ ~InSeq(b, schedVisibleQueue[w])
+            /\ ~InSeq(b, schedHiddenQueue[w])
+            /\ ~\E rq \in pendingReqs : rq.buf = b /\ rq.worker = w
+
+\* Answer-once / barrier termination: an in-flight correlatable request never loses its in-flight unit before a reply arrives.
+BarrierImpliesRequestAnswered ==
+    \A rq \in pendingReqs :
+        (rq.state = "in_flight" /\ rq.rid \notin uncorrelatableRequests) =>
+            \E i \in 1..Len(inFlight[rq.worker]) :
+                inFlight[rq.worker][i].owner.kind = "request" /\ inFlight[rq.worker][i].owner.reqId = rq.rid
+
+\* The worker's acknowledged base is installed on this Port, and any applied edit used the actual source/tree for the snapshot cursor.
 NoWrongEditBase ==
-    /\ \A b \in Buffers :
-           LET r == reg[b]
-           IN (portAlive /\ r.present /\ r.phase = "idle" /\ ~r.forceFull) =>
-                 LET slot == parserBuffers[r.id]
-                 IN /\ slot.hasTree
-                    /\ slot.sourceSeq = r.syncedSeq
-                    /\ slot.ver = r.lastCompletedVer
-    /\ toParser # <<>> =>
-           LET msg == Head(toParser)
-           IN \* The first queued parse to reach an invalidated slot must already be full.
-              (msg.t = "parse" /\ ~parserBuffers[msg.bufId].hasTree) => msg.kind = "full"
-    /\ \A i \in 1..Len(fromParser) :
-           LET ev == fromParser[i]
-           IN (ev.t = "parse_done" /\ ev.kind = "edits") =>
-                 /\ ev.previous.hasTree
-                 /\ ev.baseSeq = ev.previous.sourceSeq
-                 /\ ev.baseSeq < ev.seq
+    /\ \A w \in Workers :
+          /\ \A b \in Buffers :
+                LET r == reg[w][b]
+                IN (portAlive[w] /\ r.present /\ r.phase = "idle" /\ ~r.forceFull) =>
+                      LET slot == parserBuffers[w][r.id]
+                      IN /\ slot.active
+                         /\ slot.hasTree
+                         /\ slot.sourceSeq = r.syncedSeq
+                         /\ slot.ver = r.lastCompletedVer
+          /\ toParser[w] # <<>> =>
+                LET msg == Head(toParser[w])
+                IN (msg.t = "parse" /\ ~parserBuffers[w][msg.bufId].hasTree) => msg.kind = "full"
+          /\ \A i \in 1..Len(fromParser[w]) :
+                LET ev == fromParser[w][i]
+                IN (ev.t = "parse_complete" /\ ev.kind = "edits") =>
+                      /\ ev.previous.hasTree
+                      /\ ev.baseSeq = ev.previous.sourceSeq
+                      /\ ev.baseSeq < ev.seq
 
-\* FIFO ownership identifies the tree read by an ID-only wire response. Neither
-\* a newer tree nor a different attempt can masquerade as the requested one.
+\* FIFO ownership identifies the tree read by an ID-only wire response; neither a newer tree nor a different attempt can masquerade as the requested one.
 ExactQueryRevision ==
-    \A i \in 1..Len(fromParser) :
-        LET ev == fromParser[i]
+    \A w \in Workers :
+        \A i \in 1..Len(fromParser[w]) :
+        LET ev == fromParser[w][i]
         IN (ev.t = "request_result" /\ ev.outcome = "available") =>
               /\ ev.treeUsable
               /\ ev.reqSeq = ev.treeSeq
               /\ ev.fence.seq = ev.treeSeq
               /\ ev.fence.ver = ev.treeVer
 
-\* Check the payload against the incoming command, independently of QueryResult.
-UnavailableReplyFor(reqId) ==
-    /\ Len(fromParser') = Len(fromParser) + 1
-    /\ SubSeq(fromParser', 1, Len(fromParser)) = fromParser
-    /\ LET reply == fromParser'[Len(fromParser')]
+-----------------------------------------------------------------------------
+(* Action properties (direct state-transition laws without ghost booleans) *)
+
+UnavailableReplyFor(w, reqId) ==
+    /\ Len(fromParser'[w]) = Len(fromParser[w]) + 1
+    /\ SubSeq(fromParser'[w], 1, Len(fromParser[w])) = fromParser[w]
+    /\ LET reply == fromParser'[w][Len(fromParser'[w])]
        IN /\ reply.t = "request_result"
           /\ reply.reqId = reqId
           /\ reply.outcome = "unavailable"
 
-\* A correlatable failure ends by reply, never by timeout. An uncorrelatable
-\* frame sends nothing and is the only request this model lets time out.
+\* A correlatable indent failure ends by reply, never by timeout; an uncorrelatable frame sends nothing and is the only request allowed to time out.
 IndentFailureContract ==
-    [][ /\ \A frame \in {"unavailable", "malformed_with_id"} :
-                  ParserHandleRequest(frame) => UnavailableReplyFor(Head(toParser).reqId)
-        /\ (ParserHandleRequest("valid") /\ ~parserBuffers[Head(toParser).fence.bufId].hasTree) =>
-                  UnavailableReplyFor(Head(toParser).reqId)
-        /\ ParserHandleRequest("malformed_without_id") => fromParser' = fromParser
-        /\ WorkerTimeoutRequest =>
-              \A rq \in pendingReqs \ pendingReqs' : rq.rid \in uncorrelatableRequests
-        /\ (WorkerRecvFromPort /\ Head(fromParser).t = "request_result") =>
-              LET ev == Head(fromParser)
-              IN \A rq \in pendingReqs :
-                     (rq.state = "in_flight" /\ rq.rid = ev.reqId /\ rq.fence = ev.fence) =>
-                         rq \notin pendingReqs' ]_vars
+    [][ \A w \in Workers :
+           /\ \A frame \in {"unavailable", "malformed_with_id"} :
+                 ParserHandleRequest(w, frame) => UnavailableReplyFor(w, Head(toParser[w]).reqId)
+           /\ (ParserHandleRequest(w, "valid") /\ ~parserBuffers[w][Head(toParser[w]).fence.bufId].hasTree) =>
+                 UnavailableReplyFor(w, Head(toParser[w]).reqId)
+           /\ ParserHandleRequest(w, "malformed_without_id") => fromParser'[w] = fromParser[w]
+           /\ WorkerTimeoutRequest =>
+                 \A rq \in pendingReqs \ pendingReqs' : rq.rid \in uncorrelatableRequests
+           /\ (WorkerRecvFromPort(w) /\ fromParser[w] # <<>> /\ Head(fromParser[w]).t = "request_result") =>
+                 LET ev == Head(fromParser[w])
+                 IN \A rq \in pendingReqs :
+                        (rq.state = "in_flight" /\ rq.rid = ev.reqId /\ rq.fence = ev.fence) =>
+                            rq \notin pendingReqs'
+      ]_vars
+
+\* A budget stop on parse/request/snippet never drops or restarts the Port, never disables peer buffers, and scheduled restarts never clear or replay :syntax_off.
+BudgetAndRestartIsolation ==
+    [][ /\ \A w \in Workers :
+              (portAlive[w] /\ crashes' = crashes /\ fromParser[w] # <<>> /\ Head(fromParser[w]).t = "budget_exceeded" /\ fromParser'[w] = Tail(fromParser[w])) =>
+                  /\ portAlive'[w]
+                  /\ portEpoch'[w] = portEpoch[w]
+                  /\ ~portRestartPending'[w]
+                  /\ \A w2 \in Workers \ {w} :
+                        /\ portAlive'[w2] = portAlive[w2]
+                        /\ reg'[w2] = reg[w2]
+                  /\ \A b \in Buffers :
+                        (reg[w][b].present /\ reg[w][b].phase # "syntax_off" /\ reg'[w][b].present /\ reg'[w][b].phase = "syntax_off") =>
+                            \A b2 \in Buffers \ {b} :
+                                /\ reg'[w][b2].present = reg[w][b2].present
+                                /\ reg[w][b2].present =>
+                                      /\ (reg[w][b2].phase # "syntax_off" => reg'[w][b2].phase # "syntax_off")
+                                      /\ reg'[w][b2].gen = reg[w][b2].gen
+                                      /\ reg'[w][b2].config = reg[w][b2].config
+                                      /\ reg'[w][b2].syncedSeq = reg[w][b2].syncedSeq
+                                      /\ parserBuffers'[w][reg[w][b2].id] = parserBuffers[w][reg[w][b2].id]
+        /\ \A w \in Workers :
+              (~portAlive[w] /\ portRestartPending[w] /\ portAlive'[w] /\ manualRestarts' = manualRestarts) =>
+                  \A b \in Buffers :
+                      (reg[w][b].present /\ reg[w][b].phase = "syntax_off") =>
+                          /\ reg'[w][b].present
+                          /\ reg'[w][b].phase = "syntax_off"
+                          /\ ~\E i \in 1..Len(toParser'[w]) : toParser'[w][i].t = "parse" /\ toParser'[w][i].bufId = reg'[w][b].id
+      ]_vars
+
+\* Entering :syntax_off is only justified when the buffer was actively parsing that exact generation and version.
+NoSpuriousSyntaxOff ==
+    [][ \A w \in Workers, b \in Buffers :
+           (~(reg[w][b].present /\ reg[w][b].phase = "syntax_off") /\ reg'[w][b].present /\ reg'[w][b].phase = "syntax_off") =>
+               /\ reg[w][b].present
+               /\ reg[w][b].phase = "parsing"
+               /\ (~portAlive'[w]) =>
+                     /\ inFlight[w] # <<>>
+                     /\ ~Head(inFlight[w]).reported
+                     /\ Head(inFlight[w]).owner.kind = "parse"
+                     /\ Head(inFlight[w]).owner.buf = b
+                     /\ Head(inFlight[w]).owner.gen = reg[w][b].gen
+                     /\ Head(inFlight[w]).owner.ver = reg[w][b].parseVer
+      ]_vars
+
+\* A live parser never consumes a parse command silently (`fromParser' = fromParser`) while leaving a usable tree or ignoring a lower-version command.
+NoSilentParseCommandDrop ==
+    [][ \A w \in Workers :
+           (portAlive[w] /\ parserAlive[w] /\ parserAlive'[w]
+            /\ toParser[w] # <<>> /\ Head(toParser[w]).t = "parse"
+            /\ toParser'[w] = Tail(toParser[w])
+            /\ fromParser'[w] = fromParser[w]) =>
+               LET msg == Head(toParser[w])
+                   id  == msg.bufId
+               IN /\ ~parserBuffers'[w][id].hasTree
+                  /\ parserBuffers'[w][id].lastVer = msg.ver
+      ]_vars
+
+\* The Worker never delivers a syntax result that does not match the buffer's currently executing parse version and generation.
+WorkerDeliversOnlyCurrentParse ==
+    [][ \A b \in Buffers :
+           (Len(toBuffer'[b]) = Len(toBuffer[b]) + 1 /\ toBuffer'[b][Len(toBuffer'[b])].t = "result") =>
+               LET d == toBuffer'[b][Len(toBuffer'[b])]
+                   r == reg[bufWorker[b]][b]
+               IN /\ r.present
+                  /\ d.gen = r.gen
+                  /\ (d.kind \in {"line_spans", "parse_complete"} \/ StrictUnversionedCorrelation) =>
+                        /\ d.ver > 0
+                        /\ r.phase = "parsing"
+                        /\ d.ver = r.parseVer
+      ]_vars
+
+\* Port crashes, watchdog stalls, and single-worker Port restarts stay isolated to that worker; sibling pool workers keep their Ports, registrations, and parser buffers intact.
+PoolFaultIsolation ==
+    [][ \A w \in Workers :
+           (manualRestarts' = manualRestarts /\
+            ( (portAlive[w] /\ ~portAlive'[w])
+           \/ (parserAlive[w] /\ ~parserAlive'[w])
+           \/ (~portAlive[w] /\ portAlive'[w]) )) =>
+               \A w2 \in Workers \ {w} :
+                   /\ portAlive'[w2] = portAlive[w2]
+                   /\ portEpoch'[w2] = portEpoch[w2]
+                   /\ parserAlive'[w2] = parserAlive[w2]
+                   /\ reg'[w2] = reg[w2]
+                   /\ parserBuffers'[w2] = parserBuffers[w2]
+                   /\ inFlight'[w2] = inFlight[w2]
+                   /\ schedActive'[w2] = schedActive[w2]
+      ]_vars
 
 -----------------------------------------------------------------------------
 (* Liveness property *)
 
-\* Under fair scheduling once crashes/edits stop, every open syntax-enabled buffer converges to its current sequence, all requests settle, and InFlight drains.
 EventualSync ==
-    <>[] ( /\ portAlive
-           /\ toParser = <<>>
-           /\ fromParser = <<>>
-           /\ inFlight = <<>>
-           /\ schedActive = 0
-           /\ schedQueue = <<>>
+    <>[] ( /\ \A w \in Workers :
+                 IF portMissing[w]
+                 THEN /\ ~portAlive[w]
+                      /\ ~portRestartPending[w]
+                      /\ toParser[w] = <<>>
+                      /\ fromParser[w] = <<>>
+                      /\ inFlight[w] = <<>>
+                      /\ schedActive[w] = 0
+                      /\ schedVisibleQueue[w] = <<>>
+                      /\ schedHiddenQueue[w] = <<>>
+                      /\ pendingSnips[w] = {}
+                 ELSE /\ portAlive[w]
+                      /\ ~portRestartPending[w]
+                      /\ toParser[w] = <<>>
+                      /\ fromParser[w] = <<>>
+                      /\ inFlight[w] = <<>>
+                      /\ schedActive[w] = 0
+                      /\ schedVisibleQueue[w] = <<>>
+                      /\ schedHiddenQueue[w] = <<>>
+                      /\ pendingSnips[w] = {}
            /\ pendingReqs = {}
            /\ \A b \in Buffers :
-                 (bufOpen[b] /\ reg[b].present /\ reg[b].phase # "syntax_off") =>
-                     /\ reg[b].phase = "idle"
-                     /\ ~reg[b].forceFull
-                     /\ reg[b].syncedSeq = bufSeq[b]
-                     /\ parserBuffers[reg[b].id].hasTree
-                     /\ parserBuffers[reg[b].id].sourceSeq = bufSeq[b]
-                     /\ parserBuffers[reg[b].id].ver = reg[b].lastCompletedVer
-                     /\ bufSyntax[b].status = "valid"
-                     /\ bufSyntax[b].gen = reg[b].gen
-                     /\ bufSyntax[b].seq = bufSeq[b]
-                     /\ bufSyntax[b].settled )
+                 LET w == bufWorker[b]
+                 IN /\ toBuffer[b] = <<>>
+                    /\ (bufOpen[b] /\ ~portMissing[w] /\ reg[w][b].present) =>
+                          IF reg[w][b].phase = "syntax_off"
+                          THEN /\ bufSyntax[b].status = "unavailable"
+                               /\ bufSyntax[b].gen = reg[w][b].gen
+                               /\ bufSyntax[b].settled
+                          ELSE /\ reg[w][b].phase = "idle"
+                               /\ ~reg[w][b].forceFull
+                               /\ reg[w][b].syncedSeq = bufSeq[b]
+                               /\ parserBuffers[w][reg[w][b].id].hasTree
+                               /\ parserBuffers[w][reg[w][b].id].sourceSeq = bufSeq[b]
+                               /\ parserBuffers[w][reg[w][b].id].ver = reg[w][b].lastCompletedVer
+                               /\ bufSyntax[b].status = "valid"
+                               /\ bufSyntax[b].gen = reg[w][b].gen
+                               /\ bufSyntax[b].seq = bufSeq[b]
+                               /\ bufSyntax[b].settled
+                    /\ (bufOpen[b] /\ ~reg[w][b].present) =>
+                          (bufSyntax[b].status = "none") )
 
 =============================================================================
