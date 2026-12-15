@@ -261,8 +261,8 @@ impl ParserState {
     pub fn register_language(&mut self, name: &[u8]) -> bool {
         match self.find_language_index(name) {
             Some(idx) => {
-                if let Some(lang) = self.languages.get_mut(idx) {
-                    lang.loaded = true;
+                if idx < self.languages.len() {
+                    self.languages[idx].loaded = true;
                 }
                 true
             }
@@ -466,19 +466,13 @@ impl ParserState {
                 };
             }
         };
-        let loaded = match self.languages.get(lang_idx) {
-            Some(l) => l.loaded,
-            None => false,
-        };
-        if !loaded {
+        if lang_idx >= self.languages.len() || !self.languages[lang_idx].loaded {
             return TransitionOutcome {
                 status: TransitionStatus::LanguageUnavailable,
                 effects: Vec::new(),
             };
         }
-        if let Some(lang) = self.languages.get_mut(lang_idx) {
-            lang.prepared = true;
-        }
+        self.languages[lang_idx].prepared = true;
         let slot_idx = match self.ensure_open_slot(buffer_id) {
             Some(i) => i,
             None => {
@@ -488,25 +482,21 @@ impl ParserState {
                 };
             }
         };
-        let generation = match self.slots.get_mut(slot_idx) {
-            Some(slot) => {
-                let changed = match &slot.language {
-                    Some(prev) => !bytes_equal(prev, name),
-                    None => true,
-                };
-                if changed {
-                    slot.has_tree = false;
-                }
-                slot.language = Some(copy_bytes(name));
-                slot.generation
-            }
-            None => {
-                return TransitionOutcome {
-                    status: TransitionStatus::CapacityExceeded,
-                    effects: Vec::new(),
-                };
-            }
+        if slot_idx >= self.slots.len() {
+            return TransitionOutcome {
+                status: TransitionStatus::CapacityExceeded,
+                effects: Vec::new(),
+            };
+        }
+        let changed = match &self.slots[slot_idx].language {
+            Some(prev) => !bytes_equal(prev, name),
+            None => true,
         };
+        if changed {
+            self.slots[slot_idx].has_tree = false;
+        }
+        self.slots[slot_idx].language = Some(copy_bytes(name));
+        let generation = self.slots[slot_idx].generation;
         TransitionOutcome {
             status: TransitionStatus::Applied,
             effects: vec![Effect::SetLanguage {
@@ -527,28 +517,19 @@ impl ParserState {
                 };
             }
         };
-        let slot = match self.languages.get_mut(idx) {
-            Some(s) => s,
-            None => {
-                return TransitionOutcome {
-                    status: TransitionStatus::LanguageUnavailable,
-                    effects: Vec::new(),
-                };
-            }
-        };
-        if !slot.loaded {
+        if idx >= self.languages.len() || !self.languages[idx].loaded {
             return TransitionOutcome {
                 status: TransitionStatus::LanguageUnavailable,
                 effects: Vec::new(),
             };
         }
-        if slot.prepared {
+        if self.languages[idx].prepared {
             return TransitionOutcome {
                 status: TransitionStatus::AlreadyPrepared,
                 effects: Vec::new(),
             };
         }
-        slot.prepared = true;
+        self.languages[idx].prepared = true;
         TransitionOutcome {
             status: TransitionStatus::Applied,
             effects: vec![Effect::PrepareLanguage {
@@ -567,34 +548,25 @@ impl ParserState {
                 };
             }
         };
-        let is_stale = match self.slots.get(slot_idx) {
-            Some(slot) => slot.has_parsed && cmd.version < slot.current_version,
-            None => false,
-        };
-        if is_stale {
+        if slot_idx >= self.slots.len() {
+            return TransitionOutcome {
+                status: TransitionStatus::CapacityExceeded,
+                effects: Vec::new(),
+            };
+        }
+        if self.slots[slot_idx].has_parsed && cmd.version < self.slots[slot_idx].current_version {
             return TransitionOutcome {
                 status: TransitionStatus::IgnoredStaleVersion,
                 effects: Vec::new(),
             };
         }
         let exceeded = self.budget.charge(work_micros);
-        let generation = match self.slots.get_mut(slot_idx) {
-            Some(slot) => {
-                slot.current_version = cmd.version;
-                slot.has_parsed = true;
-                slot.source_len = cmd.source.len();
-                if exceeded {
-                    slot.has_tree = false;
-                    slot.syntax_off = true;
-                } else {
-                    slot.has_tree = true;
-                    slot.syntax_off = false;
-                }
-                slot.generation
-            }
-            None => 0,
-        };
+        self.slots[slot_idx].current_version = cmd.version;
+        self.slots[slot_idx].has_parsed = true;
+        self.slots[slot_idx].source_len = cmd.source.len();
         if exceeded {
+            self.slots[slot_idx].has_tree = false;
+            self.slots[slot_idx].syntax_off = true;
             return TransitionOutcome {
                 status: TransitionStatus::BudgetExceeded,
                 effects: vec![Effect::EmitEvent(ParserEvent::BudgetExceeded(
@@ -606,6 +578,9 @@ impl ParserState {
                 ))],
             };
         }
+        self.slots[slot_idx].has_tree = true;
+        self.slots[slot_idx].syntax_off = false;
+        let generation = self.slots[slot_idx].generation;
         TransitionOutcome {
             status: TransitionStatus::Applied,
             effects: vec![Effect::RunFullParse {
@@ -622,53 +597,30 @@ impl ParserState {
             Some(i) => i,
             None => return stale_edit_outcome(cmd.buffer_id),
         };
-        let (active, has_parsed, cur_ver, has_tree, source_len) = match self.slots.get(slot_idx) {
-            Some(slot) => (
-                slot.active,
-                slot.has_parsed,
-                slot.current_version,
-                slot.has_tree,
-                slot.source_len,
-            ),
-            None => return stale_edit_outcome(cmd.buffer_id),
-        };
-        if !active {
+        if slot_idx >= self.slots.len() || !self.slots[slot_idx].active {
             return stale_edit_outcome(cmd.buffer_id);
         }
-        if has_parsed && cmd.version < cur_ver {
+        if self.slots[slot_idx].has_parsed && cmd.version < self.slots[slot_idx].current_version {
             return TransitionOutcome {
                 status: TransitionStatus::IgnoredStaleVersion,
                 effects: Vec::new(),
             };
         }
-        let new_len = match validate_edit_deltas(source_len, &cmd.edits) {
-            Some(len) if has_tree => len,
+        let new_len = match validate_edit_deltas(self.slots[slot_idx].source_len, &cmd.edits) {
+            Some(len) if self.slots[slot_idx].has_tree => len,
             _ => {
-                if let Some(slot) = self.slots.get_mut(slot_idx) {
-                    slot.has_tree = false;
-                    slot.source_len = 0;
-                }
+                self.slots[slot_idx].has_tree = false;
+                self.slots[slot_idx].source_len = 0;
                 return stale_edit_outcome(cmd.buffer_id);
             }
         };
         let exceeded = self.budget.charge(work_micros);
-        let generation = match self.slots.get_mut(slot_idx) {
-            Some(slot) => {
-                slot.source_len = new_len;
-                slot.current_version = cmd.version;
-                slot.has_parsed = true;
-                if exceeded {
-                    slot.has_tree = false;
-                    slot.syntax_off = true;
-                } else {
-                    slot.has_tree = true;
-                    slot.syntax_off = false;
-                }
-                slot.generation
-            }
-            None => 0,
-        };
+        self.slots[slot_idx].source_len = new_len;
+        self.slots[slot_idx].current_version = cmd.version;
+        self.slots[slot_idx].has_parsed = true;
         if exceeded {
+            self.slots[slot_idx].has_tree = false;
+            self.slots[slot_idx].syntax_off = true;
             return TransitionOutcome {
                 status: TransitionStatus::BudgetExceeded,
                 effects: vec![Effect::EmitEvent(ParserEvent::BudgetExceeded(
@@ -680,6 +632,9 @@ impl ParserState {
                 ))],
             };
         }
+        self.slots[slot_idx].has_tree = true;
+        self.slots[slot_idx].syntax_off = false;
+        let generation = self.slots[slot_idx].generation;
         TransitionOutcome {
             status: TransitionStatus::Applied,
             effects: vec![Effect::RunIncrementalParse {
@@ -702,29 +657,20 @@ impl ParserState {
                 };
             }
         };
-        let slot = match self.slots.get_mut(idx) {
-            Some(s) => s,
-            None => {
-                return TransitionOutcome {
-                    status: TransitionStatus::BufferMissingOrClosed,
-                    effects: Vec::new(),
-                };
-            }
-        };
-        if !slot.active {
+        if idx >= self.slots.len() || !self.slots[idx].active {
             return TransitionOutcome {
                 status: TransitionStatus::BufferMissingOrClosed,
                 effects: Vec::new(),
             };
         }
-        let previous_generation = slot.generation;
-        slot.active = false;
-        slot.has_tree = false;
-        slot.has_parsed = false;
-        slot.syntax_off = false;
-        slot.current_version = 0;
-        slot.source_len = 0;
-        slot.language = None;
+        let previous_generation = self.slots[idx].generation;
+        self.slots[idx].active = false;
+        self.slots[idx].has_tree = false;
+        self.slots[idx].has_parsed = false;
+        self.slots[idx].syntax_off = false;
+        self.slots[idx].current_version = 0;
+        self.slots[idx].source_len = 0;
+        self.slots[idx].language = None;
         TransitionOutcome {
             status: TransitionStatus::Applied,
             effects: vec![Effect::CloseBuffer {
@@ -837,22 +783,9 @@ impl ParserState {
 
     fn ensure_open_slot(&mut self, buffer_id: u32) -> Option<usize> {
         if let Some(idx) = self.find_slot_index(buffer_id) {
-            let needs_reopen = match self.slots.get(idx) {
-                Some(slot) => !slot.active,
-                None => false,
-            };
-            if needs_reopen {
+            if idx < self.slots.len() && !self.slots[idx].active {
                 let gen_id = self.allocate_generation();
-                if let Some(slot) = self.slots.get_mut(idx) {
-                    slot.active = true;
-                    slot.generation = gen_id;
-                    slot.current_version = 0;
-                    slot.has_parsed = false;
-                    slot.has_tree = false;
-                    slot.syntax_off = false;
-                    slot.source_len = 0;
-                    slot.language = None;
-                }
+                reset_slot(&mut self.slots[idx], buffer_id, gen_id);
             }
             return Some(idx);
         }
@@ -873,17 +806,9 @@ impl ParserState {
             return Some(idx);
         }
         if let Some(closed_idx) = self.find_closed_slot_index() {
-            let gen_id = self.allocate_generation();
-            if let Some(slot) = self.slots.get_mut(closed_idx) {
-                slot.buffer_id = buffer_id;
-                slot.active = true;
-                slot.generation = gen_id;
-                slot.current_version = 0;
-                slot.has_parsed = false;
-                slot.has_tree = false;
-                slot.syntax_off = false;
-                slot.source_len = 0;
-                slot.language = None;
+            if closed_idx < self.slots.len() {
+                let gen_id = self.allocate_generation();
+                reset_slot(&mut self.slots[closed_idx], buffer_id, gen_id);
             }
             return Some(closed_idx);
         }
@@ -893,9 +818,7 @@ impl ParserState {
     fn find_slot_index(&self, buffer_id: u32) -> Option<usize> {
         let mut index = 0;
         while index < self.slots.len() {
-            if let Some(slot) = self.slots.get(index)
-                && slot.buffer_id == buffer_id
-            {
+            if self.slots[index].buffer_id == buffer_id {
                 return Some(index);
             }
             index += 1;
@@ -906,9 +829,7 @@ impl ParserState {
     fn find_closed_slot_index(&self) -> Option<usize> {
         let mut index = 0;
         while index < self.slots.len() {
-            if let Some(slot) = self.slots.get(index)
-                && !slot.active
-            {
+            if !self.slots[index].active {
                 return Some(index);
             }
             index += 1;
@@ -919,15 +840,25 @@ impl ParserState {
     fn find_language_index(&self, name: &[u8]) -> Option<usize> {
         let mut index = 0;
         while index < self.languages.len() {
-            if let Some(lang) = self.languages.get(index)
-                && bytes_equal(&lang.name, name)
-            {
+            if bytes_equal(&self.languages[index].name, name) {
                 return Some(index);
             }
             index += 1;
         }
         None
     }
+}
+
+fn reset_slot(slot: &mut BufferSlot, buffer_id: u32, generation: u64) {
+    slot.buffer_id = buffer_id;
+    slot.active = true;
+    slot.generation = generation;
+    slot.current_version = 0;
+    slot.has_parsed = false;
+    slot.has_tree = false;
+    slot.syntax_off = false;
+    slot.source_len = 0;
+    slot.language = None;
 }
 
 /// Validates a sequence of `EditDelta`s against `initial_len`, returning the resulting source length.

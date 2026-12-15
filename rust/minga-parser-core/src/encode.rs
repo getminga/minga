@@ -639,13 +639,30 @@ fn encode_fold_ranges(out: &mut Vec<u8>, ev: &FoldRanges) -> Result<(), TooLarge
         bid[0], bid[1], bid[2], bid[3], ver[0], ver[1], ver[2], ver[3], cnt[0], cnt[1], cnt[2],
         cnt[3],
     ]);
-    let start = out.len();
-    out.resize(start + ev.ranges.len() * 8, 0);
-    let (slots, _) = out[start..].as_chunks_mut::<8>();
-    for (range, slot) in ev.ranges.iter().zip(slots.iter_mut()) {
+    let mut buf = [0u8; 512];
+    let mut pos = 0usize;
+    let mut index = 0usize;
+    while index < ev.ranges.len() {
+        let range = &ev.ranges[index];
         let s = range.start_line.to_be_bytes();
         let e = range.end_line.to_be_bytes();
-        *slot = [s[0], s[1], s[2], s[3], e[0], e[1], e[2], e[3]];
+        buf[pos] = s[0];
+        buf[pos + 1] = s[1];
+        buf[pos + 2] = s[2];
+        buf[pos + 3] = s[3];
+        buf[pos + 4] = e[0];
+        buf[pos + 5] = e[1];
+        buf[pos + 6] = e[2];
+        buf[pos + 7] = e[3];
+        pos += 8;
+        if pos == 512 {
+            out.extend_from_slice(&buf);
+            pos = 0;
+        }
+        index += 1;
+    }
+    if pos > 0 {
+        out.extend_from_slice(&buf[..pos]);
     }
     Ok(())
 }
