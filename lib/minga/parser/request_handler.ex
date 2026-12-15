@@ -1,6 +1,6 @@
 defmodule Minga.Parser.RequestHandler do
   @moduledoc """
-  Focused handlers for sequence-fenced synchronous parser requests.
+  Focused handlers for sequence-fenced parser requests.
 
   The manager installs returned request and buffer aggregates. This module owns
   the ordering of buffer snapshots, Port writes, request timers, and replies.
@@ -18,7 +18,8 @@ defmodule Minga.Parser.RequestHandler do
   alias Minga.Parser.RequestState
 
   @type command_builder :: RequestState.command_builder()
-  @type enqueue_result :: {:noreply, RequestState.t()} | {:reply, nil, RequestState.t()}
+  @type result :: {:ok, term()} | {:error, :stale | :unavailable | :timeout}
+  @type enqueue_result :: {:noreply, RequestState.t()} | {:reply, term(), RequestState.t()}
   @type snapshot_result ::
           {:handled, RequestState.t(), BufferRegistry.t(), pid()} | :unhandled
 
@@ -32,24 +33,28 @@ defmodule Minga.Parser.RequestHandler do
           BufferRegistry.t(),
           RequestState.t(),
           pid(),
-          GenServer.from(),
+          RequestState.client(),
           pos_integer(),
           command_builder()
         ) :: enqueue_result()
-  def enqueue(nil, _buffers, requests, _buffer_pid, _from, _timeout_ms, _builder),
-    do: {:reply, nil, requests}
+  def enqueue(nil, _buffers, requests, _buffer_pid, from, _timeout_ms, _builder),
+    do: unavailable(from, requests)
 
   def enqueue(_port, buffers, requests, buffer_pid, from, timeout_ms, command_builder) do
     case BufferRegistry.fetch(buffers, buffer_pid) do
       {:ok, registration} ->
         if BufferRegistration.accepts_requests?(registration),
           do: defer(requests, registration, buffer_pid, from, timeout_ms, command_builder),
-          else: {:reply, nil, requests}
+          else: unavailable(from, requests)
 
       :error ->
-        {:reply, nil, requests}
+        unavailable(from, requests)
     end
   end
+
+  @spec unavailable(RequestState.client(), RequestState.t()) :: enqueue_result()
+  defp unavailable(from, requests),
+    do: {:reply, reply_value(from, {:error, :unavailable}), requests}
 
   @doc "Consumes a request-fence snapshot and records its required sequence."
   @spec handle_snapshot(RequestState.t(), BufferRegistry.t(), SyncSnapshot.t()) ::
@@ -75,6 +80,10 @@ defmodule Minga.Parser.RequestHandler do
               buffers
           end
 
+        {:handled, requests, buffers, buffer_pid}
+
+      {:superseded, from, requests} ->
+        reply(from, {:error, :stale})
         {:handled, requests, buffers, buffer_pid}
 
       :stale ->
@@ -113,7 +122,7 @@ defmodule Minga.Parser.RequestHandler do
         timeout_in_flight(requests, token)
 
       {request, requests} ->
-        GenServer.reply(request.from, nil)
+        reply(request.from, {:error, :timeout})
         requests
     end
   end
@@ -126,7 +135,7 @@ defmodule Minga.Parser.RequestHandler do
         requests
 
       {request, requests} ->
-        GenServer.reply(request.from, nil)
+        reply(request.from, {:error, :unavailable})
         requests
     end
   end
@@ -146,7 +155,7 @@ defmodule Minga.Parser.RequestHandler do
         requests
 
       {request, requests} ->
-        GenServer.reply(request.from, live_result(buffers, request, buffer_id, tree, result))
+        reply(request.from, live_result(buffers, request, buffer_id, tree, result))
         requests
     end
   end
@@ -165,11 +174,11 @@ defmodule Minga.Parser.RequestHandler do
         # before replying to edits, even when its change notice is queued.
         if BufferRegistration.current_tree?(registration, tree) and
              RenderRevision.read(handle, buffer) == {:ok, tree.sequence},
-           do: result,
-           else: nil
+           do: {:ok, result},
+           else: {:error, :stale}
 
       _gone_or_replaced ->
-        nil
+        {:error, :stale}
     end
   end
 
@@ -177,7 +186,7 @@ defmodule Minga.Parser.RequestHandler do
   @spec fail_buffer(RequestState.t(), pid()) :: RequestState.t()
   def fail_buffer(requests, buffer_pid) do
     {replies, requests} = RequestState.take_buffer(requests, buffer_pid)
-    Enum.each(replies, &GenServer.reply(&1, nil))
+    Enum.each(replies, &reply(&1, {:error, :unavailable}))
     requests
   end
 
@@ -185,7 +194,7 @@ defmodule Minga.Parser.RequestHandler do
   @spec fail_all(RequestState.t()) :: RequestState.t()
   def fail_all(requests) do
     {replies, requests} = RequestState.take_all(requests)
-    Enum.each(replies, &GenServer.reply(&1, nil))
+    Enum.each(replies, &reply(&1, {:error, :unavailable}))
     requests
   end
 
@@ -193,7 +202,7 @@ defmodule Minga.Parser.RequestHandler do
           RequestState.t(),
           BufferRegistration.t(),
           pid(),
-          GenServer.from(),
+          RequestState.client(),
           pos_integer(),
           command_builder()
         ) :: {:noreply, RequestState.t()}
@@ -260,13 +269,13 @@ defmodule Minga.Parser.RequestHandler do
         {sent_requests, in_flight}
 
       :closed ->
-        GenServer.reply(request.from, nil)
+        reply(request.from, {:error, :unavailable})
         {requests, in_flight}
     end
   end
 
   defp emit_request(_port, _registration, _budget_ms, {_token, request}, pending) do
-    GenServer.reply(request.from, nil)
+    reply(request.from, {:error, :stale})
     pending
   end
 
@@ -277,8 +286,17 @@ defmodule Minga.Parser.RequestHandler do
         requests
 
       {request, requests} ->
-        GenServer.reply(request.from, nil)
+        reply(request.from, {:error, :timeout})
         requests
     end
   end
+
+  @spec reply(RequestState.client(), result()) :: :ok
+  defp reply({:exact, from, _sequence}, result), do: GenServer.reply(from, result)
+  defp reply(from, result), do: GenServer.reply(from, reply_value(from, result))
+
+  @spec reply_value(RequestState.client(), result()) :: term()
+  defp reply_value({:exact, _, _}, result), do: result
+  defp reply_value(_from, {:ok, result}), do: result
+  defp reply_value(_from, {:error, _reason}), do: nil
 end

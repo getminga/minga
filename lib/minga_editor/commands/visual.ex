@@ -9,6 +9,7 @@ defmodule MingaEditor.Commands.Visual do
   alias Minga.Buffer
   alias Minga.Buffer.Document
   alias MingaEditor.Commands.Helpers
+  alias MingaEditor.Input.ParserQuery
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.VimState
   alias Minga.Mode
@@ -139,6 +140,28 @@ defmodule MingaEditor.Commands.Visual do
   end
 
   def execute(
+        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{}}}} = state,
+        {:visual_text_object, modifier, {:structural, type}}
+      ) do
+    origin = ParserQuery.origin(state, buf)
+
+    Helpers.query_text_object(state, origin, modifier, type, fn
+      state, {first, last} when first <= last ->
+        case Buffer.move_to_at_marker(buf, origin.marker, last) do
+          :ok ->
+            vim = state.workspace.editing
+            {:resume, set_object_selection(state, vim, vim.mode_state, first, :char)}
+
+          {:error, :stale} ->
+            {:abort, state}
+        end
+
+      state, _miss ->
+        {:abort, state}
+    end)
+  end
+
+  def execute(
         %{
           workspace: %{buffers: %{active: buf}, editing: %{mode_state: %VisualState{} = ms} = vim}
         } =
@@ -154,8 +177,7 @@ defmodule MingaEditor.Commands.Visual do
         cursor,
         modifier,
         spec,
-        buf,
-        state.parser.parser_manager
+        buf
       )
 
     case range do

@@ -9,7 +9,7 @@ defmodule Minga.Config.Advice do
   |-------|-----------|----------|
   | `:before` | `(state -> state)` | Transforms state before the command runs |
   | `:after` | `(state -> state)` | Transforms state after the command runs |
-  | `:around` | `((state -> state), state -> state)` | Receives the original execute function; full control over whether/how it runs |
+  | `:around` | `(execute, state[, on_completion]) -> state` | Controls whether the command runs and can attach a continuation |
   | `:override` | `(state -> state)` | Completely replaces the command; original never runs |
 
   Uses ETS with `read_concurrency: true` for zero-contention reads in the
@@ -25,6 +25,11 @@ defmodule Minga.Config.Advice do
   If an `:override` is registered, it replaces the command entirely.
   The last registered override wins.
   `:before` and `:after` still run around an overridden command.
+
+  Editor commands can suspend while waiting for a parser reply. Use the
+  three-argument form and `on_completion.(execute.(state), callback)` to run
+  `callback` on the Editor after the command completes. It runs immediately
+  for synchronous commands and is not called if the suspended command aborts.
 
   Result-returning tool execution uses `invoke/3`. Its around and override
   callbacks return `{:returned, state, result}` or `{:skipped, state}` instead
@@ -67,7 +72,9 @@ defmodule Minga.Config.Advice do
   @type state_fun :: (map() -> map())
 
   @typedoc "Around advice: receives the execute function and state."
-  @type around_fun :: ((map() -> map()), map() -> map())
+  @type around_fun :: (state_fun(), map() -> map())
+  @type completion :: (map(), state_fun() -> map())
+  @type completion_around_fun :: (state_fun(), map(), completion() -> map())
 
   @typedoc "Explicit result of a result-returning advised invocation."
   @type invocation_outcome :: {:returned, map(), term()} | {:skipped, map()}
@@ -97,8 +104,9 @@ defmodule Minga.Config.Advice do
   Registers an advice function for a command.
 
   For `:before`, `:after`, and `:override`, the function has arity 1
-  (receives state, returns state). For `:around`, the function has
-  arity 2 (receives the execute function and state, returns state).
+  (receives state, returns state). `:around` receives the execute function
+  and state, and optionally a third `on_completion` function for Editor commands.
+  Tool `:around` advice always uses two arguments.
 
   Returns `:ok` or `{:error, reason}` if the phase is invalid.
   """
@@ -114,8 +122,8 @@ defmodule Minga.Config.Advice do
         {:error,
          "invalid advice phase: #{inspect(phase)}. Valid phases: #{inspect(@valid_phases)}"}
 
-      phase == :around and not is_function(fun, 2) ->
-        {:error, ":around advice must be a 2-arity function (fn execute, state -> state end)"}
+      phase == :around and not (is_function(fun, 2) or is_function(fun, 3)) ->
+        {:error, ":around advice must accept execute and state, optionally with on_completion"}
 
       phase != :around and not is_function(fun, 1) ->
         {:error, ":#{phase} advice must be a 1-arity function (fn state -> state end)"}
@@ -149,7 +157,17 @@ defmodule Minga.Config.Advice do
 
   @spec wrap(atom(), atom(), (map() -> map())) :: (map() -> map())
   def wrap(table, command, execute)
-      when is_atom(table) and is_atom(command) and is_function(execute, 1) do
+      when is_atom(table) and is_atom(command) and is_function(execute, 1),
+      do: wrap_at_completion(table, command, execute, fn state, finish -> finish.(state) end)
+
+  @doc "Wraps an admitted command, letting its owner run after advice at completion."
+  @spec wrap_at_completion(atom(), state_fun(), (map(), state_fun() -> map())) :: state_fun()
+  def wrap_at_completion(command, execute, after_command),
+    do: wrap_at_completion(@table, command, execute, after_command)
+
+  @spec wrap_at_completion(atom(), atom(), state_fun(), (map(), state_fun() -> map())) ::
+          state_fun()
+  defp wrap_at_completion(table, command, execute, after_command) do
     befores = lookup_oldest_first(table, :before, command)
     afters = lookup_oldest_first(table, :after, command)
     arounds = lookup_newest_first(table, :around, command)
@@ -159,16 +177,23 @@ defmodule Minga.Config.Advice do
     if befores == [] and afters == [] and arounds == [] and overrides == [] do
       execute
     else
-      core = build_core(execute, overrides, arounds)
+      core = build_core(execute, overrides, arounds, table, command, after_command)
+      finish = finish_advice(table, command, afters, after_command)
 
       fn state ->
         state
         |> run_chain(table, befores, :before, command)
         |> run_core(core, command)
-        |> run_chain(table, afters, :after, command)
+        |> finish.()
       end
     end
   end
+
+  @spec finish_advice(atom(), atom(), [state_fun()], (map(), state_fun() -> map())) :: state_fun()
+  defp finish_advice(_table, _command, [], _after_command), do: &Function.identity/1
+
+  defp finish_advice(table, command, afters, after_command),
+    do: &after_command.(&1, fn state -> run_chain(state, table, afters, :after, command) end)
 
   @doc """
   Invokes a zero-arity core through the advice registered for `command`.
@@ -253,14 +278,18 @@ defmodule Minga.Config.Advice do
     end
   end
 
-  @spec build_invocation_core(atom(), atom(), (-> term()), [state_fun()], [around_fun()]) ::
+  @spec build_invocation_core(atom(), atom(), (-> term()), [state_fun()], [
+          around_fun() | completion_around_fun()
+        ]) ::
           (map() -> invocation_outcome())
   defp build_invocation_core(table, command, core, overrides, arounds) do
     base = build_invocation_base(table, command, core, overrides)
 
     # Check live breaker flags oldest-first before composing the wrappers.
     arounds
-    |> Enum.reject(&cb_disabled?(table, {:cb_disabled, :around, command, &1}))
+    |> Enum.filter(
+      &(is_function(&1, 2) and not cb_disabled?(table, {:cb_disabled, :around, command, &1}))
+    )
     |> Enum.reverse()
     |> Enum.reduce(base, &wrap_invocation_around(&1, &2, table, command))
   end
@@ -335,13 +364,13 @@ defmodule Minga.Config.Advice do
     if cb_disabled?(table, cb_key) do
       state
     else
-      invoke_state_callback(table, phase, command, fun, state)
+      invoke_state_callback(table, phase, command, fun, state, fun)
     end
   end
 
-  @spec invoke_state_callback(atom(), phase(), atom(), state_fun(), map()) :: map()
-  defp invoke_state_callback(table, phase, command, fun, state) do
-    case fun.(state) do
+  @spec invoke_state_callback(atom(), phase(), atom(), function(), map(), state_fun()) :: map()
+  defp invoke_state_callback(table, phase, command, fun, state, callback) do
+    case callback.(state) do
       next_state when is_map(next_state) ->
         reset_failures(table, phase, command, fun)
         next_state
@@ -421,12 +450,15 @@ defmodule Minga.Config.Advice do
 
   # Builds the core function: override replaces execute, around wraps it.
   # If both are present, arounds wrap the override.
-  @spec build_core((map() -> map()), [state_fun()], [around_fun()]) :: (map() -> map())
-  defp build_core(execute, [], []), do: execute
-
-  defp build_core(_execute, [override | _], []), do: override
-
-  defp build_core(execute, overrides, arounds) do
+  @spec build_core(
+          state_fun(),
+          [state_fun()],
+          [around_fun() | completion_around_fun()],
+          atom(),
+          atom(),
+          completion()
+        ) :: state_fun()
+  defp build_core(execute, overrides, arounds, table, command, after_command) do
     base =
       case overrides do
         [] -> execute
@@ -435,8 +467,30 @@ defmodule Minga.Config.Advice do
 
     # Arounds nest: first registered is outermost
     Enum.reduce(arounds, base, fn around_fn, inner ->
-      fn state -> around_fn.(inner, state) end
+      wrap_around(around_fn, inner, table, command, after_command)
     end)
+  end
+
+  @spec wrap_around(
+          around_fun() | completion_around_fun(),
+          state_fun(),
+          atom(),
+          atom(),
+          completion()
+        ) :: state_fun()
+  defp wrap_around(around, inner, _table, _command, _after_command) when is_function(around, 2),
+    do: &around.(inner, &1)
+
+  defp wrap_around(around, inner, table, command, after_command) do
+    on_completion = fn state, callback ->
+      after_command.(state, &invoke_state_callback(table, :around, command, around, &1, callback))
+    end
+
+    fn state ->
+      if cb_disabled?(table, {:cb_disabled, :around, command, around}),
+        do: inner.(state),
+        else: around.(inner, state, on_completion)
+    end
   end
 
   @spec run_chain(map(), atom(), [state_fun()], phase(), atom()) :: map()

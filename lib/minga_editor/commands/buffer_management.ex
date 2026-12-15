@@ -32,7 +32,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.KeyDispatch
   alias MingaEditor.MessageLog
-  alias MingaEditor.ModeTransitions
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.Shell.Traditional.OutputDrawerWorkflow
   alias MingaEditor.HighlightSync
   alias MingaEditor.PickerUI
@@ -46,7 +46,6 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.Shell.Workflow
-  alias MingaEditor.VimState
   alias Minga.Frontend.WaitRequests
   alias MingaEditor.Window
   alias Minga.Mode
@@ -3316,11 +3315,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           {:ok, traversal} ->
             nested_command = {:execute_ex_command, Minga.Command.Parser.parse(command)}
 
-            try do
-              visit_global_lines(state, buf, traversal, nested_command)
-            after
-              Buffer.end_line_traversal(buf, traversal)
-            end
+            visit_global_lines(state, buf, traversal, nested_command)
 
           :stale ->
             NoticeWorkflow.publish(state, "Buffer changed during global command")
@@ -3336,30 +3331,48 @@ defmodule MingaEditor.Commands.BufferManagement do
          command
        ) do
     case Buffer.visit_next_line(buf, traversal) do
-      :done -> state
-      :ok -> state |> execute(command) |> visit_global_lines(buf, traversal, command)
+      :done ->
+        end_global(state, buf, traversal)
+
+      :ok ->
+        next = KeyDispatch.dispatch_command(state, command)
+
+        if Ordered.suspended_replay?(next) do
+          Ordered.after_replay(next, fn
+            state, :resume -> visit_global_lines(state, buf, traversal, command)
+            state, :abort -> end_global(state, buf, traversal)
+          end)
+        else
+          visit_global_lines(next, buf, traversal, command)
+        end
     end
   end
 
-  defp visit_global_lines(state, _buf, _traversal, _command), do: state
+  defp visit_global_lines(state, buf, traversal, _command), do: end_global(state, buf, traversal)
+
+  @spec end_global(state(), pid(), reference()) :: state()
+  defp end_global(state, buf, traversal) do
+    Buffer.end_line_traversal(buf, traversal)
+    state
+  end
 
   # ── :normal command ────────────────────────────────────────────────────────
 
   @spec execute_normal(state(), pid(), :cursor | Minga.Command.Parser.range(), String.t()) ::
           state()
   defp execute_normal(state, _buf, :cursor, keys) do
-    state
-    |> feed_keys_to_fsm(normal_keys(keys))
-    |> NoticeWorkflow.publish("Normal executed at cursor")
+    feed_keys_to_fsm(state, normal_keys(keys), fn state ->
+      NoticeWorkflow.publish(state, "Normal executed at cursor")
+    end)
   end
 
   defp execute_normal(state, buf, range, keys) do
     with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
          {final, version} = Buffer.text_row_extent(buf),
          {:ok, first, last} <- resolve_text_rows(target, final, version) do
-      state
-      |> feed_keys_on_range(buf, first, last, normal_keys(keys))
-      |> NoticeWorkflow.publish("Normal executed on #{first + 1}-#{last + 1}")
+      feed_keys_on_range(state, buf, first, last, normal_keys(keys), fn state ->
+        NoticeWorkflow.publish(state, "Normal executed on #{first + 1}-#{last + 1}")
+      end)
     else
       error -> report_ex_range_error(state, error)
     end
@@ -3368,25 +3381,61 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec normal_keys(String.t()) :: [Mode.key()]
   defp normal_keys(keys), do: keys |> String.graphemes() |> Enum.map(&string_to_key_tuple/1)
 
-  @spec feed_keys_on_range(state(), pid(), non_neg_integer(), non_neg_integer(), [Mode.key()]) ::
-          state()
-  defp feed_keys_on_range(state, buf, start_line, end_line, key_tuples) do
-    Enum.reduce(start_line..end_line, state, fn line_idx, acc_state ->
-      # Earlier iterations may have shortened the file. Like Vim, visit the
-      # then-current last text row rather than clamping to a phantom EOF caret.
-      Buffer.apply_motion(buf, fn doc, _cursor ->
-        {min(line_idx, Lines.last_text_line(doc)), 0}
-      end)
+  @spec feed_keys_on_range(
+          state(),
+          pid(),
+          non_neg_integer(),
+          non_neg_integer(),
+          [Mode.key()],
+          Ordered.continuation()
+        ) :: state()
+  defp feed_keys_on_range(state, _buf, row, last, _keys, finish) when row > last,
+    do: finish.(state)
 
-      feed_keys_to_fsm(acc_state, key_tuples)
+  defp feed_keys_on_range(
+         %{workspace: %{buffers: %{active: buf}}} = state,
+         buf,
+         row,
+         last,
+         keys,
+         finish
+       ) do
+    # Earlier iterations may have shortened the file. Like Vim, visit the
+    # then-current last text row rather than clamping to a phantom EOF caret.
+    Buffer.apply_motion(buf, fn doc, _cursor ->
+      {min(row, Lines.last_text_line(doc)), 0}
     end)
+
+    feed_keys_to_fsm(state, keys, &feed_keys_on_range(&1, buf, row + 1, last, keys, finish))
   end
 
-  @spec feed_keys_to_fsm(state(), [Mode.key()]) :: state()
-  defp feed_keys_to_fsm(state, key_tuples) do
-    key_tuples
-    |> Enum.reduce(install_normal_input(state), &feed_normal_key(&2, &1))
-    |> finish_normal_input()
+  defp feed_keys_on_range(state, _buf, _row, _last, _keys, _finish), do: state
+
+  @spec feed_keys_to_fsm(state(), [Mode.key()], Ordered.continuation()) :: state()
+  defp feed_keys_to_fsm(state, keys, finish) do
+    state = install_normal_input(state)
+    feed_normal_keys(state, keys, finish, Ordered.focus_stamp(state))
+  end
+
+  @spec feed_normal_keys(state(), [Mode.key()], Ordered.continuation(), Ordered.focus_stamp()) ::
+          state()
+  defp feed_normal_keys(state, [], finish, _focus),
+    do: state |> finish_normal_input() |> finish.()
+
+  defp feed_normal_keys(state, [key | rest], finish, focus) do
+    state = KeyDispatch.normal_command_key(state, key)
+
+    if Ordered.suspended_replay?(state) do
+      Ordered.after_replay(state, fn
+        state, :resume ->
+          feed_normal_keys(state, rest, finish, Ordered.focus_stamp(state))
+
+        state, :abort ->
+          if Ordered.focus_stamp(state) == focus, do: finish_normal_input(state), else: state
+      end)
+    else
+      feed_normal_keys(state, rest, finish, focus)
+    end
   end
 
   # On entry from the command line the current mode is Normal, but the submitting
@@ -3394,23 +3443,6 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec install_normal_input(state()) :: state()
   defp install_normal_input(state) do
     %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
-  end
-
-  @spec feed_normal_key(state(), Mode.key()) :: state()
-  defp feed_normal_key(%{workspace: %{editing: vim}} = state, key) do
-    {mode, commands, ms} = Mode.process(vim.mode, key, vim.mode_state)
-    ms = ModeTransitions.adjust(ms, vim.mode, mode, state)
-    workspace = MingaEditor.Session.State.transition_mode(state.workspace, mode, ms)
-
-    next =
-      Enum.reduce(
-        commands,
-        %{state | workspace: workspace},
-        &KeyDispatch.dispatch_command(&2, &1)
-      )
-
-    editing = VimState.normalize(next.workspace.editing)
-    %{next | workspace: MingaEditor.Session.State.set_editing(next.workspace, editing)}
   end
 
   @spec finish_normal_input(state()) :: state()
@@ -3423,7 +3455,9 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp finish_normal_input(%{workspace: %{editing: %{mode: mode}}} = state)
        when mode in [:insert, :replace, :operator_pending, :search, :command] do
-    state |> feed_normal_key({27, 0}) |> MingaEditor.Editing.reset_active_register()
+    state
+    |> KeyDispatch.normal_command_key({27, 0})
+    |> MingaEditor.Editing.reset_active_register()
   end
 
   defp finish_normal_input(state), do: state

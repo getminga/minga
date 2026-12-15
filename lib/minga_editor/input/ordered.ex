@@ -15,7 +15,10 @@ defmodule MingaEditor.Input.Ordered do
   alias MingaEditor.State
   alias MingaEditor.State.Interaction
 
-  @type wait_key :: {:navigation | :clipboard, reference()}
+  @type wait_key :: {:navigation | :clipboard | :parser | :selection, reference()}
+  @type outcome :: :resume | :abort
+  @type command_outcome :: :rejected | :pending | outcome()
+  @typep finish :: (State.t(), outcome() -> State.t())
   @type abandon_reason :: :cancelled | :timeout | :stale
   @type focus_stamp :: {non_neg_integer(), Target.focus()}
   @type continuation :: (State.t() -> State.t())
@@ -24,7 +27,9 @@ defmodule MingaEditor.Input.Ordered do
            key: wait_key(),
            timer: reference(),
            abandon: (State.t(), abandon_reason() -> State.t()),
-           resume: continuation() | nil
+           resume: continuation() | nil,
+           finish: finish() | nil,
+           command: reference() | nil
          }
   @typep item :: {tuple(), Target.stamp(), non_neg_integer()}
   @type t :: %__MODULE__{
@@ -33,10 +38,19 @@ defmodule MingaEditor.Input.Ordered do
           epoch: non_neg_integer(),
           focus_epoch: non_neg_integer(),
           focus: Target.focus() | nil,
-          dispatching?: boolean()
+          dispatching?: boolean(),
+          command_outcome: command_outcome() | nil
         }
   @enforce_keys [:queue]
-  defstruct [:queue, wait: nil, epoch: 0, focus_epoch: 0, focus: nil, dispatching?: false]
+  defstruct [
+    :queue,
+    wait: nil,
+    epoch: 0,
+    focus_epoch: 0,
+    focus: nil,
+    dispatching?: false,
+    command_outcome: nil
+  ]
 
   @doc "Creates an empty durable input stream."
   @spec new() :: t()
@@ -80,10 +94,18 @@ defmodule MingaEditor.Input.Ordered do
         abandon
       ) do
     timer = Process.send_after(self(), {:ordered_input_timeout, key}, timeout)
-    put(state, %{order | wait: %{key: key, timer: timer, abandon: abandon, resume: nil}})
+
+    put(state, %{
+      order
+      | wait: %{key: key, timer: timer, abandon: abandon, resume: nil, finish: nil, command: nil}
+    })
   end
 
   def await(state, _key, _timeout, _abandon), do: state
+
+  @doc "Whether a command is executing inside the ordered stream."
+  @spec dispatching?(State.t()) :: boolean()
+  def dispatching?(state), do: state.interaction.ordered_input.dispatching?
 
   @doc "Returns the exact outstanding reply key, if the stream is suspended."
   @spec waiting_for(State.t()) :: wait_key() | nil
@@ -104,6 +126,72 @@ defmodule MingaEditor.Input.Ordered do
     put(state, %{order | wait: %{wait | resume: &wrap.(&1, inner)}})
   end
 
+  @doc "Settles an outer command after the entire suspended expansion, including nested replay."
+  @spec after_replay(State.t(), finish()) :: State.t()
+  def after_replay(state, finish) do
+    state
+    |> on_settle(fn
+      state, :abort -> finish.(state, :abort)
+      state, :resume -> state
+    end)
+    |> continue_replay(&finish_replay(&1, &2, finish))
+  end
+
+  @spec finish_replay(State.t(), continuation(), finish()) :: State.t()
+  defp finish_replay(state, inner, finish) do
+    epoch = state.interaction.ordered_input.epoch
+    next = inner.(state)
+
+    cond do
+      next.interaction.ordered_input.epoch != epoch -> finish.(next, :abort)
+      suspended_replay?(next) -> after_replay(next, finish)
+      true -> finish.(next, :resume)
+    end
+  end
+
+  @doc "Finishes a suspended command after its last reply, before replaying later keys."
+  @spec on_settle(State.t(), finish()) :: State.t()
+  def on_settle(%{interaction: %{ordered_input: %{wait: wait} = order}} = state, finish) do
+    previous = wait.finish
+
+    finish =
+      if previous,
+        do: fn state, outcome ->
+          finish_or_transfer(previous.(state, outcome), finish, outcome)
+        end,
+        else: finish
+
+    put(state, %{order | wait: %{wait | finish: finish}})
+  end
+
+  @doc "Receives the result of a parser operator while its advised core is on the stack."
+  @spec observe_command(State.t(), continuation()) :: {command_outcome(), State.t()}
+  def observe_command(%{interaction: %{ordered_input: order}} = state, execute) do
+    next = execute.(put(state, %{order | command_outcome: :rejected}))
+    current = next.interaction.ordered_input
+
+    {current.command_outcome || :rejected,
+     put(next, %{current | command_outcome: order.command_outcome})}
+  end
+
+  @doc "Reports a parser command's explicit rejection, immediate result or suspension."
+  @spec report_command(State.t(), command_outcome()) :: State.t()
+  def report_command(%{interaction: %{ordered_input: %{command_outcome: nil}}} = state, _result),
+    do: state
+
+  def report_command(%{interaction: %{ordered_input: order}} = state, result),
+    do: put(state, %{order | command_outcome: result})
+
+  @doc "Identifies the suspension installed by an advised command's own core."
+  @spec claim_command(State.t(), reference()) :: State.t()
+  def claim_command(%{interaction: %{ordered_input: %{wait: wait} = order}} = state, ref),
+    do: put(state, %{order | wait: %{wait | command: ref}})
+
+  @doc "Whether the command's own core, rather than its advice alone, suspended input."
+  @spec command_waiting?(State.t(), reference()) :: boolean()
+  def command_waiting?(%{interaction: %{ordered_input: %{wait: %{command: ref}}}}, ref), do: true
+  def command_waiting?(_state, _ref), do: false
+
   @doc "Completes only the matching wait; the consumer applies a reply before replay and queued input."
   @spec complete(State.t(), wait_key(), (State.t() -> {:resume | :abort, State.t()})) ::
           {:handled, State.t()} | :unrelated
@@ -121,19 +209,30 @@ defmodule MingaEditor.Input.Ordered do
          run(state, fn state ->
            epoch = state.interaction.ordered_input.epoch
 
-           case apply.(state) do
-             {:resume, %{interaction: %{ordered_input: %{epoch: ^epoch}}} = state}
-             when is_function(wait.resume, 1) ->
-               state |> track_replay_focus() |> resume_or_transfer(wait.resume)
+           {outcome, state} = apply.(state)
+           state = finish_or_transfer(state, wait.finish, outcome)
 
-             {_outcome, state} ->
-               state
-           end
+           if outcome == :resume and state.interaction.ordered_input.epoch == epoch and
+                wait.resume,
+              do: state |> track_replay_focus() |> resume_or_transfer(wait.resume),
+              else: state
          end)}
     end
   end
 
   def complete(_state, _key, _apply), do: :unrelated
+
+  @spec finish_or_transfer(State.t(), finish() | nil, outcome()) :: State.t()
+  defp finish_or_transfer(state, nil, _outcome), do: state
+
+  defp finish_or_transfer(
+         %{interaction: %{ordered_input: %{wait: nil}}} = state,
+         finish,
+         outcome
+       ),
+       do: finish.(state, outcome)
+
+  defp finish_or_transfer(state, finish, :resume), do: on_settle(state, finish)
 
   @spec resume_or_transfer(State.t(), continuation()) :: State.t()
   defp resume_or_transfer(%{interaction: %{ordered_input: %{wait: nil}}} = state, resume) do
@@ -170,7 +269,11 @@ defmodule MingaEditor.Input.Ordered do
 
   @doc "Returns the current pane, scope and monotonic focus epoch."
   @spec focus_stamp(State.t()) :: focus_stamp()
-  def focus_stamp(state), do: {state.interaction.ordered_input.focus_epoch, Target.focus(state)}
+  def focus_stamp(state) do
+    focus = Target.focus(state)
+    order = record_focus(state.interaction.ordered_input, focus)
+    {order.focus_epoch, focus}
+  end
 
   @doc "Times out a matching wait, leaving later physical input eligible to run."
   @spec expire(State.t(), wait_key()) :: State.t()
@@ -181,14 +284,19 @@ defmodule MingaEditor.Input.Ordered do
 
   @doc "Retires dependents of a picker transition that failed instead of routing them into the old scope."
   @spec picker_failed(State.t()) :: State.t()
-  def picker_failed(%{interaction: %{ordered_input: %{dispatching?: true}}} = state) do
+  def picker_failed(%{interaction: %{ordered_input: %{dispatching?: true}}} = state),
+    do: target_failed(state)
+
+  def picker_failed(state), do: state
+
+  @doc "Retires queued input when its target died before the Editor received the close notification."
+  @spec target_failed(State.t()) :: State.t()
+  def target_failed(state) do
     state
     |> retire_epoch()
     |> MingaEditor.ChangeTracking.abort_replay()
     |> MingaEditor.MacroReplay.abort()
   end
-
-  def picker_failed(state), do: state
 
   @doc "Recognizes a focus change outside the stream, even if a later call switches back."
   @spec observe_focus(State.t()) :: State.t()
@@ -254,8 +362,10 @@ defmodule MingaEditor.Input.Ordered do
   @spec abandon(State.t(), abandon_reason()) :: State.t()
   defp abandon(%{interaction: %{ordered_input: %{wait: nil}}} = state, _reason), do: state
 
-  defp abandon(%{interaction: %{ordered_input: %{wait: wait}}} = state, reason),
-    do: wait.abandon.(clear_wait(state, wait), reason)
+  defp abandon(%{interaction: %{ordered_input: %{wait: wait}}} = state, reason) do
+    state = wait.abandon.(clear_wait(state, wait), reason)
+    finish_or_transfer(state, wait.finish, :abort)
+  end
 
   @spec clear_wait(State.t(), wait()) :: State.t()
   defp clear_wait(%{interaction: %{ordered_input: order}} = state, wait) do

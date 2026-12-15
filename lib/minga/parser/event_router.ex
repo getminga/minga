@@ -86,8 +86,15 @@ defmodule Minga.Parser.EventRouter do
       ),
       do: {reply_request(work, request_id, indent_level), snippets}
 
-  def route({:ok, {:indent_unavailable, request_id}}, _port, work, snippets, _subs),
-    do: {reply_request(work, request_id, nil), snippets}
+  def route({:ok, {:indent_unavailable, request_id}}, _port, work, snippets, _subs) do
+    case InFlight.head(work.in_flight) do
+      {_barrier, {:request, ^request_id, _buffer, _sequence, _tree}} ->
+        {fail_request(work, request_id), snippets}
+
+      _other_unit ->
+        {work, snippets}
+    end
+  end
 
   def route(decoded, port, work, snippets, subscribers) do
     case decoded do
@@ -517,9 +524,6 @@ defmodule Minga.Parser.EventRouter do
   @spec reply_request(ParseSync.t(), non_neg_integer(), term()) :: ParseSync.t()
   defp reply_request(work, request_id, result) do
     case InFlight.head(work.in_flight) do
-      {_barrier, {:request, ^request_id, _buffer, _sequence, _tree}} when is_nil(result) ->
-        fail_request(work, request_id)
-
       {_barrier,
        {:request, ^request_id, {_buffer, buffer_id}, sequence,
         %EventCorrelation{sequence: sequence} = tree}} ->

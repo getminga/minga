@@ -276,8 +276,51 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:insert_text, text, source})
   end
 
-  @typedoc "Text revision, monotonic edit sequence, and caret of a committed overwrite."
+  @typedoc "Text revision, monotonic edit sequence, and caret captured together."
   @type overwrite_marker :: {non_neg_integer(), non_neg_integer(), Document.position()}
+
+  @doc "Captures the exact live sequence and caret for an operation that waits on another process."
+  @spec edit_marker(GenServer.server()) :: overwrite_marker()
+  def edit_marker(server), do: GenServer.call(server, :edit_marker)
+
+  @doc "Moves the caret only while the revision and original caret still match."
+  @spec move_to_at_marker(GenServer.server(), overwrite_marker(), Document.position()) ::
+          :ok | {:error, :stale}
+  def move_to_at_marker(server, marker, position),
+    do: GenServer.call(server, {:move_to_at_marker, marker, position})
+
+  @doc "Opens an indentation target and returns its exact revision and insertion caret."
+  @spec open_line_at_marker(
+          GenServer.server(),
+          overwrite_marker(),
+          :split | :above | :below,
+          String.t()
+        ) ::
+          {:ok, overwrite_marker()} | {:error, :stale | :read_only}
+  def open_line_at_marker(server, marker, placement, separator),
+    do: GenServer.call(server, {:open_line_at_marker, marker, placement, separator})
+
+  @doc "Inserts deferred text at the exact caret, optionally leaving it inside the insertion."
+  @spec insert_text_at_marker(
+          GenServer.server(),
+          overwrite_marker(),
+          String.t(),
+          Document.position() | nil
+        ) ::
+          :ok | {:error, :stale | :read_only}
+  def insert_text_at_marker(server, marker, text, position),
+    do: GenServer.call(server, {:insert_text_at_marker, marker, text, position})
+
+  @doc "Commits a deferred indentation or line shift atomically at its original revision and caret."
+  @spec shift_lines_at_marker(
+          GenServer.server(),
+          overwrite_marker(),
+          {non_neg_integer(), non_neg_integer()},
+          Operation.line_shift(),
+          Document.position() | nil
+        ) :: :ok | {:error, :stale | :read_only}
+  def shift_lines_at_marker(server, marker, range, shift, cursor),
+    do: GenServer.call(server, {:shift_lines_at_marker, marker, range, shift, cursor})
 
   @doc "Overwrites one character at the current caret and returns the before/after markers and restoration receipt from the same edit."
   @spec overwrite_at_cursor(GenServer.server(), String.t()) ::
@@ -407,6 +450,17 @@ defmodule Minga.Buffer.Process do
   def toggle_comment_lines(server, start_line, end_line, prefix) do
     GenServer.call(server, {:toggle_comment_lines, start_line, end_line, prefix})
   end
+
+  @doc "Toggles comments only at the exact revision and caret that resolved the line range."
+  @spec toggle_comment_lines_at_marker(
+          GenServer.server(),
+          overwrite_marker(),
+          {non_neg_integer(), non_neg_integer()},
+          String.t()
+        ) ::
+          :ok | {:error, :stale | :read_only | Operation.edit_error()}
+  def toggle_comment_lines_at_marker(server, marker, range, prefix),
+    do: GenServer.call(server, {:toggle_comment_lines_at_marker, marker, range, prefix})
 
   @doc "Atomically replaces a half-open byte range as its own undo entry when the buffer version is current."
   @spec replace_byte_range_if_version(
@@ -712,15 +766,21 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:move_to_if_version, version, position})
   end
 
-  @doc "Moves to an exact byte position only if the exact file snapshot is still current."
+  @doc "Moves to an exact byte position only at the given file snapshot and, when supplied, original caret."
   @spec move_to_if_snapshot(
           GenServer.server(),
           Minga.Buffer.TextSnapshot.identity(),
-          Document.position()
+          Document.position(),
+          Document.position() | nil
         ) :: {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
-  def move_to_if_snapshot(server, {_, _, _} = identity, {line, col} = position)
+  def move_to_if_snapshot(
+        server,
+        {_, _, _} = identity,
+        {line, col} = position,
+        expected_caret \\ nil
+      )
       when is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
-    GenServer.call(server, {:move_to_if_snapshot, identity, position})
+    GenServer.call(server, {:move_to_if_snapshot, identity, position, expected_caret})
   end
 
   @doc "Validates an exact byte position without moving the cursor."
@@ -1244,6 +1304,16 @@ defmodule Minga.Buffer.Process do
   def apply_text_object_at_version(server, version, action, object),
     do: GenServer.call(server, {:apply_text_object, version, action, object})
 
+  @doc "Commits a parser-resolved range only at its exact content sequence and caret."
+  @spec apply_text_object_at_marker(
+          GenServer.server(),
+          overwrite_marker(),
+          text_object_edit(),
+          resolved_object()
+        ) :: text_object_receipt()
+  def apply_text_object_at_marker(server, marker, action, object),
+    do: GenServer.call(server, {:apply_text_object_at_marker, marker, action, object})
+
   @doc "Returns the total line count."
   @spec line_count(GenServer.server()) :: pos_integer()
   def line_count(server), do: GenServer.call(server, :line_count)
@@ -1290,6 +1360,11 @@ defmodule Minga.Buffer.Process do
   @doc "Returns the exact file and snapshot identity, without copying the text."
   @spec file_sync_revision(GenServer.server()) :: Minga.Buffer.TextSnapshot.identity()
   def file_sync_revision(server), do: GenServer.call(server, :file_sync_revision)
+
+  @doc "Returns the exact file snapshot and live caret in one read, without reading line text."
+  @spec file_cursor_marker(GenServer.server()) ::
+          {Minga.Buffer.TextSnapshot.identity(), Document.position()}
+  def file_cursor_marker(server), do: GenServer.call(server, :file_cursor_marker)
 
   @typedoc "Reads the text of a line, without its line break, or returns `nil` past the last line."
   @type line_reader :: (non_neg_integer() -> String.t() | nil)
@@ -2464,33 +2539,45 @@ defmodule Minga.Buffer.Process do
     {:reply, :ok, record_operation(state, result, source)}
   end
 
+  def handle_call(
+        {:insert_text_at_marker, _marker, _text, _position},
+        _from,
+        %{read_only: true} = state
+      ),
+      do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:insert_text_at_marker, marker, text, position}, _from, state) do
+    if current_overwrite_marker(state) == marker do
+      result = Operation.insert_at_cursor(state.document, text)
+      state = record_operation(state, result, EditSource.user())
+      {:reply, :ok, place_deferred_cursor(state, position)}
+    else
+      {:reply, {:error, :stale}, state}
+    end
+  end
+
   def handle_call({:insert_lines_above, _lines}, _from, %{read_only: true} = state),
     do: {:reply, {:error, :read_only}, state}
 
-  def handle_call({:insert_lines_above, lines}, _from, state) do
-    {line, _} = Document.cursor(state.document)
-    start = {line, 0}
-    original = Cursor.place(state.document, start)
-    {:edited, inserted, delta} = Operation.insert_at_cursor(original, lines)
-
-    result = {:edited, Cursor.place(inserted, start), EditDelta.mark_whole_line_splice(delta)}
-
-    {:reply, :ok, record_operation(%{state | document: original}, result, EditSource.user())}
-  end
+  def handle_call({:insert_lines_above, lines}, _from, state),
+    do: {:reply, :ok, insert_open_lines(state, :above, lines)}
 
   def handle_call({:insert_lines_below, _lines}, _from, %{read_only: true} = state),
     do: {:reply, {:error, :read_only}, state}
 
-  def handle_call({:insert_lines_below, lines}, _from, state) do
-    {line, _} = Document.cursor(state.document)
-    end_col = byte_size(Lines.fetch(state.document, line))
-    original = Cursor.place(state.document, {line, end_col})
-    {:edited, inserted, delta} = Operation.insert_at_cursor(original, lines)
-    {new_line, _} = delta.new_end_position
-    delta = %{delta | line_splice: {line + 1, 0, new_line - line}}
-    result = {:edited, Cursor.place(inserted, {line + 1, 0}), delta}
+  def handle_call({:insert_lines_below, lines}, _from, state),
+    do: {:reply, :ok, insert_open_lines(state, :below, lines)}
 
-    {:reply, :ok, record_operation(%{state | document: original}, result, EditSource.user())}
+  def handle_call({:open_line_at_marker, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:open_line_at_marker, marker, placement, separator}, _from, state) do
+    if current_overwrite_marker(state) == marker do
+      state = insert_open_lines(state, placement, separator)
+      {:reply, {:ok, current_overwrite_marker(state)}, state}
+    else
+      {:reply, {:error, :stale}, state}
+    end
   end
 
   def handle_call(
@@ -2685,24 +2772,16 @@ defmodule Minga.Buffer.Process do
   def handle_call({:toggle_comment_lines, _, _, _}, _from, %{read_only: true} = state),
     do: {:reply, {:error, :read_only}, state}
 
-  def handle_call({:toggle_comment_lines, start_line, end_line, prefix}, _from, state) do
-    case Operation.toggle_comment_lines(state.document, start_line, end_line, prefix) do
-      :unchanged ->
-        {:reply, :ok, state}
+  def handle_call({:toggle_comment_lines, start_line, end_line, prefix}, _from, state),
+    do: toggle_current_comment_lines(state, start_line, end_line, prefix)
 
-      {:ok, doc, deltas, patches} ->
-        source = EditSource.user()
+  def handle_call({:toggle_comment_lines_at_marker, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
 
-        new_state =
-          state
-          |> push_undo_batch(doc, EditSource.to_undo_source(source), patches)
-          |> record_delta_batch(state, deltas, source)
-
-        {:reply, :ok, new_state}
-
-      {:error, _reason} = error ->
-        {:reply, error, state}
-    end
+  def handle_call({:toggle_comment_lines_at_marker, marker, {first, last}, prefix}, _from, state) do
+    if current_overwrite_marker(state) == marker,
+      do: toggle_current_comment_lines(state, first, last, prefix),
+      else: {:reply, {:error, :stale}, state}
   end
 
   def handle_call(
@@ -2775,13 +2854,18 @@ defmodule Minga.Buffer.Process do
     {:reply, {:error, :read_only}, state}
   end
 
-  def handle_call({:shift_lines, start_line, end_line, shift, source}, _from, state) do
-    case Operation.shift_lines(state.document, start_line, end_line, shift) do
-      :unchanged ->
-        {:reply, :ok, state}
+  def handle_call({:shift_lines, start_line, end_line, shift, source}, _from, state),
+    do: {:reply, :ok, shift_current_lines(state, start_line, end_line, shift, source)}
 
-      {:shifted, new_doc, deltas, patch} ->
-        {:reply, :ok, record_shift(state, new_doc, deltas, patch, source)}
+  def handle_call({:shift_lines_at_marker, _, _, _, _}, _from, %{read_only: true} = state),
+    do: {:reply, {:error, :read_only}, state}
+
+  def handle_call({:shift_lines_at_marker, marker, {first, last}, shift, cursor}, _from, state) do
+    if current_overwrite_marker(state) == marker do
+      state = shift_current_lines(state, first, last, shift, EditSource.user())
+      {:reply, :ok, place_deferred_cursor(state, cursor)}
+    else
+      {:reply, {:error, :stale}, state}
     end
   end
 
@@ -3001,14 +3085,27 @@ defmodule Minga.Buffer.Process do
       else: {:reply, {:error, :stale}, state}
   end
 
+  def handle_call({:apply_text_object_at_marker, marker, action, object}, _from, state) do
+    if current_overwrite_marker(state) == marker,
+      do: apply_resolved_object(state, action, object),
+      else: {:reply, {:error, :stale}, state}
+  end
+
+  def handle_call({:move_to_at_marker, marker, position}, _from, state) do
+    if current_overwrite_marker(state) == marker,
+      do: {:reply, :ok, place_deferred_cursor(state, position)},
+      else: {:reply, {:error, :stale}, state}
+  end
+
   def handle_call({:move_to_if_version, expected_version, position}, _from, state) do
     move_to_byte_reply(state, resolve_byte_position(state, expected_version, position))
   end
 
-  def handle_call({:move_to_if_snapshot, identity, position}, _from, state) do
-    if file_snapshot_identity(state) == identity,
-      do: move_to_byte_reply(state, validate_byte_position(state, position)),
-      else: {:reply, {:error, :stale}, state}
+  def handle_call({:move_to_if_snapshot, identity, position, expected_caret}, _from, state) do
+    if file_snapshot_identity(state) == identity and
+         (expected_caret == nil or Document.cursor(state.document) == expected_caret),
+       do: move_to_byte_reply(state, validate_byte_position(state, position)),
+       else: {:reply, {:error, :stale}, state}
   end
 
   def handle_call({:resolve_position_if_version, expected_version, position}, _from, state) do
@@ -3464,6 +3561,9 @@ defmodule Minga.Buffer.Process do
       ) do
     inspection_snapshot_reply(state, viewport_start, viewport_count, cursor_source)
   end
+
+  def handle_call(:edit_marker, _from, state),
+    do: {:reply, current_overwrite_marker(state), state}
 
   def handle_call(:inspection_marker, _from, state) do
     {:reply, {BufState.version(state), Document.cursor(state.document)}, state}
@@ -3935,6 +4035,10 @@ defmodule Minga.Buffer.Process do
 
   def handle_call(:file_sync_revision, _from, state) do
     {:reply, file_snapshot_identity(state), state}
+  end
+
+  def handle_call(:file_cursor_marker, _from, state) do
+    {:reply, {file_snapshot_identity(state), Document.cursor(state.document)}, state}
   end
 
   def handle_call({:delete_range, _from_pos, _to_pos}, _from, %{read_only: true} = state) do
@@ -7621,6 +7725,78 @@ defmodule Minga.Buffer.Process do
   @spec keep_unchanged_content(state(), Document.t()) :: state()
   defp keep_unchanged_content(state, new_document),
     do: %{state | document: Document.move_to(state.document, Document.cursor(new_document))}
+
+  @spec insert_open_lines(state(), :split | :above | :below, String.t()) :: state()
+  defp insert_open_lines(state, :split, separator),
+    do:
+      record_operation(
+        state,
+        Operation.insert_at_cursor(state.document, separator),
+        EditSource.user()
+      )
+
+  defp insert_open_lines(state, :above, lines) do
+    {line, _} = Document.cursor(state.document)
+    start = {line, 0}
+    original = Cursor.place(state.document, start)
+    {:edited, inserted, delta} = Operation.insert_at_cursor(original, lines)
+    result = {:edited, Cursor.place(inserted, start), EditDelta.mark_whole_line_splice(delta)}
+    record_operation(%{state | document: original}, result, EditSource.user())
+  end
+
+  defp insert_open_lines(state, :below, lines) do
+    {line, _} = Document.cursor(state.document)
+    end_col = byte_size(Lines.fetch(state.document, line))
+    original = Cursor.place(state.document, {line, end_col})
+    {:edited, inserted, delta} = Operation.insert_at_cursor(original, lines)
+    {new_line, _} = delta.new_end_position
+    delta = %{delta | line_splice: {line + 1, 0, new_line - line}}
+    result = {:edited, Cursor.place(inserted, {line + 1, 0}), delta}
+    record_operation(%{state | document: original}, result, EditSource.user())
+  end
+
+  @spec toggle_current_comment_lines(state(), non_neg_integer(), non_neg_integer(), String.t()) ::
+          {:reply, :ok | {:error, Operation.edit_error()}, state()}
+  defp toggle_current_comment_lines(state, first, last, prefix) do
+    case Operation.toggle_comment_lines(state.document, first, last, prefix) do
+      :unchanged ->
+        {:reply, :ok, state}
+
+      {:ok, doc, deltas, patches} ->
+        source = EditSource.user()
+
+        new_state =
+          state
+          |> push_undo_batch(doc, EditSource.to_undo_source(source), patches)
+          |> record_delta_batch(state, deltas, source)
+
+        {:reply, :ok, new_state}
+
+      {:error, _reason} = error ->
+        {:reply, error, state}
+    end
+  end
+
+  @spec place_deferred_cursor(state(), Document.position() | nil) :: state()
+  defp place_deferred_cursor(state, nil), do: state
+
+  defp place_deferred_cursor(state, position),
+    do: %{state | document: Cursor.place(state.document, position)}
+
+  @spec shift_current_lines(
+          state(),
+          non_neg_integer(),
+          non_neg_integer(),
+          Operation.line_shift(),
+          EditSource.t()
+        ) ::
+          state()
+  defp shift_current_lines(state, first, last, shift, source) do
+    case Operation.shift_lines(state.document, first, last, shift) do
+      :unchanged -> state
+      {:shifted, doc, deltas, patch} -> record_shift(state, doc, deltas, patch, source)
+    end
+  end
 
   @spec current_overwrite_marker(state()) :: overwrite_marker()
   defp current_overwrite_marker(state),

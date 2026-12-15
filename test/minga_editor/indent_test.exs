@@ -1,91 +1,105 @@
 defmodule MingaEditor.IndentTest do
-  use ExUnit.Case, async: true
+  use Minga.Test.EditorCase, async: true
 
-  alias Minga.Buffer.Process, as: BufferProcess
-  alias MingaEditor.Indent
+  alias Minga.Buffer
+  alias Minga.Test.ParserQueryFixture
+  alias MingaEditor.Input.Ordered
 
-  describe "compute_for_line/3" do
-    test "converts tree-sitter indent levels to spaces" do
-      buf = start_buffer("def foo do\nbar\nend", filetype: :elixir)
-      request_indent = fn ^buf, 1 -> 2 end
+  test "newline indentation converts parser levels before subsequent insert keys" do
+    for {style, indent} <- [spaces: "    ", tabs: "\t\t"] do
+      ctx = with_parser("prefix")
+      buffer = ctx.buffer
+      assert {:ok, ^style} = Buffer.set_option(buffer, :indent_with, style)
+      assert {:ok, 2} = Buffer.set_option(buffer, :tab_width, 2)
 
-      indent = Indent.compute_for_line(buf, 1, request_indent: request_indent)
-
-      assert indent == "    "
-    end
-
-    test "converts tree-sitter indent levels to tabs" do
-      buf = start_buffer("fn main() {\nbody\n}", filetype: :rust)
-      {:ok, :tabs} = BufferProcess.set_option(buf, :indent_with, :tabs)
-      request_indent = fn ^buf, 1 -> 2 end
-
-      indent = Indent.compute_for_line(buf, 1, request_indent: request_indent)
-
-      assert indent == "\t\t"
-    end
-
-    test "falls back to previous line copy-indent when parser indentation is unavailable" do
-      buf = start_buffer("  parent\nchild")
-
-      assert Indent.compute_for_line(buf, 1) == "  "
-    end
-
-    test "falls back to empty indentation for the first line" do
-      buf = start_buffer("  child")
-
-      assert Indent.compute_for_line(buf, 0) == ""
-    end
-
-    test "uses explicit fallback when provided" do
-      buf = start_buffer("  child")
-
-      assert Indent.compute_for_line(buf, 0, fallback: "  ") == "  "
-    end
-
-    test "falls back when parser returns nil" do
-      buf = start_buffer("  parent\nchild")
-      request_indent = fn ^buf, 1 -> nil end
-
-      indent = Indent.compute_for_line(buf, 1, request_indent: request_indent)
-
-      assert indent == "  "
-    end
-
-    test "falls back when parser exits" do
-      buf = start_buffer("  parent\nchild")
-      request_indent = fn ^buf, 1 -> exit(:noproc) end
-
-      indent = Indent.compute_for_line(buf, 1, request_indent: request_indent)
-
-      assert indent == "  "
-    end
-
-    test "falls back when parser returns a negative level" do
-      buf = start_buffer("  parent\nchild")
-      request_indent = fn ^buf, 1 -> -1 end
-
-      indent = Indent.compute_for_line(buf, 1, request_indent: request_indent)
-
-      assert indent == "  "
-    end
-
-    test "returns empty for out-of-range line" do
-      buf = start_buffer("hello")
-      assert Indent.compute_for_line(buf, 99) == ""
-    end
-
-    test "handles empty buffer" do
-      buf = start_buffer("")
-      assert Indent.compute_for_line(buf, 0) == ""
+      send_keys_sync(ctx, "A<CR>suffix<Esc>")
+      assert_receive {:parser_query, reply, ^buffer, _, {:indent, 1}, _}
+      assert buffer_content(ctx) == "prefix\n"
+      GenServer.reply(reply, {:ok, 2})
+      await_input(ctx)
+      assert buffer_content(ctx) == "prefix\n" <> indent <> "suffix"
     end
   end
 
-  # ── Helpers ──────────────────────────────────────────────────────────────────
+  test "an unanswered indent copies only the current original line's indentation" do
+    ctx = with_parser("  parent")
+    buffer = ctx.buffer
+    send_keys_sync(ctx, "ochild<Esc>")
+    assert_receive {:parser_query, dropped, ^buffer, _, {:indent, 1}, _}
+    expire_indent(ctx)
+    await_input(ctx)
+    assert buffer_content(ctx) == "  parent\n  child"
 
-  defp start_buffer(content, opts \\ []) do
-    filetype = Keyword.get(opts, :filetype)
-    init_opts = [content: content] ++ if(filetype, do: [filetype: filetype], else: [])
-    {:ok, buf} = BufferProcess.start_link(init_opts)
-    buf
+    GenServer.reply(dropped, {:ok, 20})
+    await_input(ctx)
+    assert buffer_content(ctx) == "  parent\n  child"
+  end
+
+  test "a stale indent timeout cannot insert whitespace after an external replacement" do
+    ctx = with_parser("  parent")
+    buffer = ctx.buffer
+    send_keys_sync(ctx, "ochild<Esc>")
+    assert_receive {:parser_query, _dropped, ^buffer, _, {:indent, 1}, _}
+
+    :ok = Buffer.replace_content(buffer, "unrelated\n")
+    Buffer.move_to(buffer, {1, 0})
+    expire_indent(ctx)
+    await_input(ctx)
+    assert buffer_content(ctx) == "unrelated\nchild"
+  end
+
+  test "open above the first line retains its explicit fallback and CRLF" do
+    ctx = with_parser("  parent\r\nother")
+    buffer = ctx.buffer
+    send_keys_sync(ctx, "Ochild<Esc>")
+    assert_receive {:parser_query, reply, ^buffer, _, {:indent, 0}, _}
+    GenServer.reply(reply, {:ok, nil})
+    await_input(ctx)
+    assert buffer_content(ctx) == "  child\r\n  parent\r\nother"
+  end
+
+  test "reindent applies a whole range from one revision and one undo reverses it" do
+    original = "  parent\nchild\nleaf"
+    ctx = with_parser(original)
+    buffer = ctx.buffer
+    send_keys_sync(ctx, "=G")
+    assert_receive {:parser_query, parent, ^buffer, sequence, {:indent, 0}, _}
+    GenServer.reply(parent, {:ok, 0})
+    assert_receive {:parser_query, child, ^buffer, ^sequence, {:indent, 1}, _}
+    GenServer.reply(child, {:ok, 1})
+    assert_receive {:parser_query, leaf, ^buffer, ^sequence, {:indent, 2}, _}
+    assert buffer_content(ctx) == original
+    GenServer.reply(leaf, {:ok, nil})
+    await_input(ctx)
+    assert buffer_content(ctx) == "parent\n  child\n  leaf"
+
+    send_keys_sync(ctx, "u")
+    assert buffer_content(ctx) == original
+  end
+
+  test "character reindent refuses a different document installed during the indent request" do
+    ctx = with_parser("a,b\nother")
+    buffer = ctx.buffer
+    send_keys_sync(ctx, "=f,")
+    assert_receive {:parser_query, reply, ^buffer, _, {:indent, 0}, _}
+    :ok = Buffer.replace_content(buffer, "unrelated\nother")
+    GenServer.reply(reply, {:ok, 3})
+    await_input(ctx)
+    assert buffer_content(ctx) == "unrelated\nother"
+  end
+
+  defp expire_indent(ctx) do
+    key = Ordered.waiting_for(editor_state(ctx))
+    send(ctx.editor, {:ordered_input_timeout, key})
+  end
+
+  defp with_parser(text) do
+    parser =
+      start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
+
+    start_editor(text,
+      parser_manager: parser,
+      parser_query_timeout: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    )
   end
 end

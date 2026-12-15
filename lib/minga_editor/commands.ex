@@ -61,6 +61,7 @@ defmodule MingaEditor.Commands do
   alias Minga.Keymap.Bindings
   alias Minga.Mode
   alias Minga.Parser.Manager, as: ParserManager
+  alias MingaEditor.Input.ParserQuery
 
   @typedoc "Internal editor state."
   @type state :: EditorState.t()
@@ -158,7 +159,6 @@ defmodule MingaEditor.Commands do
                      :search_word_under_cursor_forward,
                      :search_word_under_cursor_backward,
                      :confirm_search,
-                     :match_bracket,
                      :paragraph_forward,
                      :paragraph_backward
                    ],
@@ -424,7 +424,13 @@ defmodule MingaEditor.Commands do
     guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
   end
 
-  def execute(state, {:reindent_text_object, _, _} = cmd) do
+  def execute(state, {name, _, _} = cmd)
+      when name in [
+             :reindent_text_object,
+             :indent_text_object,
+             :dedent_text_object,
+             :comment_text_object
+           ] do
     guard_buffer(state, fn -> EditingCommands.execute(state, cmd) end)
   end
 
@@ -892,30 +898,21 @@ defmodule MingaEditor.Commands do
 
   # `]f` and its kin move to the start of the next or previous text object strictly after or before the cursor,
   # without wrapping, a message or a jump. The keymap discards the count.
-  # The request blocks the Editor, as `vif`, `%` and structural navigation do, so later keys see the moved cursor.
-  # The parser answers from a tree that includes every edit made before the request, so the motion lands right even
-  # straight after typing; the wait is at most the rest of that buffer's parse in flight.
   @spec goto_textobject(state(), pid(), Minga.Parser.Protocol.textobject_kind(), :next | :prev) ::
           state()
   defp goto_textobject(state, buf, kind, direction) do
-    {row, col} = Buffer.cursor(buf)
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
 
-    case ParserManager.request_textobject_target(
-           buf,
-           row,
-           col,
-           kind,
-           direction,
-           1,
-           state.parser.parser_manager
-         ) do
-      nil ->
-        state
+    ParserQuery.ask(state, origin, {:textobject_target, cursor, kind, direction, 1}, fn
+      state, {:ok, {_, _} = target} ->
+        {if(Buffer.move_to_at_marker(buf, origin.marker, target) == :ok,
+           do: :resume,
+           else: :abort
+         ), state}
 
-      {_row, _col} = target ->
-        Buffer.move_to(buf, target)
-        state
-    end
+      state, _miss ->
+        {:resume, state}
+    end)
   end
 
   # ── Public buffer helpers (called directly from Editor) ───────────────────

@@ -210,7 +210,7 @@ defmodule MingaEditor.Startup do
           capabilities: Capabilities.for_backend(backend)
         ),
       render: RenderState.new(),
-      parser: ParserState.new(parser_manager),
+      parser: ParserState.new(parser_manager, Keyword.get(opts, :parser_query_timeout)),
       agent_connection:
         AgentConnection.new(
           Keyword.get(opts, :agent_provider_module),

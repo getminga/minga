@@ -64,6 +64,22 @@ defmodule Minga.Parser.Manager do
 
   # ── Calls about one buffer ──
 
+  @doc "Asks the buffer's worker for a result from exactly the supplied edit sequence."
+  @spec query(
+          pid(),
+          Minga.Buffer.ChangeLog.sequence(),
+          Worker.query(),
+          pos_integer(),
+          GenServer.server()
+        ) ::
+          :gen_server.request_id()
+  def query(buffer, sequence, query, timeout, server) when is_pid(buffer) do
+    :gen_server.send_request(
+      worker_for(buffer, server),
+      {:query, buffer, sequence, query, timeout}
+    )
+  end
+
   @doc "Forces a callback-free full parse request for a registered buffer."
   @spec request_parse(pid(), GenServer.server()) :: :ok
   def request_parse(buffer_pid, server \\ __MODULE__) when is_pid(buffer_pid),

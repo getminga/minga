@@ -4,6 +4,7 @@ defmodule MingaEditor.QuickfixWorkflow do
   alias Minga.Buffer
   alias Minga.Command.Parser
   alias MingaEditor.Commands.BufferManagement
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.KeyDispatch
   alias MingaEditor.Layout
   alias MingaEditor.Quickfix
@@ -102,31 +103,49 @@ defmodule MingaEditor.QuickfixWorkflow do
   defp each_item(state, parsed) do
     case Quickfix.entries(state.interaction.quickfix) do
       [] -> NoticeWorkflow.publish(state, "The quickfix list is empty")
-      entries -> Enum.reduce_while(entries, state, &execute_item(&1, &2, parsed))
+      entries -> execute_items(state, entries, parsed)
     end
   end
 
-  @spec execute_item(Quickfix.entry(), State.t(), Parser.parsed()) :: {:cont | :halt, State.t()}
-  defp execute_item(entry, state, parsed) do
+  @spec execute_items(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
+  defp execute_items(state, [], _parsed), do: state
+
+  defp execute_items(state, [entry | rest], parsed) do
     case visit(state, entry) do
       {:ok, focused} ->
         command =
           if match?({:normal, :whole_buffer, _}, parsed), do: normal_at_item(parsed), else: parsed
 
-        next = KeyDispatch.dispatch_command(focused, {:execute_ex_command, command})
-
-        if next.workspace.editing.pending_keep != nil or Minga.Editing.mode(next) != :normal do
-          {:halt,
-           NoticeWorkflow.publish(
-             next,
-             "Quickfix stopped at a command that needs another input or decision"
-           )}
-        else
-          {:cont, next}
-        end
+        focused
+        |> KeyDispatch.dispatch_command({:execute_ex_command, command})
+        |> settle_item(rest, parsed)
 
       {:error, _} = error ->
-        {:halt, announce_visit(error)}
+        announce_visit(error)
+    end
+  end
+
+  @spec settle_item(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
+  defp settle_item(state, rest, parsed) do
+    if Ordered.suspended_replay?(state) do
+      Ordered.after_replay(state, fn
+        state, :resume -> continue_items(state, rest, parsed)
+        state, :abort -> state
+      end)
+    else
+      continue_items(state, rest, parsed)
+    end
+  end
+
+  @spec continue_items(State.t(), [Quickfix.entry()], Parser.parsed()) :: State.t()
+  defp continue_items(state, rest, parsed) do
+    if state.workspace.editing.pending_keep != nil or Minga.Editing.mode(state) != :normal do
+      NoticeWorkflow.publish(
+        state,
+        "Quickfix stopped at a command that needs another input or decision"
+      )
+    else
+      execute_items(state, rest, parsed)
     end
   end
 

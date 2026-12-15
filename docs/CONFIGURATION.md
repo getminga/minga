@@ -988,10 +988,10 @@ Four phases are supported, matching Emacs's advice system:
 |-------|-----------|----------|
 | `:before` | `fn state -> state end` | Transforms state before the command |
 | `:after` | `fn state -> state end` | Transforms state after the command |
-| `:around` | `fn execute, state -> state end` | Receives the original command; decides whether/how to call it |
+| `:around` | `fn execute, state -> state end` or `fn execute, state, on_completion -> state end` | Decides whether to run the command and can attach work to its completion |
 | `:override` | `fn state -> state end` | Completely replaces the command |
 
-`:around` is the most powerful. It receives the original command as a function, so you can conditionally skip it, call it multiple times, or wrap it with custom logic:
+`:around` receives the original command as a function. You can skip the command, wrap it with custom logic, or call a synchronous command more than once:
 
 ```elixir
 # Only format if there are no diagnostics errors. If the buffer has
@@ -1010,6 +1010,8 @@ advise :around, :format_buffer, fn execute, state ->
   end
 end
 ```
+
+A parser-backed command can return from `execute.(state)` before applying its result. If your around advice needs to see the completed edit, use the three-argument form and return `on_completion.(execute.(state), callback)`. Minga runs `callback` on the editor with the completed state before handling later input. For a synchronous command the callback runs immediately. If a suspended command is canceled or its target becomes stale, the callback does not run. See the [newline example](EXTENSION_API.md#config-advice).
 
 `:override` replaces a command entirely. `:before` and `:after` still run around an overridden command, so you can override the core behavior while keeping other advice intact:
 
@@ -1072,13 +1074,13 @@ advise :around, :read_file, fn execute, state ->
 end
 ```
 
-An around or override callback can replace the result with an explicit `{:returned, state, replacement}`. If it fails or returns an invalid value, Minga skips that invocation and does not retry a core that already ran. Before or after failure preserves the prior advice state and retained tool result. Editor command advice behavior is unchanged.
+An around or override callback can replace the result with an explicit `{:returned, state, replacement}`. If it fails or returns an invalid value, Minga skips that invocation and does not retry a core that already ran. Before or after failure preserves the prior advice state and retained tool result. These tagged results apply only to tools.
 
 ### When to use advice vs. hooks
 
 **Hooks** (`on/2`) are for fire-and-forget side effects: running an external tool after save, logging, sending notifications. They run asynchronously and can't change editor state.
 
-**Advice** (`advise/3`) is for changing how a command behaves: conditionally skipping it, transforming editor state before or after it runs, or replacing the command entirely. Advice runs synchronously as part of the command, so it can affect what happens next.
+**Advice** (`advise/3`) is for changing how a command behaves: conditionally skipping it, transforming editor state before or after it runs, or replacing the command entirely. Advice runs on the editor as part of the command or its completion, so keep callbacks short.
 
 For the advice API, see `Minga.Config.Advice`.
 

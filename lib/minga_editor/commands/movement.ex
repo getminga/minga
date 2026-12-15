@@ -12,7 +12,7 @@ defmodule MingaEditor.Commands.Movement do
   alias Minga.Buffer.RenderSnapshot
   alias Minga.Core.WrapMap
   alias Minga.Editing.Motion.VisualLine
-  alias Minga.Parser.Manager, as: ParserManager
+  alias MingaEditor.Input.ParserQuery
   alias Minga.Parser.StructuralNavResult
 
   alias Minga.Core.Decorations
@@ -379,26 +379,23 @@ defmodule MingaEditor.Commands.Movement do
   # ── Bracket matching ──────────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, :match_bracket) do
-    {row, col} = Buffer.cursor(buf)
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
 
-    # A successful bracket jump marks the authoritative-scroll marker (#2652) so
-    # a match on the same committed top still discards a frontend-held local
-    # offset; no matching bracket is a no-op and must not mark.
-    state =
-      case ParserManager.request_match_item(buf, row, col, state.parser.parser_manager) do
-        nil ->
-          state
+    ParserQuery.ask(reset_desired_col(state), origin, {:match_item, cursor}, fn
+      state, {:ok, {_, _} = target} ->
+        case Buffer.move_to_at_marker(buf, origin.marker, target) do
+          :ok ->
+            workspace = MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
+            state = %{state | workspace: workspace}
+            {:resume, Helpers.save_jump_pos(state, cursor, target)}
 
-        target ->
-          Buffer.move_to(buf, target)
+          {:error, :stale} ->
+            {:abort, state}
+        end
 
-          %{
-            state
-            | workspace: MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)
-          }
-      end
-
-    reset_desired_col(state)
+      state, _miss ->
+        {:resume, state}
+    end)
   end
 
   # ── Structural AST navigation ─────────────────────────────────────────────
@@ -1076,22 +1073,27 @@ defmodule MingaEditor.Commands.Movement do
   @spec structural_nav(state(), structural_nav_action()) :: state()
   defp structural_nav(%{workspace: %{buffers: %{active: buf}}} = state, action)
        when is_pid(buf) do
-    {row, col} = Buffer.cursor(buf)
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
+    query = {:structural_nav, cursor, structural_nav_action_code(action)}
 
-    case ParserManager.request_structural_nav(
-           buf,
-           row,
-           col,
-           structural_nav_action_code(action),
-           state.parser.parser_manager
-         ) do
-      %StructuralNavResult{type_name: type_name} = result ->
-        Buffer.move_to(buf, StructuralNavResult.start_position(result))
-        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "→ #{type_name}")
+    ParserQuery.ask(state, origin, query, fn
+      state, {:ok, %StructuralNavResult{type_name: type_name} = result} ->
+        case Buffer.move_to_at_marker(
+               buf,
+               origin.marker,
+               StructuralNavResult.start_position(result)
+             ) do
+          :ok ->
+            {:resume,
+             MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "→ #{type_name}")}
 
-      nil ->
-        state
-    end
+          {:error, :stale} ->
+            {:abort, state}
+        end
+
+      state, _miss ->
+        {:resume, state}
+    end)
   end
 
   defp structural_nav(state, _action), do: state

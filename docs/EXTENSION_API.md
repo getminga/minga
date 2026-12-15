@@ -423,12 +423,12 @@ Minga.Config.Advice.register(:after, :save, fn state ->
   state
 end)
 
-# Intercept a command with full control over whether it runs
-Minga.Config.Advice.register(:around, :insert_newline, fn execute, state ->
+# Let the normal newline run outside an Org list, then refresh the marker.
+Minga.Config.Advice.register(:around, :insert_newline, fn execute, state, on_completion ->
   if org_list_context?(state) do
     insert_list_continuation(state)
   else
-    execute.(state)
+    on_completion.(execute.(state), &refresh_line_marker/1)
   end
 end)
 ```
@@ -439,10 +439,12 @@ Four phases are available:
 |-------|-------|--------------|
 | `:before` | 1 | Transforms state before the command runs |
 | `:after` | 1 | Transforms state after the command finishes |
-| `:around` | 2 | Receives `(execute_fn, state)`. You decide if and how the command runs |
+| `:around` | 2 or 3 | Receives `(execute_fn, state)` and, for editor commands, optionally `on_completion`. You decide if and how the command runs |
 | `:override` | 1 | Replaces the command entirely. The original never executes |
 
-Editor command advice uses a state-to-state contract. Tool advice uses the same registration API but has an explicit result contract for `:around` and `:override` callbacks:
+Editor command advice receives and returns editor state. A synchronous command returns its completed state from `execute.(state)`. A parser-backed command, such as `:insert_newline`, may return before it has applied the edit. If your advice needs the result, return `on_completion.(execute.(state), callback)`. The callback receives the completed state before later input runs. It runs immediately for a synchronous command and is skipped if a suspended command is canceled or its target becomes stale. In the example, `refresh_line_marker/1` can read the newline and its indentation.
+
+Tool advice uses the same registration API, but `:around` still takes two arguments and both `:around` and `:override` return an explicit invocation result:
 
 ```elixir
 Minga.Config.Advice.register(:around, :read_file, fn execute, state ->

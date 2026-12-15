@@ -41,47 +41,47 @@ defmodule MingaEditor.Commands.TextobjectMotionTest do
     test "]f and [f move to the next and previous function start without wrapping" do
       ctx = open_file("sample.ex", @source)
 
-      send_keys_sync(ctx, "]f")
+      keys(ctx, "]f")
       assert buffer_cursor(ctx) == {1, 2}
-      send_keys_sync(ctx, "]f")
+      keys(ctx, "]f")
       assert buffer_cursor(ctx) == {5, 2}
-      send_keys_sync(ctx, "[f")
+      keys(ctx, "[f")
       assert buffer_cursor(ctx) == {1, 2}
 
       # Past the last function the motion stays put, with no message.
-      send_keys_sync(ctx, "G]f")
+      keys(ctx, "G]f")
       assert buffer_cursor(ctx) == {11, 0}
       assert notice_message(ctx) == nil
     end
 
     test "]t and [t move between modules, ]a and [a between parameters" do
       ctx = open_file("sample.ex", @source)
-      send_keys_sync(ctx, "]t")
+      keys(ctx, "]t")
       assert buffer_cursor(ctx) == {7, 2}
-      send_keys_sync(ctx, "]t")
+      keys(ctx, "]t")
       assert buffer_cursor(ctx) == {7, 2}
-      send_keys_sync(ctx, "[t")
+      keys(ctx, "[t")
       assert buffer_cursor(ctx) == {0, 0}
 
       ctx = open_file("sample.ts", @typescript)
-      send_keys_sync(ctx, "]a")
+      keys(ctx, "]a")
       assert buffer_cursor(ctx) == {1, 6}
       # TypeScript's `parameter.around` of a later parameter starts at the comma before it.
-      send_keys_sync(ctx, "]a")
+      keys(ctx, "]a")
       assert buffer_cursor(ctx) == {1, 15}
-      send_keys_sync(ctx, "]a")
+      keys(ctx, "]a")
       assert buffer_cursor(ctx) == {1, 17}
-      send_keys_sync(ctx, "[a")
+      keys(ctx, "[a")
       assert buffer_cursor(ctx) == {1, 15}
     end
 
     test "a count before a structural motion moves once, as before" do
       ctx = open_file("sample.ex", @source)
-      send_keys_sync(ctx, "3]f")
+      keys(ctx, "3]f")
       assert buffer_cursor(ctx) == {1, 2}
 
       ctx = open_file("sample.ts", @typescript)
-      send_keys_sync(ctx, "3]a")
+      keys(ctx, "3]a")
       assert buffer_cursor(ctx) == {1, 6}
     end
 
@@ -89,7 +89,7 @@ defmodule MingaEditor.Commands.TextobjectMotionTest do
       ctx = open_file("sample.ex", @source)
 
       # No wait between the edit and the motion: the request reaches the parser after the parse that has the edit.
-      send_keys_sync(ctx, "3jodef zero, do: 0<Esc>k]f")
+      keys(ctx, "3jodef zero, do: 0<Esc>k]f")
 
       line = ctx |> buffer_content() |> String.split("\n") |> Enum.at(4)
       assert line =~ "def zero, do: 0"
@@ -101,7 +101,7 @@ defmodule MingaEditor.Commands.TextobjectMotionTest do
     test "SPC s i opens the picker on the buffer's symbols" do
       ctx = open_file("sample.ex", @source)
 
-      send_keys_sync(ctx, "<SPC>si")
+      keys(ctx, "<SPC>si")
 
       assert picker_open?(ctx)
       labels = Enum.map(picker_state(ctx).items, & &1.label)
@@ -115,11 +115,16 @@ defmodule MingaEditor.Commands.TextobjectMotionTest do
     test "SPC s i opens no picker and shows no notice for a buffer without symbols" do
       ctx = start_editor("plain words\n", parser_manager: @shared_parser)
 
-      send_keys_sync(ctx, "<SPC>si")
+      keys(ctx, "<SPC>si")
 
       refute picker_open?(ctx)
       assert notice_message(ctx) == nil
     end
+  end
+
+  defp keys(ctx, sequence) do
+    send_keys_sync(ctx, sequence)
+    await_input(ctx)
   end
 
   defp open_file(name, content) do

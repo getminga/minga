@@ -98,6 +98,7 @@ defmodule MingaEditor do
           | {:rendering, MingaEditor.State.rendering_policy()}
           | {:port_manager, GenServer.server()}
           | {:parser_manager, GenServer.server()}
+          | {:parser_query_timeout, pos_integer()}
           | {:keymap_server, GenServer.server()}
           | {:options_server, GenServer.server() | nil}
           | {:project_server, GenServer.server()}
@@ -775,14 +776,21 @@ defmodule MingaEditor do
   end
 
   def handle_call({:api_execute_command, cmd}, _from, state) do
-    new_state =
-      state
-      |> dispatch_command(cmd)
-      |> MingaEditor.LspActions.reconcile_selection()
-      |> MingaEditor.Shell.Traditional.NoticeWorkflow.reconcile_source()
+    if KeyDispatch.ordered_backend_command?(cmd) do
+      {:reply, :ok, Input.Ordered.admit(state, {:api_command, cmd}, &dispatch_admitted_input/2)}
+    else
+      # A backend focus change (including changing the selection or closing
+      # a pane) must still take effect while frontend input is suspended.
+      state =
+        state
+        |> dispatch_command(cmd)
+        |> MingaEditor.LspActions.reconcile_selection()
+        |> MingaEditor.Shell.Traditional.NoticeWorkflow.reconcile_source()
+        |> Renderer.render_or_async()
+        |> observe_input_focus()
 
-    new_state = new_state |> Renderer.render_or_async() |> observe_input_focus()
-    {:reply, :ok, new_state}
+      {:reply, :ok, state}
+    end
   end
 
   def handle_call({:api_set_fold_ranges, ranges}, _from, state) do
@@ -1311,6 +1319,13 @@ defmodule MingaEditor do
       ) do
     state = Input.CUA.SpaceLeader.clear_held_space(state)
     {:noreply, Input.ClipboardPaste.begin(state)}
+  end
+
+  def handle_info({:ordered_input_timeout, {:parser, ref}}, state) do
+    case Input.ParserQuery.timeout(state, ref) do
+      {:handled, state} -> {:noreply, drain_input(state)}
+      :unrelated -> {:noreply, state}
+    end
   end
 
   def handle_info({:ordered_input_timeout, key}, state) do
@@ -2231,7 +2246,7 @@ defmodule MingaEditor do
   # Replies and monitors for the Editor's outstanding local requests.
   @spec local_request_response(state(), term()) :: {:handled, state()} | :unrelated
   defp local_request_response(state, message) do
-    with :unrelated <- clipboard_paste_response(state, message),
+    with :unrelated <- ordered_request_response(state, message),
          :unrelated <- InFileReview.response(state, message),
          :unrelated <- Arrival.response(state, message),
          :unrelated <- TranscriptSync.response(state, message) |> render_handled(),
@@ -2244,9 +2259,13 @@ defmodule MingaEditor do
     end
   end
 
-  @spec clipboard_paste_response(state(), term()) :: {:handled, state()} | :unrelated
-  defp clipboard_paste_response(state, message) do
-    case Input.ClipboardPaste.response(state, message) do
+  @spec ordered_request_response(state(), term()) :: {:handled, state()} | :unrelated
+  defp ordered_request_response(state, message) do
+    result =
+      with :unrelated <- Input.ParserQuery.response(state, message),
+           do: Input.ClipboardPaste.response(state, message)
+
+    case result do
       {:handled, state} -> {:handled, drain_input(state)}
       :unrelated -> :unrelated
     end
@@ -2272,11 +2291,20 @@ defmodule MingaEditor do
   defp observe_input_focus(state), do: state |> Input.Ordered.observe_focus() |> drain_input()
 
   @spec drain_input(state()) :: state()
-  defp drain_input(state), do: Input.Ordered.drain(state, &dispatch_admitted_input/2)
+  defp drain_input(%{workspace: %{buffers: %{active: buffer}}} = state) do
+    if buffer == nil or Process.alive?(buffer),
+      do: Input.Ordered.drain(state, &dispatch_admitted_input/2),
+      else: state
+  end
 
   @spec dispatch_admitted_input(tuple(), state()) :: state()
   defp dispatch_admitted_input({:resolved_text_event, event, target}, state),
     do: dispatch_text_event(state, event, target)
+
+  defp dispatch_admitted_input({:api_command, command}, state) do
+    snapshot = Input.Router.capture_snapshot(state)
+    state |> dispatch_command(command) |> Input.Router.post_action_housekeeping(snapshot)
+  end
 
   defp dispatch_admitted_input(event, state) do
     {:noreply, state} = handle_info({:minga_input, event}, state)

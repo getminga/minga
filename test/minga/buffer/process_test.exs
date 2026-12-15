@@ -48,7 +48,8 @@ defmodule Minga.Buffer.ProcessTest do
     assert {:error, :position_out_of_range} = Buffer.move_to_if_snapshot(buffer, restored, {0, 2})
     assert Buffer.cursor(buffer) == {0, 0}
 
-    assert {:ok, {0, 5}} = Buffer.move_to_if_snapshot(buffer, restored, {0, 5})
+    assert {:ok, {0, 5}} = Buffer.move_to_if_snapshot(buffer, restored, {0, 5}, {0, 0})
+    assert {:error, :stale} = Buffer.move_to_if_snapshot(buffer, restored, {0, 0}, {0, 0})
     assert Buffer.cursor(buffer) == {0, 5}
   end
 

@@ -571,10 +571,11 @@ defmodule Minga.Buffer do
           {:ok, position()} | {:error, :stale | :position_out_of_range}
   defdelegate move_to_if_version(server, version, position), to: BufferProcess
 
-  @doc "Moves to an exact byte position only if the exact file snapshot is still current."
-  @spec move_to_if_snapshot(t(), TextSnapshot.identity(), position()) ::
+  @doc "Moves to an exact byte position only at the given file snapshot and, when supplied, original caret."
+  @spec move_to_if_snapshot(t(), TextSnapshot.identity(), position(), position() | nil) ::
           {:ok, position()} | {:error, :stale | :position_out_of_range}
-  defdelegate move_to_if_snapshot(server, identity, position), to: BufferProcess
+  defdelegate move_to_if_snapshot(server, identity, position, expected_caret \\ nil),
+    to: BufferProcess
 
   @doc "Validates an exact byte position without moving the cursor."
   @spec resolve_position_if_version(t(), non_neg_integer(), position()) ::
@@ -628,6 +629,40 @@ defmodule Minga.Buffer do
           :ok | {:error, :read_only}
   defdelegate insert_text(server, text, source \\ Minga.Buffer.EditSource.user()),
     to: BufferProcess
+
+  @doc "Captures the exact live sequence and caret."
+  @spec edit_marker(t()) :: BufferProcess.overwrite_marker()
+  defdelegate edit_marker(server), to: BufferProcess
+
+  @doc "Moves the caret only at the captured revision and caret."
+  @spec move_to_at_marker(t(), BufferProcess.overwrite_marker(), position()) ::
+          :ok | {:error, :stale}
+  defdelegate move_to_at_marker(server, marker, position), to: BufferProcess
+
+  @doc "Opens an indentation target and returns its exact revision and insertion caret."
+  @spec open_line_at_marker(
+          t(),
+          BufferProcess.overwrite_marker(),
+          :split | :above | :below,
+          String.t()
+        ) ::
+          {:ok, BufferProcess.overwrite_marker()} | {:error, :stale | :read_only}
+  defdelegate open_line_at_marker(server, marker, placement, separator), to: BufferProcess
+
+  @doc "Inserts deferred text only at its captured revision and caret."
+  @spec insert_text_at_marker(t(), BufferProcess.overwrite_marker(), String.t(), position() | nil) ::
+          :ok | {:error, :stale | :read_only}
+  defdelegate insert_text_at_marker(server, marker, text, position), to: BufferProcess
+
+  @doc "Shifts or reindents a line range only at its captured revision and caret."
+  @spec shift_lines_at_marker(
+          t(),
+          BufferProcess.overwrite_marker(),
+          {non_neg_integer(), non_neg_integer()},
+          Minga.Buffer.Operation.line_shift(),
+          position() | nil
+        ) :: :ok | {:error, :stale | :read_only}
+  defdelegate shift_lines_at_marker(server, marker, range, shift, cursor), to: BufferProcess
 
   @doc "Atomically overwrites the character at the caret, returning committed markers and restoration receipt."
   @spec overwrite_at_cursor(t(), String.t()) ::
@@ -736,6 +771,16 @@ defmodule Minga.Buffer do
           :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
   defdelegate toggle_comment_lines(server, start_line, end_line, prefix), to: BufferProcess
 
+  @doc "Commits a deferred comment toggle only at the exact revision and caret."
+  @spec toggle_comment_lines_at_marker(
+          t(),
+          BufferProcess.overwrite_marker(),
+          {non_neg_integer(), non_neg_integer()},
+          String.t()
+        ) ::
+          :ok | {:error, :stale | :read_only | Minga.Buffer.Operation.edit_error()}
+  defdelegate toggle_comment_lines_at_marker(server, marker, range, prefix), to: BufferProcess
+
   @doc "Apply a batch of edits atomically (for LSP workspace edits)."
   @spec apply_edits(t(), [text_edit()], Minga.Buffer.EditSource.t()) ::
           :ok | {:error, :read_only | Minga.Buffer.Operation.batch_error()}
@@ -789,6 +834,15 @@ defmodule Minga.Buffer do
           BufferProcess.resolved_object()
         ) :: BufferProcess.text_object_receipt()
   defdelegate apply_text_object_at_version(server, version, action, object), to: BufferProcess
+
+  @doc "Commits a parser-resolved range only at the captured revision and caret."
+  @spec apply_text_object_at_marker(
+          t(),
+          BufferProcess.overwrite_marker(),
+          BufferProcess.text_object_edit(),
+          BufferProcess.resolved_object()
+        ) :: BufferProcess.text_object_receipt()
+  defdelegate apply_text_object_at_marker(server, marker, action, object), to: BufferProcess
 
   @doc "Resolves and applies a character-search operator atomically, returning the affected text."
   @spec apply_char_operator(
@@ -1478,6 +1532,10 @@ defmodule Minga.Buffer do
   @doc "Returns the file and exact snapshot identity without reading or copying its text."
   @spec file_sync_revision(t()) :: TextSnapshot.identity()
   defdelegate file_sync_revision(server), to: BufferProcess
+
+  @doc "Returns the exact file snapshot and live caret together."
+  @spec file_cursor_marker(t()) :: {TextSnapshot.identity(), position()}
+  defdelegate file_cursor_marker(server), to: BufferProcess
 
   @doc """
   Runs `fun` in the buffer process on the text at change sequence `sequence` without waiting for it: it receives the line count and a line reader, and only its result crosses back, as `{:buffer_lines, tag, {:ok, result} | :stale}` to `reply_to`. `:stale` means the buffer is at another sequence.

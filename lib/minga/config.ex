@@ -446,7 +446,7 @@ defmodule Minga.Config do
 
   * `:before` — `fn state -> state end` — transforms state before the command
   * `:after` — `fn state -> state end` — transforms state after the command
-  * `:around` — `fn execute, state -> state end` — receives the original command function; full control over whether and how it runs
+  * `:around` — `fn execute, state -> state end` — controls whether and how the command runs. For Editor commands, `fn execute, state, on_completion -> state end` can attach work that must wait for the command to finish.
   * `:override` — `fn state -> state end` — completely replaces the command
 
   Multiple advice functions for the same phase and command run in

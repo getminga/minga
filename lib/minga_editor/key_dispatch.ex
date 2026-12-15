@@ -12,6 +12,7 @@ defmodule MingaEditor.KeyDispatch do
   alias Minga.Buffer
   alias Minga.Command
   alias Minga.Config
+  alias Minga.Config.Advice
   alias Minga.Editing, as: CoreEditing
 
   alias Minga.Editing.Model.Vim, as: VimModel
@@ -19,6 +20,7 @@ defmodule MingaEditor.KeyDispatch do
   alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands
   alias MingaEditor.Editing
+  alias MingaEditor.Input.Ordered
   alias MingaEditor.MacroReplay
   alias MingaEditor.MacroRecorder
   alias MingaEditor.MinibufferData
@@ -31,6 +33,70 @@ defmodule MingaEditor.KeyDispatch do
   alias Minga.Keymap
   alias Minga.Keymap.Bindings
   alias Minga.Mode
+
+  @typep admission ::
+           {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
+           | {:parser_operator, Mode.command(), EditorState.t()}
+  @typep key_transition ::
+           {Mode.mode(), Mode.state(), Mode.mode(), Mode.state(), ChangeRecorder.key()}
+  @typep recording :: {boolean(), boolean()}
+  @typep key_source :: :physical | :synthetic
+
+  defguardp parser_operator(command)
+            when is_tuple(command) and
+                   (elem(command, 0) in [:reindent_lines, :reindent_motion, :reindent_text_object] or
+                      elem(command, 1) == :match_bracket or
+                      (is_tuple(elem(command, 1)) and elem(elem(command, 1), 0) == :match_bracket) or
+                      (tuple_size(command) == 3 and is_tuple(elem(command, 2)) and
+                         elem(elem(command, 2), 0) == :structural))
+
+  @doc "Whether a backend command must join the ordered input stream to run parser continuations."
+  @spec ordered_backend_command?(Mode.command()) :: boolean()
+  def ordered_backend_command?(command) when parser_operator(command), do: true
+
+  def ordered_backend_command?(command)
+      when command in [
+             :match_bracket,
+             :nav_parent,
+             :nav_first_child,
+             :nav_next_sibling,
+             :nav_prev_sibling,
+             :selection_expand,
+             :selection_shrink,
+             :document_symbols,
+             :insert_newline,
+             :insert_line_below,
+             :insert_line_above,
+             :reindent_visual_selection
+           ],
+      do: true
+
+  def ordered_backend_command?({:execute_ex_command, {:normal, _, _}}), do: true
+
+  def ordered_backend_command?({:execute_ex_command, {name, []}}),
+    do: ordered_backend_command?(name)
+
+  def ordered_backend_command?({:execute_ex_command, {:global, _, command}}),
+    do: ordered_backend_command?({:execute_ex_command, Minga.Command.Parser.parse(command)})
+
+  def ordered_backend_command?({:execute_ex_command, {:quickfix_do, command}}) do
+    case Minga.Command.Parser.parse(command) do
+      {:quickfix_do, _} -> false
+      parsed -> ordered_backend_command?({:execute_ex_command, parsed})
+    end
+  end
+
+  def ordered_backend_command?(command) when is_tuple(command) do
+    elem(command, 0) in [
+      :goto_next_textobject,
+      :goto_prev_textobject,
+      :dot_repeat,
+      :replay_macro,
+      :replay_last_macro
+    ]
+  end
+
+  def ordered_backend_command?(_command), do: false
 
   @doc """
   Processes a key press through the Mode FSM and dispatches commands.
@@ -71,8 +137,19 @@ defmodule MingaEditor.KeyDispatch do
   def cancel_pending(%EditorState{} = state),
     do: Editing.update_mode_state(state, &Mode.clear_pending/1)
 
-  @spec dispatch_vim_key(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
-  defp dispatch_vim_key(state, codepoint, modifiers) do
+  @doc "Executes one synthetic :normal key without recording it as physical input."
+  @spec normal_command_key(EditorState.t(), Mode.key()) :: EditorState.t()
+  def normal_command_key(state, {codepoint, modifiers}),
+    do: dispatch_vim_key(state, codepoint, modifiers, :synthetic)
+
+  @spec dispatch_vim_key(
+          EditorState.t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          key_source()
+        ) ::
+          EditorState.t()
+  defp dispatch_vim_key(state, codepoint, modifiers, source \\ :physical) do
     key = {codepoint, modifiers}
     old_mode = CoreEditing.mode(state)
 
@@ -85,23 +162,47 @@ defmodule MingaEditor.KeyDispatch do
     {new_mode, commands, new_vim_state} = VimModel.process_key(vim_state, key)
     {_, new_mode_state} = VimModel.to_editor(new_vim_state)
 
-    {new_mode, commands, new_mode_state, state, executed?} =
-      admit_key_command(new_mode, commands, new_mode_state, state, key)
+    recording = recording(state, source)
 
-    # Some edits record only after their advised commit, so a rejected edit
-    # never replaces the previous dot recording.
-    state =
-      record_admitted_change(
-        state,
-        old_mode,
-        {new_mode, new_mode_state},
-        commands,
-        key,
-        executed?
-      )
+    case admit_key_command(new_mode, commands, new_mode_state, state, key) do
+      {:parser_operator, command, state} ->
+        transition = {old_mode, mode_state, new_mode, new_mode_state, key}
+        dispatch_parser_operator(state, command, transition, recording, source)
 
-    # Record keys into macro register if actively recording (and not replaying).
-    state = MacroReplay.maybe_record_key(state, key, commands)
+      {new_mode, commands, new_mode_state, state, executed?} ->
+        transition = {old_mode, mode_state, new_mode, new_mode_state, key}
+        finish_vim_key(state, transition, commands, executed?, recording, source)
+    end
+  end
+
+  @spec recording(EditorState.t(), key_source()) :: recording()
+  defp recording(_state, :synthetic), do: {false, false}
+
+  defp recording(state, :physical) do
+    {
+      not ChangeRecorder.replaying?(Editing.change_recorder(state)),
+      not MacroRecorder.replaying?(Editing.macro_recorder(state))
+    }
+  end
+
+  @spec finish_vim_key(
+          EditorState.t(),
+          key_transition(),
+          [Mode.command()],
+          boolean(),
+          recording(),
+          key_source()
+        ) ::
+          EditorState.t()
+  defp finish_vim_key(
+         state,
+         {old_mode, mode_state, new_mode, new_mode_state, _key} = transition,
+         commands,
+         executed?,
+         recording,
+         source
+       ) do
+    state = record_key(state, transition, commands, executed?, recording)
 
     # Guard: block mutating mode transitions on read-only buffers.
     # Covers insert, replace, and operator-pending for mutating operators
@@ -141,7 +242,7 @@ defmodule MingaEditor.KeyDispatch do
       |> sync_command_completion_overlay(old_mode, new_mode)
       |> WhichKeyWorkflow.sync_mode_prefix(mode_state, new_mode_state)
 
-    after_commands = execute_pending_commands(base_state, commands, old_mode, executed?)
+    after_commands = execute_pending_commands(base_state, commands, old_mode, executed?, source)
 
     # Clean up mode_state if we've transitioned back to Normal.
     # Skip if a command changed the mode (e.g. substitute confirm, search).
@@ -171,6 +272,123 @@ defmodule MingaEditor.KeyDispatch do
       }
     else
       result
+    end
+  end
+
+  # Preserve the recording decision made in the replay frame, even when the
+  # command commits after the replay stack has unwound.
+  @spec record_key(EditorState.t(), key_transition(), [Mode.command()], boolean(), recording()) ::
+          EditorState.t()
+  defp record_key(state, _transition, _commands, _executed?, {false, _}), do: state
+
+  defp record_key(
+         state,
+         {old, _, new, mode_state, key},
+         commands,
+         executed?,
+         {true, record_macro?}
+       ) do
+    state = record_admitted_change(state, old, {new, mode_state}, commands, key, executed?)
+
+    if record_macro?, do: MacroReplay.maybe_record_key(state, key, commands), else: state
+  end
+
+  @spec dispatch_parser_operator(
+          EditorState.t(),
+          Mode.command(),
+          key_transition(),
+          recording(),
+          key_source()
+        ) :: EditorState.t()
+  defp dispatch_parser_operator(state, command, transition, recording, source) do
+    pending = Editing.mode_state(state)
+    ref = make_ref()
+
+    settle = fn
+      state, :resume ->
+        finish_vim_key(state, transition, [command], true, recording, source)
+
+      state, :abort ->
+        # A focus handoff may already have installed another pane's mode.
+        if CoreEditing.mode(state) == :operator_pending and Editing.mode_state(state) == pending,
+          do: cancel_parser_operator(state, transition, recording, source),
+          else: state
+    end
+
+    core = &admit_parser_core(&1, command, ref, settle)
+    entry_key = Ordered.waiting_for(state)
+
+    state =
+      Advice.wrap_at_completion(
+        command_name(command),
+        core,
+        &settle_after_advice(&1, &2, entry_key)
+      ).(state)
+
+    if Ordered.command_waiting?(state, ref), do: state, else: settle.(state, :abort)
+  end
+
+  @spec admit_parser_core(EditorState.t(), Mode.command(), reference(), (EditorState.t(),
+                                                                         Ordered.outcome() ->
+                                                                           EditorState.t())) ::
+          EditorState.t()
+  defp admit_parser_core(state, command, ref, settle) do
+    if MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command) do
+      case Ordered.observe_command(state, &execute_admitted_command(&1, command)) do
+        {:pending, state} -> state |> Ordered.claim_command(ref) |> Ordered.on_settle(settle)
+        {:resume, state} -> settle.(state, :resume)
+        {_rejected, state} -> settle.(state, :abort)
+      end
+    else
+      settle.(state, :abort)
+    end
+  end
+
+  @spec cancel_parser_operator(EditorState.t(), key_transition(), recording(), key_source()) ::
+          EditorState.t()
+  defp cancel_parser_operator(
+         state,
+         {old, old_state, _, _, key},
+         {record_change?, record_macro?},
+         source
+       ) do
+    cancelled = {old, old_state, :normal, Mode.initial_state(), key}
+
+    state =
+      if record_change? and record_macro?,
+        do: MacroReplay.record_cancel_pending(state),
+        else: state
+
+    state
+    |> Editing.reset_active_register()
+    |> abort_operator_replay()
+    |> finish_vim_key(cancelled, [], true, {record_change?, false}, source)
+  end
+
+  @spec run_commands(EditorState.t(), [Mode.command()], key_source(), (EditorState.t(),
+                                                                       Ordered.outcome() ->
+                                                                         EditorState.t())) ::
+          EditorState.t()
+  defp run_commands(state, [], _source, finish), do: finish.(state, :resume)
+
+  defp run_commands(state, [command | rest], source, finish) do
+    # :normal already owns its addressed buffer. Only fallback input needs a
+    # frontend keyboard owner to admit editor commands.
+    state =
+      if source == :synthetic or
+           MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command),
+         do: dispatch_command(state, command),
+         else: state
+
+    case Ordered.waiting_for(state) do
+      {:parser, _} ->
+        Ordered.on_settle(state, fn
+          state, :resume -> run_commands(state, rest, source, finish)
+          state, :abort -> finish.(state, :abort)
+        end)
+
+      _other ->
+        run_commands(state, rest, source, finish)
     end
   end
 
@@ -217,20 +435,21 @@ defmodule MingaEditor.KeyDispatch do
     ChangeTracking.maybe_record_change(state, old_mode, new_mode, commands, key)
   end
 
-  @spec execute_pending_commands(EditorState.t(), [Mode.command()], Mode.mode(), boolean()) ::
-          EditorState.t()
-  defp execute_pending_commands(state, _commands, _old_mode, true), do: state
+  @spec execute_pending_commands(
+          EditorState.t(),
+          [Mode.command()],
+          Mode.mode(),
+          boolean(),
+          key_source()
+        ) :: EditorState.t()
+  defp execute_pending_commands(state, _commands, _old_mode, true, _source), do: state
 
-  defp execute_pending_commands(state, commands, old_mode, false) do
+  defp execute_pending_commands(state, commands, old_mode, false, source) do
     motion_origin = replay_motion_origin(state, old_mode, commands)
 
-    commands
-    |> Enum.reduce(state, fn cmd, acc ->
-      if MingaEditor.FocusOwner.admits_buffer_edit_command?(acc, cmd),
-        do: dispatch_command(acc, cmd),
-        else: acc
+    run_commands(state, commands, source, fn state, _outcome ->
+      abort_stationary_motion(state, motion_origin)
     end)
-    |> abort_stationary_motion(motion_origin)
   end
 
   @doc """
@@ -239,8 +458,31 @@ defmodule MingaEditor.KeyDispatch do
   @spec dispatch_command(EditorState.t(), Mode.command()) :: EditorState.t()
   def dispatch_command(state, cmd) do
     cmd_name = command_name(cmd)
+    entry_key = Ordered.waiting_for(state)
 
-    Config.wrap_with_advice(cmd_name, &execute_admitted_command(&1, cmd)).(state)
+    Advice.wrap_at_completion(
+      cmd_name,
+      &execute_admitted_command(&1, cmd),
+      &settle_after_advice(&1, &2, entry_key)
+    ).(state)
+  end
+
+  @spec settle_after_advice(
+          EditorState.t(),
+          (EditorState.t() -> EditorState.t()),
+          Ordered.wait_key() | nil
+        ) :: EditorState.t()
+  defp settle_after_advice(state, after_advice, entry_key) do
+    case Ordered.waiting_for(state) do
+      {:parser, _} = key when key != entry_key ->
+        Ordered.after_replay(state, fn
+          state, :resume -> after_advice.(state)
+          state, :abort -> state
+        end)
+
+      _not_suspended ->
+        after_advice.(state)
+    end
   end
 
   @doc "Executes a deferred semantic command whose input owner already admitted and advised it."
@@ -296,7 +538,7 @@ defmodule MingaEditor.KeyDispatch do
           Mode.state(),
           EditorState.t(),
           ChangeRecorder.key()
-        ) :: {Mode.mode(), [Mode.command()], Mode.state(), EditorState.t(), boolean()}
+        ) :: admission()
   defp admit_key_command(
          new_mode,
          [{name, _count} = command],
@@ -339,6 +581,9 @@ defmodule MingaEditor.KeyDispatch do
           end
 
         {:normal, [], Mode.initial_state(), state, false}
+
+      {prepared, state} when parser_operator(prepared) ->
+        {:parser_operator, prepared, state}
 
       {{_, {:char_search, _, _, _, _}} = prepared, state} ->
         admit_committed_operator(new_mode, prepared, mode_state, state)

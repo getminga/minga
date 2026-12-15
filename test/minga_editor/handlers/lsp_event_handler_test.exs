@@ -2824,7 +2824,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     test "a current response is accepted from the capable server behind a linter" do
       {state, buffer} = selection_state("hello world\n")
       [provider] = Minga.LSP.SyncServer.clients_for_buffer(buffer)
-      linter = start_capabilities_only_client(%{"hoverProvider" => true})
+      linter = start_unresponsive_lsp_client(%{"hoverProvider" => true})
       Minga.LSP.SyncServer.put_clients(buffer, [linter, provider])
       state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
@@ -2836,7 +2836,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     test "a server without selectionRange support leaves smart selection to the syntax tree" do
       state = file_buffer_state("hello\n")
       buffer = state.workspace.buffers.active
-      register_lsp_client(buffer, start_capabilities_only_client(%{"hoverProvider" => true}))
+      register_lsp_client(buffer, start_unresponsive_lsp_client(%{"hoverProvider" => true}))
 
       state = MingaEditor.LspActions.selection_expand(state)
 
@@ -2907,23 +2907,25 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     state
   end
 
-  # A language server that only reports its capabilities, such as a linter.
-  defp start_capabilities_only_client(capabilities) do
-    start_supervised!(
-      {Task, fn -> capabilities_only_loop(capabilities) end},
-      id: {:capabilities_only_client, make_ref()}
-    )
-  end
+  defp start_unresponsive_lsp_client(capabilities) do
+    parent = self()
 
-  defp capabilities_only_loop(capabilities) do
-    receive do
-      {:"$gen_call", from, :capabilities} ->
-        GenServer.reply(from, capabilities)
-        capabilities_only_loop(capabilities)
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(capabilities, :utf16)
+           send(parent, {:lsp_client_ready, self()})
 
-      _other ->
-        capabilities_only_loop(capabilities)
-    end
+           receive do
+             :finish -> :ok
+           end
+         end},
+        id: {:unresponsive_lsp_client, make_ref()}
+      )
+
+    assert_receive {:lsp_client_ready, ^client}
+    client
   end
 
   describe "formatting response" do
@@ -3739,7 +3741,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       start_supervised!(
         {Task,
          fn ->
-           Minga.LSP.Client.Metadata.publish(%{}, encoding)
+           Minga.LSP.Client.Metadata.publish(%{"selectionRangeProvider" => true}, encoding)
            send(parent, {:lsp_client_ready, self()})
            fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
          end},

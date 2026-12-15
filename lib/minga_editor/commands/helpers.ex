@@ -21,7 +21,8 @@ defmodule MingaEditor.Commands.Helpers do
   alias MingaEditor.State.Registers
   alias MingaEditor.FoldMap
   alias Minga.Mode.State, as: ModeState
-  alias Minga.Parser.Manager, as: ParserManager
+  alias MingaEditor.Input.ParserQuery
+  alias MingaEditor.Input.Ordered
 
   require Minga.Editing.Motion.Word, as: Word
 
@@ -366,80 +367,31 @@ defmodule MingaEditor.Commands.Helpers do
   end
 
   @doc "Resolves a motion atom to a new position in the buffer."
-  @spec resolve_motion(Buffer.document(), CoreEditing.Motion.position(), atom(), pid()) ::
-          CoreEditing.Motion.position()
-  def resolve_motion(buf, cursor, :word_forward, _buffer_id),
-    do: CoreEditing.word_forward(buf, cursor)
+  @spec resolve_motion(Buffer.document(), Buffer.position(), atom()) :: Buffer.position()
+  def resolve_motion(buf, cursor, :word_forward), do: CoreEditing.word_forward(buf, cursor)
+  def resolve_motion(buf, cursor, :word_backward), do: CoreEditing.word_backward(buf, cursor)
+  def resolve_motion(buf, cursor, :word_end), do: CoreEditing.word_end(buf, cursor)
+  def resolve_motion(buf, cursor, :line_start), do: CoreEditing.line_start(buf, cursor)
+  def resolve_motion(buf, cursor, :line_end), do: CoreEditing.line_end(buf, cursor)
+  def resolve_motion(buf, _cursor, :document_start), do: CoreEditing.document_start(buf)
+  def resolve_motion(buf, _cursor, :document_end), do: CoreEditing.document_end(buf)
+  def resolve_motion(buf, cursor, :first_non_blank), do: CoreEditing.first_non_blank(buf, cursor)
 
-  def resolve_motion(buf, cursor, :word_backward, _buffer_id),
-    do: CoreEditing.word_backward(buf, cursor)
-
-  def resolve_motion(buf, cursor, :word_end, _buffer_id), do: CoreEditing.word_end(buf, cursor)
-
-  def resolve_motion(buf, cursor, :line_start, _buffer_id),
-    do: CoreEditing.line_start(buf, cursor)
-
-  def resolve_motion(buf, cursor, :line_end, _buffer_id), do: CoreEditing.line_end(buf, cursor)
-
-  def resolve_motion(buf, _cursor, :document_start, _buffer_id),
-    do: CoreEditing.document_start(buf)
-
-  def resolve_motion(buf, _cursor, :document_end, _buffer_id), do: CoreEditing.document_end(buf)
-
-  def resolve_motion(buf, cursor, :first_non_blank, _buffer_id),
-    do: CoreEditing.first_non_blank(buf, cursor)
-
-  def resolve_motion(_buf, cursor, :half_page_down, _buffer_id), do: cursor
-  def resolve_motion(_buf, cursor, :half_page_up, _buffer_id), do: cursor
-  def resolve_motion(_buf, cursor, :page_down, _buffer_id), do: cursor
-  def resolve_motion(_buf, cursor, :page_up, _buffer_id), do: cursor
-
-  def resolve_motion(buf, cursor, :word_forward_big, _buffer_id),
+  def resolve_motion(buf, cursor, :word_forward_big),
     do: CoreEditing.word_forward_big(buf, cursor)
 
-  def resolve_motion(buf, cursor, :word_backward_big, _buffer_id),
+  def resolve_motion(buf, cursor, :word_backward_big),
     do: CoreEditing.word_backward_big(buf, cursor)
 
-  def resolve_motion(buf, cursor, :word_end_big, _buffer_id),
-    do: CoreEditing.word_end_big(buf, cursor)
+  def resolve_motion(buf, cursor, :word_end_big), do: CoreEditing.word_end_big(buf, cursor)
 
-  def resolve_motion(buf, cursor, :paragraph_forward, _buffer_id),
+  def resolve_motion(buf, cursor, :paragraph_forward),
     do: CoreEditing.paragraph_forward(buf, cursor)
 
-  def resolve_motion(buf, cursor, :paragraph_backward, _buffer_id),
+  def resolve_motion(buf, cursor, :paragraph_backward),
     do: CoreEditing.paragraph_backward(buf, cursor)
 
-  def resolve_motion(_buf, cursor, :match_bracket, buffer_pid) do
-    case request_match_item(buffer_pid, cursor) do
-      nil -> cursor
-      match -> match
-    end
-  end
-
-  def resolve_motion(_buf, cursor, _unknown, _buffer_id), do: cursor
-
-  @doc "Resolves a motion target, preserving no-match results for tree-sitter motions."
-  @spec resolve_motion_target(Buffer.document(), CoreEditing.Motion.position(), atom(), pid()) ::
-          CoreEditing.Motion.position() | nil
-  def resolve_motion_target(_buf, cursor, :match_bracket, buffer_pid),
-    do: request_match_item(buffer_pid, cursor)
-
-  def resolve_motion_target(buf, cursor, motion, buffer_pid),
-    do: resolve_motion(buf, cursor, motion, buffer_pid)
-
-  @doc "Resolves a motion target through the configured parser manager."
-  @spec resolve_motion_target(
-          Buffer.document(),
-          CoreEditing.Motion.position(),
-          atom(),
-          pid(),
-          GenServer.server()
-        ) :: CoreEditing.Motion.position() | nil
-  def resolve_motion_target(_buf, cursor, :match_bracket, buffer_pid, parser_manager),
-    do: request_match_item(buffer_pid, cursor, parser_manager)
-
-  def resolve_motion_target(buf, cursor, motion, buffer_pid, _parser_manager),
-    do: resolve_motion(buf, cursor, motion, buffer_pid)
+  def resolve_motion(_buf, cursor, _unknown), do: cursor
 
   @doc "Applies a counted find-char or repeat motion, reporting a missed search."
   @spec apply_find_char(
@@ -561,27 +513,14 @@ defmodule MingaEditor.Commands.Helpers do
     committed_operator_state(buf, state, motion, action)
   end
 
+  def apply_operator_motion(buf, state, :match_bracket, action),
+    do: apply_match_operator(buf, state, 1, action)
+
   def apply_operator_motion(buf, state, motion, action) do
     gb = Buffer.snapshot(buf)
     cursor = Document.cursor(gb)
-
-    case resolve_motion_target(gb, cursor, motion, buf, state.parser.parser_manager) do
-      nil ->
-        state
-
-      target ->
-        {first, last} = sort_positions(cursor, target)
-
-        apply_operator_range(
-          buf,
-          gb,
-          state,
-          first,
-          operator_target(gb, motion, last),
-          action,
-          false
-        )
-    end
+    {first, last} = sort_positions(cursor, resolve_motion(gb, cursor, motion))
+    apply_operator_range(buf, gb, state, first, last, action, false)
   end
 
   @doc "Applies a counted operator over one range."
@@ -592,6 +531,12 @@ defmodule MingaEditor.Commands.Helpers do
           pos_integer(),
           operator_action()
         ) :: state()
+  def apply_operator_motion_counted(buf, state, :match_bracket, _count, :yank),
+    do: apply_match_operator(buf, state, 1, :yank)
+
+  def apply_operator_motion_counted(buf, state, :match_bracket, count, action) when count > 1,
+    do: apply_match_operator(buf, state, count, action)
+
   def apply_operator_motion_counted(buf, state, :line_end, count, action) when count > 1 do
     gb = Buffer.snapshot(buf)
     cursor = Document.cursor(gb)
@@ -802,14 +747,85 @@ defmodule MingaEditor.Commands.Helpers do
     col <= first_non_blank_col or Enum.all?(String.to_charlist(prefix), &(&1 in [?\s, ?\t]))
   end
 
-  @spec operator_target(Buffer.document(), atom(), CoreEditing.Motion.position()) ::
-          CoreEditing.Motion.position()
-  defp operator_target(buf, :match_bracket, {line, col}) do
-    line_text = Document.line_at(buf, line) || ""
-    {line, match_item_operator_col(line_text, col)}
+  @typep matched_range :: {Buffer.position(), Buffer.position()}
+  @typep apply_match_range :: (state(), matched_range() -> {Ordered.outcome(), state()})
+
+  @spec apply_match_operator(pid(), state(), pos_integer(), operator_action()) :: state()
+  defp apply_match_operator(buf, state, count, action) do
+    origin = ParserQuery.origin(state, buf)
+
+    query_match_ranges(state, origin, count, fn state, {first, last} ->
+      apply_parser_object(state, origin, {:charwise, first, last}, action)
+    end)
   end
 
-  defp operator_target(_buf, _motion, target), do: target
+  @doc "Looks up one match on the source tree without moving the original caret."
+  @spec query_match_range(state(), ParserQuery.origin(), apply_match_range()) :: state()
+  def query_match_range(state, origin, apply), do: query_match_ranges(state, origin, 1, apply)
+
+  @spec query_match_ranges(state(), ParserQuery.origin(), pos_integer(), apply_match_range()) ::
+          state()
+  defp query_match_ranges(state, %{marker: {_, _, cursor}} = origin, count, apply) do
+    {_, state} = collect_matches(state, origin, cursor, count, nil, apply)
+    state
+  end
+
+  @spec collect_matches(
+          state(),
+          ParserQuery.origin(),
+          Buffer.position(),
+          pos_integer(),
+          matched_range() | nil,
+          apply_match_range()
+        ) :: {Ordered.outcome(), state()}
+  defp collect_matches(state, origin, cursor, count, seen, apply) do
+    ParserQuery.step(state, origin, {:match_item, cursor}, fn
+      state, {:ok, {_, _} = target} ->
+        if covered_match?(target, seen) do
+          {:abort, reset_active_register(state)}
+        else
+          collect_match(state, origin, sort_positions(cursor, target), count, seen, apply)
+        end
+
+      state, _miss ->
+        {:abort, reset_active_register(state)}
+    end)
+  end
+
+  @spec covered_match?(Buffer.position(), matched_range() | nil) :: boolean()
+  defp covered_match?(_target, nil), do: false
+  defp covered_match?(target, {first, last}), do: first <= target and target <= last
+
+  @spec collect_match(
+          state(),
+          ParserQuery.origin(),
+          matched_range(),
+          pos_integer(),
+          matched_range() | nil,
+          apply_match_range()
+        ) :: {Ordered.outcome(), state()}
+  defp collect_match(state, origin, {first, {row, col}}, count, seen, apply) do
+    line = List.first(Buffer.lines(origin.buffer, row, 1), "")
+    last_col = match_item_operator_col(line, col)
+    last = {row, last_col}
+    range = extend_match_range(seen, first, last)
+
+    if count == 1 do
+      apply.(state, range)
+    else
+      # The next repetition starts at the first byte that would survive the
+      # preceding deletion. Keep that byte in the original parser snapshot.
+      next = {row, Minga.Buffer.Position.after_character_at(line, last_col)}
+      collect_matches(state, origin, next, count - 1, range, apply)
+    end
+  end
+
+  @spec extend_match_range(matched_range() | nil, Buffer.position(), Buffer.position()) ::
+          matched_range()
+  defp extend_match_range(nil, first, last), do: {first, last}
+
+  defp extend_match_range({start, finish}, first, last),
+    do: {min(start, first), max(finish, last)}
 
   @spec match_item_operator_col(String.t(), non_neg_integer()) :: non_neg_integer()
   defp match_item_operator_col(line_text, col) when col >= byte_size(line_text), do: col
@@ -868,7 +884,7 @@ defmodule MingaEditor.Commands.Helpers do
     {doc, version} = Buffer.snapshot_with_version(buf)
     cursor = Document.cursor(doc)
 
-    case compute_text_object_range(doc, cursor, modifier, spec, buf, state.parser.parser_manager) do
+    case compute_text_object_range(doc, cursor, modifier, spec, buf) do
       nil ->
         {:error, state}
 
@@ -876,6 +892,61 @@ defmodule MingaEditor.Commands.Helpers do
         object = resolved_text_object(spec, first, last)
         receipt = Buffer.apply_text_object_at_version(buf, version, action, object)
         publish_text_object(buf, state, receipt, action)
+    end
+  end
+
+  @typep apply_object :: (state(), CoreEditing.TextObject.range() -> {Ordered.outcome(), state()})
+
+  @doc "Acquires a structural text object without blocking the Editor."
+  @spec query_text_object(state(), ParserQuery.origin(), :inner | :around, atom(), apply_object()) ::
+          state()
+  def query_text_object(state, %{marker: {_, _, cursor}} = origin, modifier, type, apply) do
+    suffix = if modifier == :inner, do: ".inside", else: ".around"
+
+    ParserQuery.ask(state, origin, {:textobject, cursor, Atom.to_string(type) <> suffix}, fn
+      state, {:ok, tree_data} ->
+        range =
+          if modifier == :inner,
+            do: CoreEditing.select_structural_inner(tree_data),
+            else: CoreEditing.select_structural_around(tree_data)
+
+        apply.(state, range)
+
+      state, {:error, _} ->
+        apply.(state, nil)
+    end)
+  end
+
+  @doc "Resolves and applies one structural operator at the source caret and sequence."
+  @spec apply_structural_object(state(), pid(), :inner | :around, atom(), text_object_action()) ::
+          state()
+  def apply_structural_object(state, buffer, modifier, type, action) do
+    origin = ParserQuery.origin(state, buffer)
+
+    query_text_object(state, origin, modifier, type, fn
+      state, {first, last} ->
+        apply_parser_object(state, origin, {:charwise, first, last}, action)
+
+      state, nil ->
+        {:abort, reset_active_register(state)}
+    end)
+  end
+
+  @spec apply_parser_object(
+          state(),
+          ParserQuery.origin(),
+          Buffer.Process.resolved_object(),
+          text_object_action()
+        ) :: {MingaEditor.Input.Ordered.outcome(), state()}
+  defp apply_parser_object(state, %{buffer: buf, marker: marker}, object, action) do
+    case publish_text_object(
+           buf,
+           state,
+           Buffer.apply_text_object_at_marker(buf, marker, action, object),
+           action
+         ) do
+      {:ok, state} -> {:resume, state}
+      {:error, state} -> {:abort, reset_active_register(state)}
     end
   end
 
@@ -920,82 +991,47 @@ defmodule MingaEditor.Commands.Helpers do
           CoreEditing.TextObject.position(),
           atom(),
           term(),
-          pid(),
-          GenServer.server()
+          pid()
         ) :: CoreEditing.TextObject.range()
-  def compute_text_object_range(
-        buf,
-        pos,
-        modifier,
-        spec,
-        buffer_pid,
-        parser_manager \\ ParserManager
-      )
 
-  def compute_text_object_range(buf, pos, :inner, :word, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :inner, :word, _buffer_pid),
     do: CoreEditing.select_inner_word(buf, pos)
 
-  def compute_text_object_range(buf, pos, :around, :word, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :around, :word, _buffer_pid),
     do: CoreEditing.select_around_word(buf, pos)
 
-  def compute_text_object_range(buf, pos, :inner, {:quote, q}, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :inner, {:quote, q}, _buffer_pid),
     do: CoreEditing.select_inner_quotes(buf, pos, q)
 
-  def compute_text_object_range(buf, pos, :around, {:quote, q}, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :around, {:quote, q}, _buffer_pid),
     do: CoreEditing.select_around_quotes(buf, pos, q)
 
-  def compute_text_object_range(buf, pos, :inner, {:paren, open, close}, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :inner, {:paren, open, close}, _buffer_pid),
     do: CoreEditing.select_inner_parens(buf, pos, open, close)
 
-  def compute_text_object_range(buf, pos, :around, {:paren, open, close}, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :around, {:paren, open, close}, _buffer_pid),
     do: CoreEditing.select_around_parens(buf, pos, open, close)
 
-  def compute_text_object_range(buf, pos, :inner, :paragraph, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :inner, :paragraph, _buffer_pid),
     do: CoreEditing.select_inner_paragraph(buf, pos)
 
-  def compute_text_object_range(buf, pos, :around, :paragraph, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :around, :paragraph, _buffer_pid),
     do: CoreEditing.select_around_paragraph(buf, pos)
 
-  def compute_text_object_range(buf, pos, :inner, :sentence, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :inner, :sentence, _buffer_pid),
     do: CoreEditing.select_inner_sentence(buf, pos)
 
-  def compute_text_object_range(buf, pos, :around, :sentence, _buffer_pid, _manager),
+  def compute_text_object_range(buf, pos, :around, :sentence, _buffer_pid),
     do: CoreEditing.select_around_sentence(buf, pos)
 
-  def compute_text_object_range(
-        _buf,
-        {line, col},
-        :inner,
-        {:structural, type},
-        buffer_pid,
-        parser_manager
-      ) do
-    capture = Atom.to_string(type) <> ".inside"
-    tree_data = request_textobject(buffer_pid, line, col, capture, parser_manager)
-    CoreEditing.select_structural_inner(tree_data)
-  end
-
-  def compute_text_object_range(
-        _buf,
-        {line, col},
-        :around,
-        {:structural, type},
-        buffer_pid,
-        parser_manager
-      ) do
-    capture = Atom.to_string(type) <> ".around"
-    tree_data = request_textobject(buffer_pid, line, col, capture, parser_manager)
-    CoreEditing.select_structural_around(tree_data)
-  end
-
-  def compute_text_object_range(_buf, _pos, modifier, :minga_change, buffer_pid, _manager) do
+  def compute_text_object_range(_buf, _pos, modifier, :minga_change, buffer_pid) do
     case Buffer.review_text_object(buffer_pid, modifier, :range) do
       {:range, first, last} -> {first, last}
       :empty -> nil
     end
   end
 
-  def compute_text_object_range(_buf, _pos, _modifier, _spec, _buffer_pid, _manager), do: nil
+  def compute_text_object_range(_buf, _pos, _modifier, _spec, _buffer_pid), do: nil
 
   @doc """
   Moves the buffer cursor by `delta` visible lines, clamping to the first and last line.
@@ -1047,30 +1083,4 @@ defmodule MingaEditor.Commands.Helpers do
         name
     end
   end
-
-  # Queries the tree-sitter parser for a textobject range, returning the raw
-  # 4-tuple or nil. Gracefully returns nil when the parser is not running.
-  @spec request_textobject(
-          pid(),
-          non_neg_integer(),
-          non_neg_integer(),
-          String.t(),
-          GenServer.server()
-        ) :: CoreEditing.TextObject.tree_range()
-  defp request_textobject(buffer_pid, row, col, capture_name, parser_manager) do
-    ParserManager.request_textobject(buffer_pid, row, col, capture_name, parser_manager)
-  catch
-    :exit, _ -> nil
-  end
-
-  @spec request_match_item(pid(), CoreEditing.Motion.position(), GenServer.server()) ::
-          CoreEditing.Motion.position() | nil
-  defp request_match_item(buffer_pid, {line, col}, parser_manager) do
-    ParserManager.request_match_item(buffer_pid, line, col, parser_manager)
-  end
-
-  @spec request_match_item(pid(), CoreEditing.Motion.position()) ::
-          CoreEditing.Motion.position() | nil
-  defp request_match_item(buffer_pid, position),
-    do: request_match_item(buffer_pid, position, ParserManager)
 end

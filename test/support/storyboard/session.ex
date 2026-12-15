@@ -2250,6 +2250,7 @@ defmodule Minga.Test.Storyboard.Session do
         await_picker_load!(ctx, state)
         mark = transcript_mark(state)
         state = press_step(session, state, key_step)
+        state = await_parser_command!(ctx, state)
         state = if action_pending?(ctx), do: await_action!(ctx), else: state
         await_sent_messages!(ctx, state, mark)
       end)
@@ -3151,6 +3152,29 @@ defmodule Minga.Test.Storyboard.Session do
     # The receipt says the renderer handed the frame over; reading the port orders this after the port applied it.
     if settled, do: Minga.Test.HeadlessPort.ready?(port)
     settled
+  end
+
+  @spec await_parser_command!(EditorCase.editor_ctx(), MingaEditor.State.t()) ::
+          MingaEditor.State.t()
+  defp await_parser_command!(ctx, state) do
+    case MingaEditor.Input.Ordered.waiting_for(state) do
+      {:parser, _ref} ->
+        HandledObserver.await_any(
+          [ctx.editor],
+          fn ->
+            case MingaEditor.Input.Ordered.waiting_for(EditorCase.editor_state(ctx)) do
+              {:parser, _} -> false
+              _settled -> true
+            end
+          end,
+          message: "the parser-backed editor command did not settle"
+        )
+
+        EditorCase.editor_state(ctx)
+
+      _other ->
+        state
+    end
   end
 
   # An async picker (project search, find file) opens while it loads and fills in when its fetch lands.

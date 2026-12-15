@@ -28,6 +28,7 @@ defmodule MingaEditor.LspActions do
   alias Minga.Buffer.Cursor
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.TextSnapshot
+  alias Minga.LSP.Client.Metadata
   alias Minga.Core.Plural
   alias MingaEditor.Shell.Traditional.Notice
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
@@ -46,6 +47,7 @@ defmodule MingaEditor.LspActions do
   alias MingaEditor.State.Operation
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.SyntaxSelection
+  alias MingaEditor.Input.ParserQuery
   alias MingaEditor.VimState
   alias Minga.Log
   alias Minga.LSP.BufferEdit
@@ -605,55 +607,48 @@ defmodule MingaEditor.LspActions do
 
     case selection_range_client(buf) do
       nil -> NoticeWorkflow.publish(state, "No language server")
-      client -> request_selection_range(state, buf, client)
+      {client, encoding} -> request_selection_range(state, buf, client, encoding)
     end
   end
 
-  @spec request_selection_range(state(), pid(), pid()) :: state()
-  defp request_selection_range(state, buf, client) do
-    with %CursorContext{file_path: path} = context when is_binary(path) <-
-           Buffer.cursor_context(buf),
-         {:ok, encoding} <- Client.ready_encoding(client) do
-      cursor = CursorContext.position(context)
+  @spec request_selection_range(state(), pid(), pid(), PositionEncoding.encoding()) :: state()
+  defp request_selection_range(state, buf, client, encoding) do
+    case Buffer.cursor_context(buf) do
+      %CursorContext{file_path: path} = context when is_binary(path) ->
+        cursor = CursorContext.position(context)
 
-      params = %{
-        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
-        "positions" => [PositionEncoding.to_lsp(cursor, context.line_text, encoding)]
-      }
+        params = %{
+          "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
+          "positions" => [PositionEncoding.to_lsp(cursor, context.line_text, encoding)]
+        }
 
-      case SyncServer.request_document(
-             buf,
-             client,
-             CursorContext.identity(context),
-             "textDocument/selectionRange",
-             params
-           ) do
-        {:ok, ref, document} ->
-          origin = %{
-            document: document,
-            source: selection_source(state),
-            mode: Minga.Editing.mode(state),
-            visual: visual_selection(state),
-            cursor: cursor
-          }
+        case SyncServer.request_document(
+               buf,
+               client,
+               CursorContext.identity(context),
+               "textDocument/selectionRange",
+               params
+             ) do
+          {:ok, ref, document} ->
+            origin = %{
+              document: document,
+              source: selection_source(state),
+              mode: Minga.Editing.mode(state),
+              visual: visual_selection(state),
+              cursor: cursor
+            }
 
-          %{state | lsp: LSPState.track_selection_request(state.lsp, ref, origin)}
+            %{state | lsp: LSPState.track_selection_request(state.lsp, ref, origin)}
 
-        {:error, _reason} ->
-          NoticeWorkflow.publish(
-            state,
-            "Selection range request rejected because the document changed"
-          )
-      end
-    else
+          {:error, _reason} ->
+            NoticeWorkflow.publish(
+              state,
+              "Selection range request rejected because the document changed"
+            )
+        end
+
       %CursorContext{file_path: nil} ->
         NoticeWorkflow.publish(state, "Buffer has no file path")
-
-      {:error, :client_not_ready} ->
-        NoticeWorkflow.publish(state, "Language server is not ready")
-
-      {:error, :client_unavailable} ->
-        NoticeWorkflow.publish(state, "Language server is unavailable")
     end
   end
 
@@ -791,17 +786,15 @@ defmodule MingaEditor.LspActions do
   end
 
   defp shrink_selection(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
-    with nil <- selection_range_client(buf),
-         context = Buffer.cursor_context(buf),
-         %{} = child <-
-           SyntaxSelection.first_child(
-             buf,
-             CursorContext.position(context),
-             state.parser.parser_manager
-           ) do
-      apply_selection_range(state, child, CursorContext.identity(context))
+    if selection_range_client(buf) do
+      NoticeWorkflow.publish(state, "No selection ranges to shrink")
     else
-      _no_step -> NoticeWorkflow.publish(state, "No selection ranges to shrink")
+      origin = ParserQuery.file_origin(state, buf)
+
+      SyntaxSelection.first_child(state, origin, fn
+        state, {:ok, %{} = child} -> apply_syntax_range(state, origin, child)
+        state, _miss -> {:abort, NoticeWorkflow.publish(state, "No selection ranges to shrink")}
+      end)
     end
   end
 
@@ -815,7 +808,7 @@ defmodule MingaEditor.LspActions do
   defp start_selection_chain(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
     case selection_range_client(buf) do
       nil -> start_syntax_selection(state, buf)
-      client -> request_selection_range(state, buf, client)
+      {client, encoding} -> request_selection_range(state, buf, client, encoding)
     end
   end
 
@@ -823,15 +816,30 @@ defmodule MingaEditor.LspActions do
 
   @spec start_syntax_selection(state(), pid()) :: state()
   defp start_syntax_selection(state, buf) do
-    context = Buffer.cursor_context(buf)
-    selection = current_selection(state, CursorContext.position(context))
+    %{marker: {_, _, cursor}} = origin = ParserQuery.file_origin(state, buf)
 
-    case SyntaxSelection.ranges(buf, selection, state.parser.parser_manager) do
-      [] ->
-        NoticeWorkflow.publish(state, "No larger syntax node to select")
+    SyntaxSelection.ranges(state, origin, current_selection(state, cursor), fn
+      state, {:ok, [first | _] = ranges} ->
+        case apply_syntax_range(state, origin, first) do
+          {:resume, state} -> {:resume, put_selection_chain(state, ranges, origin.snapshot)}
+          {:abort, _} = aborted -> aborted
+        end
 
-      [_ | _] = ranges ->
-        install_selection_chain(state, ranges, CursorContext.identity(context))
+      state, _miss ->
+        {:abort, NoticeWorkflow.publish(state, "No larger syntax node to select")}
+    end)
+  end
+
+  @spec apply_syntax_range(state(), ParserQuery.file_origin(), SyntaxSelection.range()) ::
+          {Ordered.outcome(), state()}
+  defp apply_syntax_range(
+         state,
+         %{buffer: buffer, marker: {_, _, cursor}, snapshot: snapshot},
+         range
+       ) do
+    case Buffer.move_to_if_snapshot(buffer, snapshot, {range.end_line, range.end_col}, cursor) do
+      {:ok, _position} -> {:resume, enter_range_visual(state, range)}
+      {:error, _reason} -> {:abort, state}
     end
   end
 
@@ -846,11 +854,14 @@ defmodule MingaEditor.LspActions do
 
   # The first language server on the buffer that answers selectionRange.
   # Linters and other servers without it do not count.
-  @spec selection_range_client(pid()) :: pid() | nil
+  @spec selection_range_client(pid()) :: {pid(), PositionEncoding.encoding()} | nil
   defp selection_range_client(buf) do
-    buf
-    |> SyncServer.clients_for_buffer()
-    |> Enum.find(&supports_capability?(&1, "selectionRangeProvider"))
+    Enum.find_value(SyncServer.clients_for_buffer(buf), fn client ->
+      case Metadata.get(client) do
+        %Metadata{selection_range?: true, encoding: encoding} -> {client, encoding}
+        _not_capable_or_ready -> nil
+      end
+    end)
   end
 
   # The next step must still cover what is selected now; a selection grown by hand past it starts a new chain.
@@ -3216,8 +3227,14 @@ defmodule MingaEditor.LspActions do
   @spec install_selection_chain(state(), [SyntaxSelection.range()], TextSnapshot.identity()) ::
           state()
   defp install_selection_chain(state, [first | _] = ranges, snapshot) do
+    state |> put_selection_chain(ranges, snapshot) |> apply_selection_range(first)
+  end
+
+  @spec put_selection_chain(state(), [SyntaxSelection.range()], TextSnapshot.identity()) ::
+          state()
+  defp put_selection_chain(state, ranges, snapshot) do
     lsp = LSPState.set_selection_ranges(state.lsp, ranges, selection_source(state), snapshot)
-    apply_selection_range(%{state | lsp: lsp}, first)
+    %{state | lsp: lsp}
   end
 
   @spec apply_selection_range(state(), SyntaxSelection.range()) :: state()

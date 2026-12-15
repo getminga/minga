@@ -367,14 +367,7 @@ defmodule Minga.Mode.OperatorPending do
   defp execute_with_motion(%OPState{operator: operator} = state, motion) do
     count = OPState.total_count(state)
 
-    cmds =
-      if count > 1 and
-           operator in [:delete, :change, :yank] and
-           (motion == :line_end or Word.is_word_motion(motion)) do
-        [counted_motion_command(operator, motion, count)]
-      else
-        List.duplicate(motion_command(operator, motion), count)
-      end
+    cmds = motion_commands(operator, motion, count)
 
     target_mode = if operator == :change, do: :insert, else: :normal
 
@@ -382,6 +375,21 @@ defmodule Minga.Mode.OperatorPending do
     # double-multiply when processing {:execute_then_transition, ...}.
     {:execute_then_transition, cmds, target_mode, OPState.to_base_state(state)}
   end
+
+  @spec motion_commands(OPState.operator(), atom(), pos_integer()) :: [Mode.command()]
+  defp motion_commands(operator, motion, count)
+       when count > 1 and operator in [:delete, :change, :yank] and
+              (motion in [:line_end, :match_bracket] or Word.is_word_motion(motion)),
+       do: [counted_motion_command(operator, motion, count)]
+
+  defp motion_commands(operator, :match_bracket, count) when count > 1,
+    do: [motion_command(operator, {:match_bracket, count})]
+
+  defp motion_commands(:reindent, motion, count) when count > 1,
+    do: [motion_command(:reindent, {:counted_motion, motion, count})]
+
+  defp motion_commands(operator, motion, count),
+    do: List.duplicate(motion_command(operator, motion), count)
 
   @spec counted_motion_command(OPState.operator(), atom(), pos_integer()) :: Mode.command()
   defp counted_motion_command(:delete, motion, count), do: {:delete_motion_counted, motion, count}
