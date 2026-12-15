@@ -504,10 +504,9 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
     assert action_lsp_ver >= 2
     assert is_pid(caller)
-    GenServer.call(ctx.editor, :api_mode)
 
     send(
-      ctx.editor,
+      caller,
       {:lsp_response, action_ref,
        {:ok,
         [
@@ -519,24 +518,31 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
         ]}}
     )
 
-    GenServer.call(ctx.editor, :api_mode)
+    state =
+      wait_until(ctx, fn s ->
+        match?(
+          {:picker, %{picker_ui: %{picker: %{items: [%{label: "Fix it [quickfix]"}]}}}},
+          MingaEditor.Shell.Runtime.state(s.shell_runtime).modal
+        )
+      end)
 
     assert {:picker, %{picker_ui: %{picker: %{items: [%{label: "Fix it [quickfix]"}]}}}} =
-             MingaEditor.Shell.Runtime.state(editor_state(ctx).shell_runtime).modal
+             MingaEditor.Shell.Runtime.state(state.shell_runtime).modal
 
     # Selecting the action validates DocumentContext wire version via Client.context_current?/1.
     send(ctx.editor, {:minga_input, {:key_press, 13, 0}})
-    GenServer.call(ctx.editor, :api_mode)
     assert_receive {:executed_lsp_command, "test.fix"}
 
     # 2) rename after edit: Editor must apply {:lsp_document_admitted, ref, context} before workspace edit arrives.
     Call.replace_state(ctx.editor, &LspActions.rename(&1, "gamma"))
-    assert_receive {:admitted_request, "textDocument/rename", rename_ref, _caller, rename_lsp_ver}
+
+    assert_receive {:admitted_request, "textDocument/rename", rename_ref, rename_caller,
+                    rename_lsp_ver}
+
     assert rename_lsp_ver >= 2
-    GenServer.call(ctx.editor, :api_mode)
 
     send(
-      ctx.editor,
+      rename_caller,
       {:lsp_response, rename_ref,
        {:ok,
         %{
@@ -554,21 +560,20 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
         }}}
     )
 
-    GenServer.call(ctx.editor, :api_mode)
+    wait_until(ctx, fn _s -> String.starts_with?(buffer_content(ctx), "gamma ") end)
     assert String.starts_with?(buffer_content(ctx), "gamma ")
 
     # 3) selection_range after rename edit: must succeed at lsp_version >= 3 via forwarded admission.
     BufferProcess.move_to(ctx.buffer, {0, 0})
     Call.replace_state(ctx.editor, &LspActions.selection_range/1)
 
-    assert_receive {:admitted_request, "textDocument/selectionRange", sel_ref, _caller,
+    assert_receive {:admitted_request, "textDocument/selectionRange", sel_ref, sel_caller,
                     sel_lsp_ver}
 
     assert sel_lsp_ver > rename_lsp_ver
-    GenServer.call(ctx.editor, :api_mode)
 
     send(
-      ctx.editor,
+      sel_caller,
       {:lsp_response, sel_ref,
        {:ok,
         [
@@ -581,9 +586,9 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
         ]}}
     )
 
-    GenServer.call(ctx.editor, :api_mode)
-    assert Minga.Editing.mode(editor_state(ctx)) == :visual
-    assert editor_state(ctx).lsp.selection_chain != nil
+    state = wait_until(ctx, fn s -> s.lsp.selection_chain != nil end)
+    assert Minga.Editing.mode(state) == :visual
+    assert state.lsp.selection_chain != nil
   end
 
   defmodule AdmittingVersionClient do
