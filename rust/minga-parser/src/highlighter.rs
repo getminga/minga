@@ -288,6 +288,25 @@ struct CachedHighlightQuery {
     query: Rc<Query>,
     predicates: Rc<PredicateTable>,
     conceal_capture_id: Option<u32>,
+    capture_names: Vec<Vec<u8>>,
+}
+
+impl CachedHighlightQuery {
+    fn new(compiled: Query) -> Self {
+        let predicates = Rc::new(PredicateTable::from_query(&compiled));
+        let conceal_capture_id = compiled.capture_index_for_name("conceal");
+        let cap_count = compiled.capture_count();
+        let mut capture_names = Vec::with_capacity(cap_count as usize);
+        for i in 0..cap_count {
+            capture_names.push(compiled.capture_name(i).unwrap_or("").as_bytes().to_vec());
+        }
+        Self {
+            query: Rc::new(compiled),
+            predicates,
+            conceal_capture_id,
+            capture_names,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -381,8 +400,12 @@ pub struct Highlighter {
     indent_query_cache: HashMap<String, CachedSimpleQuery>,
     textobject_query_cache: HashMap<String, CachedTextobjectQuery>,
     tags_query_cache: HashMap<String, CachedTagsQuery>,
+    hl_cursor: QueryCursor,
+    inj_cursor: QueryCursor,
+    ranged_cursor: QueryCursor,
     last_highlight_span_count: usize,
     last_highlight_conceal_count: usize,
+    last_fold_count: usize,
     pub budget: Budget,
     pub nested_layer_limit: usize,
     pub work: Work,
@@ -426,8 +449,12 @@ impl Highlighter {
             indent_query_cache: HashMap::new(),
             textobject_query_cache: HashMap::new(),
             tags_query_cache: HashMap::new(),
+            hl_cursor: QueryCursor::new(),
+            inj_cursor: QueryCursor::new(),
+            ranged_cursor: QueryCursor::new(),
             last_highlight_span_count: 0,
             last_highlight_conceal_count: 0,
+            last_fold_count: 0,
             budget: Budget::new(),
             nested_layer_limit: MAX_NESTED_LAYERS,
             work: Work::default(),
@@ -545,16 +572,8 @@ impl Highlighter {
             && let Some(src) = query_loader::resolve(name, QueryType::Highlights)
             && let Ok(compiled) = Query::new(lang, &src)
         {
-            let predicates = Rc::new(PredicateTable::from_query(&compiled));
-            let conceal_capture_id = compiled.capture_index_for_name("conceal");
-            self.query_cache.insert(
-                name.to_owned(),
-                CachedHighlightQuery {
-                    query: Rc::new(compiled),
-                    predicates,
-                    conceal_capture_id,
-                },
-            );
+            self.query_cache
+                .insert(name.to_owned(), CachedHighlightQuery::new(compiled));
         }
 
         if !self.injection_query_cache.contains_key(name)
@@ -670,13 +689,7 @@ impl Highlighter {
         }
 
         let compiled = Query::new(lang, source).map_err(|_| HighlightError::QueryCompileFailed)?;
-        let predicates = Rc::new(PredicateTable::from_query(&compiled));
-        let conceal_capture_id = compiled.capture_index_for_name("conceal");
-        let entry = CachedHighlightQuery {
-            query: Rc::new(compiled),
-            predicates,
-            conceal_capture_id,
-        };
+        let entry = CachedHighlightQuery::new(compiled);
         self.query_cache.insert(name.clone(), entry.clone());
         self.query = Some(entry);
         Ok(())
@@ -963,7 +976,6 @@ impl Highlighter {
         let cached = self.query.as_ref().ok_or(HighlightError::NoQuery)?;
 
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
         self.work.count_cursor(WorkQuery::Highlights);
 
         let mut spans = Vec::with_capacity(self.last_highlight_span_count);
@@ -972,7 +984,7 @@ impl Highlighter {
         collect_outer_highlight_matches(
             &self.budget,
             &mut self.work,
-            &mut cursor,
+            &mut self.hl_cursor,
             cached,
             root,
             source,
@@ -988,18 +1000,7 @@ impl Highlighter {
         self.last_highlight_span_count = spans.len();
         self.last_highlight_conceal_count = conceals.len();
 
-        let cap_count = cached.query.capture_count();
-        let mut capture_names = Vec::with_capacity(cap_count as usize);
-        for i in 0..cap_count {
-            capture_names.push(
-                cached
-                    .query
-                    .capture_name(i)
-                    .unwrap_or("")
-                    .as_bytes()
-                    .to_vec(),
-            );
-        }
+        let capture_names = cached.capture_names.clone();
 
         Ok(HighlightResult {
             spans,
@@ -1056,7 +1057,6 @@ impl Highlighter {
         let root = tree.root_node();
 
         // Phase 1: Outer highlight.
-        let mut cursor = QueryCursor::new();
         self.work.count_cursor(WorkQuery::Highlights);
 
         let mut spans = Vec::with_capacity(self.last_highlight_span_count);
@@ -1065,7 +1065,7 @@ impl Highlighter {
         collect_outer_highlight_matches(
             &self.budget,
             &mut self.work,
-            &mut cursor,
+            &mut self.hl_cursor,
             outer_hl,
             root,
             source,
@@ -1077,18 +1077,8 @@ impl Highlighter {
             return Err(HighlightError::BudgetExceeded);
         }
 
-        let outer_cap_count = outer_hl.query.capture_count();
-        let mut name_list: Vec<Vec<u8>> = Vec::with_capacity(outer_cap_count as usize + 16);
-        for i in 0..outer_cap_count {
-            name_list.push(
-                outer_hl
-                    .query
-                    .capture_name(i)
-                    .unwrap_or("")
-                    .as_bytes()
-                    .to_vec(),
-            );
-        }
+        let mut name_list: Vec<Vec<u8>> = Vec::with_capacity(outer_hl.capture_names.len() + 16);
+        name_list.extend(outer_hl.capture_names.iter().cloned());
 
         // Phase 2: Injected layers, one depth at a time.
         let mut regions: Vec<InjectionRegion> = Vec::new();
@@ -1096,8 +1086,6 @@ impl Highlighter {
         let mut layer_ranges: Vec<Range> = Vec::new();
         let mut specs: Vec<LayerSpec> = Vec::new();
 
-        let mut inj_cursor = QueryCursor::new();
-        let mut hl_cursor = QueryCursor::new();
         let mut injected_languages: Vec<InjectedLanguage> = Vec::new();
 
         let mut depth_layers: [Vec<InjectionLayer>; MAX_INJECTION_DEPTH as usize] =
@@ -1129,7 +1117,6 @@ impl Highlighter {
                 }
                 let first_region = regions.len();
                 self.collect_injection_regions(
-                    &mut inj_cursor,
                     &doc_host,
                     None,
                     source,
@@ -1186,7 +1173,6 @@ impl Highlighter {
                     };
                     let first_region = regions.len();
                     self.collect_injection_regions(
-                        &mut inj_cursor,
                         &host,
                         host_ranges,
                         source,
@@ -1276,7 +1262,7 @@ impl Highlighter {
                 highlight_layer(
                     &self.budget,
                     &mut self.work,
-                    &mut hl_cursor,
+                    &mut self.hl_cursor,
                     &injected_languages[lang_idx],
                     &layer_tree,
                     ranges,
@@ -1363,10 +1349,8 @@ impl Highlighter {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn collect_injection_regions(
         &mut self,
-        cursor: &mut QueryCursor,
         host: &InjectionHost<'_>,
         host_ranges: Option<&[Range]>,
         source: &[u8],
@@ -1447,6 +1431,7 @@ impl Highlighter {
             });
         };
 
+        let cursor = &mut self.inj_cursor;
         if budget.active() {
             budget.set_stage(BudgetStage::Injections);
             let mut matches =
@@ -1492,18 +1477,13 @@ impl Highlighter {
                 continue;
             };
 
-            let inj_cap_count = hl_cached.query.capture_count();
-            let mut remap = Vec::with_capacity(inj_cap_count as usize);
-            for i in 0..inj_cap_count {
-                let cap_bytes = hl_cached.query.capture_name(i).unwrap_or("").as_bytes();
-                if let Some(pos) = name_list
-                    .iter()
-                    .position(|existing| existing.as_slice() == cap_bytes)
-                {
+            let mut remap = Vec::with_capacity(hl_cached.capture_names.len());
+            for cap_bytes in &hl_cached.capture_names {
+                if let Some(pos) = name_list.iter().position(|existing| existing == cap_bytes) {
                     remap.push(pos as u16);
                 } else {
                     remap.push(name_list.len() as u16);
-                    name_list.push(cap_bytes.to_vec());
+                    name_list.push(cap_bytes.clone());
                 }
             }
 
@@ -1545,13 +1525,7 @@ impl Highlighter {
         }
         let src = query_loader::resolve(lang_name, QueryType::Highlights)?;
         let compiled = Query::new(lang, &src).ok()?;
-        let predicates = Rc::new(PredicateTable::from_query(&compiled));
-        let conceal_capture_id = compiled.capture_index_for_name("conceal");
-        let entry = CachedHighlightQuery {
-            query: Rc::new(compiled),
-            predicates,
-            conceal_capture_id,
-        };
+        let entry = CachedHighlightQuery::new(compiled);
         self.query_cache.insert(lang_name.to_owned(), entry.clone());
         Some(entry)
     }
@@ -1586,10 +1560,10 @@ impl Highlighter {
         };
 
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
+        let cursor = &mut self.hl_cursor;
         self.work.count_cursor(WorkQuery::Folds);
 
-        let mut ranges = Vec::new();
+        let mut ranges = Vec::with_capacity(self.last_fold_count);
         let budget = &self.budget;
 
         if budget.active() {
@@ -1629,6 +1603,7 @@ impl Highlighter {
             return Err(HighlightError::BudgetExceeded);
         }
 
+        self.last_fold_count = ranges.len();
         if ranges.is_empty() {
             Ok(None)
         } else {
@@ -1653,7 +1628,7 @@ impl Highlighter {
         }
 
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
+        let cursor = &mut self.ranged_cursor;
         let context_start = line.saturating_sub(1);
         cursor.set_point_range(
             Point::new(context_start, 0),
@@ -1707,7 +1682,7 @@ impl Highlighter {
         let tid = tq.capture_index_for_name(capture_name)?;
 
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
+        let cursor = &mut self.hl_cursor;
 
         let mut best: Option<TextRange> = None;
         let mut best_size = u64::MAX;
@@ -1781,7 +1756,7 @@ impl Highlighter {
         let tid = tq.capture_index_for_name(target_capture_name)?;
 
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
+        let cursor = &mut self.ranged_cursor;
         let point = Point::new(row, col);
         match direction {
             TextobjectDirection::Next => {
@@ -1869,7 +1844,7 @@ impl Highlighter {
         }
 
         let root = tree.root_node();
-        let mut cursor = QueryCursor::new();
+        let cursor = &mut self.hl_cursor;
         self.work.count_cursor(WorkQuery::Symbols);
 
         let mut symbols: Vec<DocumentSymbol> = Vec::new();
@@ -1997,8 +1972,9 @@ fn collect_outer_highlight_matches(
         for cap in m.captures() {
             let start = cap.node.start_byte();
             let end = cap.node.end_byte();
-            let is_conceal = cached.conceal_capture_id == Some(cap.index);
-            if is_conceal && let Some(rep) = conceal_rep {
+            if let Some(rep) = conceal_rep
+                && cached.conceal_capture_id == Some(cap.index)
+            {
                 conceals.push(ConcealSpan {
                     start_byte: start,
                     end_byte: end,
@@ -2417,12 +2393,6 @@ pub(crate) fn canonical_lang_name(name: &str) -> &str {
 }
 
 fn sort_spans(spans: &mut [Span]) {
-    if spans
-        .windows(2)
-        .all(|w| span_ord(&w[0], &w[1]) != Ordering::Greater)
-    {
-        return;
-    }
     spans.sort_by(span_ord);
 }
 

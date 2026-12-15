@@ -184,6 +184,7 @@ pub struct ParserRuntime {
     pub hl: Highlighter,
     pub buffers: HashMap<u32, BufferState>,
     scratch: Vec<u8>,
+    aux_scratch: Vec<u8>,
 }
 
 impl Default for ParserRuntime {
@@ -200,6 +201,7 @@ impl ParserRuntime {
             hl: Highlighter::new(),
             buffers: HashMap::new(),
             scratch: Vec::with_capacity(4096),
+            aux_scratch: Vec::with_capacity(1024),
         }
     }
 
@@ -767,9 +769,9 @@ impl ParserRuntime {
                 buffer_id,
                 names: result.capture_names,
             });
-            let mut names_buf = Vec::new();
-            if encode_event_into(&names_event, &mut names_buf).is_ok() {
-                let _ = sink.write_frame(&names_buf);
+            self.aux_scratch.clear();
+            if encode_event_into(&names_event, &mut self.aux_scratch).is_ok() {
+                let _ = sink.write_frame(&self.aux_scratch);
             }
             let _ = sink.write_frame(&self.scratch);
 
@@ -787,9 +789,9 @@ impl ParserRuntime {
                         })
                         .collect(),
                 });
-                let mut conceal_buf = Vec::new();
-                if encode_event_into(&conceal_event, &mut conceal_buf).is_ok() {
-                    let _ = sink.write_frame(&conceal_buf);
+                self.aux_scratch.clear();
+                if encode_event_into(&conceal_event, &mut self.aux_scratch).is_ok() {
+                    let _ = sink.write_frame(&self.aux_scratch);
                 }
             }
             let _ = sink.flush();

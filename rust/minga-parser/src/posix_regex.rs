@@ -36,15 +36,17 @@ impl CompiledRegex {
     /// Tests whether `text` matches this compiled regex.
     #[must_use]
     pub fn matches(&self, text: &[u8]) -> bool {
-        let mut stack_buf = [0u8; 256];
-        if text.len() < stack_buf.len() {
-            stack_buf[..text.len()].copy_from_slice(text);
-            stack_buf[text.len()] = 0;
-            // SAFETY: `self.inner` was initialized by `regcomp`, and `stack_buf` is NUL-terminated.
+        const STACK_BUF_LEN: usize = 256;
+        if text.len() < STACK_BUF_LEN {
+            let mut stack_buf = MaybeUninit::<[u8; STACK_BUF_LEN]>::uninit();
+            let buf_ptr = stack_buf.as_mut_ptr().cast::<u8>();
+            // SAFETY: `text.len() < STACK_BUF_LEN`, so writing `text.len()` bytes plus one NUL byte stays within `stack_buf`, and `self.inner` was initialized by `regcomp`.
             let rc = unsafe {
+                ptr::copy_nonoverlapping(text.as_ptr(), buf_ptr, text.len());
+                buf_ptr.add(text.len()).write(0);
                 libc::regexec(
                     self.inner.as_ptr(),
-                    stack_buf.as_ptr().cast::<libc::c_char>(),
+                    buf_ptr.cast::<libc::c_char>(),
                     0,
                     ptr::null_mut(),
                     0,
