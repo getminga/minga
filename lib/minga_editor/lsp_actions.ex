@@ -306,7 +306,7 @@ defmodule MingaEditor.LspActions do
 
   # ── Code actions ──────────────────────────────────────────────────────────
 
-  @doc "Sends a textDocument/codeAction request for the cursor position."
+  @doc "Sends a textDocument/codeAction request for the cursor or visual range."
   @spec code_action(state()) :: state()
   def code_action(%{workspace: %{buffers: %{active: nil}}} = state) do
     NoticeWorkflow.publish(state, "No active buffer")
@@ -315,34 +315,32 @@ defmodule MingaEditor.LspActions do
   def code_action(%{workspace: %{buffers: %{active: buf}}} = state) do
     case lsp_client_for(state, buf) do
       nil -> no_code_actions(state, " (no language server)", NoticeWorkflow.current_source(state))
-      client -> code_action_for_client(state, buf, client, Buffer.text_snapshot(buf))
+      client -> code_action_for_client(state, buf, client)
     end
   end
 
-  @spec code_action_for_client(state(), pid(), pid(), TextSnapshot.t()) :: state()
-  defp code_action_for_client(state, _buf, _client, %TextSnapshot{file_path: nil}),
-    do: NoticeWorkflow.publish(state, "Buffer has no file path")
+  @spec code_action_for_client(state(), pid(), pid()) :: state()
+  defp code_action_for_client(state, buf, client) do
+    anchor = if Minga.Editing.mode(state) == :visual, do: MingaEditor.Editing.visual_anchor(state)
+    anchor_line = if anchor, do: elem(anchor, 0)
 
-  defp code_action_for_client(state, buf, client, %TextSnapshot{file_path: path} = snapshot) do
-    uri = SyncServer.path_to_uri(path)
-    {line, col} = Buffer.cursor(buf)
-    encoding = Client.encoding(client)
-    range = build_action_range(state, snapshot.content, line, col, encoding)
+    case Buffer.cursor_lines(buf, anchor_line) do
+      {{nil, _, _}, _cursor, _lines} ->
+        NoticeWorkflow.publish(state, "Buffer has no file path")
 
-    params = %{
-      "textDocument" => %{"uri" => uri},
-      "range" => range,
-      "context" => %{"diagnostics" => diagnostics_at_range(uri, range), "only" => nil}
-    }
+      {{path, _, _} = identity, cursor, lines} ->
+        uri = SyncServer.path_to_uri(path)
+        encoding = Client.encoding(client)
+        range = build_action_range(cursor, anchor, lines, encoding)
 
-    admit_code_action_request(
-      state,
-      buf,
-      client,
-      TextSnapshot.identity(snapshot),
-      params,
-      {line, col}
-    )
+        params = %{
+          "textDocument" => %{"uri" => uri},
+          "range" => range,
+          "context" => %{"diagnostics" => diagnostics_at_range(uri, range), "only" => nil}
+        }
+
+        admit_code_action_request(state, buf, client, identity, params, cursor)
+    end
   end
 
   @spec admit_code_action_request(
@@ -406,22 +404,28 @@ defmodule MingaEditor.LspActions do
 
     case lsp_client_for(state, buf) do
       nil -> NoticeWorkflow.publish(state, "No language server")
-      client -> rename_for_client(state, buf, client, Buffer.text_snapshot(buf), new_name)
+      client -> rename_for_client(state, buf, client, Buffer.cursor_lines(buf), new_name)
     end
   end
 
-  @spec rename_for_client(state(), pid(), pid(), TextSnapshot.t(), String.t()) :: state()
-  defp rename_for_client(state, _buf, _client, %TextSnapshot{file_path: nil}, _new_name),
+  @spec rename_for_client(
+          state(),
+          pid(),
+          pid(),
+          {TextSnapshot.identity(), Buffer.Document.position(),
+           %{non_neg_integer() => String.t()}},
+          String.t()
+        ) :: state()
+  defp rename_for_client(state, _buf, _client, {{nil, _, _}, _cursor, _lines}, _new_name),
     do: NoticeWorkflow.publish(state, "Buffer has no file path")
 
-  defp rename_for_client(state, buf, client, %TextSnapshot{file_path: path} = snapshot, new_name) do
+  defp rename_for_client(state, buf, client, {{path, _, _} = identity, cursor, lines}, new_name) do
     uri = SyncServer.path_to_uri(path)
-    cursor = Buffer.cursor(buf)
     encoding = Client.encoding(client)
 
     params = %{
       "textDocument" => %{"uri" => uri},
-      "position" => encoded_position(snapshot.content, cursor, encoding),
+      "position" => encoded_line_position(cursor, lines, encoding),
       "newName" => new_name
     }
 
@@ -439,7 +443,7 @@ defmodule MingaEditor.LspActions do
       | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)
     }
 
-    admit_rename_request(state, buf, client, TextSnapshot.identity(snapshot), params, operation)
+    admit_rename_request(state, buf, client, identity, params, operation)
   end
 
   @spec admit_rename_request(state(), pid(), pid(), TextSnapshot.identity(), map(), Operation.t()) ::
@@ -2885,59 +2889,36 @@ defmodule MingaEditor.LspActions do
   end
 
   @spec build_action_range(
-          state(),
-          String.t(),
-          non_neg_integer(),
-          non_neg_integer(),
+          Buffer.Document.position(),
+          Buffer.Document.position() | nil,
+          %{non_neg_integer() => String.t()},
           PositionEncoding.encoding()
         ) :: map()
-  defp build_action_range(state, content, line, col, encoding) do
-    # If we're in visual mode, use the visual anchor
-    case Minga.Editing.mode(state) do
-      :visual ->
-        anchor =
-          case MingaEditor.Editing.visual_anchor(state) do
-            {al, ac} -> {al, ac}
-            _ -> {line, col}
-          end
+  defp build_action_range(cursor, anchor, lines, encoding) do
+    position = encoded_line_position(cursor, lines, encoding)
 
-        {start_position, end_position} = ordered_positions(anchor, {line, col})
+    case anchor do
+      nil ->
+        %{"start" => position, "end" => position}
 
-        %{
-          "start" => encoded_position(content, start_position, encoding),
-          "end" => encoded_position(content, end_position, encoding)
-        }
+      ^cursor ->
+        %{"start" => position, "end" => position}
 
-      _ ->
-        position = encoded_position(content, {line, col}, encoding)
+      earlier when earlier < cursor ->
+        %{"start" => encoded_line_position(earlier, lines, encoding), "end" => position}
 
-        %{
-          "start" => position,
-          "end" => position
-        }
+      later ->
+        %{"start" => position, "end" => encoded_line_position(later, lines, encoding)}
     end
   end
 
-  @spec ordered_positions(
-          {non_neg_integer(), non_neg_integer()},
-          {non_neg_integer(), non_neg_integer()}
-        ) ::
-          {{non_neg_integer(), non_neg_integer()}, {non_neg_integer(), non_neg_integer()}}
-  defp ordered_positions(left, right) when left <= right, do: {left, right}
-  defp ordered_positions(left, right), do: {right, left}
-
-  @spec encoded_position(
-          String.t(),
-          {non_neg_integer(), non_neg_integer()},
+  @spec encoded_line_position(
+          Buffer.Document.position(),
+          %{non_neg_integer() => String.t()},
           PositionEncoding.encoding()
         ) :: map()
-  defp encoded_position(content, {line, col}, encoding) do
-    line_text =
-      content
-      |> String.split(~r/\r\n|\n|\r/, trim: false)
-      |> Enum.at(line, "")
-
-    PositionEncoding.to_lsp({line, col}, line_text, encoding)
+  defp encoded_line_position({line, _col} = position, lines, encoding) do
+    PositionEncoding.to_lsp(position, Map.get(lines, line, ""), encoding)
   end
 
   @spec diagnostics_at_range(String.t(), map()) :: [map()]
