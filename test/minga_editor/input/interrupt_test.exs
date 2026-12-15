@@ -435,6 +435,30 @@ defmodule MingaEditor.Input.InterruptTest do
       assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
       assert new_state.workspace.editing.mode == :normal
     end
+
+    test "resets active register and change recorder on non-normal interrupt" do
+      state = base_state()
+      vim = state.workspace.editing
+      reg = MingaEditor.State.Registers.set_active(vim.reg, "a")
+      rec = MingaEditor.ChangeRecorder.start_recording(vim.change_recorder)
+
+      dirty_vim =
+        vim
+        |> VimState.transition(:operator_pending, %Minga.Mode.OperatorPendingState{
+          operator: :delete
+        })
+        |> VimState.set_registers(reg)
+        |> VimState.set_change_recorder(rec)
+
+      state = %{state | workspace: SessionState.set_editing(state.workspace, dirty_vim)}
+
+      assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert new_state.workspace.editing.mode == :normal
+      assert new_state.workspace.editing.mode_state == Mode.initial_state()
+      assert new_state.workspace.editing.reg.active == ""
+      assert new_state.workspace.editing.change_recorder.phase == :idle
+      assert new_state.workspace.editing.change_recorder.pending_keys == []
+    end
   end
 
   describe "overlay dismissal" do

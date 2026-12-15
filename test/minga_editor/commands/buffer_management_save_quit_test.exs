@@ -588,6 +588,44 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     state = BufferManagement.execute(state, :quit_prompt_discard)
 
     assert state.session.application_quit == {:proceeding, 32}
+    assert state.workspace.editing.mode == :normal
+    assert state.workspace.editing.mode_state == Minga.Mode.initial_state()
+    assert state.workspace.editing.reg.active == ""
+    assert state.workspace.editing.change_recorder.pending_keys == []
+    assert_received {:shutdown, 0}
+  end
+
+  test "DecideQuit discard from pending :normal clears count, leader, register, and change recorder",
+       %{tmp_dir: root} do
+    path = Path.join(root, "pending-normal-discard.txt")
+    File.write!(path, "original")
+    ctx = start_editor("original", file_path: path)
+    :ok = Buffer.insert_text(active_buffer(ctx), " edited")
+
+    base = editor_state(ctx)
+    dirty_mode_state = %{base.workspace.editing.mode_state | count: 4, pending: {:mark, :set}}
+
+    dirty_vim =
+      base.workspace.editing
+      |> MingaEditor.VimState.set_mode_state(dirty_mode_state)
+      |> MingaEditor.VimState.set_registers(
+        MingaEditor.State.Registers.set_active(base.workspace.editing.reg, "a")
+      )
+
+    dirty_state = %{
+      base
+      | workspace: MingaEditor.Session.State.set_editing(base.workspace, dirty_vim)
+    }
+
+    discarded =
+      dirty_state
+      |> BufferManagement.execute(:quit)
+      |> BufferManagement.execute(:quit_prompt_discard)
+
+    assert discarded.workspace.editing.mode == :normal
+    assert discarded.workspace.editing.mode_state == Minga.Mode.initial_state()
+    assert discarded.workspace.editing.reg.active == ""
+    assert discarded.workspace.editing.change_recorder.pending_keys == []
     assert_received {:shutdown, 0}
   end
 

@@ -107,24 +107,6 @@ defmodule Minga.Mode.OperatorPending do
     {:transition, :normal, OPState.to_base_state(state)}
   end
 
-  # ── Text object modifier (i / a) ─────────────────────────────────────────
-
-  # `i` enters "inner" text object mode (only when no sub-pending state is active).
-  def handle_key(
-        {?i, 0},
-        %OPState{text_object_modifier: nil, pending_g: false, pending_find: nil} = state
-      ) do
-    {:continue, %{state | text_object_modifier: :inner}}
-  end
-
-  # `a` enters "around" text object mode (only when no sub-pending state is active).
-  def handle_key(
-        {?a, 0},
-        %OPState{text_object_modifier: nil, pending_g: false, pending_find: nil} = state
-      ) do
-    {:continue, %{state | text_object_modifier: :around}}
-  end
-
   # ── Text object completion ─────────────────────────────────────────────────
   #
   # These clauses match only when a text_object_modifier is pending.
@@ -153,8 +135,14 @@ defmodule Minga.Mode.OperatorPending do
 
   def handle_key(key, %OPState{} = state) do
     case Mode.resolve_mode_binding(state, key) do
-      {:command, command} ->
-        {:execute, command, state}
+      {:command, command, next_state} ->
+        {:execute, command, next_state, :preserve_count}
+
+      {:continue, next_state} ->
+        {:continue, next_state}
+
+      {:prefix_miss, _next_state} ->
+        {:transition, :normal, OPState.to_base_state(state)}
 
       :not_found ->
         handle_builtin(key, state)
@@ -184,6 +172,16 @@ defmodule Minga.Mode.OperatorPending do
 
   defp handle_builtin({?g, 0}, %OPState{} = state) do
     {:continue, %{state | pending_g: true}}
+  end
+
+  # ── Text object modifier (i / a) ─────────────────────────────────────────
+
+  defp handle_builtin({?i, 0}, %OPState{} = state) do
+    {:continue, %{state | text_object_modifier: :inner}}
+  end
+
+  defp handle_builtin({?a, 0}, %OPState{} = state) do
+    {:continue, %{state | text_object_modifier: :around}}
   end
 
   # ── Word motions ─────────────────────────────────────────────────────────

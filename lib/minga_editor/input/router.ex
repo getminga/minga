@@ -35,6 +35,7 @@ defmodule MingaEditor.Input.Router do
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.Mouse, as: MouseState
 
   @typedoc "Pre-action snapshot for housekeeping comparisons."
@@ -149,7 +150,7 @@ defmodule MingaEditor.Input.Router do
   def route_paste(state, text) do
     state = NoticeWorkflow.acknowledge(state)
 
-    if state.session.pending_quit do
+    if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       state
     else
       dispatch_paste_split(state, text)
@@ -181,8 +182,8 @@ defmodule MingaEditor.Input.Router do
       |> preclear_notice(codepoint, modifiers)
 
     # The quit prompt takes s, d and Escape; every other key is ignored while it shows.
-    # A conflict prompt cannot be preempted by a pending quit request.
-    if state.session.pending_quit != nil and not conflict_active?(state) do
+    # Conflict and picker overlays precede pending_quit per FocusPriorityLaws.
+    if state.session.pending_quit != nil and not conflict_or_picker_active?(state) do
       answer_quit_prompt(state, codepoint, modifiers)
     else
       route_key_normal(state, codepoint, modifiers, tasks_offer)
@@ -192,14 +193,16 @@ defmodule MingaEditor.Input.Router do
   @doc "Routes a replayed key to its current owner without consuming physical-key notices or history."
   @spec route_replay_key(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
   def route_replay_key(state, codepoint, modifiers) do
-    if state.session.pending_quit != nil and not conflict_active?(state),
+    if state.session.pending_quit != nil and not conflict_or_picker_active?(state),
       do: answer_quit_prompt(state, codepoint, modifiers),
       else: dispatch_split(state, codepoint, modifiers, {0, false})
   end
 
-  @spec conflict_active?(EditorState.t()) :: boolean()
-  defp conflict_active?(%{shell_runtime: %{state: %{modal: {:conflict, _}}}}), do: true
-  defp conflict_active?(_state), do: false
+  @spec conflict_or_picker_active?(EditorState.t()) :: boolean()
+  defp conflict_or_picker_active?(%{shell_runtime: %{state: %{modal: modal}}}),
+    do: ModalOverlay.tag(modal) in [:conflict, :picker]
+
+  defp conflict_or_picker_active?(_state), do: false
 
   @spec preclear_notice(EditorState.t(), non_neg_integer(), non_neg_integer()) :: EditorState.t()
   defp preclear_notice(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers),
@@ -356,6 +359,7 @@ defmodule MingaEditor.Input.Router do
       vim_search_pending?(state) ->
         Enum.reject(handlers, fn handler ->
           handler_module(handler) in [
+            MingaEditor.Input.WhichKey,
             MingaEditor.Input.ActMenu,
             MingaEditor.Input.InlineEdit,
             MingaEditor.Input.InlineAsk,
@@ -367,9 +371,20 @@ defmodule MingaEditor.Input.Router do
           ]
         end)
 
+      active_completion?(state) ->
+        Enum.reject(handlers, fn handler ->
+          handler_module(handler) == MingaEditor.Input.WhichKey
+        end)
+
       true ->
         handlers
     end
+  end
+
+  @spec active_completion?(EditorState.t()) :: boolean()
+  defp active_completion?(state) do
+    Editing.inserting?(state) and
+      MingaEditor.Shell.Traditional.ModalWorkflow.completion(state) != nil
   end
 
   @spec key_surface_handlers(EditorState.t(), [MingaEditor.Input.dispatch_handler()]) ::

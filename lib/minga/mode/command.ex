@@ -53,24 +53,35 @@ defmodule Minga.Mode.Command do
   @spec handle_key(Mode.key(), CommandState.t()) :: Mode.result()
   def handle_key(key, %CommandState{} = state) do
     case Mode.resolve_mode_binding(state, key) do
-      {:command, command} ->
-        dispatch_command_binding(command, state)
+      {:command, command, next_state} ->
+        dispatch_command_binding(command, next_state)
+
+      {:continue, next_state} ->
+        {:continue, next_state}
+
+      {:prefix_miss, next_state} ->
+        handle_prompt_or_edit(key, next_state)
 
       :not_found ->
-        case Bindings.lookup(PromptKeys.prompt_trie(list: true), key) do
-          {:command, command} -> run(command, state)
-          _unbound -> edit(key, state)
-        end
+        handle_prompt_or_edit(key, state)
+    end
+  end
+
+  @spec handle_prompt_or_edit(Mode.key(), CommandState.t()) :: Mode.result()
+  defp handle_prompt_or_edit(key, state) do
+    case Bindings.lookup(PromptKeys.prompt_trie(list: true), key) do
+      {:command, command} -> run(command, state)
+      _unbound -> edit(key, state)
     end
   end
 
   @prompt_commands [:prompt_submit, :prompt_cancel, :prompt_complete, :prompt_next, :prompt_prev]
 
-  @spec dispatch_command_binding(atom(), CommandState.t()) :: Mode.result()
+  @spec dispatch_command_binding(atom() | tuple(), CommandState.t()) :: Mode.result()
   defp dispatch_command_binding(command, state) when command in @prompt_commands,
     do: run(command, state)
 
-  defp dispatch_command_binding(command, state), do: {:execute, command, state}
+  defp dispatch_command_binding(command, state), do: {:execute, command, state, :preserve_count}
 
   @spec run(atom(), CommandState.t()) :: Mode.result()
 

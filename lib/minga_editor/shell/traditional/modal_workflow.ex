@@ -119,6 +119,8 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
         ) :: boolean()
   defp transition_non_conflict_admitted?(_state, _previous, :conflict), do: true
 
+  defp transition_non_conflict_admitted?(_state, {:picker, _payload}, :picker), do: true
+
   defp transition_non_conflict_admitted?(%{session: %{pending_quit: pq}}, previous, variant)
        when variant in [:picker, :prompt],
        do: is_nil(pq) and ModalOverlay.tag(previous) in [:none, variant]

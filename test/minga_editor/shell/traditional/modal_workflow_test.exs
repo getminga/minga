@@ -66,6 +66,48 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflowTest do
     assert replacement.generation != previous.generation
   end
 
+  test "opening :conflict over :completion cancels resolve timers and drops LSP completion requests" do
+    alias Minga.Editing.Completion
+    alias MingaEditor.State.LSP, as: LSPState
+    alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
+
+    resolve_timer = Process.send_after(self(), :stale_resolve, 60_000)
+    req_ref = make_ref()
+
+    completion = %{
+      Completion.new([%{label: "foo", insert_text: "foo"}], {0, 0})
+      | resolve_timer: resolve_timer
+    }
+
+    base = TestHelpers.base_state()
+    payload = ModalWorkflow.new_completion_payload(nil, completion: completion)
+
+    in_completion =
+      %{
+        base
+        | workspace: WorkspaceState.transition_mode(base.workspace, :insert),
+          lsp:
+            LSPState.track_completion_result_request(
+              base.lsp,
+              req_ref,
+              :primary,
+              self(),
+              self(),
+              1,
+              1,
+              {0, 0}
+            )
+      }
+      |> ModalWorkflow.open({:completion, payload})
+
+    conflicted =
+      ModalWorkflow.open(in_completion, {:conflict, ConflictPayload.new(self(), "/tmp/a.ex")})
+
+    assert {:conflict, _} = conflicted.shell_runtime.state.modal
+    assert Process.read_timer(resolve_timer) == false
+    assert LSPState.fetch_pending_request(conflicted.lsp, req_ref) == :error
+  end
+
   defp refresh_input(state, input) do
     workspace =
       WorkspaceState.transition_mode(state.workspace, :command, CommandState.new(input))

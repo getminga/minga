@@ -171,7 +171,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
         ctx = %{ctx | ui_state: UIState.replace_panel(ctx.ui_state, panel)}
         model = PromptRenderWindow.build(ctx, 4)
 
-        assert length(model.rows) == 2
+        assert [_, _] = model.rows
         assert {model.selection.start_row, model.selection.start_col} == from
         assert {model.selection.end_row, model.selection.end_col} == to
       end

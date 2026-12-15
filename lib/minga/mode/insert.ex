@@ -17,7 +17,6 @@ defmodule Minga.Mode.Insert do
 
   @behaviour Minga.Mode
 
-  alias Minga.Keymap.Bindings
   alias Minga.Mode
 
   # Special codepoints
@@ -42,33 +41,14 @@ defmodule Minga.Mode.Insert do
   Returns a `t:Minga.Mode.result/0` indicating what the editor should do.
   """
   @spec handle_key(Mode.key(), Mode.state()) :: Mode.result()
-  def handle_key(key, %{prefix_node: prefix} = state) when is_map(prefix) do
-    case Bindings.lookup(prefix, key) do
-      {:command, command} ->
-        {:execute, command, %{state | prefix_node: nil}}
-
-      {:prefix, sub_node} ->
-        {:continue, %{state | prefix_node: sub_node}}
-
-      :not_found ->
-        handle_builtin_or_default(key, %{state | prefix_node: nil})
+  def handle_key(key, state) do
+    case Mode.resolve_mode_binding(state, key) do
+      {:command, command, next_state} -> {:execute, command, next_state}
+      {:continue, next_state} -> {:continue, next_state}
+      {:prefix_miss, next_state} -> handle_builtin_or_default(key, next_state)
+      :not_found -> handle_builtin_or_default(key, state)
     end
   end
-
-  def handle_key(key, %{mode_trie: trie} = state) when is_map(trie) do
-    case Bindings.lookup(trie, key) do
-      {:command, command} ->
-        {:execute, command, state}
-
-      {:prefix, sub_node} ->
-        {:continue, %{state | prefix_node: sub_node}}
-
-      :not_found ->
-        handle_builtin_or_default(key, state)
-    end
-  end
-
-  def handle_key(key, state), do: handle_builtin_or_default(key, state)
 
   @spec handle_builtin_or_default(Mode.key(), Mode.state()) :: Mode.result()
 

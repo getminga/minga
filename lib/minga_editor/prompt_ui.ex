@@ -5,9 +5,7 @@ defmodule MingaEditor.PromptUI do
   Manages text and confirmation prompts in the minibuffer area.
   `MingaEditor.State.Prompt` owns text and cursor edits.
 
-  Prompts and pickers are mutually exclusive: opening a prompt closes any
-  active picker. The replacement is handled automatically by
-  `MingaEditor.Shell.Traditional.ModalWorkflow.open/2`.
+  Prompts and pickers cannot stack or silently overwrite each other: `MingaEditor.Shell.Traditional.ModalWorkflow.open/2` admits a prompt only when no higher-priority or active modal holds the gate.
 
   ## Usage
 
@@ -56,10 +54,7 @@ defmodule MingaEditor.PromptUI do
   @doc """
   Opens a built-in text input or confirmation prompt with the given handler module.
 
-  Replaces any active modal (the gate's replacement policy handles the
-  picker → prompt transition). An optional `:default` value pre-fills the
-  input field. An optional `:context` map is stored for the handler to
-  read.
+  Admitted only when no modal overlay (`:conflict`, `:picker`, `:prompt`, or completion) or `pending_quit` holds input. An optional `:default` value pre-fills the input field, and an optional `:context` map is stored for the handler to read.
 
   ## Options
 
@@ -276,6 +271,9 @@ defmodule MingaEditor.PromptUI do
        ) do
     cond do
       ModalOverlay.match(modal, :conflict) ->
+        {:error, :modal_busy}
+
+      ModalOverlay.tag(modal) in [:picker, :prompt] ->
         {:error, :modal_busy}
 
       admission == :if_idle and

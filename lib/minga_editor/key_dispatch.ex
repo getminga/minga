@@ -1122,19 +1122,8 @@ defmodule MingaEditor.KeyDispatch do
 
   defp fetch_mode_trie(_state, _mode, _filetype), do: nil
 
-  # Merges filetype-specific bindings on top of global mode bindings.
-  # Filetype bindings override global ones on conflict (same key).
+  # Merges filetype-specific bindings (including nested prefix tries) on top of global mode bindings.
   @spec merge_tries(Minga.Keymap.Bindings.node_t(), Minga.Keymap.Bindings.node_t()) ::
           Minga.Keymap.Bindings.node_t()
-  defp merge_tries(base, %{children: ft_children}) when map_size(ft_children) == 0, do: base
-
-  defp merge_tries(base, %{children: ft_children}) do
-    Enum.reduce(ft_children, base, fn {key, %{command: cmd, description: desc}}, acc ->
-      if cmd do
-        Minga.Keymap.Bindings.bind(acc, [key], cmd, desc || "")
-      else
-        acc
-      end
-    end)
-  end
+  defp merge_tries(base, ft), do: Minga.Keymap.Bindings.merge(base, ft)
 end

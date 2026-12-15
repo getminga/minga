@@ -285,6 +285,41 @@ defmodule Minga.Mode.NormalTest do
       assert closed.leader_keys == []
     end
 
+    test "2q discards count, SPC prefix descent preserves count, and depth-1 SPC BS cancels even when BS is bound" do
+      alias Minga.Keymap.Bindings
+      alias Minga.Mode
+
+      # 2q runs :toggle_macro_recording once and discards count.
+      counted = handle_count(2)
+
+      assert {:normal, [:toggle_macro_recording], %Mode.State{count: nil, pending: nil}} =
+               Mode.process(:normal, {?q, 0}, counted)
+
+      # SPC prefix descent preserves count and depth-1 BS cancels leader even with a BS binding.
+      leader =
+        Bindings.new()
+        |> Bindings.bind([{32, 0}, {?k, 0}], :custom_spc_k, "Custom SPC k")
+        |> Bindings.bind([{127, 0}], :bound_bs, "Bound BS")
+
+      leader_state = %{fresh_state() | leader_trie: leader, count: 3}
+
+      {:normal, [{:leader_start, ^leader}], at_root} =
+        Mode.process(:normal, {32, 0}, leader_state)
+
+      {:normal, [{:leader_progress, sub_node}], at_spc_spc} =
+        Mode.process(:normal, {32, 0}, at_root)
+
+      assert is_map(sub_node)
+      assert at_spc_spc.count == 3
+      assert [_] = at_spc_spc.leader_stack
+
+      # Depth-1 Backspace from root exits leader and clears count even with {127, 0} bound.
+      assert {:normal, [:leader_cancel], after_bs} = Mode.process(:normal, {127, 0}, at_root)
+      assert after_bs.leader_node == nil
+      assert after_bs.leader_stack == []
+      assert after_bs.count == nil
+    end
+
     test "space during a pending find or replace completes it instead of starting leader" do
       for dir <- [:f, :F, :t, :T] do
         {:continue, finding} =

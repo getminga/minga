@@ -175,8 +175,14 @@ defmodule Minga.Mode.Visual do
 
   def handle_key(key, %VisualState{} = state) do
     case Mode.resolve_mode_binding(state, key) do
-      {:command, command} ->
-        {:execute, command, state}
+      {:command, command, next_state} ->
+        {:execute, command, next_state, :preserve_count}
+
+      {:continue, next_state} ->
+        {:continue, next_state}
+
+      {:prefix_miss, next_state} ->
+        {:continue, %{next_state | count: nil}}
 
       :not_found ->
         handle_builtin(key, state)

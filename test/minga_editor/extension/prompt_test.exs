@@ -129,6 +129,26 @@ defmodule MingaEditor.Extension.PromptTest do
     refute_received {:text_canceled, _, _, _}
   end
 
+  test "open_extension rejects busy :picker or :prompt even with default :replace admission" do
+    ctx = start_editor("scratch")
+
+    opened = present(ctx, @source, :text, Handler, {self(), :active_prompt}, label: "First: ")
+
+    assert {:error, :modal_busy} =
+             invoke(opened, @other_source, :text, Handler, {self(), :blocked}, label: "Second: ")
+
+    picker_state =
+      MingaEditor.PickerUI.open(
+        editor_state(start_editor("picker")),
+        MingaEditor.UI.Picker.CommandSource
+      )
+
+    assert {:error, :modal_busy} =
+             invoke(picker_state, @source, :text, Handler, {self(), :blocked_by_picker},
+               label: "Blocked: "
+             )
+  end
+
   test "Yes/No choices use the existing semantic surface and n/Escape cancel after dismissal" do
     ctx = start_editor("scratch")
     args = {self(), {:branch, "feature"}}

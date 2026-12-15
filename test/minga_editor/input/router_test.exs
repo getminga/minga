@@ -299,6 +299,53 @@ defmodule MingaEditor.Input.RouterTest do
       assert after_cmd_key.workspace.editing.mode_state.mode_trie != nil
     end
 
+    test "filetype-scoped multi-key mode_trie bindings work via KeyDispatch.merge_tries/2" do
+      keymap = start_supervised!({Minga.Keymap.Active, name: nil})
+
+      state = %{
+        base_state()
+        | interaction: MingaEditor.State.Interaction.new(keymap_server: keymap)
+      }
+
+      BufferProcess.set_filetype(state.workspace.buffers.active, :markdown)
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          keymap,
+          :insert,
+          "j l",
+          :global_jl_chord,
+          "Global jl"
+        )
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          keymap,
+          :insert,
+          "j k",
+          :escape_insert_chord,
+          "Exit insert",
+          filetype: :markdown
+        )
+
+      in_insert = Router.dispatch(state, ?i, 0)
+      after_j = Router.dispatch(in_insert, ?j, 0)
+      assert after_j.workspace.editing.mode == :insert
+      assert is_map(after_j.workspace.editing.mode_state.prefix_node)
+
+      assert {:command, :escape_insert_chord} =
+               Minga.Keymap.Bindings.lookup(
+                 after_j.workspace.editing.mode_state.prefix_node,
+                 {?k, 0}
+               )
+
+      assert {:command, :global_jl_chord} =
+               Minga.Keymap.Bindings.lookup(
+                 after_j.workspace.editing.mode_state.prefix_node,
+                 {?l, 0}
+               )
+    end
+
     test "runs post-key housekeeping (render is called)" do
       state = base_state()
       # This should not crash, meaning render was called successfully

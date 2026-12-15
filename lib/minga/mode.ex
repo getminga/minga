@@ -136,13 +136,26 @@ defmodule Minga.Mode do
   def cancel_leader(state), do: state
 
   @doc """
-  Resolves a single key against a mode state's `mode_trie`.
+  Resolves a key against an active `mode_trie` prefix (`prefix_node`) or the mode's `mode_trie`.
   """
-  @spec resolve_mode_binding(state(), key()) :: {:command, atom()} | :not_found
-  def resolve_mode_binding(%{mode_trie: trie}, key) when is_map(trie) do
+  @spec resolve_mode_binding(state(), key()) ::
+          {:command, atom() | tuple(), state()}
+          | {:continue, state()}
+          | {:prefix_miss, state()}
+          | :not_found
+  def resolve_mode_binding(%{prefix_node: prefix} = state, key) when is_map(prefix) do
+    case Minga.Keymap.Bindings.lookup(prefix, key) do
+      {:command, command} -> {:command, command, %{state | prefix_node: nil}}
+      {:prefix, sub_node} -> {:continue, %{state | prefix_node: sub_node}}
+      :not_found -> {:prefix_miss, %{state | prefix_node: nil}}
+    end
+  end
+
+  def resolve_mode_binding(%{mode_trie: trie} = state, key) when is_map(trie) do
     case Minga.Keymap.Bindings.lookup(trie, key) do
-      {:command, _} = result -> result
-      _ -> :not_found
+      {:command, command} -> {:command, command, state}
+      {:prefix, sub_node} -> {:continue, %{state | prefix_node: sub_node}}
+      :not_found -> :not_found
     end
   end
 
@@ -187,8 +200,13 @@ defmodule Minga.Mode do
       | count: nil,
         pending_g: false,
         pending_find: nil,
-        text_object_modifier: nil
+        text_object_modifier: nil,
+        prefix_node: nil
     }
+  end
+
+  def clear_pending(%Minga.Mode.CommandState{} = state) do
+    %{state | count: nil, prefix_node: nil}
   end
 
   def clear_pending(state), do: cancel_leader(state)

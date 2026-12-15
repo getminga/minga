@@ -9,6 +9,7 @@ defmodule Minga.Mode.CommandState do
             cursor: 0,
             candidate_index: 0,
             count: nil,
+            prefix_node: nil,
             mode_trie: nil,
             visual_lines: nil,
             rename_target: nil
@@ -18,6 +19,7 @@ defmodule Minga.Mode.CommandState do
           cursor: non_neg_integer(),
           candidate_index: integer(),
           count: non_neg_integer() | nil,
+          prefix_node: Minga.Keymap.Bindings.node_t() | nil,
           mode_trie: Minga.Keymap.Bindings.node_t() | nil,
           visual_lines: visual_lines() | nil,
           rename_target: rename_target() | nil

@@ -118,16 +118,20 @@ defmodule MingaEditor.Input.WhichKey do
          %MingaEditor.State.WhichKey{owner: owner}
        ) do
     tag = ModalOverlay.tag(modal)
+    mode = Minga.Editing.mode(state)
 
     cond do
       tag == :conflict or pending_quit != nil ->
+        true
+
+      mode == :search or active_completion?(state, modal) ->
         true
 
       owner == :scope ->
         false
 
       tag in [:picker, :prompt] or
-          Minga.Editing.mode(state) in [
+          mode in [
             :command,
             :eval,
             :search_prompt,
@@ -172,8 +176,8 @@ defmodule MingaEditor.Input.WhichKey do
 
   def open(state) do
     cond do
-      # An inline edit or question owns every key above which-key, so a panel there could not be walked.
-      inline_overlay_active?(state) ->
+      # An inline edit or question, active completion popup, or Vim search owns keys above which-key.
+      inline_overlay_active?(state) or active_completion?(state, state.shell_runtime.state.modal) ->
         state
 
       Minga.Editing.mode(state) == :command ->
@@ -182,6 +186,7 @@ defmodule MingaEditor.Input.WhichKey do
 
       Minga.Editing.mode(state) in [
         :eval,
+        :search,
         :search_prompt,
         :delete_confirm,
         :substitute_confirm,
@@ -195,14 +200,28 @@ defmodule MingaEditor.Input.WhichKey do
     end
   end
 
+  @spec active_completion?(state(), ModalOverlay.t()) :: boolean()
+  defp active_completion?(
+         %{workspace: %{editing: %{mode: :insert}}},
+         {:completion, %{completion: %Minga.Editing.Completion{}}}
+       ),
+       do: true
+
+  defp active_completion?(
+         state,
+         {:completion, %{completion: %Minga.Editing.Completion{}}}
+       ),
+       do: Minga.Editing.inserting?(state)
+
+  defp active_completion?(_state, _modal), do: false
+
   @spec inline_overlay_active?(state()) :: boolean()
   defp inline_overlay_active?(state) do
     MingaEditor.Input.InlineOverlay.active(state, MingaEditor.Input.InlineEdit.spec()) != nil or
       MingaEditor.Input.InlineOverlay.active(state, MingaEditor.Input.InlineAsk.spec([])) != nil
   end
 
-  # A completion popup, shown or still waiting on its source, is a modal, and a leader does not start under a modal,
-  # so the pill closes it first.
+  # A pending completion trigger is dismissed before opening the leader; active completion owns focus above which-key.
   @spec dismiss_completion(state()) :: state()
   defp dismiss_completion(state), do: MingaEditor.CompletionHandling.dismiss(state)
 

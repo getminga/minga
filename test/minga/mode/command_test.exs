@@ -343,7 +343,38 @@ defmodule Minga.Mode.CommandTest do
         |> Minga.Keymap.Bindings.bind([{9, 0}], :custom_cmd_tab, "Custom tab")
 
       state = %{fresh_state("w") | mode_trie: trie}
-      assert {:execute, :custom_cmd_tab, ^state} = Command.handle_key({9, 0}, state)
+
+      assert {:execute, :custom_cmd_tab, ^state, :preserve_count} =
+               Command.handle_key({9, 0}, state)
+    end
+
+    test "multi-key mode_trie traverses prefix_node and cleans up on match, Esc, unmatched key, and clear_pending" do
+      alias Minga.Mode
+
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?j, 0}, {?k, 0}], :custom_cmd_jk, "Custom jk")
+
+      state = %{fresh_state("w") | mode_trie: trie}
+
+      assert {:continue, %CommandState{input: "w", prefix_node: sub} = pending} =
+               Command.handle_key({?j, 0}, state)
+
+      assert is_map(sub)
+
+      assert {:command, [:custom_cmd_jk], %CommandState{input: "w", prefix_node: nil}} =
+               Mode.process(:command, {?k, 0}, pending)
+
+      # Escape exits :command cleanly to :normal.
+      assert {:transition, :normal, normal_state} = Command.handle_key({@escape, 0}, pending)
+      assert normal_state == Mode.initial_state()
+
+      # Unmatched key clears prefix_node and falls through to command input editing.
+      assert {:continue, %CommandState{input: "wq", prefix_node: nil}} =
+               Command.handle_key({?q, 0}, pending)
+
+      # Mode.clear_pending/1 clears prefix_node on CommandState.
+      assert %CommandState{prefix_node: nil} = Mode.clear_pending(pending)
     end
   end
 end

@@ -13,6 +13,8 @@ defmodule MingaEditor.Input.Interrupt do
 
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.Agent.QueueWorkflow
+  alias MingaEditor.ChangeRecorder
+  alias MingaEditor.Editing
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Input.CUA.TUISpaceLeader
   alias MingaEditor.Session.State, as: SessionState
@@ -160,8 +162,27 @@ defmodule MingaEditor.Input.Interrupt do
     state =
       if mode == :search, do: MingaEditor.dispatch_command(state, :cancel_search), else: state
 
-    {%{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)},
-     ["mode #{mode} → :normal" | resets]}
+    workspace =
+      case state.workspace.editing.mode do
+        :normal -> state.workspace
+        _other -> SessionState.transition_mode(state.workspace, :normal)
+      end
+
+    vim = workspace.editing
+    cancelled_recorder = ChangeRecorder.cancel_recording(vim.change_recorder)
+
+    state =
+      %{
+        state
+        | workspace:
+            SessionState.set_editing(
+              workspace,
+              VimState.set_change_recorder(vim, cancelled_recorder)
+            )
+      }
+      |> Editing.reset_active_register()
+
+    {state, ["mode #{mode} → :normal" | resets]}
   end
 
   defp maybe_reset_mode({%{workspace: %{editing: vim}} = state, resets} = reset) do

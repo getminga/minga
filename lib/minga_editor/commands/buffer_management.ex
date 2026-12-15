@@ -49,6 +49,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Shell.Traditional.Workflow, as: TraditionalWorkflow
   alias MingaEditor.Shell.Workflow
   alias Minga.Frontend.WaitRequests
+  alias MingaEditor.VimState
   alias MingaEditor.Window
   alias Minga.Mode
   alias MingaEditor.UI.Popup.Lifecycle, as: PopupLifecycle
@@ -1810,10 +1811,15 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   @spec transition_quit_to_normal(state()) :: state()
-  defp transition_quit_to_normal(%{workspace: %{editing: %{mode: :normal}}} = state), do: state
+  defp transition_quit_to_normal(%{workspace: %{editing: %{mode: :normal} = vim}} = state) do
+    cleaned = vim |> VimState.normalize() |> VimState.cancel_normal_input()
+    %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, cleaned)}
+  end
 
   defp transition_quit_to_normal(state) do
-    %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
+    workspace = MingaEditor.Session.State.transition_mode(state.workspace, :normal)
+    cleaned = VimState.cancel_normal_input(workspace.editing)
+    %{state | workspace: MingaEditor.Session.State.set_editing(workspace, cleaned)}
   end
 
   @spec with_durable_drafts(state(), :active | :all, (state() -> state())) ::
@@ -2292,7 +2298,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         ) :: state()
   defp finish_application_quit_response(state, :discard, :proceeding) do
     :ok = WaitRequests.cancel_all("discarded after native quit confirmation")
-    shutdown_editor(state)
+    state |> transition_quit_to_normal() |> shutdown_editor()
   end
 
   defp finish_application_quit_response(state, intent, :proceeding)

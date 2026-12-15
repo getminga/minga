@@ -13,6 +13,7 @@ defmodule Minga.Mode.OperatorPendingState do
             pending_g: false,
             pending_find: nil,
             text_object_modifier: nil,
+            prefix_node: nil,
             mode_trie: nil
 
   @typedoc "The pending operator."
@@ -28,6 +29,7 @@ defmodule Minga.Mode.OperatorPendingState do
           pending_g: boolean(),
           pending_find: Minga.Mode.State.find_direction() | nil,
           text_object_modifier: text_object_modifier() | nil,
+          prefix_node: Minga.Keymap.Bindings.node_t() | nil,
           mode_trie: Minga.Keymap.Bindings.node_t() | nil
         }
 

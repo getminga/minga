@@ -281,6 +281,39 @@ defmodule MingaEditor.FileChangeTest do
   end
 
   @tag :tmp_dir
+  test "a second disk conflict does not overwrite the active conflict modal or its notice", %{
+    tmp_dir: tmp_dir
+  } do
+    path1 = Path.join(tmp_dir, "first.txt")
+    path2 = Path.join(tmp_dir, "second.txt")
+    File.write!(path1, "one")
+    File.write!(path2, "two")
+
+    buf1 = start_supervised!({BufferProcess, file_path: path1}, id: make_ref())
+    buf2 = start_supervised!({BufferProcess, file_path: path2}, id: make_ref())
+    :ok = Minga.Buffer.insert_text(buf1, " local1")
+    :ok = Minga.Buffer.insert_text(buf2, " local2")
+
+    state = %EditorState{
+      workspace: %MingaEditor.Session.State{
+        buffers: %Buffers{active: buf1, list: [buf1, buf2], active_index: 0}
+      }
+    }
+
+    File.write!(path1, "external one longer")
+    File.write!(path2, "external two longer")
+
+    first_state = FileWatcherHelpers.handle_file_change(state, path1)
+    assert {:conflict, first_conflict} = first_state.shell_runtime.state.modal
+    first_notice = MingaEditor.Shell.Traditional.NoticeWorkflow.message(first_state)
+    assert first_notice =~ "first.txt"
+
+    second_state = FileWatcherHelpers.handle_file_change(first_state, path2)
+    assert {:conflict, ^first_conflict} = second_state.shell_runtime.state.modal
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(second_state) == first_notice
+  end
+
+  @tag :tmp_dir
   test "stale buffer that exits after path lookup leaves state unchanged", %{tmp_dir: tmp_dir} do
     path = Path.expand(Path.join(tmp_dir, "stale.txt"))
     File.write!(path, "external")

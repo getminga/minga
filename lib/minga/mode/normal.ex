@@ -175,10 +175,8 @@ defmodule Minga.Mode.Normal do
         execute_discarding_count([:leader_cancel, command], new_state)
 
       {:prefix, sub_node} ->
-        execute_discarding_count(
-          {:leader_progress, sub_node},
-          descend(state, {@space, 0}, sub_node)
-        )
+        {:execute, {:leader_progress, sub_node}, descend(state, {@space, 0}, sub_node),
+         :preserve_count}
 
       :not_found ->
         new_state = %{state | leader_node: nil, leader_keys: [], leader_stack: []}
@@ -202,6 +200,15 @@ defmodule Minga.Mode.Normal do
     }
 
     {:execute, {:leader_progress, parent}, new_state, :preserve_count}
+  end
+
+  def handle_key(
+        {@backspace, 0},
+        %ModeState{leader_node: node, leader_stack: []} = state
+      )
+      when is_map(node) do
+    new_state = %{state | leader_node: nil, leader_keys: [], leader_stack: []}
+    execute_discarding_count(:leader_cancel, new_state)
   end
 
   # Any other key while in leader mode → walk the trie.
@@ -787,7 +794,7 @@ defmodule Minga.Mode.Normal do
   def handle_key({?q, 0}, state) do
     # If currently recording, this is handled at the editor level via
     # :stop_macro_recording. We emit it as a command.
-    {:execute, :toggle_macro_recording, %{state | pending: nil}}
+    {:execute, :toggle_macro_recording, %{state | pending: nil}, :discard_count}
   end
 
   # @ — start macro replay register selection

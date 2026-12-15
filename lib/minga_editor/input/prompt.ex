@@ -67,5 +67,22 @@ defmodule MingaEditor.Input.Prompt do
     {:handled, PromptUI.insert_text(state, text)}
   end
 
+  def handle_paste(%{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state, _text) do
+    {:handled, state}
+  end
+
+  def handle_paste(%{workspace: %{editing: %{mode: mode}}} = state, text)
+      when mode in [
+             :command,
+             :eval,
+             :search_prompt,
+             :delete_confirm,
+             :substitute_confirm,
+             :extension_confirm,
+             :tool_confirm
+           ] do
+    {:handled, MingaEditor.Input.Paste.handle(state, text)}
+  end
+
   def handle_paste(state, _text), do: {:passthrough, state}
 end

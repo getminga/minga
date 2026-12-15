@@ -208,6 +208,12 @@ defmodule Minga.Mode.VisualTest do
       assert back_to_root.leader_stack == []
       assert back_to_root.count == 3
 
+      # Depth 1 -> 0 Backspace exits leader and clears count.
+      assert {:execute, :leader_cancel, exited_bs} = Visual.handle_key({127, 0}, back_to_root)
+      assert exited_bs.leader_node == nil
+      assert exited_bs.leader_stack == []
+      assert exited_bs.count == nil
+
       assert {:execute, :leader_cancel, cancelled} = Visual.handle_key({27, 0}, back_to_root)
       assert cancelled.leader_node == nil
       assert cancelled.leader_stack == []
@@ -245,13 +251,50 @@ defmodule Minga.Mode.VisualTest do
         Minga.Keymap.Bindings.new()
         |> Minga.Keymap.Bindings.bind([{?i, 0}], :custom_vi, "Custom vi")
 
-      clean = %{visual_state() | mode_trie: trie}
-      assert {:execute, :custom_vi, _} = Visual.handle_key({?i, 0}, clean)
+      clean = %{visual_state() | mode_trie: trie, count: 3}
+
+      assert {:execute, :custom_vi, ^clean, :preserve_count} = Visual.handle_key({?i, 0}, clean)
+
+      assert {:visual, [:custom_vi], %VisualState{count: 3}} =
+               Mode.process(:visual, {?i, 0}, clean)
 
       g_state = %{clean | pending_g: true}
 
       assert {:continue, %VisualState{pending_g: false, text_object_modifier: nil}} =
                Visual.handle_key({?i, 0}, g_state)
+    end
+
+    test "multi-key mode_trie traverses prefix_node, preserves count, and cleans up on Esc/miss/clear_pending" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?,, 0}, {?w, 0}], :custom_visual_multi, "Custom multi")
+        |> Minga.Keymap.Bindings.bind([{?g, 0}, {?x, 0}], :custom_visual_gx, "Custom gx")
+
+      counted = %{visual_state() | mode_trie: trie, count: 4}
+
+      assert {:continue, %VisualState{prefix_node: sub, count: 4} = after_comma} =
+               Visual.handle_key({?,, 0}, counted)
+
+      assert is_map(sub)
+
+      assert {:visual, [:custom_visual_multi], %VisualState{prefix_node: nil, count: 4}} =
+               Mode.process(:visual, {?w, 0}, after_comma)
+
+      # Escape cancels unfinished prefix_node and clears count without exiting Visual.
+      assert {:continue, %VisualState{prefix_node: nil, count: nil} = after_esc} =
+               Visual.handle_key({27, 0}, after_comma)
+
+      assert {:transition, :normal, %Mode.State{}} = Visual.handle_key({27, 0}, after_esc)
+
+      # Unmatched key cancels prefix_node and clears count without leaking Visual operators.
+      assert {:continue, %VisualState{prefix_node: nil, count: nil}} =
+               Visual.handle_key({?d, 0}, after_comma)
+
+      # Mode.clear_pending/1 clears prefix_node while preserving visual anchor/type.
+      cleared = Mode.clear_pending(after_comma)
+      assert cleared.prefix_node == nil
+      assert cleared.count == nil
+      assert cleared.visual_anchor == counted.visual_anchor
     end
   end
 end

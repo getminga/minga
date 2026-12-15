@@ -44,13 +44,7 @@ defmodule MingaEditor.FileWatcherHelpers do
             )
 
           :conflict ->
-            state
-            |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
-              {:conflict, ConflictPayload.new(buf, path)}
-            )
-            |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-              "#{Path.basename(path)} changed on disk. [r]eload / [k]eep"
-            )
+            open_conflict_modal(state, buf, path)
 
           :ignored ->
             state
@@ -67,6 +61,24 @@ defmodule MingaEditor.FileWatcherHelpers do
     :exit, reason ->
       Minga.Log.warning(:editor, "External reload skipped for #{path}: #{inspect(reason)}")
       state
+  end
+
+  @spec open_conflict_modal(state(), pid(), String.t()) :: state()
+  defp open_conflict_modal(
+         %{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state,
+         _buf,
+         _path
+       ),
+       do: state
+
+  defp open_conflict_modal(state, buf, path) do
+    state
+    |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
+      {:conflict, ConflictPayload.new(buf, path)}
+    )
+    |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+      "#{Path.basename(path)} changed on disk. [r]eload / [k]eep"
+    )
   end
 
   @doc "Restores the watcher subscriber and complete intent from the current editor snapshot."
