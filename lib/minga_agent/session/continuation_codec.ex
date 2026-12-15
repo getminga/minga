@@ -23,6 +23,18 @@ defmodule MingaAgent.Session.ContinuationCodec do
   @version 4
   @legacy_version 2
 
+  @typep decoded_checkpoint :: %{
+           required(:version) => pos_integer(),
+           required(:checkpoint_id) => String.t(),
+           required(:request_id) => String.t(),
+           required(:messages) => [Message.t()],
+           required(:calls) => [Continuation.checkpoint_call()],
+           required(:epoch_id) => PrefixStore.epoch_ref(),
+           optional(:tail) => pos_integer(),
+           optional(:steering) => [Message.t()],
+           optional(:notice) => Message.t()
+         }
+
   # Version-four structural tags must decode before their lazy-loaded owners run.
   # Provider payload atoms remain subject to the existing-atom safety contract.
   @prefix_atoms Map.new(
@@ -165,6 +177,7 @@ defmodule MingaAgent.Session.ContinuationCodec do
       "version" => @version,
       "revision" => continuation.revision,
       "durable_revision" => continuation.durable_revision,
+      "next_boundary_id" => continuation.next_boundary_id,
       "provenance" => Atom.to_string(continuation.provenance),
       "prefixes" => encode_term(PrefixStore.dump(continuation.prefixes)),
       "messages" => Enum.map(continuation.messages, &encode_term/1),
@@ -177,6 +190,7 @@ defmodule MingaAgent.Session.ContinuationCodec do
            %{
              "messages" => Enum.map(snapshot.messages, &encode_term/1),
              "boundaries" => Enum.map(snapshot.boundaries, &encode_boundary/1),
+             "revision" => snapshot.revision,
              "epoch_id" => encode_term(Map.get(snapshot, :epoch_id, :unknown))
            }}
         end)
@@ -203,13 +217,23 @@ defmodule MingaAgent.Session.ContinuationCodec do
       ) do
     with :ok <- validate_version_tags(encoded, version),
          :ok <- validate_current_epoch_fields(encoded, version),
+         {:ok, next_boundary_id_opt} <- decode_next_boundary_id(encoded),
          {:ok, prefixes} <- decode_prefixes(encoded, version),
          {:ok, provenance} <- decode_provenance(provenance),
          {:ok, messages} <- decode_terms(messages),
          {:ok, active_request} <- decode_request(active_request, prefixes),
          {:ok, tool_checkpoint} <- decode_checkpoint(tool_checkpoint),
          {:ok, boundaries} <- decode_boundaries(boundaries),
-         {:ok, branches} <- decode_branches(branches) do
+         legacy_boundaries? = legacy_boundary_writer?(encoded, version),
+         {:ok, branches} <- decode_branches(branches, legacy_boundaries?) do
+      boundaries = migrate_legacy_boundaries(boundaries, messages, revision, legacy_boundaries?)
+
+      tool_checkpoint =
+        fill_legacy_checkpoint_tail(tool_checkpoint, boundaries, branches, active_request)
+
+      restore_opts =
+        [active_request: active_request, prefixes: prefixes] ++ next_boundary_id_opt
+
       Continuation.restore(
         messages,
         revision,
@@ -218,13 +242,113 @@ defmodule MingaAgent.Session.ContinuationCodec do
         branches,
         provenance,
         tool_checkpoint,
-        active_request: active_request,
-        prefixes: prefixes
+        restore_opts
       )
     end
   end
 
   def decode(_encoded), do: {:error, :invalid_continuation}
+
+  # The pre-allocator v4 writer emitted none of these fields. A partial current
+  # record is not eligible for boundary migration.
+  @spec legacy_boundary_writer?(map(), pos_integer()) :: boolean()
+  defp legacy_boundary_writer?(
+         %{"branches" => branches, "tool_checkpoint" => checkpoint} = record,
+         @version
+       )
+       when is_map(branches) and not is_map_key(record, "next_boundary_id") and
+              (is_nil(checkpoint) or not is_map_key(checkpoint, "tail")) do
+    Enum.all?(branches, fn
+      {_name, %{} = snapshot} -> not Map.has_key?(snapshot, "revision")
+      _invalid -> false
+    end)
+  end
+
+  defp legacy_boundary_writer?(_record, _version), do: false
+
+  @spec migrate_legacy_boundaries([Continuation.boundary()], [term()], term(), boolean()) ::
+          [Continuation.boundary()]
+  defp migrate_legacy_boundaries(boundaries, messages, revision, true) do
+    if repeated_boundary_id?(boundaries) and
+         valid_legacy_boundaries?(boundaries, length(messages), revision, nil) do
+      # The old branch_at lookup used Enum.find on this ordered list, so the
+      # first boundary was the established target. Only the later target was
+      # unreachable; its canonical messages are still part of the snapshot.
+      Enum.dedup_by(boundaries, & &1.transcript_id)
+    else
+      boundaries
+    end
+  end
+
+  defp migrate_legacy_boundaries(boundaries, _messages, _revision, false), do: boundaries
+
+  @spec repeated_boundary_id?([Continuation.boundary()]) :: boolean()
+  defp repeated_boundary_id?([%{transcript_id: id}, %{transcript_id: id} | _rest]), do: true
+  defp repeated_boundary_id?([_boundary | rest]), do: repeated_boundary_id?(rest)
+  defp repeated_boundary_id?([]), do: false
+
+  # Do not erase evidence of invalid counts, revisions, ordering or epoch
+  # references. The early-Stop pair refers to two prefixes under the same epoch.
+  @spec valid_legacy_boundaries?(
+          [Continuation.boundary()],
+          non_neg_integer(),
+          term(),
+          Continuation.boundary() | nil
+        ) :: boolean()
+  defp valid_legacy_boundaries?([], _message_count, _revision, _previous), do: true
+
+  defp valid_legacy_boundaries?([boundary | rest], message_count, revision, previous) do
+    boundary.message_count > 0 and boundary.message_count <= message_count and
+      boundary.revision > 0 and boundary.revision <= revision and
+      (is_nil(previous) or
+         (boundary.message_count >= previous.message_count and
+            boundary.revision > previous.revision and
+            (boundary.transcript_id > previous.transcript_id or
+               (boundary.transcript_id == previous.transcript_id and
+                  boundary.epoch_id == previous.epoch_id)))) and
+      valid_legacy_boundaries?(rest, message_count, revision, boundary)
+  end
+
+  @spec decode_next_boundary_id(map()) ::
+          {:ok, [{:next_boundary_id, pos_integer()}]} | {:error, :invalid_next_boundary_id}
+  defp decode_next_boundary_id(%{"next_boundary_id" => next_id})
+       when is_integer(next_id) and next_id > 0,
+       do: {:ok, [next_boundary_id: next_id]}
+
+  defp decode_next_boundary_id(%{"next_boundary_id" => _invalid}),
+    do: {:error, :invalid_next_boundary_id}
+
+  defp decode_next_boundary_id(_encoded), do: {:ok, []}
+
+  @spec fill_legacy_checkpoint_tail(
+          decoded_checkpoint() | nil,
+          [Continuation.boundary()],
+          %{String.t() => Continuation.branch_snapshot()},
+          term()
+        ) :: Continuation.tool_checkpoint() | nil
+  defp fill_legacy_checkpoint_tail(nil, _boundaries, _branches, _active_request), do: nil
+
+  defp fill_legacy_checkpoint_tail(%{tail: _tail} = checkpoint, _boundaries, _branches, _req),
+    do: checkpoint
+
+  defp fill_legacy_checkpoint_tail(checkpoint, boundaries, branches, active_request) do
+    branch_max =
+      Enum.reduce(branches, max_boundary_id(boundaries, 0), fn {_name, snapshot}, acc ->
+        max_boundary_id(snapshot.boundaries, acc)
+      end)
+
+    request_turn_id =
+      case active_request do
+        %{turn_id: turn_id} when is_integer(turn_id) -> turn_id
+        _other -> 0
+      end
+
+    Map.put(checkpoint, :tail, max(branch_max, request_turn_id) + 1)
+  end
+
+  @spec max_boundary_id([Continuation.boundary()], non_neg_integer()) :: non_neg_integer()
+  defp max_boundary_id(boundaries, floor),
+    do: Enum.reduce(boundaries, floor, fn %{transcript_id: id}, acc -> max(acc, id) end)
 
   @spec validate_version_tags(map(), pos_integer()) :: :ok | {:error, :invalid_continuation}
   defp validate_version_tags(encoded, @legacy_version) do
@@ -367,14 +491,16 @@ defmodule MingaAgent.Session.ContinuationCodec do
   defp encode_checkpoint(nil), do: nil
 
   defp encode_checkpoint(checkpoint) do
-    fields = %{
-      "version" => checkpoint.version,
-      "checkpoint_id" => checkpoint.checkpoint_id,
-      "request_id" => checkpoint.request_id,
-      "messages" => Enum.map(checkpoint.messages, &encode_term/1),
-      "calls" => Enum.map(checkpoint.calls, &encode_checkpoint_call/1),
-      "epoch_id" => encode_term(Map.get(checkpoint, :epoch_id, :unknown))
-    }
+    fields =
+      %{
+        "version" => checkpoint.version,
+        "checkpoint_id" => checkpoint.checkpoint_id,
+        "request_id" => checkpoint.request_id,
+        "messages" => Enum.map(checkpoint.messages, &encode_term/1),
+        "calls" => Enum.map(checkpoint.calls, &encode_checkpoint_call/1),
+        "epoch_id" => encode_term(Map.get(checkpoint, :epoch_id, :unknown))
+      }
+      |> put_encoded_tail(checkpoint)
 
     case checkpoint do
       %{version: 2, steering: steering} ->
@@ -384,6 +510,12 @@ defmodule MingaAgent.Session.ContinuationCodec do
         fields
     end
   end
+
+  @spec put_encoded_tail(map(), map()) :: map()
+  defp put_encoded_tail(fields, %{tail: tail}) when is_integer(tail),
+    do: Map.put(fields, "tail", tail)
+
+  defp put_encoded_tail(fields, _checkpoint), do: fields
 
   @spec put_encoded_notice(map(), Continuation.tool_checkpoint()) :: map()
   defp put_encoded_notice(fields, %{notice: notice}),
@@ -409,7 +541,7 @@ defmodule MingaAgent.Session.ContinuationCodec do
     do: %{"kind" => "completed", "result_message" => encode_term(result_message)}
 
   @spec decode_checkpoint(term()) ::
-          {:ok, Continuation.tool_checkpoint() | nil} | {:error, term()}
+          {:ok, decoded_checkpoint() | nil} | {:error, term()}
   defp decode_checkpoint(nil), do: {:ok, nil}
 
   defp decode_checkpoint(
@@ -425,15 +557,18 @@ defmodule MingaAgent.Session.ContinuationCodec do
               is_list(encoded_calls) do
     with {:ok, messages} <- decode_terms(encoded_messages),
          {:ok, calls} <- decode_list(encoded_calls, &decode_checkpoint_call/1),
-         {:ok, epoch_id} <- decode_epoch(encoded) do
-      checkpoint = %{
-        version: version,
-        checkpoint_id: checkpoint_id,
-        request_id: request_id,
-        messages: messages,
-        calls: calls,
-        epoch_id: epoch_id
-      }
+         {:ok, epoch_id} <- decode_epoch(encoded),
+         {:ok, tail_opt} <- decode_checkpoint_tail(encoded) do
+      checkpoint =
+        %{
+          version: version,
+          checkpoint_id: checkpoint_id,
+          request_id: request_id,
+          messages: messages,
+          calls: calls,
+          epoch_id: epoch_id
+        }
+        |> Map.merge(tail_opt)
 
       decode_checkpoint_steering(checkpoint, encoded)
     end
@@ -444,8 +579,17 @@ defmodule MingaAgent.Session.ContinuationCodec do
 
   defp decode_checkpoint(_checkpoint), do: {:error, :invalid_tool_checkpoint}
 
-  @spec decode_checkpoint_steering(Continuation.tool_checkpoint(), map()) ::
-          {:ok, Continuation.tool_checkpoint()} | {:error, :invalid_steering}
+  @spec decode_checkpoint_tail(map()) :: {:ok, map()} | {:error, :invalid_tool_checkpoint}
+  defp decode_checkpoint_tail(%{"tail" => tail}) when is_integer(tail) and tail > 0,
+    do: {:ok, %{tail: tail}}
+
+  defp decode_checkpoint_tail(%{"tail" => _invalid}),
+    do: {:error, :invalid_tool_checkpoint}
+
+  defp decode_checkpoint_tail(_encoded), do: {:ok, %{}}
+
+  @spec decode_checkpoint_steering(decoded_checkpoint(), map()) ::
+          {:ok, decoded_checkpoint()} | {:error, :invalid_steering}
   defp decode_checkpoint_steering(%{version: 1} = checkpoint, encoded)
        when not is_map_key(encoded, "steering") and not is_map_key(encoded, "notice"),
        do: {:ok, checkpoint}
@@ -462,8 +606,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
   defp decode_checkpoint_steering(_checkpoint, _encoded), do: {:error, :invalid_steering}
 
   # Continuation validates the decoded notice when it restores the checkpoint.
-  @spec decode_checkpoint_notice(Continuation.tool_checkpoint(), map()) ::
-          {:ok, Continuation.tool_checkpoint()} | {:error, term()}
+  @spec decode_checkpoint_notice(decoded_checkpoint(), map()) ::
+          {:ok, decoded_checkpoint()} | {:error, term()}
   defp decode_checkpoint_notice(checkpoint, %{"notice" => encoded}) do
     with {:ok, notice} <- decode_term(encoded), do: {:ok, Map.put(checkpoint, :notice, notice)}
   end
@@ -554,17 +698,27 @@ defmodule MingaAgent.Session.ContinuationCodec do
 
   defp decode_boundary(_boundary), do: {:error, :invalid_continuation_boundary}
 
-  @spec decode_branches(term()) ::
+  @spec decode_branches(term(), boolean()) ::
           {:ok, %{String.t() => Continuation.branch_snapshot()}} | {:error, term()}
-  defp decode_branches(branches) when is_map(branches) do
+  defp decode_branches(branches, legacy_boundaries?) when is_map(branches) do
     Enum.reduce_while(branches, {:ok, %{}}, fn
       {name, %{"messages" => encoded_messages, "boundaries" => encoded_boundaries} = encoded},
       {:ok, acc}
       when is_binary(name) ->
         with {:ok, messages} <- decode_terms(encoded_messages),
              {:ok, boundaries} <- decode_boundaries(encoded_boundaries),
+             {:ok, branch_revision} <- decode_branch_revision(encoded, boundaries),
              {:ok, epoch_id} <- decode_epoch(encoded) do
-          snapshot = %{messages: messages, boundaries: boundaries, epoch_id: epoch_id}
+          boundaries =
+            migrate_legacy_boundaries(boundaries, messages, branch_revision, legacy_boundaries?)
+
+          snapshot = %{
+            messages: messages,
+            boundaries: boundaries,
+            revision: branch_revision,
+            epoch_id: epoch_id
+          }
+
           {:cont, {:ok, Map.put(acc, name, snapshot)}}
         else
           {:error, _reason} = error -> {:halt, error}
@@ -575,7 +729,27 @@ defmodule MingaAgent.Session.ContinuationCodec do
     end)
   end
 
-  defp decode_branches(_branches), do: {:error, :invalid_continuation_branches}
+  defp decode_branches(_branches, _legacy_boundaries?),
+    do: {:error, :invalid_continuation_branches}
+
+  @spec decode_branch_revision(map(), [Continuation.boundary()]) ::
+          {:ok, pos_integer()} | {:error, :invalid_continuation_branches}
+  defp decode_branch_revision(%{"revision" => rev}, _boundaries)
+       when is_integer(rev) and rev > 0,
+       do: {:ok, rev}
+
+  defp decode_branch_revision(%{"revision" => _invalid}, _boundaries),
+    do: {:error, :invalid_continuation_branches}
+
+  defp decode_branch_revision(_encoded, boundaries) do
+    max_rev =
+      Enum.reduce(boundaries, 1, fn
+        %{revision: boundary_rev}, acc when is_integer(boundary_rev) -> max(boundary_rev, acc)
+        _other, acc -> acc
+      end)
+
+    {:ok, max_rev}
+  end
 
   @spec encode_term(term()) :: term()
   defp encode_term(%Output{} = output) do

@@ -823,9 +823,57 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       assert drawer(ctx).view == :list
     end
 
-    test "o shows a failed task's output and r retries it from there", %{ctx: ctx} do
+    test "a failed task offers Output but does not offer Retry after it started", %{ctx: ctx} do
       failed =
         FakeTaskSession.start(ctx.editor, "Run the session tests", :failed, observer: self())
+
+      send_keys_sync(ctx, "<Space>al")
+
+      assert %{state: :failed, actions: [{"o", "Output"}]} =
+               row = TasksDrawer.selected(drawer(ctx))
+
+      drawer_key(ctx, "r")
+      drawer_click(ctx, row.id, "r")
+      assert TasksDrawer.selected(drawer(ctx)).id == row.id
+
+      send_keys_sync(ctx, "o")
+
+      model = drawer(ctx)
+      assert model.view == :output
+      assert "$ shell" in model.view_lines
+      assert "Test run crashed" in model.view_lines
+      refute List.keymember?(model.hints, "r", 0)
+      assert {"q", "Back"} in model.hints
+
+      assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name ==
+               "*minga-output*"
+
+      drawer_key(ctx, "r")
+      drawer_click(ctx, "", "r", model.key_offer)
+      refute_received {:fake_task_continued, ^failed}
+      assert drawer(ctx).view == :output
+    end
+
+    test "o shows a stopped task's output and r continues it from there", %{ctx: ctx} do
+      stopped = FakeTaskSession.start(ctx.editor, "Stopped check", :stopped, observer: self())
+
+      send(
+        ctx.editor,
+        {:agent_event, stopped,
+         {:tool_started, %Event.ToolStart{tool_call_id: "test-1", name: "shell"}}}
+      )
+
+      send(
+        ctx.editor,
+        {:agent_event, stopped,
+         {:tool_ended,
+          %Event.ToolEnd{
+            tool_call_id: "test-1",
+            name: "shell",
+            outcome: :complete,
+            result: "Stopped output line"
+          }}}
+      )
 
       send_keys_sync(ctx, "<Space>al")
       send_keys_sync(ctx, "o")
@@ -833,13 +881,11 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       model = drawer(ctx)
       assert model.view == :output
       assert "$ shell" in model.view_lines
-      assert "Test run crashed" in model.view_lines
-
-      assert StoryboardSession.model(session(ctx)).ui.status_bar.data.file.name ==
-               "*minga-output*"
+      assert "Stopped output line" in model.view_lines
+      assert {"r", "Continue"} in model.hints
 
       drawer_key(ctx, "r")
-      assert_receive {:fake_task_continued, ^failed}
+      assert_receive {:fake_task_continued, ^stopped, {"fake", "request-1"}}
       assert drawer(ctx).view == :list
     end
 
@@ -861,11 +907,29 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       assert TasksDrawer.selected(drawer(ctx)).state == :stopped
     end
 
-    test "r on a waiting task retries now", %{ctx: ctx} do
-      waiting = FakeTaskSession.start(ctx.editor, "Picker sources", :waiting, observer: self())
+    test "a blocked background Stop asks for reload instead of claiming success", %{ctx: ctx} do
+      FakeTaskSession.start(ctx.editor, "Blocked task", :working,
+        stop_result: {:error, :effect_reconciliation_failed}
+      )
+
       send_keys_sync(ctx, "<Space>al")
+      send_keys_sync(ctx, "x")
+      drawer_key(ctx, "y")
+
+      assert minibuffer(ctx) =~ "Reload the conversation to continue safely."
+      assert %{state: :failed, actions: [{"o", "Output"}]} = TasksDrawer.selected(drawer(ctx))
+    end
+
+    test "Retry now stops and continues the same waiting turn", %{ctx: ctx} do
+      waiting = FakeTaskSession.start(ctx.editor, "Picker sources", :waiting, observer: self())
+      target = {"fake", "request-1"}
+      send_keys_sync(ctx, "<Space>al")
+
+      assert %{actions: [{"r", "Retry now"}]} = TasksDrawer.selected(drawer(ctx))
       send_keys_sync(ctx, "r")
-      assert_receive {:fake_task_continued, ^waiting}
+      assert_receive {:fake_task_stopped, ^waiting, ^target}
+      assert_receive {:fake_task_continued, ^waiting, ^target}
+      refute_received {:fake_task_continued, ^waiting}
     end
 
     test "a stopped task offers Continue, and r continues it", %{ctx: ctx} do
@@ -876,7 +940,22 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
                TasksDrawer.selected(drawer(ctx))
 
       send_keys_sync(ctx, "r")
-      assert_receive {:fake_task_continued, ^stopped}
+      assert_receive {:fake_task_continued, ^stopped, {"fake", "request-1"}}
+    end
+
+    test "a task stopped before admission cannot continue another turn", %{ctx: ctx} do
+      stopped =
+        FakeTaskSession.start(ctx.editor, "Stopped before send", :working, observer: self())
+
+      send(ctx.editor, {:agent_event, stopped, {:stop_target_changed, nil}})
+      send(ctx.editor, {:agent_event, stopped, {:status_changed, :stopped}})
+      send_keys_sync(ctx, "<Space>al")
+
+      assert %{state: :stopped, actions: [{"o", "Output"}]} = TasksDrawer.selected(drawer(ctx))
+
+      send_keys_sync(ctx, "r")
+      refute_received {:fake_task_continued, ^stopped, _target}
+      refute_received {:fake_task_continued, ^stopped}
     end
 
     test "New task gets the keyboard and cancel restores the selected task and hints", %{ctx: ctx} do

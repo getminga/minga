@@ -374,7 +374,7 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     record = Session.session_id(session)
     previous = load_continuation(context, record)
 
-    assert :ok = Session.continue(session)
+    assert :ok = Session.send_prompt(session, "Clarify next")
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended, %MingaAgent.Event.ToolEnd{name: "task_stop", is_error: true}}}

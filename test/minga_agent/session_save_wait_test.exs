@@ -14,8 +14,8 @@ defmodule MingaAgent.SessionSaveWaitTest do
   test "the wait is the call's partial result, and a stop drops it with the edit not made", %{
     tmp_dir: dir
   } do
-    session = start_subscribed_session()
-    assert :ok = Session.continue(session)
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
     send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
@@ -54,8 +54,9 @@ defmodule MingaAgent.SessionSaveWaitTest do
 
   test "pressing stop cancels parked edits before auto-save retries them even while Session mailbox is busy",
        %{tmp_dir: dir} do
-    session = start_subscribed_session()
-    assert :ok = Session.continue(session)
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
+    send_provider_event(session, %Event.AgentStart{})
 
     {buffer, path} = dirty_buffer(dir)
     task_id = Call.state(session).session_id
@@ -78,8 +79,9 @@ defmodule MingaAgent.SessionSaveWaitTest do
 
   test "pressing stop blocks clean-buffer mutations immediately before Session handles :stop_turn",
        %{tmp_dir: dir} do
-    session = start_subscribed_session()
-    assert :ok = Session.continue(session)
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
+    send_provider_event(session, %Event.AgentStart{})
 
     path = Path.join(dir, "clean.txt")
     File.write!(path, "one\ntwo\n")
@@ -112,8 +114,8 @@ defmodule MingaAgent.SessionSaveWaitTest do
   test "a call that ends is no longer waiting", %{
     tmp_dir: dir
   } do
-    session = start_subscribed_session()
-    assert :ok = Session.continue(session)
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "edit file")
     send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{

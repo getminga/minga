@@ -891,6 +891,20 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     end
   end
 
+  test "clear_stopped resets stopped turns to idle while leaving other phases unchanged" do
+    for mode <- @modes do
+      stopped = state(mode, :stopped)
+      cleared = TurnExecution.clear_stopped(stopped)
+      assert TurnExecution.phase(cleared) == :idle
+      assert TurnExecution.mode(cleared) == mode
+    end
+
+    for mode <- @modes, phase <- @phases -- [:stopped] do
+      source = state(mode, phase)
+      assert TurnExecution.clear_stopped(source) == source
+    end
+  end
+
   test "reset and restore clear all resources" do
     waiting = state(:plan, :approval_waiting)
     waiting = TurnExecution.put_trust(waiting, "shell", :session)
@@ -1324,6 +1338,23 @@ defmodule MingaAgent.Session.TurnExecutionTest do
             {4, [], [entry.(3), entry.(5)], []}
           ] do
         refute TurnExecution.valid_pending_inputs?(saved)
+      end
+    end
+  end
+
+  test "continue_turn requires stopped phase and rejects idle, failure, and active phases" do
+    for mode <- @modes do
+      stopped = state(mode, :stopped)
+      assert {:ok, starting} = TurnExecution.continue_turn(stopped)
+      assert TurnExecution.phase(starting) == :starting
+      assert TurnExecution.error(starting) == nil
+
+      for phase <- [:idle, :failure] do
+        assert {:error, :turn_not_stopped} = mode |> state(phase) |> TurnExecution.continue_turn()
+      end
+
+      for phase <- active_phases() do
+        assert {:error, :turn_active} = mode |> state(phase) |> TurnExecution.continue_turn()
       end
     end
   end

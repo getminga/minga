@@ -494,31 +494,131 @@ defmodule MingaAgent.Session.Transcript do
     end
   end
 
-  @doc """
-  Revises the unique invocation from a checkpoint. Older unkeyed transcripts
-  can receive their usual result, but a keyed occurrence is never substituted.
-  """
+  @typep checkpoint_match :: {pos_integer(), (-> ToolCall.t())}
+  @typep checkpoint_fallback :: {:update | :insert, checkpoint_match()} | nil
+
+  @doc "Revises the exact checkpoint invocation, or an unkeyed row that matches the supplied checkpoint. Never adds a row."
   @spec update_checkpoint_tool_call(
           t(),
           MingaAgent.Tool.Invocation.key(),
-          (ToolCall.t() -> ToolCall.t())
-        ) ::
-          t()
-  def update_checkpoint_tool_call(%__MODULE__{} = transcript, {_, _, id} = key, update) do
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_match() | nil
+        ) :: t()
+  def update_checkpoint_tool_call(
+        %__MODULE__{} = transcript,
+        {_, _, _id} = key,
+        update,
+        accepted \\ nil
+      )
+      when is_function(update, 1) do
+    fallback = if accepted, do: {:update, accepted}
+    apply_checkpoint_tool_update(transcript, key, update, fallback)
+  end
+
+  @doc """
+  Revises the unique invocation from a checkpoint, or appends it if no matching row exists.
+  An unkeyed row must follow the checkpoint's display floor and match its call's name and arguments.
+  """
+  @spec upsert_checkpoint_tool_call(
+          t(),
+          MingaAgent.Tool.Invocation.key(),
+          pos_integer(),
+          (ToolCall.t() -> ToolCall.t()),
+          (-> ToolCall.t())
+        ) :: t()
+  def upsert_checkpoint_tool_call(
+        %__MODULE__{} = transcript,
+        {_, _, _id} = key,
+        floor,
+        update,
+        init
+      )
+      when is_integer(floor) and floor > 0 and is_function(update, 1) and is_function(init, 0) do
+    apply_checkpoint_tool_update(transcript, key, update, {:insert, {floor, init}})
+  end
+
+  @spec apply_checkpoint_tool_update(
+          t(),
+          MingaAgent.Tool.Invocation.key(),
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_fallback()
+        ) :: t()
+  defp apply_checkpoint_tool_update(transcript, {_, _, id} = key, update, fallback) do
     case Active.tool_ordinals(transcript.active, key) do
       [ordinal] ->
         update_at(transcript, ordinal, fn {:tool_call, tool} -> {:tool_call, update.(tool)} end)
 
       [] ->
-        update_tool_call(transcript, id, fn
-          %ToolCall{invocation_key: nil} = legacy -> update.(legacy)
-          keyed -> keyed
-        end)
+        fallback_checkpoint_tool_update(transcript, id, update, fallback)
 
       _ambiguous ->
         transcript
     end
   end
+
+  @spec fallback_checkpoint_tool_update(
+          t(),
+          String.t(),
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_fallback()
+        ) :: t()
+  defp fallback_checkpoint_tool_update(transcript, _id, _update, nil), do: transcript
+
+  defp fallback_checkpoint_tool_update(transcript, id, update, fallback) do
+    case Active.latest_tool_ordinal(transcript.active, id) do
+      nil -> append_checkpoint_tool(transcript, update, fallback)
+      ordinal -> update_unkeyed_checkpoint_tool(transcript, ordinal, update, fallback)
+    end
+  end
+
+  @spec update_unkeyed_checkpoint_tool(
+          t(),
+          non_neg_integer(),
+          (ToolCall.t() -> ToolCall.t()),
+          checkpoint_fallback()
+        ) :: t()
+  defp update_unkeyed_checkpoint_tool(transcript, ordinal, update, fallback) do
+    case {Active.at(transcript.active, ordinal), fallback} do
+      {%{id: id, message: {:tool_call, %ToolCall{invocation_key: nil} = legacy}},
+       {action, {floor, init}}}
+      when id >= floor ->
+        reconcile_unkeyed_tool(transcript, ordinal, legacy, init.(), update, action)
+
+      _unrelated ->
+        append_checkpoint_tool(transcript, update, fallback)
+    end
+  end
+
+  @spec reconcile_unkeyed_tool(
+          t(),
+          non_neg_integer(),
+          ToolCall.t(),
+          ToolCall.t(),
+          (ToolCall.t() -> ToolCall.t()),
+          :update | :insert
+        ) :: t()
+  defp reconcile_unkeyed_tool(
+         transcript,
+         ordinal,
+         %ToolCall{name: name, args: args} = legacy,
+         %ToolCall{name: name, args: args},
+         update,
+         _action
+       ) do
+    update_at(transcript, ordinal, fn _message -> {:tool_call, update.(legacy)} end)
+  end
+
+  defp reconcile_unkeyed_tool(transcript, _ordinal, _legacy, call, update, :insert),
+    do: append(transcript, {:tool_call, update.(call)})
+
+  defp reconcile_unkeyed_tool(transcript, _ordinal, _legacy, _call, _update, :update),
+    do: transcript
+
+  @spec append_checkpoint_tool(t(), (ToolCall.t() -> ToolCall.t()), checkpoint_fallback()) :: t()
+  defp append_checkpoint_tool(transcript, update, {:insert, {_floor, init}}),
+    do: append(transcript, {:tool_call, update.(init.())})
+
+  defp append_checkpoint_tool(transcript, _update, _only_update), do: transcript
 
   @doc "Collapses every expanded thinking entry without changing identity."
   @spec collapse_thinking(t()) :: t()
@@ -647,6 +747,15 @@ defmodule MingaAgent.Session.Transcript do
         pinned_ids: MapSet.new(),
         usage_revision: next.revision
     }
+  end
+
+  @doc "Advances `next_id` so subsequent entries never collide with recorded boundary IDs."
+  @spec advance_next_id(t(), pos_integer()) :: t()
+  def advance_next_id(%__MODULE__{next_id: current} = transcript, min_next_id)
+      when is_integer(min_next_id) and min_next_id > 0 do
+    if min_next_id > current,
+      do: %{transcript | next_id: min_next_id},
+      else: transcript
   end
 
   @doc "Records the timestamp at which Session published transcript changes."

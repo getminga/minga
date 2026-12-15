@@ -103,7 +103,7 @@ defmodule Minga.Test.SessionCase do
 
   @spec send_approval(GenServer.server(), pid()) :: :ok
   def send_approval(session, reply_to \\ self()) do
-    :ok = MingaAgent.Session.continue(session)
+    :ok = MingaAgent.Session.send_prompt(session, "run tool")
 
     approval = %MingaAgent.Event.ToolApproval{
       tool_call_id: "tc1",

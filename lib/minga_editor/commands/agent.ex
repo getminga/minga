@@ -506,6 +506,17 @@ defmodule MingaEditor.Commands.Agent do
   def settle_turn_request(state, %TurnRequest{work: {:stop, _target}}, {:error, :stale_turn}),
     do: NoticeWorkflow.publish(state, "That Agent turn is no longer active.")
 
+  def settle_turn_request(
+        state,
+        %TurnRequest{work: {:stop, _target}},
+        {:error, :effect_reconciliation_failed}
+      ),
+      do:
+        NoticeWorkflow.publish(
+          state,
+          MingaEditor.Agent.ErrorWords.describe(:effect_reconciliation_failed)
+        )
+
   def settle_turn_request(state, %TurnRequest{work: {:stop, _target}}, _unanswered),
     do: NoticeWorkflow.publish(state, "Could not confirm the Agent stop request.")
 

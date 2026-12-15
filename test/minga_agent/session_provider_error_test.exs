@@ -600,8 +600,8 @@ defmodule MingaAgent.SessionProviderErrorTest do
 
   describe "provider error presentation" do
     test "provider errors preserve running tools until matching completion" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run command")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(session, %Event.ToolStart{

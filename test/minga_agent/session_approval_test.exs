@@ -43,7 +43,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "stale approval requests cannot reactivate an idle session" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
       target = approval_target(session)
       assert :ok = Session.abort(session)
@@ -80,7 +80,9 @@ defmodule MingaAgent.SessionApprovalTest do
             {:approve_turn, :approve},
             {:reject, :reject}
           ] do
-        session = start_subscribed_session()
+        session =
+          start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+
         send_approval(session)
         target = approval_target(session)
 
@@ -103,8 +105,8 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "explicit denial updates the current call before retiring controls and ignores late partials" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run shell")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(session, %Event.ToolStart{tool_call_id: "tc1", name: "shell", args: %{}})
@@ -157,7 +159,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "remote resolution requires driver authority and the complete pending target" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       driver = self()
       assert :ok = Session.subscribe(session, driver, role: :driver)
       send_approval(session)
@@ -250,7 +252,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "approve_session and approve_turn set the matching tool trust scope" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
 
       assert :ok =
@@ -259,7 +261,7 @@ defmodule MingaAgent.SessionApprovalTest do
       assert_receive {:tool_approval_response, "tc1", :approve}
       assert Session.list_tool_trust(session) == %{"shell:rm -rf /" => :session}
 
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
       assert :ok = Session.respond_to_approval(session, approval_target(session), :approve_turn)
       assert_receive {:tool_approval_response, "tc1", :approve}
@@ -267,7 +269,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "approval session trust for shell is scoped to the approved command" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
 
       assert :ok =
@@ -299,8 +301,8 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "approval session trust for MCP tools is scoped to the approved arguments" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "delete tmp/a.txt")
 
       send_provider_event(session, %Event.ToolApproval{
         tool_call_id: "tc_mcp",
@@ -348,7 +350,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "bare approve sets no tool trust" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
       assert :ok = Session.respond_to_approval(session, approval_target(session), :approve)
       assert_receive {:tool_approval_response, "tc1", :approve}
@@ -356,7 +358,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "trusted tool approvals are auto-approved without pending approval" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
       target = approval_target(session)
       assert :ok = Session.respond_to_approval(session, target, :approve)
@@ -385,8 +387,8 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "trusted approval remains safe while another approval is pending" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tools")
       assert :ok = Session.set_tool_trust(session, "shell", :session)
 
       send_provider_event(session, %Event.ToolApproval{
@@ -417,8 +419,8 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "auto-approved scope survives active updates and completion" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run shell")
       send_provider_event(session, %Event.AgentStart{})
       assert :ok = Session.set_tool_trust(session, "shell", :turn)
 
@@ -463,8 +465,8 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "turn trust clears when the session returns to idle while session trust persists" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run trust")
       assert :ok = Session.set_tool_trust(session, "shell", :turn)
       assert :ok = Session.set_tool_trust(session, "read_file", :session)
 
@@ -709,7 +711,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "respond_to_approval with no pending returns error" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
       target = approval_target(session)
       assert :ok = Session.respond_to_approval(session, target, :approve)
@@ -720,7 +722,7 @@ defmodule MingaAgent.SessionApprovalTest do
     end
 
     test "abort clears pending approval" do
-      session = start_subscribed_session()
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
       send_approval(session)
       target = approval_target(session)
 

@@ -3,7 +3,6 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
 
   alias Minga.Config.Options
   alias Minga.RenderModel.UI.OutputDrawer
-  alias MingaEditor.Agent.TaskWorkflow
   alias MingaEditor.Agent.TranscriptSourceTarget
   alias MingaEditor.EffectScheduler
   alias MingaEditor.RenderPipeline.WorkspaceIntent
@@ -265,22 +264,8 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   defp home_tasks(%EditorState{}), do: []
 
   @spec tasks_drawer(EditorState.t(), boolean()) :: Minga.RenderModel.UI.TasksDrawer.t()
-  defp tasks_drawer(
-         %EditorState{shell_runtime: %Runtime{state: %ShellState{} = shell}} = state,
-         focused?
-       ) do
-    MingaEditor.RenderModel.UI.TasksDrawerBuilder.build(
-      MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
-      ShellState.drawers(shell),
-      TaskWorkflow.task_time(state),
-      focused?,
-      ShellState.tasks_cover_title(shell),
-      state.conversations,
-      MingaEditor.Agent.TaskOutput.width(state.frontend)
-    )
-  end
-
-  defp tasks_drawer(%EditorState{}, _focused?), do: Minga.RenderModel.UI.TasksDrawer.hidden()
+  defp tasks_drawer(state, focused?),
+    do: MingaEditor.RenderModel.UI.TasksDrawerBuilder.build_for_editor(state, focused?)
 
   @spec diagnostics_drawer(EditorState.t(), boolean()) ::
           Minga.RenderModel.UI.DiagnosticsDrawer.t()

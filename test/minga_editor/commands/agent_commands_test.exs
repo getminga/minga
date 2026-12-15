@@ -1054,6 +1054,14 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert stopped.shell_runtime.state.notice.message =~ "That Agent turn is no longer active."
     end
 
+    test "an Agent stop that cannot reconcile tool effects asks for reload" do
+      {_session, state} = stoppable({:error, :effect_reconciliation_failed})
+      stopped = state |> AgentCommands.abort_agent() |> Minga.Test.TurnRequestDriver.settle()
+
+      assert stopped.shell_runtime.state.notice.message =~
+               "Reload the conversation to continue safely."
+    end
+
     test "a Session that exits before it answers a stop says the stop was not confirmed" do
       {session, state} = stoppable(:ok)
       :ok = :sys.suspend(session)

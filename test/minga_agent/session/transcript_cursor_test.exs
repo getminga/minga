@@ -139,6 +139,26 @@ defmodule MingaAgent.Session.TranscriptCursorTest do
              |> Transcript.since(Transcript.cursor(source))
   end
 
+  test "an update to a live checkpoint cannot replace an older unkeyed call with the same ID" do
+    old =
+      ToolCall.new("reused", "write_file", %{"path" => "history.txt"}) |> ToolCall.complete("old")
+
+    transcript = new([{:tool_call, old}])
+
+    key = {"new-request", "new-checkpoint", "reused"}
+    build = fn -> ToolCall.new("reused", "write_file", %{"path" => "history.txt"}, key) end
+
+    changed =
+      Transcript.update_checkpoint_tool_call(
+        transcript,
+        key,
+        &ToolCall.complete(&1, "new"),
+        {2, build}
+      )
+
+    assert [{:tool_call, ^old}] = Transcript.messages(changed)
+  end
+
   test "preview and collapse facts remain distinct from content revisions" do
     tool = %ToolCall{id: "tool", name: "shell"}
     source = new([{:tool_call, tool}, {:thinking, "reason", false}, {:assistant, "tail"}])

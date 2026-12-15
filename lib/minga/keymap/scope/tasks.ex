@@ -60,7 +60,8 @@ defmodule Minga.Keymap.Scope.Tasks do
          {"n", "Deny"},
          {"=", "Show the request's diff"},
          {"c", "New background agent"},
-         {"r", "Retry"},
+         {"r",
+          "Retry a waiting agent or failed start, or continue a stopped agent, when offered"},
          {"o", "Output"},
          {"i", "Inspect"},
          {"x", "Stop, after asking"},
@@ -95,7 +96,7 @@ defmodule Minga.Keymap.Scope.Tasks do
     |> Bindings.bind(~k(n), :tasks_deny, "Deny")
     |> Bindings.bind(~k(=), :tasks_show_diff, "Show diff")
     |> Bindings.bind(~k(c), :tasks_new, "New background agent")
-    |> Bindings.bind(~k(r), :tasks_retry, "Retry")
+    |> Bindings.bind(~k(r), :tasks_retry, "Retry or continue when offered")
     |> Bindings.bind(~k(o), :tasks_output, "Output")
     |> Bindings.bind(~k(i), :tasks_inspect, "Inspect")
     |> Bindings.bind(~k(x), :tasks_stop, "Stop")
