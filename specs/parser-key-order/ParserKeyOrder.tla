@@ -10,7 +10,7 @@
 \*   EditorReceive, EditorCancel: lib/minga_editor.ex (handle_info {:minga_input, {:key_press, ...}}); lib/minga_editor/input/router.ex; lib/minga_editor/input/interrupt.ex; lib/minga_editor/input/clipboard_paste.ex; lib/minga_editor/key_dispatch.ex
 \*   EditorDispatch, ExpandMacro: lib/minga_editor/key_dispatch.ex; lib/minga_editor/macro_replay.ex; lib/minga_editor/change_tracking.ex; lib/minga_editor/commands/macros.ex; lib/minga_editor/commands/operators.ex
 \*   Request paths (parser_motion, op_wait, indent, multi_query, picker, lsp_nav): lib/minga_editor/commands.ex (goto_textobject); lib/minga_editor/commands/operators.ex (delete_motion, change_motion, apply_text_object); lib/minga_editor/commands/helpers.ex (apply_operator_motion, request_textobject, request_match_item); lib/minga_editor/commands/movement.ex (match_bracket, structural_nav); lib/minga_editor/commands/editing.ex (reindent_range, request_indent_on_keystroke); lib/minga_editor/commands/visual.ex; lib/minga_editor/syntax_selection.ex (ranges, first_child); lib/minga_editor/indent.ex (compute_for_line); lib/minga_editor/ui/picker/symbol_source.ex (open); lib/minga_editor/commands/lsp.ex; lib/minga_editor/lsp_actions.ex (goto_definition, peek_definition, find_references, send_navigation_request); lib/minga/parser/manager.ex; lib/minga/parser/worker.ex (default_parser_path resolves priv/minga-parser built by mix/compilers/minga_rust_parser.ex from rust/minga-parser and rust/minga-parser-core, or rust/target/release/minga-parser); lib/minga/parser/protocol.ex
-\*   ParseSyncStep, ParserAnswer, ParserDropReply, ServerRestart: lib/minga/parser/parse_sync.ex; lib/minga/parser/request_handler.ex; lib/minga/parser/request_state.ex; lib/minga/parser/buffer_registration.ex; lib/minga/parser/in_flight.ex; lib/minga/parser/port_lifecycle.ex; rust/minga-parser/src/port.rs (run_packet, RequestIndent); rust/minga-parser-core/src/state.rs (capture_fence, check_response_fence, handle_parse_buffer, handle_edit_buffer, missing_request_outcome); mix/compilers/minga_rust_parser.ex
+\*   ParseSyncStep, ParserAnswer, ParserDropReply, ServerRestart: lib/minga/parser/parse_sync.ex; lib/minga/parser/buffer_registry.ex; lib/minga/parser/request_handler.ex; lib/minga/parser/request_state.ex; lib/minga/parser/buffer_registration.ex; lib/minga/parser/in_flight.ex; lib/minga/parser/port_lifecycle.ex; rust/minga-parser/src/port.rs (run_packet, RequestIndent); rust/minga-parser-core/src/state.rs (capture_fence, check_response_fence, handle_parse_buffer, handle_edit_buffer, missing_request_outcome); mix/compilers/minga_rust_parser.ex
 \*   LspSyncStep, LspAnswer: lib/minga/lsp/sync_server.ex; lib/minga/lsp/client.ex; lib/minga/lsp/client/open_document.ex
 \*   EditorAnswer, EditorTimeout: lib/minga/parser/worker.ex; lib/minga/parser/request_handler.ex; lib/minga_editor/handlers/lsp_event_handler.ex (response_current?, signature_help_current?, completion_resolve_current?); lib/minga_editor/state/lsp.ex; lib/minga_editor/state/lsp/pending_requests.ex
 \*   ApplyEdit, Undo, Redo, ExternalEdit, ExternalRestore: lib/minga/buffer/process.ex (restore_candidate, record_installed, request_sync_snapshot, sync_revision); lib/minga/buffer/save_state.ex (restore_version); lib/minga/buffer/change_log.ex; lib/minga/buffer/text_snapshot.ex
@@ -36,7 +36,7 @@ CONSTANTS
     QueueBehindWait,       \* TRUE: Editor queues later keys while a request waits (FALSE: NoOrdering / TodayLSP bug)
     ReplayAtHead,          \* TRUE: macro/dot-repeat keys expand at head of pending (FALSE: tail bug)
     FrontendBarrierOnly,   \* TRUE: frontend input_barrier holds typed keys while macros run unqueued inside Editor
-    CorrelationMode,       \* "full_sequence", "version_only" (LSP Buffer.version / rust RequestFence bug), or "none"
+    CorrelationMode,       \* Editor reply checks: "full_sequence", "version_only" (undo can restore Buffer.version), or "none"
     LspFencedWithSync,     \* TRUE: LSP client fences requests against OpenDocument.buffer_sequence (FALSE: Client.request bug)
     MultiRoundConsistent,  \* TRUE: multi-round queries require consistent sequence across rounds
     CheckParserFence,      \* TRUE: parser worker fences requests behind ParseSync for required_sequence
@@ -72,12 +72,13 @@ AllKeyKinds == {
 }
 
 DefaultMacroOuter == {<<"macro_inner", "edit">>}
-FullMacroOuter == {
+PickerMacroOuter == {<<"picker", "edit">>}
+FullMacroOuter == PickerMacroOuter \cup {
     <<"macro_inner", "edit">>,
     <<"op_wait", "edit">>,
     <<"indent", "edit">>,
-    <<"picker", "edit">>,
-    <<"multi_query", "edit">>
+    <<"multi_query", "edit">>,
+    <<"lsp_nav", "edit">>
 }
 DefaultMacroInner == <<"parser_motion", "edit">>
 
@@ -88,6 +89,9 @@ IndentPickerLspWaitKeys == {"edit", "op_wait", "indent", "lsp_nav"}
 IndentPickerLspPickKeys == {"edit", "picker", "lsp_nav", "cancel"}
 IndentPickerMultiKeys == {"edit", "op_wait", "indent", "picker", "multi_query", "cancel"}
 MacroCrossKeys == {"edit", "macro", "cancel"}
+PickerMacroKeys == {"edit", "macro"}
+IndentEditKeys == {"edit", "indent"}
+LspEditKeys == {"edit", "lsp_nav"}
 MacroOpsKeys == {"edit", "parser_motion", "op_wait", "indent", "picker", "macro", "cancel"}
 ThreeInputKeys == {"edit", "parser_motion", "op_wait", "cancel"}
 LspUndoKeys == {"edit", "undo", "redo", "lsp_nav"}
@@ -121,7 +125,7 @@ VARIABLES
     chan,           \* FIFO sequence of [id, kind] from frontend to Editor
     hold,           \* FrontendBarrierOnly: frontend waits for EditorEcho
     editorBlocked,  \* BlockingParserCalls / BlockingLspCalls: Editor GenServer blocked inside synchronous call
-    pending,        \* Editor queue of [id, kind, targetBuf, targetEpoch, targetScope] waiting for dispatch
+    pending,        \* Editor queue of input items with target identity and a fixed body for macro invocations
     waiting,        \* current head request gating pending (or NoWait)
     inFlight,       \* all unsettled Editor requests (1 under QueueBehindWait, >= 0 without it)
     parserReqs,     \* requests at the parser worker
@@ -251,23 +255,40 @@ NextScopeAfter(s, kind) ==
     ELSE IF s = "picker" /\ kind # "edit" THEN "editor"
     ELSE s
 
+InnerSteps(kind) ==
+    IF kind = "macro_inner" THEN MacroInnerBody ELSE <<>>
+
+\* A macro in editor scope has the same projected effect before and after expansion.
+\* In picker scope the same key is picker input, so its body does not run.
+RECURSIVE ScopeAfter(_, _, _)
+ScopeAfter(s, kind, steps) ==
+    IF s = "editor" /\ steps # <<>>
+    THEN LET first == ScopeAfter(s, steps[1], InnerSteps(steps[1]))
+         IN ScopeAfter(first, steps[2], InnerSteps(steps[2]))
+    ELSE NextScopeAfter(s, kind)
+
+TargetMatches(ev, scope) ==
+    IF FenceQueuedTargets THEN
+        /\ ev.targetBuf = activeBuf
+        /\ ev.targetEpoch = focusEpoch
+        /\ ev.targetScope = scope
+        /\ (ev.targetBuf # 0 => buf[ev.targetBuf].open)
+    ELSE
+        TRUE
+
 RECURSIVE FoldScope(_, _)
 FoldScope(s, q) ==
     IF q = <<>> THEN s
-    ELSE FoldScope(NextScopeAfter(s, Head(q).kind), Tail(q))
+    ELSE LET ev == Head(q)
+             next == IF TargetMatches(ev, s) THEN ScopeAfter(s, ev.kind, ev.steps) ELSE s
+         IN FoldScope(next, Tail(q))
 
 PendingTailScope ==
     LET startScope == IF waiting.active /\ waiting.kind = "picker" THEN "picker" ELSE uiScope
     IN FoldScope(startScope, pending)
 
-TargetMatches(ev) ==
-    IF FenceQueuedTargets THEN
-        /\ ev.targetBuf = activeBuf
-        /\ ev.targetEpoch = focusEpoch
-        /\ ev.targetScope = uiScope
-        /\ (ev.targetBuf # 0 => buf[ev.targetBuf].open)
-    ELSE
-        TRUE
+PendingItem(id, kind, steps, b, epoch, scope) ==
+    [id |-> id, kind |-> kind, steps |-> steps, targetBuf |-> b, targetEpoch |-> epoch, targetScope |-> scope]
 
 AliveAndFocused(w) ==
     /\ activeBuf = w.buf
@@ -294,13 +315,12 @@ SnapshotMatches(w) ==
 IsBlockingKind(kind) ==
     (BlockingParserCalls /\ kind \in ParserRequestKinds) \/ (BlockingLspCalls /\ kind = "lsp_nav")
 
-MakeMacroItems(ev, steps) ==
-    LET s1 == ev.targetScope
-        s2 == NextScopeAfter(s1, steps[1])
-    IN <<
-        [id |-> Append(ev.id, 1), kind |-> steps[1], targetBuf |-> ev.targetBuf, targetEpoch |-> ev.targetEpoch, targetScope |-> s1],
-        [id |-> Append(ev.id, 2), kind |-> steps[2], targetBuf |-> ev.targetBuf, targetEpoch |-> ev.targetEpoch, targetScope |-> s2]
-    >>
+MakeMacroItems(ev) ==
+    LET steps == ev.steps
+        s1 == ev.targetScope
+        s2 == ScopeAfter(s1, steps[1], InnerSteps(steps[1]))
+    IN [i \in 1..2 |-> PendingItem(Append(ev.id, i), steps[i], InnerSteps(steps[i]),
+                                   ev.targetBuf, ev.targetEpoch, IF i = 1 THEN s1 ELSE s2)]
 
 IsFromMacro(item, rootIdx) ==
     /\ item.id[1] = rootIdx
@@ -328,8 +348,15 @@ OpenBuffers == {b \in Buffers : buf[b].open}
 
 TotalFaults == extEdits + restarts + drops + closes + switches
 
+LspEnabled ==
+    \/ "lsp_nav" \in AllowedKeys
+    \/ /\ "macro" \in AllowedKeys
+       /\ \E steps \in MacroOuterChoices :
+             \/ "lsp_nav" \in Range(steps)
+             \/ ("macro_inner" \in Range(steps) /\ "lsp_nav" \in Range(MacroInnerBody))
+
 EnqueueLspSync(q, b, seq, content) ==
-    IF "lsp_nav" \in AllowedKeys
+    IF LspEnabled
     THEN [q EXCEPT ![b] = Append(@, [seq |-> seq, content |-> content])]
     ELSE q
 
@@ -409,16 +436,14 @@ EditorReceiveQueue ==
     /\ ~editorBlocked
     /\ chan # <<>>
     /\ ~(Head(chan).kind = "cancel" /\ waiting.active)
+    \* No action changes a recorded body while its invocation is queued. Choose it
+    \* at admission so later inputs can use it without waiting for ExpandMacro.
     /\ LET ev == Head(chan)
-           queued == [
-               id |-> ev.id,
-               kind |-> ev.kind,
-               targetBuf |-> activeBuf,
-               targetEpoch |-> focusEpoch,
-               targetScope |-> PendingTailScope
-           ]
-       IN /\ pending' = Append(pending, queued)
-          /\ chan' = Tail(chan)
+           scope == PendingTailScope
+           choices == IF ev.kind = "macro" THEN MacroOuterChoices ELSE {<<>>}
+       IN \E steps \in choices :
+             /\ pending' = Append(pending, PendingItem(ev.id, ev.kind, steps, activeBuf, focusEpoch, scope))
+             /\ chan' = Tail(chan)
     /\ UNCHANGED <<typed, expectedLeaves, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
                    lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
                    buf, activeBuf, focusEpoch, uiScope, log,
@@ -470,19 +495,11 @@ RetireStaleQueued(ev) ==
                       buf, activeBuf, focusEpoch, uiScope, extEdits, restarts, drops, closes, switches, macros>>
 
 ExpandMacro(ev) ==
-    /\ IF ev.kind = "macro"
-       THEN \E steps \in MacroOuterChoices :
-                LET expanded == MakeMacroItems(ev, steps) IN
-                /\ pending' = IF ReplayAtHead
-                              THEN expanded \o Tail(pending)
-                              ELSE Tail(pending) \o expanded
-                /\ expectedLeaves' = (expectedLeaves \ {ev.id}) \cup Range2(expanded)
-       ELSE
-           LET expanded == MakeMacroItems(ev, MacroInnerBody) IN
-           /\ pending' = IF ReplayAtHead
-                         THEN expanded \o Tail(pending)
-                         ELSE Tail(pending) \o expanded
-           /\ expectedLeaves' = (expectedLeaves \ {ev.id}) \cup Range2(expanded)
+    /\ LET expanded == MakeMacroItems(ev) IN
+       /\ pending' = IF ReplayAtHead
+                     THEN expanded \o Tail(pending)
+                     ELSE Tail(pending) \o expanded
+       /\ expectedLeaves' = (expectedLeaves \ {ev.id}) \cup Range2(expanded)
     /\ UNCHANGED <<typed, chan, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
                    lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
                    buf, activeBuf, focusEpoch, uiScope, log,
@@ -624,7 +641,7 @@ EditorDispatch ==
     /\ ~waiting.active
     /\ ~editorBlocked
     /\ LET ev == Head(pending) IN
-       IF ~TargetMatches(ev)
+       IF ~TargetMatches(ev, uiScope)
        THEN RetireStaleQueued(ev)
        ELSE IF uiScope = "picker"
        THEN DispatchPickerInput(ev)
@@ -775,6 +792,8 @@ EditorEcho ==
 ----------------------------------------------------------------------------
 (* Parser Worker and LSP Client *)
 
+\* The tree here is tracked by buffer sequence. ParseSync sends Rust the parser-owned
+\* counter from BufferRegistry.next_parse_version and maps the attempt to snapshot.sequence separately.
 ParseSyncStep(b) ==
     /\ buf[b].open
     /\ (~parserTree[b].valid \/ parserTree[b].seq < buf[b].sequence)
@@ -959,33 +978,38 @@ CloseBuffer(b) ==
                    parserTree, lspDoc, nextRid, nextContent, nextCursor,
                    extEdits, restarts, drops, switches, macros>>
 
+AnyEditorAnswer == \E a \in answers : EditorAnswer(a)
+AnyEditorTimeout == \E w \in inFlight : EditorTimeout(w)
+AnyParseSync == \E b \in Buffers : ParseSyncStep(b)
+AnyParserAnswer == \E r \in parserReqs : ParserAnswer(r)
+AnyLspSync == \E b \in Buffers : LspSyncStep(b)
+
 Next ==
     \/ FrontendSend
     \/ EditorReceive
     \/ EditorDispatch
-    \/ \E a \in answers : EditorAnswer(a)
-    \/ \E w \in inFlight : EditorTimeout(w)
+    \/ AnyEditorAnswer
+    \/ AnyEditorTimeout
     \/ EditorEcho
-    \/ \E b \in Buffers : ParseSyncStep(b)
-    \/ \E r \in parserReqs : ParserAnswer(r)
+    \/ AnyParseSync
+    \/ AnyParserAnswer
     \/ \E r \in parserReqs : ParserDropReply(r)
     \/ ServerRestart
-    \/ \E b \in Buffers : LspSyncStep(b)
+    \/ AnyLspSync
     \/ \E r \in lspReqs : LspAnswer(r)
     \/ \E b \in Buffers : ExternalEdit(b)
     \/ \E b \in Buffers : ExternalRestore(b)
     \/ \E b \in Buffers : SwitchBuffer(b)
     \/ \E b \in Buffers : CloseBuffer(b)
 
-AnyEditorAnswer == \E a \in answers : EditorAnswer(a)
-AnyEditorTimeout == \E w \in inFlight : EditorTimeout(w)
-AnyLspSync == \E b \in Buffers : LspSyncStep(b)
 SystemProgress ==
     \/ EditorReceive
     \/ EditorDispatch
     \/ EditorEcho
     \/ AnyEditorAnswer
     \/ AnyEditorTimeout
+    \/ AnyParseSync
+    \/ AnyParserAnswer
     \/ AnyLspSync
 
 Quiesce ==
@@ -1066,7 +1090,28 @@ NoLostKeys ==
     /\ (chan = <<>> /\ pending = <<>> /\ inFlight = {} /\ ~waiting.active) =>
            LoggedIds = expectedLeaves
 
+\* The focused macro-picker slice checks that counting a follow-up as settled is not enough:
+\* it must reach a successful picker in the same focus epoch, or retire if its predicted picker fails.
+MacroPickerFollowup ==
+    \A p, e \in Range(log) :
+        (p.id = <<1, 1>> /\ p.kind = "picker" /\ e.id = <<2>> /\ e.kind = "edit" /\ e.originEpoch = p.originEpoch) =>
+            /\ (p.outcome = "applied" /\ e.commitEpoch = e.originEpoch => e.outcome = "picker_input")
+            /\ (p.outcome \in {"failed", "timeout", "stale"} /\ e.originScope = "picker" => e.outcome = "stale")
+
 \* Rule 7: Liveness. Whenever inputs or async replies are pending, the Editor drains to a settled idle state even if the parser stops replying.
 Progress ==
     []<>EditorIdle
+
+\* Narrow timeout witness. With one drop and no other faults, the missing reply for
+\* the waiting indent can be attributed to ParserDropReply, not a slow healthy parser.
+DroppedIndentWithFollower ==
+    /\ drops > 0
+    /\ waiting.active
+    /\ waiting.kind = "indent"
+    /\ \E ev \in Range(pending) : LexLess(waiting.id, ev.id)
+    /\ \A r \in parserReqs : r.rid # waiting.rid
+    /\ \A a \in answers : a.rid # waiting.rid
+
+DroppedIndentProgress ==
+    DroppedIndentWithFollower ~> EditorIdle
 =============================================================================
