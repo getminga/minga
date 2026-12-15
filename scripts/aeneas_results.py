@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reuses Aeneas Lean proof results that main's CI already proved on the same input.
 
-An Aeneas result depends only on the proof sources and tools under rust/proofs/, the checked crates (rust/minga-wire and rust/minga-model), the Rust workspace build inputs (rust/Cargo.toml, rust/Cargo.lock, rust/rust-toolchain.toml, rust/.cargo/), this script, the CI job that runs them, and the Linux host platform.
+An Aeneas result depends only on the proof sources and tools under rust/proofs/, the checked crates (rust/minga-wire, rust/minga-model and rust/minga-parser-core), the Rust workspace build inputs (rust/Cargo.toml, rust/Cargo.lock, rust/rust-toolchain.toml, rust/.cargo/), this script, the CI job that runs them, and the Linux host platform.
 
     scripts/aeneas_results.py select --results DIR [--github-output FILE]
         Prints whether the proof run is reused or checked, and writes `run=true|false` to FILE.
@@ -27,12 +27,13 @@ FORMAT = 1
 WORKFLOW = ".github/workflows/ci.yml"
 JOB = "rust-proofs-aeneas"
 JOB_NAME = "Rust proofs (Aeneas)"
-PROVED_CRATES = ("minga-wire", "minga-model")
-PROVED_WORKSPACE_MEMBERS = frozenset({"minga-wire", "minga-model", "reference"})
+PROVED_CRATES = ("minga-wire", "minga-model", "minga-parser-core")
+PROVED_WORKSPACE_MEMBERS = frozenset({"minga-wire", "minga-model", "minga-parser-core", "reference"})
 INPUT_PATHS = [
     "rust/proofs",
     "rust/minga-wire",
     "rust/minga-model",
+    "rust/minga-parser-core",
     "rust/.cargo",
     "rust/rust-toolchain.toml",
     "scripts/aeneas_results.py",

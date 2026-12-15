@@ -289,6 +289,7 @@ jobs:
               ".github/workflows/ci.yml", "rust/proofs/**", "rust/rust-toolchain.toml",
               "rust/minga-wire/Cargo.toml", "rust/minga-wire/build.rs",
               "rust/minga-model/Cargo.toml", "rust/minga-model/build.rs",
+              "rust/minga-parser-core/Cargo.toml",
               "rust/.cargo/**", "scripts/aeneas_results.py", "test/scripts/aeneas_results_test.py",
           ]
 
@@ -303,20 +304,23 @@ jobs:
                       patterns += [line.strip() for line in handle if line.strip() and not line.lstrip().startswith("#")]
               return patterns
 
-          # What the Aeneas job has to check. The state crate (rust/minga-model) is translated and proved apart from the wire crate, which takes most of the job's time. So when every changed path that selects the proofs is a state-crate source listed in rust/proofs/aeneas/sources.txt, the job checks only the state crate's proofs ("model"). Anything else, such as a change to the proofs, the tools or the wire crate, checks everything ("all").
+          # What the Aeneas job has to check. The state crate (rust/minga-model) and parser-core crate (rust/minga-parser-core) are translated and proved apart from the wire crate, which takes most of the job's time. So when every changed path that selects the proofs is a state-crate source listed in rust/proofs/aeneas/sources.txt, the job checks only the state crate's proofs ("model"), and likewise for parser-core ("parser"). Anything else, such as a change to the proofs, the tools, the wire crate or multiple crates, checks everything ("all").
           def aeneas_part(paths):
               if paths is None:
                   return "all"
               sources = proof_sources()
               state_only = [pattern for pattern in sources if pattern.startswith("rust/minga-model/")]
+              parser_only = [pattern for pattern in sources if pattern.startswith("rust/minga-parser-core/")]
               selecting = [path for path in paths if affected([path], RUST_PROOFS + sources)]
               if state_only and selecting and all(affected([path], state_only) for path in selecting):
                   return "model"
+              if parser_only and selecting and all(affected([path], parser_only) for path in selecting):
+                  return "parser"
               return "all"
 
-          # The wire crate's fuzz target (rust/proofs/fuzz), the crate it fuzzes, and the fixtures its seed corpus is built from.
+          # The wire and parser fuzz targets (rust/proofs/fuzz), the crates they fuzz, and the fixtures their seed corpus is built from.
           RUST_FUZZ = [
-              ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
+              ".github/workflows/ci.yml", "rust/minga-wire/**", "rust/minga-parser-core/**", "rust/proofs/fuzz/**", "rust/proofs/check", "rust/proofs/tools.env",
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
@@ -1596,7 +1600,7 @@ jobs:
           sudo mkswap /mnt/aeneas.swap
           sudo swapon /mnt/aeneas.swap
 
-      # `all` translates minga-wire, minga-model and the trial crate; `model` translates minga-model alone, for a pull request that changes only the state crate (see `aeneas_part` in the classifier).
+      # `all` translates minga-wire, minga-model, minga-parser-core and the trial crate; `model` and `parser` translate only minga-model or minga-parser-core for PRs isolated to those crates (see `aeneas_part` in the classifier).
       - name: Translate the Rust to Lean and check the Lean proofs
         id: check
         if: steps.select.outputs.run == 'true'
@@ -1620,18 +1624,18 @@ jobs:
           key: *aeneas-lean-key
 
       - name: Save compiled Aeneas Lean build
-        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-build.outputs.cache-hit != 'true'
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part == 'all' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-build.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: *aeneas-build-path
           key: *aeneas-build-key
 
       - name: Record Aeneas proof result on main
-        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part == 'all' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         run: scripts/aeneas_results.py record --results "$HOME/.cache/minga/aeneas-results"
 
       - name: Save recorded Aeneas results
-        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part == 'all' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/minga/aeneas-results
@@ -1671,6 +1675,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1683,6 +1689,14 @@ jobs:
         with: &cargo-fuzz-cache
           path: ~/.local/share/minga-proof-tools/cargo-fuzz-*
           key: cargo-fuzz-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env') }}
+
+      - name: Restore compiled fuzz targets
+        id: rust-fuzz-target
+        uses: actions/cache/restore@v6
+        with:
+          path: rust/proofs/fuzz/target
+          key: &rust-fuzz-target-key rust-fuzz-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env') }}-${{ hashFiles('rust/proofs/fuzz/Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-fuzz-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/proofs/tools.env')) || '' }}
 
       - name: Install cargo-fuzz and its nightly
         run: rust/proofs/check install fuzz
@@ -1705,6 +1719,13 @@ jobs:
         if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.cargo-fuzz.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *cargo-fuzz-cache
+
+      - name: Save compiled fuzz targets
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-fuzz-target.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: rust/proofs/fuzz/target
+          key: *rust-fuzz-target-key
 
   ci-gate:
     name: CI gate
