@@ -37,7 +37,7 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: macos/DerivedData/SourcePackages
-        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+        key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Packages/MingaRustCore/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
         restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Restore built MingaProtocol package
@@ -48,12 +48,21 @@ runs:
         key: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
         restore-keys: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
 
+    - name: Restore built MingaRustCore package
+      id: swift-rust-core-build
+      uses: actions/cache/restore@v6
+      with:
+        path: macos/Packages/MingaRustCore/.build
+        key: swift-rust-core-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaRustCore/**', 'macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
+        restore-keys: swift-rust-core-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
+
     - name: Configure compiler cache for correctness builds
       shell: bash
       run: |
         runner_temp=$(cd "$RUNNER_TEMP" && pwd -P)
         cat > "$runner_temp/swift-cache.xcconfig" <<EOF
         MINGA_APP_PROTOCOL_PREGENERATED = 1
+        MINGA_RUST_CORE_PREBUILT = 1
         COMPILATION_CACHE_ENABLE_CACHING = YES
         COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS = YES
         COMPILATION_CACHE_CAS_PATH = $runner_temp/swift-compiler-cas
@@ -109,8 +118,15 @@ runs:
           priv/minga-shell-output-reader
         key: swift-rust-helpers-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('rust/minga-helpers/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
 
+    - name: Restore built Rust macOS core
+      id: rust-macos-core
+      uses: actions/cache/restore@v6
+      with:
+        path: rust/target/release/libminga_macos_core.a
+        key: swift-rust-macos-core-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ inputs.xcode-build }}-${{ hashFiles('rust/minga-wire/**', 'rust/minga-model/**', 'rust/minga-frontend-core/**', 'rust/minga-macos-core/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
+
     - name: Install the pinned Rust toolchain
-      if: steps.rust-helpers.outputs.cache-hit != 'true'
+      if: steps.rust-helpers.outputs.cache-hit != 'true' || steps.rust-macos-core.outputs.cache-hit != 'true'
       shell: bash
       run: |
         if ! command -v rustup > /dev/null; then
@@ -125,6 +141,11 @@ runs:
       shell: bash
       run: mix compile.minga_rust_helpers
 
+    - name: Build the Rust macOS core static library
+      if: steps.rust-macos-core.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo build --locked --release --manifest-path rust/Cargo.toml -p minga-macos-core
+
     - name: Save built Rust helpers
       if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-helpers.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
@@ -135,6 +156,13 @@ runs:
           priv/minga-run
           priv/minga-shell-output-reader
         key: ${{ steps.rust-helpers.outputs.cache-primary-key }}
+
+    - name: Save built Rust macOS core
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.rust-macos-core.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: rust/target/release/libminga_macos_core.a
+        key: ${{ steps.rust-macos-core.outputs.cache-primary-key }}
 
     - name: Verify language server cleanup on quit and SIGKILL
       shell: bash
@@ -170,6 +198,13 @@ runs:
       with:
         path: macos/Packages/MingaProtocol/.build
         key: ${{ steps.swift-protocol-build.outputs.cache-primary-key }}
+
+    - name: Save built MingaRustCore package
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swift-rust-core-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: macos/Packages/MingaRustCore/.build
+        key: ${{ steps.swift-rust-core-build.outputs.cache-primary-key }}
 
     # Run after native units, which also use the worker's general pasteboard.
     - name: Test native system clipboard exact text

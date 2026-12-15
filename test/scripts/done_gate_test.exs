@@ -66,6 +66,9 @@ defmodule Minga.DoneGateTest do
           "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift",
           "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift",
           "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift",
+          "macos/Packages/MingaRustCore/Package.swift",
+          "macos/Packages/MingaRustCore/Sources/AccountingFixture.swift",
+          "rust/target/release/libminga_macos_core.a",
           "macos/project.yml",
           "macos/Minga.xcodeproj/project.pbxproj"
         ] do
@@ -252,9 +255,11 @@ defmodule Minga.DoneGateTest do
     assert output =~ "[pass] swift.build"
     assert output =~ "[FAIL] swift.test"
     evidence = native_results(ctx.dir)
-    [swift_package, ordinary | _] = evidence["actions"]
+    [swift_package, rust_core_package, ordinary | _] = evidence["actions"]
     assert swift_package["name"] == "swift-package"
     assert swift_package["success"]
+    assert rust_core_package["name"] == "rust-core-package"
+    assert rust_core_package["success"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
     bundle = Path.join(results_dir, ordinary["result_bundle"])
     log = Path.join(results_dir, ordinary["log"])
@@ -304,9 +309,14 @@ defmodule Minga.DoneGateTest do
     {output, 1} = gate(ctx, [{"SWIFT_EXIT", "65"}, {"NO_RESULT", "1"}])
 
     assert output =~ "[FAIL] swift.test"
-    [swift_package, ordinary, policy, replay | _] = native_results(ctx.dir)["actions"]
+
+    [swift_package, rust_core_package, ordinary, policy, replay | _] =
+      native_results(ctx.dir)["actions"]
+
     assert swift_package["name"] == "swift-package"
     assert swift_package["success"]
+    assert rust_core_package["name"] == "rust-core-package"
+    assert rust_core_package["success"]
     results_dir = Path.join(ctx.dir, "results/native-unit")
 
     for action <- [ordinary, policy, replay] do
@@ -335,8 +345,9 @@ defmodule Minga.DoneGateTest do
       )
 
     evidence = native_results(ctx.dir)
-    [swift_package, ordinary, policy, replay, geometry] = evidence["actions"]
+    [swift_package, rust_core_package, ordinary, policy, replay, geometry] = evidence["actions"]
     assert swift_package["success"]
+    assert rust_core_package["success"]
     assert geometry["success"]
     assert policy["execution_identity"]["build"]["exit_code"] == 65
 

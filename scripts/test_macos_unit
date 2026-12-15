@@ -27,6 +27,11 @@ POLICY = "EditorFocusPolicyTests"
 REPLAY = "FocusReplayWindowTests"
 ALLOWED_PLAN_TARGETS = {ORDINARY_TARGET, HOSTED_TARGET}
 SWIFT_PACKAGE_DIR = "macos/Packages/MingaProtocol"
+RUST_CORE_PACKAGE_DIR = "macos/Packages/MingaRustCore"
+PREBUILT_RUST_CORE_PATHS = (
+    "rust/target/release/libminga_macos_core.a",
+    "rust/target/debug/libminga_macos_core.a",
+)
 GENERATED_PROTOCOL_FILES = (
     "ProtocolOpcodes.generated.swift",
     "ProtocolConsumers.generated.swift",
@@ -83,6 +88,19 @@ def verify_generated_protocol_files(root):
     return errors
 
 
+def verify_prebuilt_rust_core(root):
+    if any((root / rel).is_file() and (root / rel).stat().st_size > 0 for rel in PREBUILT_RUST_CORE_PATHS):
+        return []
+    return [
+        "Missing or empty prebuilt Rust core static library: "
+        + " or ".join(PREBUILT_RUST_CORE_PATHS)
+    ]
+
+
+def verify_rust_core_inputs(root):
+    return verify_generated_protocol_files(root) + verify_prebuilt_rust_core(root)
+
+
 def validate_swift_package_action(log, exit_code, generated_errors=()):
     """Classify swift test results from real output instead of exit status alone."""
     errors = list(generated_errors)
@@ -118,17 +136,16 @@ def validate_swift_package_action(log, exit_code, generated_errors=()):
     return summary, errors
 
 
-def run_swift_package(root, output, run):
-    package_path = root / SWIFT_PACKAGE_DIR
+def _run_swift_package(name, package_dir, input_errors, root, output, run):
+    package_path = root / package_dir
     command = ["swift", "test", "--package-path", str(package_path)]
-    log = run / "swift-package.log"
+    log = run / f"{name}.log"
     started = time.monotonic()
-    generated_errors = verify_generated_protocol_files(root)
-    executed = not generated_errors
+    executed = not input_errors
     command_started = time.monotonic()
     with log.open("w") as stream:
         if not executed:
-            for error in generated_errors:
+            for error in input_errors:
                 stream.write(error + "\n")
             exit_code = 125
         else:
@@ -139,11 +156,11 @@ def run_swift_package(root, output, run):
                 exit_code = 127
     command_seconds = time.monotonic() - command_started
     if executed:
-        print(f"[timing] Native swift-package execution: {command_seconds:.1f}s (exit {exit_code})", flush=True)
+        print(f"[timing] Native {name} execution: {command_seconds:.1f}s (exit {exit_code})", flush=True)
     log_text = log.read_text(errors="replace")
-    summary, errors = validate_swift_package_action(log_text, exit_code, generated_errors)
+    summary, errors = validate_swift_package_action(log_text, exit_code, input_errors)
     action = {
-        "name": "swift-package",
+        "name": name,
         "command": command,
         "exit_code": exit_code,
         "seconds": time.monotonic() - started,
@@ -158,6 +175,28 @@ def run_swift_package(root, output, run):
     if executed:
         action["command_seconds"] = command_seconds
     return action
+
+
+def run_swift_package(root, output, run):
+    return _run_swift_package(
+        "swift-package",
+        SWIFT_PACKAGE_DIR,
+        verify_generated_protocol_files(root),
+        root,
+        output,
+        run,
+    )
+
+
+def run_rust_core_package(root, output, run):
+    return _run_swift_package(
+        "rust-core-package",
+        RUST_CORE_PACKAGE_DIR,
+        verify_rust_core_inputs(root),
+        root,
+        output,
+        run,
+    )
 
 
 def validate_action(name, summary, tests, log, exit_code):
@@ -825,7 +864,7 @@ def run_approval_geometry(root, products, run, action):
     log = run / "approval-geometry.log"
     errors = action["validation_errors"]
     try:
-        sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
+        sources = [root / name for name in ("macos/Sources", "macos/Packages/MingaProtocol/Package.swift", "macos/Packages/MingaProtocol/Sources", "macos/Packages/MingaRustCore/Package.swift", "macos/Packages/MingaRustCore/Sources", "macos/TestSupport", "macos/project.yml", "macos/Minga.xcodeproj/project.pbxproj", "scripts/test_macos_unit")]
         before = geometry_manifest(sources)
         command = [
             "xcodebuild", "build", "-project", "Minga.xcodeproj", "-scheme", "MingaApprovalGeometry",
@@ -910,7 +949,7 @@ def save_results(output, actions, started, build_receipt=None):
         "total_passed_tests": total("passedTests"),
         "total_failed_tests": total("failedTests"),
         "seconds": time.monotonic() - started,
-        "success": {action["name"] for action in actions} == {"swift-package", "ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 5 and all(action["success"] for action in actions) and geometry_ready,
+        "success": {action["name"] for action in actions} == {"swift-package", "rust-core-package", "ordinary", "focus-policy", "focus-replay", "approval-geometry"} and len(actions) == 6 and all(action["success"] for action in actions) and geometry_ready,
     }
     if build_receipt is not None:
         result["build"] = build_receipt
@@ -1006,6 +1045,12 @@ def main():
     save_results(output, actions, started)
     print(f"{'PASS' if swift_package['success'] else 'FAIL'} swift-package: Test log: {output / swift_package['log']}")
     for error in swift_package["validation_errors"]:
+        print(error)
+    rust_core_package = run_rust_core_package(root, output, run)
+    actions.append(rust_core_package)
+    save_results(output, actions, started)
+    print(f"{'PASS' if rust_core_package['success'] else 'FAIL'} rust-core-package: Test log: {output / rust_core_package['log']}")
+    for error in rust_core_package["validation_errors"]:
         print(error)
     pinned_plan = run / "focus-replay.xctestrun"
     unit_settings, unit_receipt, preparation_errors, ordinary_plan, policy_plan = prepare_unit_build(common, products, run, root / "macos")

@@ -20,6 +20,19 @@
 			);
 			productName = MingaProtocolCodegen;
 		};
+		B61646E887265E1E23627FE3 /* MingaRustCoreBuild */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = D9FB5E36ED98744FF4D2A4DC /* Build configuration list for PBXAggregateTarget "MingaRustCoreBuild" */;
+			buildPhases = (
+				A290C5AB71F95C0ED2B08A9A /* Build Rust macOS core static library */,
+			);
+			dependencies = (
+			);
+			name = MingaRustCoreBuild;
+			packageProductDependencies = (
+			);
+			productName = MingaRustCoreBuild;
+		};
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
@@ -75,6 +88,7 @@
 		22620075A89E2F5C1F038527 /* FocusTestApplicationScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = A250402ED07149E703E55117 /* FocusTestApplicationScope.swift */; };
 		2276CFBDE00A3CC657DB637F /* ScrollIndicatorFadeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC7EC5C94A5CA3588EF92DED /* ScrollIndicatorFadeTests.swift */; };
 		2277BA825B175604C9A42FB6 /* OutputDrawerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31751B1CA06F342369E6D4C5 /* OutputDrawerState.swift */; };
+		23AB6D45BB41B2BF5B2E61F2 /* MingaRustCoreLinkageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94AD47483864E4644F589772 /* MingaRustCoreLinkageTests.swift */; };
 		23F87809B9B02135028A8042 /* BEAMProcessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0EFEC421284D11AD2177113 /* BEAMProcessManager.swift */; };
 		249B0BCFF4F8662FDC286B5E /* BitmapRasterizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42375D2D8B25AF31BEB11AB5 /* BitmapRasterizer.swift */; };
 		25946FC72AFC4E654719DB3F /* TitleBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE3E33542E145183EFE56A2F /* TitleBarTests.swift */; };
@@ -284,6 +298,7 @@
 		B10AEF81E44A7EB0CDD635B6 /* ProtocolReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AF6BEBA233BA1169CF8C642 /* ProtocolReader.swift */; };
 		B12FA22E8F25CE3E5F55366F /* WindowContentRendererTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 620F7F967502D4F1F7AE8F03 /* WindowContentRendererTests.swift */; };
 		B1744D1172F401BB1649EC96 /* NativeRenderPerformanceMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96967ED4DCCC7465EC07D8B /* NativeRenderPerformanceMain.swift */; };
+		B1B8457D0BCDA04E40CC3949 /* MingaRustCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7DC6605EA3F1ADB00D13A48B /* MingaRustCore */; };
 		B1DAA22CBAD156015C2A6344 /* AgentPromptAperture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5788CC7FD62BED81A33B070D /* AgentPromptAperture.swift */; };
 		B215CFD8C30AA26BAA9C5448 /* PickerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3947E679EE2D80E4D8FED9E /* PickerOverlay.swift */; };
 		B280588DFCED52C9B2E0655C /* MingaUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7D941F158B53B4D4CF4AAA4F /* MingaUI.framework */; };
@@ -545,6 +560,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 6881A1DB6F270E952509B4D1;
 			remoteInfo = MingaCore;
+		};
+		CAB5978D69252ACFC2F35433 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 408C02F1934F748B5B5586FC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B61646E887265E1E23627FE3;
+			remoteInfo = MingaRustCoreBuild;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -844,6 +866,7 @@
 		8D15B9E42B7BF9D0DE6D26BF /* GridFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GridFit.swift; sourceTree = "<group>"; };
 		8E15F1EAA861D1AAC8832D56 /* ScrollSettleReconcileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollSettleReconcileTests.swift; sourceTree = "<group>"; };
 		912C5F808709BABFF3126DEE /* AppearanceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettingsView.swift; sourceTree = "<group>"; };
+		94AD47483864E4644F589772 /* MingaRustCoreLinkageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MingaRustCoreLinkageTests.swift; sourceTree = "<group>"; };
 		95198A806735D00C27C9E03E /* TaskReviewPaneState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskReviewPaneState.swift; sourceTree = "<group>"; };
 		953A62EE436C9B1F73B97D07 /* ResyncState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResyncState.swift; sourceTree = "<group>"; };
 		977CBB64FD9A349C87EEF125 /* ReviewChromeViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewChromeViewTests.swift; sourceTree = "<group>"; };
@@ -949,6 +972,7 @@
 		E6AADA6D98DD9D88AC0F32E2 /* AgentInlineCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentInlineCode.swift; sourceTree = "<group>"; };
 		E7FB4E67D4846911BF320215 /* SplitPaneHeaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SplitPaneHeaderView.swift; sourceTree = "<group>"; };
 		E945E6E53217CEC4BAAECBDD /* NativeRenderResources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRenderResources.swift; sourceTree = "<group>"; };
+		E9740C246FEAA092052A3776 /* MingaRustCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = MingaRustCore; path = Packages/MingaRustCore; sourceTree = SOURCE_ROOT; };
 		E99B023E01A9573204B5819B /* ScreenCaptureKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ScreenCaptureKit.framework; path = System/Library/Frameworks/ScreenCaptureKit.framework; sourceTree = SDKROOT; };
 		E9DEA1360223702E205D2562 /* AgentWorkspaceNarrowLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentWorkspaceNarrowLayoutTests.swift; sourceTree = "<group>"; };
 		EC9190D377C8E7134FFA3D62 /* DriverAccessibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverAccessibility.swift; sourceTree = "<group>"; };
@@ -1048,6 +1072,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4E162321E33F7E2A629F8177 /* MingaProtocol in Frameworks */,
+				B1B8457D0BCDA04E40CC3949 /* MingaRustCore in Frameworks */,
 				5BAC69C13703505DC8F46B3D /* MingaUI.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1222,6 +1247,7 @@
 			isa = PBXGroup;
 			children = (
 				A0489652FDE6B5CC9546D431 /* MingaProtocol */,
+				E9740C246FEAA092052A3776 /* MingaRustCore */,
 			);
 			path = Packages;
 			sourceTree = "<group>";
@@ -1624,6 +1650,7 @@
 				4604A92F50B3525470B66236 /* ManualClock.swift */,
 				0002DD0CE4B7AD38B37AC969 /* MCPExternalToolsSetupTests.swift */,
 				3071CE420790A3C046C25D6E /* MingaMenuTests.swift */,
+				94AD47483864E4644F589772 /* MingaRustCoreLinkageTests.swift */,
 				82B744449C852E13511FFE8D /* MinibufferStateTests.swift */,
 				1C6290155186CF99E8CEADE8 /* ModalTerminationDeliveryTests.swift */,
 				AA65B90C0347C6496C7FA986 /* MouseInputTests.swift */,
@@ -1818,11 +1845,13 @@
 			);
 			dependencies = (
 				5002E1E4FDF616ACFE73DB2D /* PBXTargetDependency */,
+				5F8C4E8E1AA4C1D617DAFA1A /* PBXTargetDependency */,
 				168B773D0FB21C7ED525A37E /* PBXTargetDependency */,
 			);
 			name = MingaCore;
 			packageProductDependencies = (
 				38704486FDFE5BD45BA987E7 /* MingaProtocol */,
+				7DC6605EA3F1ADB00D13A48B /* MingaRustCore */,
 			);
 			productName = MingaCore;
 			productReference = 0C64E9F99E813EAC7A7EFFA5 /* MingaCore.framework */;
@@ -1984,6 +2013,7 @@
 			packageReferences = (
 				44FD65C0FA0E5058965DCE65 /* XCRemoteSwiftPackageReference "ViewInspector" */,
 				C5927AF3E7477913157A2B60 /* XCLocalSwiftPackageReference "Packages/MingaProtocol" */,
+				9E03C0D444C2A244AE27DEBA /* XCLocalSwiftPackageReference "Packages/MingaRustCore" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = EAC6A96BCF212D9B7E7CEF60 /* Products */;
@@ -2003,6 +2033,7 @@
 				5F0005CFBBE5B5BCF7C310E0 /* NativeRenderPerformance */,
 				AD057EA18D39D4B97E8AE743 /* PreviewHost */,
 				25BB08C6B2E74A5BD96D39F1 /* MingaProtocolCodegen */,
+				B61646E887265E1E23627FE3 /* MingaRustCoreBuild */,
 			);
 		};
 /* End PBXProject section */
@@ -2054,6 +2085,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "cd \"${SRCROOT}/..\"\nif [ \"${MINGA_APP_PROTOCOL_PREGENERATED:-0}\" = \"1\" ] || [ \"${MINGA_NATIVE_RENDER_SKIP_PROTOCOL_GEN:-0}\" = \"1\" ]; then\n  for name in ProtocolOpcodes ProtocolConsumers ProtocolCommandSize ProtocolSemanticDecode; do\n    file=\"macos/Packages/MingaProtocol/Sources/MingaProtocol/$name.generated.swift\"\n    if [ ! -s \"$file\" ]; then\n      echo \"error: missing pregenerated Swift protocol artifact: $file\"\n      exit 1\n    fi\n  done\n  exit 0\nfi\nif ! command -v mix >/dev/null 2>&1; then\n  if [ -f macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift ]; then\n    echo \"warning: mix not found; reusing existing generated protocol artifacts (e.g. Xcode Preview build sandbox)\"\n    exit 0\n  fi\n  echo \"error: mix is required to generate protocol artifacts. Install Elixir, then run: mix protocol.gen\"\n  exit 1\nfi\nmix protocol.gen\n";
+		};
+		A290C5AB71F95C0ED2B08A9A /* Build Rust macOS core static library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust macOS core static library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "cd \"${SRCROOT}/..\"\nexport PATH=\"${CARGO_HOME:-$HOME/.cargo}/bin:/opt/homebrew/bin:$PATH\"\nif [ \"${MINGA_RUST_CORE_PREBUILT:-0}\" = \"1\" ]; then\n  if [ -s \"rust/target/release/libminga_macos_core.a\" ] || [ -s \"rust/target/debug/libminga_macos_core.a\" ]; then\n    exit 0\n  fi\n  echo \"error: missing prebuilt Rust core static library (rust/target/release/libminga_macos_core.a or rust/target/debug/libminga_macos_core.a)\"\n  exit 1\nfi\nif ! command -v cargo >/dev/null 2>&1; then\n  if [ -s \"rust/target/release/libminga_macos_core.a\" ] || [ -s \"rust/target/debug/libminga_macos_core.a\" ]; then\n    echo \"warning: cargo not found; reusing existing libminga_macos_core.a\"\n    exit 0\n  fi\n  echo \"error: cargo is required to build libminga_macos_core.a. Install Rust, then run: cargo build --locked --release --manifest-path rust/Cargo.toml -p minga-macos-core\"\n  exit 1\nfi\ncargo build --locked --release --manifest-path rust/Cargo.toml -p minga-macos-core\n";
 		};
 		DB4598C0910E3166689E6F1A /* Codesign */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -2471,6 +2521,7 @@
 				596EADDB7BA44F1269C47819 /* MCPExternalToolsSetupTests.swift in Sources */,
 				448C9BBA4B96D44A3D5E9407 /* ManualClock.swift in Sources */,
 				E83FE0F57269470F961BB883 /* MingaMenuTests.swift in Sources */,
+				23AB6D45BB41B2BF5B2E61F2 /* MingaRustCoreLinkageTests.swift in Sources */,
 				74AD4B2AD52CF461F0DC5D01 /* MinibufferStateTests.swift in Sources */,
 				775A6FF021A0BC43678D0C7F /* ModalTerminationDeliveryTests.swift in Sources */,
 				058481A528AFB6C7225A067D /* MouseInputTests.swift in Sources */,
@@ -2579,6 +2630,11 @@
 			isa = PBXTargetDependency;
 			target = 6881A1DB6F270E952509B4D1 /* MingaCore */;
 			targetProxy = 2B1959E9653E38F92B92A980 /* PBXContainerItemProxy */;
+		};
+		5F8C4E8E1AA4C1D617DAFA1A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B61646E887265E1E23627FE3 /* MingaRustCoreBuild */;
+			targetProxy = CAB5978D69252ACFC2F35433 /* PBXContainerItemProxy */;
 		};
 		62E24E0B6CB6B510664EC362 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -2752,6 +2808,12 @@
 				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Debug;
+		};
+		1CEA179B12B499D9C648C0D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+			};
+			name = Release;
 		};
 		22C805D6AD502DFD4ACC1331 /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -2958,6 +3020,12 @@
 				PRODUCT_NAME = MingaAccessibilityTests;
 				SDKROOT = macosx;
 				TEST_TARGET_NAME = Minga;
+			};
+			name = Debug;
+		};
+		89A22645A98E36200F00886A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
 			};
 			name = Debug;
 		};
@@ -3312,6 +3380,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		D9FB5E36ED98744FF4D2A4DC /* Build configuration list for PBXAggregateTarget "MingaRustCoreBuild" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				89A22645A98E36200F00886A /* Debug */,
+				1CEA179B12B499D9C648C0D9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		E07EECA32DA038A79A1984D0 /* Build configuration list for PBXNativeTarget "MingaHostedTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -3342,6 +3419,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		9E03C0D444C2A244AE27DEBA /* XCLocalSwiftPackageReference "Packages/MingaRustCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/MingaRustCore;
+		};
 		C5927AF3E7477913157A2B60 /* XCLocalSwiftPackageReference "Packages/MingaProtocol" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Packages/MingaProtocol;
@@ -3379,6 +3460,10 @@
 		6C965B6B9D593821893E27C8 /* MingaProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = MingaProtocol;
+		};
+		7DC6605EA3F1ADB00D13A48B /* MingaRustCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MingaRustCore;
 		};
 		A8A3E5C549DAA7C291B20B6C /* MingaProtocol */ = {
 			isa = XCSwiftPackageProductDependency;

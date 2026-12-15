@@ -585,9 +585,27 @@ class MacOSUnitResultsTest(unittest.TestCase):
         _, errors = native.validate_swift_package_action("no summary", 0)
         self.assertIn("No swift test summary found in log", errors)
 
+    def test_rust_core_inputs_require_generated_protocol_and_prebuilt_staticlib(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            errors = native.verify_rust_core_inputs(root)
+            self.assertEqual(len(errors), len(native.GENERATED_PROTOCOL_FILES) + 1)
+            package_sources = root / native.SWIFT_PACKAGE_DIR / "Sources/MingaProtocol"
+            package_sources.mkdir(parents=True)
+            for filename in native.GENERATED_PROTOCOL_FILES:
+                (package_sources / filename).write_text("// generated\n")
+            self.assertEqual(len(native.verify_rust_core_inputs(root)), 1)
+            release_lib = root / "rust/target/release/libminga_macos_core.a"
+            release_lib.parent.mkdir(parents=True)
+            release_lib.write_bytes(b"")
+            self.assertEqual(len(native.verify_rust_core_inputs(root)), 1)
+            release_lib.write_bytes(b"!<arch>\n")
+            self.assertEqual(native.verify_rust_core_inputs(root), [])
+
     def test_manifest_preserves_actual_results_and_aggregates_only_actual_counts(self):
         actions = [
             {"name": "swift-package", "summary": summary(400), "tests": None, "success": True},
+            {"name": "rust-core-package", "summary": summary(10), "tests": None, "success": True},
             {"name": "ordinary", "summary": summary(100), "tests": tree("RenderingTests", [case("caret()")]), "success": True},
             {"name": "focus-policy", "summary": summary(12), "tests": tree(native.POLICY, [case("lifecycleAppliesOnlyDecodedOwner()")]), "success": True},
             {"name": "focus-replay", "summary": summary(), "tests": replay_tree(), "success": True},
@@ -598,25 +616,25 @@ class MacOSUnitResultsTest(unittest.TestCase):
             output = Path(directory)
             result = native.save_results(output, actions, time.monotonic())
             self.assertTrue(result["success"])
-            self.assertEqual(result["total_passed_tests"], 514)
+            self.assertEqual(result["total_passed_tests"], 524)
             self.assertEqual(result["total_failed_tests"], 0)
             self.assertEqual(json.loads((output / "results.json").read_text())["actions"], original)
             for key in ("attempted_widths", "observed_widths", "captured_widths", "passed_widths"):
                 incomplete = copy.deepcopy(original)
-                incomplete[4][key].pop()
+                incomplete[5][key].pop()
                 self.assertFalse(native.save_results(output, incomplete, time.monotonic())["success"])
             invented = copy.deepcopy(original)
-            invented[4]["summary"] = summary(3)
+            invented[5]["summary"] = summary(3)
             result = native.save_results(output, invented, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 514)
-            actions[3]["summary"] = None
-            actions[3]["success"] = False
+            self.assertEqual(result["total_passed_tests"], 524)
+            actions[4]["summary"] = None
+            actions[4]["success"] = False
             result = native.save_results(output, actions, time.monotonic())
             self.assertFalse(result["success"])
-            self.assertEqual(result["total_passed_tests"], 512)
+            self.assertEqual(result["total_passed_tests"], 522)
             self.assertFalse(native.save_results(output, actions[:2], time.monotonic())["success"])
-            self.assertFalse(native.save_results(output, original[:4], time.monotonic())["success"])
+            self.assertFalse(native.save_results(output, original[:5], time.monotonic())["success"])
 
 
 if __name__ == "__main__":

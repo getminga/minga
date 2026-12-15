@@ -111,7 +111,10 @@ defmodule Mix.Tasks.App.Assemble do
   defp build_inputs(false) do
     # The native tasks also request protocol.gen. Mix runs the alias once, here,
     # before either branch starts reading its Swift, Elixir, or Zig outputs.
+    # Prebuild libminga_macos_core.a here too so the parallel Xcode and BEAM
+    # branches never contend on rust/target's Cargo lock.
     timed("Protocol generation", fn -> Mix.Task.run("protocol.gen", []) end)
+    timed("Rust macOS core build", &build_rust_macos_core/0)
 
     xcode = Task.async(fn -> build_branch("Xcode", &build_xcode_project/0) end)
     beam = build_branch("BEAM/native", &build_beam_release/0)
@@ -157,6 +160,32 @@ defmodule Mix.Tasks.App.Assemble do
 
     Mix.shell().info("Using existing BEAM release at #{release_path}")
     release_path
+  end
+
+  @spec build_rust_macos_core() :: :ok
+  defp build_rust_macos_core do
+    prebuilt_release = Path.expand("rust/target/release/libminga_macos_core.a")
+
+    if System.get_env("MINGA_RUST_CORE_PREBUILT") == "1" and File.exists?(prebuilt_release) do
+      :ok
+    else
+      case System.cmd(
+             "cargo",
+             [
+               "build",
+               "--locked",
+               "--release",
+               "--manifest-path",
+               "rust/Cargo.toml",
+               "-p",
+               "minga-macos-core"
+             ],
+             stderr_to_stdout: true
+           ) do
+        {_output, 0} -> :ok
+        {output, _} -> Mix.raise("Rust macOS core build failed:\n#{output}")
+      end
+    end
   end
 
   @spec build_beam_release() :: String.t()
@@ -221,7 +250,10 @@ defmodule Mix.Tasks.App.Assemble do
     # The app pre-build phase only consumes the validated Swift outputs in this
     # mode. A second Mix invocation would also share MIX_BUILD_PATH and its
     # dependency compilation with the BEAM branch.
-    build_args = assembly_xcode_build_args() ++ ["MINGA_APP_PROTOCOL_PREGENERATED=1"]
+    build_args =
+      assembly_xcode_build_args() ++
+        ["MINGA_APP_PROTOCOL_PREGENERATED=1", "MINGA_RUST_CORE_PREBUILT=1"]
+
     settings = verified_release_build_settings!(build_args)
 
     Mix.shell().info("Building Xcode project (Release configuration)...")

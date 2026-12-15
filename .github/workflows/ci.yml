@@ -142,6 +142,10 @@ jobs:
               "rust/Cargo.lock",
               "rust/rust-toolchain.toml",
               "rust/minga-helpers/**",
+              "rust/minga-macos-core/**",
+              "rust/minga-wire/**",
+              "rust/minga-model/**",
+              "rust/minga-frontend-core/**",
               "lib/minga/lsp/**",
               "test/scripts/lsp_process_cleanup_test.py",
               "macos/**",
@@ -258,6 +262,7 @@ jobs:
               "rust/minga-wire/**",
               "rust/minga-model/**",
               "rust/minga-frontend-core/**",
+              "rust/minga-macos-core/**",
               "rust/minga-gtk/**",
               "macos/Resources/bin/minga*",
               "test/scripts/release_erts_producer_test.py",
@@ -340,12 +345,13 @@ jobs:
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
-          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, and native Elixir/macOS helpers come from rust/minga-helpers.
+          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, native Elixir/macOS helpers come from rust/minga-helpers, and the macOS core static library comes from rust/minga-macos-core.
           RUST_ONLY = ["rust/**"]
           RUST_ONLY_EXCEPT = [
               "rust/*/src/generated/**",
               "rust/*/fixtures/**",
               "rust/minga-helpers/**",
+              "rust/minga-macos-core/**",
               "rust/minga-parser/**",
               "rust/minga-parser-core/**",
               "rust/minga-treesitter-sys/**",
