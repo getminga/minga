@@ -197,7 +197,7 @@ defmodule Minga.Parser.FaultCorpusTest do
           [{:request_indent, 1, 5, @max32}],
           [{:request_textobject, 1, 6, @max32, @max32, "function.outer"}],
           [{:request_match_item, 1, 7, @max32, @max32}],
-          [{:request_structural_nav, 1, 8, @max32, 0, 255}]
+          [{:request_structural_nav, 1, 8, @max32, 0, 0}]
         ]
       ],
       expect: [

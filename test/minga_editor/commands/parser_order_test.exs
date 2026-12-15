@@ -3,6 +3,8 @@ defmodule MingaEditor.Commands.ParserOrderTest do
 
   alias Minga.Buffer
   alias Minga.Language.Symbol
+  alias Minga.LSP.Client.Metadata
+  alias Minga.LSP.SyncServer
   alias Minga.Parser.StructuralNavResult
   alias Minga.Test.ParserQueryFixture
   alias MingaEditor.Editing
@@ -384,28 +386,55 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     assert buffer_content(ctx) == "(a) (b"
   end
 
-  test "an edit and undo between ancestor replies cannot publish a mixed selection" do
+  test "one ancestor reply drives cached expansion and shrink around the whole selection" do
+    ctx = with_parser("prefix\nf(a, b)\ntrail e\u0301\noutside")
+    buffer = ctx.buffer
+    Buffer.move_to(buffer, {1, 2})
+    send_keys_sync(ctx, "vl")
+
+    :ok = Minga.API.execute(:selection_expand, ctx.editor)
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {1, 2}}, _}
+    assert buffer_cursor(ctx) == {1, 3}
+
+    # More than 64 raw ranges precede the first step that strictly encloses the selection.
+    inner = List.duplicate({1, 2, 1, 3}, 65)
+    enclosing = [{1, 2, 1, 4}, {1, 1, 1, 7}, {1, 1, 1, 7}, {0, 0, 3, 0}]
+    GenServer.reply(reply, {:ok, inner ++ enclosing})
+    await_input(ctx)
+
+    assert smart_selection(ctx) == {{1, 1}, {1, 6}}
+
+    send_gui_action_sync(ctx, {:execute_command, "selection_expand"})
+    await_input(ctx)
+    assert smart_selection(ctx) == {{0, 0}, {2, 6}}
+
+    send_gui_action_sync(ctx, {:execute_command, "selection_shrink"})
+    await_input(ctx)
+    assert smart_selection(ctx) == {{1, 1}, {1, 6}}
+    refute_received {:parser_query, _, ^buffer, _, _, _}
+  end
+
+  test "an edit and undo while the ancestor reply is held cannot publish it" do
     ctx = with_parser("f(a, b)")
     buffer = ctx.buffer
     Buffer.move_to(buffer, {0, 2})
     :ok = Minga.API.execute(:selection_expand, ctx.editor)
-    assert_receive {:parser_query, first, ^buffer, sequence, {:structural_nav, {0, 2}, 16}, _}
-    GenServer.reply(first, {:ok, node({0, 1}, {0, 7})})
-    assert_receive {:parser_query, second, ^buffer, ^sequence, {:structural_nav, {0, 2}, 17}, _}
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 2}}, _}
 
     :ok = Buffer.insert_text(buffer, "x")
     Buffer.undo(buffer)
     Buffer.move_to(buffer, {0, 2})
     send_keys_sync(ctx, "x")
-    GenServer.reply(second, {:ok, node({0, 0}, {0, 7})})
+    GenServer.reply(reply, {:ok, [{0, 1, 0, 7}, {0, 0, 0, 7}]})
     await_input(ctx)
 
     assert editor_mode(ctx) == :normal
     assert buffer_content(ctx) == "f(, b)"
+    refute_received {:parser_query, _, ^buffer, _, _, _}
   end
 
   @tag :tmp_dir
-  test "syntax selection cannot carry an ancestor across a rename at the same sequence", %{
+  test "a held ancestor reply is retired by a rename at the same sequence", %{
     tmp_dir: dir
   } do
     parser = start_supervised!({ParserQueryFixture, self()})
@@ -424,17 +453,82 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     :ok = Buffer.move_to(buffer, {0, 2})
 
     :ok = Minga.API.execute(:selection_expand, ctx.editor)
-    assert_receive {:parser_query, first, ^buffer, sequence, {:structural_nav, {0, 2}, 16}, _}
-    GenServer.reply(first, {:ok, node({0, 1}, {0, 7})})
-    assert_receive {:parser_query, second, ^buffer, ^sequence, {:structural_nav, {0, 2}, 17}, _}
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 2}}, _}
 
     :ok = Buffer.retarget_path(buffer, renamed)
     send_keys_sync(ctx, "x")
-    GenServer.reply(second, {:ok, nil})
+    GenServer.reply(reply, {:ok, [{0, 1, 0, 7}, {0, 0, 0, 7}]})
     await_input(ctx)
 
     assert editor_mode(ctx) == :normal
     assert buffer_content(ctx) == "f(, b)"
+    refute_received {:parser_query, _, ^buffer, _, _, _}
+  end
+
+  @tag :tmp_dir
+  test "a busy client without selection ranges does not hold up syntax selection", %{tmp_dir: dir} do
+    {ctx, client} = syntax_selection_with_client(dir, %{"hoverProvider" => true})
+    buffer = ctx.buffer
+
+    :ok = Minga.API.execute(:selection_expand, ctx.editor)
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 0}}, _}
+    GenServer.reply(reply, {:ok, [{0, 0, 0, 4}]})
+    await_input(ctx)
+
+    assert smart_selection(ctx) == {{0, 0}, {0, 3}}
+    refute_received {:selection_admission, ^client}
+  end
+
+  @tag :tmp_dir
+  test "a capable client that dies during admission falls back at the original position", %{
+    tmp_dir: dir
+  } do
+    {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
+    buffer = ctx.buffer
+
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
+    assert_receive {:selection_admission, ^client}
+    send(client, :finish)
+
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 0}}, _}
+    GenServer.reply(reply, {:ok, [{0, 0, 0, 4}]})
+    await_input(ctx)
+    assert smart_selection(ctx) == {{0, 0}, {0, 3}}
+  end
+
+  @tag :tmp_dir
+  test "a client that dies during admission cannot restart selection on a changed revision", %{
+    tmp_dir: dir
+  } do
+    {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
+    buffer = ctx.buffer
+
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
+    assert_receive {:selection_admission, ^client}
+    :ok = Buffer.insert_text(buffer, "changed ")
+    send(client, :finish)
+    await_input(ctx)
+
+    assert editor_mode(ctx) == :normal
+    assert buffer_content(ctx) == "changed f(a, b)"
+    refute_received {:parser_query, _, ^buffer, _, _, _}
+  end
+
+  for rejection <- [:stale_document, :unsupported] do
+    @tag :tmp_dir
+    test "#{rejection} during LSP selection admission does not fall back", %{tmp_dir: dir} do
+      {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
+      buffer = ctx.buffer
+
+      send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
+      assert_receive {:selection_admission, ^client}
+      send(client, {:reject, unquote(rejection)})
+      await_input(ctx)
+
+      assert editor_mode(ctx) == :normal
+      assert buffer_cursor(ctx) == {0, 0}
+      refute_received {:parser_query, _, ^buffer, _, _, _}
+    end
   end
 
   test "a dropped symbol reply retires picker dependents; a successful reply feeds the picker" do
@@ -543,11 +637,50 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     assert Buffer.content(survivor) == "survivor"
   end
 
-  defp with_parser(text) do
+  defp with_parser(text, opts \\ []) do
     parser =
       start_supervised!(Supervisor.child_spec({ParserQueryFixture, self()}, id: make_ref()))
 
-    start_editor(text, parser_manager: parser, parser_query_timeout: deadline())
+    start_editor(text, [parser_manager: parser, parser_query_timeout: deadline()] ++ opts)
+  end
+
+  defp smart_selection(ctx),
+    do: {ctx |> editor_state() |> Editing.visual_anchor(), buffer_cursor(ctx)}
+
+  defp syntax_selection_with_client(dir, capabilities) do
+    path = Path.join(dir, "selection.txt")
+    text = "f(a, b)"
+    File.write!(path, text)
+    ctx = with_parser(text, file_path: path)
+    owner = self()
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Metadata.publish(capabilities, :utf16)
+           send(owner, {:selection_client_ready, self()})
+
+           receive do
+             {:"$gen_call", from,
+              {:request_document, _, _, _, "textDocument/selectionRange", _, _, _}} ->
+               send(owner, {:selection_admission, self()})
+
+               receive do
+                 {:reject, reason} -> GenServer.reply(from, {:error, reason})
+                 :finish -> :ok
+               end
+
+             :finish ->
+               :ok
+           end
+         end}
+      )
+
+    assert_receive {:selection_client_ready, ^client}
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    {ctx, client}
   end
 
   defp unnamed_register(ctx),

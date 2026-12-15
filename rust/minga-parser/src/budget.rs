@@ -18,6 +18,7 @@ pub enum BudgetStage {
     Indent,
     Textobjects,
     Symbols,
+    AncestorChain,
 }
 
 /// Per-command execution budget consulted by tree-sitter parse/query progress callbacks.

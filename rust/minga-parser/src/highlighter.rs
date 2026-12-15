@@ -1923,6 +1923,11 @@ impl Highlighter {
         match_item::structural_nav(tree, row, col, action)
     }
 
+    pub(crate) fn ancestor_chain(&self, row: u32, col: u32) -> Option<Vec<TextRange>> {
+        let tree = self.tree.as_ref()?;
+        match_item::ancestor_chain(tree, row, col, &self.budget)
+    }
+
     /// Returns the innermost language at `byte_offset` given a buffer's sorted injection ranges.
     #[must_use]
     pub fn language_at<'a>(

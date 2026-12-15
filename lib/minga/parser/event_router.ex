@@ -21,9 +21,12 @@ defmodule Minga.Parser.EventRouter do
   alias Minga.Parser.PortLifecycle
   alias Minga.Parser.Protocol
   alias Minga.Parser.RequestHandler
+  alias Minga.Parser.RequestState
   alias Minga.Parser.SnippetState
+  alias Minga.Protocol.Opcodes
 
   @snippet_buffer_id_start 4_000_000_000
+  @op_request_ancestor_chain Opcodes.request_ancestor_chain()
 
   @typedoc """
   The work and snippet state to install.
@@ -71,7 +74,7 @@ defmodule Minga.Parser.EventRouter do
 
   @doc "Routes one decoded parser frame (`Minga.Parser.Protocol.decode_event/1`) to a synchronous requester or subscriber."
   @spec route(
-          {:ok, term()} | :unknown | {:error, :malformed},
+          Protocol.decoded_event(),
           port() | nil,
           ParseSync.t(),
           SnippetState.t(),
@@ -87,14 +90,16 @@ defmodule Minga.Parser.EventRouter do
       do: {reply_request(work, request_id, indent_level), snippets}
 
   def route({:ok, {:indent_unavailable, request_id}}, _port, work, snippets, _subs) do
-    case InFlight.head(work.in_flight) do
-      {_barrier, {:request, ^request_id, _buffer, _sequence, _tree}} ->
-        {fail_request(work, request_id), snippets}
-
-      _other_unit ->
-        {work, snippets}
-    end
+    if ancestor_request?(work, request_id),
+      do: {work, snippets},
+      else: {fail_head_request(work, request_id), snippets}
   end
+
+  def route({:ok, {:ancestor_chain_result, request_id, result}}, _port, work, snippets, _subs),
+    do: {reply_ancestor_chain(work, request_id, result), snippets}
+
+  def route({:error, {:malformed_ancestor_chain, request_id}}, _port, work, snippets, _subs),
+    do: {reply_ancestor_chain(work, request_id, :unavailable), snippets}
 
   def route(decoded, port, work, snippets, subscribers) do
     case decoded do
@@ -521,8 +526,16 @@ defmodule Minga.Parser.EventRouter do
   # An ID-only result belongs to the command at the head of this Port's FIFO.
   # Its write recorded the exact attempted tree; a newer registration, change
   # or parse attempt cannot use the answer.
-  @spec reply_request(ParseSync.t(), non_neg_integer(), term()) :: ParseSync.t()
-  defp reply_request(work, request_id, result) do
+  @spec reply_request(ParseSync.t(), non_neg_integer(), term(), :ancestor | :other) ::
+          ParseSync.t()
+  defp reply_request(work, request_id, result, kind \\ :other) do
+    if ancestor_request?(work, request_id) == (kind == :ancestor),
+      do: complete_head_request(work, request_id, result),
+      else: work
+  end
+
+  @spec complete_head_request(ParseSync.t(), non_neg_integer(), term()) :: ParseSync.t()
+  defp complete_head_request(work, request_id, result) do
     case InFlight.head(work.in_flight) do
       {_barrier,
        {:request, ^request_id, {_buffer, buffer_id}, sequence,
@@ -538,6 +551,33 @@ defmodule Minga.Parser.EventRouter do
           )
 
         ParseSync.put_requests(work, requests)
+
+      _other_unit ->
+        work
+    end
+  end
+
+  @spec reply_ancestor_chain(
+          ParseSync.t(),
+          non_neg_integer(),
+          [Protocol.ancestor_range()] | :unavailable
+        ) :: ParseSync.t()
+  defp reply_ancestor_chain(work, request_id, :unavailable) do
+    if ancestor_request?(work, request_id), do: fail_head_request(work, request_id), else: work
+  end
+
+  defp reply_ancestor_chain(work, request_id, ranges),
+    do: reply_request(work, request_id, ranges, :ancestor)
+
+  @spec ancestor_request?(ParseSync.t(), non_neg_integer()) :: boolean()
+  defp ancestor_request?(work, request_id),
+    do: RequestState.matches_opcode?(work.requests, request_id, @op_request_ancestor_chain)
+
+  @spec fail_head_request(ParseSync.t(), non_neg_integer()) :: ParseSync.t()
+  defp fail_head_request(work, request_id) do
+    case InFlight.head(work.in_flight) do
+      {_barrier, {:request, ^request_id, _buffer, _sequence, _tree}} ->
+        fail_request(work, request_id)
 
       _other_unit ->
         work

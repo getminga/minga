@@ -94,7 +94,7 @@ defmodule Minga.Parser.RequestHandler do
   @doc """
   Writes deferred requests for the exact completed sequence, recording each as parser work.
 
-  A request for a superseded sequence is answered `nil`. Each written request has the time budget `budget_ms` (`Minga.Parser.Budgets`).
+  A request for a superseded sequence is rejected as stale. Each written request has the time budget `budget_ms` (`Minga.Parser.Budgets`).
   """
   @spec flush_buffer(
           port() | nil,
@@ -261,14 +261,9 @@ defmodule Minga.Parser.RequestHandler do
     if BufferRegistration.synchronized?(registration, sequence) do
       emit_request(port, registration, budget_ms, {token, request}, {requests, in_flight})
     else
-      GenServer.reply(request.from, nil)
+      reply(request.from, {:error, :stale})
       {requests, in_flight}
     end
-  end
-
-  defp emit_or_reject_request(_port, _registration, _budget_ms, {_token, request}, pending) do
-    GenServer.reply(request.from, nil)
-    pending
   end
 
   @spec emit_request(
@@ -282,12 +277,13 @@ defmodule Minga.Parser.RequestHandler do
          port,
          %BufferRegistration{synced_sequence: sequence} = registration,
          budget_ms,
-         {token, %{fence: {sequence, handle}} = request},
+         {token, %{fence: {sequence, _handle}} = request},
          {requests, in_flight}
        ) do
-    pending = %{from: request.from, buffer: request.buffer, token: token, revision_handle: handle}
-    {request_id, sent_requests} = RequestState.emit(requests, pending)
-    commands = Budgets.limit(budget_ms, request.command_builder.(registration.id, request_id))
+    {request_id, command, sent_requests} =
+      RequestState.emit(requests, request, token, registration.id)
+
+    commands = Budgets.limit(budget_ms, command)
     tree = BufferRegistration.completed_correlation(registration)
     owner = {:request, request_id, {request.buffer, registration.id}, sequence, tree}
 

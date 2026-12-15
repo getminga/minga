@@ -14,26 +14,29 @@ use crate::state::{
     validate_edit_deltas,
 };
 use crate::types::{
-    BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, CloseBuffer, ConcealSpan, ConcealSpans,
-    DocumentSymbol, DocumentSymbolsResult, EditBuffer, EditDelta, FoldRange, FoldRanges,
-    GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
-    InjectionRanges, LanguageAtResponse, LineSpanRecord, LoadGrammar, LogLevel, LogMessage,
-    MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_CLOSE_BUFFER,
-    OP_EDIT_BUFFER, OP_FOLD_RANGES, OP_INDENT_RESULT, OP_LOAD_GRAMMAR, OP_PARSE_BUFFER,
-    OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT, OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT,
-    OP_REQUEST_MATCH_ITEM, OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT,
-    OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET, OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY,
-    OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY, OP_SET_LANGUAGE, OP_SET_TAGS_QUERY,
-    OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseComplete, ParserCommand, ParserCommandRef,
-    ParserEvent, Position, PrepareLanguage, QueryLanguageAt, RequestDocumentSymbols, RequestIndent,
-    RequestMatchItem, RequestReparse, SetBudget, SetHighlightQuery, SetLanguage, SetTagsQuery,
-    SymbolKind, TextRange, TextobjectResult, TextobjectTargetResult,
+    AncestorChainResult, BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, CloseBuffer,
+    ConcealSpan, ConcealSpans, DocumentSymbol, DocumentSymbolsResult, EditBuffer, EditDelta,
+    FoldRange, FoldRanges, GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult,
+    InjectionRange, InjectionRanges, LanguageAtResponse, LineSpanRecord, LoadGrammar, LogLevel,
+    LogMessage, MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload,
+    OP_CLOSE_BUFFER, OP_EDIT_BUFFER, OP_FOLD_RANGES, OP_INDENT_RESULT, OP_LOAD_GRAMMAR,
+    OP_PARSE_BUFFER, OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT, OP_REQUEST_ANCESTOR_CHAIN,
+    OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT, OP_REQUEST_MATCH_ITEM,
+    OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT, OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET,
+    OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY, OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY,
+    OP_SET_LANGUAGE, OP_SET_TAGS_QUERY, OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseComplete,
+    ParserCommand, ParserCommandRef, ParserEvent, Position, PrepareLanguage, QueryLanguageAt,
+    RequestDocumentSymbols, RequestIndent, RequestMatchItem, RequestReparse, SetBudget,
+    SetHighlightQuery, SetLanguage, SetTagsQuery, SymbolKind, TextRange, TextobjectResult,
+    TextobjectTargetResult,
 };
 
 const BEAM_TO_PARSER_JSON: &str =
     include_str!("../../../test/fixtures/protocol_golden/beam_to_parser.json");
 const PARSER_TO_BEAM_JSON: &str =
     include_str!("../../../test/fixtures/protocol_golden/parser_to_beam.json");
+const PARSER_ANCESTOR_CHAIN_JSON: &str =
+    include_str!("../../../test/fixtures/protocol_golden/parser_ancestor_chain.json");
 
 // ── Zero-dependency JSON + base64 test reader ──
 
@@ -444,6 +447,12 @@ fn expected_command_matches(cmd: &ParserCommand, expected: &Json) {
         ParserCommand::PrepareLanguage(c) => {
             assert_eq!(c.name, expected.req_bytes("Name"));
         }
+        ParserCommand::RequestAncestorChain(c) => {
+            assert_eq!(c.buffer_id, expected.req_u32("buffer_id"));
+            assert_eq!(c.request_id, expected.req_u32("request_id"));
+            assert_eq!(c.row, expected.req_u32("row"));
+            assert_eq!(c.col, expected.req_u32("col"));
+        }
     }
 }
 
@@ -642,8 +651,105 @@ fn event_from_fixture(message: &str, expected: &Json) -> ParserEvent {
     }
 }
 
+fn retired_structural_nav_fixture(opcode: u8, expected: &Json) -> bool {
+    opcode == OP_REQUEST_STRUCTURAL_NAV && expected.req_u8("Action") >= 16
+}
+
 #[test]
-fn decodes_all_75_beam_to_parser_golden_fixtures() {
+fn decodes_ancestor_chain_request_fixtures() {
+    let root = parse_json(PARSER_ANCESTOR_CHAIN_JSON).unwrap();
+    let fixtures = root
+        .get("request_ancestor_chain")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    for fixture in fixtures {
+        let name = fixture.get("name").and_then(Json::as_str).unwrap();
+        let payload =
+            base64_decode(fixture.get("payload").and_then(Json::as_str).unwrap()).unwrap();
+        let expected = fixture.get("expected").unwrap();
+
+        if expected.get("invalid") == Some(&Json::Bool(true)) {
+            let err = decode_command(&payload).expect_err(name);
+            assert_eq!(err.opcode, Some(OP_REQUEST_ANCESTOR_CHAIN), "{name}");
+            assert_eq!(err.kind, ErrorKind::UnexpectedEnd, "{name}");
+            assert_eq!(decode_command_ref(&payload), Err(err), "{name}");
+            assert!(split_commands(&payload).is_err(), "{name}");
+            continue;
+        }
+
+        let spans = split_commands(&payload).expect(name);
+        assert_eq!(spans.len(), 1, "{name}");
+        assert_eq!(spans[0].opcode, 0x47, "{name}");
+        assert_eq!(spans[0].end, payload.len(), "{name}");
+        let cmd = decode_command(&payload).expect(name);
+        let ParserCommand::RequestAncestorChain(req) = cmd else {
+            panic!("{name}: expected ancestor chain command, got {cmd:?}");
+        };
+        expected_command_matches(&cmd, expected);
+        assert_eq!(
+            decode_command_ref(&payload),
+            Ok(ParserCommandRef::RequestAncestorChain(req)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn encodes_ancestor_chain_result_fixtures() {
+    let root = parse_json(PARSER_ANCESTOR_CHAIN_JSON).unwrap();
+    let fixtures = root
+        .get("ancestor_chain_result")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let mut out = Vec::new();
+    for fixture in fixtures {
+        let name = fixture.get("name").and_then(Json::as_str).unwrap();
+        let expected = fixture.get("expected").unwrap();
+        // Malformed results are decoder fixtures for the BEAM, not encoder inputs.
+        if expected.get("invalid") == Some(&Json::Bool(true)) {
+            continue;
+        }
+        let payload =
+            base64_decode(fixture.get("payload").and_then(Json::as_str).unwrap()).unwrap();
+        let ranges = match expected.get("ranges").unwrap() {
+            Json::Null => None,
+            Json::Array(records) => Some(
+                records
+                    .iter()
+                    .map(|record| {
+                        let fields = record.as_array().unwrap();
+                        let [start_row, start_col, end_row, end_col] = fields else {
+                            panic!("{name}: expected four coordinates");
+                        };
+                        let u32_field =
+                            |field: &Json| u32::try_from(field.as_u64().unwrap()).unwrap();
+                        TextRange {
+                            start_row: u32_field(start_row),
+                            start_col: u32_field(start_col),
+                            end_row: u32_field(end_row),
+                            end_col: u32_field(end_col),
+                        }
+                    })
+                    .collect(),
+            ),
+            _ => panic!("{name}: expected a range list or null"),
+        };
+        let event = ParserEvent::AncestorChainResult(AncestorChainResult {
+            request_id: expected.req_u32("request_id"),
+            ranges,
+        });
+        assert_eq!(encoded_event_len(&event), Ok(payload.len()), "{name}");
+        assert_eq!(encode_event(&event).expect(name), payload, "{name}");
+        out.clear();
+        encode_event_into(&event, &mut out).expect(name);
+        assert_eq!(out, payload, "{name}");
+    }
+}
+
+#[test]
+fn checks_all_75_beam_to_parser_golden_fixtures() {
     let root = parse_json(BEAM_TO_PARSER_JSON).unwrap();
     let fixtures = root.as_array().unwrap();
     assert_eq!(fixtures.len(), 75);
@@ -661,6 +767,17 @@ fn decodes_all_75_beam_to_parser_golden_fixtures() {
         assert_eq!(spans.len(), 1, "{name}: expected 1 command span");
         assert_eq!(spans[0].opcode, opcode, "{name}: span opcode mismatch");
         assert_eq!(spans[0].end, payload.len(), "{name}: span end mismatch");
+
+        if retired_structural_nav_fixture(opcode, expected) {
+            let err = DecodeError {
+                opcode: Some(opcode),
+                offset: 17,
+                kind: ErrorKind::UnknownEnumValue,
+            };
+            assert_eq!(decode_command(&payload), Err(err), "{name}");
+            assert_eq!(decode_command_ref(&payload), Err(err), "{name}");
+            continue;
+        }
 
         let cmd = decode_command(&payload)
             .unwrap_or_else(|e| panic!("{name}: decode_command failed: {e:?}"));
@@ -859,15 +976,21 @@ fn rejects_every_truncated_prefix_and_trailing_byte_across_all_golden_commands()
         let err = decode_command(&extended).unwrap_err();
         let err_ref = decode_command_ref(&extended).unwrap_err();
         assert_eq!(err_ref, err, "{name} ref trailing byte mismatch");
-        assert_eq!(
-            err,
-            DecodeError {
-                opcode: Some(payload[0]),
-                offset: payload.len(),
-                kind: ErrorKind::TrailingBytes,
-            },
-            "{name} trailing byte"
-        );
+        let expected =
+            if retired_structural_nav_fixture(payload[0], fixture.get("expected").unwrap()) {
+                DecodeError {
+                    opcode: Some(OP_REQUEST_STRUCTURAL_NAV),
+                    offset: 17,
+                    kind: ErrorKind::UnknownEnumValue,
+                }
+            } else {
+                DecodeError {
+                    opcode: Some(payload[0]),
+                    offset: payload.len(),
+                    kind: ErrorKind::TrailingBytes,
+                }
+            };
+        assert_eq!(err, expected, "{name} trailing byte");
     }
 }
 
@@ -881,7 +1004,7 @@ fn rejects_unknown_opcodes_and_closed_enum_variants() {
             kind: ErrorKind::UnexpectedEnd,
         })
     );
-    for op in [0x00u8, 0x10, 0x1F, 0x27, 0x30, 0x47, 0xFF] {
+    for op in [0x00u8, 0x10, 0x1F, 0x27, 0x30, 0xFF] {
         assert_eq!(
             decode_command(&[op]),
             Err(DecodeError {
@@ -892,22 +1015,21 @@ fn rejects_unknown_opcodes_and_closed_enum_variants() {
         );
     }
 
-    // request_structural_nav: action bytes 4..=15 are invalid.
-    for bad_action in 4u8..=15 {
+    // request_structural_nav: only the four movement actions are valid.
+    for bad_action in 4u8..=u8::MAX {
         let mut buf = vec![OP_REQUEST_STRUCTURAL_NAV];
         buf.extend_from_slice(&[0, 0, 0, 1]); // buffer_id
         buf.extend_from_slice(&[0, 0, 0, 2]); // request_id
         buf.extend_from_slice(&[0, 0, 0, 3]); // row
         buf.extend_from_slice(&[0, 0, 0, 4]); // col
         buf.push(bad_action);
-        assert_eq!(
-            decode_command(&buf),
-            Err(DecodeError {
-                opcode: Some(OP_REQUEST_STRUCTURAL_NAV),
-                offset: 17,
-                kind: ErrorKind::UnknownEnumValue,
-            })
-        );
+        let error = DecodeError {
+            opcode: Some(OP_REQUEST_STRUCTURAL_NAV),
+            offset: 17,
+            kind: ErrorKind::UnknownEnumValue,
+        };
+        assert_eq!(decode_command(&buf), Err(error));
+        assert_eq!(decode_command_ref(&buf), Err(error));
     }
 
     // request_textobject_target: kind >= 6 or direction >= 2 are invalid.

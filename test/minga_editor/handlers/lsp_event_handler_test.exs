@@ -2394,6 +2394,28 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
   end
 
+  test "document highlights survive a client exiting during the capability call" do
+    state = file_buffer_state("hello\n")
+    owner = self()
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           receive do
+             {:"$gen_call", _from, :capabilities} ->
+               send(owner, {:highlight_capability_requested, self()})
+               :ok
+           end
+         end}
+      )
+
+    register_lsp_client(state.workspace.buffers.active, client)
+
+    assert MingaEditor.LspActions.document_highlight(state) == state
+    assert_received {:highlight_capability_requested, ^client}
+  end
+
   describe "smart selection source" do
     test "SPC c v asks the language server when one serves the buffer, not the syntax tree" do
       {state, _buffer} = selection_state("hello\n")

@@ -1,4 +1,4 @@
-//! Binary decoders for all 20 `beam_to_parser` commands.
+//! Binary decoders for all 21 `beam_to_parser` commands.
 //!
 //! Written in the pure, Aeneas-friendly subset: at most one loop per function,
 //! loops are the last fallible step, multi-read bodies live in helpers, and every
@@ -10,11 +10,12 @@ use crate::types::{
     CloseBuffer, EDIT_DELTA_MIN_BYTES, EditBuffer, EditBufferRef, EditDelta, EditDeltaIter,
     EditDeltaRef, EditDeltaSlice, LoadGrammar, LoadGrammarRef, OP_CLOSE_BUFFER, OP_EDIT_BUFFER,
     OP_LOAD_GRAMMAR, OP_PARSE_BUFFER, OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT,
-    OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT, OP_REQUEST_MATCH_ITEM,
-    OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT, OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET,
-    OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY, OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY,
-    OP_SET_LANGUAGE, OP_SET_TAGS_QUERY, OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseBufferRef,
-    ParserCommand, ParserCommandRef, PrepareLanguage, PrepareLanguageRef, QueryLanguageAt,
+    OP_REQUEST_ANCESTOR_CHAIN, OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT,
+    OP_REQUEST_MATCH_ITEM, OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT,
+    OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET, OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY,
+    OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY, OP_SET_LANGUAGE, OP_SET_TAGS_QUERY,
+    OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseBufferRef, ParserCommand, ParserCommandRef,
+    PrepareLanguage, PrepareLanguageRef, QueryLanguageAt, RequestAncestorChain,
     RequestDocumentSymbols, RequestIndent, RequestMatchItem, RequestStructuralNav,
     RequestTextobject, RequestTextobjectRef, RequestTextobjectTarget, SetBudget, SetFoldQuery,
     SetFoldQueryRef, SetHighlightQuery, SetHighlightQueryRef, SetIndentQuery, SetIndentQueryRef,
@@ -121,6 +122,7 @@ fn decode_command_body(cursor: &mut Cursor<'_>, opcode: u8) -> Result<ParserComm
         OP_REQUEST_DOCUMENT_SYMBOLS => decode_request_document_symbols(cursor),
         OP_SET_BUDGET => decode_set_budget(cursor),
         OP_PREPARE_LANGUAGE => decode_prepare_language(cursor),
+        OP_REQUEST_ANCESTOR_CHAIN => decode_request_ancestor_chain(cursor),
         _ => {
             cursor.pos -= 1;
             Err(ErrorKind::UnknownOpcode)
@@ -429,6 +431,31 @@ fn decode_request_match_item(cursor: &mut Cursor<'_>) -> Result<ParserCommand, E
     }))
 }
 
+fn decode_request_ancestor_chain(cursor: &mut Cursor<'_>) -> Result<ParserCommand, ErrorKind> {
+    let buffer_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let request_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let row = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let col = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ParserCommand::RequestAncestorChain(RequestAncestorChain {
+        buffer_id,
+        request_id,
+        row,
+        col,
+    }))
+}
+
 fn decode_structural_nav_action(cursor: &mut Cursor<'_>) -> Result<StructuralNavAction, ErrorKind> {
     let raw = match cursor.read_u8() {
         Ok(v) => v,
@@ -688,6 +715,7 @@ fn decode_command_ref_body<'a>(
         OP_REQUEST_DOCUMENT_SYMBOLS => decode_request_document_symbols_ref(rest),
         OP_SET_BUDGET => decode_set_budget_ref(rest),
         OP_PREPARE_LANGUAGE => decode_prepare_language_ref(rest),
+        OP_REQUEST_ANCESTOR_CHAIN => decode_request_ancestor_chain_ref(rest),
         _ => {
             *rest = opcode_slice;
             Err(ErrorKind::UnknownOpcode)
@@ -1039,6 +1067,24 @@ fn decode_request_match_item_ref<'a>(
         row: read_be_u32(hdr, 8),
         col: read_be_u32(hdr, 12),
     }))
+}
+
+#[inline]
+fn decode_request_ancestor_chain_ref<'a>(
+    rest: &mut &'a [u8],
+) -> Result<ParserCommandRef<'a>, ErrorKind> {
+    let Some((hdr, tail)) = rest.split_first_chunk::<16>() else {
+        return Err(advance_rest_short(rest, &[4, 4, 4, 4]));
+    };
+    *rest = tail;
+    Ok(ParserCommandRef::RequestAncestorChain(
+        RequestAncestorChain {
+            buffer_id: read_be_u32(hdr, 0),
+            request_id: read_be_u32(hdr, 4),
+            row: read_be_u32(hdr, 8),
+            col: read_be_u32(hdr, 12),
+        },
+    ))
 }
 
 #[inline]

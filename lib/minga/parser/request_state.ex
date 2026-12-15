@@ -23,7 +23,8 @@ defmodule Minga.Parser.RequestState do
           from: client(),
           buffer: pid(),
           token: reference(),
-          revision_handle: RenderRevision.t()
+          revision_handle: RenderRevision.t(),
+          opcode: byte()
         }
 
   defstruct next_id: 1, deferred: %{}, in_flight: %{}
@@ -87,11 +88,28 @@ defmodule Minga.Parser.RequestState do
     end
   end
 
-  @doc "Allocates an ID and records an emitted request."
-  @spec emit(t(), in_flight_request()) :: {pos_integer(), t()}
-  def emit(%__MODULE__{} = state, request) do
+  @doc "Allocates an ID, encodes its command, and records its opcode for reply correlation."
+  @spec emit(t(), deferred_request(fence()), reference(), pos_integer()) ::
+          {pos_integer(), binary(), t()}
+  def emit(%__MODULE__{} = state, %{fence: {_sequence, handle}} = request, token, buffer_id) do
     id = state.next_id
-    {id, %{state | next_id: id + 1, in_flight: Map.put(state.in_flight, id, request)}}
+    <<opcode, _::binary>> = command = request.command_builder.(buffer_id, id)
+
+    sent = %{
+      from: request.from,
+      buffer: request.buffer,
+      token: token,
+      revision_handle: handle,
+      opcode: opcode
+    }
+
+    {id, command, %{state | next_id: id + 1, in_flight: Map.put(state.in_flight, id, sent)}}
+  end
+
+  @doc "Checks the opcode of a still-pending request without consuming it."
+  @spec matches_opcode?(t(), non_neg_integer(), byte()) :: boolean()
+  def matches_opcode?(%__MODULE__{} = state, id, opcode) do
+    match?(%{opcode: ^opcode}, Map.get(state.in_flight, id))
   end
 
   @doc "Removes a deferred request by token."

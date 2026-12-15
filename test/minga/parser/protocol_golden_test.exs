@@ -1,6 +1,6 @@
 defmodule Minga.Parser.ProtocolGoldenTest do
   @moduledoc """
-  Guards the cross-language parser protocol golden fixtures in `test/fixtures/protocol_golden/beam_to_parser.json` and `parser_to_beam.json`.
+  Guards the cross-language parser protocol golden fixtures in `test/fixtures/protocol_golden/`.
   """
 
   use ExUnit.Case, async: true
@@ -23,7 +23,13 @@ defmodule Minga.Parser.ProtocolGoldenTest do
   @symbol_kind_ids %{function: 0, module: 1, method: 2, interface: 3, test: 4}
 
   setup_all do
-    %{inbound: Parser.beam_to_parser(), outbound: Parser.parser_to_beam()}
+    ancestors =
+      @fixtures_dir
+      |> Path.join("parser_ancestor_chain.json")
+      |> File.read!()
+      |> JSON.decode!()
+
+    %{inbound: Parser.beam_to_parser(), outbound: Parser.parser_to_beam(), ancestors: ancestors}
   end
 
   test "the committed parser fixture files match the generated fixtures", %{
@@ -39,15 +45,18 @@ defmodule Minga.Parser.ProtocolGoldenTest do
     end
   end
 
-  test "every beam_to_parser opcode in Minga.Parser.Protocol has a fixture", %{inbound: inbound} do
-    messages = MapSet.new(inbound, & &1.message)
+  test "every beam_to_parser opcode in Minga.Parser.Protocol has a fixture", %{
+    inbound: inbound,
+    ancestors: %{"request_ancestor_chain" => [_ | _]}
+  } do
+    messages = MapSet.put(MapSet.new(inbound, & &1.message), "request_ancestor_chain")
 
     schema_commands =
       for %{"name" => name, "direction" => "beam_to_parser"} <- Schema.opcodes(),
           name not in @frontend_only_opcodes,
           do: name
 
-    assert Enum.count(schema_commands) == 20
+    assert Enum.count(schema_commands) == 21
 
     for name <- schema_commands do
       assert MapSet.member?(messages, name), "no beam_to_parser fixture for #{name}"
@@ -57,9 +66,10 @@ defmodule Minga.Parser.ProtocolGoldenTest do
   end
 
   test "every parser_to_beam opcode in Minga.Parser.Protocol has a fixture", %{
-    outbound: outbound
+    outbound: outbound,
+    ancestors: %{"ancestor_chain_result" => [_ | _]}
   } do
-    messages = MapSet.new(outbound, & &1.message)
+    messages = MapSet.put(MapSet.new(outbound, & &1.message), "ancestor_chain_result")
 
     schema_responses =
       for %{"name" => name, "direction" => "parser_to_beam"} <- Schema.opcodes(),
@@ -67,7 +77,7 @@ defmodule Minga.Parser.ProtocolGoldenTest do
           do: name
 
     expected_responses = ["log_message" | schema_responses]
-    assert Enum.count(expected_responses) == 17
+    assert Enum.count(expected_responses) == 18
 
     for name <- expected_responses do
       assert MapSet.member?(messages, name), "no parser_to_beam fixture for #{name}"
@@ -120,6 +130,35 @@ defmodule Minga.Parser.ProtocolGoldenTest do
       assert {:error, :malformed} = Protocol.decode_event(payload <> <<0>>)
     end
   end
+
+  test "ancestor chain requests match the canonical wire vectors", %{
+    ancestors: %{"request_ancestor_chain" => vectors}
+  } do
+    for %{
+          "payload" => payload,
+          "expected" => %{"buffer_id" => bid, "request_id" => rid, "row" => row, "col" => col}
+        } <- vectors do
+      assert Protocol.encode_request_ancestor_chain(bid, rid, row, col) == Base.decode64!(payload)
+    end
+  end
+
+  test "ancestor chain replies preserve order, distinguish unavailable, and reject malformed lengths",
+       %{ancestors: %{"ancestor_chain_result" => vectors}} do
+    for %{"name" => name, "payload" => payload, "expected" => expected} <- vectors do
+      assert Protocol.decode_event(Base.decode64!(payload)) == ancestor_event(expected), name
+    end
+  end
+
+  defp ancestor_event(%{"invalid" => true, "request_id" => nil}), do: {:error, :malformed}
+
+  defp ancestor_event(%{"invalid" => true, "request_id" => id}),
+    do: {:error, {:malformed_ancestor_chain, id}}
+
+  defp ancestor_event(%{"request_id" => id, "ranges" => nil}),
+    do: {:ok, {:ancestor_chain_result, id, :unavailable}}
+
+  defp ancestor_event(%{"request_id" => id, "ranges" => ranges}),
+    do: {:ok, {:ancestor_chain_result, id, Enum.map(ranges, &List.to_tuple/1)}}
 
   defp assert_event_matches_expected("highlight_names", {:highlight_names, bid, names}, exp) do
     assert bid == exp["BufferID"]

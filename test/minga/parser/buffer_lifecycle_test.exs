@@ -6,6 +6,7 @@ defmodule Minga.Parser.BufferLifecycleTest do
   alias Minga.Parser.BufferLifecycle
   alias Minga.Parser.BufferRegistry
   alias Minga.Parser.ParseSync
+  alias Minga.Parser.Protocol
   alias Minga.Parser.RequestHandler
   alias Minga.Parser.RequestState
 
@@ -13,7 +14,7 @@ defmodule Minga.Parser.BufferLifecycleTest do
     buffer = start_supervised!({Minga.Buffer, content: "value", filetype: :elixir})
     config = %BufferConfig{language: "elixir"}
     stale_at = System.monotonic_time(:millisecond) - 1_000
-    {_id, :new, buffers} = BufferRegistry.register(BufferRegistry.new(), buffer, config, stale_at)
+    {id, :new, buffers} = BufferRegistry.register(BufferRegistry.new(), buffer, config, stale_at)
 
     deferred_token = make_ref()
     deferred_tag = make_ref()
@@ -30,13 +31,18 @@ defmodule Minga.Parser.BufferLifecycleTest do
 
     handle = Minga.Buffer.RenderRevision.new()
 
-    {_request_id, requests} =
-      RequestState.emit(requests, %{
-        from: {self(), in_flight_tag},
-        buffer: buffer,
-        token: make_ref(),
-        revision_handle: handle
-      })
+    {_request_id, _command, requests} =
+      RequestState.emit(
+        requests,
+        %{
+          from: {self(), in_flight_tag},
+          buffer: buffer,
+          command_builder: &Protocol.encode_request_indent(&1, &2, 0),
+          fence: {0, handle}
+        },
+        make_ref(),
+        id
+      )
 
     work = %ParseSync{} |> ParseSync.put_buffers(buffers) |> ParseSync.put_requests(requests)
     {[^buffer], work} = BufferLifecycle.evict_inactive(work, nil, [], 0)

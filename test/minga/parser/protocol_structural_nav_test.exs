@@ -7,22 +7,33 @@ defmodule Minga.Parser.ProtocolStructuralNavTest do
   @op_request_structural_nav 0x2F
   @op_node_info 0x3D
 
+  test "rejects reversed and non-enclosing ranges but permits equal extents" do
+    id = 42
+    inner = <<1::32, 2::32, 1::32, 4::32>>
+    reversed = <<1::32, 4::32, 1::32, 2::32>>
+    non_enclosing = <<1::32, 3::32, 1::32, 5::32>>
+
+    assert {:error, {:malformed_ancestor_chain, ^id}} =
+             Protocol.decode_event(<<0x48, id::32, 1::32, reversed::binary>>)
+
+    assert {:error, {:malformed_ancestor_chain, ^id}} =
+             Protocol.decode_event(<<0x48, id::32, 2::32, inner::binary, non_enclosing::binary>>)
+
+    assert {:ok, {:ancestor_chain_result, ^id, [{1, 2, 1, 4}, {1, 2, 1, 4}]}} =
+             Protocol.decode_event(<<0x48, id::32, 2::32, inner::binary, inner::binary>>)
+  end
+
   describe "request_structural_nav" do
     test "encodes buffer id, request id, row, column, and action" do
       assert <<@op_request_structural_nav, 7::32, 42::32, 3::32, 11::32, 2>> =
                Protocol.encode_request_structural_nav(7, 42, 3, 11, 2)
     end
 
-    test "encodes an ancestor depth as 16 plus the depth" do
-      assert Protocol.ancestor_action(0) == 16
-
-      assert <<@op_request_structural_nav, 7::32, 42::32, 3::32, 11::32, 18>> =
-               Protocol.encode_request_structural_nav(7, 42, 3, 11, Protocol.ancestor_action(2))
-    end
-
-    test "rejects action bytes between the relative moves and the ancestor depths" do
-      assert_raise FunctionClauseError, fn ->
-        Protocol.encode_request_structural_nav(7, 42, 3, 11, 4)
+    test "rejects invalid and retired ancestor-depth actions" do
+      for action <- [4, 16, 18, 255] do
+        assert_raise FunctionClauseError, fn ->
+          Protocol.encode_request_structural_nav(7, 42, 3, 11, action)
+        end
       end
     end
 

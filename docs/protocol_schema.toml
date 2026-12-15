@@ -676,6 +676,12 @@ name = "prepare_language"
 value = 0x46
 direction = "beam_to_parser"
 
+[[opcodes]]
+category = "parser_commands"
+name = "request_ancestor_chain"
+value = 0x47
+direction = "beam_to_parser"
+
 # Parser responses.
 # 0x30 is unused: it carried a highlight result as absolute byte offsets until #4475 moved results to 0x41.
 [[opcodes]]
@@ -784,6 +790,12 @@ direction = "parser_to_beam"
 category = "parser_responses"
 name = "budget_exceeded"
 value = 0x45
+direction = "parser_to_beam"
+
+[[opcodes]]
+category = "parser_responses"
+name = "ancestor_chain_result"
+value = 0x48
 direction = "parser_to_beam"
 
 # Native GUI chrome and forward-compatible GUI commands.

@@ -1,4 +1,4 @@
-//! Binary encoders for all 17 `parser_to_beam` events.
+//! Binary encoders for all 18 `parser_to_beam` events.
 //!
 //! Written in the pure, Aeneas-friendly subset: at most one loop per function,
 //! loops are the last fallible step, and explicit error propagation via `match`.
@@ -9,13 +9,13 @@ use crate::codec::{
 };
 use crate::framing::MAX_PACKET_BYTES;
 use crate::types::{
-    BudgetExceeded, ConcealSpan, ConcealSpans, DocumentSymbol, DocumentSymbolsResult, FoldRanges,
-    GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
-    InjectionRanges, LINE_SPAN_RECORD_SIZE, LanguageAtResponse, LineSpanRecord, LogMessage,
-    MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_BUDGET_EXCEEDED,
-    OP_INDENT_RESULT, OP_MATCH_ITEM_RESULT, OP_PARSE_COMPLETE, OP_REQUEST_REPARSE,
-    OP_TEXTOBJECT_RESULT, OP_TEXTOBJECT_TARGET_RESULT, ParseComplete, ParserEvent, RequestReparse,
-    TextobjectResult, TextobjectTargetResult,
+    AncestorChainResult, BudgetExceeded, ConcealSpan, ConcealSpans, DocumentSymbol,
+    DocumentSymbolsResult, FoldRanges, GrammarLoaded, HighlightLineSpans, HighlightNames,
+    IndentResult, InjectionRange, InjectionRanges, LINE_SPAN_RECORD_SIZE, LanguageAtResponse,
+    LineSpanRecord, LogMessage, MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo,
+    NodeInfoPayload, OP_BUDGET_EXCEEDED, OP_INDENT_RESULT, OP_MATCH_ITEM_RESULT, OP_PARSE_COMPLETE,
+    OP_REQUEST_REPARSE, OP_TEXTOBJECT_RESULT, OP_TEXTOBJECT_TARGET_RESULT, ParseComplete,
+    ParserEvent, RequestReparse, TextRange, TextobjectResult, TextobjectTargetResult,
 };
 
 fn checked_add(a: usize, b: usize) -> Result<usize, TooLarge> {
@@ -82,12 +82,29 @@ pub fn encoded_event_len(event: &ParserEvent) -> Result<usize, TooLarge> {
         ParserEvent::ParseComplete(_) => Ok(9),
         ParserEvent::HighlightLineSpans(ev) => encoded_highlight_line_spans_len(ev),
         ParserEvent::BudgetExceeded(_) => Ok(10),
+        ParserEvent::AncestorChainResult(ev) => encoded_ancestor_chain_result_len(ev),
         ParserEvent::LogMessage(ev) => {
             let msg_len = match checked_str16_len(&ev.msg) {
                 Ok(v) => v,
                 Err(e) => return Err(e),
             };
             checked_add(2, msg_len)
+        }
+    }
+}
+
+fn encoded_ancestor_chain_result_len(ev: &AncestorChainResult) -> Result<usize, TooLarge> {
+    match &ev.ranges {
+        None => Ok(5),
+        Some(ranges) => {
+            if ranges.len() > 0xFFFF_FFFF {
+                return Err(TooLarge);
+            }
+            let bytes = match checked_mul(ranges.len(), 16) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            checked_add(9, bytes)
         }
     }
 }
@@ -577,6 +594,7 @@ fn encode_event_body(out: &mut Vec<u8>, event: &ParserEvent) -> Result<(), TooLa
             encode_budget_exceeded(out, ev);
             Ok(())
         }
+        ParserEvent::AncestorChainResult(ev) => encode_ancestor_chain_result(out, ev),
         ParserEvent::LogMessage(ev) => encode_log_message(out, ev),
     }
 }
@@ -888,6 +906,36 @@ fn encode_budget_exceeded(out: &mut Vec<u8>, ev: &BudgetExceeded) {
     write_u8(out, ev.subject.to_wire());
     write_u32(out, ev.buffer_id);
     write_u32(out, ev.id);
+}
+
+fn encode_ancestor_chain_result(
+    out: &mut Vec<u8>,
+    ev: &AncestorChainResult,
+) -> Result<(), TooLarge> {
+    write_u32(out, ev.request_id);
+    match &ev.ranges {
+        None => Ok(()),
+        Some(ranges) => {
+            match write_count_u32(out, ranges.len()) {
+                Ok(()) => {}
+                Err(e) => return Err(e),
+            }
+            encode_ancestor_chain_ranges(out, ranges);
+            Ok(())
+        }
+    }
+}
+
+fn encode_ancestor_chain_ranges(out: &mut Vec<u8>, ranges: &[TextRange]) {
+    let mut index = 0;
+    while index < ranges.len() {
+        let range = &ranges[index];
+        write_u32(out, range.start_row);
+        write_u32(out, range.start_col);
+        write_u32(out, range.end_row);
+        write_u32(out, range.end_col);
+        index += 1;
+    }
 }
 
 fn encode_log_message(out: &mut Vec<u8>, ev: &LogMessage) -> Result<(), TooLarge> {
