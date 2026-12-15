@@ -1,13 +1,13 @@
-//! Session state: owns the committed `minga_model::Model`, incremental packet assembler,
-//! sidecar presentation metadata, monotonic revision counter, and packet4 outbound queue.
+//! Session state: owns the committed `minga_model::Model`, shared `minga_frontend_core::Chrome`,
+//! `QuitHandshake`, incremental packet assembler, sidecar presentation metadata, monotonic revision
+//! counter, effect queue, and packet4 outbound queue.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
+use minga_frontend_core::columns::checked_text;
+use minga_frontend_core::{Chrome, Effect, QuitHandshake, effect_of};
 use minga_model::connection::Delivery;
-use minga_model::pure::text::checked_text;
 use minga_model::{Committed, Frame, Model};
-use minga_wire::Command;
-use minga_wire::generated::messages::GuiFocusOwner;
 use minga_wire::outbound::Outbound;
 
 use crate::encode::encode_packet4;
@@ -25,104 +25,17 @@ pub struct FontState {
     pub ligatures: bool,
 }
 
-/// Presentation metadata held beside `minga_model::Committed` and published atomically with each frame.
-#[derive(Clone, Debug)]
+/// Presentation and lifecycle sidecar state updated atomically via `Effect`s.
+#[derive(Clone, Debug, Default)]
 pub struct SidecarState {
     pub font: Option<FontState>,
-    pub line_spacing_x100: u16,
     pub window_bg: Option<u32>,
-    pub focus_owner: Option<GuiFocusOwner>,
-    pub active_gutter_windows: BTreeSet<u16>,
     pub shutdown_requested: bool,
     pub protocol_error: bool,
 }
 
-impl Default for SidecarState {
-    fn default() -> Self {
-        Self {
-            font: None,
-            line_spacing_x100: 100,
-            window_bg: None,
-            focus_owner: None,
-            active_gutter_windows: BTreeSet::new(),
-            shutdown_requested: false,
-            protocol_error: false,
-        }
-    }
-}
-
-impl SidecarState {
-    fn stage_frame(&self, next: &Committed, frame: &Frame<'_>) -> Self {
-        let mut staged = if frame.is_keyframe() {
-            Self {
-                font: self.font.clone(),
-                line_spacing_x100: self.line_spacing_x100,
-                window_bg: self.window_bg,
-                focus_owner: None,
-                active_gutter_windows: BTreeSet::new(),
-                shutdown_requested: self.shutdown_requested,
-                protocol_error: self.protocol_error,
-            }
-        } else {
-            self.clone()
-        };
-        for command in frame.commands {
-            staged.apply_command(command);
-        }
-        staged
-            .active_gutter_windows
-            .retain(|id| next.window(*id).is_some());
-        staged
-    }
-
-    fn apply_out_of_band(&mut self, commands: &[Command]) {
-        for command in commands {
-            self.apply_command(command);
-        }
-    }
-
-    fn apply_command(&mut self, command: &Command) {
-        match command {
-            Command::SetFont(font) => {
-                self.font = Some(FontState {
-                    family: checked_text(&font.name).unwrap_or("").to_string(),
-                    size: font.size,
-                    weight: font.weight.to_wire(),
-                    ligatures: font.ligatures,
-                });
-            }
-            Command::GuiLineSpacing(spacing) => {
-                self.line_spacing_x100 = spacing.spacing_x100;
-            }
-            Command::SetWindowBg(bg) => {
-                self.window_bg =
-                    Some((u32::from(bg.r) << 16) | (u32::from(bg.g) << 8) | u32::from(bg.b));
-            }
-            Command::GuiFocusOwner(owner) => {
-                self.focus_owner = Some(owner.clone());
-            }
-            Command::GuiGutter(gutter) => {
-                if let Some(window) = &gutter.window {
-                    if window.is_active != 0 {
-                        self.active_gutter_windows.insert(window.window_id);
-                    } else {
-                        self.active_gutter_windows.remove(&window.window_id);
-                    }
-                }
-            }
-            Command::RendererShutdown(_) => {
-                self.shutdown_requested = true;
-            }
-            Command::ProtocolError(_) => {
-                self.protocol_error = true;
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Summary returned by `MingaCore::feed_bytes`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Summary returned by [`MingaCore::feed_bytes`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeedSummary {
     pub ok: bool,
     pub revision: u64,
@@ -134,14 +47,17 @@ pub struct FeedSummary {
     pub protocol_error: bool,
 }
 
-/// Self-contained core state for the macOS frontend.
+/// Owning core session held behind `MingaCoreHandle`.
 #[derive(Debug, Default)]
 pub struct MingaCore {
-    model: Model,
     assembler: PacketAssembler,
-    revision: u64,
+    model: Model,
+    chrome: Chrome,
+    quit: QuitHandshake,
     sidecar: SidecarState,
+    revision: u64,
     outbound: VecDeque<Vec<u8>>,
+    effects: VecDeque<Effect>,
 }
 
 impl MingaCore {
@@ -165,12 +81,15 @@ impl MingaCore {
                             Delivery::Frame(_) => {
                                 let (outbound, kept) =
                                     self.model.handle_checked(&delivery, |next, frame| {
-                                        Ok(self.sidecar.stage_frame(next, frame))
+                                        self.chrome.stage(next, frame)
                                     });
-                                if let Some(staged_sidecar) = kept {
-                                    self.sidecar = staged_sidecar;
+                                if let Some(staged) = kept {
+                                    self.chrome = staged.chrome;
                                     self.revision = self.revision.saturating_add(1);
                                     frames_committed = frames_committed.saturating_add(1);
+                                    for effect in staged.effects {
+                                        self.apply_effect(effect);
+                                    }
                                 } else if outbound.is_some() {
                                     frames_rejected = frames_rejected.saturating_add(1);
                                 }
@@ -185,7 +104,11 @@ impl MingaCore {
                                 }
                             }
                             Delivery::Commands(cmds) => {
-                                self.sidecar.apply_out_of_band(cmds);
+                                for cmd in cmds {
+                                    if let Some(effect) = effect_of(cmd) {
+                                        self.apply_effect(effect);
+                                    }
+                                }
                             }
                         }
                     }
@@ -216,6 +139,33 @@ impl MingaCore {
         }
     }
 
+    fn apply_effect(&mut self, effect: Effect) {
+        match &effect {
+            Effect::Font(font) => {
+                self.sidecar.font = Some(FontState {
+                    family: checked_text(&font.name).into_owned(),
+                    size: font.size,
+                    weight: font.weight.to_wire(),
+                    ligatures: font.ligatures,
+                });
+            }
+            Effect::WindowBackground(rgb) => {
+                self.sidecar.window_bg = Some(*rgb);
+            }
+            Effect::Shutdown => {
+                self.sidecar.shutdown_requested = true;
+            }
+            Effect::ProtocolError(_) => {
+                self.sidecar.protocol_error = true;
+            }
+            Effect::QuitResponse(resp) => {
+                let _ = self.quit.receive(resp);
+            }
+            _ => {}
+        }
+        self.effects.push_back(effect);
+    }
+
     fn push_outbound(&mut self, message: &Outbound) {
         if let Some(framed) = encode_packet4(message) {
             self.outbound.push_back(framed);
@@ -225,6 +175,11 @@ impl MingaCore {
     /// Pops the next queued `{:packet, 4}` outbound packet, if any.
     pub fn take_outbound(&mut self) -> Option<Vec<u8>> {
         self.outbound.pop_front()
+    }
+
+    /// Pops the next queued post-frame or out-of-band [`Effect`], if any.
+    pub fn take_effect(&mut self) -> Option<Effect> {
+        self.effects.pop_front()
     }
 
     /// Monotonic committed revision (0 before the first committed frame).
@@ -237,15 +192,35 @@ impl MingaCore {
         self.model.committed()
     }
 
+    /// The shared chrome committed atomically with [`Self::committed`].
+    pub fn chrome(&self) -> &Chrome {
+        &self.chrome
+    }
+
     /// Sidecar presentation state published atomically with the committed model.
     pub fn sidecar(&self) -> &SidecarState {
         &self.sidecar
     }
 
+    /// Starts a quit request, returning the correlation ID or `None` if one is already active.
+    pub fn quit_begin(&mut self) -> Option<u32> {
+        self.quit.begin()
+    }
+
+    /// Marks the active quit request failed before sending so future close requests can try again.
+    pub fn quit_failed(&mut self) {
+        self.quit.failed();
+    }
+
+    /// Whether the BEAM confirmed that quitting is proceeding.
+    pub fn quit_proceeding(&self) -> bool {
+        self.quit.proceeding()
+    }
+
     /// Resolves the active editor window ID using focus owner, active gutter flag, or geometry fallback.
     pub fn active_window_id(&self) -> Option<u16> {
         let committed = self.model.committed();
-        if let Some(owner) = &self.sidecar.focus_owner
+        if let Some(owner) = self.chrome.focus()
             && let Ok(window_id) = u16::try_from(owner.window_id)
             && window_id != PROMPT_WINDOW_ID
             && committed.window(window_id).is_some()
@@ -255,7 +230,14 @@ impl MingaCore {
         committed
             .windows()
             .keys()
-            .find(|id| **id != PROMPT_WINDOW_ID && self.sidecar.active_gutter_windows.contains(id))
+            .find(|id| {
+                **id != PROMPT_WINDOW_ID
+                    && self
+                        .chrome
+                        .window(**id)
+                        .and_then(|w| w.gutter.as_deref())
+                        .is_some_and(|g| g.window.is_active != 0)
+            })
             .copied()
             .or_else(|| {
                 committed
@@ -273,3 +255,7 @@ impl MingaCore {
             })
     }
 }
+
+/// Ensures [`Frame`] remains linked in downstream diagnostics/tests without unused-import warnings.
+#[allow(dead_code)]
+fn _frame_type_marker(_frame: &Frame<'_>) {}

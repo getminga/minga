@@ -215,4 +215,121 @@ public struct MingaCoreSession: ~Copyable {
         }
         return packets
     }
+
+    /// Summary of the committed platform-neutral chrome published with the current revision.
+    public var chromeSummary: MingaChromeSummary {
+        MingaChromeSummary(minga_core_chrome_summary(handle))
+    }
+
+    /// Per-window chrome metadata for `windowID`, or `nil` if `windowID` has no chrome.
+    public borrowing func windowChrome(id windowID: UInt16) -> MingaWindowChrome? {
+        var raw = CMingaMacosCore.MingaWindowChromeMeta()
+        guard minga_core_window_chrome(handle, windowID, &raw) else {
+            return nil
+        }
+        return MingaWindowChrome(raw)
+    }
+
+    /// Resolves the authorship strand on `line` for `windowID`.
+    public borrowing func authorshipStrand(
+        windowID: UInt16,
+        line: UInt32,
+        pin: Bool = false,
+        continuation: Bool = false
+    ) -> MingaAuthorshipStrand? {
+        var raw = CMingaMacosCore.MingaAuthorshipStrand()
+        guard minga_core_window_authorship_strand(handle, windowID, line, pin, continuation, &raw)
+        else {
+            return nil
+        }
+        return MingaAuthorshipStrand(raw)
+    }
+
+    /// Pops the next queued post-frame or out-of-band effect.
+    public mutating func takeEffect() -> MingaCoreEffect? {
+        var raw = CMingaMacosCore.MingaCoreEffect()
+        guard minga_core_take_effect(handle, &raw) else {
+            return nil
+        }
+        defer { minga_core_free_effect(raw) }
+
+        let primaryData = Self.copyBuffer(raw.text_buf)
+        let primaryText = String(decoding: primaryData, as: UTF8.self)
+        let detailText = String(decoding: Self.copyBuffer(raw.detail_buf), as: UTF8.self)
+
+        switch raw.kind {
+        case 0:
+            return .title(primaryText)
+        case 1:
+            return .windowBackground(raw.u32_arg)
+        case 2:
+            return .clipboard(target: UInt8(truncatingIfNeeded: raw.u32_arg), text: primaryText)
+        case 3:
+            return .font(
+                family: primaryText,
+                size: UInt16(truncatingIfNeeded: raw.u32_arg),
+                weight: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
+                ligatures: (raw.u32_aux & 0x100) != 0
+            )
+        case 4:
+            let families = primaryText.isEmpty ? [] : primaryText.split(separator: "\n").map(String.init)
+            return .fontFallback(families)
+        case 5:
+            return .protocolError(primaryText)
+        case 6:
+            return .quitResponse(
+                requestID: raw.u32_arg,
+                outcome: UInt8(truncatingIfNeeded: raw.u32_aux & 0xFF),
+                dirtyCount: UInt16(truncatingIfNeeded: (raw.u32_aux >> 8) & 0xFFFF),
+                bufferName: primaryText,
+                detail: detailText
+            )
+        case 7:
+            return .agentDesktopNotification(
+                kind: UInt8(truncatingIfNeeded: raw.u32_aux),
+                identity: primaryData
+            )
+        case 8:
+            return .shutdown
+        case 9:
+            return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
+        default:
+            return nil
+        }
+    }
+
+    /// Drains all queued post-frame or out-of-band effects in FIFO order.
+    public mutating func drainEffects() -> [MingaCoreEffect] {
+        var effects: [MingaCoreEffect] = []
+        while let effect = takeEffect() {
+            effects.append(effect)
+        }
+        return effects
+    }
+
+    /// Starts a quit request and returns its correlation ID, or `nil` if one is already active.
+    public mutating func beginQuit() -> UInt32? {
+        var requestID: UInt32 = 0
+        guard minga_core_quit_begin(handle, &requestID) else {
+            return nil
+        }
+        return requestID
+    }
+
+    /// Marks the active quit request as failed to send so the next close attempt can retry.
+    public mutating func markQuitRequestFailed() {
+        minga_core_quit_failed(handle)
+    }
+
+    /// Whether the BEAM has confirmed that quitting is proceeding.
+    public var isQuitProceeding: Bool {
+        minga_core_quit_proceeding(handle)
+    }
+
+    private static func copyBuffer(_ buf: CMingaMacosCore.MingaByteBuffer) -> Data {
+        guard let ptr = buf.ptr, buf.len > 0 else {
+            return Data()
+        }
+        return Data(bytes: ptr, count: Int(buf.len))
+    }
 }

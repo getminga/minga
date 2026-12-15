@@ -160,7 +160,7 @@ fn a_resident_gutter_is_published_with_its_window_and_retained_by_the_next_frame
         .window(1)
         .and_then(|w| w.gutter.clone())
         .unwrap();
-    assert!(std::rc::Rc::ptr_eq(&kept.entries, &gutter.entries));
+    assert!(std::sync::Arc::ptr_eq(&kept.entries, &gutter.entries));
 }
 
 #[test]
@@ -812,7 +812,7 @@ fn agent_queue_help_and_subagent_peek_retain_across_deltas_and_clear_on_hide_or_
 
 #[test]
 fn subagent_peek_commit_owner_gates_on_agent_surface_focus_and_editing_flags() {
-    use crate::shell::keys::CommitOwner;
+    use crate::keys::CommitOwner;
 
     let mut model = Model::new();
     let mut chrome = Chrome::default();

@@ -259,6 +259,196 @@ mod tests {
         assert!(!summary.ok);
         assert_eq!(summary.revision, 0);
     }
+
+    type AuthorshipRegionSpec = (u8, u64, u32, u32, u32);
+
+    fn gui_gutter_cmd(
+        window_id: u16,
+        is_active: u8,
+        resident: Option<(u32, u32, u8)>,
+        authorship_snapshot: Option<(u64, &[AuthorshipRegionSpec])>,
+    ) -> Vec<u8> {
+        let mut sections: Vec<(u8, Vec<u8>)> = Vec::new();
+
+        // Section 1: GuiGutterWindow
+        let mut win = Vec::new();
+        write_u16(&mut win, window_id);
+        write_u16(&mut win, 0); // content_row
+        write_u16(&mut win, 0); // content_col
+        write_u16(&mut win, 24); // content_height
+        win.push(is_active);
+        write_u16(&mut win, 80); // content_width
+        sections.push((1, win));
+
+        // Section 2: GuiGutterConfig
+        let mut cfg = Vec::new();
+        write_u32(&mut cfg, 5); // cursor_line
+        cfg.push(1); // LineNumberStyle::Absolute
+        cfg.push(4); // line_number_width
+        cfg.push(3); // sign_col_width
+        sections.push((2, cfg));
+
+        if let Some((epoch, line_count, retain_overrides)) = resident {
+            let mut res = Vec::new();
+            write_u32(&mut res, epoch);
+            write_u32(&mut res, line_count);
+            res.push(retain_overrides);
+            sections.push((4, res));
+            if retain_overrides == 0 {
+                let mut ov = Vec::new();
+                write_u16(&mut ov, 0); // 0 overrides
+                sections.push((5, ov));
+            }
+        } else {
+            // Dense empty entries section 3
+            let mut ent = Vec::new();
+            write_u16(&mut ent, 0);
+            sections.push((3, ent));
+        }
+
+        if let Some((revision, regions)) = authorship_snapshot {
+            let mut auth = Vec::new();
+            auth.push(0); // snapshot
+            write_u64(&mut auth, 0); // base_revision
+            write_u64(&mut auth, revision);
+            sections.push((6, auth));
+
+            let mut added = Vec::new();
+            write_u16(&mut added, regions.len() as u16);
+            for &(role, unit, first_line, first_column, last_line) in regions {
+                added.push(role);
+                write_u64(&mut added, unit);
+                write_u32(&mut added, first_line);
+                write_u32(&mut added, first_column);
+                write_u32(&mut added, last_line);
+            }
+            sections.push((7, added));
+        }
+
+        let mut cmd = vec![opcodes::GUI_GUTTER, sections.len() as u8];
+        for (id, body) in sections {
+            cmd.push(id);
+            write_u16(&mut cmd, body.len() as u16);
+            cmd.extend_from_slice(&body);
+        }
+        cmd
+    }
+
+    fn gui_focus_owner_cmd(responder: u8, surface: u8, window_id: u32, generation: u32) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.push(responder);
+        body.push(surface);
+        write_u32(&mut body, window_id);
+        write_u32(&mut body, generation);
+        let mut cmd = vec![opcodes::GUI_FOCUS_OWNER];
+        write_u16(&mut cmd, body.len() as u16);
+        cmd.extend_from_slice(&body);
+        cmd
+    }
+
+    fn gui_line_spacing_cmd(spacing_x100: u16) -> Vec<u8> {
+        let mut cmd = vec![opcodes::GUI_LINE_SPACING];
+        write_u16(&mut cmd, 2);
+        write_u16(&mut cmd, spacing_x100);
+        cmd
+    }
+
+    fn gui_cursor_animation_cmd(enabled: bool) -> Vec<u8> {
+        let mut cmd = vec![opcodes::GUI_CURSOR_ANIMATION];
+        write_u16(&mut cmd, 1);
+        cmd.push(u8::from(enabled));
+        cmd
+    }
+
+    fn set_title_cmd(title: &[u8]) -> Vec<u8> {
+        let mut cmd = vec![opcodes::SET_TITLE];
+        write_u16(&mut cmd, title.len() as u16);
+        cmd.extend_from_slice(title);
+        cmd
+    }
+
+    fn quit_response_cmd(
+        request_id: u32,
+        outcome: u8,
+        dirty_count: u16,
+        buf_name: &[u8],
+        detail: &[u8],
+    ) -> Vec<u8> {
+        let mut body = Vec::new();
+        write_u32(&mut body, request_id);
+        body.push(outcome);
+        write_u16(&mut body, dirty_count);
+        write_string16(&mut body, buf_name).unwrap();
+        write_string16(&mut body, detail).unwrap();
+        let mut cmd = vec![opcodes::APPLICATION_QUIT_RESPONSE];
+        write_u16(&mut cmd, body.len() as u16);
+        cmd.extend_from_slice(&body);
+        cmd
+    }
+
+    #[test]
+    fn chrome_stage_rejects_invalid_gutter_atomically() {
+        let mut core = MingaCore::new();
+
+        // Keyframe with window 1 + dense gutter.
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(1, 0, 1));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(gui_gutter_cmd(1, 1, None, None));
+        kf.extend(commit_frame(1, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        assert_eq!(core.revision(), 1);
+        let _ = core.take_outbound();
+
+        // Delta frame trying to retain non-existent resident gutter overrides and change title.
+        let mut bad = Vec::new();
+        bad.extend(begin_frame(2, 1, 1));
+        bad.extend(set_title_cmd(b"Should Not Commit"));
+        bad.extend(gui_gutter_cmd(1, 1, Some((7, 1, 1)), None));
+        bad.extend(commit_frame(2, 0));
+        let summary = core.feed_bytes(&packet4(&bad));
+        assert!(summary.ok);
+        assert_eq!(summary.frames_committed, 0);
+        assert_eq!(summary.frames_rejected, 1);
+        assert_eq!(summary.revision, 1);
+        // No title effect queued from rejected frame.
+        assert!(core.take_effect().is_none());
+        let rejected = core.take_outbound().expect("frame_rejected queued");
+        assert_eq!(rejected[4], opcodes::FRAME_REJECTED);
+    }
+
+    #[test]
+    fn chrome_effects_and_quit_handshake_roundtrip_via_core() {
+        let mut core = MingaCore::new();
+        assert_eq!(core.quit_begin(), Some(1));
+        assert_eq!(core.quit_begin(), None);
+
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(1, 0, 1));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"line one")]));
+        kf.extend(gui_gutter_cmd(1, 1, None, Some((10, &[(0, 42, 0, 0, 0)]))));
+        kf.extend(gui_focus_owner_cmd(0, 0, 1, 9));
+        kf.extend(gui_line_spacing_cmd(125));
+        kf.extend(gui_cursor_animation_cmd(false));
+        kf.extend(set_title_cmd(b"lib/app.ex"));
+        kf.extend(quit_response_cmd(1, 0, 1, b"notes.md", b""));
+        kf.extend(commit_frame(1, 77));
+
+        let summary = core.feed_bytes(&packet4(&kf));
+        assert_eq!(summary.frames_committed, 1);
+        assert_eq!(core.chrome().line_spacing_x100(), 125);
+        assert_eq!(core.chrome().cursor_animation(), Some(false));
+        assert_eq!(core.chrome().last_input_seq(), 77);
+        assert!(!core.quit_proceeding());
+
+        // Proceeds on matching Proceeding (outcome = 1).
+        let mut proceed = Vec::new();
+        proceed.extend(quit_response_cmd(1, 1, 0, b"", b""));
+        let _ = core.feed_bytes(&packet4(&proceed));
+        assert!(core.quit_proceeding());
+    }
 }
 
 #[cfg(test)]
@@ -548,6 +738,122 @@ mod ffi_tests {
                 ]
             );
             minga_core_free_bytes(buf);
+
+            // Exercise Chrome, Gutter/Authorship, Effects, and QuitHandshake via C ABI.
+            let handle = minga_core_new();
+            assert!(!handle.is_null());
+
+            let mut req_id: u32 = 0;
+            assert!(minga_core_quit_begin(handle, &mut req_id));
+            assert_eq!(req_id, 1);
+            assert!(!minga_core_quit_begin(handle, &mut req_id));
+
+            let mut frame = build_valid_keyframe().split_off(4);
+            // Strip trailing COMMIT_FRAME (9 bytes) so we can append gutter + focus + title before commit.
+            let commit_tail = frame.split_off(frame.len() - 9);
+            // gui_focus_owner(responder=0, surface=0, window_id=1, generation=5)
+            frame.push(opcodes::GUI_FOCUS_OWNER);
+            write_u16(&mut frame, 10);
+            frame.push(0);
+            frame.push(0);
+            write_u32(&mut frame, 1);
+            write_u32(&mut frame, 5);
+            // gui_line_spacing(130)
+            frame.push(opcodes::GUI_LINE_SPACING);
+            write_u16(&mut frame, 2);
+            write_u16(&mut frame, 130);
+            // gui_gutter(window 1 active, config cursor_line=0, dense entries=0, authorship snapshot region pending 0..=0)
+            frame.push(opcodes::GUI_GUTTER);
+            frame.push(5); // 5 sections: window(1), config(2), entries(3), authorship(6), added(7)
+            frame.push(1);
+            write_u16(&mut frame, 11);
+            write_u16(&mut frame, 1);
+            write_u16(&mut frame, 0);
+            write_u16(&mut frame, 0);
+            write_u16(&mut frame, 24);
+            frame.push(1);
+            write_u16(&mut frame, 80);
+            frame.push(2);
+            write_u16(&mut frame, 7);
+            write_u32(&mut frame, 0);
+            frame.push(0);
+            frame.push(4);
+            frame.push(2);
+            frame.push(3);
+            write_u16(&mut frame, 2);
+            write_u16(&mut frame, 0);
+            frame.push(6);
+            write_u16(&mut frame, 17);
+            frame.push(0);
+            write_u64(&mut frame, 0);
+            write_u64(&mut frame, 1);
+            frame.push(7);
+            write_u16(&mut frame, 23);
+            write_u16(&mut frame, 1);
+            frame.push(0); // Pending
+            write_u64(&mut frame, 77); // unit
+            write_u32(&mut frame, 0); // first_line
+            write_u32(&mut frame, 0); // first_col
+            write_u32(&mut frame, 0); // last_line
+            // set_title("minga.ex")
+            frame.push(opcodes::SET_TITLE);
+            write_u16(&mut frame, 8);
+            frame.extend_from_slice(b"minga.ex");
+            frame.extend_from_slice(&commit_tail);
+
+            let pkt = packet4(&frame);
+            let mut feed = MingaFeedStatus::default();
+            assert!(minga_core_feed_bytes(
+                handle,
+                pkt.as_ptr(),
+                pkt.len(),
+                &mut feed
+            ));
+            assert_eq!(feed.frames_committed, 1);
+
+            let chrome = minga_core_chrome_summary(handle);
+            assert!(chrome.has_focus_owner);
+            assert_eq!(chrome.focus_surface, 0);
+            assert_eq!(chrome.focus_window_id, 1);
+            assert_eq!(chrome.commit_owner_kind, 1);
+            assert!(chrome.has_commit_owner_window_id);
+            assert_eq!(chrome.commit_owner_window_id, 1);
+            assert_eq!(chrome.line_spacing_x100, 130);
+
+            let mut wchrome = MingaWindowChromeMeta::default();
+            assert!(minga_core_window_chrome(handle, 1, &mut wchrome));
+            assert!(wchrome.has_gutter);
+            assert!(wchrome.gutter_active);
+            assert_eq!(wchrome.line_number_width, 4);
+            assert_eq!(wchrome.sign_col_width, 2);
+            assert!(wchrome.has_authorship);
+
+            let mut strand = MingaAuthorshipStrand::default();
+            assert!(minga_core_window_authorship_strand(
+                handle,
+                1,
+                0,
+                false,
+                false,
+                &mut strand
+            ));
+            assert_eq!(strand.role, 0);
+            assert_eq!(strand.unit, 77);
+            assert!(strand.is_head);
+
+            let mut saw_title = false;
+            let mut eff = MingaCoreEffect::default();
+            while minga_core_take_effect(handle, &mut eff) {
+                if eff.kind == 0 {
+                    let bytes = slice::from_raw_parts(eff.text_buf.ptr, eff.text_buf.len);
+                    assert_eq!(bytes, b"minga.ex");
+                    saw_title = true;
+                }
+                minga_core_free_effect(eff);
+            }
+            assert!(saw_title);
+
+            minga_core_free(handle);
         }
     }
 }

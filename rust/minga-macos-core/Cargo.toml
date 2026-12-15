@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 minga-wire = { path = "../minga-wire" }
 minga-model = { path = "../minga-model" }
+minga-frontend-core = { path = "../minga-frontend-core" }
 
 [lints]
 workspace = true

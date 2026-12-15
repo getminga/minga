@@ -367,3 +367,183 @@ public enum MingaGuiAction: Sendable, Equatable {
         case reset = 2
     }
 }
+
+/// Shared surface identity bit positions matching `minga_frontend_core::SurfaceKind`.
+public enum MingaSurfaceKind: UInt8, Sendable, Equatable, CaseIterable {
+    case editor = 0
+    case modeline = 1
+    case emptyState = 2
+    case fileTree = 3
+    case sidebar = 4
+    case diagnosticsDrawer = 5
+    case quickfixDrawer = 6
+    case outputDrawer = 7
+    case tasksDrawer = 8
+    case agentChat = 9
+    case agentQueue = 10
+    case subagentPeek = 11
+    case agentHelp = 12
+    case taskReview = 13
+    case editTimeline = 14
+    case `extension` = 15
+    case settings = 16
+    case notifications = 17
+    case hover = 18
+    case signatureHelp = 19
+    case floatPopup = 20
+    case completion = 21
+    case actMenu = 22
+    case picker = 23
+    case whichKey = 24
+    case minibuffer = 25
+
+    public var bitMask: UInt32 {
+        UInt32(1) << rawValue
+    }
+}
+
+/// Active focus owner metadata from `gui_focus_owner`.
+public struct MingaFocusOwner: Sendable, Equatable {
+    public let surface: UInt8
+    public let responder: UInt8
+    public let windowID: UInt32
+    public let generation: UInt32
+
+    public init(surface: UInt8, responder: UInt8, windowID: UInt32, generation: UInt32) {
+        self.surface = surface
+        self.responder = responder
+        self.windowID = windowID
+        self.generation = generation
+    }
+}
+
+/// Input method commit routing owner derived from committed chrome (`CommitOwner`).
+public enum MingaCommitOwner: Sendable, Equatable {
+    case unknown
+    case document(windowID: UInt16?, presentationID: UInt64?)
+    case actMenuBound(offerID: UInt64)
+    case subagentPeek(windowID: UInt16, tokenHash: UInt64)
+    case other
+}
+
+/// Platform-neutral chrome state summary published atomically with each committed frame.
+public struct MingaChromeSummary: Sendable, Equatable {
+    public let focusOwner: MingaFocusOwner?
+    public let commitOwner: MingaCommitOwner
+    public let cursorAnimationEnabled: Bool?
+    public let lineSpacingX100: UInt16
+    public let lastInputSeq: UInt32
+    public let needsYouCount: UInt16
+    public let openSurfacesMask: UInt32
+
+    public func isOpen(_ surface: MingaSurfaceKind) -> Bool {
+        (openSurfacesMask & surface.bitMask) != 0
+    }
+
+    init(_ raw: CMingaMacosCore.MingaChromeSummary) {
+        if raw.has_focus_owner {
+            self.focusOwner = MingaFocusOwner(
+                surface: raw.focus_surface,
+                responder: raw.focus_responder,
+                windowID: raw.focus_window_id,
+                generation: raw.focus_generation
+            )
+        } else {
+            self.focusOwner = nil
+        }
+        switch raw.commit_owner_kind {
+        case 1:
+            let windowID = raw.has_commit_owner_window_id ? raw.commit_owner_window_id : nil
+            let presentationID = raw.has_commit_owner_presentation_id
+                ? raw.commit_owner_presentation_id
+                : nil
+            self.commitOwner = .document(windowID: windowID, presentationID: presentationID)
+        case 2:
+            self.commitOwner = .actMenuBound(offerID: raw.commit_owner_aux_id)
+        case 3:
+            self.commitOwner = .subagentPeek(
+                windowID: raw.commit_owner_window_id,
+                tokenHash: raw.commit_owner_aux_id
+            )
+        case 4:
+            self.commitOwner = .other
+        default:
+            self.commitOwner = .unknown
+        }
+        self.cursorAnimationEnabled = raw.has_cursor_animation ? raw.cursor_animation_enabled : nil
+        self.lineSpacingX100 = raw.line_spacing_x100
+        self.lastInputSeq = raw.last_input_seq
+        self.needsYouCount = raw.needs_you_count
+        self.openSurfacesMask = raw.open_surfaces_mask
+    }
+}
+
+/// Per-window chrome metadata committed by `minga-frontend-core`.
+public struct MingaWindowChrome: Sendable, Equatable {
+    public let hasGutter: Bool
+    public let gutterActive: Bool
+    public let lineNumberWidth: UInt16
+    public let signColWidth: UInt16
+    public let lineNumberStyle: UInt8
+    public let cursorLine: UInt32?
+    public let gutterEntryCount: Int
+    public let hasAuthorship: Bool
+    public let hasIndentGuides: Bool
+    public let presentationID: UInt64?
+    public let accessibilityGeneration: UInt64
+
+    init(_ raw: CMingaMacosCore.MingaWindowChromeMeta) {
+        self.hasGutter = raw.has_gutter
+        self.gutterActive = raw.gutter_active
+        self.lineNumberWidth = raw.line_number_width
+        self.signColWidth = raw.sign_col_width
+        self.lineNumberStyle = raw.line_number_style
+        self.cursorLine = raw.has_cursor_line ? raw.cursor_line : nil
+        self.gutterEntryCount = Int(raw.gutter_entry_count)
+        self.hasAuthorship = raw.has_authorship
+        self.hasIndentGuides = raw.has_indent_guides
+        self.presentationID = raw.has_presentation_id ? raw.presentation_id : nil
+        self.accessibilityGeneration = raw.accessibility_generation
+    }
+}
+
+/// Authorship strand covering a single source line inside a window's gutter.
+public struct MingaAuthorshipStrand: Sendable, Equatable {
+    public let role: UInt8
+    public let unit: UInt64
+    public let firstLine: UInt32
+    public let firstColumn: UInt32
+    public let lastLine: UInt32
+    public let isHead: Bool
+    public let sharedWithUser: Bool
+
+    init(_ raw: CMingaMacosCore.MingaAuthorshipStrand) {
+        self.role = raw.role
+        self.unit = raw.unit
+        self.firstLine = raw.first_line
+        self.firstColumn = raw.first_column
+        self.lastLine = raw.last_line
+        self.isHead = raw.is_head
+        self.sharedWithUser = raw.shared_with_user
+    }
+}
+
+/// Post-frame or out-of-band side effect emitted by `minga-frontend-core`.
+public enum MingaCoreEffect: Sendable, Equatable {
+    case title(String)
+    case windowBackground(UInt32)
+    case clipboard(target: UInt8, text: String)
+    case font(family: String, size: UInt16, weight: UInt8, ligatures: Bool)
+    case fontFallback([String])
+    case protocolError(String)
+    case quitResponse(
+        requestID: UInt32,
+        outcome: UInt8,
+        dirtyCount: UInt16,
+        bufferName: String,
+        detail: String
+    )
+    case agentDesktopNotification(kind: UInt8, identity: Data)
+    case shutdown
+    case needsYouCount(UInt16)
+}
