@@ -1,268 +1,1072 @@
 --------------------------- MODULE ParserKeyOrder ---------------------------
-\* Keys that wait for an answer still run in the order they were typed or replayed (#4723, for the design question in #4497).
+\* First-principles TLA+ specification of Minga's non-blocking Editor <-> Parser / LSP request-ordering and version-correlation contract.
 \*
-\* Today a key such as `]f`, `vif`, `%` or `SPC s i` blocks the Editor process on a GenServer.call to the parser worker, and that block is the only thing that keeps `]fdd`, macro replay and dot-repeat in order. This model makes the wait asynchronous and checks, under every timing of answers, edits, timeouts, parser restarts and buffer closes, whether a design still runs every key in order and never applies an answer to text it was not computed for.
+\* Covers all ParserManager.request_* paths (request_textobject_target, request_textobject, request_match_item, request_structural_nav, request_syntax_ancestor, request_indent, request_document_symbols), LSP navigation requests, operator-pending waits, macro and dot-repeat replay (including nested macros), multi-round syntax queries, non-monotonic Buffer.version vs monotonic ChangeLog.sequence across undo/redo and external restores, buffer switching/closing, picker scope targeting, Ctrl-G cancellation, timeouts, and parser restarts.
 \*
-\* A key is abstract. "W" is a key that waits for an answer (a parser motion or text object such as `]f`, or the LSP `gd`), "E" is an edit at the cursor (such as `dd`), and "M" is `@q`, which replays the sequence Macro in one step, the way MacroReplay.replay/2 does today. Dot-repeat replays its keys the same way (ChangeTracking.replay_last_change/2), so "M" stands for both.
+\* The main config (ParserKeyOrder.cfg) and checks/*.cfg verify the ideal non-blocking first-principles contract; intentional current-code bugs and rejected candidates are quarantined in bugs/*.cfg.
 \*
-\* Every key gets a logical number in the order it was typed or replayed, with a macro's keys numbered where the macro key was typed. The Editor appends one entry to `log` when a key takes effect, including a wait that ends with no effect, so "in order" means log[i].id = i.
-\*
-\* The constant Design picks what keeps later keys behind a waiting key:
-\*   "EditorQueue": the Editor keeps a queue. While a key waits, later typed keys are received (and rendered) but queued, and a macro key puts its replayed keys at the head of the queue when it reaches the head itself.
-\*   "FrontendBarrier": the frontend sends an input_barrier (0x5E) after each key and holds further input until the frame that echoes it, and the BEAM withholds that echo while a key waits. The Editor itself does not queue.
-\*   "NoOrdering": the wait is asynchronous and nothing holds later keys back (#4723 AC 3).
-\*   "TodayLSP": today's `gd`. The request goes out asynchronously, later keys run at once, and the answer is dropped if the buffer version or cursor changed (#4723 AC 2). It behaves exactly like NoOrdering; it has its own name so the table below can point at the code.
-\*
-\* What each action stands for. "Today" is code on main; "design" is behaviour a candidate would add.
-\*
-\* | Action        | Code it represents |
-\* |---------------|--------------------|
-\* | FrontendSend  | The frontend writes key_press (0x01). Design FrontendBarrier: it also writes input_barrier (0x5E, docs/PROTOCOL.md) and holds input until the commit_frame that echoes it, as scripts/minga-drive already does after a batch. |
-\* | EditorReceive | Today: lib/minga_editor.ex handle_info({:minga_input, {:key_press, ...}}) -> Input.Router.dispatch/3 -> KeyDispatch.handle_key/3, which renders afterwards (Router post_action_housekeeping). A macro key goes Commands.Macros.replay_last/1 -> KeyDispatch.execute_admitted_command/2 -> MacroReplay.replay/2, which feeds every recorded key through do_handle_key/3 in one Enum.reduce, so the whole macro runs in one step. Design EditorQueue: the key is appended to the queue instead. |
-\* | EditorRun     | Design EditorQueue only: the head of the queue runs when no key waits; a macro key expands into its replayed keys there. |
-\* | RunOne "E"    | An edit command (Minga.Buffer.apply_edit/6) bumps the buffer version. |
-\* | RunOne "W"    | Today: Commands.goto_textobject/4 -> Parser.Manager.request_textobject_target/7 -> Parser.Worker GenServer.call, which blocks. Helpers.request_textobject/5, movement.ex, syntax_selection.ex, indent.ex and ui/picker/symbol_source.ex have the same shape. The request is sequence-fenced (RequestHandler.enqueue/7 and defer, InFlight owner {:request, ...}), so it is answered on the tree of the text it was sent against; the model records that text in the request. TodayLSP: LspActions.goto_definition/1 -> send_navigation_request -> LSP.Client.request/3 (asynchronous) and track_response_request with the captured buffer version and cursor. |
-\* | ServerAnswer  | Parser: RequestHandler.reply/3 -> GenServer.reply. LSP: the client sends {:lsp_response, ref, result}. Answers may arrive after any delay, or never. |
-\* | ServerRestart | When the parser Port exits, PortLifecycle.fail_pending/2 calls RequestHandler.fail_all/1, which replies nil to every request. A crash of the Parser.Worker process itself ends today's GenServer.call at once with an exit (answered nil by `catch :exit`), not a timeout; in an asynchronous design that is a lost reply ended by a monitor or the timeout. Both are covered by letting any subset of the answers be nil and the rest go missing. |
-\* | CloseBuffer   | A closed or dead buffer reaches RequestHandler.fail_buffer/2 through BufferLifecycle (fail_requests, after release_buffer) and ParseSync (fail_requests), which replies nil to that buffer's requests. The buffer that becomes active is different text. |
-\* | ExternalEdit  | An edit that does not come from a key: an agent edit, an LSP workspace edit, a reload from disk. |
-\* | EditorAnswer  | Today, parser: the GenServer.call returns, and nil means no effect (Worker.request_* `catch :exit, _ -> nil`). TodayLSP: LspEventHandler.handle({:lsp_response, ...}) -> dispatch_pending_response -> response_current?/6, which silently drops the answer when the buffer version, cursor, active buffer or tab changed, and otherwise LspActions.handle_definition_response/3 jumps. Answers are matched to the waiting key by request id (today the call ref or the LSP ref), so a late answer is dropped. |
-\* | EditorTimeout | Today: the 2 s GenServer.call timeout (@default_textobject_request_timeout_ms) or RequestHandler.timeout/2. LSP: LSP.Client @request_timeout replies {:error, :timeout}. The wait ends with no effect. |
-\* | EditorEcho    | Design FrontendBarrier: the BEAM commits the frame that echoes the barrier's input_seq (handle_info({:minga_input, {:input_barrier, seq}})) only once no key waits. |
+\* Action-to-code map (sources.txt lists every file named here):
+\*   FrontendSend: docs/PROTOCOL.md (key_press 0x01, input_barrier 0x5E); lib/minga_editor/frontend/protocol.ex; lib/minga_editor/frontend/manager/output_handler.ex
+\*   EditorReceive, EditorCancel: lib/minga_editor.ex (handle_info {:minga_input, {:key_press, ...}}); lib/minga_editor/input/router.ex; lib/minga_editor/input/interrupt.ex; lib/minga_editor/input/clipboard_paste.ex; lib/minga_editor/key_dispatch.ex
+\*   EditorDispatch, ExpandMacro: lib/minga_editor/key_dispatch.ex; lib/minga_editor/macro_replay.ex; lib/minga_editor/change_tracking.ex; lib/minga_editor/commands/macros.ex; lib/minga_editor/commands/operators.ex
+\*   Request paths (parser_motion, op_wait, indent, multi_query, picker, lsp_nav): lib/minga_editor/commands.ex (goto_textobject); lib/minga_editor/commands/operators.ex (delete_motion, change_motion, apply_text_object); lib/minga_editor/commands/helpers.ex (apply_operator_motion, request_textobject, request_match_item); lib/minga_editor/commands/movement.ex (match_bracket, structural_nav); lib/minga_editor/commands/editing.ex (reindent_range, request_indent_on_keystroke); lib/minga_editor/commands/visual.ex; lib/minga_editor/syntax_selection.ex (ranges, first_child); lib/minga_editor/indent.ex (compute_for_line); lib/minga_editor/ui/picker/symbol_source.ex (open); lib/minga_editor/commands/lsp.ex; lib/minga_editor/lsp_actions.ex (goto_definition, peek_definition, find_references, send_navigation_request); lib/minga/parser/manager.ex; lib/minga/parser/worker.ex (default_parser_path resolves priv/minga-parser built by mix/compilers/minga_rust_parser.ex from rust/minga-parser and rust/minga-parser-core, or rust/target/release/minga-parser); lib/minga/parser/protocol.ex
+\*   ParseSyncStep, ParserAnswer, ParserDropReply, ServerRestart: lib/minga/parser/parse_sync.ex; lib/minga/parser/request_handler.ex; lib/minga/parser/request_state.ex; lib/minga/parser/buffer_registration.ex; lib/minga/parser/in_flight.ex; lib/minga/parser/port_lifecycle.ex; rust/minga-parser/src/port.rs (run_packet, RequestIndent); rust/minga-parser-core/src/state.rs (capture_fence, check_response_fence, handle_parse_buffer, handle_edit_buffer, missing_request_outcome); mix/compilers/minga_rust_parser.ex
+\*   LspSyncStep, LspAnswer: lib/minga/lsp/sync_server.ex; lib/minga/lsp/client.ex; lib/minga/lsp/client/open_document.ex
+\*   EditorAnswer, EditorTimeout: lib/minga/parser/worker.ex; lib/minga/parser/request_handler.ex; lib/minga_editor/handlers/lsp_event_handler.ex (response_current?, signature_help_current?, completion_resolve_current?); lib/minga_editor/state/lsp.ex; lib/minga_editor/state/lsp/pending_requests.ex
+\*   ApplyEdit, Undo, Redo, ExternalEdit, ExternalRestore: lib/minga/buffer/process.ex (restore_candidate, record_installed, request_sync_snapshot, sync_revision); lib/minga/buffer/save_state.ex (restore_version); lib/minga/buffer/change_log.ex; lib/minga/buffer/text_snapshot.ex
+\*   SwitchBuffer, CloseBuffer: lib/minga_editor/commands/buffer_management.ex (next_buffer, prev_buffer, switch_to_buffer, kill_active_tab, restore_after_last_buffer); lib/minga_editor/buffer_activation.ex (activate); lib/minga_editor/handlers/buffer_registry.ex (close_if_clean, remove_retired_buffer, retire_dead_buffer); lib/minga/parser/buffer_lifecycle.ex; lib/minga/parser/request_handler.ex (fail_buffer); lib/minga_editor/state/lsp/pending_requests.ex (retire_buffer)
+
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-    Design,            \* "EditorQueue", "FrontendBarrier", "NoOrdering" or "TodayLSP"
-    Script,            \* the keys the user types, a sequence over {"W", "E", "M"}
-    Macro,             \* the keys "M" replays, a sequence over {"W", "E"}
-    ReplayAt,          \* EditorQueue: "head" puts replayed keys first in the queue, "tail" appends them
-    StaleCheck,        \* TRUE: an answer computed for older text is dropped instead of applied
-    MaxExternalEdits,  \* edits that do not come from a key
-    MaxRestarts,       \* parser (or language server) restarts
-    MaxCloses          \* closes of the buffer a key waits on
+    Buffers,               \* set of buffer IDs, e.g. {1, 2}
+    AllowedKeys,           \* subset of AllKeyKinds enabled for FrontendSend
+    MacroOuterChoices,     \* set of 2-step sequences for outer macro expansion
+    MacroInnerBody,        \* 2-step sequence for inner nested macro expansion
+    MaxInputs,             \* maximum physical inputs sent by frontend
+    MaxExternalEdits,      \* maximum external edits or restores
+    MaxRestarts,           \* maximum parser restarts
+    MaxDrops,              \* maximum dropped parser replies (e.g. rust/minga-parser RequestIndent and rust/minga-parser-core missing_request_outcome for RequestKind::Indent)
+    MaxCloses,             \* maximum buffer closes
+    MaxSwitches,           \* maximum buffer switches
+    MaxFaults,             \* shared total budget across external edits/restores, restarts, drops, closes, and switches
+    MaxMacros,             \* maximum outer macro keys sent by frontend
+    BlockingParserCalls,   \* TRUE: synchronous GenServer.call blocks EditorReceive on parser requests (current lib/minga_editor bug)
+    BlockingLspCalls,      \* TRUE: synchronous blocking on LSP requests disables EditorReceive (rejected synchronous-LSP fix)
+    QueueBehindWait,       \* TRUE: Editor queues later keys while a request waits (FALSE: NoOrdering / TodayLSP bug)
+    ReplayAtHead,          \* TRUE: macro/dot-repeat keys expand at head of pending (FALSE: tail bug)
+    FrontendBarrierOnly,   \* TRUE: frontend input_barrier holds typed keys while macros run unqueued inside Editor
+    CorrelationMode,       \* "full_sequence", "version_only" (LSP Buffer.version / rust RequestFence bug), or "none"
+    LspFencedWithSync,     \* TRUE: LSP client fences requests against OpenDocument.buffer_sequence (FALSE: Client.request bug)
+    MultiRoundConsistent,  \* TRUE: multi-round queries require consistent sequence across rounds
+    CheckParserFence,      \* TRUE: parser worker fences requests behind ParseSync for required_sequence
+    FenceQueuedTargets,    \* TRUE: queued/expanded items carry target buffer/epoch/scope and retire on switch/close/failed picker
+    TimeoutEnabled         \* TRUE: Editor request timeouts recover from dropped/hung replies
 
-\* Key sequences the .cfg files pick with `Script <- ...` and `Macro <- ...`.
-AllCases == <<"W", "E", "M", "E">>   \* `]f` `dd` `@q` `dd`
-TypedFdd == <<"W", "E">>             \* `]f` then `dd` typed (or `gd` then `dd`)
-MacroBehindWait == <<"W", "M", "E">> \* `]f` `@q` `dd`, with `@q` queued behind the wait
-Fdd == <<"W", "E">>                  \* the macro `]fdd`
+ASSUME Buffers # {}
+ASSUME 1 \in Buffers
+ASSUME CorrelationMode \in {"full_sequence", "version_only", "none"}
+ASSUME BlockingParserCalls \in BOOLEAN
+ASSUME BlockingLspCalls \in BOOLEAN
+ASSUME QueueBehindWait \in BOOLEAN
+ASSUME ReplayAtHead \in BOOLEAN
+ASSUME FrontendBarrierOnly \in BOOLEAN
+ASSUME LspFencedWithSync \in BOOLEAN
+ASSUME MultiRoundConsistent \in BOOLEAN
+ASSUME CheckParserFence \in BOOLEAN
+ASSUME FenceQueuedTargets \in BOOLEAN
+ASSUME TimeoutEnabled \in BOOLEAN
 
-ASSUME Design \in {"EditorQueue", "FrontendBarrier", "NoOrdering", "TodayLSP"}
-ASSUME ReplayAt \in {"head", "tail"}
-ASSUME StaleCheck \in BOOLEAN
+AllKeyKinds == {
+    "edit",
+    "undo",
+    "redo",
+    "parser_motion",
+    "op_wait",
+    "indent",
+    "multi_query",
+    "picker",
+    "lsp_nav",
+    "macro",
+    "cancel"
+}
 
-\* Logical numbering: typed key i owns ids Before(i-1)+1 .. Before(i).
-Width(k) == IF k = "M" THEN Len(Macro) ELSE 1
-RECURSIVE Before(_)
-Before(i) == IF i = 0 THEN 0 ELSE Before(i - 1) + Width(Script[i])
-N == Before(Len(Script))
-IdsOf(i) == [k \in 1..Width(Script[i]) |-> Before(i - 1) + k]
-KindOf(id) ==
-    LET i == CHOOSE j \in 1..Len(Script) : Before(j - 1) < id /\ id <= Before(j)
-    IN IF Script[i] = "M" THEN Macro[id - Before(i - 1)] ELSE Script[i]
+DefaultMacroOuter == {<<"macro_inner", "edit">>}
+FullMacroOuter == {
+    <<"macro_inner", "edit">>,
+    <<"op_wait", "edit">>,
+    <<"indent", "edit">>,
+    <<"picker", "edit">>,
+    <<"multi_query", "edit">>
+}
+DefaultMacroInner == <<"parser_motion", "edit">>
+
+CoreKeys == {"edit", "undo", "parser_motion", "op_wait", "lsp_nav", "macro", "cancel"}
+Range2(s) == {s[1].id, s[2].id}
+
+IndentPickerLspWaitKeys == {"edit", "op_wait", "indent", "lsp_nav"}
+IndentPickerLspPickKeys == {"edit", "picker", "lsp_nav", "cancel"}
+IndentPickerMultiKeys == {"edit", "op_wait", "indent", "picker", "multi_query", "cancel"}
+MacroCrossKeys == {"edit", "macro", "cancel"}
+MacroOpsKeys == {"edit", "parser_motion", "op_wait", "indent", "picker", "macro", "cancel"}
+ThreeInputKeys == {"edit", "parser_motion", "op_wait", "cancel"}
+LspUndoKeys == {"edit", "undo", "redo", "lsp_nav"}
+MultiFaultKeys == {"edit", "undo", "redo", "multi_query", "lsp_nav"}
+ParserFaultKeys == {"edit", "parser_motion", "multi_query", "cancel"}
+IndentPickerKeys == {"edit", "op_wait", "indent", "picker", "cancel"}
+
+ParserRequestKinds == {"parser_motion", "op_wait", "indent", "multi_query", "picker"}
+RequestKinds == ParserRequestKinds \cup {"lsp_nav"}
+
+NoWait == [
+    active |-> FALSE,
+    id |-> <<>>,
+    rid |-> 0,
+    kind |-> "parser_motion",
+    buf |-> 1,
+    originVersion |-> 0,
+    originSeq |-> 0,
+    originContent |-> 0,
+    originCursor |-> 0,
+    originScope |-> "editor",
+    focusEpoch |-> 0,
+    round |-> 1,
+    round1EvalSeq |-> 0,
+    round1EvalContent |-> 0
+]
 
 VARIABLES
-    typed,        \* how many keys of Script the frontend has sent
-    chan,         \* typed key indices in flight from the frontend to the Editor (FIFO, the Port)
-    hold,         \* FrontendBarrier: the frontend holds input until the echo frame
-    pending,      \* EditorQueue: the Editor's queue, items <<"typed", i>> or <<"key", id>>
-    outstanding,  \* keys waiting for an answer: [id, rid, text]
-    requests,     \* requests the server has not answered: [rid, text]
-    answers,      \* answers delivered to the Editor's mailbox: [rid, ok]
-    nextRid,      \* next request id
-    text,         \* the buffer the keys act on: <<buffer, version>>
-    log,          \* effects in the order they happened: [id, outcome, pressed, applied]
-    edits, restarts, closes
+    typed,          \* physical inputs sent by frontend so far (0..MaxInputs)
+    expectedLeaves, \* exact set of causal leaf IDs expected to settle in log
+    chan,           \* FIFO sequence of [id, kind] from frontend to Editor
+    hold,           \* FrontendBarrierOnly: frontend waits for EditorEcho
+    editorBlocked,  \* BlockingParserCalls / BlockingLspCalls: Editor GenServer blocked inside synchronous call
+    pending,        \* Editor queue of [id, kind, targetBuf, targetEpoch, targetScope] waiting for dispatch
+    waiting,        \* current head request gating pending (or NoWait)
+    inFlight,       \* all unsettled Editor requests (1 under QueueBehindWait, >= 0 without it)
+    parserReqs,     \* requests at the parser worker
+    parserTree,     \* [b \in Buffers |-> [seq, content, valid]]
+    lspSyncQ,       \* [b \in Buffers |-> FIFO of [seq, content]]
+    lspDoc,         \* [b \in Buffers |-> [seq, content]]
+    lspReqs,        \* requests at the LSP client/server
+    answers,        \* replies delivered to Editor mailbox
+    nextRid,        \* monotonic request ID
+    nextContent,    \* monotonic buffer content identity (only fresh edits allocate; undo/redo reuse)
+    nextCursor,     \* monotonic cursor position identity on motions/user-edits
+    buf,            \* [b \in Buffers |-> [open, content, version, nextVersion, sequence, cursor, undo, redo]]
+    activeBuf,      \* active buffer ID or 0 when none open
+    focusEpoch,     \* incremented on buffer switch or close changing active buffer
+    uiScope,        \* "editor" or "picker"
+    log,            \* ordered sequence of settled key entries
+    extEdits,       \* external edits/restores taken
+    restarts,       \* parser restarts taken
+    drops,          \* dropped parser replies taken
+    closes,         \* buffer closes taken
+    switches,       \* buffer switches taken
+    macros          \* outer macro keys sent
 
-vars == <<typed, chan, hold, pending, outstanding, requests, answers, nextRid, text, log,
-          edits, restarts, closes>>
+vars == <<
+    typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+    parserReqs, parserTree, lspSyncQ, lspDoc, lspReqs, answers,
+    nextRid, nextContent, nextCursor, buf, activeBuf, focusEpoch,
+    uiScope, log, extEdits, restarts, drops, closes, switches, macros
+>>
 
-Entry(id, outcome, pressed, applied) ==
-    [id |-> id, outcome |-> outcome, pressed |-> pressed, applied |-> applied]
+----------------------------------------------------------------------------
+(* Helpers *)
 
-(* The Editor's own state as one record, so a whole macro can run in one step. *)
-Cur == [text |-> text, log |-> log, out |-> outstanding, reqs |-> requests, rid |-> nextRid]
+RECURSIVE LexLess(_, _)
+LexLess(a, b) ==
+    IF a = <<>> THEN b # <<>>
+    ELSE IF b = <<>> THEN FALSE
+    ELSE IF Head(a) < Head(b) THEN TRUE
+    ELSE IF Head(a) > Head(b) THEN FALSE
+    ELSE LexLess(Tail(a), Tail(b))
 
-Install(st) ==
-    /\ text' = st.text
-    /\ log' = st.log
-    /\ outstanding' = st.out
-    /\ requests' = st.reqs
-    /\ nextRid' = st.rid
+Range(s) == {s[i] : i \in 1..Len(s)}
 
-RunOne(st, id) ==
-    IF KindOf(id) = "E"
-    THEN [st EXCEPT !.log = Append(@, Entry(id, "edit", st.text, st.text)),
-                    !.text = <<@[1], @[2] + 1>>]
-    ELSE [st EXCEPT !.out = @ \cup {[id |-> id, rid |-> st.rid, text |-> st.text]},
-                    !.reqs = @ \cup {[rid |-> st.rid, text |-> st.text]},
-                    !.rid = @ + 1]
+Entry(id, kind, outcome, oBuf, oEpoch, oSeq, oCont, oCur, oScope, eSeq, eCont, r1Seq, r1Cont, cBuf, cEpoch, cSeq, cCont, cCur, cScope) ==
+    [
+        id |-> id,
+        kind |-> kind,
+        outcome |-> outcome,
+        originBuf |-> oBuf,
+        originEpoch |-> oEpoch,
+        originSeq |-> oSeq,
+        originContent |-> oCont,
+        originCursor |-> oCur,
+        originScope |-> oScope,
+        evalSeq |-> eSeq,
+        evalContent |-> eCont,
+        round1EvalSeq |-> r1Seq,
+        round1EvalContent |-> r1Cont,
+        commitBuf |-> cBuf,
+        commitEpoch |-> cEpoch,
+        commitSeq |-> cSeq,
+        commitContent |-> cCont,
+        commitCursor |-> cCur,
+        commitScope |-> cScope
+    ]
 
-RECURSIVE RunAll(_, _)
-RunAll(st, ids) == IF ids = <<>> THEN st ELSE RunAll(RunOne(st, Head(ids)), Tail(ids))
+WaitStaleEntry(w, outcome, cBuf, cEpoch, cSeq, cCont, cCur, cScope) ==
+    Entry(w.id, w.kind, outcome,
+          w.buf, w.focusEpoch, w.originSeq, w.originContent, w.originCursor, w.originScope,
+          0, 0, w.round1EvalSeq, w.round1EvalContent,
+          cBuf, cEpoch, cSeq, cCont, cCur, cScope)
 
-KeyItems(i) == [k \in 1..Len(Macro) |-> <<"key", Before(i - 1) + k>>]
+EventEntry(ev, outcome, cBuf, cEpoch, cScope) ==
+    Entry(ev.id, ev.kind, outcome,
+          ev.targetBuf, ev.targetEpoch, 0, 0, 0, ev.targetScope,
+          0, 0, 0, 0,
+          cBuf, cEpoch, 0, 0, 0, cScope)
+
+PendingEntriesWithOutcome(items, outcome, cBuf, cEpoch, cScope) ==
+    [k \in 1..Len(items) |-> EventEntry(items[k], outcome, cBuf, cEpoch, cScope)]
+
+PushUndo(bRec) ==
+    [version |-> bRec.version, content |-> bRec.content, cursor |-> bRec.cursor]
+
+ForwardEditBuf(bRec, newCursor) ==
+    [bRec EXCEPT
+        !.undo = Append(@, PushUndo(bRec)),
+        !.redo = <<>>,
+        !.version = bRec.nextVersion,
+        !.nextVersion = @ + 1,
+        !.content = nextContent,
+        !.sequence = @ + 1,
+        !.cursor = newCursor]
+
+CanUndo(bRec) == Len(bRec.undo) > 0
+TopUndo(bRec) == bRec.undo[Len(bRec.undo)]
+PopUndo(bRec) == SubSeq(bRec.undo, 1, Len(bRec.undo) - 1)
+
+UndoBuf(bRec) ==
+    LET prev == TopUndo(bRec) IN
+    [bRec EXCEPT
+        !.undo = PopUndo(bRec),
+        !.redo = Append(@, PushUndo(bRec)),
+        !.version = prev.version,
+        !.content = prev.content,
+        !.cursor = prev.cursor,
+        !.sequence = @ + 1]
+
+CanRedo(bRec) == Len(bRec.redo) > 0
+TopRedo(bRec) == bRec.redo[Len(bRec.redo)]
+PopRedo(bRec) == SubSeq(bRec.redo, 1, Len(bRec.redo) - 1)
+
+RedoBuf(bRec) ==
+    LET nxt == TopRedo(bRec) IN
+    [bRec EXCEPT
+        !.undo = Append(@, PushUndo(bRec)),
+        !.redo = PopRedo(bRec),
+        !.version = nxt.version,
+        !.content = nxt.content,
+        !.cursor = nxt.cursor,
+        !.sequence = @ + 1]
+
+BufferOpenAndFocused == activeBuf # 0 /\ buf[activeBuf].open
+
+NextScopeAfter(s, kind) ==
+    IF s = "editor" /\ kind = "picker" THEN "picker"
+    ELSE IF s = "picker" /\ kind # "edit" THEN "editor"
+    ELSE s
+
+RECURSIVE FoldScope(_, _)
+FoldScope(s, q) ==
+    IF q = <<>> THEN s
+    ELSE FoldScope(NextScopeAfter(s, Head(q).kind), Tail(q))
+
+PendingTailScope ==
+    LET startScope == IF waiting.active /\ waiting.kind = "picker" THEN "picker" ELSE uiScope
+    IN FoldScope(startScope, pending)
+
+TargetMatches(ev) ==
+    IF FenceQueuedTargets THEN
+        /\ ev.targetBuf = activeBuf
+        /\ ev.targetEpoch = focusEpoch
+        /\ ev.targetScope = uiScope
+        /\ (ev.targetBuf # 0 => buf[ev.targetBuf].open)
+    ELSE
+        TRUE
+
+AliveAndFocused(w) ==
+    /\ activeBuf = w.buf
+    /\ activeBuf # 0
+    /\ buf[w.buf].open
+    /\ focusEpoch = w.focusEpoch
+    /\ uiScope = w.originScope
+
+SnapshotMatches(w) ==
+    IF CorrelationMode = "full_sequence" THEN
+        /\ AliveAndFocused(w)
+        /\ buf[w.buf].sequence = w.originSeq
+        /\ buf[w.buf].version = w.originVersion
+        /\ buf[w.buf].cursor = w.originCursor
+    ELSE IF CorrelationMode = "version_only" THEN
+        /\ AliveAndFocused(w)
+        /\ buf[w.buf].version = w.originVersion
+        /\ buf[w.buf].cursor = w.originCursor
+    ELSE
+        /\ activeBuf = w.buf
+        /\ activeBuf # 0
+        /\ buf[w.buf].open
+
+IsBlockingKind(kind) ==
+    (BlockingParserCalls /\ kind \in ParserRequestKinds) \/ (BlockingLspCalls /\ kind = "lsp_nav")
+
+MakeMacroItems(ev, steps) ==
+    LET s1 == ev.targetScope
+        s2 == NextScopeAfter(s1, steps[1])
+    IN <<
+        [id |-> Append(ev.id, 1), kind |-> steps[1], targetBuf |-> ev.targetBuf, targetEpoch |-> ev.targetEpoch, targetScope |-> s1],
+        [id |-> Append(ev.id, 2), kind |-> steps[2], targetBuf |-> ev.targetBuf, targetEpoch |-> ev.targetEpoch, targetScope |-> s2]
+    >>
+
+IsFromMacro(item, rootIdx) ==
+    /\ item.id[1] = rootIdx
+    /\ Len(item.id) >= 2
+
+AbortMacroInQueue(q, rootIdx) ==
+    IF q = <<>> THEN <<>> ELSE SelectSeq(q, LAMBDA item : IsFromMacro(item, rootIdx))
+
+KeepOutsideMacro(q, rootIdx) ==
+    IF q = <<>> THEN <<>> ELSE SelectSeq(q, LAMBDA item : ~IsFromMacro(item, rootIdx))
+
+MaybeAbortMacroLog(q, keyId, baseLog, cBuf, cEpoch, cScope) ==
+    IF Len(keyId) >= 2
+    THEN LET aborted == AbortMacroInQueue(q, keyId[1])
+         IN <<KeepOutsideMacro(q, keyId[1]), baseLog \o PendingEntriesWithOutcome(aborted, "aborted", cBuf, cEpoch, cScope)>>
+    ELSE <<q, baseLog>>
+
+ClearWaitFor(rid) ==
+    IF waiting.active /\ waiting.rid = rid THEN NoWait ELSE waiting
+
+RemainingBlocked(remInFlight) ==
+    \E r \in remInFlight : IsBlockingKind(r.kind)
+
+OpenBuffers == {b \in Buffers : buf[b].open}
+
+TotalFaults == extEdits + restarts + drops + closes + switches
+
+EnqueueLspSync(q, b, seq, content) ==
+    IF "lsp_nav" \in AllowedKeys
+    THEN [q EXCEPT ![b] = Append(@, [seq |-> seq, content |-> content])]
+    ELSE q
+
+EditorBusy ==
+    chan # <<>> \/ pending # <<>> \/ inFlight # {} \/ answers # {} \/ waiting.active \/ hold \/ (\E b \in Buffers : lspSyncQ[b] # <<>>)
+
+EditorIdle ==
+    ~EditorBusy /\ ~editorBlocked
+
+InitBuf == [
+    open |-> TRUE,
+    content |-> 0,
+    version |-> 0,
+    nextVersion |-> 1,
+    sequence |-> 0,
+    cursor |-> 0,
+    undo |-> <<>>,
+    redo |-> <<>>
+]
+
+----------------------------------------------------------------------------
+(* Initial State *)
 
 Init ==
     /\ typed = 0
+    /\ expectedLeaves = {}
     /\ chan = <<>>
     /\ hold = FALSE
+    /\ editorBlocked = FALSE
     /\ pending = <<>>
-    /\ outstanding = {}
-    /\ requests = {}
+    /\ waiting = NoWait
+    /\ inFlight = {}
+    /\ parserReqs = {}
+    /\ parserTree = [b \in Buffers |-> [seq |-> 0, content |-> 0, valid |-> TRUE]]
+    /\ lspSyncQ = [b \in Buffers |-> <<>>]
+    /\ lspDoc = [b \in Buffers |-> [seq |-> 0, content |-> 0]]
+    /\ lspReqs = {}
     /\ answers = {}
     /\ nextRid = 1
-    /\ text = <<1, 0>>
+    /\ nextContent = 1
+    /\ nextCursor = 1
+    /\ buf = [b \in Buffers |-> InitBuf]
+    /\ activeBuf = 1
+    /\ focusEpoch = 0
+    /\ uiScope = "editor"
     /\ log = <<>>
-    /\ edits = 0 /\ restarts = 0 /\ closes = 0
+    /\ extEdits = 0
+    /\ restarts = 0
+    /\ drops = 0
+    /\ closes = 0
+    /\ switches = 0
+    /\ macros = 0
 
 ----------------------------------------------------------------------------
 (* Frontend *)
 
 FrontendSend ==
-    /\ typed < Len(Script)
+    /\ typed < MaxInputs
     /\ ~hold
-    /\ chan' = Append(chan, typed + 1)
-    /\ typed' = typed + 1
-    /\ hold' = (Design = "FrontendBarrier")
-    /\ UNCHANGED <<pending, outstanding, requests, answers, nextRid, text, log, edits, restarts, closes>>
+    /\ \E k \in AllowedKeys :
+        /\ (k = "macro") => (macros < MaxMacros)
+        /\ (k \in {"undo", "redo", "cancel"}) => (typed > 0 \/ extEdits > 0)
+        /\ chan' = Append(chan, [id |-> <<typed + 1>>, kind |-> k])
+        /\ typed' = typed + 1
+        /\ expectedLeaves' = expectedLeaves \cup {<<typed + 1>>}
+        /\ macros' = IF k = "macro" THEN macros + 1 ELSE macros
+        /\ hold' = FrontendBarrierOnly
+    /\ UNCHANGED <<editorBlocked, pending, waiting, inFlight, parserReqs, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches>>
 
 ----------------------------------------------------------------------------
-(* Editor *)
+(* Editor input admission and interrupt *)
 
-EditorReceive ==
+EditorReceiveQueue ==
+    /\ ~editorBlocked
     /\ chan # <<>>
-    /\ chan' = Tail(chan)
-    /\ IF Design = "EditorQueue"
-       THEN /\ pending' = Append(pending, <<"typed", Head(chan)>>)
-            /\ UNCHANGED <<outstanding, requests, nextRid, text, log>>
-       ELSE /\ Install(RunAll(Cur, IdsOf(Head(chan))))
-            /\ UNCHANGED pending
-    /\ UNCHANGED <<typed, hold, answers, edits, restarts, closes>>
+    /\ ~(Head(chan).kind = "cancel" /\ waiting.active)
+    /\ LET ev == Head(chan)
+           queued == [
+               id |-> ev.id,
+               kind |-> ev.kind,
+               targetBuf |-> activeBuf,
+               targetEpoch |-> focusEpoch,
+               targetScope |-> PendingTailScope
+           ]
+       IN /\ pending' = Append(pending, queued)
+          /\ chan' = Tail(chan)
+    /\ UNCHANGED <<typed, expectedLeaves, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
 
-EditorRun ==
-    /\ Design = "EditorQueue"
+EditorReceiveCancel ==
+    /\ ~editorBlocked
+    /\ chan # <<>>
+    /\ Head(chan).kind = "cancel" /\ waiting.active
+    /\ LET ev == Head(chan)
+           w == waiting
+           curSeq == IF activeBuf # 0 THEN buf[activeBuf].sequence ELSE 0
+           curCont == IF activeBuf # 0 THEN buf[activeBuf].content ELSE 0
+           curCur == IF activeBuf # 0 THEN buf[activeBuf].cursor ELSE 0
+           wEntry == WaitStaleEntry(w, "cancelled", activeBuf, focusEpoch, curSeq, curCont, curCur, "editor")
+           qEntries == PendingEntriesWithOutcome(pending, "cancelled", activeBuf, focusEpoch, "editor")
+           cEntry == Entry(ev.id, "cancel", "cancelled",
+                           activeBuf, focusEpoch, curSeq, curCont, curCur, uiScope,
+                           0, 0, 0, 0,
+                           activeBuf, focusEpoch, curSeq, curCont, curCur, "editor")
+       IN /\ chan' = Tail(chan)
+          /\ waiting' = NoWait
+          /\ inFlight' = inFlight \ {w}
+          /\ pending' = <<>>
+          /\ log' = log \o <<wEntry>> \o qEntries \o <<cEntry>>
+          /\ uiScope' = "editor"
+    /\ UNCHANGED <<typed, expectedLeaves, hold, editorBlocked, parserReqs, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, extEdits, restarts, drops, closes, switches, macros>>
+
+EditorReceive == EditorReceiveQueue \/ EditorReceiveCancel
+
+----------------------------------------------------------------------------
+(* Editor command dispatch *)
+
+RetireStaleQueued(ev) ==
+    LET curSeq == IF activeBuf # 0 THEN buf[activeBuf].sequence ELSE 0
+        curCont == IF activeBuf # 0 THEN buf[activeBuf].content ELSE 0
+        curCur == IF activeBuf # 0 THEN buf[activeBuf].cursor ELSE 0
+        entry == Entry(ev.id, ev.kind, "stale",
+                       ev.targetBuf, ev.targetEpoch, 0, 0, 0, ev.targetScope,
+                       0, 0, 0, 0,
+                       activeBuf, focusEpoch, curSeq, curCont, curCur, uiScope)
+        pair == MaybeAbortMacroLog(Tail(pending), ev.id, Append(log, entry), activeBuf, focusEpoch, uiScope)
+    IN /\ pending' = pair[1]
+       /\ log' = pair[2]
+       /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
+                      lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                      buf, activeBuf, focusEpoch, uiScope, extEdits, restarts, drops, closes, switches, macros>>
+
+ExpandMacro(ev) ==
+    /\ IF ev.kind = "macro"
+       THEN \E steps \in MacroOuterChoices :
+                LET expanded == MakeMacroItems(ev, steps) IN
+                /\ pending' = IF ReplayAtHead
+                              THEN expanded \o Tail(pending)
+                              ELSE Tail(pending) \o expanded
+                /\ expectedLeaves' = (expectedLeaves \ {ev.id}) \cup Range2(expanded)
+       ELSE
+           LET expanded == MakeMacroItems(ev, MacroInnerBody) IN
+           /\ pending' = IF ReplayAtHead
+                         THEN expanded \o Tail(pending)
+                         ELSE Tail(pending) \o expanded
+           /\ expectedLeaves' = (expectedLeaves \ {ev.id}) \cup Range2(expanded)
+    /\ UNCHANGED <<typed, chan, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
+
+DispatchPickerInput(ev) ==
+    LET b == activeBuf
+        curSeq == IF b # 0 THEN buf[b].sequence ELSE 0
+        curCont == IF b # 0 THEN buf[b].content ELSE 0
+        curCur == IF b # 0 THEN buf[b].cursor ELSE 0
+        entry == Entry(ev.id, ev.kind, "picker_input",
+                       ev.targetBuf, ev.targetEpoch, curSeq, curCont, curCur, ev.targetScope,
+                       0, 0, 0, 0,
+                       b, focusEpoch, curSeq, curCont, curCur, uiScope)
+    IN /\ pending' = Tail(pending)
+       /\ log' = Append(log, entry)
+       /\ uiScope' = IF ev.kind = "edit" THEN "picker" ELSE "editor"
+       /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
+                      lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                      buf, activeBuf, focusEpoch, extEdits, restarts, drops, closes, switches, macros>>
+
+DispatchLocalCommand(ev) ==
+    /\ pending' = Tail(pending)
+    /\ IF ~BufferOpenAndFocused
+       THEN
+           /\ log' = Append(log, Entry(ev.id, ev.kind, IF ev.kind = "cancel" THEN "noop" ELSE "failed",
+                                       ev.targetBuf, ev.targetEpoch, 0, 0, 0, ev.targetScope,
+                                       0, 0, 0, 0,
+                                       activeBuf, focusEpoch, 0, 0, 0, uiScope))
+           /\ UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ>>
+       ELSE
+           LET b == activeBuf
+               bRec == buf[b]
+           IN IF ev.kind = "edit"
+              THEN
+                  LET updated == ForwardEditBuf(bRec, nextCursor) IN
+                  /\ buf' = [buf EXCEPT ![b] = updated]
+                  /\ nextContent' = nextContent + 1
+                  /\ nextCursor' = nextCursor + 1
+                  /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+                  /\ log' = Append(log, Entry(ev.id, "edit", "edit",
+                                              ev.targetBuf, ev.targetEpoch, bRec.sequence, bRec.content, bRec.cursor, ev.targetScope,
+                                              0, 0, 0, 0,
+                                              b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope))
+              ELSE IF ev.kind = "undo"
+              THEN
+                  IF CanUndo(bRec)
+                  THEN LET updated == UndoBuf(bRec) IN
+                       /\ buf' = [buf EXCEPT ![b] = updated]
+                       /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+                       /\ log' = Append(log, Entry(ev.id, "undo", "undo",
+                                                   ev.targetBuf, ev.targetEpoch, bRec.sequence, bRec.content, bRec.cursor, ev.targetScope,
+                                                   0, 0, 0, 0,
+                                                   b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope))
+                       /\ UNCHANGED <<nextContent, nextCursor>>
+                  ELSE
+                       /\ log' = Append(log, Entry(ev.id, "undo", "noop",
+                                                   ev.targetBuf, ev.targetEpoch, bRec.sequence, bRec.content, bRec.cursor, ev.targetScope,
+                                                   0, 0, 0, 0,
+                                                   b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope))
+                       /\ UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ>>
+              ELSE IF ev.kind = "redo"
+              THEN
+                  IF CanRedo(bRec)
+                  THEN LET updated == RedoBuf(bRec) IN
+                       /\ buf' = [buf EXCEPT ![b] = updated]
+                       /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+                       /\ log' = Append(log, Entry(ev.id, "redo", "redo",
+                                                   ev.targetBuf, ev.targetEpoch, bRec.sequence, bRec.content, bRec.cursor, ev.targetScope,
+                                                   0, 0, 0, 0,
+                                                   b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope))
+                       /\ UNCHANGED <<nextContent, nextCursor>>
+                  ELSE
+                       /\ log' = Append(log, Entry(ev.id, "redo", "noop",
+                                                   ev.targetBuf, ev.targetEpoch, bRec.sequence, bRec.content, bRec.cursor, ev.targetScope,
+                                                   0, 0, 0, 0,
+                                                   b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope))
+                       /\ UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ>>
+              ELSE \* "cancel" when waiting is inactive
+                  /\ log' = Append(log, Entry(ev.id, "cancel", "noop",
+                                              ev.targetBuf, ev.targetEpoch, bRec.sequence, bRec.content, bRec.cursor, ev.targetScope,
+                                              0, 0, 0, 0,
+                                              b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope))
+                  /\ UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ>>
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, waiting, inFlight, parserReqs, parserTree,
+                   lspDoc, lspReqs, answers, nextRid, activeBuf, focusEpoch, uiScope,
+                   extEdits, restarts, drops, closes, switches, macros>>
+
+DispatchRequestCommand(ev) ==
+    /\ IF ~BufferOpenAndFocused
+       THEN
+           LET entry == Entry(ev.id, ev.kind, "failed",
+                              ev.targetBuf, ev.targetEpoch, 0, 0, 0, ev.targetScope,
+                              0, 0, 0, 0,
+                              activeBuf, focusEpoch, 0, 0, 0, uiScope)
+               pair == MaybeAbortMacroLog(Tail(pending), ev.id, Append(log, entry), activeBuf, focusEpoch, uiScope)
+           IN /\ pending' = pair[1]
+              /\ log' = pair[2]
+              /\ UNCHANGED <<editorBlocked, waiting, inFlight, parserReqs, lspReqs, nextRid>>
+       ELSE
+           LET b == activeBuf
+               bRec == buf[b]
+               rid == nextRid
+               req == [
+                   active |-> TRUE,
+                   id |-> ev.id,
+                   rid |-> rid,
+                   kind |-> ev.kind,
+                   buf |-> b,
+                   originVersion |-> bRec.version,
+                   originSeq |-> bRec.sequence,
+                   originContent |-> bRec.content,
+                   originCursor |-> bRec.cursor,
+                   originScope |-> ev.targetScope,
+                   focusEpoch |-> ev.targetEpoch,
+                   round |-> 1,
+                   round1EvalSeq |-> 0,
+                   round1EvalContent |-> 0
+               ]
+               willWait == QueueBehindWait /\ ~FrontendBarrierOnly
+               newInFlight == inFlight \cup {req}
+           IN /\ pending' = Tail(pending)
+              /\ nextRid' = nextRid + 1
+              /\ inFlight' = newInFlight
+              /\ waiting' = IF willWait THEN req ELSE waiting
+              /\ editorBlocked' = RemainingBlocked(newInFlight)
+              /\ IF ev.kind \in ParserRequestKinds
+                 THEN /\ parserReqs' = parserReqs \cup {[rid |-> rid, buf |-> b, requiredSeq |-> bRec.sequence, round |-> 1]}
+                      /\ UNCHANGED lspReqs
+                 ELSE /\ lspReqs' = lspReqs \cup {[rid |-> rid, buf |-> b, originSeq |-> bRec.sequence, originContent |-> bRec.content, round |-> 1]}
+                      /\ UNCHANGED parserReqs
+              /\ UNCHANGED log
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, parserTree, lspSyncQ, lspDoc, answers,
+                   nextContent, nextCursor, buf, activeBuf, focusEpoch, uiScope,
+                   extEdits, restarts, drops, closes, switches, macros>>
+
+EditorDispatch ==
     /\ pending # <<>>
-    /\ outstanding = {}
-    /\ LET item == Head(pending) IN
-       IF item[1] = "typed" /\ Script[item[2]] = "M"
-       THEN /\ pending' = IF ReplayAt = "head"
-                          THEN KeyItems(item[2]) \o Tail(pending)
-                          ELSE Tail(pending) \o KeyItems(item[2])
-            /\ UNCHANGED <<outstanding, requests, nextRid, text, log>>
-       ELSE LET id == IF item[1] = "typed" THEN Before(item[2] - 1) + 1 ELSE item[2]
-            IN /\ pending' = Tail(pending)
-               /\ Install(RunOne(Cur, id))
-    /\ UNCHANGED <<typed, chan, hold, answers, edits, restarts, closes>>
+    /\ ~waiting.active
+    /\ ~editorBlocked
+    /\ LET ev == Head(pending) IN
+       IF ~TargetMatches(ev)
+       THEN RetireStaleQueued(ev)
+       ELSE IF uiScope = "picker"
+       THEN DispatchPickerInput(ev)
+       ELSE IF ev.kind \in {"macro", "macro_inner"}
+       THEN ExpandMacro(ev)
+       ELSE IF ev.kind \in RequestKinds
+       THEN DispatchRequestCommand(ev)
+       ELSE DispatchLocalCommand(ev)
+
+----------------------------------------------------------------------------
+(* Editor receives async response or timeout *)
+
+ResolveFailedOrStale(w, outcome) ==
+    LET curSeq == IF activeBuf # 0 THEN buf[activeBuf].sequence ELSE 0
+        curCont == IF activeBuf # 0 THEN buf[activeBuf].content ELSE 0
+        curCur == IF activeBuf # 0 THEN buf[activeBuf].cursor ELSE 0
+        entry == WaitStaleEntry(w, outcome, activeBuf, focusEpoch, curSeq, curCont, curCur, uiScope)
+        pair == MaybeAbortMacroLog(pending, w.id, Append(log, entry), activeBuf, focusEpoch, uiScope)
+        nextInFlight == inFlight \ {w}
+    IN /\ inFlight' = nextInFlight
+       /\ waiting' = ClearWaitFor(w.rid)
+       /\ editorBlocked' = RemainingBlocked(nextInFlight)
+       /\ pending' = pair[1]
+       /\ log' = pair[2]
+       /\ UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ, uiScope, parserReqs, nextRid>>
+
+ApplyIndentFallback(w) ==
+    LET b == w.buf
+        bRec == buf[b]
+        updated == ForwardEditBuf(bRec, nextCursor)
+        entry == Entry(w.id, "indent", "fallback",
+                       b, w.focusEpoch, w.originSeq, w.originContent, w.originCursor, w.originScope,
+                       0, 0, 0, 0,
+                       b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope)
+        nextInFlight == inFlight \ {w}
+    IN /\ buf' = [buf EXCEPT ![b] = updated]
+       /\ nextContent' = nextContent + 1
+       /\ nextCursor' = nextCursor + 1
+       /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+       /\ inFlight' = nextInFlight
+       /\ waiting' = ClearWaitFor(w.rid)
+       /\ editorBlocked' = RemainingBlocked(nextInFlight)
+       /\ log' = Append(log, entry)
+       /\ UNCHANGED <<pending, uiScope, parserReqs, nextRid>>
+
+ApplyWaitSuccess(w, a) ==
+    LET b == w.buf
+        bRec == buf[b]
+        entry == Entry(w.id, w.kind, "applied",
+                       b, w.focusEpoch, w.originSeq, w.originContent, w.originCursor, w.originScope,
+                       a.evalSeq, a.evalContent, w.round1EvalSeq, w.round1EvalContent,
+                       b, focusEpoch, bRec.sequence, bRec.content, bRec.cursor, uiScope)
+        nextInFlight == inFlight \ {w}
+    IN /\ inFlight' = nextInFlight
+       /\ waiting' = ClearWaitFor(w.rid)
+       /\ editorBlocked' = RemainingBlocked(nextInFlight)
+       /\ log' = Append(log, entry)
+       /\ IF w.kind \in {"parser_motion", "lsp_nav"}
+          THEN /\ buf' = [buf EXCEPT ![b].cursor = nextCursor]
+               /\ nextCursor' = nextCursor + 1
+               /\ UNCHANGED <<nextContent, lspSyncQ, uiScope>>
+          ELSE IF w.kind \in {"op_wait", "indent"}
+          THEN LET updated == ForwardEditBuf(bRec, nextCursor) IN
+               /\ buf' = [buf EXCEPT ![b] = updated]
+               /\ nextContent' = nextContent + 1
+               /\ nextCursor' = nextCursor + 1
+               /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+               /\ UNCHANGED uiScope
+          ELSE IF w.kind = "picker"
+          THEN /\ uiScope' = "picker"
+               /\ UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ>>
+          ELSE \* "multi_query" round 2
+               UNCHANGED <<nextContent, nextCursor, buf, lspSyncQ, uiScope>>
+       /\ UNCHANGED <<pending, parserReqs, nextRid>>
+
+AdvanceMultiQueryRound2(w, a) ==
+    LET b == w.buf
+        bRec == buf[b]
+        rid2 == nextRid
+        req2 == [w EXCEPT
+                    !.rid = rid2,
+                    !.round = 2,
+                    !.round1EvalSeq = a.evalSeq,
+                    !.round1EvalContent = a.evalContent]
+        reqSeq == IF MultiRoundConsistent THEN w.originSeq ELSE bRec.sequence
+        willWait == waiting.active /\ waiting.rid = w.rid
+        nextInFlight == (inFlight \ {w}) \cup {req2}
+    IN /\ nextRid' = nextRid + 1
+       /\ inFlight' = nextInFlight
+       /\ waiting' = IF willWait THEN req2 ELSE waiting
+       /\ editorBlocked' = RemainingBlocked(nextInFlight)
+       /\ parserReqs' = parserReqs \cup {[rid |-> rid2, buf |-> b, requiredSeq |-> reqSeq, round |-> 2]}
+       /\ UNCHANGED <<pending, log, nextContent, nextCursor, buf, lspSyncQ, uiScope>>
 
 EditorAnswer(a) ==
     /\ answers' = answers \ {a}
-    /\ IF \E w \in outstanding : w.rid = a.rid
-       THEN LET w == CHOOSE w \in outstanding : w.rid = a.rid
-                outcome == IF ~a.ok THEN "failed"
-                           ELSE IF StaleCheck /\ w.text # text THEN "stale"
-                           ELSE "jump"
-            IN /\ outstanding' = outstanding \ {w}
-               /\ log' = Append(log, Entry(w.id, outcome, w.text, text))
-       ELSE UNCHANGED <<outstanding, log>>
-    /\ UNCHANGED <<typed, chan, hold, pending, requests, nextRid, text, edits, restarts, closes>>
+    /\ IF \E w \in inFlight : w.rid = a.rid
+       THEN LET w == CHOOSE w \in inFlight : w.rid = a.rid IN
+            IF ~a.ok
+            THEN IF w.kind = "indent" /\ SnapshotMatches(w)
+                 THEN ApplyIndentFallback(w)
+                 ELSE ResolveFailedOrStale(w, "failed")
+            ELSE IF w.kind = "multi_query" /\ w.round = 1
+            THEN IF ~AliveAndFocused(w)
+                 THEN ResolveFailedOrStale(w, "stale")
+                 ELSE IF MultiRoundConsistent /\ ~SnapshotMatches(w)
+                 THEN ResolveFailedOrStale(w, "stale")
+                 ELSE AdvanceMultiQueryRound2(w, a)
+            ELSE IF w.kind = "multi_query" /\ w.round = 2
+            THEN IF MultiRoundConsistent
+                 THEN IF SnapshotMatches(w) /\ a.evalSeq = w.round1EvalSeq /\ a.evalContent = w.round1EvalContent
+                      THEN ApplyWaitSuccess(w, a)
+                      ELSE ResolveFailedOrStale(w, "stale")
+                 ELSE IF AliveAndFocused(w) /\ buf[w.buf].sequence = a.evalSeq
+                      THEN ApplyWaitSuccess(w, a)
+                      ELSE ResolveFailedOrStale(w, "stale")
+            ELSE IF ~SnapshotMatches(w)
+            THEN ResolveFailedOrStale(w, "stale")
+            ELSE ApplyWaitSuccess(w, a)
+       ELSE UNCHANGED <<editorBlocked, pending, waiting, inFlight, parserReqs,
+                       nextRid, nextContent, nextCursor, buf, lspSyncQ, uiScope, log>>
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, parserTree, lspDoc, lspReqs, activeBuf, focusEpoch,
+                   extEdits, restarts, drops, closes, switches, macros>>
 
 EditorTimeout(w) ==
-    /\ outstanding' = outstanding \ {w}
-    /\ log' = Append(log, Entry(w.id, "timeout", w.text, text))
-    /\ UNCHANGED <<typed, chan, hold, pending, requests, answers, nextRid, text, edits, restarts, closes>>
+    /\ TimeoutEnabled
+    /\ IF w.kind = "indent" /\ SnapshotMatches(w)
+       THEN ApplyIndentFallback(w)
+       ELSE IF ~AliveAndFocused(w) \/ ~SnapshotMatches(w)
+       THEN ResolveFailedOrStale(w, "stale")
+       ELSE ResolveFailedOrStale(w, "timeout")
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, parserTree, lspDoc, lspReqs, answers,
+                   activeBuf, focusEpoch, extEdits, restarts, drops, closes, switches, macros>>
 
 EditorEcho ==
-    /\ Design = "FrontendBarrier"
+    /\ FrontendBarrierOnly
     /\ hold
     /\ chan = <<>>
-    /\ outstanding = {}
+    /\ pending = <<>>
+    /\ inFlight = {}
+    /\ answers = {}
     /\ hold' = FALSE
-    /\ UNCHANGED <<typed, chan, pending, outstanding, requests, answers, nextRid, text, log,
-                   edits, restarts, closes>>
+    /\ UNCHANGED <<typed, expectedLeaves, editorBlocked, chan, pending, waiting, inFlight, parserReqs, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
 
 ----------------------------------------------------------------------------
-(* Parser (or language server) and the world around the buffer *)
+(* Parser Worker and LSP Client *)
 
-ServerAnswer(r) ==
-    /\ requests' = requests \ {r}
-    /\ answers' = answers \cup {[rid |-> r.rid, ok |-> TRUE]}
-    /\ UNCHANGED <<typed, chan, hold, pending, outstanding, nextRid, text, log, edits, restarts, closes>>
+ParseSyncStep(b) ==
+    /\ buf[b].open
+    /\ (~parserTree[b].valid \/ parserTree[b].seq < buf[b].sequence)
+    /\ (~parserTree[b].valid \/ \E r \in parserReqs : r.buf = b)
+    /\ parserTree' = [parserTree EXCEPT ![b] = [seq |-> buf[b].sequence, content |-> buf[b].content, valid |-> TRUE]]
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+                   parserReqs, lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
+
+ParserAnswer(r) ==
+    /\ CheckParserFence => (parserTree[r.buf].valid /\ parserTree[r.buf].seq >= r.requiredSeq)
+    /\ parserReqs' = parserReqs \ {r}
+    /\ answers' = answers \cup {[rid |-> r.rid, ok |-> TRUE,
+                                 evalSeq |-> parserTree[r.buf].seq,
+                                 evalContent |-> parserTree[r.buf].content,
+                                 round |-> r.round]}
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
+
+ParserDropReply(r) ==
+    /\ drops < MaxDrops
+    /\ TotalFaults < MaxFaults
+    /\ parserReqs' = parserReqs \ {r}
+    /\ drops' = drops + 1
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, closes, switches, macros>>
 
 ServerRestart ==
     /\ restarts < MaxRestarts
-    /\ requests # {}
-    /\ \E answered \in SUBSET requests :
-          answers' = answers \cup {[rid |-> r.rid, ok |-> FALSE] : r \in answered}
-    /\ requests' = {}
+    /\ TotalFaults < MaxFaults
+    /\ parserReqs # {}
+    /\ \E answered \in SUBSET parserReqs :
+          answers' = answers \cup {[rid |-> r.rid, ok |-> FALSE, evalSeq |-> 0, evalContent |-> 0, round |-> r.round] : r \in answered}
+    /\ parserReqs' = {}
+    /\ parserTree' = [b \in Buffers |-> [parserTree[b] EXCEPT !.valid = FALSE]]
     /\ restarts' = restarts + 1
-    /\ UNCHANGED <<typed, chan, hold, pending, outstanding, nextRid, text, log, edits, closes>>
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+                   lspSyncQ, lspDoc, lspReqs, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, drops, closes, switches, macros>>
 
-ExternalEdit ==
-    /\ edits < MaxExternalEdits
-    /\ text' = <<text[1], text[2] + 1>>
-    /\ edits' = edits + 1
-    /\ UNCHANGED <<typed, chan, hold, pending, outstanding, requests, answers, nextRid, log, restarts, closes>>
+LspSyncStep(b) ==
+    /\ lspSyncQ[b] # <<>>
+    /\ LET d == Head(lspSyncQ[b]) IN
+       /\ lspSyncQ' = [lspSyncQ EXCEPT ![b] = Tail(@)]
+       /\ lspDoc' = [lspDoc EXCEPT ![b] = [seq |-> d.seq, content |-> d.content]]
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+                   parserReqs, parserTree, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
 
-CloseBuffer ==
+LspAnswer(r) ==
+    /\ LspFencedWithSync => lspDoc[r.buf].seq >= r.originSeq
+    /\ lspReqs' = lspReqs \ {r}
+    /\ IF LspFencedWithSync /\ lspDoc[r.buf].seq > r.originSeq
+       THEN answers' = answers \cup {[rid |-> r.rid, ok |-> FALSE, evalSeq |-> 0, evalContent |-> 0, round |-> 1]}
+       ELSE answers' = answers \cup {[rid |-> r.rid, ok |-> TRUE,
+                                      evalSeq |-> lspDoc[r.buf].seq,
+                                      evalContent |-> lspDoc[r.buf].content,
+                                      round |-> 1]}
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+                   parserReqs, parserTree, lspSyncQ, lspDoc, nextRid, nextContent, nextCursor,
+                   buf, activeBuf, focusEpoch, uiScope, log,
+                   extEdits, restarts, drops, closes, switches, macros>>
+
+----------------------------------------------------------------------------
+(* World around the Editor: external edits, external version restores, buffer switch, buffer close *)
+
+ExternalEdit(b) ==
+    /\ extEdits < MaxExternalEdits
+    /\ TotalFaults < MaxFaults
+    /\ ~(typed = MaxInputs /\ EditorIdle)
+    /\ buf[b].open
+    /\ b = activeBuf \/ (\E w \in inFlight : w.buf = b)
+    /\ LET updated == ForwardEditBuf(buf[b], buf[b].cursor) IN
+       /\ buf' = [buf EXCEPT ![b] = updated]
+       /\ nextContent' = nextContent + 1
+       /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+       /\ extEdits' = extEdits + 1
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+                   parserReqs, parserTree, lspDoc, lspReqs, answers, nextRid, nextCursor,
+                   activeBuf, focusEpoch, uiScope, log,
+                   restarts, drops, closes, switches, macros>>
+
+ExternalRestore(b) ==
+    /\ extEdits < MaxExternalEdits
+    /\ TotalFaults < MaxFaults
+    /\ ~(typed = MaxInputs /\ EditorIdle)
+    /\ buf[b].open
+    /\ b = activeBuf \/ (\E w \in inFlight : w.buf = b)
+    /\ CanUndo(buf[b])
+    /\ LET updated == UndoBuf(buf[b]) IN
+       /\ buf' = [buf EXCEPT ![b] = updated]
+       /\ lspSyncQ' = EnqueueLspSync(lspSyncQ, b, updated.sequence, updated.content)
+       /\ extEdits' = extEdits + 1
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, pending, waiting, inFlight,
+                   parserReqs, parserTree, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   activeBuf, focusEpoch, uiScope, log,
+                   restarts, drops, closes, switches, macros>>
+
+SwitchBuffer(b) ==
+    /\ switches < MaxSwitches
+    /\ TotalFaults < MaxFaults
+    /\ ~(typed = MaxInputs /\ EditorIdle)
+    /\ typed > 0 \/ extEdits > 0
+    /\ ~editorBlocked
+    /\ b # activeBuf
+    /\ buf[b].open
+    /\ LET newEpoch == focusEpoch + 1
+           newScope == "editor"
+           w == waiting
+           wLog == IF w.active
+                   THEN <<WaitStaleEntry(w, "stale", b, newEpoch, buf[b].sequence, buf[b].content, buf[b].cursor, newScope)>>
+                   ELSE <<>>
+           nextInFlight == IF w.active THEN inFlight \ {w} ELSE inFlight
+           pLog == IF FenceQueuedTargets
+                   THEN PendingEntriesWithOutcome(pending, "stale", b, newEpoch, newScope)
+                   ELSE <<>>
+           newPending == IF FenceQueuedTargets THEN <<>> ELSE pending
+       IN /\ activeBuf' = b
+          /\ focusEpoch' = newEpoch
+          /\ uiScope' = newScope
+          /\ switches' = switches + 1
+          /\ waiting' = NoWait
+          /\ inFlight' = nextInFlight
+          /\ pending' = newPending
+          /\ log' = log \o wLog \o pLog
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked, parserReqs, parserTree,
+                   lspSyncQ, lspDoc, lspReqs, answers, nextRid, nextContent, nextCursor,
+                   buf, extEdits, restarts, drops, closes, macros>>
+
+CloseBuffer(b) ==
     /\ closes < MaxCloses
-    /\ LET closed == {r \in requests : r.text[1] = text[1]}
-       IN /\ requests' = requests \ closed
-          /\ answers' = answers \cup {[rid |-> r.rid, ok |-> FALSE] : r \in closed}
-    /\ text' = <<text[1] + 1, 0>>
-    /\ closes' = closes + 1
-    /\ UNCHANGED <<typed, chan, hold, pending, outstanding, nextRid, log, edits, restarts>>
-
-Finished ==
-    /\ Len(log) = N
-    /\ UNCHANGED vars
+    /\ TotalFaults < MaxFaults
+    /\ ~(typed = MaxInputs /\ EditorIdle)
+    /\ typed > 0 \/ extEdits > 0
+    /\ buf[b].open
+    /\ b = activeBuf \/ (\E w \in inFlight : w.buf = b) \/ (\E r \in parserReqs : r.buf = b) \/ (\E r \in lspReqs : r.buf = b)
+    /\ (b = activeBuf => ~editorBlocked)
+    /\ LET remaining == OpenBuffers \ {b}
+           nextActive == IF b # activeBuf THEN activeBuf
+                         ELSE IF remaining = {} THEN 0
+                         ELSE CHOOSE x \in remaining : TRUE
+           closedP == {r \in parserReqs : r.buf = b}
+           closedL == {r \in lspReqs : r.buf = b}
+           closedAll == closedP \cup closedL
+           activeChanged == nextActive # activeBuf
+           newEpoch == IF activeChanged THEN focusEpoch + 1 ELSE focusEpoch
+           newScope == IF activeChanged THEN "editor" ELSE uiScope
+           cSeq == IF nextActive # 0 THEN buf[nextActive].sequence ELSE 0
+           cCont == IF nextActive # 0 THEN buf[nextActive].content ELSE 0
+           cCur == IF nextActive # 0 THEN buf[nextActive].cursor ELSE 0
+           w == waiting
+           retireActive == activeChanged /\ FenceQueuedTargets
+           wLog == IF retireActive /\ w.active
+                   THEN <<WaitStaleEntry(w, "stale", nextActive, newEpoch, cSeq, cCont, cCur, newScope)>>
+                   ELSE <<>>
+           pLog == IF retireActive
+                   THEN PendingEntriesWithOutcome(pending, "stale", nextActive, newEpoch, newScope)
+                   ELSE <<>>
+       IN /\ buf' = [buf EXCEPT ![b].open = FALSE]
+          /\ activeBuf' = nextActive
+          /\ focusEpoch' = newEpoch
+          /\ uiScope' = newScope
+          /\ parserReqs' = parserReqs \ closedP
+          /\ lspReqs' = lspReqs \ closedL
+          /\ lspSyncQ' = [lspSyncQ EXCEPT ![b] = <<>>]
+          /\ answers' = answers \cup {[rid |-> r.rid, ok |-> FALSE, evalSeq |-> 0, evalContent |-> 0, round |-> r.round] : r \in closedAll}
+          /\ IF retireActive
+             THEN /\ waiting' = NoWait
+                  /\ inFlight' = IF w.active THEN inFlight \ {w} ELSE inFlight
+                  /\ pending' = <<>>
+                  /\ log' = log \o wLog \o pLog
+             ELSE UNCHANGED <<waiting, inFlight, pending, log>>
+          /\ closes' = closes + 1
+    /\ UNCHANGED <<typed, expectedLeaves, chan, hold, editorBlocked,
+                   parserTree, lspDoc, nextRid, nextContent, nextCursor,
+                   extEdits, restarts, drops, switches, macros>>
 
 Next ==
     \/ FrontendSend
     \/ EditorReceive
-    \/ EditorRun
+    \/ EditorDispatch
     \/ \E a \in answers : EditorAnswer(a)
-    \/ \E w \in outstanding : EditorTimeout(w)
+    \/ \E w \in inFlight : EditorTimeout(w)
     \/ EditorEcho
-    \/ \E r \in requests : ServerAnswer(r)
+    \/ \E b \in Buffers : ParseSyncStep(b)
+    \/ \E r \in parserReqs : ParserAnswer(r)
+    \/ \E r \in parserReqs : ParserDropReply(r)
     \/ ServerRestart
-    \/ ExternalEdit
-    \/ CloseBuffer
-    \/ Finished
+    \/ \E b \in Buffers : LspSyncStep(b)
+    \/ \E r \in lspReqs : LspAnswer(r)
+    \/ \E b \in Buffers : ExternalEdit(b)
+    \/ \E b \in Buffers : ExternalRestore(b)
+    \/ \E b \in Buffers : SwitchBuffer(b)
+    \/ \E b \in Buffers : CloseBuffer(b)
 
-(* The server may never answer; the Editor's timeout is what ends a wait. *)
+AnyEditorAnswer == \E a \in answers : EditorAnswer(a)
+AnyEditorTimeout == \E w \in inFlight : EditorTimeout(w)
+AnyLspSync == \E b \in Buffers : LspSyncStep(b)
+SystemProgress ==
+    \/ EditorReceive
+    \/ EditorDispatch
+    \/ EditorEcho
+    \/ AnyEditorAnswer
+    \/ AnyEditorTimeout
+    \/ AnyLspSync
+
+Quiesce ==
+    /\ EditorIdle
+    /\ UNCHANGED vars
+
+NextWithQuiesce == Next \/ Quiesce
+
 Spec ==
-    /\ Init /\ [][Next]_vars
-    /\ WF_vars(FrontendSend)
-    /\ WF_vars(EditorReceive)
-    /\ WF_vars(EditorRun)
-    /\ WF_vars(EditorEcho)
-    /\ WF_vars(\E a \in answers : EditorAnswer(a))
-    /\ WF_vars(\E w \in outstanding : EditorTimeout(w))
+    /\ Init /\ [][NextWithQuiesce]_vars
+    /\ WF_vars(SystemProgress)
 
 ----------------------------------------------------------------------------
-(* The rules of #4723 AC 1 *)
-
-\* Rule 1: every key takes effect in the order it was typed or replayed, exactly once.
-KeyOrder == \A i \in 1..Len(log) : log[i].id = i
-
-\* Rule 2: a waiting key only acts on the text it was pressed against. When the text changed before the answer, the wait ends with no effect ("stale"); a design could instead ask again, but it must never apply the old range to the newer text.
-NoStaleRange == \A i \in 1..Len(log) : log[i].outcome = "jump" => log[i].pressed = log[i].applied
-
-\* Rule 3: a timeout ends the wait with no effect ("timeout"), and a parser restart or a closed buffer ends it with the nil answer the worker sends ("failed") or, if that answer is lost, with the timeout. KeyOrder, NoStaleRange and AllKeysTakeEffect carry this rule: the wait always ends, never with an answer for other text, and the keys behind it still run in order and to the end. WaitOutcomes is only a sanity check that each kind of key logs a known outcome; it cannot fail in this model.
-WaitOutcomes ==
-    \A i \in 1..Len(log) :
-        log[i].outcome \in IF KindOf(log[i].id) = "E" THEN {"edit"}
-                           ELSE {"jump", "stale", "failed", "timeout"}
-
-\* Rule 4: while a key waits, the Editor still takes the next input event (and renders it), so nothing waits on the parser. TLC's deadlock check and AllKeysTakeEffect show that no state leaves the pipeline stuck, even when the parser never answers. AcceptsInputWhileWaiting is vacuous under FrontendBarrier, because the frontend sends nothing while a key waits, so chan is always empty then.
-AcceptsInputWhileWaiting == (outstanding # {} /\ chan # <<>>) => ENABLED EditorReceive
-
-AllKeysTakeEffect == <>(Len(log) = N)
+(* Properties and Invariants *)
 
 TypeOK ==
-    /\ typed \in 0..Len(Script)
+    /\ typed \in 0..MaxInputs
     /\ hold \in BOOLEAN
-    /\ Len(log) <= N
-    /\ Cardinality(outstanding) <= N
+    /\ editorBlocked \in BOOLEAN
+    /\ activeBuf \in Buffers \cup {0}
+    /\ uiScope \in {"editor", "picker"}
+    /\ extEdits \in 0..MaxExternalEdits
+    /\ restarts \in 0..MaxRestarts
+    /\ drops \in 0..MaxDrops
+    /\ closes \in 0..MaxCloses
+    /\ switches \in 0..MaxSwitches
+    /\ macros \in 0..MaxMacros
+
+HasActiveWait ==
+    inFlight # {} \/ waiting.active
+
+\* Rule 1: Non-blocking input admission. Whenever any request wait (parser or LSP) is active and frontend input is in chan, EditorReceive must remain enabled.
+NonBlockingInput ==
+    (HasActiveWait /\ chan # <<>>) => ENABLED EditorReceive
+
+\* Rule 2: Causal ordering. Every settled key effect in log appears in strict lexicographic causal order (typed position, with macros and nested macros expanded at their call site).
+KeyOrder ==
+    \A i, j \in 1..Len(log) : i < j => LexLess(log[i].id, log[j].id)
+
+\* Rule 3: Content, cursor, buffer, epoch, and scope integrity across parser, LSP, local, and picker entries.
+CommittedOutcomes == {"applied", "fallback", "edit", "undo", "redo", "picker_input"}
+
+NoStaleContent ==
+    \A i \in 1..Len(log) :
+        LET e == log[i] IN
+        /\ (e.outcome \in CommittedOutcomes =>
+               /\ e.commitBuf # 0
+               /\ e.originBuf = e.commitBuf
+               /\ e.originEpoch = e.commitEpoch
+               /\ e.originScope = e.commitScope)
+        /\ (e.outcome \in {"applied", "fallback"} =>
+               /\ e.originContent = e.commitContent
+               /\ e.originCursor = e.commitCursor
+               /\ (e.outcome = "applied" => e.evalContent = e.commitContent))
+
+\* Rule 4: Monotonic sequence correlation across undo/redo and external restores. Even when Buffer.version is restored to an earlier value, ChangeLog.sequence distinguishes distinct timeline positions.
+ExactSequenceCorrelation ==
+    \A i \in 1..Len(log) :
+        LET e == log[i] IN
+        /\ (e.outcome = "applied" =>
+               /\ e.originSeq = e.commitSeq
+               /\ e.evalSeq = e.commitSeq)
+        /\ (e.outcome = "fallback" =>
+               e.originSeq = e.commitSeq)
+
+\* Rule 5: Multi-round syntax queries (SyntaxSelection.ranges, multi-line reindent) never mix results from different buffer revisions.
+MultiQueryConsistentSnapshot ==
+    \A i \in 1..Len(log) :
+        LET e == log[i] IN
+        (e.kind = "multi_query" /\ e.outcome = "applied") =>
+            /\ e.round1EvalSeq = e.evalSeq
+            /\ e.round1EvalContent = e.evalContent
+
+\* Rule 6: No physical key or expanded macro/nested-macro leaf ID is dropped or logged twice when the Editor settles.
+LoggedIds == {log[i].id : i \in 1..Len(log)}
+NoLostKeys ==
+    /\ Cardinality(LoggedIds) = Len(log)
+    /\ (chan = <<>> /\ pending = <<>> /\ inFlight = {} /\ ~waiting.active) =>
+           LoggedIds = expectedLeaves
+
+\* Rule 7: Liveness. Whenever inputs or async replies are pending, the Editor drains to a settled idle state even if the parser stops replying.
+Progress ==
+    []<>EditorIdle
 =============================================================================
