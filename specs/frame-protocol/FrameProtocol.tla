@@ -19,7 +19,9 @@
 (*   - Scoped window_ref_miss targeted same-generation replacement and     *)
 (*     keyframe fallback when the missed window is no longer present.      *)
 (*   - Resource-policy terminal rejection, one-shot local adaptation       *)
-(*     evidence for adapted retry, and terminal intent halting.            *)
+(*     evidence driving distinct adapted-payload retries with explicit     *)
+(*     adapted disposition, and unconditional terminal halt on terminal    *)
+(*     rejection or repeated resource_policy failure.                      *)
 (*                                                                         *)
 (* Action-to-code mapping (BEAM / macOS Swift / Rust GTK4):                *)
 (*   SubmitIntent                                                          *)
@@ -80,9 +82,10 @@
 (*     macOS: macos/Sources/Recovery/RecoveryManager.swift,                *)
 (*            macos/Sources/Views/Overlays/ResyncState.swift               *)
 (*     Rust:  Ideal manual keyframe request UI on resync (missing in GTK)  *)
-(*   ClientApply("decode_fail" / "kf_ref_miss" / "ref_miss_*" / "resource_policy") *)
-(*     Environment faults during frame decode/validation (lost retained ref, *)
-(*     decode corruption, resource ceiling breach)                          *)
+(*   ClientApply("decode_fail" / "kf_ref_miss" / "ref_miss_*" /            *)
+(*               "resource_policy_terminal" / "resource_policy_adapted")   *)
+(*     Environment faults during frame decode/validation (lost retained    *)
+(*     ref, decode corruption, resource ceiling breach)                    *)
 (*   PipeStalls / EmitControl                                              *)
 (*     Environment faults: full OS pipe, queued non-frame control batches  *)
 (*   RendererCrash / TransportReconnect / ConnectedManagerRestart          *)
@@ -93,31 +96,32 @@
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS
-    NIntents,                    \* Maximum number of material UI intents
-    ShapeChanges,                \* Set of intent IDs whose layout shape changes
-    Window2Intents,              \* Set of intent IDs that include window 2
-    MaxFaults,                   \* Bound on non-spurious-timeout fault injections
-    MaxSpuriousTimeouts,         \* Separate bound on unprovoked ack-lease timeouts
-    MaxAdaptations,              \* Bound on one-shot resource adaptation records
-    StallTicks,                  \* Pipe unwritable budget ticks before drain/recovery
-    MaxGeneration,               \* Finite state-space cap on recovery generation
-    MaxSeq,                      \* Finite state-space cap on frame_seq
-    MaxConnEpoch,                \* Finite state-space cap on connection epochs
-    Frontends,                   \* Non-empty subset of {"macos", "rust"}
-    ConnectedModeFrontends,      \* Subset of frontends allowing surviving-pipe BEAM restart
-    RendererReservesContext,     \* TRUE: restarted Renderer reserves gen/seq from Manager
-    RequestsCorrelated,          \* TRUE: BEAM checks (generation, base) on request_keyframe
-    KeyframeStartsEmpty,         \* TRUE: keyframe validation ignores old committed snapshot
-    SlowReaderIsBackPressure,    \* TRUE: retained control waiting never kills transport
-    ConnectedRehandshake,        \* TRUE: connected BEAM restart emits ResetProbe & requires Ready
-    SlotPolicy,                  \* "admit" | "drop-newest" | "read-ahead"
-    AckAfterPublish,             \* TRUE: frame_applied queued only after atomic commit
-    ConnectionOwned,             \* TRUE: fresh reconnect tears down reader, slot, writer queue
-    RejectPublishesNothing,      \* TRUE: rejected/missed frame commits zero state fields
-    CheckMonotonicSeq,           \* TRUE: frontend rejects frame_seq <= last committed seq
-    DeltaRefMissUsesWindowRefMiss,\* TRUE: delta missing window ref emits window_ref_miss
-    ResourcePolicyUsesTerminalDisposition, \* TRUE: resource_policy rejection uses terminal disposition
-    BEAMHaltsTerminalRejection   \* TRUE: BEAM stops retrying unchanged terminally rejected intent
+    NIntents,                              \* Maximum number of material UI intents
+    ShapeChanges,                          \* Set of intent IDs whose layout shape changes
+    Window2Intents,                        \* Set of intent IDs that include window 2
+    MaxFaults,                             \* Bound on non-spurious-timeout fault injections
+    MaxSpuriousTimeouts,                   \* Separate bound on unprovoked ack-lease timeouts
+    MaxAdaptations,                        \* Bound on one-shot resource adaptation records
+    StallTicks,                            \* Pipe unwritable budget ticks before drain/recovery
+    MaxGeneration,                         \* Finite state-space cap on recovery generation
+    MaxSeq,                                \* Finite state-space cap on frame_seq
+    MaxConnEpoch,                          \* Finite state-space cap on connection epochs
+    Frontends,                             \* Non-empty subset of {"macos", "rust"}
+    ConnectedModeFrontends,                \* Subset of frontends allowing surviving-pipe BEAM restart
+    RendererReservesContext,               \* TRUE: restarted Renderer reserves gen/seq from Manager
+    RequestsCorrelated,                    \* TRUE: BEAM checks (credit, gen, base) on request_keyframe
+    KeyframeStartsEmpty,                   \* TRUE: keyframe validation ignores old committed snapshot
+    SlowReaderIsBackPressure,              \* TRUE: retained control waiting never kills transport
+    ConnectedRehandshake,                  \* TRUE: connected BEAM restart emits ResetProbe & requires Ready
+    SlotPolicy,                            \* "admit" | "drop-newest" | "read-ahead"
+    AckAfterPublish,                       \* TRUE: frame_applied queued only after atomic commit
+    ConnectionOwned,                       \* TRUE: fresh reconnect tears down reader, slot, writer queue
+    RejectPublishesNothing,                \* TRUE: rejected/missed frame commits zero state fields
+    CheckMonotonicSeq,                     \* TRUE: frontend rejects frame_seq <= last committed seq
+    DeltaRefMissUsesWindowRefMiss,         \* TRUE: delta missing window ref emits window_ref_miss
+    BEAMTargetsWindowRefMiss,              \* TRUE: BEAM recovers active-window ref miss via same-gen replacement
+    ResourcePolicyUsesTerminalDisposition, \* TRUE: resource_policy uses terminal/adapted disposition (never retryable)
+    BEAMHaltsTerminalRejection             \* TRUE: BEAM stops retrying terminally rejected intent
 
 VARIABLES
     frontend,
@@ -135,7 +139,7 @@ VARIABLES
     rTerminal,
     rAdapt,
     rHydrateWins,
-    rForceAdapted,
+    rPendingVariant,
     mReady,
     mPendingProbe,
     mMinAckGen,
@@ -171,7 +175,7 @@ VARIABLES
 vars == <<
     frontend, connEpochCounter, mConnEpoch, fConnEpoch,
     latestIid, rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit,
-    rLease, rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+    rLease, rTerminal, rAdapt, rHydrateWins, rPendingVariant,
     mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
     mCur, mRepl, mCtl, pipeOpen, stallTime,
     toF, fToM, mToR,
@@ -182,7 +186,7 @@ vars == <<
 
 rendererVars == <<
     rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit,
-    rLease, rTerminal, rAdapt, rHydrateWins, rForceAdapted
+    rLease, rTerminal, rAdapt, rHydrateWins, rPendingVariant
 >>
 
 frontendStateVars == <<
@@ -201,6 +205,7 @@ NoFrame == [kind |-> "none"]
 NoItem == [kind |-> "none"]
 NoStatus == [kind |-> "none"]
 NoAdapt == [kind |-> "none"]
+NoTerminal == [kind |-> "none"]
 
 Max2(a, b) == IF a >= b THEN a ELSE b
 
@@ -212,19 +217,21 @@ IntentWindows(i) ==
     IF i = 0 THEN {}
     ELSE IF i \in Window2Intents THEN {1, 2} ELSE {1}
 
-MakeFrame(ce, g, s, b, biid, iid, hw, kf, adapted) ==
+MakeFrame(ce, g, s, b, iid, variant, hw, kf) ==
     [kind        |-> "frame",
      connEpoch   |-> ce,
      g           |-> g,
      s           |-> s,
      b           |-> b,
-     biid        |-> biid,
      iid         |-> iid,
+     variant     |-> variant,
      shape       |-> IntentShape(iid),
      windows     |-> IntentWindows(iid),
      hydrateWins |-> hw,
-     kf          |-> kf,
-     adapted     |-> adapted]
+     kf          |-> kf]
+
+MakeTerminal(iid, variant) ==
+    [kind |-> "terminal", iid |-> iid, variant |-> variant]
 
 MakeProbe(ep) ==
     [kind |-> "probe", epoch |-> ep]
@@ -253,13 +260,17 @@ IsFrame(x) ==
     /\ x.g \in 1..MaxGeneration
     /\ x.s \in 1..MaxSeq
     /\ x.b \in 0..MaxSeq
-    /\ x.biid \in 0..NIntents
     /\ x.iid \in 1..NIntents
+    /\ x.variant \in {"full", "adapted"}
     /\ x.shape \in {0, 1}
     /\ x.windows \in WindowSets
     /\ x.hydrateWins \in WindowSets
     /\ x.kf \in BOOLEAN
-    /\ x.adapted \in BOOLEAN
+
+IsTerminal(t) ==
+    /\ t.kind = "terminal"
+    /\ t.iid \in 1..NIntents
+    /\ t.variant \in {"full", "adapted"}
 
 IsItem(x) ==
     \/ IsFrame(x)
@@ -333,6 +344,14 @@ RendererMatchesBase(msg) ==
     /\ msg.base >= rBase
     /\ msg.base < msg.s
 
+RendererMatchesReqKf(msg) ==
+    /\ rCredit = "awaiting"
+    /\ rTerminal = NoTerminal
+    /\ rGen > 0
+    /\ msg.g = rGen
+    /\ msg.base >= rBase
+    /\ msg.base < rLease.s
+
 IsStaleForRenderer(msg) ==
     CASE msg.kind = "applied" ->
             ~RendererMatchesLease(msg)
@@ -341,15 +360,10 @@ IsStaleForRenderer(msg) ==
       [] msg.kind = "ref_miss" ->
             ~RendererMatchesBase(msg)
       [] msg.kind = "req_kf" ->
-            ~(rGen > 0 /\ msg.g = rGen /\ msg.base = rBase)
+            ~RendererMatchesReqKf(msg)
       [] msg.kind = "recover_frame" ->
             ~RendererMatchesLease(msg)
       [] OTHER -> TRUE
-
-NextLeaseMatches(msg) ==
-    \/ msg.kind \in {"applied", "recover_frame"} /\ RendererMatchesLease(msg)
-    \/ msg.kind \in {"rejected", "ref_miss"} /\ RendererMatchesBase(msg)
-    \/ msg.kind = "req_kf" /\ rGen > 0 /\ (IF RequestsCorrelated THEN (msg.g = rGen /\ msg.base = rBase) ELSE TRUE)
 
 FrontendCommittedAtLeast(ce, g, s) ==
     /\ fConnEpoch = ce
@@ -378,10 +392,10 @@ TypeOK ==
     /\ rNeedKf \in BOOLEAN
     /\ rCredit \in {"idle", "awaiting"}
     /\ (rLease = NoFrame \/ IsFrame(rLease))
-    /\ rTerminal \in 0..NIntents
+    /\ (rTerminal = NoTerminal \/ IsTerminal(rTerminal))
     /\ (rAdapt = NoAdapt \/ IsAdapt(rAdapt))
     /\ rHydrateWins \in WindowSets
-    /\ rForceAdapted \in BOOLEAN
+    /\ rPendingVariant \in {"full", "adapted"}
     /\ mReady \in BOOLEAN
     /\ mPendingProbe \in 0..MaxConnEpoch
     /\ mMinAckGen \in 0..MaxGeneration
@@ -431,10 +445,10 @@ Init ==
     /\ rNeedKf = FALSE
     /\ rCredit = "idle"
     /\ rLease = NoFrame
-    /\ rTerminal = 0
+    /\ rTerminal = NoTerminal
     /\ rAdapt = NoAdapt
     /\ rHydrateWins = {}
-    /\ rForceAdapted = FALSE
+    /\ rPendingVariant = "full"
     /\ mReady = FALSE
     /\ mPendingProbe = 0
     /\ mMinAckGen = 0
@@ -471,29 +485,38 @@ Init ==
 (* Shared Recovery / Reset Primitives                                      *)
 -----------------------------------------------------------------------------
 
-ReserveAndClearRenderer(newGen, newSeq, forceAdapted) ==
+ReserveAndClearRenderer(newGen, newSeq, pendingVariant) ==
     /\ rGen' = newGen
     /\ rNextSeq' = newSeq
     /\ rBase' = 0
     /\ rBaseIid' = 0
-    /\ rNeedKf' = (latestIid > 0 \/ forceAdapted)
+    /\ rNeedKf' = (latestIid > 0 \/ pendingVariant = "adapted")
     /\ rCredit' = "idle"
     /\ rLease' = NoFrame
     /\ rHydrateWins' = {}
-    /\ rForceAdapted' = forceAdapted
+    /\ rPendingVariant' = pendingVariant
     /\ rAdapt' = NoAdapt
 
-ScheduleRetryKeyframe(forceAdapted) ==
+ScheduleRetryKeyframe(pendingVariant) ==
     /\ rGen < MaxGeneration
     /\ LET floorGen == Max2(rGen, Max2(mMinAckGen, Max2(mAdmG, mAppG)))
            nextGen == floorGen + 1
            nextSeq == Max2(rNextSeq, Max2(mAdmS, mAppS) + 1)
        IN /\ nextGen <= MaxGeneration
           /\ nextSeq <= MaxSeq
-          /\ ReserveAndClearRenderer(nextGen, nextSeq, forceAdapted)
+          /\ ReserveAndClearRenderer(nextGen, nextSeq, pendingVariant)
           /\ mMinAckGen' = nextGen
           /\ mCur' = NoFrame
           /\ mRepl' = NoFrame
+
+HaltRendererTerminal ==
+    /\ rCredit' = "idle"
+    /\ rLease' = NoFrame
+    /\ rTerminal' = MakeTerminal(rLease.iid, rLease.variant)
+    /\ rAdapt' = NoAdapt
+    /\ rPendingVariant' = "full"
+    /\ rHydrateWins' = {}
+    /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, mMinAckGen, mCur, mRepl>>
 
 ResetManagerCommon(newEpoch, probeEpoch) ==
     /\ mConnEpoch' = newEpoch
@@ -516,10 +539,10 @@ ResetRendererOnReconnect ==
     /\ rNeedKf' = FALSE
     /\ rCredit' = "idle"
     /\ rLease' = NoFrame
-    /\ rTerminal' = 0
+    /\ rTerminal' = NoTerminal
     /\ rAdapt' = NoAdapt
     /\ rHydrateWins' = {}
-    /\ rForceAdapted' = FALSE
+    /\ rPendingVariant' = "full"
 
 ResetFrontendState ==
     /\ fHas' = FALSE
@@ -538,9 +561,9 @@ ResetFrontendState ==
 SubmitIntent ==
     /\ latestIid < NIntents
     /\ latestIid' = latestIid + 1
-    /\ rTerminal' = 0
+    /\ rTerminal' = NoTerminal
     /\ rAdapt' = NoAdapt
-    /\ rForceAdapted' = FALSE
+    /\ rPendingVariant' = "full"
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease, rHydrateWins,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
@@ -556,30 +579,31 @@ RendererNeedsWork ==
     /\ mPendingProbe = 0
     /\ latestIid > 0
     /\ rNextSeq <= MaxSeq
-    /\ (rTerminal = 0 \/ latestIid # rTerminal)
-    /\ (rNeedKf \/ rHydrateWins # {} \/ rForceAdapted \/ latestIid > rBaseIid)
+    /\ (IF rTerminal = NoTerminal THEN TRUE ELSE latestIid # rTerminal.iid)
+    /\ (rNeedKf \/ rHydrateWins # {} \/ rPendingVariant = "adapted" \/ latestIid > rBaseIid)
 
 RendererRender ==
     /\ RendererNeedsWork
-    /\ LET isKf == \/ rNeedKf
+    /\ LET isAdapted == rPendingVariant = "adapted"
+           isKf == \/ rNeedKf
                    \/ rBase = 0
-                   \/ rForceAdapted
+                   \/ isAdapted
                    \/ (latestIid \in ShapeChanges /\ rBaseIid # latestIid)
            b == IF isKf THEN 0 ELSE rBase
-           biid == IF isKf THEN 0 ELSE rBaseIid
            hw == IF isKf THEN {} ELSE rHydrateWins
-           f == MakeFrame(mConnEpoch, rGen, rNextSeq, b, biid, latestIid, hw, isKf, rForceAdapted)
+           f == MakeFrame(mConnEpoch, rGen, rNextSeq, b, latestIid, rPendingVariant, hw, isKf)
        IN /\ rCredit' = "awaiting"
           /\ rLease' = f
           /\ rNextSeq' = rNextSeq + 1
-          /\ rForceAdapted' = FALSE
+          /\ rPendingVariant' = "full"
+          /\ rTerminal' = NoTerminal
           /\ IF mCur = NoFrame
              THEN /\ mCur' = f
                   /\ mRepl' = mRepl
              ELSE /\ mCur' = mCur
                   /\ mRepl' = f
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
-                 rGen, rBase, rBaseIid, rNeedKf, rTerminal, rAdapt, rHydrateWins,
+                 rGen, rBase, rBaseIid, rNeedKf, rAdapt, rHydrateWins,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCtl, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -594,7 +618,7 @@ ManagerWriteProbe ==
     /\ mCtl' = FALSE
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl,
                  pipeOpen, stallTime, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -620,7 +644,7 @@ ManagerWrite ==
             /\ mRepl' = NoFrame
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAppG, mAppS, mCtl,
                  pipeOpen, stallTime, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -639,7 +663,7 @@ OutputBudgetExpires ==
                                 mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, mCtl,
                                 toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                                 rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                                rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                                rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                                 fConnEpoch, fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                                 pipeOpen>>
             ELSE IF stallTime = 1
@@ -654,22 +678,21 @@ OutputBudgetExpires ==
                        /\ fToM' = <<>>
                        /\ pipeOpen' = TRUE
                        /\ stallTime' = StallTicks
+                       /\ fConnEpoch' = newEp
+                       /\ ResetFrontendState
                        /\ IF ConnectionOwned
-                          THEN /\ fConnEpoch' = newEp
-                               /\ slotOwner' = "free"
+                          THEN /\ slotOwner' = "free"
                                /\ cHeld' = NoItem
                                /\ cSlot' = NoItem
                                /\ cPendingAck' = NoStatus
                                /\ cOut' = <<ReadyMsg(newEp)>>
-                               /\ ResetFrontendState
-                          ELSE UNCHANGED <<fConnEpoch, slotOwner, cHeld, cSlot, cPendingAck, cOut,
-                                           fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen>>
+                          ELSE UNCHANGED <<slotOwner, cHeld, cSlot, cPendingAck, cOut>>
             ELSE /\ stallTime' = stallTime - 1
                  /\ UNCHANGED <<connEpochCounter, mConnEpoch, mReady, mPendingProbe,
                                 mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl, mCtl,
                                 toF, fToM, mToR, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                                 rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                                rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                                rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                                 fConnEpoch, fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                                 pipeOpen>>
        ELSE \* Frame-only back-pressure budget drops un-admitted frames and asks for keyframe
@@ -682,7 +705,7 @@ OutputBudgetExpires ==
                            mAdmG, mAdmS, mAppG, mAppS, mCtl, pipeOpen, toF, fToM,
                            slotOwner, cHeld, cSlot, cPendingAck, cOut,
                            rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                           rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                           rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                            fConnEpoch, fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen>>
     /\ UNCHANGED <<frontend, latestIid, faults, spuriousTimeouts, adaptations>>
 
@@ -693,7 +716,7 @@ PipeDrains ==
     /\ mCtl' = FALSE
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl,
                  toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -715,7 +738,7 @@ ClientRead ==
     /\ toF' = Tail(toF)
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, fToM, mToR,
                  cSlot, cPendingAck, cOut,
@@ -732,8 +755,7 @@ ClientHandoff ==
                  /\ cOut' = IF ~AckAfterPublish /\ cHeld.kind = "frame"
                             THEN Append(cOut, AppliedMsg(cHeld.g, cHeld.s))
                             ELSE cOut
-            ELSE \* Bounded try_send drops newest frame while slot is busy!
-                 /\ cHeld' = NoItem
+            ELSE /\ cHeld' = NoItem
                  /\ cSlot' = cSlot
                  /\ slotOwner' = slotOwner
                  /\ cOut' = cOut
@@ -749,17 +771,21 @@ ClientHandoff ==
                        ELSE cOut
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
                  cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
 
-ApplyRejectWith(item, reason, disp, setsResync) ==
+ApplyRejectWith(item, reason, disp, resyncAction) ==
     /\ cPendingAck' = RejectedMsg(item.g, item.s, fSeq, reason, disp)
-    /\ fResync' = IF setsResync THEN TRUE ELSE fResync
-    /\ fFailedGen' = IF setsResync THEN item.g ELSE fFailedGen
+    /\ fResync' = CASE resyncAction = "set" -> TRUE
+                    [] resyncAction = "clear" -> FALSE
+                    [] OTHER -> fResync
+    /\ fFailedGen' = CASE resyncAction = "set" -> item.g
+                       [] resyncAction = "clear" -> 0
+                       [] OTHER -> fFailedGen
     /\ IF RejectPublishesNothing
        THEN UNCHANGED frontendStateVars
        ELSE /\ fSeq' = item.s
@@ -776,30 +802,36 @@ ApplyCleanFrame(item) ==
     /\ fFailedGen' = 0
     /\ cPendingAck' = AppliedMsg(item.g, item.s)
 
+ResourceDisp(faultKind) ==
+    IF ~ResourcePolicyUsesTerminalDisposition
+    THEN "retryable"
+    ELSE IF faultKind = "resource_policy_adapted"
+    THEN "adapted"
+    ELSE "terminal"
+
 ApplyFrameOutcome(item, faultKind) ==
     IF item.connEpoch # fConnEpoch
     THEN \* Frame from an expired connection epoch dropped before apply
          /\ cPendingAck' = NoStatus
          /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
     ELSE IF CheckMonotonicSeq /\ fHas /\ (item.g < fGen \/ item.s <= fSeq)
-    THEN ApplyRejectWith(item, "non_increasing_frame_seq", "retryable", TRUE)
+    THEN ApplyRejectWith(item, "non_increasing_frame_seq", "retryable", "set")
     ELSE IF item.kf
     THEN \* Keyframe path
          IF ~KeyframeStartsEmpty /\ fHas /\ fShape # item.shape
-         THEN ApplyRejectWith(item, "missing_window_reference", "retryable", TRUE)
+         THEN ApplyRejectWith(item, "missing_window_reference", "retryable", "set")
          ELSE CASE faultKind = "decode_fail" ->
-                ApplyRejectWith(item, "decode_failure", "retryable", TRUE)
+                ApplyRejectWith(item, "decode_failure", "retryable", "set")
               [] faultKind = "kf_ref_miss" ->
-                ApplyRejectWith(item, "missing_window_reference", "retryable", TRUE)
-              [] faultKind = "resource_policy" ->
-                ApplyRejectWith(item, "resource_policy",
-                                IF ResourcePolicyUsesTerminalDisposition THEN "terminal" ELSE "retryable",
-                                FALSE)
+                ApplyRejectWith(item, "missing_window_reference", "retryable", "set")
+              [] faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} ->
+                ApplyRejectWith(item, "resource_policy", ResourceDisp(faultKind),
+                                IF ResourcePolicyUsesTerminalDisposition THEN "clear" ELSE "preserve")
               [] OTHER ->
                 ApplyCleanFrame(item)
-    ELSE \* Delta / targeted replacement path
-         IF ~fHas \/ item.g < fGen \/ item.b # fSeq \/ item.biid # fIid
-         THEN ApplyRejectWith(item, "base_sequence_mismatch", "retryable", TRUE)
+    ELSE \* Delta / targeted replacement path (frontend validates wire seq & gen only, never ghost biid)
+         IF ~fHas \/ item.g # fGen \/ item.b # fSeq
+         THEN ApplyRejectWith(item, "base_sequence_mismatch", "retryable", "set")
          ELSE IF faultKind \in {"ref_miss_1", "ref_miss_2"}
          THEN LET wid == IF faultKind = "ref_miss_1" THEN 1 ELSE 2
               IN IF DeltaRefMissUsesWindowRefMiss
@@ -810,13 +842,12 @@ ApplyFrameOutcome(item, faultKind) ==
                          THEN UNCHANGED frontendStateVars
                          ELSE /\ fSeq' = item.s
                               /\ UNCHANGED <<fHas, fGen, fIid, fShape, fWindows>>
-                 ELSE ApplyRejectWith(item, "missing_window_reference", "retryable", TRUE)
+                 ELSE ApplyRejectWith(item, "missing_window_reference", "retryable", "set")
          ELSE CASE faultKind = "decode_fail" ->
-                ApplyRejectWith(item, "decode_failure", "retryable", TRUE)
-              [] faultKind = "resource_policy" ->
-                ApplyRejectWith(item, "resource_policy",
-                                IF ResourcePolicyUsesTerminalDisposition THEN "terminal" ELSE "retryable",
-                                FALSE)
+                ApplyRejectWith(item, "decode_failure", "retryable", "set")
+              [] faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} ->
+                ApplyRejectWith(item, "resource_policy", ResourceDisp(faultKind),
+                                IF ResourcePolicyUsesTerminalDisposition THEN "clear" ELSE "preserve")
               [] OTHER ->
                 ApplyCleanFrame(item)
 
@@ -834,9 +865,10 @@ ClientApply(faultKind) ==
             /\ (faultKind \in {"ref_miss_1", "ref_miss_2"} =>
                   LET wid == IF faultKind = "ref_miss_1" THEN 1 ELSE 2
                   IN /\ ~cSlot.kf
-                     /\ fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq /\ cSlot.biid = fIid
-                     /\ wid \in (cSlot.windows \ cSlot.hydrateWins))
-            /\ (faultKind = "resource_policy" => (~cSlot.adapted /\ (cSlot.kf \/ (fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq))))
+                     /\ fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq
+                     /\ wid \in cSlot.windows)
+            /\ (faultKind \in {"resource_policy_terminal", "resource_policy_adapted"} =>
+                  (cSlot.kf \/ (fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq)))
             /\ faults' = faults + 1
     /\ slotOwner' = "main"
     /\ cSlot' = NoItem
@@ -848,7 +880,7 @@ ClientApply(faultKind) ==
             /\ ApplyFrameOutcome(cSlot, faultKind)
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
                  cHeld, cOut, spuriousTimeouts, adaptations>>
@@ -864,7 +896,7 @@ ClientAcknowledge ==
     /\ cPendingAck' = NoStatus
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
                  cHeld, cSlot,
@@ -877,7 +909,7 @@ ClientWrite ==
     /\ cOut' = Tail(cOut)
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, toF, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck,
@@ -900,7 +932,7 @@ ManagerReceive ==
                        /\ rNextSeq' = Max2(rNextSeq, 1)
                        /\ rNeedKf' = (latestIid > 0)
                        /\ UNCHANGED <<mAppG, mAppS, mToR, rBase, rBaseIid, rCredit, rLease,
-                                      rTerminal, rAdapt, rHydrateWins, rForceAdapted>>
+                                      rTerminal, rAdapt, rHydrateWins, rPendingVariant>>
                   ELSE UNCHANGED <<mReady, mPendingProbe, mAppG, mAppS, mToR, rendererVars>>
              ELSE IF ~mReady
              THEN \* Drop pre-ready frame statuses while Manager awaits epoch Ready handshake
@@ -923,42 +955,49 @@ ManagerReceive ==
 HandleRejection(msg) ==
     IF ~RendererMatchesBase(msg)
     THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
-    ELSE IF rAdapt # NoAdapt /\ rAdapt.g = msg.g /\ rAdapt.s = msg.s /\ msg.reason = "resource_policy"
-    THEN \* One-shot adapted retry consumes adaptation evidence and emits one fresh adapted keyframe
-         /\ ScheduleRetryKeyframe(TRUE)
-         /\ rTerminal' = 0
-    ELSE IF (msg.reason = "resource_policy" \/ msg.disp = "terminal") /\ BEAMHaltsTerminalRejection
-    THEN /\ rCredit' = "idle"
-         /\ rLease' = NoFrame
-         /\ rTerminal' = rLease.iid
-         /\ rAdapt' = NoAdapt
-         /\ rHydrateWins' = {}
-         /\ rForceAdapted' = FALSE
-         /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, mMinAckGen, mCur, mRepl>>
-    ELSE /\ ScheduleRetryKeyframe(FALSE)
-         /\ rTerminal' = rTerminal
+    ELSE IF msg.disp = "terminal"
+    THEN IF BEAMHaltsTerminalRejection
+         THEN HaltRendererTerminal
+         ELSE /\ ScheduleRetryKeyframe("full")
+              /\ rTerminal' = rTerminal
+    ELSE IF msg.disp = "adapted"
+    THEN IF rAdapt # NoAdapt /\ rAdapt.g = msg.g /\ rAdapt.s = msg.s
+            /\ rLease.variant = "full" /\ BEAMHaltsTerminalRejection
+         THEN \* Consume one-shot adaptation evidence and emit one fresh adapted keyframe
+              /\ ScheduleRetryKeyframe("adapted")
+              /\ rTerminal' = NoTerminal
+         ELSE IF BEAMHaltsTerminalRejection
+         THEN HaltRendererTerminal
+         ELSE /\ ScheduleRetryKeyframe("full")
+              /\ rTerminal' = rTerminal
+    ELSE \* msg.disp = "retryable"
+         IF msg.reason = "resource_policy" /\ BEAMHaltsTerminalRejection
+         THEN HaltRendererTerminal
+         ELSE /\ ScheduleRetryKeyframe("full")
+              /\ rTerminal' = rTerminal
 
 HandleRefMiss(msg) ==
     IF ~RendererMatchesBase(msg)
     THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
-    ELSE IF msg.wid \in IntentWindows(latestIid) /\ ~rNeedKf /\ rBase > 0
+    ELSE IF msg.wid \in IntentWindows(latestIid) /\ ~rNeedKf /\ rBase > 0 /\ BEAMTargetsWindowRefMiss
     THEN \* Targeted same-generation replacement
          /\ rCredit' = "idle"
          /\ rLease' = NoFrame
+         /\ rAdapt' = NoAdapt
          /\ rHydrateWins' = rHydrateWins \cup {msg.wid}
-         /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rTerminal, rAdapt, rForceAdapted,
+         /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rTerminal, rPendingVariant,
                         mMinAckGen, mCur, mRepl>>
-    ELSE \* Window retired or keyframe needed -> fall back to full keyframe recovery
-         /\ ScheduleRetryKeyframe(FALSE)
+    ELSE \* Window retired, keyframe needed, or targeted replacement disabled -> fall back to keyframe
+         /\ ScheduleRetryKeyframe("full")
          /\ rTerminal' = rTerminal
 
 HandleRequestKf(msg) ==
     LET matches == IF RequestsCorrelated
-                   THEN (rGen > 0 /\ msg.g = rGen /\ msg.base = rBase)
+                   THEN RendererMatchesReqKf(msg)
                    ELSE TRUE
     IN IF matches
-       THEN /\ ScheduleRetryKeyframe(FALSE)
-            /\ rTerminal' = 0
+       THEN /\ ScheduleRetryKeyframe("full")
+            /\ rTerminal' = rTerminal
        ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
 
 RendererReceive ==
@@ -974,7 +1013,7 @@ RendererReceive ==
                      /\ rHydrateWins' = {}
                      /\ rAdapt' = NoAdapt
                      /\ rLease' = NoFrame
-                     /\ UNCHANGED <<rGen, rNextSeq, rTerminal, rForceAdapted,
+                     /\ UNCHANGED <<rGen, rNextSeq, rTerminal, rPendingVariant,
                                     mMinAckGen, mCur, mRepl>>
                 ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
              [] msg.kind = "rejected" ->
@@ -985,7 +1024,7 @@ RendererReceive ==
                 HandleRequestKf(msg)
              [] msg.kind = "recover_frame" ->
                 IF RendererMatchesLease(msg)
-                THEN /\ ScheduleRetryKeyframe(FALSE)
+                THEN /\ ScheduleRetryKeyframe("full")
                      /\ rTerminal' = rTerminal
                 ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
@@ -1009,7 +1048,7 @@ Timeout(kind) ==
        ELSE /\ kind = "spurious"
             /\ spuriousTimeouts < MaxSpuriousTimeouts
             /\ spuriousTimeouts' = spuriousTimeouts + 1
-    /\ ScheduleRetryKeyframe(FALSE)
+    /\ ScheduleRetryKeyframe("full")
     /\ rTerminal' = rTerminal
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mPendingProbe, mAdmG, mAdmS, mAppG, mAppS, mCtl,
@@ -1022,13 +1061,13 @@ RecordAdaptation ==
     /\ adaptations < MaxAdaptations
     /\ faults < MaxFaults
     /\ rCredit = "awaiting"
-    /\ ~rLease.adapted
+    /\ rLease.variant = "full"
     /\ rAdapt = NoAdapt
     /\ rAdapt' = [kind |-> "adapt", g |-> rGen, s |-> rLease.s, iid |-> rLease.iid]
     /\ adaptations' = adaptations + 1
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rHydrateWins, rForceAdapted,
+                 rTerminal, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -1042,14 +1081,12 @@ FrontendManualRetry ==
     /\ faults' = faults + 1
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  spuriousTimeouts, adaptations>>
-
-(* WindowCacheEvict removed: delta window_ref_miss is modeled directly in ClientApply *)
 
 PipeStalls ==
     /\ faults < MaxFaults
@@ -1060,7 +1097,7 @@ PipeStalls ==
     /\ faults' = faults + 1
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, mCtl, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -1075,7 +1112,7 @@ EmitControl ==
     /\ mCtl' = TRUE
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
-                 rTerminal, rAdapt, rHydrateWins, rForceAdapted,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
                  mCur, mRepl, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
@@ -1094,14 +1131,14 @@ RendererCrash ==
                 nextSeq == Max2(mAdmS, mAppS) + 1
             IN /\ nextGen < MaxGeneration
                /\ nextSeq <= MaxSeq
-               /\ ReserveAndClearRenderer(nextGen, nextSeq, FALSE)
+               /\ ReserveAndClearRenderer(nextGen, nextSeq, "full")
                /\ mMinAckGen' = nextGen
                /\ mCur' = NoFrame
                /\ mRepl' = NoFrame
-       ELSE /\ ReserveAndClearRenderer(1, 1, FALSE)
+       ELSE /\ ReserveAndClearRenderer(1, 1, "full")
             /\ UNCHANGED <<mMinAckGen, mCur, mRepl>>
     /\ mToR' = <<>>
-    /\ rTerminal' = 0
+    /\ rTerminal' = NoTerminal
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mPendingProbe, mAdmG, mAdmS, mAppG, mAppS, mCtl,
                  pipeOpen, stallTime, toF, fToM,
@@ -1169,7 +1206,8 @@ Next ==
     \/ ClientApply("kf_ref_miss")
     \/ ClientApply("ref_miss_1")
     \/ ClientApply("ref_miss_2")
-    \/ ClientApply("resource_policy")
+    \/ ClientApply("resource_policy_terminal")
+    \/ ClientApply("resource_policy_adapted")
     \/ ClientAcknowledge
     \/ ClientWrite
     \/ ManagerReceive
@@ -1254,18 +1292,25 @@ ResourcePolicyIsTerminal ==
     /\ \A i \in 1..Len(mToR) :
          (mToR[i].kind = "rejected" /\ mToR[i].reason = "resource_policy") => mToR[i].disp # "retryable"
 
-AdaptedRetryBounded ==
-    /\ (rAdapt # NoAdapt => (rAdapt.g <= rGen))
-    /\ (rForceAdapted => (rAdapt = NoAdapt /\ rNeedKf))
+AdaptedEvidenceValid ==
+    /\ (rAdapt # NoAdapt =>
+          /\ rCredit = "awaiting"
+          /\ rAdapt.g = rGen
+          /\ rAdapt.s = rLease.s
+          /\ rAdapt.iid = rLease.iid
+          /\ rLease.variant = "full")
+    /\ (rPendingVariant = "adapted" => (rAdapt = NoAdapt /\ rNeedKf /\ rCredit = "idle"))
 
 -----------------------------------------------------------------------------
 (* Action & Temporal Properties                                              *)
 -----------------------------------------------------------------------------
 
 NoWrongBase ==
-    [][ (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
-         /\ fConnEpoch' = fConnEpoch /\ cPendingAck'.kind = "applied" /\ ~cSlot.kf)
-        => (fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq /\ cSlot.biid = fIid)
+    [][ /\ ( (rCredit = "idle" /\ rCredit' = "awaiting" /\ ~rLease'.kf)
+             => (fHas /\ fConnEpoch = mConnEpoch /\ fGen = rLease'.g /\ fSeq = rLease'.b /\ fIid = rBaseIid) )
+        /\ ( (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
+              /\ fConnEpoch' = fConnEpoch /\ cPendingAck'.kind = "applied" /\ ~cSlot.kf)
+             => (fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq) )
     ]_vars
 
 MonotonicCommitSeq ==
@@ -1285,7 +1330,8 @@ IdentityMovesForward ==
 
 OnlyMatchingAppliedAdvances ==
     [][ (rBase' > rBase)
-        => (mToR # <<>> /\ mToR' = Tail(mToR) /\ mConnEpoch' = mConnEpoch
+        => (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
+            /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
             /\ Head(mToR).kind = "applied"
             /\ rCredit = "awaiting" /\ Head(mToR).g = rGen /\ Head(mToR).s = rLease.s
             /\ rCredit' = "idle" /\ rBase' = rLease.s /\ rBaseIid' = rLease.iid)
@@ -1301,7 +1347,8 @@ StaleStatusIsInert ==
 RecoveryClearsOnKeyframeAck ==
     [][ (rNeedKf /\ ~rNeedKf')
         => ( mConnEpoch' > mConnEpoch
-             \/ (mToR # <<>> /\ mToR' = Tail(mToR) /\ Head(mToR).kind = "applied"
+             \/ (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
+                 /\ spuriousTimeouts' = spuriousTimeouts /\ Head(mToR).kind = "applied"
                  /\ rCredit = "awaiting" /\ rLease.kf /\ Head(mToR).g = rGen
                  /\ Head(mToR).s = rLease.s /\ rCredit' = "idle" /\ rBase' = rLease.s) )
     ]_vars
@@ -1326,26 +1373,53 @@ PublishIsWholeOrNothing ==
     ]_vars
 
 DeltaRefMissIsTargeted ==
-    [][ (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
-         /\ cPendingAck'.kind = "rejected"
-         /\ cPendingAck'.reason = "missing_window_reference")
-        => cSlot.kf
+    [][ /\ ( (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
+              /\ cSlot.connEpoch = fConnEpoch
+              /\ ~(CheckMonotonicSeq /\ fHas /\ (cSlot.g < fGen \/ cSlot.s <= fSeq))
+              /\ ~cSlot.kf
+              /\ fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq
+              /\ cPendingAck'.kind \in {"rejected", "ref_miss"}
+              /\ (cPendingAck'.kind = "rejected" => cPendingAck'.reason = "missing_window_reference"))
+             => (cPendingAck'.kind = "ref_miss" /\ fResync' = fResync) )
+        /\ ( (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
+              /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
+              /\ Head(mToR).kind = "ref_miss"
+              /\ RendererMatchesBase(Head(mToR))
+              /\ Head(mToR).wid \in IntentWindows(latestIid)
+              /\ ~rNeedKf /\ rBase > 0)
+             => (rGen' = rGen /\ rBase' = rBase /\ ~rNeedKf' /\ Head(mToR).wid \in rHydrateWins') )
+    ]_vars
+
+AdaptedRetryBounded ==
+    [][ /\ ( (rPendingVariant = "full" /\ rPendingVariant' = "adapted")
+             => ( mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
+                  /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
+                  /\ Head(mToR).kind = "rejected" /\ Head(mToR).disp = "adapted"
+                  /\ rAdapt # NoAdapt /\ rAdapt.g = Head(mToR).g /\ rAdapt.s = Head(mToR).s
+                  /\ rLease.variant = "full" /\ rAdapt' = NoAdapt /\ rGen' > rAdapt.g ) )
+        /\ ( (rCredit = "idle" /\ rCredit' = "awaiting" /\ rLease'.variant = "adapted")
+             => (rPendingVariant = "adapted" /\ rPendingVariant' = "full" /\ rLease'.kf) )
+        /\ ( (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
+              /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
+              /\ Head(mToR).kind = "rejected" /\ RendererMatchesBase(Head(mToR))
+              /\ rLease.variant = "adapted" /\ Head(mToR).reason = "resource_policy")
+             => (rCredit' = "idle" /\ rTerminal' = MakeTerminal(rLease.iid, "adapted") /\ rPendingVariant' = "full") )
     ]_vars
 
 TerminalFailureStopsUnchangedRetry ==
     [][ /\ ( (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
-              /\ mConnEpoch' = mConnEpoch
+              /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
               /\ Head(mToR).kind = "rejected"
               /\ Head(mToR).disp = "terminal"
-              /\ RendererMatchesBase(Head(mToR))
-              /\ ~(rAdapt # NoAdapt /\ rAdapt.g = Head(mToR).g /\ rAdapt.s = Head(mToR).s /\ Head(mToR).reason = "resource_policy"))
-             => (rCredit' = "idle" /\ rTerminal' = rLease.iid) )
-        /\ ( (rTerminal > 0 /\ latestIid = rTerminal /\ ~rForceAdapted)
-             => ~(rCredit = "idle" /\ rCredit' = "awaiting" /\ rLease'.iid = rTerminal /\ ~rLease'.adapted) )
+              /\ RendererMatchesBase(Head(mToR)))
+             => (rCredit' = "idle" /\ rTerminal' = MakeTerminal(rLease.iid, rLease.variant)) )
+        /\ ( (rTerminal # NoTerminal /\ latestIid = rTerminal.iid)
+             => ~(rCredit = "idle" /\ rCredit' = "awaiting"
+                  /\ rLease'.iid = rTerminal.iid /\ rLease'.variant = rTerminal.variant) )
     ]_vars
 
 NoRecoveryLoop ==
-    [](rNeedKf => <> (~rNeedKf \/ (rTerminal > 0 /\ rTerminal = latestIid /\ rCredit = "idle")))
+    [](rNeedKf => <> (~rNeedKf \/ (rTerminal # NoTerminal /\ rTerminal.iid = latestIid /\ rCredit = "idle")))
 
 SettledAt(i) ==
     \/ (i = 0 /\ mReady /\ fConnEpoch = mConnEpoch /\ ~fResync /\ rCredit = "idle" /\ fIid = 0)
@@ -1353,7 +1427,7 @@ SettledAt(i) ==
         /\ fHas /\ fIid = i /\ rBase = fSeq /\ rBaseIid = i
         /\ ~rNeedKf /\ ~fResync /\ rCredit = "idle" /\ fWindows = IntentWindows(i))
     \/ (i > 0 /\ mReady /\ fConnEpoch = mConnEpoch
-        /\ rTerminal = i /\ rCredit = "idle"
+        /\ rTerminal # NoTerminal /\ rTerminal.iid = i /\ ~fResync /\ rCredit = "idle"
         /\ (IF fHas THEN rBase <= fSeq ELSE rBase = 0))
 
 Progress == <>[] SettledAt(latestIid)
