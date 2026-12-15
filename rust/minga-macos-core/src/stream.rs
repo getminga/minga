@@ -138,6 +138,16 @@ impl Assembler {
                         commands: Vec::new(),
                     });
                 }
+                Command::ResetProbe(probe) => {
+                    self.open = None;
+                    self.discarding = false;
+                    if !outside.is_empty() {
+                        return Some(Delivery::Commands(outside));
+                    }
+                    self.pos = span.end;
+                    outside.push(Command::ResetProbe(probe));
+                    return Some(Delivery::Commands(outside));
+                }
                 Command::CommitFrame(commit) if self.open.is_some() => {
                     self.pos = span.end;
                     let staged = self.open.take()?;

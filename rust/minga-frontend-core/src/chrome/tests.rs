@@ -1594,3 +1594,109 @@ fn extension_overlay_and_panel_visibility_track_independently() {
         0
     );
 }
+
+#[test]
+fn gui_task_review_delta_miss_records_window_ref_while_keyframe_does_not() {
+    let mut model = Model::new();
+    let chrome = Chrome::default();
+    let missing_review = GuiTaskReview {
+        window_id: 7,
+        generation: 1,
+        offer: 50,
+        selected_line: 0,
+        closed_groups: Vec::new(),
+        replace_nodes: 0,
+        nodes: Vec::new(),
+    };
+
+    // Base-0 keyframe miss must not record a delta window_ref_miss.
+    let kf = keyframe(
+        1,
+        vec![
+            resident_window(1),
+            Command::GuiTaskReview(missing_review.clone()),
+        ],
+    );
+    let mut kf_miss = None;
+    let kf_end = match kf.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        _ => unreachable!(),
+    };
+    let (kf_status, _) = model.apply_checked(
+        &minga_model::Frame {
+            begin: kf.begin(),
+            commands: kf.commands(),
+            end: kf_end,
+        },
+        |next, frame| chrome.stage_recording_miss(next, frame, &mut kf_miss),
+    );
+    assert_eq!(kf_miss, None);
+    assert!(matches!(kf_status, Some(Status::Rejected(_))));
+
+    // Establish baseline window 1 on frame 1 so frame 2 can run as a delta.
+    let mut active_chrome = Chrome::default();
+    let staged = stage(
+        &mut model,
+        &active_chrome,
+        &keyframe(1, vec![resident_window(1)]),
+    )
+    .unwrap();
+    active_chrome = staged.chrome;
+
+    // Delta miss records the targeted window_id so app.rs emits window_ref_miss.
+    let d = delta(2, vec![Command::GuiTaskReview(missing_review)]);
+    let mut delta_miss = None;
+    let d_end = match d.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        _ => unreachable!(),
+    };
+    let (d_status, _) = model.apply_checked(
+        &minga_model::Frame {
+            begin: d.begin(),
+            commands: d.commands(),
+            end: d_end,
+        },
+        |next, frame| active_chrome.stage_recording_miss(next, frame, &mut delta_miss),
+    );
+    assert_eq!(delta_miss, Some(7));
+    assert!(matches!(d_status, Some(Status::Rejected(_))));
+}
+
+#[test]
+fn chrome_resource_budget_rejects_excess_with_resource_policy() {
+    let mut model = Model::new();
+    let chrome = Chrome::default();
+    let frame_ref = keyframe(1, vec![resident_window(1)]);
+    let end = match frame_ref.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        _ => unreachable!(),
+    };
+    let mut missed = None;
+    let tight = super::FrameLimits {
+        commands: 1,
+        window_rows: 10,
+        staging_bytes: 1024,
+    };
+    let (status, _) = model.apply_checked(
+        &minga_model::Frame {
+            begin: frame_ref.begin(),
+            commands: frame_ref.commands(),
+            end,
+        },
+        |next, frame| chrome.stage_with_limits(next, frame, tight, &mut missed),
+    );
+    match status {
+        Some(Status::Rejected(rejected)) => {
+            assert_eq!(
+                rejected.reason,
+                FrameRejectionReason::ResourcePolicy.to_wire()
+            );
+            assert_eq!(
+                rejected.disposition,
+                minga_wire::generated::enums::FrameRejectionDisposition::TerminalFrontendFailure
+                    .to_wire()
+            );
+        }
+        other => panic!("expected terminal ResourcePolicy rejection, got {other:?}"),
+    }
+}

@@ -164,13 +164,21 @@ pub fn status(
     let frame_seq = incoming.begin.frame_seq;
     match decision {
         Decision::Drop => None,
-        Decision::Reject(reason) => Some(Status::Rejected(FrameRejected {
-            generation,
-            frame_seq,
-            last_applied_frame_seq,
-            reason: reason.to_wire(),
-            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
-        })),
+        Decision::Reject(reason) => {
+            let disposition = match reason {
+                FrameRejectionReason::ResourcePolicy => {
+                    FrameRejectionDisposition::TerminalFrontendFailure
+                }
+                _ => FrameRejectionDisposition::RetryableRecovery,
+            };
+            Some(Status::Rejected(FrameRejected {
+                generation,
+                frame_seq,
+                last_applied_frame_seq,
+                reason: reason.to_wire(),
+                disposition: disposition.to_wire(),
+            }))
+        }
         Decision::RefMiss { window_id } => Some(Status::RefMiss(WindowRefMiss {
             generation,
             frame_seq,

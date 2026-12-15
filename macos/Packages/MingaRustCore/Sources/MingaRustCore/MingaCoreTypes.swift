@@ -546,4 +546,5 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case agentDesktopNotification(kind: UInt8, identity: Data)
     case shutdown
     case needsYouCount(UInt16)
+    case resetProbe(epoch: UInt32)
 }

@@ -259,6 +259,29 @@ fn a_caller_check_can_refuse_a_frame_before_it_is_published() {
     assert_eq!(kept, None);
 }
 
+#[test]
+fn resource_policy_rejection_uses_terminal_frontend_failure_disposition() {
+    use minga_wire::generated::enums::FrameRejectionDisposition;
+
+    let window = windowed(2);
+    let mut model = Model::new();
+    let frame = keyframe(1, vec![full_window(&window)]);
+    let (status, kept) = model.handle_checked(&transaction(&frame), |_, _| {
+        Err::<(), _>(FrameRejectionReason::ResourcePolicy)
+    });
+    assert_eq!(kept, None);
+    assert_eq!(
+        status,
+        Some(Outbound::FrameRejected(FrameRejected {
+            generation: 1,
+            frame_seq: 1,
+            last_applied_frame_seq: 0,
+            reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+            disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        }))
+    );
+}
+
 /// A reference frame as the connection delivers it.
 fn transaction(frame: &ReferenceFrameOf) -> Delivery {
     let minga_reference::FrameEnd::Commit(commit) = frame.end() else {

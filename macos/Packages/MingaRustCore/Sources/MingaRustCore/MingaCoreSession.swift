@@ -293,6 +293,8 @@ public struct MingaCoreSession: ~Copyable {
             return .shutdown
         case 9:
             return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
+        case 10:
+            return .resetProbe(epoch: raw.u32_arg)
         default:
             return nil
         }

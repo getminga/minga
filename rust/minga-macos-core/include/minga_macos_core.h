@@ -242,7 +242,7 @@ typedef struct MingaAuthorshipStrand {
  * Release buffers with `minga_core_free_effect`.
  */
 typedef struct MingaCoreEffect {
-    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount. */
+    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe. */
     uint8_t kind;
     uint32_t u32_arg;
     uint32_t u32_aux;

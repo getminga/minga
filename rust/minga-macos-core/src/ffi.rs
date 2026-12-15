@@ -1151,6 +1151,11 @@ pub unsafe extern "C" fn minga_core_take_effect(
                 u32_arg: u32::from(count),
                 ..MingaCoreEffect::default()
             },
+            Effect::ResetProbe { epoch } => MingaCoreEffect {
+                kind: 10,
+                u32_arg: epoch,
+                ..MingaCoreEffect::default()
+            },
         };
         // SAFETY: `out_effect` was checked non-null.
         unsafe { *out_effect = ffi_effect };

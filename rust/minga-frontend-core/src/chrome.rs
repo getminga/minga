@@ -40,6 +40,28 @@ use crate::surface::SurfaceKind;
 
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
+/// Maximum commands per frame, matching macOS `FrameResourcePolicy.default.staging`.
+pub const MAX_FRAME_COMMANDS: usize = 131_072;
+/// Maximum retained rows per window, matching macOS `FrameResourcePolicy.default.resident`.
+pub const MAX_WINDOW_ROWS: usize = 131_072;
+/// Maximum staged UTF-8 payload bytes per frame, matching macOS `FrameResourcePolicy.default.staging`.
+pub const MAX_STAGING_BYTES: usize = minga_wire::MAX_PACKET_BYTES;
+
+#[derive(Clone, Copy, Debug)]
+struct FrameLimits {
+    commands: usize,
+    window_rows: usize,
+    staging_bytes: usize,
+}
+
+impl FrameLimits {
+    const DEFAULT: FrameLimits = FrameLimits {
+        commands: MAX_FRAME_COMMANDS,
+        window_rows: MAX_WINDOW_ROWS,
+        staging_bytes: MAX_STAGING_BYTES,
+    };
+}
+
 /// One window's committed gutter.
 #[derive(Clone, Debug)]
 pub struct Gutter {
@@ -132,6 +154,9 @@ pub enum Effect {
     QuitResponse(ApplicationQuitResponse),
     AgentDesktopNotification(AgentDesktopNotification),
     NeedsYouCount(u16),
+    ResetProbe {
+        epoch: u32,
+    },
     Shutdown,
 }
 
@@ -351,6 +376,30 @@ impl Chrome {
         next: &Committed,
         frame: &Frame<'_>,
     ) -> Result<Staged, FrameRejectionReason> {
+        let mut ignored_miss = None;
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, &mut ignored_miss)
+    }
+
+    /// Stages `frame` beside `next` and records the window identifier of any delta `gui_task_review` reference miss.
+    pub fn stage_recording_miss(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+        missed_window_ref: &mut Option<u16>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, missed_window_ref)
+    }
+
+    fn stage_with_limits(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+        limits: FrameLimits,
+        missed_window_ref: &mut Option<u16>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        if frame.commands.len() > limits.commands {
+            return Err(FrameRejectionReason::ResourcePolicy);
+        }
         let keyframe = frame.is_keyframe();
         let previous_needs_you = self.needs_you_count();
         let mut chrome = if keyframe {
@@ -548,15 +597,16 @@ impl Chrome {
                         chrome.open.insert(SurfaceKind::TaskReview, true);
                         chrome.task_review = Some(Arc::new(review.clone()));
                     } else {
-                        let prev = chrome
-                            .task_review
-                            .as_ref()
-                            .filter(|prev| {
-                                prev.window_id == review.window_id
-                                    && prev.generation == review.generation
-                                    && review.nodes.is_empty()
-                            })
-                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let Some(prev) = chrome.task_review.as_ref().filter(|prev| {
+                            prev.window_id == review.window_id
+                                && prev.generation == review.generation
+                                && review.nodes.is_empty()
+                        }) else {
+                            if !keyframe {
+                                *missed_window_ref = Some(review.window_id);
+                            }
+                            return Err(FrameRejectionReason::MissingWindowReference);
+                        };
                         let mut merged = review.clone();
                         merged.nodes = prev.nodes.clone();
                         merged.replace_nodes = 1;
@@ -642,12 +692,56 @@ impl Chrome {
         chrome
             .windows
             .retain(|window_id, _| next.window(*window_id).is_some());
+        enforce_resource_budget(next, &chrome, limits)?;
         let next_needs_you = chrome.needs_you_count();
         if next_needs_you != previous_needs_you {
             effects.push(Effect::NeedsYouCount(next_needs_you));
         }
         Ok(Staged { chrome, effects })
     }
+}
+
+fn enforce_resource_budget(
+    next: &Committed,
+    chrome: &Chrome,
+    limits: FrameLimits,
+) -> Result<(), FrameRejectionReason> {
+    let mut bytes: usize = 0;
+    for window in next.windows().values() {
+        if window.store().len() > limits.window_rows {
+            return Err(FrameRejectionReason::ResourcePolicy);
+        }
+        for row in window.store().rows() {
+            bytes = checked_budget_add(bytes, row.text().len(), limits.staging_bytes)?;
+        }
+    }
+    if let Some(review) = &chrome.task_review {
+        for node in &review.nodes {
+            for field in &node.fields {
+                bytes = checked_budget_add(bytes, field.text.len(), limits.staging_bytes)?;
+            }
+        }
+    }
+    if let Some(picker) = &chrome.picker {
+        for item in &picker.items {
+            bytes = checked_budget_add(bytes, item.label.len(), limits.staging_bytes)?;
+            bytes = checked_budget_add(bytes, item.description.len(), limits.staging_bytes)?;
+            bytes = checked_budget_add(bytes, item.annotation.len(), limits.staging_bytes)?;
+        }
+    }
+    let _ = bytes;
+    Ok(())
+}
+
+fn checked_budget_add(
+    total: usize,
+    addend: usize,
+    limit: usize,
+) -> Result<usize, FrameRejectionReason> {
+    total
+        .checked_add(addend)
+        .filter(|sum| *sum <= limit)
+        .ok_or(FrameRejectionReason::ResourcePolicy)
 }
 
 /// The effect of a command that is not frame state, or `None` for one that is.
@@ -677,6 +771,7 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         Command::AgentDesktopNotification(notification) => {
             Effect::AgentDesktopNotification(notification.clone())
         }
+        Command::ResetProbe(probe) => Effect::ResetProbe { epoch: probe.epoch },
         Command::RendererShutdown(_) => Effect::Shutdown,
         _ => return None,
     };
