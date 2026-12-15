@@ -20,11 +20,14 @@ defmodule MingaEditor.State.LSP do
   @type server_instance :: {atom(), String.t() | nil}
   @type server_status ::
           :starting | :initializing | :ready | {:crashed, term(), reference() | nil}
-  @type navigation_kind :: :definition | :peek_definition | :type_definition | :implementation
+  @type navigation_kind ::
+          :definition
+          | :peek_definition
+          | :type_definition
+          | :implementation
+          | {:references, MingaEditor.State.Operation.id()}
   @type current_origin_response_kind ::
-          {navigation_kind(), Minga.LSP.PositionEncoding.encoding()}
-          | {:references, MingaEditor.State.Operation.id(), Minga.LSP.PositionEncoding.encoding()}
-          | :document_highlight
+          :document_highlight
           | :code_action
           | :prepare_rename
           | :document_symbol
@@ -49,10 +52,9 @@ defmodule MingaEditor.State.LSP do
   @type operation_request ::
           {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
            MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
-          | {:response,
-             {:references, MingaEditor.State.Operation.id(),
-              Minga.LSP.PositionEncoding.encoding()}, pid(), pid(), non_neg_integer(),
-             MingaEditor.State.Tab.id() | nil, {non_neg_integer(), non_neg_integer()}}
+          | {:navigation, {:references, MingaEditor.State.Operation.id()},
+             Minga.LSP.DocumentContext.t(), MingaEditor.State.Tab.id() | nil,
+             PendingRequests.position()}
 
   @type t :: %__MODULE__{
           status: MingaEditor.Shell.Traditional.Modeline.lsp_status(),
@@ -238,6 +240,22 @@ defmodule MingaEditor.State.LSP do
     do: %{lsp | pending_requests: PendingRequests.drop_selection(lsp.pending_requests)}
 
   # ── Pending requests and formatting operations ────────────────────────────
+
+  @doc "Tracks navigation against the exact document admitted for its cursor."
+  @spec track_navigation_request(
+          t(),
+          reference(),
+          navigation_kind(),
+          Minga.LSP.DocumentContext.t(),
+          MingaEditor.State.Tab.id() | nil,
+          PendingRequests.position()
+        ) :: t()
+  def track_navigation_request(%__MODULE__{} = lsp, ref, kind, context, tab_id, cursor) do
+    accept_pending(
+      lsp,
+      PendingRequests.track_navigation(lsp.pending_requests, ref, kind, context, tab_id, cursor)
+    )
+  end
 
   @spec track_response_request(
           t(),

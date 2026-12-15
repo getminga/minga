@@ -15,13 +15,11 @@ defmodule MingaEditor.LSP.FormatLifecycle do
           FormatOperation.t()
   def arm(%DocumentContext{buffer_file_path: path} = context, ref, continuation)
       when is_binary(path) and is_reference(ref) do
-    identity = {path, context.buffer_revision, context.buffer_sequence}
-
     FormatOperation.new(
       client: context.client,
       ref: ref,
       buffer: context.buffer,
-      identity: identity,
+      identity: DocumentContext.identity(context),
       encoding: context.encoding,
       continuation: continuation,
       spinner_timer: Process.send_after(self(), {:lsp_format_spinner, ref}, @spinner_delay),

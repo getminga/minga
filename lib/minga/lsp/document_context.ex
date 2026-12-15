@@ -49,6 +49,11 @@ defmodule Minga.LSP.DocumentContext do
           open_targets: open_targets()
         }
 
+  @doc "Returns the exact buffer snapshot identity admitted for a document request."
+  @spec identity(t()) :: Minga.Buffer.TextSnapshot.identity()
+  def identity(%__MODULE__{} = context),
+    do: {context.buffer_file_path, context.buffer_revision, context.buffer_sequence}
+
   @doc "Attaches the identities observed before dispatch for locally open targets."
   @spec with_open_targets(t(), open_targets()) :: t()
   def with_open_targets(%__MODULE__{} = context, targets) when is_map(targets),

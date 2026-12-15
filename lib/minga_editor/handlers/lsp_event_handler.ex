@@ -11,6 +11,10 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   rendering happens only after response handling completes.
   """
 
+  alias Minga.Buffer
+  alias Minga.Buffer.CursorContext
+  alias Minga.LSP.DocumentContext
+  alias Minga.LSP.SyncServer
   alias MingaEditor.CompletionHandling
   alias MingaEditor.CompletionTrigger
   alias MingaEditor.Commands.BufferManagement
@@ -271,34 +275,11 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp dispatch_pending_response({:selection_range, origin}, state, result),
     do: LspActions.handle_selection_range_response(state, result, origin)
 
-  defp dispatch_pending_response(
-         {:response, {:references, operation_id, encoding}, client, buffer, version, tab_id,
-          cursor},
-         state,
-         result
-       ) do
-    if response_current?(state, client, buffer, version, tab_id, cursor) do
-      LspActions.handle_references_response(
-        state,
-        result,
-        operation_id,
-        encoding,
-        {buffer, version, cursor, tab_id}
-      )
+  defp dispatch_pending_response({:navigation, kind, context, tab_id, cursor}, state, result) do
+    if navigation_current?(state, context, tab_id, cursor) do
+      dispatch_navigation_response(kind, state, result, context, tab_id, cursor)
     else
-      %{
-        state
-        | feedback:
-            Feedback.accept_operation_feedback(
-              state.feedback,
-              OperationFeedback.finish(
-                state.feedback.operation_feedback,
-                operation_id,
-                :stale,
-                "References response ignored after source changed"
-              )
-            )
-      }
+      retire_stale_navigation(state, kind)
     end
   end
 
@@ -322,6 +303,44 @@ defmodule MingaEditor.Handlers.LspEventHandler do
        do: dispatch_lsp_response(:inlay_hint, state, result),
        else: state
   end
+
+  @spec dispatch_navigation_response(
+          LSPState.navigation_kind(),
+          EditorState.t(),
+          term(),
+          DocumentContext.t(),
+          MingaEditor.State.Tab.id() | nil,
+          {non_neg_integer(), non_neg_integer()}
+        ) :: EditorState.t()
+  defp dispatch_navigation_response(
+         {:references, operation_id},
+         state,
+         result,
+         context,
+         tab_id,
+         cursor
+       ) do
+    source = {context.buffer, context.buffer_revision, cursor, tab_id}
+    LspActions.handle_references_response(state, result, operation_id, context.encoding, source)
+  end
+
+  defp dispatch_navigation_response(kind, state, result, context, _tab_id, _cursor),
+    do: dispatch_lsp_response({kind, context.encoding}, state, result)
+
+  @spec retire_stale_navigation(EditorState.t(), LSPState.navigation_kind()) :: EditorState.t()
+  defp retire_stale_navigation(state, {:references, operation_id}) do
+    operation_feedback =
+      OperationFeedback.finish(
+        state.feedback.operation_feedback,
+        operation_id,
+        :stale,
+        "References response ignored after source changed"
+      )
+
+    %{state | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)}
+  end
+
+  defp retire_stale_navigation(state, _kind), do: state
 
   # A semantic token answer is converted before it changes what a frame shows, so it draws no frame yet.
   @spec semantic_or_unknown_response(EditorState.t(), reference(), term()) ::
@@ -526,6 +545,33 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       match?([^client | _], Minga.LSP.SyncServer.clients_for_buffer(buffer)) and
       buffer_value(buffer, &Minga.Buffer.version/1) == version and
       (is_nil(cursor) or buffer_value(buffer, &Minga.Buffer.cursor/1) == cursor)
+  end
+
+  @spec navigation_current?(
+          EditorState.t(),
+          DocumentContext.t(),
+          MingaEditor.State.Tab.id() | nil,
+          {non_neg_integer(), non_neg_integer()}
+        ) :: boolean()
+  defp navigation_current?(
+         state,
+         %DocumentContext{client: client, buffer: buffer} = context,
+         tab_id,
+         cursor
+       ) do
+    active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
+
+    operation_response_current?(tab_id, active_tab) and
+      state.workspace.buffers.active == buffer and
+      match?([^client | _], SyncServer.clients_for_buffer(buffer)) and
+      case buffer_value(buffer, &Buffer.cursor_context/1) do
+        %CursorContext{} = current ->
+          CursorContext.identity(current) == DocumentContext.identity(context) and
+            CursorContext.position(current) == cursor
+
+        :stale ->
+          false
+      end
   end
 
   @spec workspace_response_current?(

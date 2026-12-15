@@ -42,30 +42,24 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.format_for_buffer(pending, second.buffer) == nil
   end
 
-  test "current-origin response stores identity and is taken once" do
+  test "a navigation reply can claim its admitted origin only once" do
     ref = make_ref()
-    client = spawn_process()
-    buffer = spawn_process()
+    context = document_context(spawn_process(), spawn_process())
 
     assert {:ok, pending} =
-             PendingRequests.track_response(
+             PendingRequests.track_navigation(
                PendingRequests.new(),
                ref,
-               {:definition, :utf16},
-               client,
-               buffer,
-               7,
+               :definition,
+               context,
                nil,
                {3, 4}
              )
 
-    assert PendingRequests.fetch(pending, ref) ==
-             {:ok, {:response, {:definition, :utf16}, client, buffer, 7, nil, {3, 4}}}
-
-    assert {:ok, {:response, {:definition, :utf16}, ^client, ^buffer, 7, nil, {3, 4}}, pending} =
+    assert {:ok, {:navigation, :definition, ^context, nil, {3, 4}}, pending} =
              PendingRequests.take(pending, ref)
 
-    assert PendingRequests.fetch(pending, ref) == :error
+    assert PendingRequests.take(pending, ref) == :error
   end
 
   test "current-origin response accepts nil cursor for L06 and code lens kinds" do
@@ -357,7 +351,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
       PendingRequests.track_response(
         PendingRequests.new(),
         make_ref(),
-        {:definition, :utf16},
+        :document_highlight,
         client,
         buffer,
         -1,
@@ -370,7 +364,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
       PendingRequests.track_response(
         PendingRequests.new(),
         make_ref(),
-        {:definition, :utf16},
+        :document_highlight,
         client,
         buffer,
         0,
@@ -427,13 +421,11 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.track_inlay_hint(pending, ref, self(), spawn_process(), 0, nil, 0, 1) ==
              {:error, :duplicate_ref}
 
-    assert PendingRequests.track_response(
+    assert PendingRequests.track_navigation(
              pending,
              ref,
-             {:references, 1, :utf16},
-             self(),
-             spawn_process(),
-             0,
+             {:references, 1},
+             document_context(self(), spawn_process()),
              nil,
              {0, 0}
            ) ==
@@ -452,13 +444,11 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     format = operation(spawn_process(), make_ref())
 
     assert {:ok, pending} =
-             PendingRequests.track_response(
+             PendingRequests.track_navigation(
                PendingRequests.new(),
                current_ref,
-               {:references, 1, :utf16},
-               spawn_process(),
-               spawn_process(),
-               0,
+               {:references, 1},
+               context,
                10,
                {0, 0}
              )

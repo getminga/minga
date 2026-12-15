@@ -156,6 +156,46 @@ defmodule Minga.LSP.DocumentSyncTest do
                ]
       end
 
+      test "navigation reaches the wire after edits whose change events are still held", ctx do
+        capture = :"document_sync_capture_#{System.unique_integer([:positive])}"
+        start_supervised!(Events.child_spec(name: capture), id: :capture_events)
+        Events.subscribe(:buffer_changed, capture)
+        doc = open_document(ctx, "initial\n", events_registry: capture)
+
+        for method <- [
+              "textDocument/definition",
+              "textDocument/typeDefinition",
+              "textDocument/implementation",
+              "textDocument/references"
+            ] do
+          :ok = BufferProcess.insert_text(doc.buffer, "edited ")
+          snapshot = BufferProcess.text_snapshot(doc.buffer)
+
+          params = %{
+            "textDocument" => %{"uri" => doc.uri},
+            "position" => %{"line" => 0, "character" => 0}
+          }
+
+          assert {:ok, ref, _context} =
+                   SyncServer.request_document(
+                     doc.buffer,
+                     ctx.client,
+                     TextSnapshot.identity(snapshot),
+                     method,
+                     params,
+                     ctx.sync.name
+                   )
+
+          # The server replies with the text it held when it received this navigation request.
+          assert_receive {:lsp_response, ^ref, {:ok, text}}
+          assert text == snapshot.content
+        end
+
+        release(ctx, receive_changes(doc.buffer, 4))
+        flush(ctx, doc)
+        assert did_change_count(ctx.client, doc.uri) == 4
+      end
+
       test "wire versions only grow across undo, redo, reload and an agent's write", ctx do
         doc = open_document(ctx, "base\n")
         edit_lines(doc.buffer, ["one\n"])
@@ -517,8 +557,7 @@ defmodule Minga.LSP.DocumentSyncTest do
 
   # A document request flushes the buffer's pending changes itself, so the server holds the requested text.
   defp assert_admitted(ctx, doc) do
-    Call.state(doc.buffer)
-    revision = BufferProcess.version(doc.buffer)
+    snapshot = BufferProcess.text_snapshot(doc.buffer)
 
     # Use the mock's document query as the request so the reply captures the text
     # when the request was handled, not at a later transcript barrier.
@@ -528,15 +567,15 @@ defmodule Minga.LSP.DocumentSyncTest do
              SyncServer.request_document(
                doc.buffer,
                ctx.client,
-               revision,
+               TextSnapshot.identity(snapshot),
                "mock/document_text",
                params,
                ctx.sync.name
              )
 
-    expected = BufferProcess.content(doc.buffer)
+    expected = snapshot.content
     assert_receive {:lsp_response, ^ref, {:ok, ^expected}}
-    assert context.buffer_revision == revision
+    assert context.buffer_revision == snapshot.version
     assert Client.context_current?(context)
   end
 

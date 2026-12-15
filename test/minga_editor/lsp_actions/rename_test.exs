@@ -1,9 +1,13 @@
 defmodule MingaEditor.LspActions.RenameTest do
-  use ExUnit.Case, async: true
+  # Registers fake clients in the singleton LSP SyncServer table.
+  use ExUnit.Case, async: false
 
+  alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Command.Parser
   alias Minga.LSP.SyncServer
+  alias Minga.Test.WorkspaceLsp
+  alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.LspActions
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State, as: EditorState
@@ -318,6 +322,102 @@ defmodule MingaEditor.LspActions.RenameTest do
       assert selected.message =~ "could not open buffer"
     end
   end
+
+  describe "rename/2 request admission" do
+    @describetag :tmp_dir
+    @source "é😀old_name\n"
+
+    setup %{tmp_dir: dir} do
+      path = Path.join(dir, "rename.txt")
+      File.write!(path, @source)
+      state = file_state(path, @source)
+      buffer = state.workspace.buffers.active
+      :ok = Buffer.move_to(buffer, {0, 6})
+      :ok = WorkspaceLsp.attach(buffer)
+      %{state: state, buffer: buffer, path: path, uri: SyncServer.path_to_uri(path)}
+    end
+
+    test "renames the captured symbol even when the cursor moves after capture", ctx do
+      :ok = WorkspaceLsp.queue_after_capture(ctx.buffer, [{:move_to, {0, 0}}])
+
+      state = LspActions.rename(ctx.state, "new_name")
+      uri = ctx.uri
+
+      assert_receive {:workspace_lsp_request, "textDocument/rename",
+                      %{
+                        "textDocument" => %{"uri" => ^uri},
+                        "position" => %{"line" => 0, "character" => 3},
+                        "newName" => "new_name"
+                      }, ref}
+
+      assert Buffer.cursor(ctx.buffer) == {0, 0}
+
+      {state, _effects} =
+        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, request_rename_edit(uri)}})
+
+      assert Buffer.content(ctx.buffer) == "é😀new_name\n"
+      assert %{status: :success} = OperationFeedback.selected(state.feedback.operation_feedback)
+    end
+
+    test "ends the UTF-16 position before CRLF but counts a literal CR at EOF", ctx do
+      for {content, character} <- [{"é😀\n", 3}, {"é😀", 4}] do
+        :ok = Buffer.replace_content(ctx.buffer, content)
+        :ok = Buffer.move_to(ctx.buffer, {0, 6})
+        :ok = Buffer.insert_text(ctx.buffer, "\r")
+        assert Buffer.cursor(ctx.buffer) == {0, 7}
+
+        _state = LspActions.rename(ctx.state, "new_name")
+
+        assert_receive {:workspace_lsp_request, "textDocument/rename",
+                        %{"position" => %{"line" => 0, "character" => ^character}}, _ref}
+      end
+    end
+
+    test "does not send a rename after an edit and undo reuse the captured version", ctx do
+      {path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
+      :ok = WorkspaceLsp.restore_after_capture(ctx.buffer, {0, 6})
+
+      state = LspActions.rename(ctx.state, "new_name")
+
+      assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(ctx.buffer)
+      assert restored_sequence > sequence
+      refute_received {:workspace_lsp_request, "textDocument/rename", _, _}
+
+      assert %{
+               status: :error,
+               message: "Rename request rejected because the document changed"
+             } = OperationFeedback.selected(state.feedback.operation_feedback)
+
+      assert Buffer.content(ctx.buffer) == @source
+      assert File.read!(ctx.path) == @source
+    end
+
+    test "ignores a held rename reply after the admitted version is reused", ctx do
+      state = LspActions.rename(ctx.state, "new_name")
+      assert_receive {:workspace_lsp_request, "textDocument/rename", _params, ref}
+      {path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
+
+      :ok = Buffer.insert_text(ctx.buffer, "x")
+      :ok = Buffer.undo(ctx.buffer)
+      assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(ctx.buffer)
+      assert restored_sequence > sequence
+
+      {state, _effects} =
+        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, request_rename_edit(ctx.uri)}})
+
+      assert %{
+               status: :stale,
+               message: "Rename response ignored after source document changed"
+             } = OperationFeedback.selected(state.feedback.operation_feedback)
+
+      assert Buffer.content(ctx.buffer) == @source
+      assert File.read!(ctx.path) == @source
+    end
+  end
+
+  @spec request_rename_edit(String.t()) :: map()
+  defp request_rename_edit(uri),
+    do: %{"changes" => %{uri => [text_edit(0, 3, 0, 11, "new_name")]}}
 
   describe "rename command parser" do
     test "parses and trims rename commands" do

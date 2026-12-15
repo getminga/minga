@@ -1,9 +1,12 @@
 defmodule MingaEditor.MouseTargetingTest do
   @moduledoc "Production mouse dispatch tests for buffer targets in inactive split panes."
 
+  # Uses the singleton LSP SyncServer registry for the clicked buffer's language server.
   use ExUnit.Case, async: false
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.LSP.DocumentContext
+  alias Minga.LSP.SyncServer
   alias Minga.Test.Call
   alias MingaEditor.Commands.Helpers
   alias MingaEditor.Extension.Sidebar
@@ -61,7 +64,7 @@ defmodule MingaEditor.MouseTargetingTest do
 
   test "Cmd-click requests a definition once from the bottom split while the top split stays unchanged" do
     {state, top, bottom} = split_state(:horizontal, 1)
-    {state, top_path, bottom_path} = attach_file_paths(state, top, bottom)
+    {state, _top_path, bottom_path} = attach_file_paths(state, top, bottom)
     client = start_fake_lsp_client()
     register_lsp_client(bottom, client)
     top_cursor = BufferProcess.cursor(top)
@@ -75,8 +78,7 @@ defmodule MingaEditor.MouseTargetingTest do
     assert BufferProcess.content(top) == left_content()
     assert BufferProcess.content(bottom) == right_content()
 
-    bottom_uri = Minga.LSP.SyncServer.path_to_uri(bottom_path)
-    top_uri = Minga.LSP.SyncServer.path_to_uri(top_path)
+    bottom_uri = SyncServer.path_to_uri(bottom_path)
 
     assert_receive {:lsp_request, "textDocument/definition",
                     %{
@@ -84,16 +86,12 @@ defmodule MingaEditor.MouseTargetingTest do
                       "position" => %{"line" => 2, "character" => 4}
                     }}
 
-    refute_receive {:lsp_request, "textDocument/definition",
-                    %{"textDocument" => %{"uri" => ^top_uri}}},
-                   50
-
-    refute_receive {:lsp_request, "textDocument/definition", _params}, 50
+    refute_received {:lsp_request, "textDocument/definition", _params}
   end
 
   test "Ctrl-click in the TUI requests a definition from the top split while the bottom split stays unchanged" do
     {state, top, bottom} = split_state(:horizontal, 2)
-    {state, top_path, bottom_path} = attach_file_paths(state, top, bottom)
+    {state, top_path, _bottom_path} = attach_file_paths(state, top, bottom)
     client = start_fake_lsp_client()
     register_lsp_client(top, client)
     bottom_cursor = BufferProcess.cursor(bottom)
@@ -107,8 +105,7 @@ defmodule MingaEditor.MouseTargetingTest do
     assert BufferProcess.content(top) == left_content()
     assert BufferProcess.content(bottom) == right_content()
 
-    top_uri = Minga.LSP.SyncServer.path_to_uri(top_path)
-    bottom_uri = Minga.LSP.SyncServer.path_to_uri(bottom_path)
+    top_uri = SyncServer.path_to_uri(top_path)
 
     assert_receive {:lsp_request, "textDocument/definition",
                     %{
@@ -116,11 +113,7 @@ defmodule MingaEditor.MouseTargetingTest do
                       "position" => %{"line" => 2, "character" => 3}
                     }}
 
-    refute_receive {:lsp_request, "textDocument/definition",
-                    %{"textDocument" => %{"uri" => ^bottom_uri}}},
-                   50
-
-    refute_receive {:lsp_request, "textDocument/definition", _params}, 50
+    refute_received {:lsp_request, "textDocument/definition", _params}
   end
 
   test "a miss does not focus, paste, or move either split cursor" do
@@ -171,7 +164,7 @@ defmodule MingaEditor.MouseTargetingTest do
     assert_receive {:DOWN, ^monitor, :process, ^target, :target_unavailable}
     assert BufferProcess.content(left) == left_content()
     assert BufferProcess.content(right) == right_content()
-    refute_receive {:lsp_request, "textDocument/definition", _params}, 50
+    refute_received {:lsp_request, "textDocument/definition", _params}
   end
 
   defp split_state(direction, active_id) do
@@ -276,8 +269,21 @@ defmodule MingaEditor.MouseTargetingTest do
         GenServer.reply(from, {:ok, :utf16})
         fake_lsp_client_loop(parent)
 
-      {:"$gen_cast", {:async_request, method, params, _caller, _ref}} ->
+      {:"$gen_call", from,
+       {:request_document, uri, buffer, snapshot, method, params, _caller, ref}} ->
+        context = %DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: 1,
+          encoding: :utf16
+        }
+
         send(parent, {:lsp_request, method, params})
+        GenServer.reply(from, {:ok, ref, context})
         fake_lsp_client_loop(parent)
 
       _other ->
@@ -372,7 +378,7 @@ defmodule MingaEditor.MouseTargetingTest do
 
   # Registers fake clients in the shared SyncServer registry and removes only this buffer's entry.
   defp attach_clients(buffer, clients) do
-    Minga.LSP.SyncServer.put_clients(buffer, clients)
-    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
+    SyncServer.put_clients(buffer, clients)
+    on_exit(fn -> SyncServer.remove_buffer(buffer) end)
   end
 end
