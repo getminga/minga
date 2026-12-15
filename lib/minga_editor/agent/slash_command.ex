@@ -38,6 +38,9 @@ defmodule MingaEditor.Agent.SlashCommand do
   alias MingaEditor.Agent.SlashCommand.Command
   alias MingaEditor.Agent.SlashCommand.Registry, as: SlashCommandRegistry
 
+  @typedoc "Active external agent provider id and sub-model id, when any."
+  @type active_provider :: {String.t() | nil, String.t() | nil}
+
   @typedoc "A registered slash command."
   @type command :: Command.t()
 
@@ -300,7 +303,13 @@ defmodule MingaEditor.Agent.SlashCommand do
             :unavailable -> []
           end
 
-        model_completion_candidates(input, entries, session, remembered_levels(state))
+        model_completion_candidates(
+          input,
+          entries,
+          session,
+          remembered_levels(state),
+          active_provider(state)
+        )
 
       _no_session ->
         []
@@ -352,16 +361,45 @@ defmodule MingaEditor.Agent.SlashCommand do
   @doc "Reads remembered thinking-level overrides and the current conversation's level."
   @spec remembered_levels(state() | nil) :: ModelChoices.remembered()
   def remembered_levels(state) do
-    {overrides, default} = MingaAgent.Config.remembered_thinking_levels()
-
-    in_use =
-      case state do
-        %{workspace: %{agent_ui: %{panel: %{thinking_level: level}}}} -> level
-        _other -> nil
-      end
-
-    %{overrides: overrides, default: default, in_use: in_use}
+    {overrides, default} = remembered_thinking_levels(state)
+    %{overrides: overrides, default: default, in_use: level_in_use(state)}
   end
+
+  @spec remembered_thinking_levels(state() | nil) ::
+          {%{String.t() => String.t()}, String.t() | nil}
+  defp remembered_thinking_levels(%{interaction: %{options_server: nil}}),
+    do: MingaAgent.Config.remembered_thinking_levels()
+
+  defp remembered_thinking_levels(%{interaction: %{options_server: options_server}}),
+    do: MingaAgent.Config.remembered_thinking_levels(options_server)
+
+  defp remembered_thinking_levels(_state),
+    do: MingaAgent.Config.remembered_thinking_levels()
+
+  @doc "Returns the active extension provider and sub-model identity for completion tagging."
+  @spec active_provider(state() | nil) :: active_provider()
+  def active_provider(%{
+        workspace: %{
+          agent_ui: %{
+            connection: %{provider_id: provider_id, provider_model_name: model_name}
+          }
+        }
+      }) do
+    {provider_id, model_name}
+  end
+
+  def active_provider(_state), do: {nil, nil}
+
+  @spec level_in_use(state() | nil) :: String.t() | nil
+  defp level_in_use(%{workspace: %{agent_ui: %UIState{} = ui}}) do
+    case UIState.queued_model_selection(ui) do
+      %ModelSelection{policy: %{reasoning: %{effort: effort}}} -> effort
+      _no_queued -> ui.panel.thinking_level
+    end
+  end
+
+  defp level_in_use(%{workspace: %{agent_ui: %{panel: %{thinking_level: level}}}}), do: level
+  defp level_in_use(_state), do: nil
 
   @spec model_argument_prefix(String.t()) :: String.t()
   defp model_argument_prefix(input) do
@@ -379,6 +417,7 @@ defmodule MingaEditor.Agent.SlashCommand do
     entries
     |> filter_model_entries(prefix)
     |> Enum.map(&model_completion_candidate(&1, prefix, remembered))
+    |> gather_by_group()
   end
 
   @doc """
@@ -389,7 +428,7 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec model_completion_candidates(String.t(), [model_entry()], pid()) ::
           [completion_candidate()]
   def model_completion_candidates(input, entries, session) do
-    model_completion_candidates(input, entries, session, remembered_levels(nil))
+    model_completion_candidates(input, entries, session, remembered_levels(nil), {nil, nil})
   end
 
   @doc "Filters prepared model candidates using `ModelChoices` and the caller's remembered thinking levels."
@@ -400,6 +439,18 @@ defmodule MingaEditor.Agent.SlashCommand do
           ModelChoices.remembered()
         ) :: [completion_candidate()]
   def model_completion_candidates(input, entries, session, %{} = remembered) do
+    model_completion_candidates(input, entries, session, remembered, {nil, nil})
+  end
+
+  @doc "Filters prepared model candidates using `ModelChoices`, remembered thinking levels, and active provider identity."
+  @spec model_completion_candidates(
+          String.t(),
+          [model_entry()],
+          pid(),
+          ModelChoices.remembered(),
+          active_provider()
+        ) :: [completion_candidate()]
+  def model_completion_candidates(input, entries, session, %{} = remembered, active_provider) do
     prefix = model_argument_prefix(input)
     selections = Enum.map(entries, fn {_id, entry} -> to_model_selection(entry) end)
 
@@ -407,12 +458,13 @@ defmodule MingaEditor.Agent.SlashCommand do
       entries
       |> filter_model_entries(prefix)
       |> Enum.map(&model_completion_candidate(&1, prefix, remembered))
+      |> gather_by_group()
 
     provider_rows =
       session
       |> ProviderChoices.list()
       |> filter_provider_choices(prefix)
-      |> Enum.map(&provider_completion_candidate(&1, selections, prefix))
+      |> Enum.map(&provider_completion_candidate(&1, selections, prefix, active_provider))
 
     model_rows ++ provider_rows
   end
@@ -504,20 +556,29 @@ defmodule MingaEditor.Agent.SlashCommand do
   @spec provider_completion_candidate(
           ProviderChoices.Choice.t(),
           [ModelSelection.t()],
-          String.t()
+          String.t(),
+          active_provider()
         ) :: completion_candidate()
-  defp provider_completion_candidate(%ProviderChoices.Choice{} = choice, selections, prefix) do
+  defp provider_completion_candidate(
+         %ProviderChoices.Choice{} = choice,
+         selections,
+         prefix,
+         {active_provider_id, active_model_id}
+       ) do
     label =
       case choice.model_id do
         nil -> "#{choice.label} · agent provider"
         _model -> "#{choice.label} · #{choice.provider_name}"
       end
 
+    active? = ProviderChoices.active?(choice, active_provider_id, active_model_id)
+
     %{
       label: label,
       insert: "model #{ProviderChoices.completion_argument(choice, selections)}",
       description: provider_completion_description(choice),
       group: "Agent providers",
+      tag: if(active?, do: "current", else: ""),
       matches: substring_matches(label, prefix)
     }
   end
@@ -553,12 +614,42 @@ defmodule MingaEditor.Agent.SlashCommand do
     }
   end
 
-  @spec model_thinking_tag(ModelChoices.choice()) :: String.t()
-  defp model_thinking_tag(%ModelChoices{level: nil}), do: ""
+  # Keeps rows under each provider heading contiguous in first-seen order, matching the model pill.
+  @spec gather_by_group([completion_candidate()]) :: [completion_candidate()]
+  defp gather_by_group(candidates) do
+    {order, runs} =
+      Enum.reduce(candidates, {[], %{}}, fn item, {order, runs} ->
+        group = Map.get(item, :group, "")
 
-  defp model_thinking_tag(%ModelChoices{level: level} = choice) do
-    label = ModelChoices.level_label(level)
-    if ModelChoices.choose_level?(choice), do: "#{label} ›", else: label
+        case runs do
+          %{^group => run} -> {order, %{runs | group => [item | run]}}
+          %{} -> {[group | order], Map.put(runs, group, [item])}
+        end
+      end)
+
+    order
+    |> Enum.reverse()
+    |> Enum.flat_map(&Enum.reverse(Map.fetch!(runs, &1)))
+  end
+
+  @spec model_thinking_tag(ModelChoices.choice()) :: String.t()
+  defp model_thinking_tag(%ModelChoices{} = choice) do
+    thinking =
+      case choice.level do
+        nil ->
+          nil
+
+        level ->
+          label = ModelChoices.level_label(level)
+          if ModelChoices.choose_level?(choice), do: "#{label} ›", else: label
+      end
+
+    case {choice.current?, thinking} do
+      {true, nil} -> "current"
+      {true, level_tag} -> "current · #{level_tag}"
+      {false, nil} -> ""
+      {false, level_tag} -> level_tag
+    end
   end
 
   @spec model_context(integer() | nil) :: String.t()

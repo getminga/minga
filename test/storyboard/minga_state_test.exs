@@ -89,6 +89,50 @@ defmodule Minga.Storyboard.MingaStateTest do
     Session.stop(session)
   end
 
+  test "/model in the composer groups models by provider and drills into thinking levels" do
+    entry = Registry.fetch!("minga.conversation.model_completion")
+    session = Registry.drive(entry)
+    model = Session.model(session)
+    assert Registry.classify(model) == entry.id
+
+    for check <- entry.checks do
+      result = Check.run(check, model)
+      assert result == :ok, "#{check.name}: #{inspect(result)}"
+    end
+
+    levels_model = session |> Session.press("→") |> Session.model()
+    assert Registry.classify(levels_model) == "minga.conversation.model_levels"
+
+    for check <- Registry.fetch!("minga.conversation.model_levels").checks do
+      result = Check.run(check, levels_model)
+      assert result == :ok, "#{check.name}: #{inspect(result)}"
+    end
+
+    back_model = session |> Session.press("←") |> Session.model()
+    assert Registry.classify(back_model) == entry.id
+
+    closed = session |> Session.press("esc") |> Session.model()
+    assert closed.ui.agent_chat.prompt_completion == nil
+
+    Session.stop(session)
+
+    alias Minga.Test.Storyboard.Explorer
+
+    levels_entry = Registry.fetch!("minga.conversation.model_levels")
+
+    assert %{to: "minga.conversation.model_levels", way_out: :ok} =
+             Explorer.edge(entry, {"→", nil})
+
+    assert %{to: "minga.conversation", way_out: :ok} = Explorer.edge(entry, {"↩", nil})
+    assert %{to: "minga.conversation", way_out: :ok} = Explorer.edge(entry, {"esc", nil})
+
+    assert %{to: "minga.conversation.model_completion", way_out: :ok} =
+             Explorer.edge(levels_entry, {"←", nil})
+
+    assert %{to: "minga.conversation", way_out: :ok} = Explorer.edge(levels_entry, {"↩", nil})
+    assert %{to: "minga.conversation", way_out: :ok} = Explorer.edge(levels_entry, {"esc", nil})
+  end
+
   test "Reject all names the task and choices through both reach paths" do
     entry = Registry.fetch!("minga.reject_all.confirm")
     keyboard = Registry.drive(entry)

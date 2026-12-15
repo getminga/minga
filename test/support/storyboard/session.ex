@@ -744,6 +744,7 @@ defmodule Minga.Test.Storyboard.Session do
           tasks_approval?: boolean(),
           questions: [map()],
           thinking_change: String.t() | nil,
+          native_models?: boolean(),
           open?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
         ]
@@ -771,6 +772,9 @@ defmodule Minga.Test.Storyboard.Session do
       is_binary(conversation[:thinking_change]) ->
         held_native_editor_opts()
 
+      conversation[:native_models?] ->
+        native_models_editor_opts()
+
       true ->
         {manager, children} = isolated_session_manager([])
 
@@ -792,6 +796,109 @@ defmodule Minga.Test.Storyboard.Session do
   # A real Native session whose model request is held until the fixture stops.
   @spec held_native_editor_opts() :: {keyword(), [term()]}
   defp held_native_editor_opts, do: new_task_editor_opts()
+
+  @spec native_models_editor_opts() :: {keyword(), [term()]}
+  defp native_models_editor_opts do
+    suffix = System.unique_integer([:positive])
+    registry_id = make_ref()
+    registry = :"storyboard_model_routes_#{suffix}"
+
+    ExUnit.Callbacks.start_supervised!(
+      Supervisor.child_spec({MingaAgent.InferenceRouteRegistry, name: registry}, id: registry_id)
+    )
+
+    {opts, children} =
+      native_fixture(
+        model_resolver_opts: [
+          backend_spec: MingaAgent.ProviderPacks.Native.spec(),
+          inference_routes: registry,
+          credential_snapshot:
+            MingaAgent.Credentials.Snapshot.new(%{"anthropic" => :env, "openai" => :env}, nil),
+          models: storyboard_native_models(),
+          providers: [
+            %{id: :anthropic, runtime: %{"base_url" => "https://anthropic.example/v1"}},
+            %{id: :openai, runtime: %{"base_url" => "https://api.openai.example/v1"}}
+          ],
+          apple_availability_fn: fn -> {:error, :unsupported} end
+        ],
+        credential_opts: [
+          env: %{
+            "ANTHROPIC_API_KEY" => "fixture-anthropic-key",
+            "OPENAI_API_KEY" => "fixture-openai-key"
+          }
+        ],
+        config: %MingaAgent.Config{tool_approval: :none},
+        skip_api_key_env: true,
+        max_retries: 0,
+        llm_client: &hold_task_response/3
+      )
+
+    {opts, [registry_id | children]}
+  end
+
+  @spec storyboard_native_models() :: [map()]
+  defp storyboard_native_models do
+    levels = ["off", "low", "medium", "high"]
+
+    [
+      storyboard_model(:anthropic, "claude-sonnet-4-5", "Claude Sonnet 4.5", 200_000, levels),
+      storyboard_model(:anthropic, "claude-opus-4", "Claude Opus 4", 200_000, levels),
+      storyboard_model(:openai, "gpt-4o", "GPT-4o", 128_000, levels),
+      storyboard_model(:openai, "gpt-4o-mini", "GPT-4o mini", 128_000, [])
+    ]
+  end
+
+  @spec storyboard_model(:anthropic | :openai, String.t(), String.t(), pos_integer(), [String.t()]) ::
+          map()
+  defp storyboard_model(provider, model_id, name, context, reasoning_options) do
+    text_exec =
+      case provider do
+        :anthropic ->
+          %{
+            supported: true,
+            family: "anthropic_messages",
+            wire_protocol: "anthropic_messages",
+            transport: "http",
+            provider_model_id: model_id,
+            base_url: "https://anthropic.example/v1",
+            path: "/v1/messages"
+          }
+
+        :openai ->
+          %{
+            supported: true,
+            family: "openai_chat_compatible",
+            wire_protocol: "openai_chat",
+            transport: "http",
+            provider_model_id: model_id,
+            base_url: "https://api.openai.example/v1",
+            path: "/chat/completions"
+          }
+      end
+
+    extra =
+      case reasoning_options do
+        [] -> %{}
+        options -> %{"reasoning_options" => options}
+      end
+
+    %{
+      id: "#{provider}/#{model_id}",
+      provider: provider,
+      name: name,
+      provider_model_id: model_id,
+      aliases: [],
+      deprecated: false,
+      retired: false,
+      catalog_only: false,
+      modalities: %{"input" => ["text"], "output" => ["text", "image"]},
+      capabilities: %{"tools" => %{"enabled" => true}, "streaming" => %{"text" => true}},
+      limits: %{"context" => context, "input" => nil, "output" => 8_192},
+      execution: %{text: text_exec},
+      extra: extra,
+      cost: %{}
+    }
+  end
 
   @spec new_task_editor_opts() :: {keyword(), [term()]}
   defp new_task_editor_opts do
@@ -911,6 +1018,7 @@ defmodule Minga.Test.Storyboard.Session do
         tasks_approval?: false,
         questions: nil,
         thinking_change: nil,
+        native_models?: false,
         open?: false,
         review_edits: nil
       )
@@ -931,6 +1039,10 @@ defmodule Minga.Test.Storyboard.Session do
     await_highlights!(ctx, parser)
     EditorCase.send_keys_sync(ctx, "<SPC>av")
     session = await_conversation_session!(ctx)
+
+    if conversation[:native_models?] do
+      set_storyboard_native_model!(ctx, session)
+    end
 
     if is_boolean(conversation[:images?]),
       do: set_image_input!(ctx, session, conversation[:images?])
@@ -1002,6 +1114,25 @@ defmodule Minga.Test.Storyboard.Session do
 
   defp seed_conversation_draft(ctx, draft, false) do
     EditorCase.send_keys_sync(ctx, draft)
+    :ok
+  end
+
+  @spec set_storyboard_native_model!(EditorCase.editor_ctx(), pid()) :: :ok
+  defp set_storyboard_native_model!(ctx, session) do
+    :ok = MingaAgent.Session.set_model(session, "anthropic:claude-sonnet-4-5", Call.timeout())
+    :ok = MingaAgent.Session.set_thinking_level(session, "low")
+
+    EditorCase.wait_until(
+      ctx,
+      fn state ->
+        ui = state.workspace.agent_ui
+
+        match?(%{route: %{model_id: "claude-sonnet-4-5"}}, UIState.model_selection(ui)) and
+          ui.panel.thinking_level == "low"
+      end,
+      message: "expected the storyboard conversation to switch to anthropic:claude-sonnet-4-5"
+    )
+
     :ok
   end
 
@@ -3121,8 +3252,6 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec start_options(keyword()) :: {keyword(), [term()]}
-  defp start_options([]), do: {[], []}
-
   defp start_options(values) do
     # A scenario's edits must still be unsaved when it is captured. The default one-second autosave would save them
     # on a slow machine before the capture, so the tab drops its [+] and themes draw different grids.
@@ -3141,7 +3270,8 @@ defmodule Minga.Test.Storyboard.Session do
       {:ok, _configured} = Minga.Config.Options.set(options, key, value)
     end)
 
-    {[events_registry: events, options_server: options], [options_id, events]}
+    # Keep `events` under ExUnit supervision until test exit because `Registry.register/3` links subscribed test processes.
+    {[events_registry: events, options_server: options], [options_id]}
   end
 
   # A review creation writes a new file to disk, so it must not use the fixed render root a later theme or another

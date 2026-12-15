@@ -10991,6 +10991,7 @@ defmodule MingaAgent.Session do
   defp switch_to_native_model(state, selection) do
     case ProviderRegistry.lookup(state.provider_registry, "native") do
       {:ok, %ProviderRegistry.Entry{spec: spec}} ->
+        selection = with_switch_thinking_level(state, selection)
         previous_provider = state.provider
 
         native_opts =
@@ -11416,9 +11417,9 @@ defmodule MingaAgent.Session do
 
     # The level in use is the one the next request would use, so a queued pick carries over.
     current =
-      case state.queued_model_selection || state.model_selection do
+      case state.queued_model_selection do
         %ModelSelection{policy: %{reasoning: %{effort: effort}}} -> effort
-        nil -> nil
+        nil -> current_thinking_level(state)
       end
 
     level =

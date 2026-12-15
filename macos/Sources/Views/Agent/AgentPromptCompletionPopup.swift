@@ -56,8 +56,9 @@ struct AgentPromptCompletionPopup: View {
             HStack(spacing: ConversationMetrics.completionColumnGap) {
                 name(candidate)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     .frame(minWidth: ConversationMetrics.completionNameColumnWidth, alignment: .leading)
-                    .layoutPriority(2)
+                    .layoutPriority(1)
 
                 if !candidate.detail.isEmpty {
                     Text(candidate.detail)
@@ -70,12 +71,9 @@ struct AgentPromptCompletionPopup: View {
                 Spacer(minLength: Spacing.lg)
 
                 if !candidate.tag.isEmpty {
-                    Text(candidate.tag)
-                        .font(Typography.font(.body))
-                        .foregroundStyle(theme.popupMutedFg)
-                        .lineLimit(1)
+                    tagView(candidate.tag, selected: selected)
                         .fixedSize()
-                        .layoutPriority(1)
+                        .layoutPriority(2)
                 }
             }
             .padding(.horizontal, Spacing.lg)
@@ -86,6 +84,42 @@ struct AgentPromptCompletionPopup: View {
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel(candidate))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private func tagView(_ tag: String, selected: Bool) -> some View {
+        let secondaryColor = selected ? theme.popupFg.opacity(0.85) : theme.popupMutedFg
+
+        if tag == "current" {
+            currentBadge()
+        } else if tag.hasPrefix("current · ") {
+            let level = String(tag.dropFirst("current · ".count))
+            HStack(spacing: Spacing.sm) {
+                currentBadge()
+                Text(level)
+                    .font(Typography.font(.body))
+                    .foregroundStyle(secondaryColor)
+                    .lineLimit(1)
+            }
+        } else {
+            Text(tag)
+                .font(Typography.font(.body))
+                .foregroundStyle(secondaryColor)
+                .lineLimit(1)
+        }
+    }
+
+    private func currentBadge() -> some View {
+        Text("current")
+            .font(Typography.font(.small, weight: .medium))
+            .foregroundStyle(theme.accent)
+            .lineLimit(1)
+            .padding(.horizontal, Spacing.sm)
+            .padding(.vertical, Spacing.hairline)
+            .background(
+                RoundedRectangle(cornerRadius: Radius.sm)
+                    .fill(theme.accent.opacity(0.14))
+            )
     }
 
     /// The heading drawn above row `index`: its group, when it starts a group or is the first row shown.

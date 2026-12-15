@@ -404,6 +404,108 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).policy.reasoning.effort == "low"
   end
 
+  test "switching from an external provider to a native model applies and remembers the chosen or remembered thinking level",
+       context do
+    events = Module.concat(__MODULE__, "SwitchRegistryEvents#{context.suffix}")
+    registry = Module.concat(__MODULE__, "SwitchRegistry#{context.suffix}")
+
+    start_supervised!({Registry, keys: :duplicate, name: events},
+      id: {:ext_events, context.suffix}
+    )
+
+    start_supervised!({MingaAgent.ProviderRegistry, name: registry, events: events})
+    :ok = MingaAgent.ProviderPacks.Native.register(registry)
+
+    {:ok, reporter} =
+      MingaAgent.ProviderRegistry.register_with_reporter(registry,
+        id: "levels_ext",
+        source: :config,
+        module: MingaAgent.Test.LevelProvider,
+        display_name: "Levels"
+      )
+
+    :ok = MingaAgent.ProviderRegistry.report_status(registry, reporter, {:ready, "signed in"})
+
+    :ok =
+      MingaAgent.ProviderRegistry.report_models(registry, reporter, [
+        %{
+          id: "carbon",
+          name: "Gemini 4 Carbon",
+          thinking_levels: ["low", "medium", "high"],
+          default_thinking_level: "medium"
+        }
+      ])
+
+    writer =
+      start_supervised!(
+        {Minga.Config.Writer, name: nil, path: Path.join(context.dir, "gui_settings.exs")}
+      )
+
+    session =
+      start_session(context,
+        tool_call?: false,
+        session_opts: [
+          provider_registry: registry,
+          events_registry: events,
+          model_defaults: {context.options_name, writer}
+        ]
+      )
+
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    target = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_and_level_for_target(
+               session,
+               target,
+               "openai:other-model",
+               "low",
+               Call.timeout()
+             )
+
+    assert Call.state(session).provider.id == "native"
+    assert Session.model_selection(session).route.model_id == "other-model"
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+
+    assert %{"openai/other-model" => "low"} =
+             Options.get(context.options_name, :agent_thinking_level_model_overrides)
+
+    assert Options.get(context.options_name, :agent_thinking_level) == "low"
+
+    # Switching from the extension provider without an explicit level also respects remembered overrides.
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    assert :ok = Session.set_thinking_level(session, "high")
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, "medium")
+
+    ext_target = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_for_target(
+               session,
+               ext_target,
+               "openai:other-model",
+               Call.timeout()
+             )
+
+    assert Session.model_selection(session).policy.reasoning.effort == "low"
+
+    # When no override or default is set, switching to a native model carries the extension's level in use.
+    assert :ok = Session.set_provider(session, "levels_ext", model: "carbon")
+    assert :ok = Session.set_thinking_level(session, "high")
+    assert {:ok, _} = Options.set(context.options_name, :agent_thinking_level, nil)
+    ext_target2 = Session.editor_snapshot(session).connection.target
+
+    assert :ok =
+             Session.set_model_for_target(
+               session,
+               ext_target2,
+               "openai:gpt-6.1-sol",
+               Call.timeout()
+             )
+
+    assert Session.model_selection(session).policy.reasoning.effort == "high"
+  end
+
   test "a model without usable credentials is refused and the current model stays", context do
     session = start_session(context, tool_call?: false)
     before = Session.model_selection(session)
