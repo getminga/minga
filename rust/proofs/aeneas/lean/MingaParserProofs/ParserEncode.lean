@@ -44,26 +44,31 @@ def highlightLineSpansTailLen : List (alloc.vec.Vec types.LineSpanRecord) → Na
   | [] => 0
   | line :: xs => 4 + 19 * line.length + highlightLineSpansTailLen xs
 
+set_option linter.unreachableTactic false in
 /-- Exact number of payload bytes (after the 1-byte opcode) for any `ParserEvent`. -/
 @[simp]
-def eventBodyLen : types.ParserEvent → Nat
-  | .LogMessage ev => 3 + ev.msg.length
-  | .HighlightLineSpans ev => 12 + highlightLineSpansTailLen ev.lines.val
-  | .HighlightNames ev => 6 + highlightNamesTailLen ev.names.val
-  | .GrammarLoaded ev => 3 + ev.name.length
-  | .LanguageAtResponse ev => 6 + ev.name.length
-  | .InjectionRanges ev => 8 + injectionRangesTailLen ev.ranges.val
-  | .FoldRanges ev => 12 + 8 * ev.ranges.length
-  | .IndentResult _ => 12
-  | .TextobjectResult ev => if ev.range.isSome then 21 else 5
-  | .TextobjectTargetResult ev => if ev.position.isSome then 13 else 5
-  | .ConcealSpans ev => 12 + concealSpansTailLen ev.spans.val
-  | .RequestReparse _ => 4
-  | .MatchItemResult ev => if ev.position.isSome then 13 else 5
-  | .NodeInfo ev => match ev.info with | none => 5 | some info => 23 + info.type_name.length
-  | .DocumentSymbolsResult ev => 8 + documentSymbolsTailLen ev.symbols.val
-  | .ParseComplete _ => 8
-  | .BudgetExceeded _ => 9
+def eventBodyLen (event : types.ParserEvent) : Nat := by
+  cases event
+  case LogMessage ev => exact 3 + ev.msg.length
+  case HighlightLineSpans ev => exact 12 + highlightLineSpansTailLen ev.lines.val
+  case HighlightNames ev => exact 6 + highlightNamesTailLen ev.names.val
+  case GrammarLoaded ev => exact 3 + ev.name.length
+  case LanguageAtResponse ev => exact 6 + ev.name.length
+  case InjectionRanges ev => exact 8 + injectionRangesTailLen ev.ranges.val
+  case FoldRanges ev => exact 12 + 8 * ev.ranges.length
+  case IndentResult => exact 12
+  case TextobjectResult ev => exact if ev.range.isSome then 21 else 5
+  case TextobjectTargetResult ev => exact if ev.position.isSome then 13 else 5
+  case ConcealSpans ev => exact 12 + concealSpansTailLen ev.spans.val
+  case RequestReparse => exact 4
+  case MatchItemResult ev => exact if ev.position.isSome then 13 else 5
+  case NodeInfo ev => exact match ev.info with | none => 5 | some info => 23 + info.type_name.length
+  case DocumentSymbolsResult ev => exact 8 + documentSymbolsTailLen ev.symbols.val
+  case ParseComplete => exact 8
+  case BudgetExceeded => exact 9
+  -- No catch-all: any other constructor still has no length formula.
+  all_goals case AncestorChainResult ev =>
+    exact match ev.ranges with | none => 4 | some ranges => 8 + 16 * ranges.length
 
 /-! ## Checked arithmetic helpers and `encoded_*_len` -/
 
@@ -296,6 +301,29 @@ theorem encode.encoded_highlight_line_spans_len.spec (ev : types.HighlightLineSp
   cases r <;> simp_all
   omega
 
+/-! The Rust length dispatch calls `encoded_ancestor_chain_result_len(&AncestorChainResult)`.
+`None` returns 5 including the opcode; `Some` checks the u32 count, multiplies by 16 with
+`checked_mul`, then adds 9 with `checked_add`. The existing packet encoders enforce the frame bound. -/
+set_option linter.unreachableTactic false in
+parser_protocol ancestor_chain {
+
+def ancestorChainCountFits (ev : types.AncestorChainResult) : Prop :=
+  match ev.ranges with | none => True | some ranges => ranges.length ≤ 4294967295
+
+@[step]
+theorem encode.encoded_ancestor_chain_result_len.spec (ev : types.AncestorChainResult) :
+    encode.encoded_ancestor_chain_result_len ev ⦃ r =>
+      match r with
+      | .Ok len => len.val = 1 + eventBodyLen (.AncestorChainResult ev) ∧ ancestorChainCountFits ev
+      | .Err _ => ¬ ancestorChainCountFits ev ∨ Usize.max < 1 + eventBodyLen (.AncestorChainResult ev) ⦄ := by
+  unfold encode.encoded_ancestor_chain_result_len
+  cases hr : ev.ranges <;> simp [hr, ancestorChainCountFits]
+  step*
+  all_goals (try cases r <;> simp_all <;> try omega)
+
+}
+
+set_option linter.unreachableTactic false in
 @[step]
 theorem encode.encoded_event_len.spec (event : types.ParserEvent) :
     encode.encoded_event_len event ⦃ r =>
@@ -303,30 +331,30 @@ theorem encode.encoded_event_len.spec (event : types.ParserEvent) :
       | .Ok len => len.val = 1 + eventBodyLen event
       | .Err _ => True ⦄ := by
   unfold encode.encoded_event_len
-  cases event with
-  | LogMessage ev =>
+  cases event
+  case LogMessage ev =>
     step*
     cases r <;> simp_all
     omega
-  | HighlightLineSpans ev => step*
-  | HighlightNames ev => step*
-  | GrammarLoaded ev =>
+  case HighlightLineSpans ev => step*
+  case HighlightNames ev => step*
+  case GrammarLoaded ev =>
     step*
     cases r <;> simp_all
     omega
-  | LanguageAtResponse ev =>
+  case LanguageAtResponse ev =>
     step*
     cases r <;> simp_all
     omega
-  | InjectionRanges ev => step*
-  | FoldRanges ev => step*
-  | IndentResult ev => simp
-  | TextobjectResult ev => cases hr : ev.range <;> simp [hr]
-  | TextobjectTargetResult ev => cases hp : ev.position <;> simp [hp]
-  | ConcealSpans ev => step*
-  | RequestReparse ev => simp
-  | MatchItemResult ev => cases hp : ev.position <;> simp [hp]
-  | NodeInfo ev =>
+  case InjectionRanges ev => step*
+  case FoldRanges ev => step*
+  case IndentResult ev => simp
+  case TextobjectResult ev => cases hr : ev.range <;> simp [hr]
+  case TextobjectTargetResult ev => cases hp : ev.position <;> simp [hp]
+  case ConcealSpans ev => step*
+  case RequestReparse ev => simp
+  case MatchItemResult ev => cases hp : ev.position <;> simp [hp]
+  case NodeInfo ev =>
     cases hi : ev.info with
     | none => simp [hi]
     | some info =>
@@ -335,9 +363,12 @@ theorem encode.encoded_event_len.spec (event : types.ParserEvent) :
       step*
       cases r <;> simp_all
       omega
-  | DocumentSymbolsResult ev => step*
-  | ParseComplete ev => simp
-  | BudgetExceeded ev => simp
+  case DocumentSymbolsResult ev => step*
+  case ParseComplete ev => simp
+  case BudgetExceeded ev => simp
+  all_goals case AncestorChainResult ev =>
+    step*
+    cases r <;> simp_all
 
 /-! ## Event body encoders -/
 
@@ -782,6 +813,95 @@ theorem encode.encode_highlight_names.spec (out : alloc.vec.Vec U8) (ev : types.
   step*
   all_goals (simp_all; try scalar_tac)
 
+/-! The Rust body dispatch calls `encode_ancestor_chain_result(&mut Vec<u8>, &AncestorChainResult)`.
+It writes the request ID, then for `Some` uses `write_count_u32` and calls
+`encode_ancestor_chain_ranges(&mut Vec<u8>, &[TextRange])`. The helper has one zero-based `while
+index < ranges.len()` loop with direct indexing and four `write_u32` calls in coordinate order. -/
+set_option linter.unreachableTactic false in
+parser_protocol ancestor_chain {
+
+def u32WireBytes (n : U32) : List U8 :=
+  n.bv.toBEBytes.map (@UScalar.mk UScalarTy.U8)
+
+def textRangeWireBytes (range : types.TextRange) : List U8 :=
+  u32WireBytes range.start_row ++ u32WireBytes range.start_col ++
+    u32WireBytes range.end_row ++ u32WireBytes range.end_col
+
+@[step]
+theorem encode.encode_ancestor_chain_ranges_loop.spec (out : alloc.vec.Vec U8)
+    (ranges : Slice types.TextRange) (index : Usize)
+    (hidx : index.val ≤ ranges.length)
+    (h : out.length + 16 * (ranges.length - index.val) ≤ Usize.max) :
+    encode.encode_ancestor_chain_ranges_loop out ranges index ⦃ out' =>
+      out'.length = out.length + 16 * (ranges.length - index.val) ∧
+      out'.val = out.val ++ (ranges.val.drop index.val).flatMap textRangeWireBytes ⦄ := by
+  unfold encode.encode_ancestor_chain_ranges_loop
+  apply loop.spec_decr_nat
+    (fun (p : alloc.vec.Vec U8 × Usize) => ranges.length - p.2.val)
+    (fun p => p.2.val ≤ ranges.length ∧
+      p.1.length + 16 * (ranges.length - p.2.val) = out.length + 16 * (ranges.length - index.val) ∧
+      p.1.val ++ (ranges.val.drop p.2.val).flatMap textRangeWireBytes =
+        out.val ++ (ranges.val.drop index.val).flatMap textRangeWireBytes)
+  · rintro ⟨acc, idx⟩ ⟨hle, hlen, hbytes⟩
+    simp only at hle hlen hbytes
+    unfold encode.encode_ancestor_chain_ranges_loop.body
+    step*
+    · have hdrop := List.drop_eq_getElem_cons (l := ranges.val) (i := idx.val) (by scalar_tac)
+      rw [hdrop] at hbytes
+      simp only [List.flatMap_cons, textRangeWireBytes, u32WireBytes, List.append_assoc] at hbytes
+      refine ⟨by scalar_tac, by scalar_tac, ?_, by scalar_tac⟩
+      simpa only [out4_post, out3_post, out2_post, out1_post, index1_post, range_post,
+        List.append_assoc] using hbytes
+    · have hdrop : ranges.val.drop idx.val = [] := List.drop_of_length_le (by scalar_tac)
+      simp_all <;> omega
+  · exact ⟨hidx, rfl, rfl⟩
+
+@[step]
+theorem encode.encode_ancestor_chain_ranges.spec (out : alloc.vec.Vec U8)
+    (ranges : Slice types.TextRange) (h : out.length + 16 * ranges.length ≤ Usize.max) :
+    encode.encode_ancestor_chain_ranges out ranges ⦃ out' =>
+      out'.length = out.length + 16 * ranges.length ∧
+      out'.val = out.val ++ ranges.val.flatMap textRangeWireBytes ⦄ := by
+  unfold encode.encode_ancestor_chain_ranges
+  step*
+  simp_all
+
+def ancestorChainBodyBytes (ev : types.AncestorChainResult) : List U8 :=
+  u32WireBytes ev.request_id ++
+    match ev.ranges with
+    | none => []
+    | some ranges =>
+        u32WireBytes (UScalar.cast .U32 (alloc.vec.Vec.len ranges)) ++ ranges.val.flatMap textRangeWireBytes
+
+@[simp]
+theorem ancestorChainBodyBytes_length (ev : types.AncestorChainResult) :
+    (ancestorChainBodyBytes ev).length = eventBodyLen (.AncestorChainResult ev) := by
+  have hlen (xs : List types.TextRange) :
+      (xs.flatMap textRangeWireBytes).length = 16 * xs.length := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      simp [ih, textRangeWireBytes, u32WireBytes]
+      omega
+  cases hr : ev.ranges <;> simp [ancestorChainBodyBytes, u32WireBytes, hlen, hr] <;> omega
+
+@[step]
+theorem encode.encode_ancestor_chain_result.spec (out : alloc.vec.Vec U8)
+    (ev : types.AncestorChainResult)
+    (h : out.length + eventBodyLen (.AncestorChainResult ev) ≤ Usize.max) :
+    encode.encode_ancestor_chain_result out ev ⦃ r out' =>
+      match r with
+      | .Ok _ => out'.length = out.length + eventBodyLen (.AncestorChainResult ev) ∧
+          out'.val = out.val ++ ancestorChainBodyBytes ev
+      | .Err _ => ¬ ancestorChainCountFits ev ⦄ := by
+  unfold encode.encode_ancestor_chain_result
+  cases hr : ev.ranges <;> simp [hr, ancestorChainBodyBytes, ancestorChainCountFits] at h ⊢
+  all_goals step*
+  all_goals (simp_all [u32WireBytes, List.append_assoc] <;> omega)
+
+}
+
+set_option linter.unreachableTactic false in
 @[step]
 theorem encode.encode_event_body.spec (out : alloc.vec.Vec U8) (event : types.ParserEvent)
     (h : out.length + eventBodyLen event ≤ Usize.max)
@@ -791,28 +911,34 @@ theorem encode.encode_event_body.spec (out : alloc.vec.Vec U8) (event : types.Pa
       | .Ok _ => out'.length = out.length + eventBodyLen event
       | .Err _ => True ⦄ := by
   unfold encode.encode_event_body
-  cases event with
-  | LogMessage ev =>
+  cases event
+  case LogMessage ev =>
     simp at h ⊢
     step*
     cases r <;> simp_all
     omega
-  | HighlightLineSpans ev => simp at h ⊢; step*
-  | HighlightNames ev => simp at h ⊢; step*
-  | GrammarLoaded ev => simp at h ⊢; step*
-  | LanguageAtResponse ev => simp at h ⊢; step*
-  | InjectionRanges ev => simp at h ⊢; step*
-  | FoldRanges ev => exact False.elim (hnotfold ev rfl)
-  | IndentResult ev => simp at h ⊢; step*
-  | TextobjectResult ev => step*
-  | TextobjectTargetResult ev => step*
-  | ConcealSpans ev => simp at h ⊢; step*
-  | RequestReparse ev => simp at h ⊢; step*
-  | MatchItemResult ev => step*
-  | NodeInfo ev => step*
-  | DocumentSymbolsResult ev => simp at h ⊢; step*
-  | ParseComplete ev => simp at h ⊢; step*
-  | BudgetExceeded ev => simp at h ⊢; step*
+  case HighlightLineSpans ev => simp at h ⊢; step*
+  case HighlightNames ev => simp at h ⊢; step*
+  case GrammarLoaded ev => simp at h ⊢; step*
+  case LanguageAtResponse ev => simp at h ⊢; step*
+  case InjectionRanges ev => simp at h ⊢; step*
+  case FoldRanges ev => exact False.elim (hnotfold ev rfl)
+  case IndentResult ev => simp at h ⊢; step*
+  case TextobjectResult ev => step*
+  case TextobjectTargetResult ev => step*
+  case ConcealSpans ev => simp at h ⊢; step*
+  case RequestReparse ev => simp at h ⊢; step*
+  case MatchItemResult ev => step*
+  case NodeInfo ev => step*
+  case DocumentSymbolsResult ev => simp at h ⊢; step*
+  case ParseComplete ev => simp at h ⊢; step*
+  case BudgetExceeded ev => simp at h ⊢; step*
+  all_goals case AncestorChainResult ev =>
+    apply WP.spec_mono (encode.encode_ancestor_chain_result.spec out ev h)
+    rintro ⟨r, out'⟩
+    cases r with
+    | Ok _ => exact And.left
+    | Err _ => exact fun _ => trivial
 
 /-! ## Top-level packet encoders and fixed stack-buffer encoders -/
 
@@ -839,6 +965,47 @@ theorem encode.encode_event_into.spec (event : types.ParserEvent) (out : alloc.v
       | .Err _ => True ⦄ := by
   unfold encode.encode_event_into
   step*
+
+set_option linter.unreachableTactic false in
+parser_protocol ancestor_chain {
+
+private theorem ancestorChainTooLargeOfCount (ev : types.AncestorChainResult)
+    (hcount : ¬ ancestorChainCountFits ev) :
+    64 * 1024 * 1024 < 1 + eventBodyLen (.AncestorChainResult ev) := by
+  cases hr : ev.ranges <;> simp [ancestorChainCountFits, hr] at hcount ⊢ <;> omega
+
+/-- The frame limit counts the opcode but not the packet4 length prefix. Within that limit
+the wire count and `usize` arithmetic cannot reject a chain. -/
+theorem encode.encode_event.ancestor_chain (ev : types.AncestorChainResult) :
+    encode.encode_event (.AncestorChainResult ev) ⦃ r =>
+      match r with
+      | .Ok out => out.length = 1 + eventBodyLen (.AncestorChainResult ev) ∧
+          out.length ≤ 64 * 1024 * 1024 ∧ out.val = 0x48#u8 :: ancestorChainBodyBytes ev
+      | .Err _ => 64 * 1024 * 1024 < 1 + eventBodyLen (.AncestorChainResult ev) ⦄ := by
+  have hmax : 64 * 1024 * 1024 ≤ Usize.max := by
+    have := usize_max_ge_u32_max
+    omega
+  have hcount := ancestorChainTooLargeOfCount ev
+  simp only [encode.encode_event, types.ParserEvent.ancestor_chain_opcode,
+    encode.encoded_event_len, encode.encode_event_body]
+  step*
+  all_goals (simp_all <;> omega)
+
+theorem encode.encode_event_into.ancestor_chain (ev : types.AncestorChainResult)
+    (out : alloc.vec.Vec U8) (h : out.length + 64 * 1024 * 1024 ≤ Usize.max) :
+    encode.encode_event_into (.AncestorChainResult ev) out ⦃ r out' =>
+      match r with
+      | .Ok _ => out'.length = out.length + 1 + eventBodyLen (.AncestorChainResult ev) ∧
+          1 + eventBodyLen (.AncestorChainResult ev) ≤ 64 * 1024 * 1024 ∧
+          out'.val = out.val ++ (0x48#u8 :: ancestorChainBodyBytes ev)
+      | .Err _ => out' = out ∧ 64 * 1024 * 1024 < 1 + eventBodyLen (.AncestorChainResult ev) ⦄ := by
+  have hcount := ancestorChainTooLargeOfCount ev
+  simp only [encode.encode_event_into, types.ParserEvent.ancestor_chain_opcode,
+    encode.encoded_event_len, encode.encode_event_body]
+  step*
+  all_goals (simp_all [List.append_assoc] <;> try omega)
+
+}
 
 -- Prove fixed replies from the translation so new replies are covered when they land.
 prove_total minga_parser_core.encode "_fixed"

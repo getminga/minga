@@ -1,0 +1,18 @@
+{
+  "request_ancestor_chain": [
+    {"name":"point","payload":"RwEjRWeJq83vAAECAwQFBgc=","expected":{"buffer_id":19088743,"request_id":2309737967,"row":66051,"col":67438087}},
+    {"name":"maximum_id","payload":"RwAAAAD/////AAAAAAAAAAA=","expected":{"buffer_id":0,"request_id":4294967295,"row":0,"col":0}},
+    {"name":"partial_point","payload":"RwEjRWeJq83vAAECAwQ=","expected":{"invalid":true,"request_id":2309737967}},
+    {"name":"partial_id","payload":"RwEjRWeJq80=","expected":{"invalid":true,"request_id":null}}
+  ],
+  "ancestor_chain_result": [
+    {"name":"empty","payload":"SImrze8AAAAA","expected":{"request_id":2309737967,"ranges":[]}},
+    {"name":"unavailable","payload":"SImrze8=","expected":{"request_id":2309737967,"ranges":null}},
+    {"name":"ordered","payload":"SImrze8AAAACAAAAAgAAAAYAAAACAAAACQAAAAEAAAAAAAAADAAAAAA=","expected":{"request_id":2309737967,"ranges":[[2,6,2,9],[1,0,12,0]]}},
+    {"name":"partial_count","payload":"SImrze8AAAA=","expected":{"invalid":true,"request_id":2309737967}},
+    {"name":"partial_range","payload":"SImrze8AAAACAAAAAgAAAAYAAAACAAAACQAAAAEAAAAAAAAADAAAAA==","expected":{"invalid":true,"request_id":2309737967}},
+    {"name":"trailing_byte","payload":"SImrze8AAAACAAAAAgAAAAYAAAACAAAACQAAAAEAAAAAAAAADAAAAAAA","expected":{"invalid":true,"request_id":2309737967}},
+    {"name":"oversized_count","payload":"SImrze8AQAAA","expected":{"invalid":true,"request_id":2309737967}},
+    {"name":"partial_id","payload":"SImrzQ==","expected":{"invalid":true,"request_id":null}}
+  ]
+}

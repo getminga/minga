@@ -891,6 +891,8 @@ Injected trees follow the outer tree: each edit is applied to them in the same o
 
 A parse does not compute text object targets or document symbols. The structural motions (`]f`, `[t`, `]a` and the rest) and the symbol picker ask for them with `request_textobject_target` (0x42) and `request_document_symbols` (0x43) when the user presses the key. The buffer's `Parser.Worker` holds each request until the parser has every edit made before it, so a motion pressed right after typing sees the edit ([#4477](https://github.com/getminga/minga/issues/4477)). The Editor waits for the answer, as it does for `vif` and `%`, so keys typed after the motion apply at the moved cursor.
 
+Smart selection (`SPC c v`) uses the language server when one supplies selection ranges. Its parser fallback uses `request_ancestor_chain` (0x47) and `ancestor_chain_result` (0x48) to fetch every enclosing range from one tree. The Editor holds later input in order without blocking its mailbox, and applies the chain only while the original pane, caret and buffer revision still match. Shrink and subsequent expansions use the stored chain, so walking a chain does not query the parser again.
+
 #### Semantic tokens are a second store
 
 A language server can color what a grammar cannot, such as which identifiers are types and which are parameters. Its semantic tokens are a second per-line store beside the parser's (`MingaEditor.UI.Highlight.SemanticLayer`), with its own capture names. `MingaEditor.State.LSP` owns one per buffer, and the renderer attaches it to the buffer's highlight for painting. Semantic records paint at layer 65,535 (`Minga.LSP.SemanticTokens.layer/0`), above every parser layer at any depth of embedded language, so they win where the two overlap.

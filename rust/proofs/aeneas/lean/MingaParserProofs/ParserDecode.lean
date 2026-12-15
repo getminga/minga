@@ -135,6 +135,41 @@ theorem decode.decode_request_structural_nav.spec (cursor : codec.Cursor) :
   step*
   all_goals (simp_all; try scalar_tac)
 
+set_option linter.unreachableTactic false in
+parser_protocol ancestor_chain {
+
+def decode.ancestorChainWord (bytes : Slice U8) (offset : Nat) : BitVec 32 :=
+  (BitVec.fromBEBytes
+    [(bytes.val.drop offset).head!.bv, (bytes.val.drop (offset + 1)).head!.bv,
+      (bytes.val.drop (offset + 2)).head!.bv, (bytes.val.drop (offset + 3)).head!.bv]).cast (by simp)
+
+@[step]
+theorem decode.decode_request_ancestor_chain.spec (cursor : codec.Cursor) :
+    decode.decode_request_ancestor_chain cursor ⦃ r cursor' =>
+      codec.Cursor.Decoded cursor cursor' r ∧
+      match r with
+      | .Ok (.RequestAncestorChain req) =>
+          cursor'.pos.val = cursor.pos.val + 16 ∧
+          req.buffer_id.bv = decode.ancestorChainWord cursor.bytes cursor.pos.val ∧
+          req.request_id.bv = decode.ancestorChainWord cursor.bytes (cursor.pos.val + 4) ∧
+          req.row.bv = decode.ancestorChainWord cursor.bytes (cursor.pos.val + 8) ∧
+          req.col.bv = decode.ancestorChainWord cursor.bytes (cursor.pos.val + 12)
+      | .Ok _ => False
+      | .Err e => codec.Cursor.ShortRead cursor cursor' e 16 ⦄ := by
+  unfold decode.decode_request_ancestor_chain
+  step*
+  all_goals (simp_all [decode.ancestorChainWord, Nat.add_assoc] <;> try omega)
+  obtain ⟨_, hpos1, _⟩ := r_post1
+  obtain ⟨_, hpos2, _⟩ := r1_post1
+  obtain ⟨_, hpos3, _⟩ := r2_post1
+  rw [r_post, r1_post, r2_post, hpos1, hpos2, hpos3]
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem decode.decode_command_body.ancestor_chain (cursor : codec.Cursor) :
+    decode.decode_command_body cursor 0x47#u8 = decode.decode_request_ancestor_chain cursor := by rfl
+
+}
+
 @[step]
 theorem decode.decode_request_match_item.spec (cursor : codec.Cursor) :
     decode.decode_request_match_item cursor ⦃ r cursor' =>
