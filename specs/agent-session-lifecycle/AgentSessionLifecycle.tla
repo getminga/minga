@@ -52,7 +52,7 @@ SubReclaimDue, SubStop, SubDrainCleanup |
 TurnBegin, TurnDispatchResolve,         | session/turn_execution.ex (begin_turn, tool_started, tool_completed,
 TurnStreamStart, TurnSetAutoApprove,    |   request_interaction, resolve_interaction, begin_completion,
 TurnRequestInteraction,                 |   finish_completion, send_queued_now, auto_approve/3);
-TurnResolveInteraction, TurnToolStarted,| session/request.ex (turn request phase state & reclaimable? check)
+TurnResolveInteraction, TurnInterruptInteraction, TurnToolStarted,| session/request.ex (turn request phase state & reclaimable? check)
 TurnToolCompleted, TurnBeginCompletion, |
 TurnFinishCompletion, TurnStop,         |
 TurnFail, TurnQueueMessage,             |
@@ -687,6 +687,7 @@ PersistenceActions ==
 \* 3. Connection Setup Fencing Actions (Coupled with Subscriber Role)
 \* ---------------------------------------------------------------------------
 
+\* caller is the authorizing :driver (owner when notify = nil, or notify.subscriber when notify # nil); :viewer callers are always rejected.
 ConnBegin(target, caller) ==
     /\ EnableConnection
     /\ ~session_stopped
@@ -1737,6 +1738,7 @@ CancelOrphanInteractionEffect(nextSub) ==
     THEN turn' = [turn EXCEPT !.interaction = "none"]
     ELSE UNCHANGED turn
 
+\* Pending interactions remain durable across temporary subscriber disconnect or question-access updates so reconnecting drivers can resolve them; only SubStop cancels them via CancelOrphanInteractionEffect.
 SubSetQuestionAccess(c, sq) ==
     /\ EnableSubscriberLifecycle
     /\ ~session_stopped
@@ -1744,21 +1746,17 @@ SubSetQuestionAccess(c, sq) ==
     /\ sq \in BOOLEAN
     /\ sub.support_questions[c] # sq
     /\ sub.ops < MaxSubOps
-    /\ LET nextSub == [sub EXCEPT !.support_questions[c] = sq, !.ops = @ + 1]
-       IN /\ sub' = nextSub
-          /\ CancelOrphanInteractionEffect(nextSub)
+    /\ sub' = [sub EXCEPT !.support_questions[c] = sq, !.ops = @ + 1]
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
 SubDetach(c) ==
     /\ EnableSubscriberLifecycle
     /\ c \in (SubAttachments \cup SubReservations)
-    /\ LET nextSub == [sub EXCEPT !.role[c] = "none",
-                                  !.support_questions[c] = FALSE,
-                                  !.cleanup_bag = @ \cup {sub.monitors[c]},
-                                  !.monitors[c] = 0]
-       IN /\ sub' = nextSub
-          /\ CancelOrphanInteractionEffect(nextSub)
+    /\ sub' = [sub EXCEPT !.role[c] = "none",
+                          !.support_questions[c] = FALSE,
+                          !.cleanup_bag = @ \cup {sub.monitors[c]},
+                          !.monitors[c] = 0]
     /\ IF EnableConnection /\ conn.op = "pending" /\ conn.owner = c
        THEN conn' = [conn EXCEPT !.op = "cancelled",
                                   !.cleanup_bag = @ \cup conn.handles,
@@ -1768,17 +1766,15 @@ SubDetach(c) ==
                                   !.handles = {}]
        ELSE UNCHANGED conn
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, turn, session_stopped, session_stops>>
 
 SubMonitorDown(c) ==
     /\ EnableSubscriberLifecycle
     /\ c \in (SubAttachments \cup SubReservations)
-    /\ LET nextSub == [sub EXCEPT !.role[c] = "none",
-                                  !.support_questions[c] = FALSE,
-                                  !.live_resources = @ \ {sub.monitors[c]},
-                                  !.monitors[c] = 0]
-       IN /\ sub' = nextSub
-          /\ CancelOrphanInteractionEffect(nextSub)
+    /\ sub' = [sub EXCEPT !.role[c] = "none",
+                          !.support_questions[c] = FALSE,
+                          !.live_resources = @ \ {sub.monitors[c]},
+                          !.monitors[c] = 0]
     /\ IF EnableConnection /\ conn.op = "pending" /\ conn.owner = c
        THEN conn' = [conn EXCEPT !.op = "cancelled",
                                   !.cleanup_bag = @ \cup conn.handles,
@@ -1788,7 +1784,7 @@ SubMonitorDown(c) ==
                                   !.handles = {}]
        ELSE UNCHANGED conn
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, turn, session_stopped, session_stops>>
 
 SubScheduleReclaim ==
     /\ EnableSubscriberLifecycle
@@ -1936,19 +1932,16 @@ TurnSetAutoApprove(b) ==
     /\ IF session_stopped
        THEN /\ UNCHANGED <<turn, sub>>
             /\ last_event' = [op |-> "turn_auto_approve", res |-> "session_stopped"]
-       ELSE IF turn.interaction = "pending"
+       ELSE IF turn.phase \notin {"starting", "thinking", "tool_execution"}
             THEN /\ UNCHANGED <<turn, sub>>
-                 /\ last_event' = [op |-> "turn_auto_approve", res |-> "rejected_pending_interaction"]
-            ELSE IF turn.phase \notin {"starting", "thinking", "tool_execution"}
-                 THEN /\ UNCHANGED <<turn, sub>>
-                      /\ last_event' = [op |-> "turn_auto_approve", res |-> "rejected_phase"]
-                 ELSE /\ turn.auto_approve # b
-                      /\ turn.ops < MaxTurnOps
-                      /\ turn' = [turn EXCEPT !.auto_approve = b, !.ops = @ + 1]
-                      /\ IF b
-                         THEN ClearReclaimTimerEffect
-                         ELSE UNCHANGED sub
-                      /\ last_event' = [op |-> "turn_auto_approve", res |-> "ok"]
+                 /\ last_event' = [op |-> "turn_auto_approve", res |-> "rejected_phase"]
+            ELSE /\ turn.auto_approve # b
+                 /\ turn.ops < MaxTurnOps
+                 /\ turn' = [turn EXCEPT !.auto_approve = b, !.ops = @ + 1]
+                 /\ IF b
+                    THEN ClearReclaimTimerEffect
+                    ELSE UNCHANGED sub
+                 /\ last_event' = [op |-> "turn_auto_approve", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, session_stopped, session_stops>>
 
 TurnRequestInteraction ==
@@ -1967,7 +1960,19 @@ TurnRequestInteraction ==
                  /\ last_event' = [op |-> "turn_request_interaction", res |-> "pending"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
-TurnResolveInteraction ==
+TurnResolveInteraction(c) ==
+    /\ EnableTurnExecution
+    /\ turn.interaction = "pending"
+    /\ c \in Clients
+    /\ IF EnableSubscriberLifecycle /\ ~(c \in SubAttachments /\ sub.role[c] = "driver" /\ sub.support_questions[c])
+       THEN /\ UNCHANGED turn
+            /\ last_event' = [op |-> "turn_resolve_interaction", res |-> "not_question_owner"]
+       ELSE /\ turn' = [turn EXCEPT !.interaction = "none"]
+            /\ last_event' = [op |-> "turn_resolve_interaction", res |-> "ok"]
+    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
+
+\* Provider/system interruption (for example AgentEnd, abort, reset, or stop) retires any orphaned pending interaction before TurnBeginCompletion.
+TurnInterruptInteraction ==
     /\ EnableTurnExecution
     /\ turn.interaction = "pending"
     /\ turn' = [turn EXCEPT !.interaction = "none"]
@@ -2009,6 +2014,7 @@ TurnToolCompleted ==
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
+\* Rejects pending interactions; provider AgentEnd retires orphaned approvals via TurnInterruptInteraction before invoking TurnBeginCompletion.
 TurnBeginCompletion ==
     /\ EnableTurnExecution
     /\ IF turn.phase \notin {"thinking", "tool_execution"}
@@ -2121,7 +2127,8 @@ TurnExecutionActions ==
           \/ TurnStreamStart
           \/ \E b \in BOOLEAN : TurnSetAutoApprove(b)
           \/ TurnRequestInteraction
-          \/ TurnResolveInteraction
+          \/ \E c \in Clients : TurnResolveInteraction(c)
+          \/ TurnInterruptInteraction
           \/ TurnToolStarted
           \/ TurnToolCompleted
           \/ TurnBeginCompletion
@@ -2428,6 +2435,13 @@ SubReclaimDueValid ==
     /\ TurnReclaimable
     /\ SubReclaimDue(sub.reclaim_timer)
 
+TurnResolveInteractionValid ==
+    /\ EnableTurnExecution
+    /\ turn.interaction = "pending"
+    /\ \E c \in Clients :
+           /\ (~EnableSubscriberLifecycle \/ (c \in SubAttachments /\ sub.role[c] = "driver" /\ sub.support_questions[c]))
+           /\ TurnResolveInteraction(c)
+
 TurnBeginCompletionValid ==
     /\ EnableTurnExecution
     /\ turn.phase \in {"thinking", "tool_execution"}
@@ -2487,7 +2501,8 @@ DrainProgress ==
           ( \/ TurnDispatchResolve("admitted")
             \/ TurnStreamStart
             \/ TurnToolCompleted
-            \/ TurnResolveInteraction
+            \/ TurnResolveInteractionValid
+            \/ TurnInterruptInteraction
             \/ TurnBeginCompletionValid
             \/ TurnFinishCompletion
             \/ TurnSendQueuedNowValid ))
@@ -2601,7 +2616,7 @@ TypeOK ==
                            "rejected_active_tools", "rejected_pending_interaction",
                            "rejected_active_checkpoint", "blocked_active_phase", "empty",
                            "session_stopped", "effect_reconciliation_required", "rejected_busy",
-                           "auto_approved", "no_question_owner", "pending", "blocked_continuation",
+                           "auto_approved", "no_question_owner", "not_question_owner", "pending", "blocked_continuation",
                            "already_installed", "invalid_ref"}
 
 \* --- 1. Provider Lifecycle & Resource Conservation ---
@@ -2964,11 +2979,7 @@ TurnCompletionSafety ==
         /\ (turn.phase = "completing" => (turn.active_tools = 0 /\ turn.interaction = "none"))
         /\ (turn.phase = "tool_execution" => turn.active_tools > 0)
         /\ (turn.phase \in {"idle", "stopped", "failure"} => ~turn.auto_approve)
-        /\ (~EnableSubscriberLifecycle \/ (turn.interaction = "pending" => HasQuestionOwner))
-
-TurnQuestionOwnerValid ==
-    (EnableTurnExecution /\ EnableSubscriberLifecycle) =>
-        (turn.interaction = "pending" => HasQuestionOwner)
+        /\ (turn.phase \in {"idle", "stopped", "failure"} => turn.interaction = "none")
 
 TurnContinuationCoupled ==
     (EnableTurnExecution /\ EnableContinuation) =>
@@ -2989,7 +3000,9 @@ TurnGuardsEnforced ==
           /\ ((last_event'.op = "turn_begin_completion" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_auto_approve" /\ last_event'.res # "ok") => turn' = turn)
-          /\ ((last_event'.op = "turn_begin" /\ last_event'.res # "ok") => turn' = turn) ]_vars
+          /\ ((last_event'.op = "turn_begin" /\ last_event'.res # "ok") => turn' = turn)
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res # "ok") => turn' = turn)
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res = "ok") => (~EnableSubscriberLifecycle \/ HasQuestionOwner)) ]_vars
 
 SessionStoppedBlocksNewWork ==
     [][ session_stopped =>
