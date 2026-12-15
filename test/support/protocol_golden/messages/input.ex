@@ -185,6 +185,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Input do
       ),
       fixture(
         "ready",
+        "connected_epoch",
+        record(
+          [width: u16(80), height: u16(24)] ++
+            caps(2, caps_v2()) ++
+            [protocol_version: u16(113), text_inset: u8(3), epoch: u64(0x0102_0304_0506_0708)]
+        ),
+        {:ready, 80, 24, caps_v2_term(), 113, 3, 0x0102_0304_0506_0708}
+      ),
+      fixture(
+        "ready",
         "caps_v3_versioned",
         record(
           [width: u16(0xFFFF), height: u16(1)] ++

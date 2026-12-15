@@ -75,6 +75,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Lifecycle do
         "basic",
         Protocol.encode_renderer_shutdown(),
         record([])
+      ),
+      Messages.inbound(
+        "reset_probe",
+        "epoch",
+        Protocol.encode_reset_probe(0x0102_0304_0506_0708),
+        record(epoch: u64(0x0102_0304_0506_0708))
       )
     ]
   end

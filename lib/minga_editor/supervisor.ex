@@ -18,8 +18,10 @@ defmodule MingaEditor.Supervisor do
 
   A parser program that dies or stalls is restarted inside its worker. If a
   worker crashes, the pool stops (it allows no restarts) and everything below
-  restarts with it, so the Editor registers its buffers again. If Frontend.Manager
-  crashes, Renderer.Server and the Editor generation restart. If
+  restarts with it, so the Editor registers its buffers again. A spawned Manager
+  crash restarts Renderer.Server and the Editor generation. A connected Manager
+  restarts inside its own one-for-one supervisor, leaving the live workspace and
+  Renderer.Server in place while the frontend handshakes again. If
   Renderer.Server crashes, the generation restarts because the Editor holds a
   resolved renderer pid. An Editor crash tears down its scheduler and every old
   effect worker before replacement authority starts.
@@ -42,6 +44,7 @@ defmodule MingaEditor.Supervisor do
           | {:options_server, GenServer.server()}
           | {:project_root, String.t() | nil}
           | {:minimal, boolean()}
+          | {:redirect_console, boolean()}
           | {:mode, :interactive | :headless_mcp}
           | {:backend, MingaEditor.Frontend.Manager.backend()}
           | {:mcp_server, Minga.CLI.mcp_server_mode() | :from_config | keyword() | nil}
@@ -100,18 +103,21 @@ defmodule MingaEditor.Supervisor do
     backend = Keyword.get(opts, :backend, Resolve.default_backend())
     # Copies of composer images opened for viewing belong to drafts that ended with the last run.
     :ok = MingaEditor.Agent.ImageOpen.clear()
-    frontend_opts = frontend_options(backend, Resolve.renderer_path(backend))
+    port_mode = port_mode(backend)
+    frontend_opts = frontend_options(backend, port_mode)
 
     children =
       [
         Minga.Parser.Pool,
-        {Manager, frontend_opts}
+        manager_child(frontend_opts, port_mode),
+        {MingaEditor.Renderer.Server, connected_frontend: port_mode == :connected}
       ]
-      |> Enum.concat(renderer_children())
       |> Enum.concat(
         generation_children(
           backend,
-          Keyword.get(opts, :mcp_server)
+          Keyword.get(opts, :mcp_server),
+          port_mode,
+          opts
         )
       )
       |> Enum.concat(native_ipc_children(backend))
@@ -143,8 +149,14 @@ defmodule MingaEditor.Supervisor do
 
   defp maybe_put_unnamed_gen_names(gen_opts, _name, _generation_id), do: gen_opts
 
-  @spec frontend_options(Manager.backend(), String.t()) :: [Manager.start_opt()]
-  defp frontend_options(:gtk, path) do
+  @spec port_mode(Manager.backend()) :: :spawn | :connected
+  defp port_mode(:gtk), do: :spawn
+  defp port_mode(_backend), do: Application.get_env(:minga, :port_mode, :spawn)
+
+  @spec frontend_options(Manager.backend(), :spawn | :connected) :: [Manager.start_opt()]
+  defp frontend_options(:gtk, :spawn) do
+    path = Resolve.renderer_path(:gtk)
+
     if not File.regular?(path) do
       raise "GTK4 renderer not found at #{path}. Install minga or run `make native.gtk`."
     end
@@ -152,30 +164,50 @@ defmodule MingaEditor.Supervisor do
     [backend: :gtk, renderer_path: path, port_mode: :spawn, renderer_env: fn -> [] end]
   end
 
-  defp frontend_options(backend, path),
-    do: [backend: backend, renderer_path: path, tty_path: Resolve.tty_path()]
+  defp frontend_options(backend, :spawn) do
+    [
+      backend: backend,
+      renderer_path: Resolve.renderer_path(backend),
+      tty_path: Resolve.tty_path()
+    ]
+  end
 
-  @spec renderer_children() :: [module()]
-  defp renderer_children, do: [MingaEditor.Renderer.Server]
+  defp frontend_options(backend, :connected),
+    do: [backend: backend, renderer_path: "", port_mode: :connected]
+
+  @spec manager_child([Manager.start_opt()], :spawn | :connected) ::
+          {module(), keyword()} | Supervisor.child_spec()
+  defp manager_child(opts, :spawn), do: {Manager, opts}
+
+  defp manager_child(opts, :connected) do
+    %{
+      id: Manager,
+      type: :supervisor,
+      start: {Supervisor, :start_link, [[{Manager, opts}], [strategy: :one_for_one]]}
+    }
+  end
 
   @spec generation_children(
           MingaEditor.Frontend.Manager.backend(),
-          Minga.CLI.mcp_server_mode() | nil
+          Minga.CLI.mcp_server_mode() | nil,
+          :spawn | :connected,
+          keyword()
         ) ::
           [{module(), keyword()}]
-  defp generation_children(backend, mcp_server) do
+  defp generation_children(backend, mcp_server, port_mode, opts) do
+    editor_opts =
+      [
+        backend: backend,
+        connected_frontend: port_mode == :connected,
+        swap_dir: Minga.Session.swap_dir(),
+        session_dir: Path.dirname(Minga.Session.session_file())
+      ]
+      |> maybe_put_opt(opts, :options_server)
+      |> maybe_put_opt(opts, :redirect_console)
+
     [
       {MingaEditor.GenerationSupervisor,
-       [
-         mcp_server: mcp_server,
-         editor:
-           {MingaEditor,
-            [
-              backend: backend,
-              swap_dir: Minga.Session.swap_dir(),
-              session_dir: Path.dirname(Minga.Session.session_file())
-            ]}
-       ]}
+       mcp_server: mcp_server, editor: {MingaEditor, editor_opts}}
     ]
   end
 

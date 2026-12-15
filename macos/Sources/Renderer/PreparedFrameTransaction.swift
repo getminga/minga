@@ -52,7 +52,7 @@ package extension GUIFrameImpact {
         case .guiOutputDrawer, .guiExtensionPanel:
             return [.shell, .windowOverlay]
 
-        case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
+        case .beginFrame, .commitFrame, .resetProbe, .presentationOperation, .setTitle, .setWindowBg,
              .clipboardWrite, .guiConfigState, .guiMenuBar, .guiFocusOwner:
             return []
 
@@ -692,7 +692,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .chrome
             )
 
-        case .beginFrame, .commitFrame, .presentationOperation, .applicationQuitResponse,
+        case .beginFrame, .commitFrame, .resetProbe, .presentationOperation, .applicationQuitResponse,
              .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
             break
         }
@@ -1243,6 +1243,7 @@ private extension RenderCommand {
         case .guiConversationRect: 76
         case .guiTaskReview: 77
         case .guiDropResult: 78
+        case .resetProbe: 79
         }
     }
 }

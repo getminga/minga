@@ -164,6 +164,7 @@ package final class EditorNSView: MTKView {
     /// Whether the ready event has been sent to the BEAM. Deferred until
     /// setFrameSize so we send the actual window dimensions, not hardcoded defaults.
     private var readySent = false
+    private var pendingManagerEpoch: UInt64?
 
     // MARK: - Live-resize presentation (#2655)
 
@@ -788,6 +789,7 @@ package final class EditorNSView: MTKView {
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
         inputEnabled = false
         readySent = false
+        pendingManagerEpoch = nil
         inputConnectionGeneration &+= 1
         horizontalPanSequence = 0
         pendingHorizontalPans.removeAll()
@@ -857,7 +859,7 @@ package final class EditorNSView: MTKView {
         }
         let scale = Float(window?.backingScaleFactor ?? 2.0)
 
-        guard let committedSnapshot = dispatcher.committedEditorSnapshot else {
+        guard let committedSnapshot = dispatcher.editorSnapshotForDrawing else {
             dispatcher.discardPendingPresentation(reason: .hidden)
             return
         }
@@ -1278,6 +1280,22 @@ package final class EditorNSView: MTKView {
         sendCurrentGridSize(reason: "Window ready")
     }
 
+    /// Answers a reset probe with the same real-geometry rule as a fresh-pipe Ready.
+    package func announceManagerReady(epoch: UInt64) {
+        cancelPendingCapacityRedraw()
+        pendingManagerEpoch = epoch
+        readySent = false
+        announceReadyIfLaidOut()
+    }
+
+    private func sendReady(_ grid: GridDimensions) {
+        readySent = true
+        reportedTextInset = grid.textInset
+        encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, managerEpoch: pendingManagerEpoch))
+        pendingManagerEpoch = nil
+        sendForeground()
+    }
+
     /// Sends the current grid dimensions to the BEAM after an external display change.
     private func sendCurrentGridSize(reason: String) {
         guard frame.width > 0, frame.height > 0 else { return }
@@ -1290,10 +1308,7 @@ package final class EditorNSView: MTKView {
             reportedTextInset = grid.textInset
             encoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
         } else {
-            readySent = true
-            reportedTextInset = grid.textInset
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
-            sendForeground()
+            sendReady(grid)
         }
 
         PortLogger.info("\(reason): \(grid.cols)x\(grid.rows) rows")
@@ -1515,11 +1530,8 @@ package final class EditorNSView: MTKView {
         if !readySent {
             // First real frame size: send the ready event with actual
             // window dimensions so the BEAM never sees wrong defaults.
-            readySent = true
             dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
-            reportedTextInset = grid.textInset
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
-            sendForeground()
+            sendReady(grid)
             os_signpost(.event, log: startupLog, name: "ReadySent", "%{public}dx%{public}d", grid.cols, grid.rows)
             PortLogger.info("Window ready: \(grid.cols)x\(grid.rows) rows (\(Int(newSize.width))x\(Int(newSize.height))pt)")
         } else if inLiveResize {

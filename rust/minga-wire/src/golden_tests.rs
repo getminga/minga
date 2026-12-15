@@ -26,8 +26,7 @@ const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
     "resize.text_inset",
     "ready.caps_v2_text_inset",
-    "scroll_batch.anchored_down",
-    "scroll_batch.unanchored_up_negative_delta",
+    "ready.connected_epoch",
     // END NOT_ENCODED_YET
 ];
 
@@ -41,6 +40,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::SetTitle(m) => Some(m.golden()),
         Command::SetWindowBg(m) => Some(m.golden()),
         Command::ProtocolError(m) => Some(m.golden()),
+        Command::ResetProbe(m) => Some(golden::golden_reset_probe(m)),
         Command::SetLinkCursor(m) => Some(m.golden()),
         Command::ApplicationQuitResponse(m) => Some(m.golden()),
         Command::PresentationTarget(m) => Some(m.golden()),

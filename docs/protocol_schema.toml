@@ -154,7 +154,8 @@ version = "2.0.0"
 # protocol_version 110 (#5558) adds the len32 gui_which_key_panel opcode (0xB8) with BEAM-authored semantic icon names on each entry, alongside legacy gui_which_key (0x72) while Rust GTK migrates.
 # protocol_version 111 (#5571) adds gui_action pane_row_fit (0x86) so native GUI frontends report body row capacity under the 32 pt split pane header rail, gui_agent_chat section 0x18 (pane_target) for clicking an unfocused conversation header to focus it, and section 0x13 (file_icon) on gui_window_content / deltas so split file headers share Devicon parity with the status bar.
 # protocol_version 112 upgrades scroll_batch (0x09) to fixed:33 carrying versioned, authority- and fold-generation-fenced anchor intents and appends scroll_ack(u32), authoritative_scroll_seq(u32), fold_generation(u32), and buffer_sequence(u64) to gui_window_content scroll_presentation (0x0A).
-protocol_version = 112
+# protocol_version 113 (#5719) adds reset_probe and the epoch tail of ready for a Manager restart over connected macOS pipes.
+protocol_version = 113
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -513,6 +514,17 @@ value = 0x18
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
+
+# Sent only to connected macOS, as a standalone packet. The frontend echoes
+# the positive epoch as u64 after the text_inset byte in ready.
+[[opcodes]]
+category = "render"
+name = "reset_probe"
+value = 0x30
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Connected Manager restarts occur only on macOS" }
+framing = "fixed:9"
 
 # Frontend configuration commands.
 [[opcodes]]
@@ -3771,6 +3783,10 @@ fields = [
 #
 # Each [[command_fields]] entry describes the body of one opcode, after its opcode byte and any length prefix. The generator emits a struct and a decoder for it.
 # An entry describes the whole body unless it is marked `prefix = true`: then it describes only the leading fields, the rest is decoded by hand, and the Rust wire crate decodes that opcode in a hand-written module (rust/minga-wire/src/hand/) instead of from these fields.
+
+[[command_fields]]
+opcode = "reset_probe"
+fields = [{ name = "epoch", type = "u64" }]
 
 [[command_fields]]
 opcode = "gui_theme"

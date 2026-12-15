@@ -1,6 +1,7 @@
 defmodule Mix.Tasks.Conformance.RecoveryDriver do
   @moduledoc "Closed-loop conformance driver over the real Editor, Layout, Renderer.Server and Manager."
   alias MingaEditor.Frontend.{Capabilities, Manager, Protocol}
+  alias MingaEditor.Frontend.Manager.ConnectedTransport
   alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.Renderer.Server
 
@@ -29,12 +30,18 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
 
     {:ok, options} = Minga.Config.Options.start_link(name: nil, events_registry: events_registry)
 
+    {:ok, transport} =
+      ConnectedTransport.start_link(
+        name: nil,
+        port_opener: fn _, _ -> Port.open({:spawn, "cat"}, [:binary, {:packet, 4}]) end
+      )
+
     {:ok, manager} =
       Manager.start_link(
         name: nil,
         renderer_path: "/nonexistent",
         port_mode: :connected,
-        port_opener: fn _, _ -> Port.open({:spawn, "cat"}, [:binary, {:packet, 4}]) end,
+        connected_transport: transport,
         command_observer: fn commands -> send(parent, {capture, :commands, commands}) end,
         port_commander: fn _, batch, [:nosuspend] ->
           send(parent, {capture, :batch, batch})
@@ -132,6 +139,7 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
       Supervisor.stop(generation)
       GenServer.stop(buffer)
       GenServer.stop(manager)
+      GenServer.stop(transport)
       GenServer.stop(options)
       GenServer.stop(keymaps)
       Supervisor.stop(events)

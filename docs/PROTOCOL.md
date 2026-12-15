@@ -309,6 +309,10 @@ Between frames, the frontend must not mutate committed editor state or present n
 
 A frame transaction makes a frame atomic: the BEAM brackets a frame's semantic commands between `begin_frame` and `commit_frame`, and a frontend paints nothing until it sees the matching `commit_frame`. This replaces the single `batch_end` terminator with an explicit open/close pair so a truncated or out-of-order stream can never paint a partial frame.
 
+### Connected Manager restart
+
+A fresh pipe still starts with an ordinary `ready`. When the macOS pipes survive a Manager restart, the replacement sends `reset_probe` (0x30), a standalone packet containing the opcode and a positive `epoch:u64`. The frontend consumes the probe in packet order, retires its old frame identity without blanking the window, and echoes `epoch:u64` after `text_inset` in `ready`. The Manager requires the probe to have been admitted to the Port before accepting its matching `ready`, and ignores any older or duplicate `ready`. It admits no frame status before the handshake. Old `frame_applied`, `frame_rejected`, `window_ref_miss` and `request_keyframe` precede that Ready on the same writer FIFO, so they cannot alter the replacement Manager's frame credit or base. The next transaction starts from an empty base.
+
 ### Wire shapes
 
 `begin_frame` (0x10), fixed 13 bytes:

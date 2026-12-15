@@ -1146,6 +1146,12 @@ pub fn golden_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget) -> Gold
     ])
 }
 
+pub fn golden_reset_probe(value: &ResetProbe) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Epoch", GoldenValue::Int(value.epoch)),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),
@@ -1654,6 +1660,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiWindowViewportDeltaReviewFrame" => decode_gui_window_viewport_delta_review_frame(&mut cursor).map(|v| golden_gui_window_viewport_delta_review_frame(&v)),
         "GuiWindowViewportDeltaReviewSource" => decode_gui_window_viewport_delta_review_source(&mut cursor).map(|v| golden_gui_window_viewport_delta_review_source(&v)),
         "GuiWindowViewportDeltaRows" => decode_gui_window_viewport_delta_rows(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_row).collect())),
+        "ResetProbeFields" => decode_reset_probe(&mut cursor).map(|v| golden_reset_probe(&v)),
         _ => return None,
     };
     Some(value.map(|v| (v, cursor.pos)))
@@ -3074,6 +3081,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_window_viewport_delta_rows(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "ResetProbeFields" => Some(match decode_reset_probe(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_reset_probe(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_reset_probe(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

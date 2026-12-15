@@ -54,6 +54,7 @@ defmodule MingaEditor do
   alias MingaEditor.UI.Picker.MatchEffect
   alias MingaEditor.PresentationTarget
   alias MingaEditor.Frontend.Capabilities
+  alias MingaEditor.Frontend.Manager.ConnectedTransport
   alias MingaEditor.Frontend.Protocol, as: FrontendProtocol
   alias MingaEditor.Control
   alias MingaEditor.Control.Command, as: ControlCommand
@@ -97,6 +98,7 @@ defmodule MingaEditor do
           | {:redirect_console, boolean()}
           | {:rendering, MingaEditor.State.rendering_policy()}
           | {:port_manager, GenServer.server()}
+          | {:connected_frontend, boolean()}
           | {:parser_manager, GenServer.server()}
           | {:parser_query_timeout, pos_integer()}
           | {:keymap_server, GenServer.server()}
@@ -1333,6 +1335,28 @@ defmodule MingaEditor do
     {:noreply, state |> Input.Ordered.expire(key) |> drain_input()}
   end
 
+  def handle_info({:connected_frontend, manager, {:ready, width, height, inset, caps}}, state) do
+    if state.frontend.port_manager != manager and ConnectedTransport.current_manager?(manager) do
+      frontend = MingaEditor.State.Frontend.bind_manager(state.frontend, manager)
+
+      {:noreply,
+       accept_frontend_ready(%{state | frontend: frontend}, {width, height, inset}, caps)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info(
+        {:connected_frontend, manager, event},
+        %{frontend: %{port_manager: manager}} = state
+      ) do
+    if Process.alive?(manager),
+      do: handle_info({:minga_input, event}, state),
+      else: {:noreply, state}
+  end
+
+  def handle_info({:connected_frontend, _manager, _event}, state), do: {:noreply, state}
+
   def handle_info({:minga_input, {:ready, width, height}}, %MingaEditor.State{} = state),
     do: handle_info({:minga_input, {:ready, width, height, 0}}, state)
 
@@ -1340,44 +1364,8 @@ defmodule MingaEditor do
         {:minga_input, {:ready, width, height, text_inset}},
         %MingaEditor.State{} = state
       ) do
-    StartupTimer.mark(:frontend_ready_received)
-    state = Input.CUA.SpaceLeader.clear_held_space(state)
-
-    # Query capabilities from the frontend (may have been sent in extended ready).
-    caps =
-      state.frontend.port_manager
-      |> Startup.fetch_capabilities()
-      |> Capabilities.with_backend(state.frontend.backend)
-
-    Startup.apply_gui_defaults(caps, state.interaction.options_server)
-
-    # The frontend already floored content pixels into rows-that-fit at the
-    # current presentation metrics (ADR-0001); the BEAM lays out in the rows it
-    # is given and derives nothing from line spacing.
-    vp = Viewport.new(height, width)
-
-    new_state = EditorState.accept_frontend_ready(state, vp, caps, text_inset)
-
-    # A new connection has not said where it is yet, so what the last one reported no longer holds.
-    new_state =
-      if MingaEditor.State.Frontend.foreground(state.frontend) == :unknown,
-        do: new_state,
-        else: announce_frontend_foreground(new_state, :unknown)
-
-    Startup.send_font_config(new_state)
-    new_state = refresh_gui_config_state(new_state)
-    new_state = Renderer.reset_connection(new_state)
-    StartupTimer.mark(:first_render_dispatched)
-    StartupTimer.report()
-
-    # A reconnecting frontend keeps the shown buffers' colors; only a buffer with no highlight yet is registered.
-    new_state = HighlightSync.ensure_shown_buffers(new_state)
-
-    # A restarted Editor knows no document its language servers hold; the shown buffers ask for them again.
-    new_state = SemanticTokenSync.buffers_shown(new_state)
-    new_state = Startup.ensure_session_started(new_state)
-
-    {:noreply, new_state}
+    caps = Startup.fetch_capabilities(state.frontend.port_manager)
+    {:noreply, accept_frontend_ready(state, {width, height, text_inset}, caps)}
   end
 
   def handle_info({:minga_input, {:capabilities_updated, caps}}, state) do
@@ -3008,6 +2996,39 @@ defmodule MingaEditor do
   # buffer_visible_in_window? moved to HighlightHandler
 
   # ── Window resize ────────────────────────────────────────────────────────
+
+  @spec accept_frontend_ready(
+          state(),
+          {pos_integer(), pos_integer(), non_neg_integer()},
+          Capabilities.t()
+        ) ::
+          state()
+  defp accept_frontend_ready(state, {width, height, text_inset}, caps) do
+    StartupTimer.mark(:frontend_ready_received)
+    state = Input.CUA.SpaceLeader.clear_held_space(state)
+    caps = Capabilities.with_backend(caps, state.frontend.backend)
+    Startup.apply_gui_defaults(caps, state.interaction.options_server)
+
+    # The frontend reports rows that fit; the BEAM does not infer them from pixel geometry.
+    vp = Viewport.new(height, width)
+    new_state = EditorState.accept_frontend_ready(state, vp, caps, text_inset)
+
+    new_state =
+      if MingaEditor.State.Frontend.foreground(state.frontend) == :unknown,
+        do: new_state,
+        else: announce_frontend_foreground(new_state, :unknown)
+
+    Startup.send_font_config(new_state)
+    new_state = refresh_gui_config_state(new_state)
+    new_state = Renderer.reset_connection(new_state)
+    StartupTimer.mark(:first_render_dispatched)
+    StartupTimer.report()
+
+    new_state
+    |> HighlightSync.ensure_shown_buffers()
+    |> SemanticTokenSync.buffers_shown()
+    |> Startup.ensure_session_started()
+  end
 
   @spec resize_all_windows(state()) :: state()
   defp resize_all_windows(%{workspace: %{windows: %{tree: nil}}} = state), do: state

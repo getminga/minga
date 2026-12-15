@@ -929,6 +929,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         disp.onFrameReady = { [weak nsView] in
             nsView?.renderFrame()
         }
+        disp.onResetProbe = { [weak self, weak disp, weak nsView] epoch in
+            guard let self, let disp, let nsView,
+                  self.protocolConnection?.acceptResetProbe(epoch: epoch) == true else { return }
+            // Invalidate old presentation completions before Ready, but keep the
+            // physical reader and writer to preserve packet order in both directions.
+            disp.resetFrameEpoch(with: self.outboundConnectionState.issueID())
+            nsView.announceManagerReady(epoch: epoch)
+        }
         // The ready event is deferred: EditorNSView.setFrameSize sends it
         // once SwiftUI assigns the real frame dimensions. This avoids
         // the BEAM rendering at hardcoded 800x600 defaults.
@@ -1605,8 +1613,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             frame.metrics.packetBytes,
             frame.metrics.actorHopCount
         )
-        guard let dispatcher else { return }
-        dispatcher.dispatch(frame, connectionID: connectionID)
+        guard let dispatcher, protocolConnection?.connectionID == connectionID else { return }
+        dispatcher.dispatch(frame)
         if !appState.hasReceivedFirstFrame, let message = appState.gui.protocolErrorState.message {
             coreLifecycle?.abandonStartup()
             beamManager?.abortStartup()
@@ -1615,8 +1623,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleProtocolDecodeFailure(_ failure: DecodedFrameFailure, connectionID: UInt64) {
-        // The packet is transactional: no command from it crossed actor isolation.
-        dispatcher?.decodedFrameFailed(failure, connectionID: connectionID)
+        // Physical handoff identity can outlive more than one frame epoch.
+        guard protocolConnection?.connectionID == connectionID else { return }
+        dispatcher?.decodedFrameFailed(failure)
     }
 
     private func handleOutboundInputRejection(_ rejection: OutboundInputRejection, connectionID: UInt64) {

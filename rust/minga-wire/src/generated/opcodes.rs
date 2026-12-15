@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 112;
+pub const PROTOCOL_VERSION: u16 = 113;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -77,6 +77,8 @@ pub const PRESENTATION_OPERATION: u8 = 0x1C;
 pub const AGENT_DESKTOP_NOTIFICATION: u8 = 0x61;
 /// `protocol_error`, beam_to_frontend.
 pub const PROTOCOL_ERROR: u8 = 0x18;
+/// `reset_probe`, beam_to_frontend.
+pub const RESET_PROBE: u8 = 0x30;
 /// `set_font`, beam_to_frontend.
 pub const SET_FONT: u8 = 0x50;
 /// `set_font_fallback`, beam_to_frontend.
@@ -458,7 +460,7 @@ pub const GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE: u8 = 0x81;
 pub const GUI_ACTION_PANE_ROW_FIT: u8 = 0x86;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 74] = [
+pub const BEAM_TO_FRONTEND: [u8; 75] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -470,6 +472,7 @@ pub const BEAM_TO_FRONTEND: [u8; 74] = [
     APPLICATION_QUIT_RESPONSE,
     PRESENTATION_TARGET,
     PRESENTATION_OPERATION,
+    RESET_PROBE,
     SET_FONT,
     SET_FONT_FALLBACK,
     REGISTER_FONT,
@@ -607,6 +610,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         APPLICATION_QUIT_RESPONSE => Some("application_quit_response"),
         PRESENTATION_TARGET => Some("presentation_target"),
         PRESENTATION_OPERATION => Some("presentation_operation"),
+        RESET_PROBE => Some("reset_probe"),
         SET_FONT => Some("set_font"),
         SET_FONT_FALLBACK => Some("set_font_fallback"),
         REGISTER_FONT => Some("register_font"),
@@ -688,6 +692,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         APPLICATION_QUIT_RESPONSE => Some(Framing::Len16),
         PRESENTATION_TARGET => Some(Framing::Fixed(16)),
         PRESENTATION_OPERATION => Some(Framing::Fixed(24)),
+        RESET_PROBE => Some(Framing::Fixed(9)),
         SET_FONT => Some(Framing::Custom),
         SET_FONT_FALLBACK => Some(Framing::Custom),
         REGISTER_FONT => Some(Framing::Custom),

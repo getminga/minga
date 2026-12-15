@@ -20,9 +20,12 @@ defmodule MingaEditor.Frontend.Manager.State do
   @enforce_keys [:renderer_path, :output_pressure, :port_commander]
   defstruct port: nil,
             subscribers: [],
+            connected_editor: nil,
             renderer_path: "",
             port_mode: :spawn,
+            connected_transport_monitor: nil,
             ready: false,
+            ready_epoch: nil,
             terminal_size: nil,
             text_inset: 0,
             capabilities: %Capabilities{},
@@ -41,9 +44,12 @@ defmodule MingaEditor.Frontend.Manager.State do
   @type t :: %__MODULE__{
           port: port() | nil,
           subscribers: [pid()],
+          connected_editor: pid() | nil,
           renderer_path: String.t(),
           port_mode: port_mode(),
+          connected_transport_monitor: reference() | nil,
           ready: boolean(),
+          ready_epoch: pos_integer() | nil,
           terminal_size: {width :: pos_integer(), height :: pos_integer()} | nil,
           text_inset: MingaEditor.Frontend.Protocol.text_inset(),
           capabilities: Capabilities.t(),
@@ -59,4 +65,29 @@ defmodule MingaEditor.Frontend.Manager.State do
           renderer_exit_timeout_ms: non_neg_integer(),
           renderer_env: (-> [{charlist(), charlist()}])
         }
+
+  @doc "Broadcasts an input event, tagging the connected Editor's delivery with the sending Manager."
+  @spec broadcast_input(t(), term()) :: :ok
+  def broadcast_input(state, event) do
+    Enum.each(state.subscribers, &send(&1, {:minga_input, event}))
+    send_editor_input(state, event)
+  end
+
+  @doc "Delivers to the stable connected subscription without replaying it to ordinary subscribers."
+  @spec send_editor_input(t(), term()) :: :ok
+  def send_editor_input(%__MODULE__{connected_editor: nil}, _event), do: :ok
+
+  def send_editor_input(state, {:ready, width, height, text_inset}) do
+    send(
+      state.connected_editor,
+      {:connected_frontend, self(), {:ready, width, height, text_inset, state.capabilities}}
+    )
+
+    :ok
+  end
+
+  def send_editor_input(state, event) do
+    send(state.connected_editor, {:connected_frontend, self(), event})
+    :ok
+  end
 end

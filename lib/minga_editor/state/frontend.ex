@@ -111,6 +111,11 @@ defmodule MingaEditor.State.Frontend do
   def rendering_enabled?(%__MODULE__{rendering: :enabled}), do: true
   def rendering_enabled?(%__MODULE__{rendering: :disabled}), do: false
 
+  @doc "Binds connected output to the exact Manager that completed its handshake."
+  @spec bind_manager(t(), pid()) :: t()
+  def bind_manager(%__MODULE__{} = frontend, manager) when is_pid(manager),
+    do: %{frontend | port_manager: manager}
+
   @doc "Accepts frontend capability negotiation."
   @spec accept_capabilities(t(), Capabilities.t()) :: t()
   def accept_capabilities(%__MODULE__{} = frontend, %Capabilities{} = capabilities),

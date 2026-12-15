@@ -47,6 +47,7 @@ public struct ResyncOverlay: View {
     private var badge: some View {
         if retryVisible, let onRetry {
             Button {
+                guard state.pending else { return }
                 onRetry(state.lastGoodFrameSeq, state.generation)
             } label: {
                 badgeContent(showRetryIcon: true)

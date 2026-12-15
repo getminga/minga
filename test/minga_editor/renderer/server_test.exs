@@ -18,6 +18,7 @@ defmodule MingaEditor.Renderer.ServerTest do
   alias Minga.Test.HandledObserver
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.Frontend.Manager
+  alias MingaEditor.Frontend.Manager.ConnectedTransport
   alias MingaEditor.Frontend.Protocol
   alias MingaEditor.Layout
   alias MingaEditor.RenderPipeline
@@ -555,12 +556,14 @@ defmodule MingaEditor.Renderer.ServerTest do
         true
       end
 
+      transport = start_supervised!({ConnectedTransport, name: nil, port_opener: opener})
+
       manager_child =
         {Manager,
          name: manager_name,
          renderer_path: "/nonexistent",
          port_mode: :connected,
-         port_opener: opener,
+         connected_transport: transport,
          port_commander: commander}
 
       renderer_child =
@@ -668,16 +671,23 @@ defmodule MingaEditor.Renderer.ServerTest do
                {recovery_generation, recovery_frame_seq}
 
       send(manager, {port, {:data, ready_packet(80, 24)}})
-      assert_receive {:replayed_ready, ^replacement_forwarder, 80, 24}
-      assert_receive {:wire_batch, duplicate_ready_batch}
+      assert Manager.ready?(manager_name)
+      refute_receive {:replayed_ready, ^replacement_forwarder, _, _}, 30
+      refute_received {:wire_batch, _}
 
-      assert {duplicate_ready_seq, 0, duplicate_ready_generation} =
-               frame_header(duplicate_ready_batch)
+      :ok =
+        RendererServer.reset_connection(
+          renderer_name,
+          Submission.full(stub_intent()),
+          requested_seq
+        )
 
-      assert duplicate_ready_seq > recovery_frame_seq
-      assert duplicate_ready_generation > recovery_generation
+      assert_receive {:wire_batch, reset_batch}
+      assert {reset_seq, 0, reset_generation} = frame_header(reset_batch)
+      assert reset_seq > recovery_frame_seq
+      assert reset_generation > recovery_generation
 
-      assert RendererServer.request_recovery(renderer_name, duplicate_ready_generation, 0) ==
+      assert RendererServer.request_recovery(renderer_name, reset_generation, 0) ==
                :recovery_started
 
       assert_receive {:wire_batch, concurrent_recovery_batch}
@@ -685,13 +695,10 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert {concurrent_frame_seq, 0, concurrent_recovery_generation} =
                frame_header(concurrent_recovery_batch)
 
-      assert concurrent_frame_seq > duplicate_ready_seq
-      assert concurrent_recovery_generation > duplicate_ready_generation
+      assert concurrent_frame_seq > reset_seq
+      assert concurrent_recovery_generation > reset_generation
 
-      send(
-        manager,
-        {port, {:data, <<0x0A, duplicate_ready_generation::32, duplicate_ready_seq::32>>}}
-      )
+      send(manager, {port, {:data, <<0x0A, reset_generation::32, reset_seq::32>>}})
 
       refute_receive {:forwarded, ^replacement_forwarder, _message}, 30
 
@@ -1475,7 +1482,7 @@ defmodule MingaEditor.Renderer.ServerTest do
       assert Manager.ready?(manager)
       renderer = start_readiness_renderer(manager, ack_timeout_ms: 1)
 
-      send(manager_pid, {port, :eof})
+      send(manager_pid, {:connected_transport_closed, :eof})
       refute Manager.ready?(manager)
 
       RendererServer.cast_snapshot(renderer, Submission.full(stub_intent()), 10)
@@ -2438,13 +2445,15 @@ defmodule MingaEditor.Renderer.ServerTest do
       admitted?
     end
 
+    transport = start_supervised!({ConnectedTransport, name: nil, port_opener: opener})
+
     manager_pid =
       start_supervised!(
         {Manager,
          name: manager,
          renderer_path: "/nonexistent",
          port_mode: :connected,
-         port_opener: opener,
+         connected_transport: transport,
          port_commander: recording_commander,
          output_retry_ms: 60_000,
          output_failure_ms: 60_000},

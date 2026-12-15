@@ -133,7 +133,7 @@ defmodule MingaEditor.Renderer do
         {state, revision} = EditorState.submit_render_intent(state)
         {state, submission} = prepare_submission(state, revision)
         seq = System.unique_integer([:positive, :monotonic])
-        :ok = RendererServer.reset_keyframe(renderer, submission, seq)
+        RendererServer.reset_keyframe(renderer, submission, seq)
         state
     end
   end

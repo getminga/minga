@@ -8,6 +8,8 @@
 import MingaCore
 import Testing
 import Foundation
+import Darwin
+import Synchronization
 import MingaUI
 import MingaProtocol
 
@@ -279,6 +281,48 @@ struct EncoderInputBarrierTests {
 
 @Suite("Encoder Binary: Ready")
 struct EncoderReadyTests {
+    @Test("a partially written old status cannot pass the epoch Ready on the writer")
+    func managerReadyOrdersFrameStatuses() throws {
+        let pipe = Pipe()
+        let sink = Mutex((blocked: true, data: Data()))
+        let epoch: UInt64 = 0x0102_0304_0506_0708
+        let encoder = try ProtocolEncoder(
+            output: pipe.fileHandleForWriting,
+            retryDelay: nil,
+            writeOperation: { _, pointer, count in
+                sink.withLock { state in
+                    if state.blocked && !state.data.isEmpty {
+                        errno = EAGAIN
+                        return -1
+                    }
+                    let written = state.blocked ? min(count, 2) : count
+                    state.data.append(pointer.assumingMemoryBound(to: UInt8.self), count: written)
+                    return written
+                }
+            }
+        )
+        #expect(encoder.send(.frameApplied(generation: 7, frameSequence: 19)).wasAccepted)
+        #expect(encoder.waitForPendingWritesForTesting())
+        #expect(encoder.send(.requestKeyframe(lastGoodFrameSequence: 19, generation: 7)).wasAccepted)
+        #expect(encoder.send(.ready(cols: 120, rows: 40, textInset: 3, managerEpoch: epoch)).wasAccepted)
+        #expect(encoder.send(.frameApplied(generation: 1, frameSequence: 1)).wasAccepted)
+        sink.withLock { $0.blocked = false }
+        #expect(encoder.waitForPendingWritesForTesting())
+
+        let wire = sink.withLock { $0.data }
+        try #require(wire.count == 13 + 13 + 42 + 13)
+        #expect(readU32(wire, 0) == 9)
+        #expect(wire[4] == OP_FRAME_APPLIED)
+        #expect(readU32(wire, 5) == 7)
+        #expect(wire[17] == OP_REQUEST_KEYFRAME)
+        #expect(readU32(wire, 26) == 38)
+        #expect(wire[30] == OP_READY)
+        #expect(wire[59] == 3)
+        #expect(readU64(wire, 60) == epoch)
+        #expect(wire[72] == OP_FRAME_APPLIED)
+        #expect(readU32(wire, 73) == 1)
+    }
+
     @Test("ready event has correct opcode and capabilities")
     func readyLayout() {
         let payload = captureFrame { $0.send(.ready(cols: 120, rows: 40, textInset: 3)) }

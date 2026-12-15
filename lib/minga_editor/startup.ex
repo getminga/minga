@@ -120,7 +120,7 @@ defmodule MingaEditor.Startup do
 
     backend = Keyword.get(opts, :backend, :headless)
     rendering = rendering_policy(opts)
-    port_manager = Keyword.get(opts, :port_manager, MingaEditor.Frontend.Manager)
+    port_manager = subscribe_frontend(opts)
     parser_manager = Keyword.get(opts, :parser_manager, Minga.Parser.Manager)
     keymap_server = Keyword.get(opts, :keymap_server, Minga.Keymap.default_server())
     events_registry = Keyword.get(opts, :events_registry, Minga.Events.default_registry())
@@ -138,7 +138,6 @@ defmodule MingaEditor.Startup do
     height = Keyword.get(opts, :height, 24)
     buffer = Keyword.get(opts, :buffer)
 
-    subscribe_port(port_manager)
     subscribe_to_parser(parser_manager)
     log_safe_mode_startup()
 
@@ -362,6 +361,18 @@ defmodule MingaEditor.Startup do
   end
 
   defp startup_launchpad(_active_buf, _opts), do: nil
+
+  @spec subscribe_frontend(keyword()) :: GenServer.server() | nil
+  defp subscribe_frontend(opts) do
+    if Keyword.get(opts, :connected_frontend, false) do
+      MingaEditor.Frontend.Manager.ConnectedTransport.subscribe_editor()
+      nil
+    else
+      manager = Keyword.get(opts, :port_manager, MingaEditor.Frontend.Manager)
+      subscribe_port(manager)
+      manager
+    end
+  end
 
   @spec subscribe_port(GenServer.server() | nil) :: :ok
   defp subscribe_port(nil), do: :ok

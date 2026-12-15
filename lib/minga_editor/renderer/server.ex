@@ -153,7 +153,8 @@ defmodule MingaEditor.Renderer.Server do
   end
 
   @doc "Renders a same-connection keyframe while retaining presentation leases."
-  @spec reset_keyframe(GenServer.server(), Submission.t(), non_neg_integer()) :: :ok
+  @spec reset_keyframe(GenServer.server(), Submission.t(), non_neg_integer()) ::
+          :ok | :unavailable
   def reset_keyframe(server \\ __MODULE__, submission, frame_seq)
 
   def reset_keyframe(server, %Submission{} = submission, frame_seq)
@@ -161,7 +162,8 @@ defmodule MingaEditor.Renderer.Server do
       do: GenServer.call(server, {:reset_keyframe, submission, frame_seq, monotonic_now()})
 
   @doc "Abandons the old frontend connection and renders a fresh keyframe."
-  @spec reset_connection(GenServer.server(), Submission.t(), non_neg_integer()) :: :ok
+  @spec reset_connection(GenServer.server(), Submission.t(), non_neg_integer()) ::
+          :ok | :unavailable
   def reset_connection(server \\ __MODULE__, submission, frame_seq)
 
   def reset_connection(server, %Submission{} = submission, frame_seq)
@@ -187,17 +189,25 @@ defmodule MingaEditor.Renderer.Server do
       MingaEditor.Renderer.ContentEpoch.bind_allocator(allocator)
     end
 
-    recovery_reserver = recovery_reserver(opts)
-    {recovery_generation, next_frame_seq} = recovery_reserver.()
+    {:ok, initial_state(opts)}
+  end
 
-    {:ok,
-     State.new(
-       Keyword.merge(opts,
-         recovery_reserver: recovery_reserver,
-         recovery_generation: recovery_generation,
-         next_frame_seq: next_frame_seq
-       )
-     )}
+  @spec initial_state(keyword()) :: State.t()
+  defp initial_state(opts) do
+    if Keyword.get(opts, :connected_frontend, false) do
+      State.new(opts)
+    else
+      recovery_reserver = recovery_reserver(opts)
+      {recovery_generation, next_frame_seq} = recovery_reserver.()
+
+      State.new(
+        Keyword.merge(opts,
+          recovery_reserver: recovery_reserver,
+          recovery_generation: recovery_generation,
+          next_frame_seq: next_frame_seq
+        )
+      )
+    end
   end
 
   @impl true
@@ -283,7 +293,7 @@ defmodule MingaEditor.Renderer.Server do
   def handle_cast({:recover, kind, submission, seq, pushed_at}, state) do
     {state, intent, seq} = receive_submission(state, submission, seq, state.editor_pid)
 
-    {:reply, :ok, state} =
+    {:reply, _admission, state} =
       case kind do
         :connection -> RecoveryHandler.reset(state, intent, seq, pushed_at)
         :keyframe -> RecoveryHandler.keyframe(state, intent, seq, pushed_at)

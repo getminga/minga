@@ -131,6 +131,8 @@ public enum RenderCommand: Sendable {
     /// blocking error instead of decoding a stream it cannot parse (ticket
     /// #2237). Wire format: opcode(1) + len(u16) + UTF-8 message.
     case protocolError(message: String)
+    /// The connected Manager has restarted; the frontend must echo this epoch in Ready.
+    case resetProbe(epoch: UInt64)
     case applicationQuitResponse(ApplicationQuitResponse)
     case agentDesktopNotification(AgentDesktopNotification)
     case guiRequest(NativeFileDialogRequest)
@@ -624,6 +626,11 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         let textData = data[(payloadStart + 5)..<(payloadStart + 5 + textLen)]
         let text = try decodeUTF8(textData) ?? ""
         return (.clipboardWrite(target: target, text: text), 1 + 4 + payloadLen)
+    case .resetProbe:
+        guard rest == 1, data.count == 9 else { throw ProtocolDecodeError.malformed }
+        let epoch = try readU64(data, rest)
+        guard epoch != 0 else { throw ProtocolDecodeError.malformed }
+        return (.resetProbe(epoch: epoch), 9)
     case .protocolError:
         // protocol_error: opcode(1) + message_len(2) + UTF-8 message. The BEAM
         // emits it when this frontend's handshake protocol_version does not match

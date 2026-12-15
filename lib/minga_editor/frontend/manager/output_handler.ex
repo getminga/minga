@@ -91,7 +91,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   def frame_applied(state, event, generation, frame_seq) do
     case OutputPressure.acknowledge(state.output_pressure, generation, frame_seq) do
       {:accepted, output_pressure} ->
-        broadcast(state.subscribers, {:minga_input, event})
+        State.broadcast_input(state, event)
         %{state | output_pressure: output_pressure}
 
       :stale ->
@@ -218,9 +218,9 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
       "Frontend output remained unwritable for frame #{failed.frame_seq}; requesting keyframe recovery"
     )
 
-    broadcast(
-      state.subscribers,
-      {:minga_input, {:request_keyframe, stats.last_applied_frame_seq, failed.generation}}
+    State.broadcast_input(
+      state,
+      {:request_keyframe, stats.last_applied_frame_seq, failed.generation}
     )
 
     %{state | output_pressure: output_pressure}
@@ -360,10 +360,5 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
           "Frontend command batch violates frame transaction: #{FrameTransaction.format_error(reason)}"
         )
     end
-  end
-
-  @spec broadcast([pid()], term()) :: :ok
-  defp broadcast(subscribers, message) do
-    Enum.each(subscribers, &send(&1, message))
   end
 end

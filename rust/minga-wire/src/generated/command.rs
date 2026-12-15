@@ -33,6 +33,8 @@ pub enum Command {
     PresentationTarget(hand::presentation_target::PresentationTarget),
     /// `presentation_operation` (0x1C).
     PresentationOperation(hand::presentation_operation::PresentationOperation),
+    /// `reset_probe` (0x30).
+    ResetProbe(messages::ResetProbe),
     /// `set_font` (0x50).
     SetFont(hand::set_font::SetFont),
     /// `set_font_fallback` (0x51).
@@ -176,6 +178,7 @@ impl Command {
             Command::ApplicationQuitResponse(_) => opcodes::APPLICATION_QUIT_RESPONSE,
             Command::PresentationTarget(_) => opcodes::PRESENTATION_TARGET,
             Command::PresentationOperation(_) => opcodes::PRESENTATION_OPERATION,
+            Command::ResetProbe(_) => opcodes::RESET_PROBE,
             Command::SetFont(_) => opcodes::SET_FONT,
             Command::SetFontFallback(_) => opcodes::SET_FONT_FALLBACK,
             Command::RegisterFont(_) => opcodes::REGISTER_FONT,
@@ -256,6 +259,7 @@ impl Command {
             Command::ApplicationQuitResponse(_) => "application_quit_response",
             Command::PresentationTarget(_) => "presentation_target",
             Command::PresentationOperation(_) => "presentation_operation",
+            Command::ResetProbe(_) => "reset_probe",
             Command::SetFont(_) => "set_font",
             Command::SetFontFallback(_) => "set_font_fallback",
             Command::RegisterFont(_) => "register_font",
@@ -367,6 +371,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::APPLICATION_QUIT_RESPONSE => decode_application_quit_response_command(packet, offset, opcode),
         opcodes::PRESENTATION_TARGET => decode_presentation_target_command(packet, offset, opcode),
         opcodes::PRESENTATION_OPERATION => decode_presentation_operation_command(packet, offset, opcode),
+        opcodes::RESET_PROBE => decode_reset_probe_command(packet, offset, opcode),
         opcodes::SET_FONT => decode_set_font_command(packet, offset, opcode),
         opcodes::SET_FONT_FALLBACK => decode_set_font_fallback_command(packet, offset, opcode),
         opcodes::REGISTER_FONT => decode_register_font_command(packet, offset, opcode),
@@ -606,6 +611,22 @@ fn decode_presentation_operation_command(packet: &[u8], offset: usize, opcode: u
     };
     match hand::presentation_operation::decode(&mut body) {
         Ok(message) => finish(Command::PresentationOperation(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `reset_probe` command whose opcode byte is at `offset` in `packet`.
+fn decode_reset_probe_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(9)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_reset_probe(&mut body) {
+        Ok(message) => finish(Command::ResetProbe(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
@@ -1747,6 +1768,13 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
     let start = out.len();
     let opcode = command.opcode();
     match command {
+        Command::ResetProbe(message) => {
+            out.push(opcode);
+            if encode::encode_reset_probe(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
         Command::GuiCompletion(message) => {
             out.push(opcode);
             if encode::encode_gui_completion(message, out).is_err() {

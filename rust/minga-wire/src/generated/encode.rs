@@ -2755,6 +2755,12 @@ pub fn encode_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget, out: &m
     Ok(())
 }
 
+/// Encodes one `ResetProbe`.
+pub fn encode_reset_probe(value: &ResetProbe, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u64(out, value.epoch);
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);

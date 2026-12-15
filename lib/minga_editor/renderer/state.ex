@@ -32,7 +32,7 @@ defmodule MingaEditor.Renderer.State do
 
   @type editor_ref :: pid() | atom() | nil
   @type pipeline :: (Input.t() -> Input.t())
-  @type recovery_reserver :: (-> FrontendManager.recovery_context())
+  @type recovery_reserver :: (-> FrontendManager.recovery_context() | :unavailable)
 
   @type frame_successor :: FrameAttempt.t()
   @type frame_credit ::
@@ -125,11 +125,22 @@ defmodule MingaEditor.Renderer.State do
     do: TextPresentations.reader(presentations)
 
   @doc "Reserves fresh connection context without rewinding local or pending wire identities."
-  @spec reserve_recovery_context(t()) :: {t(), FrontendManager.recovery_context()}
-  def reserve_recovery_context(%__MODULE__{recovery_reserver: reserver} = state)
-      when is_function(reserver, 0) do
-    {_generation, next_frame_seq} = context = reserver.()
-    {%{state | next_frame_seq: max(state.next_frame_seq, next_frame_seq)}, context}
+  @spec reserve_recovery_context(t(), GenServer.server() | nil) ::
+          {t(), FrontendManager.recovery_context()} | :unavailable
+  def reserve_recovery_context(%__MODULE__{} = state, manager) do
+    context =
+      case state.recovery_reserver do
+        nil -> FrontendManager.reserve_recovery_context(manager)
+        reserve -> reserve.()
+      end
+
+    case context do
+      {_generation, next_frame_seq} ->
+        {%{state | next_frame_seq: max(state.next_frame_seq, next_frame_seq)}, context}
+
+      :unavailable ->
+        :unavailable
+    end
   end
 
   @typedoc """
@@ -301,6 +312,10 @@ defmodule MingaEditor.Renderer.State do
       ) do
     %{state | frame_credit: {:awaiting_ack, lease, successor}}
   end
+
+  @doc "Drops unacknowledged work for a frontend connection that no longer exists."
+  @spec abandon_frontend_credit(t()) :: t()
+  def abandon_frontend_credit(%__MODULE__{} = state), do: %{state | frame_credit: :idle}
 
   @spec advance_credit(t()) :: {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
   def advance_credit(%__MODULE__{frame_credit: :idle} = state), do: {:idle, state}

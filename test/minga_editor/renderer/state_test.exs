@@ -108,7 +108,7 @@ defmodule MingaEditor.Renderer.StateTest do
         State.new(recovery_reserver: fn -> {2, floor} end, next_frame_seq: 21)
         |> State.schedule_frame(pending, make_ref())
 
-      assert {reserved, {2, ^floor}} = State.reserve_recovery_context(state)
+      assert {reserved, {2, ^floor}} = State.reserve_recovery_context(state, nil)
       assert reserved.next_frame_seq == expected_next
       assert reserved.frame_credit == state.frame_credit
     end

@@ -123,7 +123,7 @@ final class SpyEncoder: OutboundActionEncoding, Sendable {
     }
 
     struct Resize: Sendable { let cols: UInt16; let rows: UInt16; var textInset: UInt8 = 0 }
-    struct Ready: Sendable { let cols: UInt16; let rows: UInt16; var textInset: UInt8 = 0 }
+    struct Ready: Sendable { let cols: UInt16; let rows: UInt16; var textInset: UInt8 = 0; var managerEpoch: UInt64? }
     struct Log: Sendable { let level: UInt8; let message: String }
     struct Paste: Sendable { let text: String }
     struct KeyPress: Sendable { let codepoint: UInt32; let modifiers: UInt8 }
@@ -162,8 +162,8 @@ final class SpyEncoder: OutboundActionEncoding, Sendable {
         state.withLock {
             $0.actions.append(action)
             switch action {
-            case .ready(let cols, let rows, let textInset):
-                $0.readyCalls.append(Ready(cols: cols, rows: rows, textInset: textInset))
+            case .ready(let cols, let rows, let textInset, let managerEpoch):
+                $0.readyCalls.append(Ready(cols: cols, rows: rows, textInset: textInset, managerEpoch: managerEpoch))
                 $0.lifecycleCalls.append(.ready)
             case .resize(let cols, let rows, let textInset):
                 $0.resizeCalls.append(Resize(cols: cols, rows: rows, textInset: textInset))
@@ -200,6 +200,28 @@ struct EditorNSViewResizeTests {
         ctRenderer.setupRenderers(fontManager: fm)
         return EditorNSView(encoder: spy, dispatcher: disp,
                             coreTextRenderer: ctRenderer, fontManager: fm)
+    }
+
+    @Test("a Manager probe before valid geometry waits and uses only the latest epoch")
+    @MainActor func managerReadyWaitsForGeometry() throws {
+        let spy = SpyEncoder()
+        let view = try #require(makeView(spy: spy))
+        view.setFrameSize(.zero)
+        view.replaceConnection(encoder: spy)
+        view.announceManagerReady(epoch: 8)
+        view.announceManagerReady(epoch: 9)
+        #expect(spy.readyCalls.isEmpty)
+
+        view.setFrameSize(NSSize(width: 800, height: 620))
+        let ready = try #require(spy.readyCalls.last)
+        #expect(spy.readyCalls.count == 1)
+        #expect(ready.managerEpoch == 9)
+        #expect(ready.cols == view.dispatcher.frameState.cols)
+        #expect(ready.rows == view.dispatcher.frameState.rows)
+
+        view.announceManagerReady(epoch: 10)
+        #expect(spy.readyCalls.count == 2)
+        #expect(spy.readyCalls.last?.managerEpoch == 10)
     }
 
     @Test("setFrameSize sends resize when cell dimensions change")

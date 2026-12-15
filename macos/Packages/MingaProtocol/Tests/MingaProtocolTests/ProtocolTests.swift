@@ -4,6 +4,24 @@ import Foundation
 import MingaProtocol
 import Testing
 
+@Test("A reset probe carries one nonzero 64-bit Manager epoch")
+func resetProbeWire() throws {
+    let packet = Data([OP_RESET_PROBE, 1, 2, 3, 4, 5, 6, 7, 8])
+    let frame = try decodeFrame(from: packet)
+    let command = try #require(frame.commands.first?.command)
+    guard case .resetProbe(let epoch) = command else {
+        Issue.record("Expected a Manager reset probe")
+        return
+    }
+    #expect(epoch == 0x0102_0304_0506_0708)
+    #expect(frame.commands.count == 1)
+    #expect(throws: (any Error).self) { try decodeFrame(from: Data(packet.dropLast())) }
+    #expect(throws: (any Error).self) { try decodeFrame(from: packet + Data([OP_RENDERER_SHUTDOWN])) }
+    #expect(throws: (any Error).self) {
+        try decodeFrame(from: Data([OP_RESET_PROBE] + [UInt8](repeating: 0, count: 8)))
+    }
+}
+
 @Test("Horizontal split separators carry only their hit and draw geometry")
 func horizontalSeparatorGeometryWire() throws {
     let packet = Data([OP_GUI_SPLIT_SEPARATORS, 0x44, 0x55, 0x66, 0, 2,

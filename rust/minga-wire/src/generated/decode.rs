@@ -4700,6 +4700,17 @@ pub fn decode_gui_agent_chat_pane_target(cursor: &mut Cursor<'_>) -> Result<GuiA
     })
 }
 
+/// Decodes one `ResetProbe`.
+pub fn decode_reset_probe(cursor: &mut Cursor<'_>) -> Result<ResetProbe, ErrorKind> {
+    let f_epoch = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ResetProbe {
+        epoch: f_epoch,
+    })
+}
+
 /// Decodes one `GuiThemePrefix`.
 pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix, ErrorKind> {
     let f_color_count = match cursor.read_u8() {

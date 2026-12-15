@@ -26,6 +26,14 @@ package final class ProtocolConnection {
     private var started = false
     private var stopped = false
     private var loggingStarted = false
+    private var managerEpoch: UInt64 = 0
+
+    /// Accepts each connected Manager identity once, without replacing the ordered reader or writer.
+    package func acceptResetProbe(epoch: UInt64) -> Bool {
+        guard epoch > managerEpoch else { return false }
+        managerEpoch = epoch
+        return true
+    }
 
     package init(
         connectionID: UInt64,

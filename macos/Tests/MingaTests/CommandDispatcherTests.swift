@@ -2412,6 +2412,38 @@ struct CommandDispatcherStagingTests {
         )
     }
 
+    @Test("a reset probe holds the last good frame and retires staging before a new epoch's keyframe")
+    @MainActor func managerResetKeepsLastGoodFrame() throws {
+        let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        dispatcher.onResetProbe = { [weak dispatcher] _ in dispatcher?.resetFrameEpoch(with: 2) }
+        dispatcher.replaceConnection(with: 1)
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
+        dispatcher.dispatch(.commitFrame(frameSeq: 90, seq: 0))
+        let lastGood = try #require(dispatcher.committedEditorSnapshot)
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 91, baseFrameSeq: 90, generation: 40))
+        dispatcher.dispatch(try decodeFrame(from: Data([OP_RESET_PROBE, 0, 0, 0, 0, 0, 0, 0, 1])))
+        dispatcher.dispatch(try decodedFrame([.commitFrame(frameSeq: 91, seq: 0)]), connectionID: 1)
+        dispatcher.promoteVisibleEditorPresentation(snapshot: lastGood, localTransform: nil, connectionID: 1)
+
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 90)
+        #expect(gui.themeColors.hasAppliedTheme)
+        #expect(dispatcher.visibleEditorSnapshot == nil)
+        #expect(results == [.applied(generation: 40, frameSeq: 90)])
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
+        #expect(results == [.applied(generation: 40, frameSeq: 90), .applied(generation: 1, frameSeq: 1)])
+    }
+
     @Test("replacement connection clears frame authority and accepts a lower keyframe")
     @MainActor func replacementConnectionAcceptsLowerKeyframe() throws {
         let (dispatcher, gui) = makeDispatcher()

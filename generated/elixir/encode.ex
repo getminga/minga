@@ -2152,6 +2152,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_reset_probe(map()) :: iodata()
+  def encode_reset_probe(model), do: encode_reset_probe(model, :reset_probe, [])
+
+  @spec encode_reset_probe(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_reset_probe(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:epoch | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :epoch)),
+    ]
+  end
+
   @spec encode_gui_theme(map()) :: iodata()
   def encode_gui_theme(model), do: encode_gui_theme(model, :gui_theme, [])
 

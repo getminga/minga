@@ -105,6 +105,10 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   def control_admitted(%__MODULE__{} = pressure, key),
     do: %{pressure | controls: Map.delete(pressure.controls, key)}
 
+  @doc "Is this specific control batch still waiting for Port admission?"
+  @spec control_pending?(t(), control_key()) :: boolean()
+  def control_pending?(%__MODULE__{controls: controls}, key), do: Map.has_key?(controls, key)
+
   @doc "Drops retained frames while preserving controls and the shared unwritable interval."
   @spec revoke_frames(t()) :: t()
   def revoke_frames(%__MODULE__{} = pressure),

@@ -126,6 +126,9 @@ package final class CommandDispatcher {
     /// Used in bundle mode to flush pending file URLs after the BEAM is ready.
     package var onFirstRender: (() -> Void)?
 
+    /// An ordered out-of-band request to start a new frame epoch on the same pipes.
+    package var onResetProbe: ((UInt64) -> Void)?
+
     /// Tracks the last mode to detect changes.
     private var lastMode: EditorMode = .normal
     private var lastNeedsYouCount = 0
@@ -147,7 +150,7 @@ package final class CommandDispatcher {
     private let resourcePolicy: FrameResourcePolicy
     private let applicationEffectSink: ApplicationEffectSink
 
-    /// Local identity of the BEAM connection whose decoded work may mutate this dispatcher.
+    /// Local frame epoch. A new pipe or an accepted Manager probe retires older presentation callbacks.
     package private(set) var connectionID: UInt64 = 0
 
     /// Records input-to-apply and input-to-presentation as separate milestones.
@@ -162,6 +165,11 @@ package final class CommandDispatcher {
 
     /// The newest complete committed editor snapshot available for Metal submission.
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
+
+    /// The old picture can stay on screen after a probe, but cannot be submitted again as a new epoch's frame.
+    var editorSnapshotForDrawing: CommittedEditorSnapshot? {
+        hasCommitted ? committedEditorSnapshot : nil
+    }
 
 
     /// Whether the last committed editor draws gutter margins beside every pane's text, an input to the
@@ -467,9 +475,7 @@ package final class CommandDispatcher {
     package func replaceConnection(with connectionID: UInt64) {
         guard self.connectionID != connectionID else { return }
 
-        latency.replaceConnection()
-        guiState.presentationMetrics.replaceConnection()
-        self.connectionID = connectionID
+        resetFrameEpoch(with: connectionID)
 
         // The grid and its configured line spacing are presentation inputs to the row
         // fit, not connection authority. Keeping them makes reconnect report the rows a
@@ -484,9 +490,21 @@ package final class CommandDispatcher {
             applicationEffectSink(.needsYouCountChanged(0))
         }
         lastDocumentEdited = false
+        committedEditorSnapshot = nil
+        guiState.resetProtocolConnection()
+        applicationEffectSink(.linkCursorChanged(false))
+        applicationEffectSink(.agentChatVisibilityChanged(false))
+        applicationEffectSink(.documentEditedChanged(false))
+    }
+
+    /// Retires frame and pending presentation identity, leaving the last committed picture intact.
+    package func resetFrameEpoch(with connectionID: UInt64) {
+        latency.replaceConnection()
+        guiState.presentationMetrics.replaceConnection()
+        self.connectionID = connectionID
+
         pendingPresentationInputSeq = 0
         textPresentationLeases.replaceConnection()
-        committedEditorSnapshot = nil
         visibleEditorPresentation = nil
         guiState.actMenuState.updatePresentedCaret(nil)
         guiState.actMenuState.keyboardPresentation.reset()
@@ -506,16 +524,14 @@ package final class CommandDispatcher {
         lastTranscriptAccountingCounters = nil
         lastCommittedFrameSeq = 0
         lastCommittedGeneration = 0
+        lastCommittedInputSeq = 0
         lastTerminalRejection = nil
         lastCorrelatedFailure = nil
         hasCommitted = false
         resyncRecoveryState = .clean
 
         fontManager?.resetProtocolRegistrations()
-        guiState.resetProtocolConnection()
-        applicationEffectSink(.linkCursorChanged(false))
-        applicationEffectSink(.agentChatVisibilityChanged(false))
-        applicationEffectSink(.documentEditedChanged(false))
+        if guiState.resyncState.pending { guiState.resyncState.clear() }
     }
 
     /// Returns true when a queued delivery or asynchronous callback belongs to the live connection.
@@ -572,6 +588,9 @@ package final class CommandDispatcher {
 
         case .commitFrame(let frameSeq, let seq):
             commitTransaction(frameSeq: frameSeq, inputSeq: seq)
+
+        case .resetProbe(let epoch):
+            onResetProbe?(epoch)
 
         // Sanctioned out-of-band commands: the BEAM legitimately emits these
         // outside a begin/commit bracket. If one arrives inside an open
@@ -1249,7 +1268,7 @@ package final class CommandDispatcher {
             // Correlation commands are consumed by staging or the readiness owner.
             break
 
-        case .beginFrame, .commitFrame:
+        case .beginFrame, .commitFrame, .resetProbe:
             // Frame markers drive the transaction state machine in `dispatch`,
             // not the presented state. They are intercepted before `apply` is
             // called and are never staged into a prepared transaction, so reaching

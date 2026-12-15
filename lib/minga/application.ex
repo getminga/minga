@@ -192,7 +192,13 @@ defmodule Minga.Application do
     # rest-for-one restarts quota/registry/store actors together without a
     # storage failure restarting an editor or agent session.
     children =
-      Enum.concat([base_children, editor_children, artifact_children, [Minga.SystemObserver]])
+      Enum.concat([
+        connected_transport_children(),
+        base_children,
+        editor_children,
+        artifact_children,
+        [Minga.SystemObserver]
+      ])
 
     opts = [strategy: :rest_for_one, name: Minga.Supervisor]
     StartupTimer.mark(:children_built)
@@ -328,6 +334,15 @@ defmodule Minga.Application do
       [&prune_old_sessions/0, &MingaAgent.Tools.SandboxBackend.Resolver.warm/0],
       &Task.Supervisor.start_child(Minga.Eval.TaskSupervisor, &1)
     )
+  end
+
+  @spec connected_transport_children() :: [module()]
+  defp connected_transport_children do
+    if start_editor?() and Application.get_env(:minga, :port_mode) == :connected do
+      [MingaEditor.Frontend.Manager.ConnectedTransport]
+    else
+      []
+    end
   end
 
   @spec editor_children(boolean()) :: [{module(), keyword()}]

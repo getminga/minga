@@ -49,65 +49,74 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
 
   @type request_result :: :recovery_started | :stale
 
-  @spec reset(State.t(), Intent.t(), non_neg_integer(), integer()) :: {:reply, :ok, State.t()}
-  def reset(state, intent, seq, pushed_at) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {state, {generation, _floor}} = State.reserve_recovery_context(state)
+  @typep reset_kind :: :connection | :keyframe
+  @typep reset_result :: {:reply, :ok | :unavailable, State.t()}
+  @typep sync_result ::
+           {:reply, {:ok, MingaEditor.Renderer.RenderReceipt.t()} | {:error, Exception.t()},
+            State.t()}
 
-    state =
-      state
-      |> State.reset_connection(generation, :renderer_restart)
-      |> State.clear_rejection()
-
-    token = schedule_render()
-    attempt = FrameAttempt.new(Intent.force_keyframe(intent), seq, pushed_at)
-
-    {:reply, :ok, State.schedule_frame(state, attempt, token)}
-  end
+  @spec reset(State.t(), Intent.t(), non_neg_integer(), integer()) :: reset_result()
+  def reset(state, intent, seq, pushed_at),
+    do: schedule_reset(state, intent, seq, pushed_at, :connection)
 
   @doc "Forces a same-connection keyframe while retaining acknowledged presentation leases."
-  @spec keyframe(State.t(), Intent.t(), non_neg_integer(), integer()) :: {:reply, :ok, State.t()}
-  def keyframe(state, intent, seq, pushed_at) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {state, {generation, _floor}} = State.reserve_recovery_context(state)
-
-    state =
-      state
-      |> State.reset_frontend(generation, :renderer_restart)
-      |> State.clear_rejection()
-
-    token = schedule_render()
-    attempt = FrameAttempt.new(Intent.force_keyframe(intent), seq, pushed_at)
-
-    {:reply, :ok, State.schedule_frame(state, attempt, token)}
-  end
+  @spec keyframe(State.t(), Intent.t(), non_neg_integer(), integer()) :: reset_result()
+  def keyframe(state, intent, seq, pushed_at),
+    do: schedule_reset(state, intent, seq, pushed_at, :keyframe)
 
   @doc "Resets frontend state and renders a synchronous recovery keyframe."
-  @spec reset_sync(State.t(), Intent.t(), non_neg_integer(), integer()) ::
-          {:reply, {:ok, MingaEditor.Renderer.RenderReceipt.t()} | {:error, Exception.t()},
-           State.t()}
-  def reset_sync(state, intent, seq, pushed_at) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {state, {generation, _floor}} = State.reserve_recovery_context(state)
-
-    state
-    |> State.reset_connection(generation, :renderer_restart)
-    |> State.clear_rejection()
-    |> FrameHandler.render_sync(Intent.force_keyframe(intent), seq, pushed_at)
-  end
+  @spec reset_sync(State.t(), Intent.t(), non_neg_integer(), integer()) :: sync_result()
+  def reset_sync(state, intent, seq, pushed_at),
+    do: render_reset(state, intent, seq, pushed_at, :connection)
 
   @doc "Renders a synchronous same-connection keyframe without abandoning presentation leases."
-  @spec keyframe_sync(State.t(), Intent.t(), non_neg_integer(), integer()) ::
-          {:reply, {:ok, MingaEditor.Renderer.RenderReceipt.t()} | {:error, Exception.t()},
-           State.t()}
-  def keyframe_sync(state, intent, seq, pushed_at) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {state, {generation, _floor}} = State.reserve_recovery_context(state)
+  @spec keyframe_sync(State.t(), Intent.t(), non_neg_integer(), integer()) :: sync_result()
+  def keyframe_sync(state, intent, seq, pushed_at),
+    do: render_reset(state, intent, seq, pushed_at, :keyframe)
 
-    state
-    |> State.reset_frontend(generation, :renderer_restart)
-    |> State.clear_rejection()
-    |> FrameHandler.render_sync(Intent.force_keyframe(intent), seq, pushed_at)
+  @spec schedule_reset(State.t(), Intent.t(), non_neg_integer(), integer(), reset_kind()) ::
+          reset_result()
+  defp schedule_reset(state, intent, seq, pushed_at, kind) do
+    case prepare_reset(state, intent, kind) do
+      {:ok, state} ->
+        attempt = FrameAttempt.new(Intent.force_keyframe(intent), seq, pushed_at)
+        {:reply, :ok, State.schedule_frame(state, attempt, schedule_render())}
+
+      {:unavailable, state} ->
+        {:reply, :unavailable, state}
+    end
+  end
+
+  @spec render_reset(State.t(), Intent.t(), non_neg_integer(), integer(), reset_kind()) ::
+          sync_result()
+  defp render_reset(state, intent, seq, pushed_at, kind) do
+    case prepare_reset(state, intent, kind) do
+      {:ok, state} ->
+        FrameHandler.render_sync(state, Intent.force_keyframe(intent), seq, pushed_at)
+
+      {:unavailable, state} ->
+        {:reply, {:error, RuntimeError.exception("Frontend is not connected")}, state}
+    end
+  end
+
+  @spec prepare_reset(State.t(), Intent.t(), reset_kind()) ::
+          {:ok, State.t()} | {:unavailable, State.t()}
+  defp prepare_reset(state, %Intent{frame: %{port_manager: manager}}, kind) do
+    state |> State.awaiting_lease() |> AckLease.cancel_timer()
+
+    case State.reserve_recovery_context(state, manager) do
+      {state, {generation, _floor}} ->
+        reset =
+          case kind do
+            :connection -> State.reset_connection(state, generation, :renderer_restart)
+            :keyframe -> State.reset_frontend(state, generation, :renderer_restart)
+          end
+
+        {:ok, State.clear_rejection(reset)}
+
+      :unavailable ->
+        {:unavailable, State.abandon_frontend_credit(state)}
+    end
   end
 
   @spec request(State.t(), non_neg_integer(), non_neg_integer()) ::
@@ -184,9 +193,12 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
     do: {:noreply, transaction_state(state, rejected_attempt)}
 
   @spec recover_request(State.t(), FrameAttempt.t()) ::
-          {:reply, :recovery_started, State.t()}
-  defp recover_request(state, %FrameAttempt{} = rejected_attempt),
-    do: {:reply, :recovery_started, transaction_state(state, rejected_attempt)}
+          {:reply, request_result(), State.t()}
+  defp recover_request(state, %FrameAttempt{} = rejected_attempt) do
+    state = transaction_state(state, rejected_attempt)
+    result = if State.rendering?(state), do: :recovery_started, else: :stale
+    {:reply, result, state}
+  end
 
   @spec transaction_state(State.t(), FrameAttempt.t()) :: State.t()
   defp transaction_state(state, %FrameAttempt{} = rejected_attempt) do
@@ -248,12 +260,18 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
   @spec apply_retry(State.t(), FrameAttempt.t(), RecoveryDecision.plan()) :: State.t()
   defp apply_retry(state, attempt, %{force_keyframe?: true} = plan) do
     state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {state, {reserved_generation, _floor}} = State.reserve_recovery_context(state)
-    generation = max(plan.generation, reserved_generation)
 
-    state
-    |> State.reset_frontend(generation)
-    |> State.schedule_frame(FrameAttempt.force_keyframe(attempt), schedule_render())
+    case State.reserve_recovery_context(state, attempt.intent.frame.port_manager) do
+      {state, {reserved_generation, _floor}} ->
+        generation = max(plan.generation, reserved_generation)
+
+        state
+        |> State.reset_frontend(generation)
+        |> State.schedule_frame(FrameAttempt.force_keyframe(attempt), schedule_render())
+
+      :unavailable ->
+        State.abandon_frontend_credit(state)
+    end
   end
 
   defp apply_retry(state, attempt, %{invalidate_window: window_id}) do
