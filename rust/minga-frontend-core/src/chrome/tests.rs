@@ -6,17 +6,19 @@ use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_reference::generate::full_window;
 use minga_reference::state::StoreMode;
-use minga_wire::Command;
+use minga_wire::generated::encode::{
+    encode_gui_gutter_diagnostic_overview_marks, encode_gui_gutter_review_marks,
+};
 use minga_wire::generated::enums::{FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind};
 use minga_wire::generated::messages::{
     ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
-    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GuiPicker,
-    GuiPickerHeader, GuiPickerQuery, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview,
-    GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
-    GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
-    GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, Rect,
-    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
-    WhichKeyPanelEntry,
+    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
+    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSubagentPeek, GuiSurfaceLayout,
+    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
+    GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
+    GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon,
+    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
+    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
@@ -36,6 +38,7 @@ use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::set_title::SetTitle;
 use minga_wire::hand::window_rows::{RowBuffer, RowSplices, WindowSections};
+use minga_wire::{Command, decode_command, encode_command};
 
 use super::{Chrome, Effect, Staged, effect_of};
 use crate::surface::SurfaceKind;
@@ -210,6 +213,160 @@ fn an_override_past_the_last_line_or_twice_on_one_line_refuses_the_frame() {
             refused.unwrap_err(),
             FrameRejectionReason::InvalidRetainedRows
         );
+    }
+}
+
+fn gutter_with_mark_chunks(
+    overview: Option<GuiGutterDiagnosticOverview>,
+    chunks: &[(u8, Vec<u8>)],
+) -> Command {
+    let mut packet = Vec::new();
+    encode_command(
+        &Command::GuiGutter(GuiGutter {
+            window: Some(gutter_window(1)),
+            entries: Some(Vec::new()),
+            diagnostic_overview: overview,
+            ..GuiGutter::default()
+        }),
+        &mut packet,
+    )
+    .unwrap();
+    packet[1] += u8::try_from(chunks.len()).unwrap();
+    for (id, body) in chunks {
+        packet.push(*id);
+        packet.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
+        packet.extend_from_slice(body);
+    }
+    let (command, end) = decode_command(&packet, 0).expect("chunked gutter decodes on the wire");
+    assert_eq!(end, packet.len());
+    command
+}
+
+fn diagnostic_mark_chunk(lines: &[u32]) -> (u8, Vec<u8>) {
+    let marks: Vec<_> = lines
+        .iter()
+        .map(|&line| GutterDiagnosticMark { line, severity: 0 })
+        .collect();
+    let mut body = Vec::new();
+    encode_gui_gutter_diagnostic_overview_marks(&marks, &mut body).unwrap();
+    (0x0B, body)
+}
+
+fn review_mark_chunk(row_ids: &[u64]) -> (u8, Vec<u8>) {
+    let marks: Vec<_> = row_ids
+        .iter()
+        .map(|&row_id| GutterReviewMark { row_id, kind: 1 })
+        .collect();
+    let mut body = Vec::new();
+    encode_gui_gutter_review_marks(&marks, &mut body).unwrap();
+    (0x0C, body)
+}
+
+#[test]
+fn gutter_diagnostic_mark_lines_must_increase_across_chunks() {
+    for (first_line_in_second_chunk, accepted) in [(4, true), (3, false), (2, false)] {
+        let gutter = gutter_with_mark_chunks(
+            Some(GuiGutterDiagnosticOverview {
+                revision: 7,
+                retain: 0,
+            }),
+            &[
+                diagnostic_mark_chunk(&[1, 3]),
+                diagnostic_mark_chunk(&[first_line_in_second_chunk, 5]),
+            ],
+        );
+        let staged = stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), gutter]),
+        );
+
+        if accepted {
+            let staged = staged.unwrap();
+            let gutter = staged.chrome.window(1).unwrap().gutter.as_ref().unwrap();
+            assert_eq!(gutter.overview_revision, Some(7));
+        } else {
+            assert_eq!(
+                staged.unwrap_err(),
+                FrameRejectionReason::InvalidRetainedRows
+            );
+        }
+    }
+}
+
+#[test]
+fn gutter_diagnostic_overview_distinguishes_absent_and_empty_mark_chunks() {
+    let overview = Some(GuiGutterDiagnosticOverview {
+        revision: 7,
+        retain: 0,
+    });
+
+    let mut model = Model::new();
+    let chrome = Chrome::default();
+    for invalid in [
+        gutter_with_mark_chunks(overview.clone(), &[]),
+        gutter_with_mark_chunks(None, &[diagnostic_mark_chunk(&[])]),
+    ] {
+        assert_eq!(
+            stage(
+                &mut model,
+                &chrome,
+                &keyframe(1, vec![resident_window(1), invalid]),
+            )
+            .unwrap_err(),
+            FrameRejectionReason::InvalidRetainedRows
+        );
+    }
+
+    let empty = gutter_with_mark_chunks(overview, &[diagnostic_mark_chunk(&[])]);
+    let staged = stage(
+        &mut model,
+        &chrome,
+        &keyframe(1, vec![resident_window(1), empty]),
+    )
+    .unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_ref().unwrap();
+    assert_eq!(gutter.overview_revision, Some(7));
+
+    let retain = Some(GuiGutterDiagnosticOverview {
+        revision: 7,
+        retain: 1,
+    });
+    let empty_retain = gutter_with_mark_chunks(retain.clone(), &[diagnostic_mark_chunk(&[])]);
+    assert_eq!(
+        stage(&mut model, &staged.chrome, &delta(2, vec![empty_retain])).unwrap_err(),
+        FrameRejectionReason::InvalidRetainedRows
+    );
+    let retained = gutter_with_mark_chunks(retain, &[]);
+    let staged = stage(&mut model, &staged.chrome, &delta(2, vec![retained])).unwrap();
+    let gutter = staged.chrome.window(1).unwrap().gutter.as_ref().unwrap();
+    assert_eq!(gutter.overview_revision, Some(7));
+}
+
+#[test]
+fn gutter_review_mark_row_ids_must_be_unique_across_chunks() {
+    for (last_row_id, accepted) in [(4, true), (9, false)] {
+        let gutter = gutter_with_mark_chunks(
+            None,
+            &[
+                review_mark_chunk(&[9, 3]),
+                review_mark_chunk(&[2, last_row_id]),
+            ],
+        );
+        let staged = stage(
+            &mut Model::new(),
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), gutter]),
+        );
+
+        if accepted {
+            staged.unwrap();
+        } else {
+            assert_eq!(
+                staged.unwrap_err(),
+                FrameRejectionReason::InvalidRetainedRows
+            );
+        }
     }
 }
 

@@ -871,6 +871,179 @@ fn write_array_u8_which_key_hint(out: &mut Vec<u8>, items: &[WhichKeyHint]) -> R
     Ok(())
 }
 
+fn remaining_gutter_entry(value: &GutterEntry, remaining: usize) -> Result<usize, TooLarge> {
+    if 10 > remaining {
+        return Err(TooLarge);
+    }
+    let remaining = remaining - 10;
+    if value.sign_type == 8 {
+        if 3 > remaining {
+            return Err(TooLarge);
+        }
+        let remaining = remaining - 3;
+        let remaining = match remaining_string(remaining, 1, value.sign_text.len()) {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        return Ok(remaining);
+    }
+    Ok(remaining)
+}
+
+fn remaining_string(remaining: usize, header: usize, size: usize) -> Result<usize, TooLarge> {
+    if header > remaining || size > remaining - header {
+        return Err(TooLarge);
+    }
+    Ok(remaining - header - size)
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_authored_region_sectioned_chunks(items: &[GutterAuthoredRegion], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_authored_region_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_authored_region_sectioned_chunk(items: &[GutterAuthoredRegion], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let left = items.len() - start;
+    let end = if left > 3120 { start + 3120 } else { items.len() };
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_authored_region(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_diagnostic_mark_sectioned_chunks(items: &[GutterDiagnosticMark], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_diagnostic_mark_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_diagnostic_mark_sectioned_chunk(items: &[GutterDiagnosticMark], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let left = items.len() - start;
+    let end = if left > 13106 { start + 13106 } else { items.len() };
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_diagnostic_mark(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_entry_sectioned_chunks(items: &[GutterEntry], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_entry_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_entry_sectioned_chunk(items: &[GutterEntry], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let end = measure_array_u16_gutter_entry_sectioned(items, start);
+    if end == start && start < items.len() {
+        return Err(TooLarge);
+    }
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_entry(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
+fn measure_array_u16_gutter_entry_sectioned(items: &[GutterEntry], start: usize) -> usize {
+    let mut end = start;
+    let mut remaining = 65533;
+    while end < items.len() && end - start < 65535 {
+        remaining = match remaining_gutter_entry(&items[end], remaining) {
+            Ok(n) => n,
+            Err(_) => return end,
+        };
+        end += 1;
+    }
+    end
+}
+
+/// Writes a present array as consecutive sections, even when it is empty.
+fn write_array_u16_gutter_review_mark_sectioned_chunks(items: &[GutterReviewMark], out: &mut Vec<u8>, id: u8, available: u8) -> Result<u8, TooLarge> {
+    let mut start = 0;
+    let mut chunks = 0;
+    while start < items.len() || chunks == 0 {
+        match write_array_u16_gutter_review_mark_sectioned_chunk(items, out, id, start, chunks < available) {
+            Ok(end) => start = end,
+            Err(e) => return Err(e),
+        }
+        chunks += 1;
+    }
+    Ok(chunks)
+}
+
+fn write_array_u16_gutter_review_mark_sectioned_chunk(items: &[GutterReviewMark], out: &mut Vec<u8>, id: u8, start: usize, has_slot: bool) -> Result<usize, TooLarge> {
+    if !has_slot {
+        return Err(TooLarge);
+    }
+    let left = items.len() - start;
+    let end = if left > 7281 { start + 7281 } else { items.len() };
+    out.push(id);
+    let at = out.len();
+    out.extend_from_slice(&[0, 0]);
+    match write_array_u16_gutter_review_mark(out, &items[start..end]) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    match patch_len16(out, at) {
+        Ok(()) => Ok(end),
+        Err(e) => Err(e),
+    }
+}
+
 /// Encodes one `ThinkingOption`.
 pub fn encode_thinking_option(value: &ThinkingOption, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     match write_string16(out, &value.level) {
@@ -3470,55 +3643,63 @@ pub fn encode_gui_gutter(value: &GuiGutter, out: &mut Vec<u8>) -> Result<(), Too
     out.push(0);
     let mut count: u8 = 0;
     count += match encode_gui_gutter_window_section(&value.window, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_config_section(&value.config, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_entries_section(&value.entries, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_resident_section(&value.resident, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
-    count += match encode_gui_gutter_resident_overrides_section(&value.resident_overrides, out) {
+    count += match encode_gui_gutter_resident_overrides_section(&value.resident_overrides, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_authorship_section(&value.authorship, out) {
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_authorship_added_section(&value.authorship_added, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
-    count += match encode_gui_gutter_authorship_added_section(&value.authorship_added, out) {
-        Ok(n) => n,
-        Err(e) => return Err(e),
-    };
-    count += match encode_gui_gutter_authorship_removed_section(&value.authorship_removed, out) {
+    count += match encode_gui_gutter_authorship_removed_section(&value.authorship_removed, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_cursor_diagnostic_section(&value.cursor_diagnostic, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_diagnostic_overview_section(&value.diagnostic_overview, out) {
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
+        Err(e) => return Err(e),
+    };
+    count += match encode_gui_gutter_diagnostic_overview_marks_section(&value.diagnostic_overview_marks, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
-    count += match encode_gui_gutter_diagnostic_overview_marks_section(&value.diagnostic_overview_marks, out) {
-        Ok(n) => n,
-        Err(e) => return Err(e),
-    };
-    count += match encode_gui_gutter_review_marks_section(&value.review_marks, out) {
+    count += match encode_gui_gutter_review_marks_section(&value.review_marks, out, u8::MAX - count) {
         Ok(n) => n,
         Err(e) => return Err(e),
     };
     count += match encode_gui_gutter_authorship_labels_section(&value.authorship_labels, out) {
-        Ok(n) => n,
+        Ok(n) if n <= u8::MAX - count => n,
+        Ok(_) => return Err(TooLarge),
         Err(e) => return Err(e),
     };
     out[count_at] = count;
@@ -3605,22 +3786,10 @@ fn encode_gui_gutter_resident_section(value: &Option<GuiGutterResident>, out: &m
     }
 }
 
-/// Writes section 5 (`resident_overrides`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_resident_overrides_section(value: &Option<Vec<GutterEntry>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `resident_overrides` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_resident_overrides_section(value: &Option<Vec<GutterEntry>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(5);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_resident_overrides(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_entry_sectioned_chunks(items, out, 5, available),
         None => Ok(0),
     }
 }
@@ -3645,42 +3814,18 @@ fn encode_gui_gutter_authorship_section(value: &Option<GuiGutterAuthorship>, out
     }
 }
 
-/// Writes section 7 (`authorship_added`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_authorship_added_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `authorship_added` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_authorship_added_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(7);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_authorship_added(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_authored_region_sectioned_chunks(items, out, 7, available),
         None => Ok(0),
     }
 }
 
-/// Writes section 8 (`authorship_removed`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_authorship_removed_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `authorship_removed` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_authorship_removed_section(value: &Option<Vec<GutterAuthoredRegion>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(8);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_authorship_removed(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_authored_region_sectioned_chunks(items, out, 8, available),
         None => Ok(0),
     }
 }
@@ -3725,42 +3870,18 @@ fn encode_gui_gutter_diagnostic_overview_section(value: &Option<GuiGutterDiagnos
     }
 }
 
-/// Writes section 11 (`diagnostic_overview_marks`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_diagnostic_overview_marks_section(value: &Option<Vec<GutterDiagnosticMark>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `diagnostic_overview_marks` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_diagnostic_overview_marks_section(value: &Option<Vec<GutterDiagnosticMark>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(11);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_diagnostic_overview_marks(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_diagnostic_mark_sectioned_chunks(items, out, 11, available),
         None => Ok(0),
     }
 }
 
-/// Writes section 12 (`review_marks`) of a `gui_gutter` command when it is present, and returns how many sections it wrote.
-fn encode_gui_gutter_review_marks_section(value: &Option<Vec<GutterReviewMark>>, out: &mut Vec<u8>) -> Result<u8, TooLarge> {
+/// Writes the present `review_marks` array in bounded sections, within the remaining section count.
+fn encode_gui_gutter_review_marks_section(value: &Option<Vec<GutterReviewMark>>, out: &mut Vec<u8>, available: u8) -> Result<u8, TooLarge> {
     match value {
-        Some(section) => {
-            out.push(12);
-            let at = out.len();
-            out.extend_from_slice(&[0, 0]);
-            match encode_gui_gutter_review_marks(section, out) {
-                Ok(()) => {}
-                Err(e) => return Err(e),
-            }
-            match patch_len16(out, at) {
-                Ok(()) => Ok(1),
-                Err(e) => Err(e),
-            }
-        }
+        Some(items) => write_array_u16_gutter_review_mark_sectioned_chunks(items, out, 12, available),
         None => Ok(0),
     }
 }
