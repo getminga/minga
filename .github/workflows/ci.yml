@@ -264,6 +264,8 @@ jobs:
               "test/scripts/release_contents_test.py",
               "test/scripts/release_candidate_test.py",
               "test/scripts/release_ci_coverage_test.py",
+              "scripts/rust_cache_mtimes.py",
+              "test/scripts/rust_cache_mtimes_test.py",
               "scripts/render-tui-formula",
               "test/scripts/render_tui_formula_test.py",
               "scripts/build-linux-packages",
@@ -1289,6 +1291,7 @@ jobs:
           python3 test/scripts/release_contents_test.py
           python3 test/scripts/release_candidate_test.py
           python3 test/scripts/release_ci_coverage_test.py
+          python3 -B test/scripts/rust_cache_mtimes_test.py
           python3 -B test/scripts/cut_release_test.py
           python3 -B test/scripts/fetch_run_artifact_test.py
           python3 -B test/scripts/render_tui_formula_test.py
