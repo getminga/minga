@@ -1,8 +1,7 @@
 defmodule MingaEditor.MouseTargetingTest do
   @moduledoc "Production mouse dispatch tests for buffer targets in inactive split panes."
 
-  # Uses the singleton LSP SyncServer registry for the clicked buffer's language server.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.LSP.DocumentContext

@@ -1,7 +1,7 @@
 defmodule MingaEditor.UI.Picker.LspCodeActionResolveEffectTest do
   @moduledoc "Behavior tests for supervised deferred code-action resolve."
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.LSP.DocumentContext

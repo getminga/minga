@@ -1,5 +1,5 @@
 defmodule MingaEditor.Extension.PromptTest do
-  use Minga.Test.EditorCase, async: false, rendering: :disabled
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Extension.CallbackInvoker
   alias Minga.Extension.CodeLease

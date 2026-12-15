@@ -1,4 +1,5 @@
 defmodule MingaEditor.MCP.SessionsTest do
+  # Uses bounded wait_ms against StandIn + Native turns that can exceed their wait window under heavy parallel CPU load.
   use ExUnit.Case, async: false
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_artifact_runtime: 1]
