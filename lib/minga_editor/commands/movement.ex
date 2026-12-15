@@ -1088,7 +1088,9 @@ defmodule MingaEditor.Commands.Movement do
              ) do
           :ok ->
             {:resume,
-             MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "→ #{type_name}")}
+             state
+             |> reset_desired_col()
+             |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("→ #{type_name}")}
 
           {:error, :stale} ->
             {:abort, state}

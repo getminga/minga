@@ -309,8 +309,12 @@ defmodule MingaEditor.RenderPipeline.Input do
 
     fingerprint_data =
       case Map.get(scrolls, active) do
-        %{cursor_line: line, cursor_byte_col: col, snapshot: %{version: version}} ->
-          {{line, col}, version}
+        %{
+          cursor_line: line,
+          cursor_byte_col: col,
+          snapshot: %{version: version, sequence: sequence}
+        } ->
+          {{line, col}, {version, sequence}}
 
         _ ->
           buffer_fingerprint_data(input.workspace.buffers.active)

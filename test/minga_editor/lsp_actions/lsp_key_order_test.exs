@@ -12,15 +12,24 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.Client.OpenDocument
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias Minga.Test.Call
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Formatting
+  alias MingaEditor.Handlers.BufferRegistry
   alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.Input.Ordered
   alias MingaEditor.LspActions
+  alias MingaEditor.PickerUI
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
+  alias MingaEditor.State.Buffers
+  alias MingaEditor.State.OperationFeedback
+  alias MingaEditor.State.Windows
+  alias MingaEditor.UI.Picker.{BufferSource, CodeActionSource}
 
   @moduletag :tmp_dir
   @ctrl_g {?g, 0x02}
@@ -80,6 +89,140 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
     GenServer.call(ctx.editor, :api_mode)
     assert buffer_cursor(ctx) == {2, 0}
+  end
+
+  test "Minga.API.execute navigation enters Ordered.admit so typing waits and navigation queues behind parser waits",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "api_nav.ex")
+    File.write!(path, "alpha\nbeta\ngamma\n")
+    ctx = start_editor("alpha\nbeta\ngamma\n", file_path: path, project_root: dir)
+    parser = start_supervised!({Minga.Test.ParserQueryFixture, self()})
+
+    Call.replace_state(ctx.editor, fn s -> %{s | parser: %{s.parser | parser_manager: parser}} end)
+
+    client = start_test_client(self())
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    # 1) Direct API navigation holds later edits until its LSP reply settles.
+    :ok = Minga.API.execute(:goto_definition, ctx.editor)
+    Enum.each([?j, ?j, ?x], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+
+    assert_receive {:lsp_event, {:request_document, "textDocument/definition", _, _snap, ref}}
+    assert Ordered.waiting?(editor_state(ctx))
+    assert buffer_content(ctx) == "alpha\nbeta\ngamma\n"
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, nil}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert buffer_cursor(ctx) == {2, 0}
+    assert buffer_content(ctx) == "alpha\nbeta\namma\n"
+
+    # 2) An active parser wait prevents API navigation from cutting ahead.
+    BufferProcess.move_to(ctx.buffer, {0, 0})
+    :ok = Minga.API.execute(:nav_parent, ctx.editor)
+    buf = ctx.buffer
+    assert_receive {:parser_query, reply, ^buf, _, {:structural_nav, {0, 0}, 0}, _}
+
+    :ok = Minga.API.execute(:goto_definition, ctx.editor)
+    GenServer.call(ctx.editor, :api_mode)
+    assert {:parser, _} = Ordered.waiting_for(editor_state(ctx))
+    refute_receive {:lsp_event, {:request_document, "textDocument/definition", _, _, _}}, 20
+
+    GenServer.reply(reply, {:ok, nil})
+    assert_receive {:lsp_event, {:request_document, "textDocument/definition", _, _snap, ref2}}
+    assert {:navigation, ^ref2} = Ordered.waiting_for(editor_state(ctx))
+    send(ctx.editor, {:lsp_response, ref2, {:ok, nil}})
+    GenServer.call(ctx.editor, :api_mode)
+    refute Ordered.waiting?(editor_state(ctx))
+  end
+
+  test "LSP smart selection (SPC c v) holds dependent keys, cancels cleanly, and aborts macro tail on error",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "select.ex")
+    File.write!(path, "hello world\nkeep me\n")
+    ctx = start_editor("hello world\nkeep me\n", file_path: path, project_root: dir)
+
+    client = start_test_client(self())
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    # 1) Held LSP selectionRange reply queues `x` until Visual mode is active on the selection.
+    Enum.each([?\s, ?c, ?v, ?x], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+
+    assert_receive {:lsp_event, {:request_document, "textDocument/selectionRange", _, _snap, ref}}
+    assert Ordered.waiting_for(editor_state(ctx)) == {:selection, ref}
+    assert Minga.API.mode(ctx.editor) == :normal
+    assert buffer_content(ctx) == "hello world\nkeep me\n"
+
+    range_reply = [
+      %{
+        "range" => %{
+          "start" => %{"line" => 0, "character" => 0},
+          "end" => %{"line" => 0, "character" => 5}
+        }
+      }
+    ]
+
+    deliver_client_response(ctx, client, ref, {:ok, range_reply})
+    assert Minga.API.mode(ctx.editor) == :normal
+    assert buffer_content(ctx) == " world\nkeep me\n"
+
+    # 2) Ctrl-G cancels in-flight LSP smart selection and drops queued `x`.
+    Enum.each([?\s, ?c, ?v, ?x], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+
+    assert_receive {:lsp_event,
+                    {:request_document, "textDocument/selectionRange", _, _snap, ref_cancel}}
+
+    {cp, mods} = @ctrl_g
+    send(ctx.editor, {:minga_input, {:key_press, cp, mods}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert_receive {:lsp_event, {:cancel_request, ^ref_cancel}}
+    refute Ordered.waiting?(editor_state(ctx))
+    assert buffer_content(ctx) == " world\nkeep me\n"
+
+    # 3) Macro replay qa<SPC>cvxq awaits LSP selectionRange before replaying `x`, and aborts `x` on error.
+    BufferProcess.replace_content(ctx.buffer, "hello world\nkeep me\n")
+    BufferProcess.move_to(ctx.buffer, {0, 0})
+
+    Enum.each(
+      [?q, ?a, ?\s, ?c, ?v],
+      &send(ctx.editor, {:minga_input, {:key_press, &1, 0}})
+    )
+
+    assert_receive {:lsp_event,
+                    {:request_document, "textDocument/selectionRange", _, _snap, ref_rec}}
+
+    deliver_client_response(ctx, client, ref_rec, {:ok, range_reply})
+
+    Enum.each([?x, ?q], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+    GenServer.call(ctx.editor, :api_mode)
+    assert buffer_content(ctx) == " world\nkeep me\n"
+
+    # Replay on success deletes "hello".
+    BufferProcess.replace_content(ctx.buffer, "hello world\nkeep me\n")
+    BufferProcess.move_to(ctx.buffer, {0, 0})
+    Enum.each([?@, ?a], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+
+    assert_receive {:lsp_event,
+                    {:request_document, "textDocument/selectionRange", _, _snap, ref_play_ok}}
+
+    assert Ordered.waiting_for(editor_state(ctx)) == {:selection, ref_play_ok}
+    deliver_client_response(ctx, client, ref_play_ok, {:ok, range_reply})
+    assert buffer_content(ctx) == " world\nkeep me\n"
+
+    # Replay when selectionRange errors aborts `x` cleanly without deleting in Normal mode,
+    # while trailing physical keys `jA!` still run.
+    BufferProcess.replace_content(ctx.buffer, "hello world\nkeep me\n")
+    BufferProcess.move_to(ctx.buffer, {0, 0})
+    Enum.each([?@, ?a, ?j, ?A, ?!, 27], &send(ctx.editor, {:minga_input, {:key_press, &1, 0}}))
+
+    assert_receive {:lsp_event,
+                    {:request_document, "textDocument/selectionRange", _, _snap, ref_play_err}}
+
+    deliver_client_response(ctx, client, ref_play_err, {:error, :unavailable})
+    state = editor_state(ctx)
+    refute MingaEditor.MacroRecorder.replaying?(state.workspace.editing.macro_recorder)
+    assert buffer_content(ctx) == "hello world\nkeep me!\n"
   end
 
   test "failed find_references picker retires queued picker keys without leaking them as buffer edits",
@@ -529,7 +672,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     assert {:picker, %{picker_ui: %{picker: %{items: [%{label: "Fix it [quickfix]"}]}}}} =
              MingaEditor.Shell.Runtime.state(state.shell_runtime).modal
 
-    # Selecting the action validates DocumentContext wire version via Client.context_current?/1.
+    # Selecting the action validates DocumentContext wire version via Client.Metadata without calling Client.
     send(ctx.editor, {:minga_input, {:key_press, 13, 0}})
     assert_receive {:executed_lsp_command, "test.fix"}
 
@@ -591,6 +734,401 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     assert state.lsp.selection_chain != nil
   end
 
+  test "delayed code_action reply is fenced by focus epoch, pane/UI owner, and visual selection",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "code_action_fence.ex")
+    File.write!(path, "alpha beta\n")
+    ctx = start_editor("alpha beta\n", file_path: path, project_root: dir)
+    parent = self()
+
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.open_document(ctx.buffer)
+
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "split_vertical"}}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert map_size(editor_state(ctx).workspace.windows.map) == 2
+
+    action_payload = [
+      %{
+        "title" => "Fix fence",
+        "kind" => "quickfix",
+        "command" => %{"command" => "test.fix"}
+      }
+    ]
+
+    # 1) Switching to sibling split showing same buffer and cursor blocks delayed code_action picker.
+    first_window = editor_state(ctx).workspace.windows.active
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", ref1, caller1, _ver}
+
+    sibling =
+      editor_state(ctx).workspace.windows.map
+      |> Map.keys()
+      |> Enum.find(&(&1 != first_window))
+
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              s.workspace,
+              Windows.set_active(s.workspace.windows, sibling)
+            )
+      }
+    end)
+
+    send(caller1, {:lsp_response, ref1, {:ok, action_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Runtime.state(editor_state(ctx).shell_runtime).modal == :none
+
+    # 2) Returning to original pane showing same buffer/cursor has a new focus epoch, so reply is ignored.
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", ref2, caller2, _ver}
+
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              s.workspace,
+              Windows.set_active(s.workspace.windows, first_window)
+            )
+      }
+      |> Ordered.track_focus()
+    end)
+
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              s.workspace,
+              Windows.set_active(s.workspace.windows, sibling)
+            )
+      }
+      |> Ordered.track_focus()
+    end)
+
+    send(caller2, {:lsp_response, ref2, {:ok, action_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Runtime.state(editor_state(ctx).shell_runtime).modal == :none
+
+    # 3) Opening another picker blocks delayed code_action from replacing the UI owner.
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", ref3, caller3, _ver}
+
+    Call.replace_state(ctx.editor, &PickerUI.open(&1, BufferSource))
+
+    assert {:picker, %{picker_ui: %{source: BufferSource}}} =
+             Runtime.state(editor_state(ctx).shell_runtime).modal
+
+    send(caller3, {:lsp_response, ref3, {:ok, action_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    assert {:picker, %{picker_ui: %{source: BufferSource}}} =
+             Runtime.state(editor_state(ctx).shell_runtime).modal
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Runtime.state(editor_state(ctx).shell_runtime).modal == :none
+
+    # 4) Changing Visual selection type/range blocks delayed code_action reply.
+    send(ctx.editor, {:minga_input, {:key_press, ?v, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", ref4, caller4, _ver}
+
+    send(ctx.editor, {:minga_input, {:key_press, ?l, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    send(caller4, {:lsp_response, ref4, {:ok, action_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Runtime.state(editor_state(ctx).shell_runtime).modal == :none
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    # 5) Unchanged focus still opens CodeActionSource picker.
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", ref5, caller5, _ver}
+    send(caller5, {:lsp_response, ref5, {:ok, action_payload}})
+
+    state =
+      wait_until(ctx, fn s ->
+        match?(
+          {:picker, %{picker_ui: %{source: CodeActionSource}}},
+          Runtime.state(s.shell_runtime).modal
+        )
+      end)
+
+    assert {:picker, %{picker_ui: %{source: CodeActionSource}}} =
+             Runtime.state(state.shell_runtime).modal
+  end
+
+  test "delayed prepare_rename reply is fenced by focus epoch, pane/UI owner, and visual selection",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "prepare_rename_fence.ex")
+    File.write!(path, "alpha beta\n")
+    ctx = start_editor("alpha beta\n", file_path: path, project_root: dir)
+    parent = self()
+
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.open_document(ctx.buffer)
+
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "split_vertical"}}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert map_size(editor_state(ctx).workspace.windows.map) == 2
+
+    first_window = editor_state(ctx).workspace.windows.active
+
+    sibling =
+      editor_state(ctx).workspace.windows.map
+      |> Map.keys()
+      |> Enum.find(&(&1 != first_window))
+
+    prepare_payload = %{"placeholder" => "renamed"}
+
+    # 1) Switching to sibling split showing same buffer and cursor blocks prepareRename command mode.
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", ref1, caller1, _ver}
+
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              s.workspace,
+              Windows.set_active(s.workspace.windows, sibling)
+            )
+      }
+    end)
+
+    send(caller1, {:lsp_response, ref1, {:ok, prepare_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Minga.Editing.mode(editor_state(ctx)) == :normal
+
+    # 2) Switching away and back to same pane/buffer/cursor bumps focus epoch and blocks reply.
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", ref2, caller2, _ver}
+
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              s.workspace,
+              Windows.set_active(s.workspace.windows, first_window)
+            )
+      }
+      |> Ordered.track_focus()
+    end)
+
+    Call.replace_state(ctx.editor, fn s ->
+      %{
+        s
+        | workspace:
+            MingaEditor.Session.State.set_windows(
+              s.workspace,
+              Windows.set_active(s.workspace.windows, sibling)
+            )
+      }
+      |> Ordered.track_focus()
+    end)
+
+    send(caller2, {:lsp_response, ref2, {:ok, prepare_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Minga.Editing.mode(editor_state(ctx)) == :normal
+
+    # 3) Opening a picker prevents delayed prepareRename from stealing focus into command mode.
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", ref3, caller3, _ver}
+
+    Call.replace_state(ctx.editor, &PickerUI.open(&1, BufferSource))
+
+    assert {:picker, %{picker_ui: %{source: BufferSource}}} =
+             Runtime.state(editor_state(ctx).shell_runtime).modal
+
+    send(caller3, {:lsp_response, ref3, {:ok, prepare_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Minga.Editing.mode(editor_state(ctx)) == :normal
+
+    assert {:picker, %{picker_ui: %{source: BufferSource}}} =
+             Runtime.state(editor_state(ctx).shell_runtime).modal
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    # 4) Changing Visual selection (anchor/type or range) prevents delayed prepareRename from entering command mode.
+    send(ctx.editor, {:minga_input, {:key_press, ?v, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", ref4, caller4, _ver}
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
+    send(ctx.editor, {:minga_input, {:key_press, ?V, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    send(caller4, {:lsp_response, ref4, {:ok, prepare_payload}})
+    GenServer.call(ctx.editor, :api_mode)
+    assert Minga.Editing.mode(editor_state(ctx)) == :visual
+
+    send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    # 5) Unchanged focus still enters command rename prompt.
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", ref5, caller5, _ver}
+    send(caller5, {:lsp_response, ref5, {:ok, prepare_payload}})
+
+    state = wait_until(ctx, fn s -> Minga.Editing.mode(s) == :command end)
+    assert Minga.Editing.mode(state) == :command
+  end
+
+  test "retiring a buffer settles pending rename/references feedback, active ordered wait timers, and native Save-and-Quit :saving once",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "retire_settle.ex")
+    File.write!(path, "alpha\nbeta\n")
+    ctx = start_editor("alpha\nbeta\n", file_path: path, project_root: dir)
+    parent = self()
+
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.open_document(ctx.buffer)
+
+    {:ok, true} = BufferProcess.set_option(ctx.buffer, :format_on_save, true)
+    :ok = BufferProcess.insert_text(ctx.buffer, "dirty ")
+
+    other = start_supervised!({BufferProcess, content: "other\n"}, id: :retire_settle_other_buf)
+    port = start_retire_lifecycle_port(parent)
+
+    Call.replace_state(ctx.editor, fn s ->
+      buffers = %Buffers{active: ctx.buffer, list: [ctx.buffer, other], active_index: 0}
+
+      %{
+        s
+        | frontend: %{s.frontend | port_manager: port},
+          workspace: MingaEditor.Session.State.set_buffers(s.workspace, buffers)
+      }
+    end)
+
+    Call.replace_state(ctx.editor, fn s ->
+      s = BufferManagement.handle_application_quit_request(s, 91)
+      s = BufferManagement.handle_application_quit_decision(s, 91, :save)
+      LspActions.rename(s, "renamed")
+    end)
+
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "find_references"}}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    assert_receive {:retire_lifecycle_attempt, <<0x1A, _::binary>>}
+
+    assert_receive {:admitted_request, "textDocument/formatting", format_ref, _fmt_caller, _}
+    assert_receive {:admitted_request, "textDocument/rename", _ren_ref, _ren_caller, _}
+    assert_receive {:admitted_request, "textDocument/references", nav_ref, _nav_caller, _}
+
+    before = editor_state(ctx)
+    assert before.session.application_quit == {:saving, 91}
+    assert {:navigation, ^nav_ref} = Ordered.waiting_for(before)
+    assert {:ok, format_op} = MingaEditor.State.LSP.fetch_format(before.lsp, format_ref)
+
+    active_ids =
+      before.feedback.operation_feedback.operations
+      |> Map.values()
+      |> Enum.filter(&OperationFeedback.active?(before.feedback.operation_feedback, &1.id))
+      |> Enum.map(& &1.id)
+
+    assert [_rename_id, _refs_id] = active_ids
+
+    Call.replace_state(ctx.editor, &BufferRegistry.remove_retired_buffer(&1, ctx.buffer))
+    after_retire = editor_state(ctx)
+
+    # Every active feedback operation (rename + references) settled once as :stale.
+    for id <- active_ids do
+      refute OperationFeedback.active?(after_retire.feedback.operation_feedback, id)
+      assert after_retire.feedback.operation_feedback.operations[id].status == :stale
+    end
+
+    # Ordered wait and all FormatOperation timers are cancelled.
+    refute Ordered.waiting?(after_retire)
+
+    for timer <- MingaEditor.State.LSP.FormatOperation.timer_refs(format_op) do
+      assert Process.read_timer(timer) == false
+    end
+
+    # Native Save-and-Quit :saving settled with :save_failed exactly once.
+    assert after_retire.session.application_quit == :idle
+    assert_receive {:retire_lifecycle_attempt, <<0x1A, _::binary>>}
+
+    # A repeat retirement or late timeout/response settles nothing a second time.
+    Call.replace_state(ctx.editor, &BufferRegistry.remove_retired_buffer(&1, ctx.buffer))
+    send(ctx.editor, {:lsp_format_timeout, format_ref})
+    send(ctx.editor, {:lsp_response, format_ref, {:ok, []}})
+    send(ctx.editor, {:ordered_input_timeout, {:navigation, nav_ref}})
+    GenServer.call(ctx.editor, :api_mode)
+
+    refute_receive {:retire_lifecycle_attempt, _}, 30
+  end
+
+  test "retiring a buffer clears an active Ordered LSP selection wait", %{tmp_dir: dir} do
+    path = Path.join(dir, "retire_selection.ex")
+    File.write!(path, "alpha\n")
+    ctx = start_editor("alpha\n", file_path: path, project_root: dir)
+    parent = self()
+
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, parent)
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.open_document(ctx.buffer)
+
+    other = start_supervised!({BufferProcess, content: "other\n"}, id: :retire_sel_other_buf)
+
+    Call.replace_state(ctx.editor, fn s ->
+      buffers = %Buffers{active: ctx.buffer, list: [ctx.buffer, other], active_index: 0}
+      %{s | workspace: MingaEditor.Session.State.set_buffers(s.workspace, buffers)}
+    end)
+
+    send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
+    assert_receive {:admitted_request, "textDocument/selectionRange", sel_ref, _caller, _}
+    assert {:selection, ^sel_ref} = Ordered.waiting_for(editor_state(ctx))
+
+    Call.replace_state(ctx.editor, &BufferRegistry.remove_retired_buffer(&1, ctx.buffer))
+    retired = editor_state(ctx)
+
+    refute Ordered.waiting?(retired)
+
+    assert :error ==
+             MingaEditor.State.LSP.PendingRequests.fetch(retired.lsp.pending_requests, sel_ref)
+  end
+
+  defp start_retire_lifecycle_port(parent) do
+    start_supervised!(
+      {Task, fn -> retire_lifecycle_port_loop(parent) end},
+      id: {:retire_lifecycle_port, make_ref()}
+    )
+  end
+
+  defp retire_lifecycle_port_loop(parent) do
+    receive do
+      {:"$gen_call", from, {:send_lifecycle_command, command}} ->
+        send(parent, {:retire_lifecycle_attempt, command})
+        GenServer.reply(from, :accepted)
+        retire_lifecycle_port_loop(parent)
+    end
+  end
+
   defmodule AdmittingVersionClient do
     @moduledoc false
     use GenServer
@@ -601,6 +1139,8 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
       capabilities = %{
         "codeActionProvider" => true,
         "renameProvider" => true,
+        "referencesProvider" => true,
+        "documentFormattingProvider" => true,
         "selectionRangeProvider" => true
       }
 
@@ -630,7 +1170,9 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     @spec handle_cast(term(), map()) :: {:noreply, map()}
     def handle_cast({:did_open, uri, buffer, snapshot}, state) do
       doc = OpenDocument.open(uri, buffer, snapshot)
-      {:noreply, %{state | docs: Map.put(state.docs, uri, doc)}}
+      docs = Map.put(state.docs, uri, doc)
+      Minga.LSP.Client.Metadata.publish_open_documents(docs)
+      {:noreply, %{state | docs: docs}}
     end
 
     def handle_cast({:did_change, uri, buffer, snapshot}, state) do
@@ -651,6 +1193,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
             Map.put(state.docs, uri, updated)
         end
 
+      Minga.LSP.Client.Metadata.publish_open_documents(docs)
       {:noreply, %{state | docs: docs}}
     end
 
@@ -672,6 +1215,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
         end
 
       docs = Map.put(state.docs, uri, doc)
+      Minga.LSP.Client.Metadata.publish_open_documents(docs)
 
       baseline = %DocumentContext{
         client: self(),
@@ -735,6 +1279,14 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     def handle_cast(_msg, parent), do: {:noreply, parent}
   end
 
+  defp deliver_client_response(ctx, client, ref, result) do
+    caller = GenServer.call(client, {:deliver_response, ref, result})
+    assert is_pid(caller)
+    mref = Process.monitor(caller)
+    assert_receive {:DOWN, ^mref, :process, ^caller, _reason}
+    GenServer.call(ctx.editor, :api_mode)
+  end
+
   defp start_test_client(parent) do
     client =
       start_supervised!(
@@ -751,7 +1303,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
              Minga.LSP.Client.Metadata.publish(capabilities, :utf16)
              send(parent, {:lsp_client_ready, self()})
-             client_loop(parent, %{})
+             client_loop(parent, %{}, %{})
            end},
           id: make_ref()
         )
@@ -761,7 +1313,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     client
   end
 
-  defp client_loop(parent, docs) do
+  defp client_loop(parent, docs, workers) do
     receive do
       {:"$gen_call", from, :capabilities} ->
         GenServer.reply(from, %{
@@ -771,32 +1323,68 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
           "selectionRangeProvider" => true
         })
 
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
 
       {:"$gen_call", from, :sync_kind} ->
         GenServer.reply(from, :full)
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
 
       {:"$gen_call", from, :status} ->
         GenServer.reply(from, :ready)
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
 
       {:"$gen_call", from, :encoding} ->
         GenServer.reply(from, :utf16)
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
 
       {:"$gen_call", from, :ready_encoding} ->
         GenServer.reply(from, {:ok, :utf16})
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
+
+      {:"$gen_call", from, {:deliver_response, ref, result}} ->
+        {caller, workers} = Map.pop(workers, ref)
+        if is_pid(caller), do: send(caller, {:lsp_response, ref, result})
+        GenServer.reply(from, caller)
+        client_loop(parent, docs, workers)
 
       {:"$gen_cast",
-       {:request_document_async, _uri, _buffer, snapshot, method, params, _caller, ref}} ->
+       {:request_document_async, uri, buffer, snapshot, method, params, caller, ref}} ->
+        doc =
+          case Map.fetch(docs, uri) do
+            {:ok, existing} ->
+              case OpenDocument.full_change(existing, buffer, snapshot) do
+                {:send, updated} -> updated
+                :ignore -> existing
+              end
+
+            :error ->
+              OpenDocument.open(uri, buffer, snapshot)
+          end
+
+        docs = Map.put(docs, uri, doc)
+        Metadata.publish_open_documents(docs)
+
+        context = %DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: doc.version,
+          encoding: :utf16,
+          workspace_baselines: docs
+        }
+
+        send(caller, {:lsp_document_admitted, ref, context})
         send(parent, {:lsp_event, {:request_document, method, params, snapshot, ref}})
-        client_loop(parent, docs)
+        client_loop(parent, docs, Map.put(workers, ref, caller))
 
       {:"$gen_call", from,
        {:request_document, uri, buffer, snapshot, method, params, _caller, ref}} ->
         doc = OpenDocument.open(uri, buffer, snapshot)
+        docs = Map.put(docs, uri, doc)
+        Metadata.publish_open_documents(docs)
 
         context = %DocumentContext{
           client: self(),
@@ -811,22 +1399,35 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
         send(parent, {:lsp_event, {:request_document, method, params, snapshot, ref}})
         GenServer.reply(from, {:ok, ref, context})
-        client_loop(parent, Map.put(docs, uri, doc))
+        client_loop(parent, docs, workers)
 
       {:"$gen_call", from, {:validate_document_version, _uri, _wire, _buf, _rev, _seq}} ->
         GenServer.reply(from, :ok)
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
 
-      {:"$gen_cast", {:did_change, _uri, _buf, snapshot}} ->
+      {:"$gen_cast", {:did_change, uri, buffer, snapshot}} ->
+        docs =
+          case Map.fetch(docs, uri) do
+            {:ok, existing} ->
+              case OpenDocument.full_change(existing, buffer, snapshot) do
+                {:send, updated} -> Map.put(docs, uri, updated)
+                :ignore -> docs
+              end
+
+            :error ->
+              Map.put(docs, uri, OpenDocument.open(uri, buffer, snapshot))
+          end
+
+        Metadata.publish_open_documents(docs)
         send(parent, {:lsp_event, {:did_change, snapshot.content}})
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
 
       {:"$gen_cast", {:cancel_request, ref}} ->
         send(parent, {:lsp_event, {:cancel_request, ref}})
-        client_loop(parent, docs)
+        client_loop(parent, docs, Map.delete(workers, ref))
 
       _other ->
-        client_loop(parent, docs)
+        client_loop(parent, docs, workers)
     end
   end
 

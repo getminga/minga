@@ -15,6 +15,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
             format_by_buffer: %{},
             newest_formats: [],
             workspace_admissions: %{},
+            focus_fences: %{},
             selection_ref: nil,
             next_workspace_generation: 1
 
@@ -27,9 +28,16 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           pid() | nil
         }
   @type selection_origin :: %{
-          document: Minga.LSP.DocumentContext.t(),
-          source: selection_source(),
-          cursor: position(),
+          required(:document) => Minga.LSP.DocumentContext.t(),
+          required(:source) => selection_source(),
+          required(:cursor) => position(),
+          required(:mode) => atom(),
+          required(:visual) => {position(), Minga.Mode.VisualState.selection_type()} | nil,
+          optional(:focus) => MingaEditor.Input.Ordered.focus_stamp(),
+          optional(:fallback) => :lsp_only | :smart
+        }
+  @type focus_fence :: %{
+          focus: MingaEditor.Input.Ordered.focus_stamp(),
           mode: atom(),
           visual: {position(), Minga.Mode.VisualState.selection_type()} | nil
         }
@@ -63,6 +71,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           by_ref: %{reference() => request()},
           format_by_buffer: %{pid() => reference()},
           newest_formats: [reference()],
+          focus_fences: %{reference() => focus_fence()},
           selection_ref: reference() | nil,
           workspace_admissions: %{workspace_key() => {workspace_generation(), reference() | nil}},
           next_workspace_generation: workspace_generation()
@@ -179,7 +188,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           pid(),
           TextSnapshot.identity(),
           MingaEditor.State.Tab.id() | nil,
-          {non_neg_integer(), non_neg_integer()} | nil
+          position() | nil
         ) :: {:ok, t()} | {:error, :duplicate_ref}
   def track_response(
         %__MODULE__{} = pending,
@@ -229,6 +238,31 @@ defmodule MingaEditor.State.LSP.PendingRequests do
     track_request(pending, ref, {:response, kind, client, buffer, snapshot, tab_id, cursor})
   end
 
+  @doc "Tracks a current-origin response request together with an explicit focus fence."
+  @spec track_fenced_response(
+          t(),
+          reference(),
+          MingaEditor.State.LSP.current_origin_response_kind(),
+          {pid(), pid(), TextSnapshot.identity(), MingaEditor.State.Tab.id() | nil,
+           position() | nil},
+          focus_fence() | nil
+        ) :: {:ok, t()} | {:error, :duplicate_ref}
+  def track_fenced_response(
+        %__MODULE__{} = pending,
+        ref,
+        kind,
+        {client, buffer, snapshot, tab_id, cursor},
+        fence
+      ) do
+    with {:ok, updated} <-
+           track_response(pending, ref, kind, client, buffer, snapshot, tab_id, cursor) do
+      focus_fences =
+        if fence, do: Map.put(updated.focus_fences, ref, fence), else: updated.focus_fences
+
+      {:ok, %{updated | focus_fences: focus_fences}}
+    end
+  end
+
   @spec track_navigation(
           t(),
           reference(),
@@ -259,10 +293,11 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           Minga.Mode.CommandState.rename_target(),
           Minga.LSP.PositionEncoding.encoding(),
           MingaEditor.State.Tab.id() | nil,
-          position()
+          position(),
+          focus_fence() | nil
         ) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_prepare_rename(pending, ref, target, encoding, tab_id, cursor) do
-    track_request(pending, ref, {:prepare_rename, target, encoding, tab_id, cursor})
+  def track_prepare_rename(pending, ref, target, encoding, tab_id, cursor, fence \\ nil) do
+    track_request(pending, ref, {:prepare_rename, target, encoding, tab_id, cursor}, fence)
   end
 
   @doc "Tracks only the newest smart-selection request."
@@ -300,7 +335,8 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           :code_action,
           Minga.LSP.DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          position()
+          position(),
+          focus_fence() | nil
         ) :: {:ok, t()} | {:error, :duplicate_ref}
   def track_workspace_response(
         %__MODULE__{} = pending,
@@ -308,12 +344,13 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         :code_action,
         context,
         tab_id,
-        cursor
+        cursor,
+        fence \\ nil
       )
       when is_reference(ref) and is_struct(context, Minga.LSP.DocumentContext) and
              (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
              valid_cursor_guard(cursor) do
-    track_workspace_request(pending, ref, context, tab_id, cursor)
+    track_workspace_request(pending, ref, context, tab_id, cursor, fence)
   end
 
   @doc "Returns whether a workspace response generation is still current for its origin."
@@ -396,24 +433,36 @@ defmodule MingaEditor.State.LSP.PendingRequests do
 
   @spec take(t(), reference()) :: {:ok, request(), t()} | :error
   def take(%__MODULE__{} = pending, ref) when is_reference(ref) do
+    case take_with_fence(pending, ref) do
+      {:ok, request, _fence, next_pending} -> {:ok, request, next_pending}
+      :error -> :error
+    end
+  end
+
+  @doc "Takes a tracked request together with its captured focus fence, if any."
+  @spec take_with_fence(t(), reference()) :: {:ok, request(), focus_fence() | nil, t()} | :error
+  def take_with_fence(%__MODULE__{} = pending, ref) when is_reference(ref) do
+    {fence, focus_fences} = Map.pop(pending.focus_fences, ref)
+    pending = %{pending | focus_fences: focus_fences}
+
     case Map.pop(pending.by_ref, ref) do
       {nil, _by_ref} ->
         :error
 
       {{:format, %FormatOperation{} = operation} = request, by_ref} ->
-        {:ok, request, drop_format_indexes(%{pending | by_ref: by_ref}, operation, ref)}
+        {:ok, request, fence, drop_format_indexes(%{pending | by_ref: by_ref}, operation, ref)}
 
       {{:workspace_response, :code_action, generation, %{buffer: buffer}, _tab, _cursor} = request,
        by_ref} ->
         key = {:code_action, buffer}
         admissions = Map.put(pending.workspace_admissions, key, {generation, nil})
-        {:ok, request, %{pending | by_ref: by_ref, workspace_admissions: admissions}}
+        {:ok, request, fence, %{pending | by_ref: by_ref, workspace_admissions: admissions}}
 
       {{:selection_range, _origin} = request, by_ref} ->
-        {:ok, request, %{pending | by_ref: by_ref, selection_ref: nil}}
+        {:ok, request, fence, %{pending | by_ref: by_ref, selection_ref: nil}}
 
       {request, by_ref} ->
-        {:ok, request, %{pending | by_ref: by_ref}}
+        {:ok, request, fence, %{pending | by_ref: by_ref}}
     end
   end
 
@@ -476,7 +525,8 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           acc
       end)
 
-    {Enum.reverse(requests), %{pending | by_ref: by_ref}}
+    {Enum.reverse(requests),
+     %{pending | by_ref: by_ref, focus_fences: Map.take(pending.focus_fences, Map.keys(by_ref))}}
   end
 
   @spec drop_completion_requests(t()) :: t()
@@ -506,11 +556,16 @@ defmodule MingaEditor.State.LSP.PendingRequests do
 
   @doc "Drops pending buffer-bound requests and workspace generation state for a retired buffer."
   @spec retire_buffer(t(), pid()) :: t()
-  def retire_buffer(%__MODULE__{} = pending, buffer) when is_pid(buffer) do
-    pending =
+  def retire_buffer(%__MODULE__{} = pending, buffer) when is_pid(buffer),
+    do: elem(take_buffer(pending, buffer), 1)
+
+  @doc "Takes and drops pending buffer-bound requests and workspace generation state for a retired buffer."
+  @spec take_buffer(t(), pid()) :: {[{reference(), request()}], t()}
+  def take_buffer(%__MODULE__{} = pending, buffer) when is_pid(buffer) do
+    selection_ref =
       case selection_origin(pending) do
-        %{document: %{buffer: ^buffer}} -> drop_selection(pending)
-        _other -> pending
+        %{document: %{buffer: ^buffer}} -> nil
+        _other -> pending.selection_ref
       end
 
     {admission, admissions} = Map.pop(pending.workspace_admissions, {:code_action, buffer})
@@ -524,19 +579,32 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         )
       end)
 
-    by_ref =
-      pending.by_ref
-      |> drop_workspace_ref(admission)
-      |> Map.reject(fn {_ref, request} -> request_for_buffer?(request, buffer) end)
+    {retired, by_ref} =
+      Enum.reduce(pending.by_ref, {[], pending.by_ref}, fn {ref, request}, {retired, remaining} ->
+        if workspace_admission_ref?(admission, ref) or request_for_buffer?(request, buffer) do
+          {[{ref, request} | retired], Map.delete(remaining, ref)}
+        else
+          {retired, remaining}
+        end
+      end)
 
-    %{
+    updated = %{
       pending
       | by_ref: by_ref,
         format_by_buffer: format_by_buffer,
         newest_formats: newest_formats,
-        workspace_admissions: admissions
+        workspace_admissions: admissions,
+        focus_fences: Map.take(pending.focus_fences, Map.keys(by_ref)),
+        selection_ref: selection_ref
     }
+
+    {Enum.reverse(retired), updated}
   end
+
+  @spec workspace_admission_ref?({workspace_generation(), reference() | nil} | nil, reference()) ::
+          boolean()
+  defp workspace_admission_ref?({_generation, ref}, ref) when is_reference(ref), do: true
+  defp workspace_admission_ref?(_admission, _ref), do: false
 
   defp request_for_buffer?({:response, _kind, _client, buffer, _snapshot, _tab, _cursor}, buffer),
     do: true
@@ -592,6 +660,12 @@ defmodule MingaEditor.State.LSP.PendingRequests do
        ),
        do: true
 
+  defp request_for_buffer?(
+         {:prepare_rename, %{buffer: buffer}, _encoding, _tab, _cursor},
+         buffer
+       ),
+       do: true
+
   defp request_for_buffer?({:format, %FormatOperation{buffer: buffer}}, buffer), do: true
 
   defp request_for_buffer?(_request, _buffer), do: false
@@ -643,10 +717,16 @@ defmodule MingaEditor.State.LSP.PendingRequests do
   def format_active?(%__MODULE__{} = pending, ref) when is_reference(ref),
     do: match?({:ok, %FormatOperation{}}, fetch_format(pending, ref))
 
-  defp track_request(%__MODULE__{} = pending, ref, request) do
-    if Map.has_key?(pending.by_ref, ref),
-      do: {:error, :duplicate_ref},
-      else: {:ok, %{pending | by_ref: Map.put(pending.by_ref, ref, request)}}
+  defp track_request(%__MODULE__{} = pending, ref, request, fence \\ nil) do
+    if Map.has_key?(pending.by_ref, ref) do
+      {:error, :duplicate_ref}
+    else
+      focus_fences =
+        if fence, do: Map.put(pending.focus_fences, ref, fence), else: pending.focus_fences
+
+      {:ok,
+       %{pending | by_ref: Map.put(pending.by_ref, ref, request), focus_fences: focus_fences}}
+    end
   end
 
   @spec track_workspace_request(
@@ -654,15 +734,21 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           reference(),
           Minga.LSP.DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          position()
+          position(),
+          focus_fence() | nil
         ) :: {:ok, t()} | {:error, :duplicate_ref}
-  defp track_workspace_request(pending, ref, context, tab_id, cursor) do
+  defp track_workspace_request(pending, ref, context, tab_id, cursor, fence) do
     if Map.has_key?(pending.by_ref, ref) do
       {:error, :duplicate_ref}
     else
       generation = pending.next_workspace_generation
       key = {:code_action, context.buffer}
-      by_ref = drop_workspace_ref(pending.by_ref, Map.get(pending.workspace_admissions, key))
+      admission = Map.get(pending.workspace_admissions, key)
+      by_ref = drop_workspace_ref(pending.by_ref, admission)
+      focus_fences = drop_workspace_ref(pending.focus_fences, admission)
+
+      focus_fences =
+        if fence, do: Map.put(focus_fences, ref, fence), else: focus_fences
 
       request =
         {:workspace_response, :code_action, generation, context, tab_id, cursor}
@@ -672,19 +758,20 @@ defmodule MingaEditor.State.LSP.PendingRequests do
          pending
          | by_ref: Map.put(by_ref, ref, request),
            workspace_admissions: Map.put(pending.workspace_admissions, key, {generation, ref}),
+           focus_fences: focus_fences,
            next_workspace_generation: generation + 1
        }}
     end
   end
 
   @spec drop_workspace_ref(
-          %{reference() => request()},
+          %{reference() => term()},
           {workspace_generation(), reference() | nil} | nil
-        ) :: %{reference() => request()}
-  defp drop_workspace_ref(by_ref, {_generation, ref}) when is_reference(ref),
-    do: Map.delete(by_ref, ref)
+        ) :: %{reference() => term()}
+  defp drop_workspace_ref(map, {_generation, ref}) when is_reference(ref),
+    do: Map.delete(map, ref)
 
-  defp drop_workspace_ref(by_ref, _no_pending_ref), do: by_ref
+  defp drop_workspace_ref(map, _no_pending_ref), do: map
 
   defp track_format_ref({:ok, _request}, %__MODULE__{}, %FormatOperation{}),
     do: {:error, :duplicate_ref}

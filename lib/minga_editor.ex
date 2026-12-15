@@ -1820,9 +1820,7 @@ defmodule MingaEditor do
   end
 
   def handle_info({:lsp_response, ref, result} = msg, state) do
-    case Input.Ordered.complete(state, {:navigation, ref}, fn state ->
-           LspEventHandler.complete_navigation(state, ref, result)
-         end) do
+    case ordered_lsp_response(state, ref, result) do
       {:handled, state} -> {:noreply, drain_input(state)}
       :unrelated -> {:noreply, state |> LspEventHandler.dispatch(msg) |> observe_input_focus()}
     end
@@ -2255,6 +2253,18 @@ defmodule MingaEditor do
     case local_request_response(state, message) do
       {:handled, updated} -> {:noreply, updated}
       :unrelated -> {:noreply, state}
+    end
+  end
+
+  @spec ordered_lsp_response(state(), reference(), term()) :: {:handled, state()} | :unrelated
+  defp ordered_lsp_response(state, ref, result) do
+    with :unrelated <-
+           Input.Ordered.complete(state, {:navigation, ref}, fn state ->
+             LspEventHandler.complete_navigation(state, ref, result)
+           end) do
+      Input.Ordered.complete(state, {:selection, ref}, fn state ->
+        LspEventHandler.complete_selection(state, ref, result)
+      end)
     end
   end
 

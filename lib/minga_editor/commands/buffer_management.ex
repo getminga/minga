@@ -73,6 +73,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           {:committed, TextSnapshot.identity()}
           | :unchanged
           | {:failed, term()}
+          | {:rejected, term()}
           | :stale
           | :canceled
   @typep kill_intent :: :ordinary | :force
@@ -2585,6 +2586,9 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp saved_snapshot({:failed, %Minga.Editing.Formatter.Failure{}}, _requested),
     do: {:not_saved, :formatter_failed}
 
+  defp saved_snapshot({:rejected, reason}, _requested),
+    do: {:not_saved, {:format_rejected, reason}}
+
   # Like `:w`, a formatter that could not run does not stop the save.
   defp saved_snapshot({:failed, _reason}, requested), do: {:ok, requested}
   defp saved_snapshot(_stale_or_canceled, _requested), do: {:not_saved, :changed_during_format}
@@ -2729,6 +2733,13 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:failed, %Minga.Editing.Formatter.Failure{}} ->
         {:error, NoticeWorkflow.publish(state, "Save skipped: formatter failed")}
 
+      {:rejected, reason} ->
+        {:error,
+         NoticeWorkflow.publish(
+           state,
+           "Save skipped: LSP format request rejected (#{format_rejection_reason(reason)})"
+         )}
+
       {:failed, _reason} ->
         save_continued(state, buf, requested_snapshot, action, opts)
 
@@ -2816,8 +2827,15 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp application_quit_format_failure_detail({:failed, %Minga.Editing.Formatter.Failure{}}),
     do: "formatter failed"
 
+  defp application_quit_format_failure_detail({:rejected, reason}),
+    do: "LSP format request rejected: #{format_rejection_reason(reason)}"
+
   defp application_quit_format_failure_detail({:failed, reason}),
     do: "formatting failed: #{inspect(reason)}"
+
+  @spec format_rejection_reason(term()) :: String.t()
+  defp format_rejection_reason({:client_exited, _reason}), do: "client_unavailable"
+  defp format_rejection_reason(reason), do: "#{reason}"
 
   @spec save_snapshot_for_revision(pid(), TextSnapshot.identity(), keyword()) ::
           {:ok, TextSnapshot.identity()} | {:error, :stale}

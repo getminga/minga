@@ -1485,7 +1485,9 @@ defmodule Minga.LSP.Client do
   defp close_document(state, uri) do
     send_notification(state, "textDocument/didClose", %{"textDocument" => %{"uri" => uri}})
     Diagnostics.clear(state.diagnostics, {state.server_config.name, self()}, uri)
-    %{state | open_documents: Map.delete(state.open_documents, uri)}
+    open_documents = Map.delete(state.open_documents, uri)
+    Metadata.publish_open_documents(open_documents)
+    %{state | open_documents: open_documents}
   end
 
   @spec send_did_open(
@@ -1519,7 +1521,9 @@ defmodule Minga.LSP.Client do
 
   @spec put_open_document(State.t(), OpenDocument.t()) :: State.t()
   defp put_open_document(state, %OpenDocument{uri: uri} = doc) do
-    %{state | open_documents: Map.put(state.open_documents, uri, doc)}
+    open_documents = Map.put(state.open_documents, uri, doc)
+    Metadata.publish_open_documents(open_documents)
+    %{state | open_documents: open_documents}
   end
 
   @spec queue_document_open(

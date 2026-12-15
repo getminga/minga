@@ -29,6 +29,7 @@ defmodule MingaEditor.NativeIPC.Navigation do
 
     %{
       "version" => 1,
+      "supported_versions" => [1, 2],
       "type" => "capabilities",
       "app_instance_id" => identity.app_instance_id,
       "core_instance_id" => identity.core_instance_id,

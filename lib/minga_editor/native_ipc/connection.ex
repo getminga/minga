@@ -10,6 +10,7 @@ defmodule MingaEditor.NativeIPC.Connection do
   alias MingaEditor.NativeIPC.Server
 
   @version 1
+  @supported_versions [1, 2]
   @handshake_timeout 5_000
   @completion_ack_timeout 2_000
   @maximum_operation_deadline_ms 30_000
@@ -51,7 +52,7 @@ defmodule MingaEditor.NativeIPC.Connection do
           :ok | {:error, term()}
   defp authenticate(
          %{
-           "version" => @version,
+           "version" => version,
            "type" => "hello",
            "app_instance_id" => app_instance_id,
            "core_instance_id" => core_instance_id,
@@ -60,7 +61,8 @@ defmodule MingaEditor.NativeIPC.Connection do
          },
          identity,
          opts
-       ) do
+       )
+       when version in @supported_versions do
     with true <- secure_equal?(app_instance_id, identity.app_instance_id),
          true <- secure_equal?(core_instance_id, identity.core_instance_id),
          true <- secure_equal?(token, identity.token),
@@ -85,9 +87,10 @@ defmodule MingaEditor.NativeIPC.Connection do
   defp validate_launch_nonce(_expected, _actual), do: {:error, :launch_nonce_mismatch}
 
   @spec dispatch(port(), map(), Identity.t(), keyword()) :: :ok
-  defp dispatch(socket, %{"version" => @version, "type" => "probe"}, identity, _opts) do
+  defp dispatch(socket, %{"version" => version, "type" => "probe"}, identity, _opts)
+       when version in @supported_versions do
     send_json(socket, %{
-      version: @version,
+      version: version,
       type: "ready",
       app_instance_id: identity.app_instance_id,
       core_instance_id: identity.core_instance_id,
@@ -97,10 +100,11 @@ defmodule MingaEditor.NativeIPC.Connection do
 
   defp dispatch(
          socket,
-         %{"version" => @version, "type" => "capabilities"} = command,
+         %{"version" => version, "type" => "capabilities"} = command,
          identity,
          _opts
-       ) do
+       )
+       when version in @supported_versions do
     case validate_request_keys(command, ["version", "type"]) do
       :ok -> send_json(socket, Navigation.capabilities(identity))
       {:error, reason} -> send_error(socket, reason)
@@ -109,10 +113,11 @@ defmodule MingaEditor.NativeIPC.Connection do
 
   defp dispatch(
          socket,
-         %{"version" => @version, "type" => "inspect"} = command,
+         %{"version" => version, "type" => "inspect"} = command,
          identity,
          opts
-       ) do
+       )
+       when version in @supported_versions do
     editor = Keyword.get(opts, :editor_server, MingaEditor)
     inspect_request = Keyword.get(opts, :inspect_request, &MingaEditor.native_inspect/4)
 
@@ -132,11 +137,12 @@ defmodule MingaEditor.NativeIPC.Connection do
 
   defp dispatch(
          socket,
-         %{"version" => @version, "type" => type} = command,
+         %{"version" => version, "type" => type} = command,
          identity,
          opts
        )
-       when type in ["focus_pane", "select_tab", "goto_location", "activate_picker_choice"] do
+       when version in @supported_versions and
+              type in ["focus_pane", "select_tab", "goto_location", "activate_picker_choice"] do
     with {:ok, deadline_ms} <- navigation_operation_deadline(command),
          {:ok, navigation} <- NavigationCommand.parse(command),
          :ok <- validate_command_identity(navigation, identity),
@@ -167,11 +173,11 @@ defmodule MingaEditor.NativeIPC.Connection do
 
   defp dispatch(
          socket,
-         %{"version" => @version, "type" => "open_wait", "path" => path} = command,
+         %{"version" => version, "type" => "open_wait", "path" => path} = command,
          identity,
          opts
        )
-       when is_binary(path) do
+       when version in @supported_versions and is_binary(path) do
     request_id = random_request_id()
     editor_mode? = Map.get(command, "editor", false) == true
 
@@ -201,11 +207,11 @@ defmodule MingaEditor.NativeIPC.Connection do
 
   defp dispatch(
          socket,
-         %{"version" => @version, "type" => "open", "paths" => paths} = command,
+         %{"version" => version, "type" => "open", "paths" => paths} = command,
          _identity,
          opts
        )
-       when is_list(paths) do
+       when version in @supported_versions and is_list(paths) do
     editor_mode? = Map.get(command, "editor", false) == true
 
     case open_paths(paths, editor_mode?, opts) do
@@ -219,11 +225,11 @@ defmodule MingaEditor.NativeIPC.Connection do
 
   defp dispatch(
          socket,
-         %{"version" => @version, "type" => "open_ready", "path" => path} = command,
+         %{"version" => version, "type" => "open_ready", "path" => path} = command,
          identity,
          opts
        )
-       when is_binary(path) do
+       when version in @supported_versions and is_binary(path) do
     editor_mode? = Map.get(command, "editor", false) == true
     deadline_ms = operation_deadline(command)
     deadline_at_ms = System.monotonic_time(:millisecond) + deadline_ms
@@ -252,7 +258,7 @@ defmodule MingaEditor.NativeIPC.Connection do
   defp dispatch(
          socket,
          %{
-           "version" => @version,
+           "version" => version,
            "type" => "operation_lookup",
            "app_instance_id" => app_id,
            "core_instance_id" => core_id,
@@ -260,7 +266,8 @@ defmodule MingaEditor.NativeIPC.Connection do
          },
          _identity,
          opts
-       ) do
+       )
+       when version in @supported_versions do
     with {:ok, receipt_server} <- receipt_server(opts),
          {:ok, parsed_id} <- parse_operation_id(operation_id),
          {:ok, receipt} <- Server.lookup_operation(receipt_server, app_id, core_id, parsed_id) do
@@ -273,7 +280,7 @@ defmodule MingaEditor.NativeIPC.Connection do
   defp dispatch(
          socket,
          %{
-           "version" => @version,
+           "version" => version,
            "type" => "operation_wait",
            "app_instance_id" => app_id,
            "core_instance_id" => core_id,
@@ -281,7 +288,8 @@ defmodule MingaEditor.NativeIPC.Connection do
          } = command,
          _identity,
          opts
-       ) do
+       )
+       when version in @supported_versions do
     with {:ok, receipt_server} <- receipt_server(opts),
          {:ok, parsed_id} <- parse_operation_id(operation_id) do
       await_operation(
@@ -570,7 +578,8 @@ defmodule MingaEditor.NativeIPC.Connection do
   @spec receive_wait_control(port(), binary(), pos_integer()) :: :ok
   defp receive_wait_control(socket, payload, operation_id) do
     case decode_object(payload) do
-      {:ok, %{"version" => @version, "type" => "cancel_wait", "operation_id" => id}} ->
+      {:ok, %{"version" => version, "type" => "cancel_wait", "operation_id" => id}}
+      when version in @supported_versions ->
         case parse_operation_id(id) do
           {:ok, ^operation_id} -> send_operation_observation(socket, "wait", :cancelled)
           _other -> send_error(socket, :invalid_cancel_identity)
@@ -725,7 +734,8 @@ defmodule MingaEditor.NativeIPC.Connection do
     :ok = send_json(socket, completed(request_id, code, message))
 
     match?(
-      {:ok, %{"version" => @version, "type" => "completion_ack", "request_id" => ^request_id}},
+      {:ok, %{"version" => version, "type" => "completion_ack", "request_id" => ^request_id}}
+      when version in @supported_versions,
       receive_json(socket, @completion_ack_timeout)
     )
   end

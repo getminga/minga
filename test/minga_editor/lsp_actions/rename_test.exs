@@ -337,6 +337,8 @@ defmodule MingaEditor.LspActions.RenameTest do
       state = submit_command(state, "rename new_name")
 
       refute_received {:workspace_lsp_request, "textDocument/rename", _, _}
+      assert_receive {:lsp_response, _, {:error, :stale_document}} = rejection
+      {state, _effects} = LspEventHandler.handle(state, rejection)
 
       assert %{
                status: :error,
@@ -528,6 +530,7 @@ defmodule MingaEditor.LspActions.RenameTest do
       200 -> state
     end
   end
+
   @spec request_rename_edit(String.t()) :: map()
   defp request_rename_edit(uri),
     do: %{"changes" => %{uri => [text_edit(0, 3, 0, 11, "new_name")]}}

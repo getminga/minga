@@ -7,6 +7,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   alias Minga.Buffer
   alias Minga.Buffer.UndoHistory
+  alias Minga.LSP.Client
   alias Minga.LSP.SyncServer
   alias MingaEditor.MessageLog
   alias Minga.Project.FileRef
@@ -16,9 +17,12 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Commands
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.HugeFile
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.HighlightSync
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.LSP.FormatLifecycle
   alias MingaEditor.Session.CrashRecovery
   alias MingaEditor.Layout
   alias MingaEditor.Shell.BufferMetadata
@@ -32,6 +36,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.FileTree, as: FileTreeState
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.LSP.FormatOperation
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
@@ -255,13 +260,93 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     retargeted =
       for {id, %Window{content: {:buffer, ^buffer}}} <- state.workspace.windows.map, do: id
 
-    {_lsp, retired_workers} = LSPState.retire_buffer_workers(state.lsp, buffer)
-    Enum.each(retired_workers, &SyncServer.cancel_document_request/1)
+    {state, retired_operations, leftover_workers} = EditorState.retire_buffer(state, buffer)
+    cancel_retired_requests(retired_operations, leftover_workers)
 
     state
-    |> EditorState.remove_buffer(buffer)
     |> initialize_retargeted_panes(retargeted)
+    |> settle_retired_operations(retired_operations)
   end
+
+  @spec cancel_retired_requests([LSPState.retired_operation()], [pid()]) :: :ok
+  defp cancel_retired_requests(retired_operations, leftover_workers) do
+    Enum.each(leftover_workers, &SyncServer.cancel_document_request/1)
+    Enum.each(retired_operations, &cancel_retired_request/1)
+  end
+
+  @spec cancel_retired_request(LSPState.retired_operation()) :: :ok
+  defp cancel_retired_request({_ref, {:format, %FormatOperation{} = operation}, worker}) do
+    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+    FormatLifecycle.cancel(operation)
+  end
+
+  defp cancel_retired_request({_ref, _request, worker}) when is_pid(worker),
+    do: SyncServer.cancel_document_request(worker)
+
+  defp cancel_retired_request({ref, request, nil}) do
+    case retired_request_client(request) do
+      client when is_pid(client) -> Client.cancel_request(client, ref)
+      nil -> :ok
+    end
+  end
+
+  @spec retired_request_client(LSPState.pending_request()) :: pid() | nil
+  defp retired_request_client({:response, _kind, client, _buffer, _snapshot, _tab, _cursor}),
+    do: client
+
+  defp retired_request_client({:navigation, _kind, %{client: client}, _tab, _cursor, _focus}),
+    do: client
+
+  defp retired_request_client({:selection_range, %{document: %{client: client}}}), do: client
+
+  defp retired_request_client({:inlay_hint, client, _buffer, _snapshot, _tab, _top, _rows}),
+    do: client
+
+  defp retired_request_client({:signature_help, client, _buffer, _snapshot, _pos}), do: client
+  defp retired_request_client({:hover, client, _buffer}), do: client
+
+  defp retired_request_client({:workspace_operation, _kind, _op_id, _tab, %{client: client}}),
+    do: client
+
+  defp retired_request_client({:workspace_response, _kind, _gen, %{client: client}, _tab, _pos}),
+    do: client
+
+  defp retired_request_client({:prepare_rename, %{client: client}, _encoding, _tab, _pos}),
+    do: client
+
+  defp retired_request_client(_request), do: nil
+
+  @spec settle_retired_operations(state(), [LSPState.retired_operation()]) :: state()
+  defp settle_retired_operations(state, retired_operations) do
+    Enum.reduce(retired_operations, state, &settle_retired_operation/2)
+  end
+
+  @spec settle_retired_operation(LSPState.retired_operation(), state()) :: state()
+  defp settle_retired_operation(
+         {ref, {:navigation, _kind, _context, _tab_id, _cursor, _focus}, _worker},
+         state
+       ) do
+    Ordered.retire_wait(state, {:navigation, ref})
+  end
+
+  defp settle_retired_operation({ref, {:selection_range, _origin}, _worker}, state) do
+    Ordered.retire_wait(state, {:selection, ref})
+  end
+
+  defp settle_retired_operation(
+         {_ref, {:format, %FormatOperation{continuation: nil}}, _worker},
+         state
+       ),
+       do: state
+
+  defp settle_retired_operation(
+         {_ref, {:format, %FormatOperation{continuation: continuation}}, _worker},
+         state
+       ) do
+    BufferManagement.continue_after_format(state, continuation, {:failed, :not_alive})
+  end
+
+  defp settle_retired_operation(_other, state), do: state
 
   @spec initialize_retargeted_panes(state(), [Window.id()]) :: state()
   defp initialize_retargeted_panes(state, []), do: state

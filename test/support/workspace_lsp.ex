@@ -86,6 +86,7 @@ defmodule Minga.Test.WorkspaceLsp do
        {:request_document_async, uri, buffer, snapshot, method, params, caller, ref}} ->
         document = OpenDocument.open(uri, buffer, snapshot)
         documents = Map.put(documents, uri, document)
+        Minga.LSP.Client.Metadata.publish_open_documents(documents)
 
         context = %DocumentContext{
           client: self(),
@@ -112,6 +113,7 @@ defmodule Minga.Test.WorkspaceLsp do
       {:"$gen_call", from, {:request_document, uri, buffer, snapshot, method, params, _, ref}} ->
         document = OpenDocument.open(uri, buffer, snapshot)
         documents = Map.put(documents, uri, document)
+        Minga.LSP.Client.Metadata.publish_open_documents(documents)
 
         context = %DocumentContext{
           client: self(),

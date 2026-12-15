@@ -208,6 +208,22 @@ defmodule MingaEditor.RenderPipeline.ChromeDirtyTest do
       assert fp1 != fp2
     end
 
+    test "scroll-backed chrome fingerprint distinguishes sequence changes at the same version" do
+      state = base_state()
+      input = Input.from_editor_state(state)
+      active = input.windows.active
+
+      scroll1 = %{
+        active => %{cursor_line: 0, cursor_byte_col: 0, snapshot: %{version: 3, sequence: 5}}
+      }
+
+      scroll2 = %{
+        active => %{cursor_line: 0, cursor_byte_col: 0, snapshot: %{version: 3, sequence: 6}}
+      }
+
+      assert Input.chrome_fingerprint(input, scroll1) != Input.chrome_fingerprint(input, scroll2)
+    end
+
     test "generic fingerprint treats non-Traditional shell state as opaque" do
       frame = %{
         Input.from_editor_state(base_state()).intent.frame

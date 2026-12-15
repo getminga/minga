@@ -286,6 +286,17 @@ defmodule MingaEditor.Input.Ordered do
 
   def expire(state, _key), do: state
 
+  @doc "Retires an already-dropped wait cleanly without re-running its abandon callback."
+  @spec retire_wait(State.t(), wait_key()) :: State.t()
+  def retire_wait(%{interaction: %{ordered_input: %{wait: %{key: key} = wait}}} = state, key) do
+    state
+    |> clear_wait(wait)
+    |> retire_epoch()
+    |> finish_or_transfer(wait.finish, :abort)
+  end
+
+  def retire_wait(state, _key), do: state
+
   @doc "Retires dependents of a picker transition that failed instead of routing them into the old scope."
   @spec picker_failed(State.t()) :: State.t()
   def picker_failed(state), do: target_failed(state)

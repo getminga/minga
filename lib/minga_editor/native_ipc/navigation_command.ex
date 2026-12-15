@@ -86,12 +86,18 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
           "target_token" => token,
           "buffer_id" => buffer_id,
           "buffer_revision" => revision,
-          "buffer_sequence" => sequence,
           "line" => line,
           "column" => column
         } = command
       ) do
+    sequence = Map.get(command, "buffer_sequence")
+
     with :ok <-
+           validate_goto_version(
+             Map.get(command, "version"),
+             Map.has_key?(command, "buffer_sequence")
+           ),
+         :ok <-
            validate_keys(command, [
              "tab_id",
              "pane_id",
@@ -101,15 +107,18 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
              "line",
              "column"
            ]) do
-      build(:goto_location, app, core, token,
-        tab_id: tab_id,
-        pane_id: pane_id,
-        buffer_id: buffer_id,
-        buffer_revision: revision,
-        buffer_sequence: sequence,
-        line: line,
-        column: column
-      )
+      fields =
+        [
+          tab_id: tab_id,
+          pane_id: pane_id,
+          buffer_id: buffer_id,
+          buffer_revision: revision,
+          line: line,
+          column: column
+        ] ++
+          if(Map.has_key?(command, "buffer_sequence"), do: [buffer_sequence: sequence], else: [])
+
+      build(:goto_location, app, core, token, fields)
     end
   end
 
@@ -136,6 +145,12 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
   end
 
   def parse(_command), do: {:error, :invalid_navigation_request}
+
+  @spec validate_goto_version(term(), boolean()) :: :ok | {:error, :invalid_navigation_request}
+  defp validate_goto_version(2, true), do: :ok
+  defp validate_goto_version(2, false), do: {:error, :invalid_navigation_request}
+  defp validate_goto_version(version, _has_sequence?) when version in [nil, 1], do: :ok
+  defp validate_goto_version(_version, _has_sequence?), do: {:error, :invalid_navigation_request}
 
   @spec validate_keys(map(), [String.t()]) :: :ok | {:error, :invalid_navigation_request}
   defp validate_keys(command, operation_fields) do

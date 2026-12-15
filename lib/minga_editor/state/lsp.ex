@@ -39,6 +39,8 @@ defmodule MingaEditor.State.LSP do
           | :code_lens
           | :code_lens_resolve
   @type pending_request :: PendingRequests.request()
+  @type retired_operation :: {reference(), PendingRequests.request(), pid() | nil}
+  @type focus_fence :: PendingRequests.focus_fence()
   @type selection_origin :: PendingRequests.selection_origin()
   @type selection_source :: PendingRequests.selection_source()
   @type selection_chain :: %{
@@ -309,17 +311,28 @@ defmodule MingaEditor.State.LSP do
         cursor
       )
       when is_reference(ref) do
-    {:ok, pending_requests} =
-      PendingRequests.track_response(
-        lsp.pending_requests,
+    track_fenced_response_request(lsp, ref, kind, {client, buffer, snapshot, tab_id, cursor}, nil)
+  end
+
+  @doc "Tracks a current-origin response request together with a captured focus fence."
+  @spec track_fenced_response_request(
+          t(),
+          reference(),
+          current_origin_response_kind(),
+          {pid(), pid(), TextSnapshot.identity(), MingaEditor.State.Tab.id() | nil,
+           {non_neg_integer(), non_neg_integer()} | nil},
+          focus_fence() | nil
+        ) :: t()
+  def track_fenced_response_request(
+        %__MODULE__{} = lsp,
         ref,
         kind,
-        client,
-        buffer,
-        snapshot,
-        tab_id,
-        cursor
+        origin,
+        fence
       )
+      when is_reference(ref) do
+    {:ok, pending_requests} =
+      PendingRequests.track_fenced_response(lsp.pending_requests, ref, kind, origin, fence)
 
     %{lsp | pending_requests: pending_requests}
   end
@@ -633,11 +646,31 @@ defmodule MingaEditor.State.LSP do
   @doc "Retires pending requests bound to a buffer and returns `{updated_lsp, retired_worker_pids}`."
   @spec retire_buffer_workers(t(), pid()) :: {t(), [pid()]}
   def retire_buffer_workers(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
+    {next, retired_operations, leftover_workers} = retire_buffer_operations(lsp, buffer)
+
+    workers =
+      for({_ref, _request, worker} <- retired_operations, is_pid(worker), do: worker) ++
+        leftover_workers
+
+    {next, workers}
+  end
+
+  @doc "Retires pending requests bound to a buffer together with their async admission workers."
+  @spec retire_buffer_operations(t(), pid()) :: {t(), [retired_operation()], [pid()]}
+  def retire_buffer_operations(%__MODULE__{} = lsp, buffer) when is_pid(buffer) do
     lsp = drop_semantic_tokens(lsp, buffer)
-    pending_requests = PendingRequests.retire_buffer(lsp.pending_requests, buffer)
+
+    {retired_requests, pending_requests} =
+      PendingRequests.take_buffer(lsp.pending_requests, buffer)
 
     {remaining_workers, retired_workers} =
       Map.split(lsp.async_workers, Map.keys(pending_requests.by_ref))
+
+    {retired_operations, leftover_workers} =
+      Enum.map_reduce(retired_requests, retired_workers, fn {ref, request}, workers ->
+        {worker, workers} = Map.pop(workers, ref)
+        {{ref, request, worker}, workers}
+      end)
 
     next = %{
       lsp
@@ -645,7 +678,7 @@ defmodule MingaEditor.State.LSP do
         async_workers: remaining_workers
     }
 
-    {next, Map.values(retired_workers)}
+    {next, retired_operations, Map.values(leftover_workers)}
   end
 
   @doc "Updates a pending request's admitted document context."
@@ -688,9 +721,10 @@ defmodule MingaEditor.State.LSP do
           Minga.Mode.CommandState.rename_target(),
           Minga.LSP.PositionEncoding.encoding(),
           MingaEditor.State.Tab.id() | nil,
-          PendingRequests.position()
+          PendingRequests.position(),
+          focus_fence() | nil
         ) :: t()
-  def track_prepare_rename(lsp, ref, target, encoding, tab_id, cursor) do
+  def track_prepare_rename(lsp, ref, target, encoding, tab_id, cursor, fence \\ nil) do
     accept_pending(
       lsp,
       PendingRequests.track_prepare_rename(
@@ -699,7 +733,8 @@ defmodule MingaEditor.State.LSP do
         target,
         encoding,
         tab_id,
-        cursor
+        cursor,
+        fence
       )
     )
   end
@@ -711,9 +746,10 @@ defmodule MingaEditor.State.LSP do
           :code_action,
           Minga.LSP.DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          {non_neg_integer(), non_neg_integer()}
+          {non_neg_integer(), non_neg_integer()},
+          focus_fence() | nil
         ) :: t()
-  def track_workspace_response_request(lsp, ref, kind, context, tab_id, cursor) do
+  def track_workspace_response_request(lsp, ref, kind, context, tab_id, cursor, fence \\ nil) do
     lsp = drop_superseded_workspace_worker(lsp, {kind, context.buffer})
 
     accept_pending(
@@ -724,7 +760,8 @@ defmodule MingaEditor.State.LSP do
         kind,
         context,
         tab_id,
-        cursor
+        cursor,
+        fence
       )
     )
   end
@@ -788,6 +825,19 @@ defmodule MingaEditor.State.LSP do
     case PendingRequests.take(lsp.pending_requests, ref) do
       {:ok, request, pending_requests} ->
         {:ok, request, %{lsp | pending_requests: pending_requests}}
+
+      :error ->
+        :error
+    end
+  end
+
+  @doc "Takes an Editor-global LSP request together with its focus fence, if any."
+  @spec take_pending_request_with_fence(t(), reference()) ::
+          {:ok, pending_request(), focus_fence() | nil, t()} | :error
+  def take_pending_request_with_fence(%__MODULE__{} = lsp, ref) when is_reference(ref) do
+    case PendingRequests.take_with_fence(lsp.pending_requests, ref) do
+      {:ok, request, fence, pending_requests} ->
+        {:ok, request, fence, %{lsp | pending_requests: pending_requests}}
 
       :error ->
         :error

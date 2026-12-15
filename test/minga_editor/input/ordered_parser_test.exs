@@ -214,59 +214,31 @@ defmodule MingaEditor.Input.OrderedParserTest do
       assert buffer_cursor(ctx) == {0, 4}
     end
 
-    test "request_syntax_ancestor (<SPC>cv) pins multi-round chain to origin_seq and aborts on stale round 2" do
+    test "request_syntax_ancestor (<SPC>cv) pins ancestor chain to origin_seq and aborts on error" do
       ctx = start_mocked_editor("def foo, do: :ok\n")
       buf = ctx.buffer
       BufferProcess.move_to(buf, {0, 4})
 
       enqueue_raw_keys(ctx, "<SPC>cv")
 
-      assert_receive {:parser_query, ^buf, seq, {:structural_nav, {0, 4}, 16}, r1_from}
+      assert_receive {:parser_query, ^buf, _seq, {:ancestor_chain, {0, 4}}, r1_from}
 
       assert_non_blocking_responsive(ctx)
 
-      GenServer.reply(
-        r1_from,
-        {:ok,
-         %StructuralNavResult{
-           start_row: 0,
-           start_col: 4,
-           end_row: 0,
-           end_col: 7,
-           type_name: "id"
-         }}
-      )
-
-      # Round 2 must query with the exact same origin sequence (MultiQueryConsistentSnapshot).
-      assert_receive {:parser_query, ^buf, ^seq, {:structural_nav, {0, 4}, 17}, r2_from}
-
-      # If parser rejects round 2 as stale, abort cleanly without entering Visual.
-      GenServer.reply(r2_from, {:error, :stale})
+      # If parser rejects as stale, abort cleanly without entering Visual.
+      GenServer.reply(r1_from, {:error, :stale})
       state = await_idle(ctx)
 
       assert Minga.Editing.mode(state) == :normal
       assert buffer_cursor(ctx) == {0, 4}
 
-      # Round 2 `{:error, :unavailable}` must NOT apply partial round-1 range either.
+      # `{:error, :unavailable}` must also abort cleanly without changing mode or cursor.
       BufferProcess.replace_content(buf, "def foo, do: :ok\n")
       BufferProcess.move_to(buf, {0, 4})
       enqueue_raw_keys(ctx, "<SPC>cv")
-      assert_receive {:parser_query, ^buf, _s, {:structural_nav, {0, 4}, 16}, u1}
+      assert_receive {:parser_query, ^buf, _s, {:ancestor_chain, {0, 4}}, u1}
 
-      GenServer.reply(
-        u1,
-        {:ok,
-         %StructuralNavResult{
-           start_row: 0,
-           start_col: 4,
-           end_row: 0,
-           end_col: 7,
-           type_name: "id"
-         }}
-      )
-
-      assert_receive {:parser_query, ^buf, _s2, {:structural_nav, {0, 4}, 17}, u2}
-      GenServer.reply(u2, {:error, :unavailable})
+      GenServer.reply(u1, {:error, :unavailable})
       state_unavail = await_idle(ctx)
 
       assert Minga.Editing.mode(state_unavail) == :normal
@@ -304,38 +276,11 @@ defmodule MingaEditor.Input.OrderedParserTest do
       refute MacroRecorder.replaying?(state_fc.workspace.editing.macro_recorder)
       assert buffer_content(ctx) == "def foo, do: :ok\nkeep\n"
 
-      # Now run a consistent multi-round chain where all rounds evaluate at the same origin seq.
+      # Now run a consistent ancestor chain at the captured origin seq.
       enqueue_raw_keys(ctx, "<SPC>cv")
-      assert_receive {:parser_query, ^buf, seq2, {:structural_nav, {0, 4}, 16}, f1}
+      assert_receive {:parser_query, ^buf, _seq2, {:ancestor_chain, {0, 4}}, f1}
 
-      GenServer.reply(
-        f1,
-        {:ok,
-         %StructuralNavResult{
-           start_row: 0,
-           start_col: 4,
-           end_row: 0,
-           end_col: 7,
-           type_name: "id"
-         }}
-      )
-
-      assert_receive {:parser_query, ^buf, ^seq2, {:structural_nav, {0, 4}, 17}, f2}
-
-      GenServer.reply(
-        f2,
-        {:ok,
-         %StructuralNavResult{
-           start_row: 0,
-           start_col: 0,
-           end_row: 0,
-           end_col: 15,
-           type_name: "call"
-         }}
-      )
-
-      assert_receive {:parser_query, ^buf, ^seq2, {:structural_nav, {0, 4}, 18}, f3}
-      GenServer.reply(f3, {:ok, nil})
+      GenServer.reply(f1, {:ok, [{0, 4, 0, 7}, {0, 0, 0, 15}]})
 
       state2 = await_idle(ctx)
       assert Minga.Editing.mode(state2) == :visual
@@ -909,7 +854,7 @@ defmodule MingaEditor.Input.OrderedParserTest do
       assert editor_files != []
 
       blocking_lsp_pattern =
-        ~r/(?:SyncServer\.request_document\(|Client\.(?:capabilities|encoding|ready_encoding|server_key|server_name|status|root_path|started_at|sync_kind|semantic_token_legend|server_config)\()/
+        ~r/(?:SyncServer\.request_document\(|Client\.(?:capabilities|encoding|ready_encoding|server_key|server_name|status|root_path|started_at|sync_kind|semantic_token_legend|server_config|context_current\?|validate_document_version)\()/
 
       offenders =
         for path <- editor_files,

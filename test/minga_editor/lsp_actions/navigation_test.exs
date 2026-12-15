@@ -10,6 +10,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   alias Minga.Events
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Layout
   alias MingaEditor.LspActions
@@ -345,7 +346,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
       :ok = Buffer.move_to(ctx.buffer, {0, 6})
 
       attach_client(ctx, {:ok, :utf16})
-      ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
+      ref = send_backend_request(ctx, &LspActions.goto_definition/1, "textDocument/definition", 3)
       focus_pane(ctx, other)
       assert active_window_id(ctx) == other
 
@@ -376,7 +377,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     :ok = Buffer.move_to(ctx.buffer, {0, 6})
 
     attach_client(ctx, {:ok, :utf16})
-    ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
+    ref = send_backend_request(ctx, &LspActions.goto_definition/1, "textDocument/definition", 3)
     send_keys_sync(ctx, "@a")
     assert active_window_id(ctx) == left
     assert buffer_cursor(ctx) == {0, 6}
@@ -958,8 +959,20 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   defp send_request(ctx, command, method, source_col) do
+    send_navigation_request(method, source_col, ctx, fn ->
+      :ok = Minga.API.execute(command, ctx.editor)
+    end)
+  end
+
+  defp send_backend_request(ctx, action_fn, method, source_col) do
+    send_navigation_request(method, source_col, ctx, fn ->
+      Call.replace_state(ctx.editor, action_fn)
+    end)
+  end
+
+  defp send_navigation_request(method, source_col, ctx, trigger_fn) do
     uri = ctx.buffer |> Buffer.file_path() |> SyncServer.path_to_uri()
-    :ok = Minga.API.execute(command, ctx.editor)
+    trigger_fn.()
 
     assert_receive {:navigation_request, ^method,
                     %{

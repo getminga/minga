@@ -126,7 +126,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
     {state, effects} = handle_buffer_changed(state, event)
 
     {state, effects} =
-      case NoticeWorkflow.source_edited(state, buffer, event.version) do
+      case NoticeWorkflow.source_edited(state, buffer, {event.version, event.sequence}) do
         ^state -> {state, effects}
         updated when effects == [] -> {updated, [{:render, 16}]}
         updated -> {updated, effects}

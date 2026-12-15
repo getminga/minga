@@ -252,6 +252,49 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     assert {:error, :stale_revision} = Navigation.apply(state, identity, command)
   end
 
+  test "v1 goto_location without buffer_sequence works from fresh inspection and still fences edit+undo without filling sequence",
+       %{identity: identity, state: state} do
+    {:ok, inspection} = Navigation.inspect(state, identity, nil, 25)
+    [tab] = inspection["authoritative"]["tabs"]
+    [pane] = tab["panes"]
+    buffer = state.workspace.buffers.active
+
+    v1_command =
+      command!(%{
+        "version" => 1,
+        "type" => "goto_location",
+        "app_instance_id" => identity.app_instance_id,
+        "core_instance_id" => identity.core_instance_id,
+        "tab_id" => tab["id"],
+        "pane_id" => pane["id"],
+        "target_token" => pane["target_token"],
+        "buffer_id" => pane["buffer"]["id"],
+        "buffer_revision" => pane["buffer"]["revision"],
+        "line" => 2,
+        "column" => 3
+      })
+
+    assert v1_command.buffer_sequence == nil
+    assert {:ok, _moved, :editor_visible_focused} = Navigation.apply(state, identity, v1_command)
+    assert Buffer.cursor(buffer) == {1, 5}
+
+    # Edit+undo restores Buffer.version while advancing sequence; the v1 opaque target must reject.
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == pane["buffer"]["revision"]
+    cursor = Buffer.cursor(buffer)
+    assert {:error, :stale_revision} = Navigation.apply(state, identity, v1_command)
+    assert Buffer.cursor(buffer) == cursor
+
+    # An unsequenced legacy token without buffer_sequence must never silently read current sequence.
+    unsequenced_v1 = %{
+      v1_command
+      | buffer_id: Navigation.token(identity, :buffer, [inspect(buffer)])
+    }
+
+    assert {:error, :stale_revision} = Navigation.apply(state, identity, unsequenced_v1)
+  end
+
   test "goto-location rejects a UTF-16 surrogate midpoint", %{identity: identity, state: state} do
     {:ok, inspection} = Navigation.inspect(state, identity, nil, 25)
     [tab] = inspection["authoritative"]["tabs"]

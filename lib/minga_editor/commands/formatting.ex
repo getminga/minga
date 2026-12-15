@@ -70,8 +70,12 @@ defmodule MingaEditor.Commands.Formatting do
       {:ok, state} ->
         {:pending, state}
 
-      {:failed, _reason, state} ->
+      {:failed, {:lsp_request_rejected, :stale_document}, state} ->
         {:rejected, BufferManagement.continue_after_format(state, continuation, :stale)}
+
+      {:failed, {:lsp_request_rejected, reason}, state} ->
+        {:rejected,
+         BufferManagement.continue_after_format(state, continuation, {:rejected, reason})}
 
       :not_available ->
         case start_external_format(state, buf, continuation) do
@@ -107,7 +111,7 @@ defmodule MingaEditor.Commands.Formatting do
   # ── LSP Formatting ────────────────────────────────────────────────────────
 
   @spec try_lsp_format(state(), pid(), BufferManagement.save_continuation() | nil) ::
-          {:ok, state()} | {:failed, application_quit_setup_failure(), state()} | :not_available
+          {:ok, state()} | {:failed, {:lsp_request_rejected, atom()}, state()} | :not_available
   defp try_lsp_format(state, buf, continuation) when is_pid(buf) do
     buf
     |> SyncServer.clients_for_buffer()

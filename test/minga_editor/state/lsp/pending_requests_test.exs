@@ -661,6 +661,142 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.fetch(retired, other_ref) == {:ok, {:hover, client, other_buffer}}
   end
 
+  test "take_buffer retires an active selection_range request and clears selection_ref" do
+    client = spawn_process()
+    buffer = spawn_process()
+    other_buffer = spawn_process()
+    context = document_context(client, buffer)
+    other_context = document_context(client, other_buffer)
+    sel_ref = make_ref()
+    other_sel_ref = make_ref()
+
+    origin = %{
+      document: context,
+      source: {1, 1, buffer},
+      mode: :normal,
+      visual: nil,
+      cursor: {0, 0},
+      focus: {1, {:traditional, nil, nil, buffer, :editor, nil}}
+    }
+
+    other_origin = %{origin | document: other_context, source: {1, 1, other_buffer}}
+
+    assert {:ok, pending} =
+             PendingRequests.track_selection(PendingRequests.new(), sel_ref, origin)
+
+    assert {retired, updated} = PendingRequests.take_buffer(pending, buffer)
+    assert retired == [{sel_ref, {:selection_range, origin}}]
+    assert updated.selection_ref == nil
+    assert PendingRequests.selection_origin(updated) == nil
+    assert PendingRequests.fetch(updated, sel_ref) == :error
+
+    assert {:ok, kept} =
+             PendingRequests.track_selection(PendingRequests.new(), other_sel_ref, other_origin)
+
+    assert {[], still_kept} = PendingRequests.take_buffer(kept, buffer)
+    assert still_kept.selection_ref == other_sel_ref
+    assert PendingRequests.selection_origin(still_kept) == other_origin
+  end
+
+  test "focus fences follow take_with_fence, take_buffer, and take_operations_for_tab" do
+    client = spawn_process()
+    buffer = spawn_process()
+    other_buffer = spawn_process()
+    context = document_context(client, buffer)
+
+    fence = %{
+      focus: {3, {:traditional, nil, nil, buffer, :editor, nil}},
+      mode: :normal,
+      visual: nil
+    }
+
+    code_ref = make_ref()
+    def_ref = make_ref()
+    prep_ref = make_ref()
+    op_ref = make_ref()
+
+    rename_target = %{
+      buffer: other_buffer,
+      client: client,
+      identity: {"/b", 0, 0},
+      position: %{"line" => 0, "character" => 0}
+    }
+
+    assert {:ok, pending} =
+             PendingRequests.new()
+             |> PendingRequests.track_workspace_response(
+               code_ref,
+               :code_action,
+               context,
+               10,
+               {0, 0},
+               fence
+             )
+
+    assert {:ok, pending} =
+             PendingRequests.track_fenced_response(
+               pending,
+               def_ref,
+               :document_highlight,
+               {client, other_buffer, {"/b", 0, 0}, 20, {0, 0}},
+               fence
+             )
+
+    assert {:ok, pending} =
+             PendingRequests.track_prepare_rename(
+               pending,
+               prep_ref,
+               rename_target,
+               :utf16,
+               20,
+               {0, 0},
+               fence
+             )
+
+    assert {:ok, pending} =
+             PendingRequests.track_workspace_operation(pending, op_ref, :rename, 99, 10, context)
+
+    assert {:ok,
+            {:response, :document_highlight, ^client, ^other_buffer, {"/b", 0, 0}, 20, {0, 0}},
+            ^fence, pending} = PendingRequests.take_with_fence(pending, def_ref)
+
+    assert {:ok, {:prepare_rename, ^rename_target, :utf16, 20, {0, 0}}, ^fence, pending} =
+             PendingRequests.take_with_fence(pending, prep_ref)
+
+    assert Map.has_key?(pending.focus_fences, code_ref)
+    refute Map.has_key?(pending.focus_fences, def_ref)
+    refute Map.has_key?(pending.focus_fences, prep_ref)
+
+    assert {retired, empty_for_buf} = PendingRequests.take_buffer(pending, buffer)
+
+    assert Map.new(retired) == %{
+             op_ref => {:workspace_operation, :rename, 99, 10, context},
+             code_ref => {:workspace_response, :code_action, 1, context, 10, {0, 0}}
+           }
+
+    assert empty_for_buf.focus_fences == %{}
+    assert PendingRequests.fetch(empty_for_buf, code_ref) == :error
+    assert PendingRequests.fetch(empty_for_buf, op_ref) == :error
+
+    # take_operations_for_tab keeps focus_fences bounded to remaining by_ref keys.
+    assert {:ok, with_both} =
+             PendingRequests.new()
+             |> PendingRequests.track_workspace_response(
+               code_ref,
+               :code_action,
+               context,
+               10,
+               {0, 0},
+               fence
+             )
+
+    assert {:ok, with_both} =
+             PendingRequests.track_workspace_operation(with_both, op_ref, :rename, 7, 10, context)
+
+    assert {[_taken], kept} = PendingRequests.take_operations_for_tab(with_both, 10)
+    assert Map.keys(kept.focus_fences) == [code_ref]
+  end
+
   defp operation(buffer, ref) do
     FormatOperation.new(
       client: self(),

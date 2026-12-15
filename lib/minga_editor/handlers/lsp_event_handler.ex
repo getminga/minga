@@ -15,6 +15,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   alias Minga.Buffer.CursorContext
   alias Minga.Buffer.TextSnapshot
   alias Minga.LSP.Client
+  alias Minga.LSP.Client.Metadata
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias MingaEditor.CompletionHandling
@@ -95,6 +96,65 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     end
   end
 
+  @doc "Consumes the exact admission before an ordered LSP smart selection can resume."
+  @spec complete_selection(EditorState.t(), reference(), term()) ::
+          {:resume | :abort, EditorState.t()}
+  def complete_selection(state, ref, result) do
+    {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
+    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+
+    case LSPState.take_pending_request(lsp, ref) do
+      {:ok, {:selection_range, origin}, lsp} ->
+        state = %{state | lsp: lsp}
+
+        {outcome, state} =
+          case result do
+            {:error, reason} when admission_rejection?(reason) ->
+              LspActions.settle_selection_range_rejection(state, reason, origin)
+
+            _other ->
+              LspActions.settle_selection_range_response(state, result, origin)
+          end
+
+        {outcome, apply_effects(state, [:render_now])}
+
+      :error ->
+        {:abort, %{state | lsp: lsp}}
+    end
+  end
+
+  @doc "Retires the exact smart-selection request before releasing the input stream."
+  @spec abandon_selection(EditorState.t(), reference(), Ordered.abandon_reason()) ::
+          EditorState.t()
+  def abandon_selection(state, ref, reason) do
+    {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
+
+    case LSPState.take_pending_request(lsp, ref) do
+      {:ok, {:selection_range, origin}, lsp} ->
+        if is_pid(worker) and Process.alive?(worker) do
+          SyncServer.cancel_document_request(worker)
+        else
+          Client.cancel_request(origin.document.client, ref)
+        end
+
+        state =
+          if reason == :timeout do
+            NoticeWorkflow.publish_failure(
+              %{state | lsp: lsp},
+              "Selection range request timed out"
+            )
+          else
+            %{state | lsp: lsp}
+          end
+
+        apply_effects(state, [:render_now])
+
+      :error ->
+        if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+        %{state | lsp: lsp}
+    end
+  end
+
   @doc """
   Dispatches an LSP or completion event to the appropriate handler.
 
@@ -127,13 +187,13 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
     if is_pid(worker), do: SyncServer.cancel_document_request(worker)
 
-    case LSPState.take_pending_request(lsp, ref) do
-      {:ok, {:hover, client, _buffer}, lsp} ->
+    case LSPState.take_pending_request_with_fence(lsp, ref) do
+      {:ok, {:hover, client, _buffer}, _fence, lsp} ->
         {CodeHoverWorkflow.finish(%{state | lsp: lsp}, ref, client, result), [:render_now]}
 
-      {:ok, request, lsp} ->
+      {:ok, request, fence, lsp} ->
         state = %{state | lsp: lsp}
-        {dispatch_pending_response(request, state, result), [:render_now]}
+        {dispatch_pending_response(request, state, result, fence), [:render_now]}
 
       :error ->
         semantic_or_unknown_response(%{state | lsp: lsp}, ref, result)
@@ -224,8 +284,81 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     apply_effects(state, rest)
   end
 
+  @spec dispatch_pending_response(
+          LSPState.pending_request(),
+          EditorState.t(),
+          term(),
+          LSPState.focus_fence() | nil
+        ) :: EditorState.t()
+  defp dispatch_pending_response(
+         {:workspace_response, :code_action, generation, context, tab_id, _cursor} = _request,
+         state,
+         {:error, reason},
+         fence
+       )
+       when admission_rejection?(reason) do
+    active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
+
+    if tab_id == if(active_tab, do: active_tab.id) and
+         LSPState.workspace_generation_current?(
+           state.lsp,
+           :code_action,
+           context.buffer,
+           generation
+         ) and
+         state.workspace.buffers.active == context.buffer and
+         LspActions.focus_fence_current?(state, fence) do
+      NoticeWorkflow.publish(state, LspActions.document_rejection_message(:code_action, reason))
+    else
+      state
+    end
+  end
+
+  defp dispatch_pending_response(
+         {:workspace_response, :code_action, generation, context, tab_id, cursor},
+         state,
+         result,
+         fence
+       ) do
+    if workspace_response_current?(state, generation, context, tab_id, cursor, fence) do
+      source =
+        {context.buffer, {context.buffer_revision, context.buffer_sequence}, cursor, tab_id}
+
+      LspActions.handle_code_action_response(state, result, context, generation, source)
+    else
+      state
+    end
+  end
+
+  defp dispatch_pending_response(
+         {:prepare_rename, target, encoding, tab_id, cursor},
+         state,
+         result,
+         fence
+       ) do
+    %{buffer: buffer, client: client, identity: identity} = target
+
+    if positioned_response_current?(state, buffer, client, identity, tab_id, cursor) and
+         LspActions.focus_fence_current?(state, fence) do
+      LspActions.handle_prepare_rename_response(state, result, target, encoding)
+    else
+      state
+    end
+  end
+
+  defp dispatch_pending_response(request, state, result, _fence),
+    do: dispatch_pending_response(request, state, result)
+
   @spec dispatch_pending_response(LSPState.pending_request(), EditorState.t(), term()) ::
           EditorState.t()
+  defp dispatch_pending_response({:format, operation}, state, {:error, reason})
+       when admission_rejection?(reason) do
+    FormatLifecycle.finish(operation)
+    state = LspActions.handle_rejected_formatting(state, reason)
+    terminal = if reason == :stale_document, do: :stale, else: {:rejected, reason}
+    continue_format_save(state, operation, terminal)
+  end
+
   defp dispatch_pending_response({:format, operation}, state, result) do
     FormatLifecycle.finish(operation)
     {path, _version, _sequence} = operation.identity
@@ -261,55 +394,10 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
-         {:workspace_response, :code_action, generation, context, tab_id, _cursor},
-         state,
-         {:error, reason}
-       )
-       when admission_rejection?(reason) do
-    active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
-
-    if tab_id == if(active_tab, do: active_tab.id) and
-         LSPState.workspace_generation_current?(
-           state.lsp,
-           :code_action,
-           context.buffer,
-           generation
-         ) and
-         state.workspace.buffers.active == context.buffer do
-      NoticeWorkflow.publish(state, LspActions.document_rejection_message(:code_action, reason))
-    else
-      state
-    end
-  end
-
-  defp dispatch_pending_response(
-         {:workspace_response, :code_action, generation, context, tab_id, cursor},
+         {:completion_result, fact},
          state,
          result
        ) do
-    if workspace_response_current?(state, generation, context, tab_id, cursor) do
-      source = {context.buffer, context.buffer_revision, cursor, tab_id}
-      LspActions.handle_code_action_response(state, result, context, generation, source)
-    else
-      state
-    end
-  end
-
-  defp dispatch_pending_response(
-         {:prepare_rename, target, encoding, tab_id, cursor},
-         state,
-         result
-       ) do
-    %{buffer: buffer, client: client, identity: identity} = target
-
-    if positioned_response_current?(state, buffer, client, identity, tab_id, cursor) do
-      LspActions.handle_prepare_rename_response(state, result, target, encoding)
-    else
-      state
-    end
-  end
-
-  defp dispatch_pending_response({:completion_result, fact}, state, result) do
     CompletionHandling.handle_completion_result(state, fact, result)
   end
 
@@ -447,7 +535,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
          tab_id,
          cursor
        ) do
-    source = {context.buffer, context.buffer_revision, cursor, tab_id}
+    source = {context.buffer, {context.buffer_revision, context.buffer_sequence}, cursor, tab_id}
     LspActions.handle_references_response(state, result, operation_id, context.encoding, source)
   end
 
@@ -771,12 +859,14 @@ defmodule MingaEditor.Handlers.LspEventHandler do
           MingaEditor.State.LSP.workspace_generation(),
           Minga.LSP.DocumentContext.t(),
           MingaEditor.State.Tab.id() | nil,
-          {non_neg_integer(), non_neg_integer()}
+          {non_neg_integer(), non_neg_integer()},
+          LSPState.focus_fence() | nil
         ) :: boolean()
-  defp workspace_response_current?(state, generation, context, tab_id, cursor) do
+  defp workspace_response_current?(state, generation, context, tab_id, cursor, fence) do
     active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
 
     tab_id == if(active_tab, do: active_tab.id) and
+      LspActions.focus_fence_current?(state, fence) and
       LSPState.workspace_generation_current?(
         state.lsp,
         :code_action,
@@ -785,7 +875,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       ) and
       workspace_source_attached?(state, context) and
       document_cursor_current?(context.buffer, DocumentContext.identity(context), cursor) and
-      Client.context_current?(context)
+      Metadata.context_current?(context)
   end
 
   @spec workspace_context_current?(EditorState.t(), DocumentContext.t()) :: boolean()
@@ -793,7 +883,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     workspace_source_attached?(state, context) and
       buffer_value(context.buffer, &Buffer.sync_revision/1) ==
         {context.buffer_revision, context.buffer_sequence} and
-      Client.context_current?(context)
+      Metadata.context_current?(context)
   end
 
   @spec workspace_source_attached?(EditorState.t(), DocumentContext.t()) :: boolean()

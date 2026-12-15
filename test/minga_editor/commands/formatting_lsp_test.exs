@@ -4,6 +4,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer.Process, as: BufferProcess
+  alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Commands.Formatting
   alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.State, as: EditorState
@@ -439,6 +440,198 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     assert effects == [:render_now]
     assert Minga.Buffer.content(buffer) == "hello\n"
     assert LSPState.format_active?(after_late.lsp, second_ref)
+  end
+
+  for {reason, expected_not_saved_reason} <- [
+        {:sync_unavailable, {:format_rejected, :sync_unavailable}},
+        {:client_not_ready, {:format_rejected, :client_not_ready}},
+        {:stale_document, :changed_during_format}
+      ] do
+    test "pre-send formatting admission refusal #{inspect(reason)} stops :w, :wq, save_then, and :quit_save instead of saving unformatted text" do
+      reason = unquote(reason)
+      expected_not_saved_reason = unquote(Macro.escape(expected_not_saved_reason))
+      state = MingaEditor.Shell.Workflow.ensure_available(base_state("hello\n"))
+      buffer = state.workspace.buffers.active
+      path = BufferProcess.file_path(buffer)
+      tab = MingaEditor.State.Tab.new_file(1, Path.basename(path))
+      tab_bar = MingaEditor.State.TabBar.new(tab)
+
+      shell_state =
+        MingaEditor.Shell.Traditional.State.install_tab_bar(state.shell_runtime.state, tab_bar)
+
+      state = %{
+        state
+        | shell_runtime:
+            MingaEditor.Shell.Runtime.install_traditional_state(state.shell_runtime, shell_state)
+      }
+
+      client = fake_client(self())
+      register_client(buffer, client)
+      {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
+      :ok = BufferProcess.insert_text(buffer, "unformatted ")
+
+      # 1) :w stops without saving unformatted text.
+      state_w = BufferManagement.execute(state, :save)
+      assert_receive {:format_request, ref_w, _caller}
+
+      {after_w, _effects} =
+        LspEventHandler.handle(state_w, {:lsp_response, ref_w, {:error, reason}})
+
+      assert File.read!(path) == "hello\n"
+      assert BufferProcess.dirty?(buffer)
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(after_w) =~ "Save skipped"
+
+      # 2) :wq stops without saving unformatted text or shutting down.
+      state_wq = BufferManagement.execute(after_w, {:execute_ex_command, {:save_quit, []}})
+      assert_receive {:format_request, ref_wq, _caller}
+
+      {after_wq, _effects} =
+        LspEventHandler.handle(state_wq, {:lsp_response, ref_wq, {:error, reason}})
+
+      assert File.read!(path) == "hello\n"
+      assert BufferProcess.dirty?(buffer)
+      assert after_wq.workspace.buffers.active == buffer
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(after_wq) =~ "Save skipped"
+
+      # 3) save_then stops and notifies its continuation with {:not_saved, _}.
+      state_then =
+        BufferManagement.save_then(after_wq, buffer, {__MODULE__, :record_save_outcome, [self()]})
+
+      assert_receive {:format_request, ref_then, _caller}
+
+      {_after_then, _effects} =
+        LspEventHandler.handle(state_then, {:lsp_response, ref_then, {:error, reason}})
+
+      assert_receive {:recorded_save_outcome, {:not_saved, not_saved_reason}}
+      assert not_saved_reason == expected_not_saved_reason
+      assert File.read!(path) == "hello\n"
+      assert BufferProcess.dirty?(buffer)
+
+      # 4) Native Save-and-Quit (:quit_save) clears :saving with :save_failed without saving unformatted text.
+      port = start_lifecycle_port(self())
+      quit_state = %{after_wq | frontend: %{after_wq.frontend | port_manager: port}}
+      quit_state = BufferManagement.handle_application_quit_request(quit_state, 71)
+      assert_receive {:lifecycle_attempt, <<0x1A, _::binary>>}
+      quit_state = BufferManagement.handle_application_quit_decision(quit_state, 71, :save)
+      assert quit_state.session.application_quit == {:saving, 71}
+      assert_receive {:format_request, ref_quit, _caller}
+
+      {after_quit, _effects} =
+        LspEventHandler.handle(quit_state, {:lsp_response, ref_quit, {:error, reason}})
+
+      assert File.read!(path) == "hello\n"
+      assert BufferProcess.dirty?(buffer)
+      assert after_quit.session.application_quit == :idle
+      assert_receive {:lifecycle_attempt, <<0x1A, _::binary>>}
+    end
+  end
+
+  test "sync Formatting.format_for_save/3 halts on :client_unavailable with exact notice and save_then outcome" do
+    state = base_state("hello\n")
+    buffer = state.workspace.buffers.active
+    path = BufferProcess.file_path(buffer)
+    client = fake_client(self())
+    register_client(buffer, client)
+    {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
+    :ok = BufferProcess.insert_text(buffer, "unformatted ")
+
+    pending_state =
+      BufferManagement.save_then(state, buffer, {__MODULE__, :kill_client_on_cancel, [client]})
+
+    assert_receive {:format_request, _prior_ref, _caller}
+    snapshot = Minga.Buffer.file_sync_revision(buffer)
+    continuation = {:save_after_format, buffer, snapshot, :save}
+
+    assert {:rejected, rejected_state} =
+             Formatting.format_for_save(pending_state, buffer, continuation)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_state) ==
+             "Save skipped: LSP format request rejected (client_unavailable)"
+
+    assert File.read!(path) == "hello\n"
+    assert BufferProcess.dirty?(buffer)
+
+    client2 = fake_client(self())
+    register_client(buffer, client2)
+
+    pending_state2 =
+      BufferManagement.save_then(
+        rejected_state,
+        buffer,
+        {__MODULE__, :kill_client_on_cancel, [client2]}
+      )
+
+    assert_receive {:format_request, _prior_ref2, _caller}
+
+    _after_then =
+      BufferManagement.save_then(
+        pending_state2,
+        buffer,
+        {__MODULE__, :record_save_outcome, [self()]}
+      )
+
+    assert_receive {:recorded_save_outcome, {:not_saved, {:format_rejected, :client_unavailable}}}
+    assert File.read!(path) == "hello\n"
+    assert BufferProcess.dirty?(buffer)
+  end
+
+  test "an admitted LSP formatter error still saves unformatted text on :w" do
+    state = base_state("hello\n")
+    buffer = state.workspace.buffers.active
+    path = BufferProcess.file_path(buffer)
+    client = fake_client(self())
+    register_client(buffer, client)
+    {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
+    :ok = BufferProcess.insert_text(buffer, "unformatted ")
+
+    state_w = BufferManagement.execute(state, :save)
+    assert_receive {:format_request, ref, _caller}
+
+    {after_w, _effects} =
+      LspEventHandler.handle(
+        state_w,
+        {:lsp_response, ref, {:error, %{"code" => -32_603, "message" => "formatter crashed"}}}
+      )
+
+    assert File.read!(path) == "unformatted hello\n"
+    refute BufferProcess.dirty?(buffer)
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(after_w) =~ "Wrote"
+  end
+
+  @doc "Test callback recording the terminal save_then outcome."
+  @spec record_save_outcome(EditorState.t(), term(), pid()) :: EditorState.t()
+  def record_save_outcome(state, outcome, parent) do
+    send(parent, {:recorded_save_outcome, outcome})
+    state
+  end
+
+  @doc "Test callback killing an admitted LSP client during cancellation."
+  @spec kill_client_on_cancel(EditorState.t(), term(), pid()) :: EditorState.t()
+  def kill_client_on_cancel(state, _outcome, client) when is_pid(client) do
+    mref = Process.monitor(client)
+    Process.exit(client, :kill)
+
+    receive do
+      {:DOWN, ^mref, :process, ^client, _reason} -> :ok
+    end
+
+    state
+  end
+
+  defp start_lifecycle_port(parent) do
+    start_supervised!(
+      {Task, fn -> lifecycle_port_loop(parent) end},
+      id: {:lifecycle_port, make_ref()}
+    )
+  end
+
+  defp lifecycle_port_loop(parent) do
+    receive do
+      {:"$gen_call", from, {:send_lifecycle_command, command}} ->
+        send(parent, {:lifecycle_attempt, command})
+        GenServer.reply(from, :accepted)
+        lifecycle_port_loop(parent)
+    end
   end
 
   defp register_client(buffer, client) do

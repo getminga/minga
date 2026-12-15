@@ -2,6 +2,8 @@ defmodule Minga.LSP.Client.Metadata do
   @moduledoc "Negotiated metadata and lifecycle facts for callers that cannot wait on an LSP client mailbox."
 
   alias Minga.Events.LspStatusEvent
+  alias Minga.LSP.Client.OpenDocument
+  alias Minga.LSP.DocumentContext
   alias Minga.LSP.PositionEncoding
 
   defstruct encoding: nil,
@@ -12,7 +14,8 @@ defmodule Minga.LSP.Client.Metadata do
             capabilities: %{},
             completion_triggers: [],
             signature_triggers: [],
-            selection_range?: false
+            selection_range?: false,
+            open_documents: nil
 
   @type t :: %__MODULE__{
           encoding: PositionEncoding.encoding() | nil,
@@ -23,7 +26,8 @@ defmodule Minga.LSP.Client.Metadata do
           capabilities: map(),
           completion_triggers: [String.t()],
           signature_triggers: [String.t()],
-          selection_range?: boolean()
+          selection_range?: boolean(),
+          open_documents: %{optional(String.t()) => OpenDocument.t()} | nil
         }
 
   @doc "Starts the shared registry. Supervise it before starting any LSP clients."
@@ -45,7 +49,8 @@ defmodule Minga.LSP.Client.Metadata do
         server_name: server_name,
         root_path: root_path,
         status: status,
-        started_at: started_at
+        started_at: started_at,
+        open_documents: %{}
       },
       fn existing ->
         %{
@@ -53,7 +58,8 @@ defmodule Minga.LSP.Client.Metadata do
           | server_name: server_name,
             root_path: root_path,
             status: status,
-            started_at: started_at
+            started_at: started_at,
+            open_documents: existing.open_documents || %{}
         }
       end
     )
@@ -90,7 +96,8 @@ defmodule Minga.LSP.Client.Metadata do
         capabilities: capabilities,
         completion_triggers: completion_triggers,
         signature_triggers: signature_triggers,
-        selection_range?: selection_range?
+        selection_range?: selection_range?,
+        open_documents: %{}
       },
       fn existing ->
         %{
@@ -99,10 +106,58 @@ defmodule Minga.LSP.Client.Metadata do
             capabilities: capabilities,
             completion_triggers: completion_triggers,
             signature_triggers: signature_triggers,
-            selection_range?: selection_range?
+            selection_range?: selection_range?,
+            open_documents: existing.open_documents || %{}
         }
       end
     )
+  end
+
+  @doc "Publishes the calling client's open-document version table without calling its mailbox."
+  @spec publish_open_documents(%{optional(String.t()) => OpenDocument.t()}) :: :ok
+  def publish_open_documents(open_documents) when is_map(open_documents) do
+    upsert(
+      %__MODULE__{open_documents: open_documents},
+      fn existing -> %{existing | open_documents: open_documents} end
+    )
+  end
+
+  @doc "Validates a published document version without touching the client mailbox."
+  @spec validate_document_version(
+          GenServer.server(),
+          String.t(),
+          non_neg_integer(),
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence()
+        ) :: :ok | {:error, atom()}
+  def validate_document_version(server, uri, wire_version, buffer, buffer_revision, sequence)
+      when is_binary(uri) and is_integer(wire_version) and wire_version >= 0 and is_pid(buffer) and
+             is_integer(buffer_revision) and buffer_revision >= 0 and is_integer(sequence) and
+             sequence >= 0 do
+    with pid when is_pid(pid) <- resolve_pid(server),
+         %__MODULE__{open_documents: open_documents} when is_map(open_documents) <-
+           lifecycle(pid) do
+      case Map.fetch(open_documents, uri) do
+        {:ok, doc} -> OpenDocument.validate(doc, wire_version, buffer, buffer_revision, sequence)
+        :error -> {:error, :unknown_document}
+      end
+    else
+      _unavailable -> {:error, :client_unavailable}
+    end
+  end
+
+  @doc "Checks whether `context` still names the client's published snapshot without calling the client."
+  @spec context_current?(DocumentContext.t()) :: boolean()
+  def context_current?(%DocumentContext{} = context) do
+    validate_document_version(
+      context.client,
+      context.uri,
+      context.lsp_version,
+      context.buffer,
+      context.buffer_revision,
+      context.buffer_sequence
+    ) == :ok
   end
 
   @doc "Reads metadata after position encoding has been negotiated, or nil if unavailable or starting."
@@ -147,6 +202,11 @@ defmodule Minga.LSP.Client.Metadata do
   rescue
     ArgumentError -> :ok
   end
+
+  @spec resolve_pid(GenServer.server()) :: pid() | nil
+  defp resolve_pid(pid) when is_pid(pid), do: if(Process.alive?(pid), do: pid, else: nil)
+  defp resolve_pid(name) when is_atom(name), do: Process.whereis(name)
+  defp resolve_pid(_server), do: nil
 
   @spec provider?(term()) :: boolean()
   defp provider?(value), do: value == true or is_map(value)

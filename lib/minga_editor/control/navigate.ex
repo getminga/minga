@@ -196,26 +196,34 @@ defmodule MingaEditor.Control.Navigate do
   @spec exact_buffer(String.t(), Command.t(), pid()) ::
           {:ok, TextSnapshot.identity()} | {:error, :buffer_replaced | :stale_revision}
   defp exact_buffer(scope_id, command, buffer) do
-    if command.buffer_id == Control.buffer_id(scope_id, buffer),
-      do: exact_buffer_revision(command, buffer),
-      else: {:error, :buffer_replaced}
+    case Control.decode_buffer_target(scope_id, command.buffer_id, buffer) do
+      {:ok, target} -> exact_buffer_revision(command, buffer, target)
+      {:error, :buffer_replaced} -> {:error, :buffer_replaced}
+    end
   catch
     :exit, _reason -> {:error, :buffer_replaced}
   end
 
-  @spec exact_buffer_revision(Command.t(), pid()) ::
+  @spec exact_buffer_revision(Command.t(), pid(), Control.buffer_target()) ::
           {:ok, TextSnapshot.identity()} | {:error, :stale_revision}
-  defp exact_buffer_revision(command, buffer) do
-    case Buffer.file_sync_revision(buffer) do
-      {_, version, sequence} = snapshot
-      when is_integer(command.buffer_sequence) and version == command.buffer_revision and
-             sequence == command.buffer_sequence ->
-        {:ok, snapshot}
-
-      _other ->
-        {:error, :stale_revision}
+  defp exact_buffer_revision(command, buffer, target) do
+    with {:ok, expected_sequence} <- resolve_expected_sequence(command.buffer_sequence, target),
+         {path, version, ^expected_sequence} when version == command.buffer_revision <-
+           Buffer.file_sync_revision(buffer) do
+      {:ok, {path, version, expected_sequence}}
+    else
+      _other -> {:error, :stale_revision}
     end
   end
+
+  # Never fill a missing wire sequence from current buffer state: require either an
+  # explicit `buffer_sequence` or a versioned opaque buffer target from inspection.
+  @spec resolve_expected_sequence(non_neg_integer() | nil, Control.buffer_target()) ::
+          {:ok, non_neg_integer()} | :error
+  defp resolve_expected_sequence(seq, {:exact, seq}) when is_integer(seq), do: {:ok, seq}
+  defp resolve_expected_sequence(nil, {:exact, seq}), do: {:ok, seq}
+  defp resolve_expected_sequence(seq, :unsequenced) when is_integer(seq), do: {:ok, seq}
+  defp resolve_expected_sequence(_command_seq, _target), do: :error
 
   @spec focus_exact(EditorState.t(), pos_integer()) ::
           {:ok, EditorState.t()} | {:error, apply_failure()}

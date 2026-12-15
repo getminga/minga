@@ -652,6 +652,10 @@ defmodule Minga.Test.Storyboard.Session do
 
       {:"$gen_call", from,
        {:request_document, ^uri, ^buffer, snapshot, method, params, caller, ref}} ->
+        Minga.LSP.Client.Metadata.publish_open_documents(%{
+          uri => Minga.LSP.Client.OpenDocument.open(uri, buffer, snapshot)
+        })
+
         context = %Minga.LSP.DocumentContext{
           client: self(),
           buffer: buffer,
@@ -675,7 +679,11 @@ defmodule Minga.Test.Storyboard.Session do
         GenServer.reply(from, result)
 
       {:"$gen_cast",
-       {:request_document_async, ^uri, ^buffer, _snapshot, method, params, caller, ref}} ->
+       {:request_document_async, ^uri, ^buffer, snapshot, method, params, caller, ref}} ->
+        Minga.LSP.Client.Metadata.publish_open_documents(%{
+          uri => Minga.LSP.Client.OpenDocument.open(uri, buffer, snapshot)
+        })
+
         reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
 
       {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
