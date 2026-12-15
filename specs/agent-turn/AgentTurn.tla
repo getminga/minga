@@ -22,10 +22,10 @@ BranchAt                               | session.ex:3663 session_call(:branch_at
 SwitchBranch                           | session.ex:3696 session_call(:switch_branch), :5660 reply_to_switch_branch; session/transcript.ex:605 switch_branch; session/continuation.ex:790 switch_branch
 Reload, Restore                        | session.ex:2866 session_call(:load_session), :15696-15752 reconcile_loaded_checkpoint; session_store.ex:1765 load_recoverable
 Save, SaveStopped, FailSave            | session.ex:6406 save_session, :7286 persist_completed_boundary, :7300 persist_boundary_candidate, :14402 recover_durable_retry, :14429 commit_effect_snapshot; session/persistence.ex:118 saved, :135 failed; session_store.ex:151 save, :509 commit_conversation, :1282 encode_record, :1600 validate_record_facts, :2661 ContinuationCodec.decode; session/continuation_codec.ex:163 encode, :188 decode
-Effect admission/storage FailSave, ProviderAbort | providers/native.ex:2884,3366 tool_storage_failed, :4212 reported_error, :4223 error_event; session.ex:3833 session_call(:tool_storage_failed), :4176 record_tool_storage_failure, :4197 admit_tool_effect_capture, :4348 start_tool_invocation, :6692 complete_provider_turn, :6987 apply_provider_outcome, :7062 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :8317 admit_prompt (rejects Send); tool/context.ex:217 capture_file, :247 conditional_mutate; tool_router.ex:56 capture_file, :74 conditional_mutate
+Effect admission/storage FailSave, ProviderAbort | providers/native.ex:2238-2252 checkpoint_tool_group failure, :2884,3366 tool_storage_failed, :4212 reported_error, :4223 error_event; session.ex:3712-3723 session_call(:checkpoint_tool_group), :3833 session_call(:tool_storage_failed), :4176 record_tool_storage_failure, :4197 admit_tool_effect_capture, :4348 start_tool_invocation, :6692 complete_provider_turn, :6987 apply_provider_outcome, :7062 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :8317 admit_prompt (rejects Send); tool/context.ex:217 capture_file, :247 conditional_mutate; tool_router.ex:56 capture_file, :74 conditional_mutate
 Quiesce                                | settled Session (idle or durably saved stopped state) awaiting another user input
 
-Only counts of canonical model messages are needed for ordering. Display entry IDs are positions in the active transcript (`entries`), with gaps abstracted away: Send creates one user entry, ProviderResponse creates a final response entry, Stop and ProviderAbort add a stop or error entry, and checkpoint_tool_group commits a tool checkpoint synchronously without creating a display entry (`cpTail = 0`). ToolStart asynchronously adds a display entry to `live.entries` and sets `cpTail` without committing to disk until the next synchronous Commit (EffectStart, EffectFinish, or NextToolGroup). Consequently, Stop or Reload can win the race before the first ToolStart (or before ToolStart reaches disk), so Reconcile and Restore must attach every new boundary to a selectable display entry in `entries` (`cpTail` if already present, or a freshly materialized display entry otherwise). A request can advance through up to MaxGroups successive tool groups (StartToolGroup when `cpN = 0`, then NextToolGroup replacing an all-completed checkpoint with `cpN + Calls + 1` and resetting `cpTail = 0`), each containing 1..MaxCalls calls (each an ordinary effect or a question) that can advance independently to mixed completed, admitted, and pending states. Each request, tool group, and tool effect admission or completion persists synchronously via Commit; failed persistence leaves disk unchanged and enters effectFailed. Pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch, or artifact semantics are modeled.
+Only counts of canonical model messages are needed for ordering. Display entry IDs are positions in the active transcript (`entries`), with gaps abstracted away: Send creates one user entry, ProviderResponse creates a final response entry, Stop and ProviderAbort add a stop or error entry, and checkpoint_tool_group commits a tool checkpoint synchronously without creating a display entry (`cpTail = 0`). ToolStart asynchronously adds a display entry to `live.entries` and sets `cpTail` without committing to disk until the next synchronous Commit (EffectStart, EffectFinish, or NextToolGroup). Consequently, Stop or Reload can win the race before the first ToolStart (or before ToolStart reaches disk), so Reconcile and Restore must attach every new boundary to a selectable display entry in `entries` (`cpTail` if already present, or a freshly materialized display entry otherwise). A request can advance through up to MaxGroups successive tool groups (StartToolGroup when `cpN = 0`, then NextToolGroup replacing an all-completed checkpoint with `cpN + Calls + 1` and resetting `cpTail = 0`), each containing 1..MaxCalls calls (each an ordinary effect or a question) that can advance independently to mixed completed, admitted, and pending states. Each request, tool group commit, and tool effect admission or completion persists synchronously via Commit; failed persistence on StartToolGroup or NextToolGroup returns `:tool_checkpoint_failed` (`FailSave`) without starting new calls, retains the pre-attempt state (including the last good completed Group 1 checkpoint on Group 2 replacement failure), and enters effectFailed for ProviderAbort, Stop, or Reload recovery. Pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch, or artifact semantics are modeled.
 
 A branch snapshots the original message count, snapshot revision, exact boundaries, visible display entry set, and last user/display positions; BranchAt truncates `entries` to IDs up to the selected boundary while accumulating `savedBranchIds` across all branches created in the session so boundary freshness checks cover both the active prefix and all saved branches. The allocator's high-water mark stays strictly monotone across branches. The extra `user` field on a boundary is ghost data for restoring the last visible user position. These abstractions retain the distinction between display and model history, strict boundary ID uniqueness and selectability, empty compaction, and reuse of earlier turn IDs.
 
@@ -36,7 +36,7 @@ Bounds count request admissions (including Continue), maintenance operations (co
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxRequests, MaxMaintenance, MaxReloads, MaxFailures, MaxCalls, MaxGroups,
-          PreserveEarlierBoundary, DropEmptyBoundary
+          PreserveEarlierBoundary, DropEmptyBoundary, AtomicReconcileDisk
 
 VARIABLES live, disk, phase, nextId, requests, maintenance, reloads, failures, badSave
 vars == <<live, disk, phase, nextId, requests, maintenance, reloads, failures, badSave>>
@@ -271,7 +271,7 @@ Reconcile ==
            stepIds == IF live.cpTail > 0 THEN 1 ELSE 2
            candidate == Reconciled(live, bId)
        IN /\ IF Valid(candidate)
-             THEN /\ disk' = candidate
+             THEN /\ disk' = IF AtomicReconcileDisk THEN candidate ELSE disk
                   /\ live' = [candidate EXCEPT !.tail = stopId, !.entries = @ \cup {stopId}]
                   /\ phase' = "stopped"
                   /\ UNCHANGED badSave
@@ -285,22 +285,31 @@ Save == /\ phase \in {"finishing", "saveFailed"}
         /\ Commit(live, "idle")
         /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
-\* One transient failure: the prior durable snapshot survives. Effect admission or tool storage failure records entry.failure, so Stop or ProviderAbort skips reconciliation and retains the checkpoint with its owning request until reload. A reconciliation save failure also blocks until reload.
+\* One transient failure: the prior durable snapshot survives. Effect admission, tool storage, or checkpoint commit failure (`:tool_checkpoint_failed` on StartToolGroup or NextToolGroup) retains the last durable checkpoint without starting new calls, entering effectFailed until Stop, ProviderAbort, or Reload recovery. A reconciliation save failure also blocks until reload.
 EffectAdmissionOrStorage ==
     \/ /\ phase = "running"
        /\ \E idx \in 1..Len(live.calls): live.calls[idx].status \in {"pending", "admitted"}
     \/ /\ phase = "answered"
        /\ \E idx \in 1..Len(live.calls): live.calls[idx].kind = "question" /\ live.calls[idx].status = "admitted"
 
+FailStartToolGroup ==
+    phase = "running" /\ live.cpN = 0 /\ live.groups < MaxGroups
+
+FailNextToolGroup ==
+    phase = "running" /\ live.cpN > 0 /\ EffectsDone(live) /\ live.groups < MaxGroups
+
 FailSave ==
     /\ failures < MaxFailures
-    /\ phase \in {"finishing", "stopping"} \/ (phase = "stopped" /\ live # disk) \/ EffectAdmissionOrStorage
+    /\ \/ phase \in {"finishing", "stopping"}
+       \/ EffectAdmissionOrStorage
+       \/ FailStartToolGroup
+       \/ FailNextToolGroup
     /\ CASE phase = "finishing" -> /\ phase' = "saveFailed" /\ UNCHANGED <<live, nextId>>
          [] phase = "stopping" -> /\ live' = [live EXCEPT !.tail = nextId, !.entries = @ \cup {nextId}]
                                   /\ nextId' = nextId + 1
                                   /\ phase' = "blocked"
-         [] EffectAdmissionOrStorage -> /\ phase' = "effectFailed" /\ UNCHANGED <<live, nextId>>
-         [] OTHER -> UNCHANGED <<live, nextId, phase>>
+         [] (EffectAdmissionOrStorage \/ FailStartToolGroup \/ FailNextToolGroup) ->
+               /\ phase' = "effectFailed" /\ UNCHANGED <<live, nextId>>
     /\ failures' = failures + 1
     /\ UNCHANGED <<disk, requests, maintenance, reloads, badSave>>
 
@@ -414,8 +423,10 @@ ReconcilePreservesPrefix(before, after) ==
 FreshAppendedBoundary(before, after, afterDisk) ==
     /\ ReconcilePreservesPrefix(before.bounds, after.bounds)
     /\ StrictlyFreshBoundaryId(Last(after.bounds).id, before)
+    /\ afterDisk.bounds = after.bounds
+    /\ Last(afterDisk.bounds) = Last(after.bounds)
     /\ Last(after.bounds).id \in after.entries
-    /\ Last(afterDisk.bounds).id \in afterDisk.entries
+    /\ Last(after.bounds).id \in afterDisk.entries
 
 BranchPreservesBoundaries(before, after, br) ==
     /\ br.exists
