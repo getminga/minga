@@ -517,6 +517,69 @@ mod tests {
         assert_eq!(core.quit().receive(&response), None);
         assert_eq!(core.quit().phase(), QuitPhase::Awaiting(1));
     }
+
+    #[test]
+    fn reset_probe_exits_discard_mode_and_resets_admission_while_keeping_committed_snapshot() {
+        let mut core = MingaCore::new();
+
+        // Commit a keyframe (gen 2, seq 5).
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(5, 0, 2));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(10, 0, b"keep live")]));
+        kf.extend(commit_frame(5, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        let _ = core.take_outbound();
+
+        // Fail inside an open transaction so PacketAssembler enters discarding mode (missing commit_frame).
+        let mut broken = Vec::new();
+        broken.extend(begin_frame(6, 5, 2));
+        broken.push(0x7F); // invalid opcode puts assembler into discarding mode
+        let fail_summary = core.feed_bytes(&packet4(&broken));
+        assert!(fail_summary.ok);
+        assert_eq!(fail_summary.frames_rejected, 1);
+        let _ = core.take_outbound();
+
+        // Send a trailing ResetProbe inside its own packet while discarding: must exit discard mode, preserve rows, reset identity, and emit ResetProbe effect.
+        let mut probe = vec![opcodes::RESET_PROBE];
+        write_u32(&mut probe, 42);
+        let probe_summary = core.feed_bytes(&packet4(&probe));
+        assert!(probe_summary.ok);
+        assert_eq!(probe_summary.last_applied_generation, 0);
+        assert_eq!(probe_summary.last_applied_frame_seq, 0);
+        assert_eq!(
+            core.committed()
+                .window(1)
+                .unwrap()
+                .store()
+                .row(0)
+                .unwrap()
+                .text(),
+            "keep live"
+        );
+        assert_eq!(core.take_effect(), Some(Effect::ResetProbe { epoch: 42 }));
+
+        // Replacement keyframe starting at generation 1, seq 1 is admitted cleanly.
+        let mut next_kf = Vec::new();
+        next_kf.extend(begin_frame(1, 0, 1));
+        next_kf.extend(full_theme_cmd());
+        next_kf.extend(gui_window_content_cmd(1, 0, 0, &[(20, 0, b"replaced")]));
+        next_kf.extend(commit_frame(1, 0));
+        let next_summary = core.feed_bytes(&packet4(&next_kf));
+        assert_eq!(next_summary.frames_committed, 1);
+        assert_eq!(next_summary.last_applied_generation, 1);
+        assert_eq!(next_summary.last_applied_frame_seq, 1);
+        assert_eq!(
+            core.committed()
+                .window(1)
+                .unwrap()
+                .store()
+                .row(0)
+                .unwrap()
+                .text(),
+            "replaced"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -971,6 +1034,27 @@ mod ffi_tests {
             assert!(saw_title);
 
             minga_core_free(handle);
+        }
+    }
+
+    #[test]
+    fn encode_ready_with_epoch_ffi_matches_epoch_fixture_tail() {
+        let mut buf = MingaByteBuffer::default();
+        // SAFETY: `buf` is valid for writes and freed before leaving this scope.
+        unsafe {
+            assert!(minga_core_encode_ready_with_epoch(
+                80,
+                24,
+                ptr::null(),
+                105,
+                2,
+                77,
+                &mut buf
+            ));
+            let bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(bytes[4], opcodes::READY);
+            assert_eq!(&bytes[bytes.len() - 7..], &[0, 105, 2, 0, 0, 0, 77]);
+            minga_core_free_bytes(buf);
         }
     }
 }

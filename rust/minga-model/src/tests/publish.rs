@@ -318,6 +318,29 @@ fn a_caller_check_can_refuse_a_frame_before_it_is_published() {
     assert_eq!(kept, None);
 }
 
+#[test]
+fn resource_policy_rejection_uses_terminal_frontend_failure_disposition() {
+    use minga_wire::generated::enums::FrameRejectionDisposition;
+
+    let window = windowed(2);
+    let mut model = Model::new();
+    let frame = keyframe(1, vec![full_window(&window)]);
+    let (status, kept) = model.handle_checked(&transaction(&frame), |_, _| {
+        Err::<(), _>(FrameRejectionReason::ResourcePolicy)
+    });
+    assert_eq!(kept, None);
+    assert_eq!(
+        status,
+        Some(Outbound::FrameRejected(FrameRejected {
+            generation: 1,
+            frame_seq: 1,
+            last_applied_frame_seq: 0,
+            reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+            disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        }))
+    );
+}
+
 /// A reference frame as the connection delivers it.
 fn transaction(frame: &ReferenceFrameOf) -> Delivery {
     let minga_reference::FrameEnd::Commit(commit) = frame.end() else {
@@ -328,4 +351,192 @@ fn transaction(frame: &ReferenceFrameOf) -> Delivery {
         commands: frame.commands().to_vec(),
         commit: commit.clone(),
     })
+}
+
+fn apply_limited(
+    model: &mut Model,
+    frame: &ReferenceFrameOf,
+    limits: crate::limits::FrameLimits,
+) -> Option<Status> {
+    let end = match frame.end() {
+        minga_reference::FrameEnd::Commit(commit) => crate::frame::FrameEnd::Commit(commit),
+        minga_reference::FrameEnd::Truncated => crate::frame::FrameEnd::Truncated,
+        minga_reference::FrameEnd::DecodeFailure => crate::frame::FrameEnd::DecodeFailure,
+    };
+    model.apply_with_limits(
+        &crate::frame::Frame {
+            begin: frame.begin(),
+            commands: frame.commands(),
+            end,
+        },
+        limits,
+    )
+}
+
+#[test]
+fn pre_allocation_resource_limits_reject_before_staging() {
+    use crate::limits::FrameLimits;
+    use minga_reference::state::InlineObject;
+    use minga_wire::Command;
+    use minga_wire::hand::agent_conversation::{
+        MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
+    };
+
+    let mut unbuilt = windowed(3);
+    unbuilt.rows[0].spans.push(Span {
+        start_col: 0,
+        end_col: 1,
+        font_id: 99,
+        ..Span::default()
+    });
+    // 1. Command count rejects before staging an invalid window command.
+    let mut model = Model::new();
+    let over_cmds = keyframe(
+        1,
+        vec![
+            full_window(&unbuilt),
+            Command::SetTitle(minga_wire::hand::set_title::SetTitle {
+                title: b"x".to_vec(),
+            }),
+        ],
+    );
+    assert_eq!(
+        rejected(apply_limited(
+            &mut model,
+            &over_cmds,
+            FrameLimits {
+                commands: 2,
+                window_rows: 16,
+                staging_bytes: 1024,
+            },
+        )),
+        FrameRejectionReason::ResourcePolicy
+    );
+    assert!(model.committed().windows().is_empty());
+
+    // 2. Window row count rejects before allocating or indexing incoming rows (even if a row has a bad font id).
+    let over_rows = keyframe(1, vec![full_window(&unbuilt)]);
+    assert_eq!(
+        rejected(apply_limited(
+            &mut model,
+            &over_rows,
+            FrameLimits {
+                commands: 8,
+                window_rows: 2,
+                staging_bytes: 4096,
+            },
+        )),
+        FrameRejectionReason::ResourcePolicy
+    );
+
+    // 3. Inline object labels count against staging_bytes in minga-model before window staging.
+    let mut labeled = text_window(1, 2, StoreMode::Resident, &["hi"]);
+    labeled.rows[0].inline_objects.push(InlineObject {
+        start_col: 0,
+        end_col: 1,
+        kind: 1,
+        object_id: 1,
+        label: vec![b'L'; 40],
+        accessibility_label: vec![b'A'; 40],
+    });
+    assert_eq!(
+        rejected(apply_limited(
+            &mut model,
+            &keyframe(1, vec![full_window(&labeled)]),
+            FrameLimits {
+                commands: 8,
+                window_rows: 16,
+                staging_bytes: 64,
+            },
+        )),
+        FrameRejectionReason::ResourcePolicy
+    );
+
+    // 4. Transcript messages exceed staging_bytes before cloning into HeldTranscript, and splice limits reject before resolve.
+    let base_win = windowed(2);
+    applied(apply_limited(
+        &mut model,
+        &keyframe(1, vec![full_window(&base_win)]),
+        FrameLimits {
+            commands: 8,
+            window_rows: 4,
+            staging_bytes: 4096,
+        },
+    ));
+    let mut grown = base_win.clone();
+    grown.rows.push(row(10, ROW_NORMAL, 1, "extra 1"));
+    grown.rows.push(row(11, ROW_NORMAL, 1, "extra 2"));
+    grown.rows.push(row(12, ROW_NORMAL, 1, "extra 3"));
+    let over_splice = delta(
+        2,
+        vec![splice_delta(
+            &base_win,
+            &grown,
+            vec![splice(2, 0, &grown.rows[2..])],
+        )],
+    );
+    assert_eq!(
+        rejected(apply_limited(
+            &mut model,
+            &over_splice,
+            FrameLimits {
+                commands: 8,
+                window_rows: 4,
+                staging_bytes: 4096,
+            },
+        )),
+        FrameRejectionReason::ResourcePolicy
+    );
+
+    let big_transcript = Command::GuiAgentTranscript(Transcript {
+        epoch: 1,
+        truncated: false,
+        update: TranscriptUpdate::FullReplace,
+        messages: vec![TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: vec![b'x'; 200],
+            },
+        }],
+    });
+    assert_eq!(
+        rejected(apply_limited(
+            &mut model,
+            &delta(2, vec![big_transcript]),
+            FrameLimits {
+                commands: 8,
+                window_rows: 4,
+                staging_bytes: 100,
+            },
+        )),
+        FrameRejectionReason::ResourcePolicy
+    );
+
+    // Mismatched transcript append fails cleanly without panicking or applying.
+    let bad_append = Command::GuiAgentTranscript(Transcript {
+        epoch: 9,
+        truncated: false,
+        update: TranscriptUpdate::Append {
+            trim_front: 0,
+            base_count: 5,
+        },
+        messages: vec![TranscriptMessage {
+            id: 2,
+            body: MessageBody::User {
+                text: b"late".to_vec(),
+            },
+        }],
+    });
+    assert_eq!(
+        rejected(apply_limited(
+            &mut model,
+            &delta(2, vec![bad_append]),
+            FrameLimits {
+                commands: 8,
+                window_rows: 4,
+                staging_bytes: 4096,
+            },
+        )),
+        FrameRejectionReason::TranscriptDesync
+    );
 }

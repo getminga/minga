@@ -12,6 +12,10 @@ use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{FrameApplied, FrameRejected, Outbound, WindowRefMiss};
 
 use crate::conversation::Staged;
+use crate::limits::{
+    MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS, checked_budget_add,
+    command_staged_bytes,
+};
 use crate::model::{Committed, Font, Identity, Theme, ThemeColor};
 use crate::pure::admission::{Admission, Ending, admit};
 use crate::pure::refusal::any_refused;
@@ -153,6 +157,56 @@ pub fn validate(committed: &Committed, incoming: &Frame<'_>) -> Decision {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn validate_with_limits(
+    committed: &Committed,
+    incoming: &Frame<'_>,
+    limits: crate::limits::FrameLimits,
+) -> Decision {
+    let begin = incoming.begin;
+    let admission = admit(
+        committed.identity,
+        begin.generation,
+        begin.frame_seq,
+        begin.base_frame_seq,
+        incoming.end.ending(),
+    );
+    if admission != Admission::Drop && any_refused(incoming.commands) {
+        return Decision::Reject(FrameRejectionReason::DecodeFailure);
+    }
+    let keyframe = match admission {
+        Admission::Drop => return Decision::Drop,
+        Admission::Reject(reason) => return Decision::Reject(reason),
+        Admission::Keyframe => true,
+        Admission::Delta => {
+            if let Some(identity) = committed.identity
+                && identity.generation != begin.generation
+            {
+                return Decision::Reject(FrameRejectionReason::BaseSequenceMismatch);
+            }
+            false
+        }
+    };
+    let mut candidate = Candidate::new(committed, keyframe);
+    candidate.max_commands = limits.commands;
+    candidate.max_window_rows = limits.window_rows;
+    candidate.max_staging_bytes = limits.staging_bytes;
+    match candidate.build(incoming.commands, keyframe) {
+        Ok(()) => {
+            let conversation = candidate.conversation.finish();
+            let mut state = candidate.state;
+            state.conversation = conversation;
+            state.identity = Some(Identity {
+                generation: begin.generation,
+                frame_seq: begin.frame_seq,
+            });
+            Decision::Publish(state)
+        }
+        Err(Fault::Reject(reason)) => Decision::Reject(reason),
+        Err(Fault::MissingReference { window_id }) => missing_reference(keyframe, window_id),
+    }
+}
+
 /// The decision for a missing reference: `missing_window_reference` in a keyframe, which refers to nothing retained, and a reference miss in a delta.
 fn missing_reference(keyframe: bool, window_id: u16) -> Decision {
     if keyframe {
@@ -225,6 +279,10 @@ struct Candidate<'c> {
     owed_wrapped: Vec<(u16, Owed)>,
     /// The agent conversation the frame is building. `state` keeps the committed one until the frame publishes.
     conversation: Staged,
+    staged_bytes: usize,
+    max_commands: usize,
+    max_window_rows: usize,
+    max_staging_bytes: usize,
 }
 
 impl<'c> Candidate<'c> {
@@ -251,6 +309,10 @@ impl<'c> Candidate<'c> {
             owed_semantics: Vec::new(),
             owed_wrapped: Vec::new(),
             conversation,
+            staged_bytes: 0,
+            max_commands: MAX_FRAME_COMMANDS,
+            max_window_rows: MAX_WINDOW_ROWS,
+            max_staging_bytes: MAX_STAGING_BYTES,
         }
     }
 
@@ -264,6 +326,9 @@ impl<'c> Candidate<'c> {
 
     /// Stages each command in wire order, stopping at the first fault.
     fn stage_all(&mut self, commands: &[Command]) -> Result<(), Fault> {
+        if commands.len() > self.max_commands {
+            return Err(Fault::Reject(FrameRejectionReason::ResourcePolicy));
+        }
         let mut index = 0;
         while index < commands.len() {
             self.stage(&commands[index])?;
@@ -424,6 +489,13 @@ impl<'c> Candidate<'c> {
 
     /// Stages one command onto the frame's model. `gui_theme` replaces the theme; `register_font` adds or renames a font; the four window commands do what `crate::window` says and then record what the pairing rule owes; `gui_resident_semantics` does what `stage_semantics` says; `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` name a window the frame must hold; the four agent conversation commands do what `crate::conversation::Staged::stage` says. Every other command changes nothing here and cannot fail.
     fn stage(&mut self, command: &Command) -> Result<(), Fault> {
+        const { assert!(MAX_STAGING_BYTES == minga_wire::MAX_PACKET_BYTES) };
+        self.staged_bytes = checked_budget_add(
+            self.staged_bytes,
+            command_staged_bytes(command),
+            self.max_staging_bytes,
+        )
+        .map_err(Fault::Reject)?;
         match command {
             Command::GuiTheme(theme) => {
                 self.state.theme = theme_of(theme);
@@ -441,7 +513,7 @@ impl<'c> Candidate<'c> {
                 Ok(())
             }
             Command::GuiWindowContent(content) => {
-                stage_window_content(&mut self.state.windows, content)?;
+                stage_window_content(&mut self.state.windows, content, self.max_window_rows)?;
                 if let Some(header) = &content.header {
                     self.touch(header.window_id);
                     self.note_font_rows(header.window_id, command);
@@ -450,7 +522,7 @@ impl<'c> Candidate<'c> {
                 Ok(())
             }
             Command::GuiWindowViewportDelta(delta) => {
-                stage_viewport_delta(&mut self.state.windows, delta)?;
+                stage_viewport_delta(&mut self.state.windows, delta, self.max_window_rows)?;
                 match &delta.header {
                     Some(header) => {
                         self.touch(header.window_id);
@@ -461,7 +533,7 @@ impl<'c> Candidate<'c> {
                 }
             }
             Command::GuiWindowRowsDelta(delta) => {
-                stage_rows_delta(&mut self.state.windows, delta)?;
+                stage_rows_delta(&mut self.state.windows, delta, self.max_window_rows)?;
                 let splices = delta.row_splices.as_ref().map(|list| {
                     list.splices
                         .iter()

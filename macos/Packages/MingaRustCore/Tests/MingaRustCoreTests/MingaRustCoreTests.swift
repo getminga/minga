@@ -230,6 +230,45 @@ struct MingaRustCoreTests {
         let encodedVer = (UInt16(defaultReady[31]) << 8) | UInt16(defaultReady[32])
         #expect(encodedVer == MingaCoreSession.protocolVersion)
 
+        // Epoch-tagged ready encodes ready.caps_v3_conn_epoch bytes identically.
+        let v3EpochCaps = MingaCapabilities(
+            frontendType: 1,
+            colorDepth: 2,
+            unicodeWidth: 0,
+            imageSupport: 3,
+            floatSupport: 1,
+            textRendering: 1,
+            semanticUI: 1,
+            resourcePolicyVersion: 1,
+            maxFrameBytes: UInt32.max,
+            maxFrameCommands: 1,
+            maxWindowRows: 2,
+            v3: MingaCapabilities.CapabilitiesV3(platform: 2, presentationBoundary: 2, focusEvidence: 1)
+        )
+        let readyEpochPacket = try #require(
+            MingaOutboundEncoder.encodeReady(
+                width: 80,
+                height: 24,
+                capabilities: v3EpochCaps,
+                protocolVersion: 105,
+                textInset: 2,
+                connEpoch: 77
+            )
+        )
+        #expect(readyEpochPacket == Self.packet4(try #require(byName["ready.caps_v3_conn_epoch"])))
+
+        let descriptorEpoch = try #require(
+            MingaOutboundEncoder.encode(MingaOutboundMessage(
+                opcode: 0x03,
+                u8s: [2],
+                flags: [true, true],
+                u16s: [80, 24],
+                u32s: [77]
+            ))
+        )
+        #expect(descriptorEpoch.count == 4 + 34)
+        #expect(descriptorEpoch.suffix(5) == Data([2, 0, 0, 0, 77]))
+
         // mouse_event.outside_window_hover_clear
         let mousePacket = try #require(
             MingaOutboundEncoder.encodeMouse(
@@ -386,6 +425,40 @@ struct MingaRustCoreTests {
         #expect(session.quitBegin(waitingForFirstFrame: false) == MingaQuitDirectives())
         #expect(session.quitReceive(requestID: 1, outcome: 1, dirtyCount: 0, bufferName: "", detail: "") == MingaQuitDirectives())
         #expect(session.quitCoreDidExit() == MingaQuitDirectives(quitApplication: true, disposition: .approvedTermination))
+    }
+
+    @Test("resetConnection resets admission identity while keeping committed state visible")
+    func resetConnectionPreservesSnapshotUntilReplacement() throws {
+        let transcript = try Self.loadCorpusJSON("test/conformance/corpus/focus/agent_toggle.json")
+        let steps = try #require(transcript["steps"] as? [[String: Any]])
+        #expect(steps.count == 3)
+
+        var stream = Data()
+        for step in steps {
+            let base64 = try #require(step["payload_base64"] as? String)
+            let payload = try #require(Data(base64Encoded: base64))
+            stream.append(Self.packet4(payload))
+        }
+
+        var session = MingaCoreSession()
+        let status1 = session.feedData(stream)
+        #expect(status1.ok)
+        #expect(status1.framesCommitted == 3)
+        #expect(session.frameIdentity == MingaFrameIdentity(generation: 1, frameSeq: 3))
+        let windowsBefore = session.windowCount
+        #expect(windowsBefore == 1)
+
+        session.resetConnection()
+        #expect(session.frameIdentity == nil)
+        #expect(session.windowCount == windowsBefore)
+
+        // New epoch can re-start at frame_seq 1 cleanly after resetConnection.
+        let step0Base64 = try #require(steps[0]["payload_base64"] as? String)
+        let step0Payload = try #require(Data(base64Encoded: step0Base64))
+        let status2 = session.feedData(Self.packet4(step0Payload))
+        #expect(status2.ok)
+        #expect(status2.framesCommitted == 1)
+        #expect(session.frameIdentity == MingaFrameIdentity(generation: 1, frameSeq: 1))
     }
 }
 

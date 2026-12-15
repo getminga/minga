@@ -12,6 +12,7 @@ pub mod conversation;
 #[path = "generated/design_tokens.rs"]
 pub mod design_tokens;
 pub mod frame;
+pub mod limits;
 pub mod model;
 pub mod pure;
 pub mod semantics;
@@ -20,6 +21,7 @@ pub mod window;
 
 pub use conversation::Conversation;
 pub use frame::{Frame, FrameEnd, Status};
+pub use limits::{FrameLimits, MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 pub use model::{Committed, Model};
 
 #[cfg(test)]

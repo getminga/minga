@@ -5,7 +5,6 @@ extern crate gtk4 as gtk;
 
 mod app;
 mod frame;
-mod overlay;
 mod storyboard;
 mod window;
 mod wordmark;

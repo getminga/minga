@@ -70,5 +70,9 @@ harness = false
 name = "picker"
 harness = false
 
+[[test]]
+name = "resync_overlay"
+harness = false
+
 [lints]
 workspace = true

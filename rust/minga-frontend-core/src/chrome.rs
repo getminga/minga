@@ -8,7 +8,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use minga_model::limits::{
+    FrameLimits, checked_budget_add, command_staged_bytes, task_review_nodes_staged_bytes,
+};
 use minga_model::{Committed, Frame, FrameEnd};
+pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
@@ -132,6 +136,9 @@ pub enum Effect {
     QuitResponse(ApplicationQuitResponse),
     AgentDesktopNotification(AgentDesktopNotification),
     NeedsYouCount(u16),
+    ResetProbe {
+        epoch: u32,
+    },
     Shutdown,
 }
 
@@ -351,6 +358,28 @@ impl Chrome {
         next: &Committed,
         frame: &Frame<'_>,
     ) -> Result<Staged, FrameRejectionReason> {
+        let mut ignored_miss = None;
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, &mut ignored_miss)
+    }
+
+    /// Stages `frame` beside `next` and records the window identifier of any delta `gui_task_review` reference miss.
+    pub fn stage_recording_miss(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+        missed_window_ref: &mut Option<u16>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, missed_window_ref)
+    }
+
+    fn stage_with_limits(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+        limits: FrameLimits,
+        missed_window_ref: &mut Option<u16>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        precheck_frame_limits(self.task_review.as_deref(), next, frame, limits)?;
         let keyframe = frame.is_keyframe();
         let previous_needs_you = self.needs_you_count();
         let mut chrome = if keyframe {
@@ -548,15 +577,16 @@ impl Chrome {
                         chrome.open.insert(SurfaceKind::TaskReview, true);
                         chrome.task_review = Some(Arc::new(review.clone()));
                     } else {
-                        let prev = chrome
-                            .task_review
-                            .as_ref()
-                            .filter(|prev| {
-                                prev.window_id == review.window_id
-                                    && prev.generation == review.generation
-                                    && review.nodes.is_empty()
-                            })
-                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let Some(prev) = chrome.task_review.as_ref().filter(|prev| {
+                            prev.window_id == review.window_id
+                                && prev.generation == review.generation
+                                && review.nodes.is_empty()
+                        }) else {
+                            if !keyframe {
+                                *missed_window_ref = Some(review.window_id);
+                            }
+                            return Err(FrameRejectionReason::MissingWindowReference);
+                        };
                         let mut merged = review.clone();
                         merged.nodes = prev.nodes.clone();
                         merged.replace_nodes = 1;
@@ -650,6 +680,64 @@ impl Chrome {
     }
 }
 
+fn precheck_frame_limits(
+    previous_review: Option<&GuiTaskReview>,
+    next: &Committed,
+    frame: &Frame<'_>,
+    limits: FrameLimits,
+) -> Result<(), FrameRejectionReason> {
+    if frame.commands.len() > limits.commands {
+        return Err(FrameRejectionReason::ResourcePolicy);
+    }
+    for window in next.windows().values() {
+        if window.store().len() > limits.window_rows {
+            return Err(FrameRejectionReason::ResourcePolicy);
+        }
+    }
+    let mut active_review = if frame.is_keyframe() {
+        None
+    } else {
+        previous_review.map(|review| {
+            (
+                review.window_id,
+                review.generation,
+                review.nodes.len(),
+                task_review_nodes_staged_bytes(&review.nodes),
+            )
+        })
+    };
+    let mut staged_bytes: usize = 0;
+    for command in frame.commands {
+        let mut cmd_bytes = command_staged_bytes(command);
+        if let Command::GuiTaskReview(review) = command {
+            if review.generation == 0 {
+                active_review = None;
+            } else if review.replace_nodes != 0 {
+                if review.nodes.len() > limits.window_rows {
+                    return Err(FrameRejectionReason::ResourcePolicy);
+                }
+                active_review = Some((
+                    review.window_id,
+                    review.generation,
+                    review.nodes.len(),
+                    cmd_bytes,
+                ));
+            } else if review.nodes.is_empty()
+                && let Some((window_id, generation, count, bytes)) = active_review
+                && window_id == review.window_id
+                && generation == review.generation
+            {
+                if count > limits.window_rows {
+                    return Err(FrameRejectionReason::ResourcePolicy);
+                }
+                cmd_bytes = cmd_bytes.saturating_add(bytes);
+            }
+        }
+        staged_bytes = checked_budget_add(staged_bytes, cmd_bytes, limits.staging_bytes)?;
+    }
+    Ok(())
+}
+
 /// The effect of a command that is not frame state, or `None` for one that is.
 pub fn effect_of(command: &Command) -> Option<Effect> {
     let effect = match command {
@@ -677,6 +765,7 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         Command::AgentDesktopNotification(notification) => {
             Effect::AgentDesktopNotification(notification.clone())
         }
+        Command::ResetProbe(probe) => Effect::ResetProbe { epoch: probe.epoch },
         Command::RendererShutdown(_) => Effect::Shutdown,
         _ => return None,
     };

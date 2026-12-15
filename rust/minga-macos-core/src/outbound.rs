@@ -130,17 +130,29 @@ pub fn build(slots: &OutboundSlots<'_>) -> Option<Outbound> {
             height: s.u16s[1],
             text_inset: s.flags[0].then_some(s.u8s[0]),
         }),
-        // ready: u16s[0] width, u16s[1] height, u16s[2] protocol version (0 = this build's), flags[0] has a text inset, u8s[0] text inset. The capabilities are the macOS frontend's.
+        // ready: u16s[0] width, u16s[1] height, u16s[2] protocol version (0 = this build's), flags[0] has a text inset, u8s[0] text inset, flags[1] has conn_epoch, u32s[0] conn_epoch. The capabilities are the macOS frontend's.
         op::READY => Outbound::Ready(Ready {
             width: s.u16s[0],
             height: s.u16s[1],
-            body: ReadyBody::Versioned {
-                capabilities: default_macos_capabilities(),
-                protocol_version: match s.u16s[2] {
+            body: {
+                let protocol_version = match s.u16s[2] {
                     0 => op::PROTOCOL_VERSION,
                     version => version,
-                },
-                text_inset: s.flags[0].then_some(s.u8s[0]),
+                };
+                if s.flags[1] {
+                    ReadyBody::VersionedWithEpoch {
+                        capabilities: default_macos_capabilities(),
+                        protocol_version,
+                        text_inset: s.u8s[0],
+                        conn_epoch: s.u32s[0],
+                    }
+                } else {
+                    ReadyBody::Versioned {
+                        capabilities: default_macos_capabilities(),
+                        protocol_version,
+                        text_inset: s.flags[0].then_some(s.u8s[0]),
+                    }
+                }
             },
         }),
         // mouse_event: i32s[0] row, i32s[1] col, u8s[0] button, u8s[1] modifiers, u8s[2] event type, u8s[3] click count.
@@ -997,6 +1009,19 @@ mod tests {
         assert_eq!(&bytes[..5], &[op::READY, 0, 120, 0, 40]);
         assert_eq!(&bytes[27..29], &op::PROTOCOL_VERSION.to_be_bytes());
         assert_eq!(bytes[29], 3);
+
+        let epoch_slots = OutboundSlots {
+            opcode: op::READY,
+            u16s: [120, 40, 0, 0],
+            flags: [true, true, false],
+            u8s: [3, 0, 0, 0],
+            u32s: [77, 0, 0, 0, 0, 0],
+            ..OutboundSlots::default()
+        };
+        let epoch_bytes = encoded(&epoch_slots);
+        assert_eq!(epoch_bytes.len(), 34);
+        assert_eq!(&epoch_bytes[..30], &bytes[..30]);
+        assert_eq!(&epoch_bytes[30..34], &77u32.to_be_bytes());
     }
 
     #[test]

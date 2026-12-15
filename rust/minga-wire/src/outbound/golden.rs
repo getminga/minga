@@ -214,15 +214,25 @@ fn build(fixture: &Json) -> Option<Outbound> {
         "ready" => Outbound::Ready(Ready {
             width: u16_of(v, "Width"),
             height: u16_of(v, "Height"),
-            body: match (v.get("Capabilities"), v.get("ProtocolVersion")) {
-                (None, None) => ReadyBody::Short,
-                (Some(_), None) => ReadyBody::Unversioned(capabilities(v)),
-                (Some(_), Some(_)) => ReadyBody::Versioned {
+            body: match (
+                v.get("Capabilities"),
+                v.get("ProtocolVersion"),
+                v.get("ConnEpoch"),
+            ) {
+                (None, None, None) => ReadyBody::Short,
+                (Some(_), None, None) => ReadyBody::Unversioned(capabilities(v)),
+                (Some(_), Some(_), None) => ReadyBody::Versioned {
                     capabilities: capabilities(v),
                     protocol_version: u16_of(v, "ProtocolVersion"),
                     text_inset: optional_u8(v, "TextInset"),
                 },
-                (None, Some(_)) => panic!("a protocol version without capabilities"),
+                (Some(_), Some(_), Some(_)) => ReadyBody::VersionedWithEpoch {
+                    capabilities: capabilities(v),
+                    protocol_version: u16_of(v, "ProtocolVersion"),
+                    text_inset: v.get("TextInset").map_or(0, |_| u8_of(v, "TextInset")),
+                    conn_epoch: u32_of(v, "ConnEpoch"),
+                },
+                _ => panic!("invalid ready fixture fields: {v:?}"),
             },
         }),
         "mouse_event" => Outbound::MouseEvent(MouseEvent {

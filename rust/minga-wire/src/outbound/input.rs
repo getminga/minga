@@ -122,6 +122,13 @@ pub enum ReadyBody {
         /// The columns the frontend's gutter margins cover, as in `Resize`. `None` writes the shorter message.
         text_inset: Option<u8>,
     },
+    /// Capabilities followed by protocol version, text inset, and echoed connection epoch (`reset_probe`).
+    VersionedWithEpoch {
+        capabilities: Capabilities,
+        protocol_version: u16,
+        text_inset: u8,
+        conn_epoch: u32,
+    },
 }
 
 /// `ready` (0x03): the frontend is initialized.
@@ -149,6 +156,17 @@ impl Ready {
                 if let Some(text_inset) = text_inset {
                     out.push(*text_inset);
                 }
+            }
+            ReadyBody::VersionedWithEpoch {
+                capabilities,
+                protocol_version,
+                text_inset,
+                conn_epoch,
+            } => {
+                capabilities.encode(out);
+                write_u16(out, *protocol_version);
+                out.push(*text_inset);
+                write_u32(out, *conn_epoch);
             }
         }
         Ok(())
@@ -402,5 +420,43 @@ impl TerminalReport {
             index += 1;
         }
         crate::codec::patch_len16(out, length_at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_versioned_with_epoch_appends_text_inset_and_conn_epoch() {
+        let ready = Ready {
+            width: 120,
+            height: 40,
+            body: ReadyBody::VersionedWithEpoch {
+                capabilities: Capabilities {
+                    frontend_type: 1,
+                    color_depth: 2,
+                    unicode_width: 1,
+                    image_support: 0,
+                    float_support: 1,
+                    text_rendering: 1,
+                    semantic_ui: 1,
+                    resource_policy_version: 1,
+                    max_frame_bytes: 64 * 1024 * 1024,
+                    max_frame_commands: 131_072,
+                    max_window_rows: 131_072,
+                    v3: None,
+                },
+                protocol_version: crate::generated::opcodes::PROTOCOL_VERSION,
+                text_inset: 3,
+                conn_epoch: 0x0102_0304,
+            },
+        };
+        let mut out = Vec::new();
+        ready.encode(&mut out).unwrap();
+        let [ver_hi, ver_lo] = crate::generated::opcodes::PROTOCOL_VERSION.to_be_bytes();
+        assert_eq!(out.len(), 33);
+        assert_eq!(&out[0..4], &[0, 120, 0, 40]);
+        assert_eq!(&out[out.len() - 7..], &[ver_hi, ver_lo, 3, 1, 2, 3, 4]);
     }
 }
