@@ -8,6 +8,7 @@ defmodule Minga.Buffer.CursorContext do
   """
 
   alias Minga.Buffer.Document
+  alias Minga.Buffer.TextSnapshot
 
   @enforce_keys [
     :line,
@@ -16,6 +17,7 @@ defmodule Minga.Buffer.CursorContext do
     :line_text,
     :line_prefix,
     :version,
+    :sequence,
     :file_path,
     :filetype
   ]
@@ -26,6 +28,7 @@ defmodule Minga.Buffer.CursorContext do
     :line_text,
     :line_prefix,
     :version,
+    :sequence,
     :file_path,
     :filetype
   ]
@@ -37,13 +40,14 @@ defmodule Minga.Buffer.CursorContext do
           line_text: String.t(),
           line_prefix: String.t(),
           version: non_neg_integer(),
+          sequence: Minga.Buffer.ChangeLog.sequence(),
           file_path: String.t() | nil,
           filetype: atom()
         }
 
   @doc "Builds a coherent cursor-local snapshot from buffer-owned state."
-  @spec new(Document.t(), non_neg_integer(), String.t() | nil, atom()) :: t()
-  def new(%Document{} = document, version, file_path, filetype)
+  @spec new(Document.t(), TextSnapshot.identity(), atom()) :: t()
+  def new(%Document{} = document, {file_path, version, sequence}, filetype)
       when is_integer(version) and version >= 0 and (is_binary(file_path) or is_nil(file_path)) and
              is_atom(filetype) do
     {line, byte_column} = Document.cursor(document)
@@ -57,10 +61,16 @@ defmodule Minga.Buffer.CursorContext do
       line_text: line_text,
       line_prefix: line_prefix,
       version: version,
+      sequence: sequence,
       file_path: file_path,
       filetype: filetype
     }
   end
+
+  @doc "Returns the exact file and text revision used to read this cursor and line."
+  @spec identity(t()) :: TextSnapshot.identity()
+  def identity(%__MODULE__{file_path: path, version: version, sequence: sequence}),
+    do: {path, version, sequence}
 
   @doc "Returns the internal byte-indexed cursor position."
   @spec position(t()) :: Document.position()

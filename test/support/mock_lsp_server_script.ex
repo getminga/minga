@@ -192,10 +192,17 @@ defmodule Minga.Test.MockLSPServer.Script do
   end
 
   defp handle_message(%{
-         "method" => "mock/document_text",
+         "method" => method,
          "id" => id,
          "params" => %{"textDocument" => %{"uri" => uri}}
-       }) do
+       })
+       when method in [
+              "mock/document_text",
+              "textDocument/definition",
+              "textDocument/typeDefinition",
+              "textDocument/implementation",
+              "textDocument/references"
+            ] do
     document = Process.get(:documents) |> Map.fetch!(uri)
     send_response(id, document["text"])
   end

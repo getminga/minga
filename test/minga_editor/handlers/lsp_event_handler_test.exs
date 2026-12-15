@@ -127,8 +127,6 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
 
       cursor_kinds = [
-        {&MingaEditor.LspActions.goto_definition/1, "textDocument/definition",
-         {:definition, :utf16}},
         {&MingaEditor.LspActions.prepare_rename/1, "textDocument/prepareRename", :prepare_rename},
         {&MingaEditor.LspActions.document_highlight/1, "textDocument/documentHighlight",
          :document_highlight}
@@ -401,12 +399,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert_receive {:lsp_request, "textDocument/references", _params, caller, ref}
       assert caller == self()
 
-      assert {:ok,
-              {:response, {:references, operation_id, :utf16}, ^client, ^buffer, _, nil, {0, 0}}} =
-               LSPState.fetch_pending_request(state.lsp, ref)
+      assert %{id: operation_id, status: :running} =
+               OperationFeedback.selected(state.feedback.operation_feedback)
 
-      assert OperationFeedback.selected(state.feedback.operation_feedback).id == operation_id
-      assert OperationFeedback.selected(state.feedback.operation_feedback).status == :running
       assert NoticeWorkflow.message(state) == nil
 
       {state, effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
@@ -986,8 +981,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert_receive {:lsp_request, "textDocument/references", _params, _caller, ref}
 
-      {:ok, {:response, {:references, operation_id, :utf16}, ^client, ^buffer, _, nil, _}} =
-        LSPState.fetch_pending_request(state.lsp, ref)
+      operation_id = OperationFeedback.selected(state.feedback.operation_feedback).id
 
       switched_state = %{state | workspace: base_state().workspace}
       {result, effects} = LspEventHandler.handle(switched_state, {:lsp_response, ref, {:ok, []}})
@@ -1067,13 +1061,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = %{
         state
         | lsp:
-            LSPState.track_response_request(
+            LSPState.track_navigation_request(
               state.lsp,
               ref,
-              {:references, operation.id, :utf16},
-              client,
-              buffer,
-              Minga.Buffer.version(buffer),
+              {:references, operation.id},
+              navigation_context(client, buffer),
               999,
               Minga.Buffer.cursor(buffer)
             )
@@ -1091,24 +1083,34 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
 
     test "tracked current-origin response deletes pending ref and returns render_now" do
-      state = base_state()
+      state = file_buffer_state("origin\n")
       ref = make_ref()
       buffer = state.workspace.buffers.active
       client = start_fake_lsp_client()
       register_lsp_client(buffer, client)
 
-      state =
-        track_pending_request(
-          state,
-          ref,
-          {:response, {:definition, :utf16}, client, buffer, Minga.Buffer.version(buffer), nil,
-           Minga.Buffer.cursor(buffer)}
-        )
+      state = track_definition(state, ref, navigation_context(client, buffer), nil, {0, 0})
 
       {new_state, effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, nil}})
 
       assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
       assert effects == [:render_now]
+    end
+
+    test "an untracked definition reply cannot move the current source cursor" do
+      state = file_buffer_state("origin\nline two\n")
+      buffer = state.workspace.buffers.active
+      client = start_fake_lsp_client()
+      register_lsp_client(buffer, client)
+
+      {result, _effects} =
+        LspEventHandler.handle(
+          state,
+          {:lsp_response, make_ref(), {:ok, lsp_location(buffer, 1, 0)}}
+        )
+
+      assert result.workspace.buffers.active == buffer
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
     end
 
     test "definition response for no active buffer is taken and ignored without crashing" do
@@ -1118,13 +1120,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
       ref = make_ref()
 
-      state =
-        track_pending_request(
-          state,
-          ref,
-          {:response, {:definition, :utf16}, client, buffer, Minga.Buffer.version(buffer), nil,
-           Minga.Buffer.cursor(buffer)}
-        )
+      state = track_definition(state, ref, navigation_context(client, buffer), nil, {0, 0})
 
       state = %{state | workspace: %{state.workspace | buffers: %Buffers{}}}
 
@@ -1149,6 +1145,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       client = start_fake_lsp_client()
       other_client = start_fake_lsp_client()
       register_lsp_client(origin, client)
+      context = navigation_context(client, origin)
 
       cases = [
         {:buffer,
@@ -1158,22 +1155,18 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
                state.workspace
                | buffers: %Buffers{active: other, list: [origin, other], active_index: 1}
              }
-         }, client, Minga.Buffer.version(origin), nil, {0, 0}},
-        {:tab, state, client, Minga.Buffer.version(origin), 123, {0, 0}},
-        {:client, state, other_client, Minga.Buffer.version(origin), nil, {0, 0}},
-        {:version, state, client, Minga.Buffer.version(origin) + 1, nil, {0, 0}},
-        {:cursor, state, client, Minga.Buffer.version(origin), nil, {1, 0}}
+         }, context, nil, {0, 0}},
+        {:tab, state, context, 123, {0, 0}},
+        {:client, state, %{context | client: other_client}, nil, {0, 0}},
+        {:version, state, %{context | buffer_revision: context.buffer_revision + 1}, nil, {0, 0}},
+        {:path, state, %{context | buffer_file_path: context.buffer_file_path <> ".old"}, nil,
+         {0, 0}},
+        {:cursor, state, context, nil, {1, 0}}
       ]
 
-      for {stale_by, stale_state, tracked_client, version, tab_id, cursor} <- cases do
+      for {stale_by, stale_state, captured_context, tab_id, cursor} <- cases do
         ref = make_ref()
-
-        state =
-          track_pending_request(
-            stale_state,
-            ref,
-            {:response, {:definition, :utf16}, tracked_client, origin, version, tab_id, cursor}
-          )
+        state = track_definition(stale_state, ref, captured_context, tab_id, cursor)
 
         {result, effects} =
           LspEventHandler.handle(state, {:lsp_response, ref, {:ok, lsp_location(origin, 1, 0)}})
@@ -1193,13 +1186,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
       ref = make_ref()
 
-      state =
-        track_pending_request(
-          state,
-          ref,
-          {:response, {:definition, :utf16}, client, buffer, Minga.Buffer.version(buffer), nil,
-           Minga.Buffer.cursor(buffer)}
-        )
+      state = track_definition(state, ref, navigation_context(client, buffer), nil, {0, 0})
 
       response = {:ok, lsp_location(buffer, 1, 0)}
       monitor = Process.monitor(buffer)
@@ -1219,13 +1206,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(buffer, client)
       ref = make_ref()
 
-      state =
-        track_pending_request(
-          state,
-          ref,
-          {:response, {:definition, :utf16}, client, buffer, Minga.Buffer.version(buffer), nil,
-           Minga.Buffer.cursor(buffer)}
-        )
+      state = track_definition(state, ref, navigation_context(client, buffer), nil, {0, 0})
 
       {state, effects} =
         LspEventHandler.handle(state, {:lsp_response, ref, {:ok, lsp_location(buffer, 1, 0)}})
@@ -3206,6 +3187,29 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
   end
 
+  defp navigation_context(client, buffer) do
+    {path, version, sequence} = Minga.Buffer.file_sync_revision(buffer)
+
+    %Minga.LSP.DocumentContext{
+      client: client,
+      buffer: buffer,
+      uri: Minga.LSP.SyncServer.path_to_uri(path),
+      buffer_file_path: path,
+      buffer_revision: version,
+      buffer_sequence: sequence,
+      lsp_version: 1,
+      encoding: :utf16
+    }
+  end
+
+  defp track_definition(state, ref, context, tab_id, cursor) do
+    %{
+      state
+      | lsp:
+          LSPState.track_navigation_request(state.lsp, ref, :definition, context, tab_id, cursor)
+    }
+  end
+
   defp track_pending_request(
          state,
          ref,
@@ -3677,6 +3681,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           client: self(),
           buffer: buffer,
           uri: uri,
+          buffer_file_path: snapshot.file_path,
           buffer_revision: snapshot.version,
           buffer_sequence: snapshot.sequence,
           lsp_version: 1,

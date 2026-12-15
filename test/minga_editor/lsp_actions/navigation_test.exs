@@ -6,9 +6,11 @@ defmodule MingaEditor.LspActions.NavigationTest do
 
   alias Minga.Buffer
   alias Minga.Events
+  alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
   alias MingaEditor.LspActions
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.OperationFeedback
   alias MingaEditor.Session.State, as: SessionState
 
   @source "é😀source\n"
@@ -170,22 +172,78 @@ defmodule MingaEditor.LspActions.NavigationTest do
     assert active_buffer(ctx) == ctx.buffer
   end
 
-  @tag :tmp_dir
-  test "a source edit during request preparation cannot admit the reply under the newer revision",
-       %{tmp_dir: dir} do
-    {ctx, path} = start_navigation(dir)
+  for {command, method} <- [
+        {:goto_definition, "textDocument/definition"},
+        {:find_references, "textDocument/references"}
+      ] do
+    @tag :tmp_dir
+    test "#{command} does not send positions captured before a same-version restore",
+         %{tmp_dir: dir} do
+      {ctx, _path} = start_navigation(dir)
+      {_, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
-    attach_client(ctx, {:ok, :utf16}, fn ->
-      Buffer.replace_content(ctx.buffer, "abcdefsource\n")
-      Buffer.move_to(ctx.buffer, {0, 6})
-    end)
+      attach_client(ctx, {:ok, :utf16}, fn -> edit_and_restore(ctx.buffer) end)
+      :ok = Minga.API.execute(unquote(command), ctx.editor)
 
-    ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
-    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+      assert {_, ^version, current_sequence} = Buffer.file_sync_revision(ctx.buffer)
+      assert current_sequence > sequence
+      assert buffer_cursor(ctx) == {0, 6}
+      assert minibuffer(ctx) == "Navigation request rejected because the document changed"
+      refute_receive {:navigation_request, unquote(method), _params, _ref}
 
-    assert active_buffer(ctx) == ctx.buffer
-    assert buffer_content(ctx) == "abcdefsource\n"
-    assert buffer_cursor(ctx) == {0, 6}
+      assert OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback) == nil
+    end
+  end
+
+  for {command, method} <- [
+        {:goto_definition, "textDocument/definition"},
+        {:peek_definition, "textDocument/definition"},
+        {:find_references, "textDocument/references"},
+        {:goto_type_definition, "textDocument/typeDefinition"},
+        {:goto_implementation, "textDocument/implementation"}
+      ] do
+    @tag :tmp_dir
+    test "#{command} ignores a held reply after a same-version restore", %{tmp_dir: dir} do
+      {ctx, path, ref} = request(dir, unquote(command), unquote(method), :utf16, 3)
+      {source_path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
+
+      edit_and_restore(ctx.buffer)
+      assert {^source_path, ^version, current_sequence} = Buffer.file_sync_revision(ctx.buffer)
+      assert current_sequence > sequence
+      assert buffer_content(ctx) == @source
+      assert buffer_cursor(ctx) == {0, 6}
+
+      target = location(path, 1, 2)
+
+      response =
+        case unquote(command) do
+          command when command in [:find_references, :goto_implementation] ->
+            [target, location(source_path, 0, 0)]
+
+          _command ->
+            target
+        end
+
+      send(ctx.editor, {:lsp_response, ref, {:ok, response}})
+
+      refute picker_open?(ctx)
+
+      if unquote(command) == :peek_definition, do: send_keys_sync(ctx, "<CR>")
+
+      assert active_buffer(ctx) == ctx.buffer
+      assert buffer_cursor(ctx) == {0, 6}
+
+      if unquote(command) == :find_references do
+        assert %{status: :stale} =
+                 OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback)
+      end
+    end
+  end
+
+  defp edit_and_restore(buffer) do
+    :ok = Buffer.insert_text(buffer, "x")
+    :ok = Buffer.undo(buffer)
+    :ok = Buffer.move_to(buffer, {0, 6})
   end
 
   defp stub_state do
@@ -289,11 +347,38 @@ defmodule MingaEditor.LspActions.NavigationTest do
         GenServer.reply(from, %{})
         serve_requests(parent, ready_encoding, before_reply)
 
+      {:"$gen_call", from, :sync_kind} ->
+        GenServer.reply(from, :full)
+        serve_requests(parent, ready_encoding, before_reply)
+
+      {:"$gen_call", from,
+       {:request_document, uri, buffer, snapshot, method, params, _caller, ref}} ->
+        {:ok, encoding} = ready_encoding
+
+        context = %DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: 1,
+          encoding: encoding
+        }
+
+        send(parent, {:navigation_request, method, params, ref})
+        GenServer.reply(from, {:ok, ref, context})
+
+        # Detect a response path that asks the client again instead of using its request encoding.
+        next_encoding = if encoding == :utf8, do: :utf16, else: :utf8
+        serve_requests(parent, {:ok, next_encoding}, before_reply)
+
       {:"$gen_cast", {:async_request, method, params, _caller, ref}} ->
         send(parent, {:navigation_request, method, params, ref})
-        # Detect a response path that asks the client again instead of using its request encoding.
-        next_encoding = if ready_encoding == {:ok, :utf8}, do: :utf16, else: :utf8
-        serve_requests(parent, {:ok, next_encoding}, before_reply)
+        serve_requests(parent, ready_encoding, before_reply)
+
+      _message ->
+        serve_requests(parent, ready_encoding, before_reply)
     end
   end
 

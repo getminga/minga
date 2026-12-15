@@ -134,7 +134,7 @@ defmodule MingaEditor.Commands.Formatting do
           {:ok, state()} | {:failed, application_quit_setup_failure(), state()}
   defp request_lsp_format(state, buf, client, continuation) do
     state = cancel_buffer_format(state, buf)
-    file_path = Buffer.file_path(buf)
+    {file_path, version, _sequence} = identity = Buffer.file_sync_revision(buf)
     uri = SyncServer.path_to_uri(file_path)
     tab_width = Buffer.get_option(buf, :tab_width) || 2
     insert_spaces = Buffer.get_option(buf, :indent_with) != :tabs
@@ -144,23 +144,31 @@ defmodule MingaEditor.Commands.Formatting do
       "options" => %{"tabSize" => tab_width, "insertSpaces" => insert_spaces}
     }
 
-    version =
-      case continuation do
-        {:save_after_format, ^buf, requested_version, _action} -> requested_version
-        nil -> Buffer.version(buf)
-      end
+    with :ok <- require_save_revision(continuation, buf, version),
+         {:ok, ref, context} <-
+           SyncServer.request_document(buf, client, identity, "textDocument/formatting", params) do
+      operation = FormatLifecycle.arm(context, ref, continuation)
 
-    case SyncServer.request_document(buf, client, version, "textDocument/formatting", params) do
-      {:ok, ref, context} ->
-        operation = FormatLifecycle.arm(context, ref, continuation)
-
-        {:ok, %{state | lsp: (&LSPState.track_format(&1, operation)).(state.lsp)}}
-
+      {:ok, %{state | lsp: (&LSPState.track_format(&1, operation)).(state.lsp)}}
+    else
       {:error, reason} ->
         state = NoticeWorkflow.publish(state, "Format request rejected: #{reason}")
         {:failed, {:lsp_request_rejected, reason}, state}
     end
   end
+
+  @spec require_save_revision(
+          BufferManagement.save_continuation() | nil,
+          pid(),
+          non_neg_integer()
+        ) ::
+          :ok | {:error, :stale_document}
+  defp require_save_revision(nil, _buffer, _version), do: :ok
+
+  defp require_save_revision({:save_after_format, buffer, version, _action}, buffer, version),
+    do: :ok
+
+  defp require_save_revision(_continuation, _buffer, _version), do: {:error, :stale_document}
 
   @spec cancel_pending_format(state()) :: {:canceled, state()} | :none
   def cancel_pending_format(state) do
