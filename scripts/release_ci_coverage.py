@@ -70,7 +70,7 @@ def latest_substantive_run(repo, source):
     return None
 
 
-def require_coverage(repo, source, run_id, attempt, *, latest=False, workflow_sha=None):
+def require_coverage(repo, source, run_id, attempt, *, latest=False):
     if not re.fullmatch(r"[0-9a-f]{40}", source) or run_id < 1 or attempt < 1:
         raise ValueError("invalid source or CI attempt identity")
     root = f"repos/{repo}/actions"
@@ -106,23 +106,15 @@ def require_coverage(repo, source, run_id, attempt, *, latest=False, workflow_sh
         if newest.get("id") != run_id or newest.get("run_attempt") != attempt:
             raise ValueError("release coverage has been superseded")
 
-    if workflow_sha is not None and workflow_sha != source:
-        if not re.fullmatch(r"[0-9a-f]{40}", workflow_sha):
-            raise ValueError("invalid workflow revision identity")
-        try:
-            resolve_latest_coverage(repo, workflow_sha)
-        except ValueError as error:
-            raise ValueError(f"workflow revision does not have passing main CI release coverage: {error}") from error
 
-
-def resolve_latest_coverage(repo, source, *, workflow_sha=None):
+def resolve_latest_coverage(repo, source):
     """Find and verify the latest substantive passing CI run on main for source."""
     if not re.fullmatch(r"[0-9a-f]{40}", source):
         raise ValueError("invalid source or CI attempt identity")
     run = latest_substantive_run(repo, source)
     if run is None:
         raise ValueError(f"no passing main CI run exists for {source}")
-    require_coverage(repo, source, run["id"], run["run_attempt"], latest=True, workflow_sha=workflow_sha)
+    require_coverage(repo, source, run["id"], run["run_attempt"], latest=True)
     return run
 
 
@@ -157,7 +149,6 @@ def main():
     parser.add_argument("attempt", nargs="?", type=int)
     parser.add_argument("--latest", action="store_true")
     parser.add_argument("--resolve-latest", action="store_true")
-    parser.add_argument("--workflow-sha", default=None)
     args = parser.parse_args()
     if args.resolve_latest:
         if args.run_id is not None or args.attempt is not None:
@@ -166,10 +157,10 @@ def main():
         parser.error("run_id and attempt are required unless --resolve-latest is set")
     try:
         if args.resolve_latest:
-            run = resolve_latest_coverage(args.repo, args.source, workflow_sha=args.workflow_sha)
+            run = resolve_latest_coverage(args.repo, args.source)
             print(json.dumps({"id": run["id"], "run_attempt": run["run_attempt"]}))
         else:
-            require_coverage(args.repo, args.source, args.run_id, args.attempt, latest=args.latest, workflow_sha=args.workflow_sha)
+            require_coverage(args.repo, args.source, args.run_id, args.attempt, latest=args.latest)
     except (KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release coverage unavailable: {error}\n")
 

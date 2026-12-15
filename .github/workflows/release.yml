@@ -88,9 +88,9 @@ jobs:
               echo "should_run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest --workflow-sha "$WORKFLOW_SHA"
+            python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$CI_RUN_ID" "$CI_ATTEMPT" --latest
           elif [ "${PUBLISH_RELEASE:-false}" = true ]; then
-            ci_match=$(python3 scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA")
+            ci_match=$(python3 scripts/release_ci_coverage.py --resolve-latest "$GITHUB_REPOSITORY" "$SOURCE_SHA")
             CI_RUN_ID=$(jq -er .id <<< "$ci_match")
             CI_ATTEMPT=$(jq -er .run_attempt <<< "$ci_match")
           fi
@@ -199,12 +199,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
-          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest --workflow-sha "$WORKFLOW_SHA"
+          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate.outputs.source_sha }}
@@ -1029,12 +1028,11 @@ jobs:
         if: steps.tap.outputs.state != 'stale'
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           ci_run=$(jq -er '.coverage.run_id' <<< "$CANDIDATE_CONTEXT")
           ci_attempt=$(jq -er '.coverage.run_attempt' <<< "$CANDIDATE_CONTEXT")
-          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest --workflow-sha "$WORKFLOW_SHA"
+          python3 scripts/release_ci_coverage.py "$GITHUB_REPOSITORY" "$SOURCE_SHA" "$ci_run" "$ci_attempt" --latest
       - name: Make the verified immutable prerelease available
         if: steps.tap.outputs.state != 'stale'
         env:
