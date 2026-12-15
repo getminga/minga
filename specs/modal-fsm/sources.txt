@@ -15,6 +15,7 @@ lib/minga_editor/key_dispatch.ex
 lib/minga_editor/mode_transitions.ex
 lib/minga_editor/completion_handling.ex
 lib/minga_editor/completion_trigger.ex
+lib/minga_editor/handlers/lsp_event_handler.ex
 lib/minga_editor/picker_ui.ex
 lib/minga_editor/prompt_ui.ex
 lib/minga_editor/file_watcher_helpers.ex

@@ -23,7 +23,7 @@
 \*   SearchEdit, SearchCommit: lib/minga/mode/search.ex; lib/minga/mode/search_state.ex; lib/minga_editor/commands/search.ex
 \*   ConfirmStep, ConfirmFinish: lib/minga/mode/delete_confirm.ex; lib/minga/mode/delete_confirm_state.ex; lib/minga/mode/substitute_confirm.ex; lib/minga/mode/substitute_confirm_state.ex; lib/minga/mode/extension_confirm.ex; lib/minga/mode/extension_confirm_state.ex; lib/minga/mode/tool_confirm.ex; lib/minga/mode/tool_confirm_state.ex; lib/minga_editor/shell/traditional/tool_prompt_workflow.ex; lib/minga_editor/commands/file_tree.ex; lib/minga_editor/input/file_tree_handler.ex
 \*   ClearPending, EscapeCancelPending, EscapeExitMode: lib/minga/mode.ex; lib/minga_editor/vim_state.ex; lib/minga_editor/mode_transitions.ex; lib/minga_editor/state/tab/context.ex; lib/minga_editor/shell/traditional/deactivation_workflow.ex; lib/minga_editor/input/interrupt.ex
-\*   OpenOverlay, CompletionArrives, CloseOverlay, ResolveConflict, PickerNavigate, CompletionNavigate, CompletionAccept: lib/minga_editor/state/modal_overlay.ex; lib/minga_editor/state/modal_overlay/conflict.ex; lib/minga_editor/state/modal_overlay/picker.ex; lib/minga_editor/state/modal_overlay/prompt.ex; lib/minga_editor/state/modal_overlay/completion.ex; lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga_editor/picker_ui.ex; lib/minga_editor/file_watcher_helpers.ex; lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/mode_fsm.ex; lib/minga_editor/input/conflict_prompt.ex; lib/minga_editor/input/picker.ex; lib/minga_editor/input/completion.ex; lib/minga_editor/shell/traditional/modal_workflow.ex; lib/minga_editor/shell/traditional/state.ex
+\*   OpenOverlay, CompletionArrives, CloseOverlay, ResolveConflict, PickerNavigate, CompletionNavigate, CompletionAccept: lib/minga_editor/state/modal_overlay.ex; lib/minga_editor/state/modal_overlay/conflict.ex; lib/minga_editor/state/modal_overlay/picker.ex; lib/minga_editor/state/modal_overlay/prompt.ex; lib/minga_editor/state/modal_overlay/completion.ex; lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga_editor/handlers/lsp_event_handler.ex; lib/minga_editor/picker_ui.ex; lib/minga_editor/file_watcher_helpers.ex; lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/mode_fsm.ex; lib/minga_editor/input/conflict_prompt.ex; lib/minga_editor/input/picker.ex; lib/minga_editor/input/completion.ex; lib/minga_editor/shell/traditional/modal_workflow.ex; lib/minga_editor/shell/traditional/state.ex
 \*   RequestQuit, DecideQuit: lib/minga_editor/state/session.ex; lib/minga_editor/session/state.ex; lib/minga_editor/state/quit_prompt.ex; lib/minga_editor/commands/buffer_management.ex; lib/minga_editor/shell/traditional/modal_workflow.ex
 
 EXTENDS Naturals, Sequences
@@ -115,14 +115,6 @@ ExpectedStruct(m) ==
 \* Target mode upon completing an operator: :change -> "insert", all other 6 operators -> "normal".
 OperatorTargetMode(op) == IF op = "change" THEN "insert" ELSE "normal"
 
-ExpectedFocusOwner(m, ov, pq) ==
-    IF ov = "conflict" THEN "conflict"
-    ELSE IF ov = "picker" THEN "picker"
-    ELSE IF ov \in {"prompt", "command_completion"} \/ pq \/ m \in PromptAndConfirmModes THEN "prompt"
-    ELSE IF m = "insert" /\ ov = "completion_ready" THEN "completion"
-    ELSE IF m = "search" THEN "search"
-    ELSE "editor"
-
 Min(a, b) == IF a < b THEN a ELSE b
 
 SubPendingActive == pending_g \/ pending_find \/ text_object_mod # "none"
@@ -195,7 +187,10 @@ TransitionToNormal(next_ov, next_pq) ==
        /\ text_object_mod' = "none"
        /\ modal_overlay' = resolved_ov
        /\ pending_quit' = next_pq
-       /\ focus_owner' = ExpectedFocusOwner("normal", resolved_ov, next_pq)
+       /\ focus_owner' = IF resolved_ov = "conflict" THEN "conflict"
+                         ELSE IF resolved_ov = "picker" THEN "picker"
+                         ELSE IF resolved_ov = "prompt" \/ next_pq THEN "prompt"
+                         ELSE "editor"
        /\ incoming_key' = "idle"
        /\ UNCHANGED modal_ops
 
@@ -268,11 +263,12 @@ LeaderBackspace ==
     /\ leader_depth > 0
     /\ leader_depth' = leader_depth - 1
     /\ leader_stack' = SubSeq(leader_stack, 1, leader_depth - 1)
+    /\ count' = IF leader_depth = 1 THEN <<>> ELSE count
     /\ last_resolution' = IF mode \in ModeTrieModes THEN "builtin" ELSE "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
     /\ UNCHANGED <<mode, mode_struct, pending, has_prefix,
-                   operator, op_count, count, pending_g, pending_find,
+                   operator, op_count, pending_g, pending_find,
                    text_object_mod, modal_overlay, pending_quit, focus_owner,
                    incoming_key, modal_ops>>
 
@@ -415,7 +411,9 @@ NormalEnterMode(m) ==
     /\ ClearLocalPendingFields
     /\ operator' = "none"
     /\ op_count' = <<>>
-    /\ focus_owner' = ExpectedFocusOwner(m, modal_overlay, pending_quit)
+    /\ focus_owner' = IF m \in PromptAndConfirmModes THEN "prompt"
+                      ELSE IF m = "search" THEN "search"
+                      ELSE "editor"
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
@@ -584,7 +582,7 @@ VisualEnterPrompt(m) ==
     /\ ClearLocalPendingFields
     /\ operator' = "none"
     /\ op_count' = <<>>
-    /\ focus_owner' = ExpectedFocusOwner(m, modal_overlay, pending_quit)
+    /\ focus_owner' = IF m = "search" THEN "search" ELSE "prompt"
     /\ last_resolution' = "builtin"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
@@ -912,20 +910,32 @@ RequestQuit ==
                    leader_depth, leader_stack, operator, op_count, count,
                    pending_g, pending_find, text_object_mod, incoming_key, modal_ops>>
 
-DecideQuit ==
+DecideQuit(decision) ==
     /\ pending_quit
     /\ focus_owner = "prompt"
     /\ modal_overlay = "none"
+    /\ incoming_key = "idle"
+    /\ decision \in {"confirm", "cancel"}
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
-    /\ TransitionToNormal("none", FALSE)
+    /\ IF decision = "confirm"
+       THEN TransitionToNormal("none", FALSE)
+       ELSE /\ pending_quit' = FALSE
+            /\ focus_owner' = IF mode \in PromptAndConfirmModes THEN "prompt"
+                              ELSE IF mode = "search" THEN "search"
+                              ELSE "editor"
+            /\ UNCHANGED <<mode, mode_struct, pending, has_prefix,
+                           leader_depth, leader_stack, operator, op_count, count,
+                           pending_g, pending_find, text_object_mod,
+                           modal_overlay, incoming_key, modal_ops>>
 
 -----------------------------------------------------------------------------
 (* Modal overlays and focus routing *)
 
 \* Unresolved conflict rejects all opens (including duplicate conflict).
 \* Pending quit rejects picker/prompt/completion_pending; conflict supersedes pending_quit.
+\* Picker and prompt only open over a clean modal_overlay = "none" without pending_quit, rejecting stacking attempts.
 \* completion_pending only opens in insert mode without pending_quit or higher-priority overlays, and explicitly rejects otherwise.
 OpenOverlay(target) ==
     /\ modal_ops < MaxModals
@@ -933,7 +943,7 @@ OpenOverlay(target) ==
     /\ target \in {"conflict", "picker", "prompt", "completion_pending"}
     /\ LET accepted ==
                \/ (target = "conflict" /\ modal_overlay # "conflict")
-               \/ (target \in {"picker", "prompt"} /\ modal_overlay # "conflict" /\ ~pending_quit)
+               \/ (target \in {"picker", "prompt"} /\ ~pending_quit /\ modal_overlay = "none")
                \/ (target = "completion_pending"
                    /\ mode = "insert"
                    /\ ~pending_quit
@@ -942,7 +952,11 @@ OpenOverlay(target) ==
            next_pq == IF accepted /\ target = "conflict" THEN FALSE ELSE pending_quit
        IN /\ modal_overlay' = next_ov
           /\ pending_quit' = next_pq
-          /\ focus_owner' = ExpectedFocusOwner(mode, next_ov, next_pq)
+          /\ focus_owner' = IF ~accepted THEN focus_owner
+                            ELSE IF target = "conflict" THEN "conflict"
+                            ELSE IF target = "picker" THEN "picker"
+                            ELSE IF target = "prompt" THEN "prompt"
+                            ELSE "editor"
           /\ modal_ops' = modal_ops + 1
           /\ last_resolution' = "none"
           /\ last_pending_outcome' = "none"
@@ -956,6 +970,7 @@ CompletionArrives ==
     /\ modal_overlay = "completion_pending"
     /\ mode = "insert"
     /\ ~pending_quit
+    /\ incoming_key = "idle"
     /\ modal_overlay' = "completion_ready"
     /\ focus_owner' = "completion"
     /\ last_resolution' = "none"
@@ -968,6 +983,7 @@ CompletionArrives ==
 
 PickerNavigate ==
     /\ focus_owner = "picker"
+    /\ incoming_key = "idle"
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
@@ -978,6 +994,7 @@ PickerNavigate ==
 
 CompletionNavigate ==
     /\ focus_owner = "completion"
+    /\ incoming_key = "idle"
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
@@ -988,21 +1005,24 @@ CompletionNavigate ==
 
 CompletionAccept ==
     /\ focus_owner = "completion"
+    /\ incoming_key = "idle"
     /\ modal_overlay' = "none"
     /\ focus_owner' = "editor"
-    /\ incoming_key' = "idle"
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
     /\ UNCHANGED <<mode, mode_struct, pending, has_prefix,
                    leader_depth, leader_stack, operator, op_count, count,
                    pending_g, pending_find, text_object_mod, pending_quit,
-                   modal_ops>>
+                   incoming_key, modal_ops>>
 
 CloseOverlay ==
     /\ modal_overlay \in {"picker", "prompt", "completion_pending", "completion_ready", "command_completion"}
+    /\ incoming_key = "idle"
     /\ modal_overlay' = "none"
-    /\ focus_owner' = ExpectedFocusOwner(mode, "none", pending_quit)
+    /\ focus_owner' = IF pending_quit \/ mode \in PromptAndConfirmModes THEN "prompt"
+                      ELSE IF mode = "search" THEN "search"
+                      ELSE "editor"
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
@@ -1013,8 +1033,11 @@ CloseOverlay ==
 
 ResolveConflict ==
     /\ modal_overlay = "conflict"
+    /\ incoming_key = "idle"
     /\ modal_overlay' = "none"
-    /\ focus_owner' = ExpectedFocusOwner(mode, "none", pending_quit)
+    /\ focus_owner' = IF pending_quit \/ mode \in PromptAndConfirmModes THEN "prompt"
+                      ELSE IF mode = "search" THEN "search"
+                      ELSE "editor"
     /\ last_resolution' = "none"
     /\ last_pending_outcome' = "none"
     /\ last_open_target' = "none"
@@ -1070,7 +1093,7 @@ Next ==
     \/ EscapeCancelPending
     \/ EscapeExitMode
     \/ RequestQuit
-    \/ DecideQuit
+    \/ \E decision \in {"confirm", "cancel"} : DecideQuit(decision)
     \/ \E target \in {"conflict", "picker", "prompt", "completion_pending"} : OpenOverlay(target)
     \/ CompletionArrives
     \/ PickerNavigate
@@ -1083,7 +1106,7 @@ RecoveryStep ==
     \/ ModeTrieMatch
     \/ ResolveConflict
     \/ CloseOverlay
-    \/ DecideQuit
+    \/ DecideQuit("confirm")
     \/ EscapeCancelPending
     \/ EscapeExitMode
     \/ ConfirmFinish
@@ -1092,7 +1115,7 @@ Fairness ==
     /\ WF_vars(ModeTrieMatch)
     /\ WF_vars(ResolveConflict)
     /\ SF_vars(CloseOverlay)
-    /\ WF_vars(DecideQuit)
+    /\ WF_vars(DecideQuit("confirm"))
     /\ SF_vars(EscapeCancelPending)
     /\ SF_vars(EscapeExitMode)
     /\ WF_vars(ConfirmFinish)
@@ -1202,6 +1225,17 @@ QuitBlocksPickerAndPrompt ==
 OverlayBlocksQuit ==
     [][ (modal_overlay \in {"conflict", "picker", "prompt"}) => pending_quit' = FALSE ]_vars
 
+OverlayNoSilentOverwrite ==
+    [][ /\ ((last_open_target' \in {"picker", "prompt"})
+            => ((modal_overlay # "none" \/ pending_quit)
+                => (modal_overlay' = modal_overlay /\ pending_quit' = pending_quit)))
+        /\ ((last_open_target' = "completion_pending")
+            => ((mode # "insert" \/ pending_quit \/ modal_overlay \in {"conflict", "picker", "prompt", "command_completion"})
+                => (modal_overlay' = modal_overlay /\ pending_quit' = pending_quit)))
+        /\ ((modal_overlay \in {"picker", "prompt", "completion_ready", "command_completion"}
+             /\ last_open_target' \in {"picker", "prompt"})
+            => modal_overlay' = modal_overlay) ]_vars
+
 ConflictAndPickerFreezeEditor ==
     [][ (focus_owner \in {"conflict", "picker"}
          => UNCHANGED <<mode, mode_struct, pending, has_prefix, leader_depth, leader_stack,
@@ -1212,8 +1246,12 @@ LeaderStepDiscipline ==
         => (leader_depth' = leader_depth + 1 /\ mode \in LeaderCapableModes /\ pending = "none" /\ ~has_prefix /\ ~SubPendingActive) ]_vars
 
 LeaderStackTruncatesOnPop ==
-    [][ (leader_depth > 0 /\ leader_depth' = leader_depth - 1)
-        => leader_stack' = SubSeq(leader_stack, 1, leader_depth - 1) ]_vars
+    [][ /\ ((leader_depth > 0 /\ leader_depth' = leader_depth - 1)
+            => (/\ leader_stack' = SubSeq(leader_stack, 1, leader_depth - 1)
+                /\ (leader_depth' = 0 => count' = <<>>)
+                /\ (leader_depth' > 0 => count' = count)))
+        /\ ((leader_depth > 0 /\ leader_depth' = 0)
+            => count' = <<>>) ]_vars
 
 SubModePendingIsOneShot ==
     [][ (SubPendingActive /\ focus_owner = "editor" /\ UNCHANGED <<modal_overlay, pending_quit, modal_ops>>)
@@ -1249,11 +1287,11 @@ ModeOrDispatchChanged ==
     \/ text_object_mod' # text_object_mod
 
 ModeTrieTakesPrecedence ==
-    [][ (incoming_key = "bound" /\ focus_owner \in {"editor", "prompt"})
+    [][ incoming_key = "bound"
         => /\ last_resolution' # "builtin"
            /\ incoming_key' \in {"idle", "bound"}
-           /\ (ModeOrDispatchChanged => (last_resolution' = "mode_trie" /\ incoming_key' = "idle"))
-           /\ (incoming_key' = "idle" => last_resolution' = "mode_trie") ]_vars
+           /\ (incoming_key' = "idle" => last_resolution' = "mode_trie")
+           /\ (ModeOrDispatchChanged => (last_resolution' = "mode_trie" /\ incoming_key' = "idle")) ]_vars
 
 Progress ==
     (~RestingNormal) ~> RestingNormal
