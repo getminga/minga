@@ -35,12 +35,12 @@ defmodule MingaEditor.Input.Ordered do
           focus: Target.focus() | nil,
           dispatching?: boolean()
         }
-  defstruct queue: :queue.new(),
-            wait: nil,
-            epoch: 0,
-            focus_epoch: 0,
-            focus: nil,
-            dispatching?: false
+  @enforce_keys [:queue]
+  defstruct [:queue, wait: nil, epoch: 0, focus_epoch: 0, focus: nil, dispatching?: false]
+
+  @doc "Creates an empty durable input stream."
+  @spec new() :: t()
+  def new, do: %__MODULE__{queue: :queue.new()}
 
   @doc "Admits durable frontend input, or dispatches it immediately when the stream is free."
   @spec admit(State.t(), tuple(), dispatch()) :: State.t()

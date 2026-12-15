@@ -40,7 +40,7 @@ defmodule MingaEditor.State.Interaction do
             file_tree_new_file_backend: MingaEditor.Commands.FileTree.SystemNewFileBackend,
             clipboard_server: Minga.Clipboard,
             clipboard_paste: nil,
-            ordered_input: %Ordered{},
+            ordered_input: Ordered.new(),
             native_space: nil,
             generation: 0,
             keystroke_history: KeystrokeHistory.new(),
@@ -58,6 +58,7 @@ defmodule MingaEditor.State.Interaction do
       options_server: Keyword.get(opts, :options_server, Minga.Config.Options),
       project_server: Keyword.get(opts, :project_server, Minga.Project),
       clipboard_server: Keyword.get(opts, :clipboard_server, Minga.Clipboard),
+      ordered_input: Ordered.new(),
       file_tree_duplicate_backend:
         Keyword.get(
           opts,

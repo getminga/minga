@@ -50,7 +50,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     {ctx, path, ref} =
       request(dir, :goto_implementation, "textDocument/implementation", :utf32, 2)
 
-    other = location(Path.join(dir, "origin.txt"), 0, 2)
+    other = location(Buffer.file_path(ctx.buffer), 0, 2)
     send(ctx.editor, {:lsp_response, ref, {:ok, [other, link(location(path, 1, 1))]}})
 
     assert picker_open?(ctx)
@@ -116,7 +116,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   @tag :tmp_dir
   test "a canonical definition URI reuses the live text in an open symlink alias", %{tmp_dir: dir} do
     {ctx, path} = start_navigation(dir)
-    alias_path = Path.join(dir, "alias.txt")
+    alias_path = Path.join(Path.dirname(path), "alias.txt")
     File.ln_s!(path, alias_path)
     send_keys_sync(ctx, ":e #{alias_path}<CR>")
     target = active_buffer(ctx)
@@ -143,7 +143,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     {ctx, path, ref} =
       request(dir, :goto_implementation, "textDocument/implementation", :utf32, 2)
 
-    other = location(Path.join(dir, "origin.txt"), 0, 2)
+    other = location(Buffer.file_path(ctx.buffer), 0, 2)
     send(ctx.editor, {:lsp_response, ref, {:ok, [other, location(path, 1, 1)]}})
     assert picker_open?(ctx)
     File.rm!(path)
@@ -620,7 +620,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   test "an inner macro's remaining key filters the opened picker before physical Enter",
        %{tmp_dir: dir} do
     {ctx, path} = start_navigation(dir)
-    hit = Path.join(dir, "hit.txt")
+    hit = Path.join(Path.dirname(path), "hit.txt")
     File.rename!(path, hit)
 
     send_keys_sync(ctx, "qagihqqb@aq")
@@ -889,12 +889,16 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   defp start_navigation(dir, opts \\ []) do
-    origin = Path.join(dir, "origin.txt")
-    destination = Path.join(dir, "dest.txt")
+    # ExUnit repeats reuse tmp_dir, but a dirty destination buffer can outlive
+    # an Editor. Give each run its own file identities, not just fresh disk text.
+    root = Path.join(dir, "navigation-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    origin = Path.join(root, "origin.txt")
+    destination = Path.join(root, "dest.txt")
     File.write!(origin, @source)
     File.write!(destination, @destination)
 
-    ctx = start_editor(@source, [file_path: origin, project_root: dir] ++ opts)
+    ctx = start_editor(@source, [file_path: origin, project_root: root] ++ opts)
     Buffer.move_to(ctx.buffer, {0, 6})
     {ctx, destination}
   end

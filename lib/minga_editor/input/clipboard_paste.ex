@@ -9,18 +9,23 @@ defmodule MingaEditor.Input.ClipboardPaste do
   alias MingaEditor.State
   alias MingaEditor.State.Interaction
 
-  @opaque t :: %__MODULE__{target: tuple() | :unavailable}
-  @enforce_keys [:target]
-  defstruct [:target]
+  @opaque t :: %__MODULE__{
+            ref: reference(),
+            request: :gen_server.request_id(),
+            target: tuple() | :unavailable
+          }
+  @enforce_keys [:ref, :request, :target]
+  defstruct [:ref, :request, :target]
 
   @doc "Begins a nonblocking read for the currently focused paste destination."
   @spec begin(State.t()) :: State.t()
   def begin(state) do
     request = Minga.Clipboard.request_read(state.interaction.clipboard_server)
+    ref = make_ref()
 
     state
-    |> put(%__MODULE__{target: target(state)})
-    |> Ordered.await({:clipboard, request}, 6_000, fn state, _reason ->
+    |> put(%__MODULE__{ref: ref, request: request, target: target(state)})
+    |> Ordered.await({:clipboard, ref}, 6_000, fn state, _reason ->
       :gen_server.receive_response(request, 0)
       put(state, nil)
     end)
@@ -28,26 +33,23 @@ defmodule MingaEditor.Input.ClipboardPaste do
 
   @doc "Resolves only the outstanding clipboard read."
   @spec response(State.t(), term()) :: {:handled, State.t()} | :unrelated
-  def response(state, message) do
-    case Ordered.waiting_for(state) do
-      {:clipboard, request} ->
-        case :gen_server.check_response(message, request) do
-          {:reply, text} -> resolve(state, request, text)
-          {:error, _reason} -> resolve(state, request, nil)
-          :no_reply -> :unrelated
-        end
-
-      _wait ->
-        :unrelated
+  def response(
+        %{interaction: %{clipboard_paste: %__MODULE__{request: request} = paste}} = state,
+        message
+      ) do
+    case :gen_server.check_response(message, request) do
+      {:reply, text} -> resolve(state, paste, text)
+      {:error, _reason} -> resolve(state, paste, nil)
+      :no_reply -> :unrelated
     end
   end
 
-  @spec resolve(State.t(), reference(), Minga.Clipboard.read_result()) ::
-          {:handled, State.t()} | :unrelated
-  defp resolve(state, request, text) do
-    %__MODULE__{target: source} = state.interaction.clipboard_paste
+  def response(_state, _message), do: :unrelated
 
-    Ordered.complete(state, {:clipboard, request}, fn state ->
+  @spec resolve(State.t(), t(), Minga.Clipboard.read_result()) ::
+          {:handled, State.t()} | :unrelated
+  defp resolve(state, %__MODULE__{ref: ref, target: source}, text) do
+    Ordered.complete(state, {:clipboard, ref}, fn state ->
       state = put(state, nil)
 
       state =
