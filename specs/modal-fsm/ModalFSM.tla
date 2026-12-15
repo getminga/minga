@@ -1,5 +1,5 @@
 ------------------------------ MODULE ModalFSM ------------------------------
-\* First-principles TLA+ specification of Minga's modal finite-state machine, per-mode keymap precedence, leader key walk, modal overlays, pending quit, and focus-owner priority.
+\* Broad structural model of modal modes, pending state, overlay exclusion and focus in the absence of ActMenu and inline surfaces. ModalConformance supplies concrete keyboard and asynchronous identity checks; this module does not model paste or prove the complete focus order.
 \*
 \* Modes modeled explicitly:
 \*   "normal", "insert", "visual", "operator_pending", "replace",
@@ -26,7 +26,7 @@
 \*   OpenOverlay, CompletionArrives, CloseOverlay, ResolveConflict, PickerNavigate, CompletionNavigate, CompletionAccept: lib/minga_editor/state/modal_overlay.ex; lib/minga_editor/state/modal_overlay/conflict.ex; lib/minga_editor/state/modal_overlay/picker.ex; lib/minga_editor/state/modal_overlay/prompt.ex; lib/minga_editor/state/modal_overlay/completion.ex; lib/minga_editor/completion_handling.ex; lib/minga_editor/completion_trigger.ex; lib/minga_editor/handlers/lsp_event_handler.ex; lib/minga_editor/picker_ui.ex; lib/minga_editor/file_watcher_helpers.ex; lib/minga_editor/focus_owner.ex; lib/minga_editor/input/router.ex; lib/minga_editor/input/mode_fsm.ex; lib/minga_editor/input/conflict_prompt.ex; lib/minga_editor/input/picker.ex; lib/minga_editor/input/completion.ex; lib/minga_editor/shell/traditional/modal_workflow.ex; lib/minga_editor/shell/traditional/state.ex
 \*   RequestQuit, DecideQuit: lib/minga_editor/state/session.ex; lib/minga_editor/session/state.ex; lib/minga_editor/state/quit_prompt.ex; lib/minga_editor/commands/buffer_management.ex; lib/minga_editor/shell/traditional/modal_workflow.ex
 
-EXTENDS Naturals, Sequences
+EXTENDS ModalConformance
 
 CONSTANTS
     MaxLeaderDepth,  \* Maximum nested leader trie depth (0 = inactive)
@@ -1102,25 +1102,30 @@ Next ==
     \/ CloseOverlay
     \/ ResolveConflict
 
+\* A constructive path of at most four steps, not fairness of user choices. Dispatch an admitted key, answer a conflict or cancel the current surface, then press Escape as needed.
 RecoveryStep ==
-    \/ ModeTrieMatch
-    \/ ResolveConflict
-    \/ CloseOverlay
-    \/ DecideQuit("confirm")
-    \/ EscapeCancelPending
-    \/ EscapeExitMode
-    \/ ConfirmFinish
+    CASE incoming_key = "bound" -> ModeTrieMatch
+      [] modal_overlay = "conflict" -> ResolveConflict
+      [] modal_overlay # "none" -> CloseOverlay
+      [] pending_quit -> DecideQuit("cancel")
+      [] ENABLED EscapeCancelPending -> EscapeCancelPending
+      [] OTHER -> EscapeExitMode
 
-Fairness ==
-    /\ WF_vars(ModeTrieMatch)
-    /\ WF_vars(ResolveConflict)
-    /\ SF_vars(CloseOverlay)
-    /\ WF_vars(DecideQuit("confirm"))
-    /\ SF_vars(EscapeCancelPending)
-    /\ SF_vars(EscapeExitMode)
-    /\ WF_vars(ConfirmFinish)
+RecoveryDistance ==
+    (IF incoming_key = "bound" THEN 1 ELSE 0) +
+    (IF modal_overlay # "none" \/ pending_quit THEN 1 ELSE 0) +
+    (IF mode # "normal" THEN 1 ELSE 0) +
+    (IF PendingClean THEN 0 ELSE 1)
 
-Spec == Init /\ [][Next]_vars /\ Fairness
+AllVars == <<vars, conformance>>
+
+Spec == (Init /\ conformance = 0) /\ [][Next /\ UNCHANGED conformance]_AllVars
+
+QuitConformance == (Init /\ QuitInit) /\ [][QuitNext /\ UNCHANGED vars]_AllVars /\ QuitFairness
+WorkConformance == (Init /\ WorkInit) /\ [][WorkNext /\ UNCHANGED vars]_AllVars
+KeyConformance == (Init /\ KeyInit) /\ [][KeyNext /\ UNCHANGED vars]_AllVars /\ KeyFairness
+DebounceConformance == (Init /\ DebounceInit) /\ [][DebounceNext /\ UNCHANGED vars]_AllVars
+InputConformance == (Init /\ InputInit) /\ [][InputNext /\ UNCHANGED vars]_AllVars /\ InputFairness
 
 -----------------------------------------------------------------------------
 (* First-principles safety invariants and temporal properties *)
@@ -1201,10 +1206,10 @@ FocusPriorityLaws ==
                                         /\ ~(mode = "insert" /\ modal_overlay = "completion_ready")))
 
 CanAlwaysReturnToNormal ==
-    (~RestingNormal) => ENABLED RecoveryStep
+    (RecoveryDistance = 0 <=> RestingNormal) /\ (~RestingNormal => ENABLED RecoveryStep)
 
-ConflictSticky ==
-    [][ modal_overlay = "conflict" => modal_overlay' \in {"conflict", "none"} ]_vars
+RecoveryStepDecreasesDistance ==
+    [][ (~RestingNormal /\ RecoveryStep) => RecoveryDistance' < RecoveryDistance ]_vars
 
 ConflictBlocksOpen ==
     [][ (modal_overlay = "conflict" /\ modal_ops' > modal_ops) => modal_overlay' = "conflict" ]_vars
@@ -1286,14 +1291,11 @@ ModeOrDispatchChanged ==
     \/ pending_find' # pending_find
     \/ text_object_mod' # text_object_mod
 
-ModeTrieTakesPrecedence ==
+AdmittedBindingDispatches ==
     [][ incoming_key = "bound"
         => /\ last_resolution' # "builtin"
            /\ incoming_key' \in {"idle", "bound"}
            /\ (incoming_key' = "idle" => last_resolution' = "mode_trie")
            /\ (ModeOrDispatchChanged => (last_resolution' = "mode_trie" /\ incoming_key' = "idle")) ]_vars
-
-Progress ==
-    (~RestingNormal) ~> RestingNormal
 
 =============================================================================
