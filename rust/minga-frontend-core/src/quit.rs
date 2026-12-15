@@ -65,16 +65,19 @@ impl QuitHandshake {
         matches!(self.state, State::Proceeding(_))
     }
 
-    /// Applies one `application_quit_response`. A response for another request changes nothing.
-    pub fn receive(&mut self, response: &ApplicationQuitResponse) -> QuitOutcome {
+    /// Applies one `application_quit_response`, returning `Some(outcome)` if it matched the active request or `None` if ignored.
+    pub fn receive_transition(
+        &mut self,
+        response: &ApplicationQuitResponse,
+    ) -> Option<QuitOutcome> {
         let current = match self.state {
             State::Awaiting(id) | State::Deciding(id) => id,
-            State::Idle | State::Proceeding(_) => return QuitOutcome::Quiet,
+            State::Idle | State::Proceeding(_) => return None,
         };
         if response.request_id != current {
-            return QuitOutcome::Quiet;
+            return None;
         }
-        match response.outcome {
+        let outcome = match response.outcome {
             ApplicationQuitOutcome::NeedsDecision => {
                 if self.state == State::Awaiting(current) {
                     self.state = State::Deciding(current);
@@ -103,7 +106,14 @@ impl QuitHandshake {
                 };
                 QuitOutcome::Notice(format!("Quit was cancelled. {subject}: {reason}"))
             }
-        }
+        };
+        Some(outcome)
+    }
+
+    /// Applies one `application_quit_response`. A response for another request changes nothing.
+    pub fn receive(&mut self, response: &ApplicationQuitResponse) -> QuitOutcome {
+        self.receive_transition(response)
+            .unwrap_or(QuitOutcome::Quiet)
     }
 }
 
@@ -157,9 +167,21 @@ mod tests {
     #[test]
     fn a_response_for_another_request_changes_nothing() {
         let mut quit = QuitHandshake::default();
+        assert_eq!(
+            quit.receive_transition(&response(1, ApplicationQuitOutcome::Proceeding)),
+            None
+        );
         let id = quit.begin().unwrap();
-        quit.receive(&response(id + 7, ApplicationQuitOutcome::Proceeding));
+        assert_eq!(
+            quit.receive_transition(&response(id + 7, ApplicationQuitOutcome::Proceeding)),
+            None
+        );
         assert!(!quit.proceeding());
         assert_eq!(quit.begin(), None);
+        assert_eq!(
+            quit.receive_transition(&response(id, ApplicationQuitOutcome::Proceeding)),
+            Some(QuitOutcome::Quiet)
+        );
+        assert!(quit.proceeding());
     }
 }

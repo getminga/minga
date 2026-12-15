@@ -158,9 +158,10 @@ impl MingaCore {
             Effect::ProtocolError(_) => {
                 self.sidecar.protocol_error = true;
             }
-            Effect::QuitResponse(resp) => {
-                let _ = self.quit.receive(resp);
+            Effect::QuitResponse(resp) if self.quit.receive_transition(resp).is_none() => {
+                return;
             }
+            Effect::QuitResponse(_) => {}
             _ => {}
         }
         self.effects.push_back(effect);

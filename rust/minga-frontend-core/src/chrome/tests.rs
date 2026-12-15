@@ -345,7 +345,7 @@ fn authored_gutter(kind: u8, revision: u64) -> Command {
     };
     gutter.authorship = Some(GuiGutterAuthorship {
         kind,
-        base_revision: 0,
+        base_revision: if kind == 1 { revision } else { 0 },
         revision,
     });
     Command::GuiGutter(gutter)
@@ -1530,4 +1530,67 @@ fn picker_stages_selection_by_generation_and_item_id_and_clears_on_close_or_keyf
     assert!(!chrome.is_open(SurfaceKind::Picker));
     assert!(!chrome.is_switcher_open());
     assert_eq!(chrome.picker(), None);
+}
+
+#[test]
+fn extension_overlay_and_panel_visibility_track_independently() {
+    use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
+    use minga_wire::hand::gui_extension_panel::{ExtensionPanel, GuiExtensionPanel};
+
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let non_empty_overlay = || {
+        Command::GuiExtensionOverlay(GuiExtensionOverlay {
+            entries: vec![ExtensionOverlayEntry::default()],
+        })
+    };
+    let empty_overlay = || Command::GuiExtensionOverlay(GuiExtensionOverlay::default());
+    let non_empty_panel = || {
+        Command::GuiExtensionPanel(GuiExtensionPanel {
+            panels: vec![ExtensionPanel::default()],
+        })
+    };
+    let empty_panel = || Command::GuiExtensionPanel(GuiExtensionPanel::default());
+
+    // Non-empty overlay followed by empty panel in one frame keeps Extension open.
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), non_empty_overlay(), empty_panel()],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::Extension));
+    assert_ne!(
+        chrome.open_surfaces_mask() & SurfaceKind::Extension.bit(),
+        0
+    );
+
+    // Non-empty panel followed by empty overlay keeps Extension open.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(2, vec![non_empty_panel(), empty_overlay()]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::Extension));
+
+    // Re-opening overlay while closing panel keeps Extension open.
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(3, vec![non_empty_overlay(), empty_panel()]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::Extension));
+
+    // Closing the last open sub-surface closes Extension.
+    publish(&mut model, &mut chrome, &delta(4, vec![empty_overlay()])).unwrap();
+    assert!(!chrome.is_open(SurfaceKind::Extension));
+    assert_eq!(
+        chrome.open_surfaces_mask() & SurfaceKind::Extension.bit(),
+        0
+    );
 }

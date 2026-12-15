@@ -331,10 +331,24 @@ struct MingaRustCoreTests {
         needsDecisionBody.append(Data(bytes: &dLen, count: 2))
         let needsDecisionCmd = len16(0x1A, needsDecisionBody)
 
+        var staleProceedBody = Data()
+        var req2 = UInt32(2).bigEndian
+        staleProceedBody.append(Data(bytes: &req2, count: 4))
+        staleProceedBody.append(1) // Proceeding
+        var zero16 = UInt16(0).bigEndian
+        staleProceedBody.append(Data(bytes: &zero16, count: 2))
+        staleProceedBody.append(Data(bytes: &zero16, count: 2))
+        staleProceedBody.append(Data(bytes: &zero16, count: 2))
+        let staleProceedCmd = len16(0x1A, staleProceedBody)
+
+        // Stale quit response for request 2 must not transition state or enter effect queue.
+        #expect(session.feedData(Self.packet4(staleProceedCmd)).ok)
+        #expect(session.isQuitProceeding == false)
+        #expect(session.drainEffects().isEmpty)
+
         var proceedBody = Data()
         proceedBody.append(Data(bytes: &req1, count: 4))
         proceedBody.append(1) // Proceeding
-        var zero16 = UInt16(0).bigEndian
         proceedBody.append(Data(bytes: &zero16, count: 2))
         proceedBody.append(Data(bytes: &zero16, count: 2))
         proceedBody.append(Data(bytes: &zero16, count: 2))

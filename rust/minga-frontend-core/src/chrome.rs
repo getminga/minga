@@ -98,6 +98,8 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
+    extension_overlay_open: bool,
+    extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
     which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
     minibuffer: Option<Arc<MinibufferPanel>>,
@@ -610,6 +612,20 @@ impl Chrome {
                 }
                 Command::GuiSplitSeparators(separators) => {
                     chrome.split_separators = Some(Arc::new(separators.clone()));
+                }
+                Command::GuiExtensionOverlay(overlay) => {
+                    chrome.extension_overlay_open = !overlay.entries.is_empty();
+                    chrome.open.insert(
+                        SurfaceKind::Extension,
+                        chrome.extension_overlay_open || chrome.extension_panel_open,
+                    );
+                }
+                Command::GuiExtensionPanel(panel) => {
+                    chrome.extension_panel_open = !panel.panels.is_empty();
+                    chrome.open.insert(
+                        SurfaceKind::Extension,
+                        chrome.extension_overlay_open || chrome.extension_panel_open,
+                    );
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {

@@ -449,6 +449,54 @@ mod tests {
         let _ = core.feed_bytes(&packet4(&proceed));
         assert!(core.quit_proceeding());
     }
+
+    #[test]
+    fn malformed_authorship_rejects_atomically_without_leaking_effects() {
+        let mut core = MingaCore::new();
+
+        // Commit valid baseline keyframe first.
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(1, 0, 1));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(gui_gutter_cmd(1, 1, None, Some((10, &[(0, 42, 0, 0, 0)]))));
+        kf.extend(commit_frame(1, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        let _ = core.take_outbound();
+
+        // Malformed authorship cases: zero snapshot revision, inverted range, pending unit zero.
+        let malformed_gutters = [
+            gui_gutter_cmd(1, 1, None, Some((0, &[(0, 42, 0, 0, 0)]))),
+            gui_gutter_cmd(1, 1, None, Some((11, &[(2, 0, 3, 0, 1)]))),
+            gui_gutter_cmd(1, 1, None, Some((11, &[(0, 0, 0, 0, 0)]))),
+        ];
+        for (idx, bad_gutter) in malformed_gutters.into_iter().enumerate() {
+            let mut bad = Vec::new();
+            bad.extend(begin_frame((idx + 2) as u32, 1, 1));
+            bad.extend(set_title_cmd(b"Leaked Title"));
+            bad.extend(bad_gutter);
+            bad.extend(commit_frame((idx + 2) as u32, 0));
+            let summary = core.feed_bytes(&packet4(&bad));
+            assert_eq!(summary.frames_committed, 0);
+            assert_eq!(summary.frames_rejected, 1);
+            assert_eq!(summary.revision, 1);
+            assert!(core.take_effect().is_none());
+            let _ = core.take_outbound();
+        }
+    }
+
+    #[test]
+    fn stale_quit_response_is_dropped_from_effect_queue() {
+        let mut core = MingaCore::new();
+        assert_eq!(core.quit_begin(), Some(1));
+
+        // Wrong request_id=2 Proceeding response must neither transition state nor enter effects.
+        let stale = quit_response_cmd(2, 1, 0, b"", b"");
+        let summary = core.feed_bytes(&packet4(&stale));
+        assert!(summary.ok);
+        assert!(!core.quit_proceeding());
+        assert!(core.take_effect().is_none());
+    }
 }
 
 #[cfg(test)]

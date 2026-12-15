@@ -46,8 +46,22 @@ pub struct AuthoredRegion {
 
 impl AuthoredRegion {
     pub fn from_wire(region: &GutterAuthoredRegion) -> Option<AuthoredRegion> {
+        let role = AuthorRole::from_wire(region.role)?;
+        if region.first_line > region.last_line {
+            return None;
+        }
+        let expects_zero_unit = matches!(
+            role,
+            AuthorRole::Kept | AuthorRole::You | AuthorRole::Shared
+        );
+        if expects_zero_unit != (region.unit == 0) {
+            return None;
+        }
+        if role == AuthorRole::Deletion && region.first_line != region.last_line {
+            return None;
+        }
         Some(AuthoredRegion {
-            role: AuthorRole::from_wire(region.role)?,
+            role,
             unit: region.unit,
             first_line: region.first_line,
             first_column: region.first_column,
@@ -126,6 +140,12 @@ impl Authorship {
         gutter: &GuiGutter,
     ) -> Result<Option<Authorship>, AuthorshipError> {
         let Some(update) = &gutter.authorship else {
+            if gutter.authorship_added.is_some()
+                || gutter.authorship_removed.is_some()
+                || gutter.authorship_labels.is_some()
+            {
+                return Err(AuthorshipError::BadRegion);
+            }
             return Ok(None);
         };
         let source = gutter
@@ -159,16 +179,37 @@ impl Authorship {
             _ => Err(AuthorshipError::WrongBase),
         };
         let mut next = match update.kind {
-            SNAPSHOT => Authorship::replacing(
-                update.revision,
-                &[],
-                &added,
-                &[],
-                labels.unwrap_or_default(),
-            )
-            .ok_or(AuthorshipError::BadRegion)?,
-            RETAIN => based(update.revision)?.clone(),
+            SNAPSHOT => {
+                if update.base_revision != 0
+                    || update.revision == 0
+                    || gutter.authorship_removed.is_some()
+                {
+                    return Err(AuthorshipError::BadRegion);
+                }
+                Authorship::replacing(
+                    update.revision,
+                    &[],
+                    &added,
+                    &[],
+                    labels.unwrap_or_default(),
+                )
+                .ok_or(AuthorshipError::BadRegion)?
+            }
+            RETAIN => {
+                if update.base_revision == 0
+                    || update.revision != update.base_revision
+                    || gutter.authorship_added.is_some()
+                    || gutter.authorship_removed.is_some()
+                    || gutter.authorship_labels.is_some()
+                {
+                    return Err(AuthorshipError::BadRegion);
+                }
+                based(update.revision)?.clone()
+            }
             PATCH => {
+                if update.base_revision == 0 || update.revision <= update.base_revision {
+                    return Err(AuthorshipError::BadRegion);
+                }
                 let previous = based(update.base_revision)?;
                 let labels = labels.unwrap_or_else(|| previous.unit_labels.clone());
                 Authorship::replacing(update.revision, &previous.index, &added, &removed, labels)
@@ -499,6 +540,149 @@ mod tests {
         assert_eq!(
             Authorship::resolve(Some(&set), &retain_of(1, GuiGutter::default())),
             Err(AuthorshipError::OtherSource)
+        );
+    }
+
+    #[test]
+    fn malformed_authorship_headers_and_regions_are_refused() {
+        let base_gutter = resident(1, 1, 50);
+        let valid_kept = GutterAuthoredRegion {
+            role: AuthorRole::Kept as u8,
+            unit: 0,
+            first_line: 1,
+            first_column: 0,
+            last_line: 2,
+        };
+
+        // 1. Zero snapshot revision.
+        let zero_rev = GuiGutter {
+            authorship: Some(GuiGutterAuthorship {
+                kind: SNAPSHOT,
+                base_revision: 0,
+                revision: 0,
+            }),
+            ..base_gutter.clone()
+        };
+        assert_eq!(
+            Authorship::resolve(None, &zero_rev),
+            Err(AuthorshipError::BadRegion)
+        );
+
+        // 2. Nonzero snapshot base.
+        let nonzero_base = GuiGutter {
+            authorship: Some(GuiGutterAuthorship {
+                kind: SNAPSHOT,
+                base_revision: 1,
+                revision: 2,
+            }),
+            ..base_gutter.clone()
+        };
+        assert_eq!(
+            Authorship::resolve(None, &nonzero_base),
+            Err(AuthorshipError::BadRegion)
+        );
+
+        // 3. Pending region with unit 0.
+        assert_eq!(
+            AuthoredRegion::from_wire(&GutterAuthoredRegion {
+                role: AuthorRole::Pending as u8,
+                unit: 0,
+                first_line: 0,
+                first_column: 0,
+                last_line: 0,
+            }),
+            None
+        );
+
+        // 4. Inverted range (first_line > last_line).
+        assert_eq!(
+            AuthoredRegion::from_wire(&GutterAuthoredRegion {
+                role: AuthorRole::Kept as u8,
+                unit: 0,
+                first_line: 5,
+                first_column: 0,
+                last_line: 3,
+            }),
+            None
+        );
+
+        // 5. Multiline deletion.
+        assert_eq!(
+            AuthoredRegion::from_wire(&GutterAuthoredRegion {
+                role: AuthorRole::Deletion as u8,
+                unit: 7,
+                first_line: 2,
+                first_column: 0,
+                last_line: 4,
+            }),
+            None
+        );
+
+        // 6. Kept region with nonzero unit.
+        assert_eq!(
+            AuthoredRegion::from_wire(&GutterAuthoredRegion {
+                role: AuthorRole::Kept as u8,
+                unit: 7,
+                first_line: 1,
+                first_column: 0,
+                last_line: 2,
+            }),
+            None
+        );
+
+        // 7. Additions without an authorship header.
+        let added_no_header = GuiGutter {
+            authorship_added: Some(vec![valid_kept.clone()]),
+            ..base_gutter.clone()
+        };
+        assert_eq!(
+            Authorship::resolve(None, &added_no_header),
+            Err(AuthorshipError::BadRegion)
+        );
+
+        // 8. Removals on a snapshot.
+        let removed_on_snapshot = GuiGutter {
+            authorship: Some(GuiGutterAuthorship {
+                kind: SNAPSHOT,
+                base_revision: 0,
+                revision: 1,
+            }),
+            authorship_removed: Some(vec![valid_kept]),
+            ..base_gutter.clone()
+        };
+        assert_eq!(
+            Authorship::resolve(None, &removed_on_snapshot),
+            Err(AuthorshipError::BadRegion)
+        );
+
+        // Retain with zero base or attached regions, and non-advancing patch.
+        let valid_snapshot = snapshot_of(&[region(AuthorRole::Kept, 1, 2)], base_gutter.clone());
+        let committed = Authorship::resolve(None, &valid_snapshot).unwrap().unwrap();
+        let bad_retain = GuiGutter {
+            authorship: Some(GuiGutterAuthorship {
+                kind: RETAIN,
+                base_revision: 1,
+                revision: 1,
+            }),
+            authorship_added: Some(Vec::new()),
+            ..base_gutter.clone()
+        };
+        assert_eq!(
+            Authorship::resolve(Some(&committed), &bad_retain),
+            Err(AuthorshipError::BadRegion)
+        );
+
+        let non_advancing_patch = GuiGutter {
+            authorship: Some(GuiGutterAuthorship {
+                kind: PATCH,
+                base_revision: 1,
+                revision: 1,
+            }),
+            ..base_gutter
+        };
+        assert_eq!(
+            Authorship::resolve(Some(&committed), &non_advancing_patch),
+            Err(AuthorshipError::BadRegion)
         );
     }
 }
