@@ -3014,6 +3014,10 @@ defmodule MingaAgent.Providers.Native do
       :ok ->
         :ok
 
+      {:error, {:tool_outcome_persistence_failed, reason}} = error
+      when reason in [:effect_reconciliation_required, :stale_outcome, :stale_request] ->
+        error
+
       {:error, _reason} when attempts_left > 1 ->
         persist_tool_execution_result(lctx, completion, attempts_left - 1)
 

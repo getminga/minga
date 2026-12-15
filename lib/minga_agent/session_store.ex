@@ -1196,7 +1196,7 @@ defmodule MingaAgent.SessionStore do
           )
 
         {:error, reason, :after_rename} ->
-          {:error, reason}
+          {:error, {:snapshot_commit_uncertain, reason}}
       end
     end
   end
