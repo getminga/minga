@@ -158,9 +158,6 @@ impl Generator {
             }
             self.valid_keyframe(held)
         } else {
-            if self.rng.chance(4) {
-                self.generation += 1;
-            }
             self.valid_delta(held)
         };
 
@@ -273,13 +270,13 @@ impl Generator {
 
     /// A delta on the committed frame that a correct frontend accepts, or one on a made-up base when nothing is committed, which no frontend accepts.
     fn valid_delta(&mut self, held: &Committed) -> Plan {
-        let base_frame_seq = match &held.identity {
-            Some(identity) => identity.frame_seq,
-            None => 1 + self.rng.below(3) as u32,
+        let (generation, base_frame_seq) = match &held.identity {
+            Some(identity) => (identity.generation, identity.frame_seq),
+            None => (self.generation, 1 + self.rng.below(3) as u32),
         };
         for _ in 0..8 {
             let plan = Plan {
-                generation: self.generation,
+                generation,
                 frame_seq: self.frame_seq,
                 base_frame_seq,
                 commands: self.delta_commands(held),
@@ -290,7 +287,7 @@ impl Generator {
             }
         }
         Plan {
-            generation: self.generation,
+            generation,
             frame_seq: self.frame_seq,
             base_frame_seq,
             commands: Vec::new(),
@@ -1571,8 +1568,11 @@ impl Generator {
             4 => plan.base_frame_seq = committed_seq + 1,
             5 if committed_seq > 1 => plan.base_frame_seq = committed_seq - 1,
             6 => {
-                // A delta built on a frame the frontend never applied.
-                plan.base_frame_seq = self.unapplied_seq.unwrap_or(plan.frame_seq);
+                // A rejected attempt can reuse the committed sequence; it is not an unknown base.
+                plan.base_frame_seq = self
+                    .unapplied_seq
+                    .filter(|seq| *seq != committed_seq)
+                    .unwrap_or(plan.frame_seq);
             }
             7 => plan.end = Some(FrameEnd::Truncated),
             8 => plan.end = Some(FrameEnd::DecodeFailure),
@@ -1588,11 +1588,12 @@ impl Generator {
                     .retain(|command| !matches!(command, Command::GuiTheme(_)));
                 plan.base_frame_seq = 0;
             }
-            _ => {
-                // A newer generation on the same base, which is not a fault at all.
+            _ if plan.base_frame_seq == 0 => {
+                // Keyframes can move to a newer generation without a base.
                 plan.generation += 1;
                 self.generation = self.generation.max(plan.generation);
             }
+            _ => {}
         }
     }
 }

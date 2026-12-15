@@ -144,6 +144,34 @@ fn the_checks_run_in_the_documented_order() {
 }
 
 #[test]
+fn only_a_keyframe_can_start_a_new_generation() {
+    let window = text_window(1, 1, StoreMode::Windowed, &["old"]);
+    let mut reference = holding(&[window]);
+    let before = reference.committed().clone();
+
+    let new_generation_delta = Frame::committed(2, 2, 1, vec![theme(2)]);
+    assert_eq!(
+        reference.apply(&new_generation_delta),
+        Some(Status::rejected(
+            &new_generation_delta,
+            1,
+            Reason::BaseSequenceMismatch
+        ))
+    );
+    assert_eq!(reference.committed(), &before);
+
+    let current_generation_delta = Frame::committed(1, 3, 1, vec![theme(3)]);
+    assert_eq!(
+        reference.apply(&current_generation_delta),
+        Some(Status::applied(&current_generation_delta))
+    );
+
+    let keyframe = Frame::committed(2, 4, 0, vec![theme(4)]);
+    assert_eq!(reference.apply(&keyframe), Some(Status::applied(&keyframe)));
+    assert!(reference.committed().windows.is_empty());
+}
+
+#[test]
 fn a_keyframe_needs_a_complete_theme_and_a_delta_needs_none() {
     let mut reference = Reference::new();
     let no_theme = Frame::committed(1, 1, 0, Vec::new());

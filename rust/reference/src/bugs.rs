@@ -762,7 +762,7 @@ pub fn bug_3278_delayed_request_cancels_newer_work<M: FrameModel>() -> Result<()
     )?;
     script.misses(
         "a delta for a window nobody holds",
-        &Frame::committed(5, 33, 31, vec![absent_window_command()]),
+        &Frame::committed(4, 33, 31, vec![absent_window_command()]),
         77,
     )?;
     script.applies(
