@@ -63,8 +63,7 @@ defmodule Minga.LSP.DocumentSyncTest do
             events_registry: events
           )
 
-        assert_receive {:minga_event, :lsp_status_changed,
-                        %Events.LspStatusEvent{status: :ready}}
+        assert_receive {:minga_event, :lsp_status_changed, %Events.LspStatusEvent{status: :ready}}
 
         assert Client.sync_kind(client) == sync_kind
         assert Client.encoding(client) == :utf8
