@@ -281,6 +281,40 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.phase(still_waiting) == :approval_waiting
     assert TurnExecution.pending_approval(still_waiting).tool_call_id == "approval-1"
 
+    admitting = state(:exec, :admitting)
+
+    assert {:rejected, %{tool_call_id: "tool-admitting"}} =
+             TurnExecution.auto_approve(admitting, approval_event("tool-admitting"), :session)
+
+    completing = state(:exec, :completion)
+
+    assert {:rejected, %{tool_call_id: "tool-completion"}} =
+             TurnExecution.auto_approve(completing, approval_event("tool-completion"), :session)
+
+    {:ok, question} = Question.new("Pick one", [])
+
+    question = %PendingQuestion{
+      question: question,
+      target: %QuestionTarget{
+        session_id: "s",
+        request_id: "r",
+        checkpoint_id: "c",
+        tool_call_id: "q-1"
+      },
+      reply_to: {self(), make_ref()},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    assert {:ok, question_waiting} = TurnExecution.request_question(execution, question)
+
+    assert {:rejected, %{tool_call_id: "tool-question"}} =
+             TurnExecution.auto_approve(
+               question_waiting,
+               approval_event("tool-question"),
+               :session
+             )
+
     idle = state(:exec, :idle)
 
     assert {:rejected, idle_rejected} =
@@ -755,11 +789,17 @@ defmodule MingaAgent.Session.TurnExecutionTest do
              TurnExecution.release_queue(state(:exec, :approval_waiting))
   end
 
-  test "only an admitted turn without active tools or pending interactions can enter completion" do
+  test "only a thinking or tool-free turn without pending interactions can enter completion" do
     for mode <- @modes, phase <- @phases do
       source = state(mode, phase)
 
-      if phase in [:admitting, :approval_waiting, :tool_execution | inactive_phases()] do
+      if phase in [
+           :admitting,
+           :starting,
+           :approval_waiting,
+           :tool_execution,
+           :completion | inactive_phases()
+         ] do
         assert {:error, :invalid_phase} = TurnExecution.begin_completion(source)
       else
         assert {:ok, completing} = TurnExecution.begin_completion(source)
@@ -771,6 +811,68 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       source = state(mode, phase)
       assert {:error, :invalid_phase} = TurnExecution.finish_completion(source)
     end
+
+    {:ok, question} = Question.new("Pick one", [])
+
+    {:ok, question_waiting} =
+      TurnExecution.request_question(
+        state(:exec, :thinking),
+        %PendingQuestion{
+          question: question,
+          target: %QuestionTarget{
+            session_id: "s",
+            request_id: "r",
+            checkpoint_id: "c",
+            tool_call_id: "q-1"
+          },
+          reply_to: {self(), make_ref()},
+          monitor: make_ref(),
+          queue_from: 1
+        }
+      )
+
+    assert {:error, :invalid_phase} = TurnExecution.begin_completion(question_waiting)
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.begin_completion(state(:exec, :approval_waiting))
+  end
+
+  test "completion eligibility for retiring orphaned interactions requires zero active tools" do
+    for mode <- @modes, phase <- @phases do
+      source = state(mode, phase)
+      expected = phase in [:thinking, :approval_waiting]
+      assert TurnExecution.can_begin_completion_retiring_interactions?(source) == expected
+    end
+
+    {:ok, question} = Question.new("Pick one", [])
+
+    pending_question = %PendingQuestion{
+      question: question,
+      target: %QuestionTarget{
+        session_id: "s",
+        request_id: "r",
+        checkpoint_id: "c",
+        tool_call_id: "q-1"
+      },
+      reply_to: {self(), make_ref()},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    {:ok, thinking_question} =
+      TurnExecution.request_question(state(:exec, :thinking), pending_question)
+
+    assert TurnExecution.can_begin_completion_retiring_interactions?(thinking_question)
+
+    {:accepted, tool_approval} =
+      TurnExecution.request_approval(state(:exec, :tool_execution), approval("approval-tool"))
+
+    refute TurnExecution.can_begin_completion_retiring_interactions?(tool_approval)
+
+    {:ok, tool_question} =
+      TurnExecution.request_question(state(:exec, :tool_execution), pending_question)
+
+    refute TurnExecution.can_begin_completion_retiring_interactions?(tool_question)
   end
 
   test "failure update and recovery reject non-failure phases" do

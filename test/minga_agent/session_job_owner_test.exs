@@ -191,37 +191,32 @@ defmodule MingaAgent.SessionJobOwnerTest do
   end
 
   describe "services" do
-    test "starting a service under a running name stops the running one" do
+    test "starting a service under a running name returns service_already_running and keeps the running service" do
       session = start_session()
       service = Map.merge(spec("block"), %{name: "web", ready: nil})
 
       {:ok, first, owner} = Session.admit_job(session, service)
       assert {:running, :none} = JobOwner.start_service(owner, first, @backend)
 
-      {:ok, second, ^owner} = Session.admit_job(session, service)
-      assert {:running, :none} = JobOwner.start_service(owner, second, @backend)
-
-      assert await_job(
-               session,
-               first.id,
-               &match?({:ok, %Record{status: {:terminal, :cancelled, nil}}}, &1)
-             )
+      assert {:error, {:service_already_running, "web"}} = Session.admit_job(session, service)
 
       assert {:ok, %Record{status: :running, name: "web", timeout_secs: :infinity}} =
-               Session.job(session, second.id)
+               Session.job(session, first.id)
     end
   end
 
   describe "services at the running limit" do
-    test "a refused replacement leaves the running service alone" do
+    test "running limit and duplicate service rejection leave the running service alone" do
       session = start_session()
       service = Map.merge(spec("block"), %{name: "web", ready: nil})
+      other_service = Map.merge(spec("block"), %{name: "api", ready: nil})
 
       {:ok, first, owner} = Session.admit_job(session, service)
       assert {:running, :none} = JobOwner.start_service(owner, first, @backend)
       for _i <- 1..7, do: assert({:ok, _record, _owner} = Session.admit_job(session, spec("x")))
 
-      assert {:error, {:job_limit, :session, 8}} = Session.admit_job(session, service)
+      assert {:error, {:service_already_running, "web"}} = Session.admit_job(session, service)
+      assert {:error, {:job_limit, :session, 8}} = Session.admit_job(session, other_service)
       assert {:ok, %Record{status: :running}} = Session.job(session, first.id)
     end
   end

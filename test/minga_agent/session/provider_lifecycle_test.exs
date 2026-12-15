@@ -200,7 +200,7 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     end
   end
 
-  test "retry reset is exhaustive, preserves a running attachment, clears detached leases, and exposes timer cancellation" do
+  test "retry reset is exhaustive, preserves starting and running leases, clears retrying/terminal leases, and exposes timer cancellation" do
     phases = lifecycle_phases()
     running = phases.running
 
@@ -209,11 +209,17 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     assert ProviderLifecycle.monitor_ref(reset_running) == ProviderLifecycle.monitor_ref(running)
     assert ProviderLifecycle.lease(reset_running) == ProviderLifecycle.lease(running)
 
+    assert {:reset, reset_starting, nil} = ProviderLifecycle.reset_retry(phases.starting)
+    assert ProviderLifecycle.phase(reset_starting) == :starting
+    assert ProviderLifecycle.lease(reset_starting) == ProviderLifecycle.lease(phases.starting)
+    assert ProviderLifecycle.retry_attempts(reset_starting) == 0
+    assert ProviderLifecycle.failure_reason(reset_starting) == nil
+
     assert {:reset, reset_retrying, retry_timer} = ProviderLifecycle.reset_retry(phases.retrying)
     assert retry_timer == ProviderLifecycle.retry_timer(phases.retrying)
     assert_stopped(reset_retrying)
 
-    for name <- [:stopped, :starting, :terminal_failure] do
+    for name <- [:stopped, :terminal_failure] do
       lifecycle = Map.fetch!(phases, name)
 
       assert {:reset, reset, nil} = ProviderLifecycle.reset_retry(lifecycle)

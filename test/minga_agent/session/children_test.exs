@@ -95,6 +95,21 @@ defmodule MingaAgent.Session.ChildrenTest do
              ChildLedger.pending_notices(unchanged.ledger)
   end
 
+  test "await preserves pending notices until explicit notice delivery" do
+    children =
+      running_child("work")
+      |> Children.event("agent-1", self(), {:settled, :completed, "done"}, @now)
+
+    assert {:reply, {:ok, %{records: [%Record{id: "agent-1"}], timed_out?: false}}, still_pending} =
+             Children.await(children, {self(), make_ref()}, ["agent-1"], 1_000)
+
+    assert [%Record{id: "agent-1", notice: :pending}] =
+             ChildLedger.pending_notices(still_pending.ledger)
+
+    delivered = Children.mark_delivered(still_pending, ["agent-1"])
+    assert [] == ChildLedger.pending_notices(delivered.ledger)
+  end
+
   test "stopping a queued follow-up shuts down its open runner and clears runner" do
     children = running_child("first")
 

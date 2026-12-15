@@ -31,7 +31,8 @@ defmodule MingaAgent.TurnExecutionLaws do
   end
 
   defp complete_after_reported_error do
-    {:ok, running} = TurnExecution.begin_turn(TurnExecution.new())
+    {:ok, starting} = TurnExecution.begin_turn(TurnExecution.new())
+    {:ok, running} = TurnExecution.provider_started(starting)
 
     {:ok, completing} =
       running |> TurnExecution.report_error("warning") |> TurnExecution.begin_completion()

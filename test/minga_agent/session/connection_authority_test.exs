@@ -904,18 +904,38 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     assert Session.editor_snapshot(session).connection.problem == nil
   end
 
-  test "begin_connection requires an active driver", context do
+  test "begin_connection requires an active driver and rejects viewer owners", context do
     session = start_session(context)
     target = target(session)
 
     assert {:error, :not_driver} =
              Session.begin_connection(session, target, {:api_key, "openai"}, self())
 
-    assert :ok = Session.subscribe(session, Process.whereis(:init), role: :driver)
+    driver = Process.whereis(:init)
+    assert :ok = Session.subscribe(session, driver, role: :driver)
     assert :ok = Session.subscribe(session, self(), role: :viewer)
 
     assert {:error, :not_driver} =
              Session.begin_connection(session, target, {:api_key, "openai"}, self())
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, self(), {driver, 1})
+
+    unsubscribed = spawn_link(fn -> receive do: (:stop -> :ok) end)
+
+    assert {:error, :not_driver} =
+             Session.begin_connection(session, target, {:api_key, "openai"}, unsubscribed)
+
+    assert {:ok, _ref} =
+             Session.begin_connection(
+               session,
+               target,
+               {:api_key, "openai"},
+               unsubscribed,
+               {driver, 1}
+             )
+
+    send(unsubscribed, :stop)
   end
 
   defp resolver_opts do

@@ -96,6 +96,7 @@ defmodule MingaAgent.SessionBranchSwitchHookTest do
   defp run_turn(session, prompt) do
     assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:continuation_request, request}
+    send_provider_event(session, %Event.AgentStart{})
     outcome = Outcome.new(request, request.messages ++ [Context.assistant("done")])
     send_provider_event(session, %Event.AgentEnd{outcome: outcome})
     await_turn_complete()

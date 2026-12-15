@@ -449,10 +449,12 @@ defmodule MingaAgent.Session.PrefixTest do
     assert {:error, :invalid_prefix_store} = restore.([zeta, alpha])
   end
 
-  test "empty replacement is rejected and empty restored windows keep historical identity" do
+  test "empty replacement drops boundaries and empty restored windows keep historical identity" do
     prefix = candidate()
     {_request, history} = completed(prefix)
-    assert {:error, :invalid_message} = Continuation.replace_messages(history, [])
+    assert {:ok, cleared} = Continuation.replace_messages(history, [])
+    assert cleared.messages == []
+    assert cleared.boundaries == []
 
     {:ok, compacted} =
       Continuation.restore(

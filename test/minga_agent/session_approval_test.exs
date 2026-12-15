@@ -837,6 +837,54 @@ defmodule MingaAgent.SessionApprovalTest do
         end
       end
     end
+
+    test "AgentEnd while a tool is active preserves a pending approval and stays active" do
+      session =
+        start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+
+      assert :ok = Session.send_prompt(session, "run tools")
+      assert_receive {:continuation_request, request}
+      send_provider_event(session, %Event.AgentStart{})
+
+      send_provider_event(session, %Event.ToolStart{
+        tool_call_id: "active-tool",
+        name: "read_file",
+        args: %{"path" => "README.md"}
+      })
+
+      assert_receive {:agent_event, ^session, {:tool_started, %Event.ToolStart{}}}
+
+      send_provider_event(session, %Event.ToolApproval{
+        tool_call_id: "approval-call",
+        name: "shell",
+        args: %{"command" => "pwd"},
+        reply_to: self()
+      })
+
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending, %Public{target: %Target{} = target} = public}}
+
+      outcome =
+        MingaAgent.Session.Outcome.new(
+          request,
+          request.messages ++ [ReqLLM.Context.assistant("premature")]
+        )
+
+      send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+      send_provider_event(session, %Event.AgentEnd{})
+
+      refute_receive {:tool_approval_response, "approval-call", _}, 50
+      refute_received {:agent_event, ^session, {:approval_resolved, _target, _resolution}}
+
+      assert Session.editor_snapshot(session).pending_approval === public
+      assert Session.editor_snapshot(session).display_status == :approval_waiting
+
+      assert MingaAgent.Session.TurnExecution.phase(Minga.Test.Call.state(session).turn_execution) ==
+               :approval_waiting
+
+      assert :ok = Session.respond_to_approval(session, target, :approve)
+      assert_receive {:tool_approval_response, "approval-call", :approve}
+    end
   end
 
   defp interrupt_via(:plan, session, _request, _record), do: Session.enter_plan(session)

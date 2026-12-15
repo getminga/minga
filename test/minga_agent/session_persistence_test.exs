@@ -1067,6 +1067,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     completed_messages = Enum.concat(first_request.messages, [assistant])
     outcome = MingaAgent.Session.Outcome.new(first_request, completed_messages)
+    send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
     await_turn_complete()
 
@@ -1116,6 +1117,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.send_prompt(session, "original task")
     assert_receive {:continuation_request, request}
 
+    send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.AgentEnd{})
     assert Session.status(session) == :error
 
@@ -1135,6 +1137,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         Enum.concat(resumed_request.messages, [ReqLLM.Context.assistant("continued answer")])
       )
 
+    send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
     await_turn_complete()
   end
@@ -1158,6 +1161,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     usage = %MingaAgent.TurnUsage{input: 3, output: 2, cache_read: 0, cache_write: 0, cost: 0.01}
 
+    send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.TextDelta{delta: "measured answer"})
 
     send_provider_event(session, %MingaAgent.Event.AgentEnd{usage: usage, outcome: outcome})
@@ -1224,6 +1228,11 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     send(
       session,
+      {:agent_provider_event, second_request.request_id, %MingaAgent.Event.AgentStart{}}
+    )
+
+    send(
+      session,
       {:agent_provider_event, second_request.request_id,
        %MingaAgent.Event.AgentEnd{outcome: outcome}}
     )
@@ -1253,6 +1262,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     first_outcome = MingaAgent.Session.Outcome.new(first_request, first_messages)
 
+    send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: first_outcome})
     await_turn_complete()
 
@@ -1319,6 +1329,7 @@ defmodule MingaAgent.SessionPersistenceTest do
             Enum.concat(request.messages, [ReqLLM.Context.assistant("completed but not saved")])
           )
 
+        send_provider_event(session, %MingaAgent.Event.AgentStart{})
         send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
         assert Session.status(session) == :error
         before_retry = Call.state(session).persistence
@@ -1480,6 +1491,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         Enum.concat(request.messages, [missing_attachment])
       )
 
+    send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
 
     state = Call.state(session)

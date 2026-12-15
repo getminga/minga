@@ -475,6 +475,28 @@ defmodule MingaAgent.Session.PrefixClarificationTest do
     refute_receive {:transport_request, _, _, _}, 0
   end
 
+  test "AgentEnd while ask_user is active does not retire the pending question", context do
+    session =
+      start_session(context,
+        questions?: true,
+        tool_calls: [{"ask_user", %{"prompt" => "Which output?"}, "active-question"}]
+      )
+
+    assert :ok = Session.send_prompt(session, "Clarify the behavior")
+    assert_receive {:transport_request, 1, _, _}
+    assert_receive {:agent_event, ^session, {:question_requested, target, question}}
+
+    send(session, {:agent_provider_event, target.request_id, %MingaAgent.Event.AgentEnd{}})
+
+    assert {^target, ^question} = Session.pending_question(session)
+    assert Session.editor_snapshot(session).status == :tool_executing
+    assert Session.TurnExecution.phase(Call.state(session).turn_execution) == :question_waiting
+
+    assert :ok = Session.respond_to_question_as(session, self(), target, {:text, "Keep output"})
+    assert_receive {:transport_request, 2, _, _}
+    await_done(session, "ask_user")
+  end
+
   defp load_continuation(context, record) do
     assert {:ok, saved} =
              MingaAgent.SessionStore.load(record, context.store_dir,

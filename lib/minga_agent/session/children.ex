@@ -98,7 +98,7 @@ defmodule MingaAgent.Session.Children do
   @doc """
   Waits for the named children, or every unfinished child when `ids` is empty, to end.
 
-  Answers at once when they already have; otherwise the caller is answered when they end or `timeout_ms` passes. Ended children's results are consumed by the answer, so their notices are not delivered again.
+  Answers at once when they already have; otherwise the caller is answered when they end or `timeout_ms` passes. Pending notices remain queued until explicit notice delivery.
   """
   @spec await(t(), GenServer.from(), [Record.id()], non_neg_integer()) ::
           {:reply, {:ok, wait_result()} | {:error, {:child_not_found, Record.id()}}, t()}
@@ -351,12 +351,11 @@ defmodule MingaAgent.Session.Children do
     |> Enum.each(&Runner.shut_down/1)
   end
 
-  # Returns the children's records and consumes the results of those that ended.
+  # Returns the children's records without clearing pending notices; only explicit notice delivery marks them delivered.
   @spec take(t(), [Record.id()], boolean()) :: {t(), wait_result()}
   defp take(children, ids, timed_out?) do
     records = Enum.flat_map(ids, &List.wrap(fetch_or_nil(children, &1)))
-    ended = for %Record{} = record <- records, Record.ended?(record), do: record.id
-    {mark_delivered(children, ended), %{records: records, timed_out?: timed_out?}}
+    {children, %{records: records, timed_out?: timed_out?}}
   end
 
   @spec resolve_ids(t(), [Record.id()]) ::

@@ -786,8 +786,10 @@ defmodule MingaAgent.Session.ContinuationTest do
   end
 
   defp boundary_operation(continuation, :compact_empty, _id) do
-    assert {:error, :invalid_message} = Continuation.replace_messages(continuation, [])
-    continuation
+    {:ok, updated} = Continuation.replace_messages(continuation, [])
+    assert updated.messages == []
+    assert updated.boundaries == []
+    updated
   end
 
   defp boundary_operation(%{boundaries: [first | _]} = continuation, :branch, _id) do
@@ -968,17 +970,20 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert compacted.dispatch == nil
   end
 
-  test "replace_messages rejects unresolved checkpoints, active dispatches, and empty windows" do
+  test "replace_messages rejects unresolved checkpoints and active dispatches, while allowing quiescent empty windows" do
     {_request, _checkpoint_id, completed, _source, _saved} = completed_checkpoint()
     cancelled = Continuation.cancel(completed)
 
     assert {:error, :effect_reconciliation_required} =
              Continuation.replace_messages(cancelled, [Context.user("summary")])
 
-    assert {:error, :invalid_message} =
-             Continuation.replace_messages(Continuation.new(), [])
+    assert {:ok, emptied} = Continuation.replace_messages(Continuation.new(), [])
+    assert emptied.messages == []
+    assert emptied.boundaries == []
 
     {:ok, request, active} = Continuation.begin_request(Continuation.new(), "req", 1, "hi")
+
+    assert {:error, :request_active} = Continuation.replace_messages(active, [])
 
     {:ok, outcome_done} =
       Continuation.complete(
@@ -1005,7 +1010,11 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert {:error, :stale_dispatch} =
              Continuation.replace_messages(stale_dispatch, [Context.user("summary")])
 
-    assert {:error, :invalid_message} = Continuation.replace_messages(outcome_done, [])
+    assert {:error, :stale_dispatch} = Continuation.replace_messages(stale_dispatch, [])
+
+    assert {:ok, cleared} = Continuation.replace_messages(outcome_done, [])
+    assert cleared.messages == []
+    assert cleared.boundaries == []
   end
 
   test "complete rejects regressing boundary transcript_id and reconcile_interrupted keeps boundaries monotonic" do
@@ -1741,7 +1750,9 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert Continuation.tool_call_completed?(next_completed, "call-a")
   end
 
-  test "checkpoint_tool_group requires an admitted dispatch and complete_external rejects non-monotonic transcript_id" do
+  test "checkpoint_tool_group requires an admitted dispatch and complete_external requires quiescent state with monotonic transcript_id" do
+    alias MingaAgent.Session.TurnExecution
+
     {:ok, request, active} =
       Continuation.begin_request(
         SessionCase.seed_continuation_prefix(Continuation.new()),
@@ -1760,23 +1771,49 @@ defmodule MingaAgent.Session.ContinuationTest do
                [%{tool_call_id: "c1", name: "shell", arguments: %{}}]
              )
 
-    assert {:ok, done} = Continuation.complete_external(active, 5)
+    assert {:error, :request_active} = Continuation.complete_external(active, 5)
+
+    dispatched = SessionCase.admit_continuation_dispatch(active, request.request_id)
+
+    assert {:ok, checkpoint_id, checkpointed} =
+             Continuation.checkpoint_tool_group(
+               dispatched,
+               request.request_id,
+               request.messages ++ [assistant],
+               [%{tool_call_id: "c1", name: "shell", arguments: %{}}]
+             )
+
+    assert Continuation.tool_start_admitted?(checkpointed, %MingaAgent.Event.ToolStart{
+             tool_call_id: "c1",
+             name: "shell",
+             invocation_key: {request.request_id, checkpoint_id, "c1"}
+           })
+
+    refute Continuation.tool_start_admitted?(active, %MingaAgent.Event.ToolStart{
+             tool_call_id: "c1",
+             name: "shell"
+           })
+
+    assert {:error, :effect_reconciliation_required} =
+             Continuation.complete_external(checkpointed, 5)
+
+    quiescent = Continuation.interrupt_request(active)
+    {:ok, active_turn} = TurnExecution.new() |> TurnExecution.begin_turn()
+    assert {:error, :turn_active} = Continuation.complete_external(quiescent, 5, active_turn)
+
+    idle_turn = TurnExecution.new()
+    assert {:ok, done} = Continuation.complete_external(quiescent, 5, idle_turn)
     assert done.active_request == nil
-
-    {:ok, req2, active2} = Continuation.begin_request(done, "ext-2", 6, "two")
-
-    assert {:error, :invalid_continuation_boundaries} =
-             Continuation.complete_external(active2, 5)
+    assert Enum.map(done.boundaries, & &1.transcript_id) == [1, 5]
 
     assert {:error, :invalid_continuation_boundaries} =
-             Continuation.complete_external(active2, 4)
+             Continuation.complete_external(done, 5, idle_turn)
 
-    assert active2.active_request == req2
+    assert {:error, :invalid_continuation_boundaries} =
+             Continuation.complete_external(done, 4, idle_turn)
 
-    dispatched = SessionCase.admit_continuation_dispatch(active2, req2.request_id)
-    assert {:error, :dispatch_active} = Continuation.complete_external(dispatched, 7)
-    assert dispatched.active_request == req2
-    assert dispatched.dispatch != nil
+    stale_dispatch = %{done | dispatch: dispatched.dispatch}
+    assert {:error, :dispatch_active} = Continuation.complete_external(stale_dispatch, 7)
   end
 
   @spec retained_text_output(String.t(), binary()) :: Output.t()

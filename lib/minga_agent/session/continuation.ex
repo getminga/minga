@@ -7,6 +7,7 @@ defmodule MingaAgent.Session.Continuation do
   `Request` and returns an `Outcome`. Only Session applies that outcome.
   """
 
+  alias MingaAgent.Event
   alias MingaAgent.Message, as: DisplayMessage
   alias MingaAgent.ModelSelection.Policy.RequestCapacity
   alias MingaAgent.Session.Dispatch
@@ -17,6 +18,7 @@ defmodule MingaAgent.Session.Continuation do
   alias MingaAgent.Session.PrefixStore
   alias MingaAgent.Session.PortableHistory
   alias MingaAgent.Session.Transcript
+  alias MingaAgent.Session.TurnExecution
   alias MingaAgent.ToolCall, as: DisplayToolCall
   alias ReqLLM.Context
   alias ReqLLM.Message
@@ -593,50 +595,106 @@ defmodule MingaAgent.Session.Continuation do
 
   def interrupt_request(%__MODULE__{} = continuation), do: continuation
 
-  @doc "Completes an external provider turn at the assistant message boundary so branching can target it."
-  @spec complete_external(t(), pos_integer()) ::
+  @doc "Returns whether a Native tool start belongs to an admitted dispatch or its resulting tool checkpoint."
+  @spec tool_start_admitted?(t(), Event.ToolStart.t()) :: boolean()
+  def tool_start_admitted?(
+        %__MODULE__{
+          active_request: %Request{request_id: request_id},
+          tool_checkpoint: %{request_id: request_id, checkpoint_id: checkpoint_id, calls: calls}
+        },
+        %Event.ToolStart{
+          tool_call_id: tool_call_id,
+          invocation_key: {request_id, checkpoint_id, call_key}
+        }
+      ) do
+    id = to_string(tool_call_id)
+
+    call_key == id and
+      Enum.any?(calls, &(&1.tool_call_id == id and &1.status in [:pending, :admitted]))
+  end
+
+  def tool_start_admitted?(
+        %__MODULE__{
+          active_request: %Request{request_id: request_id},
+          tool_checkpoint: checkpoint,
+          dispatch:
+            {_owner, %Dispatch{request_id: request_id, status: {:admitted, _digest, _evidence}}}
+        },
+        %Event.ToolStart{}
+      )
+      when is_nil(checkpoint),
+      do: true
+
+  def tool_start_admitted?(
+        %__MODULE__{
+          active_request: %Request{request_id: request_id},
+          tool_checkpoint: %{calls: calls},
+          dispatch:
+            {_owner, %Dispatch{request_id: request_id, status: {:admitted, _digest, _evidence}}}
+        },
+        %Event.ToolStart{}
+      ) do
+    Enum.all?(calls, &match?(%{status: {:completed, _}}, &1))
+  end
+
+  def tool_start_admitted?(%__MODULE__{}, %Event.ToolStart{}), do: false
+
+  @doc "Returns the highest recorded boundary transcript entry ID, or nil when no boundary exists."
+  @spec latest_boundary_transcript_id(t()) :: pos_integer() | nil
+  def latest_boundary_transcript_id(%__MODULE__{boundaries: boundaries}) do
+    case Enum.reverse(boundaries) do
+      [%{transcript_id: transcript_id} | _rest] -> transcript_id
+      [] -> nil
+    end
+  end
+
+  @doc "Records an external provider completion boundary once continuation and turn state are quiescent."
+  @spec complete_external(t(), pos_integer(), TurnExecution.t() | nil) ::
           {:ok, t()}
           | {:error,
-             :duplicate_outcome
-             | :effect_reconciliation_required
+             :effect_reconciliation_required
+             | :request_active
              | :dispatch_active
+             | :turn_active
              | :invalid_continuation_boundaries}
-  def complete_external(%__MODULE__{tool_checkpoint: %{}}, _transcript_id),
+  def complete_external(continuation, transcript_id, execution \\ nil)
+
+  def complete_external(%__MODULE__{tool_checkpoint: %{}}, _transcript_id, _execution),
     do: {:error, :effect_reconciliation_required}
 
-  def complete_external(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _transcript_id),
+  def complete_external(%__MODULE__{active_request: %Request{}}, _transcript_id, _execution),
+    do: {:error, :request_active}
+
+  def complete_external(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _transcript_id, _execution),
     do: {:error, :dispatch_active}
 
-  def complete_external(%__MODULE__{active_request: nil}, _transcript_id),
-    do: {:error, :duplicate_outcome}
+  def complete_external(%__MODULE__{} = continuation, transcript_id, %TurnExecution{} = execution)
+      when is_integer(transcript_id) and transcript_id > 0 do
+    if TurnExecution.phase(execution) in [:idle, :stopped, :failure] do
+      complete_external(continuation, transcript_id, nil)
+    else
+      {:error, :turn_active}
+    end
+  end
 
-  def complete_external(
-        %__MODULE__{active_request: %Request{messages: messages, epoch_id: epoch_id}} =
-          continuation,
-        transcript_id
-      )
+  def complete_external(%__MODULE__{} = continuation, transcript_id, nil)
       when is_integer(transcript_id) and transcript_id > 0 do
     with :ok <- validate_boundary_transcript_id(continuation.boundaries, transcript_id) do
       revision = continuation.revision + 1
 
       boundary = %{
         transcript_id: transcript_id,
-        message_count: length(messages),
+        message_count: length(continuation.messages),
         revision: revision,
-        epoch_id: epoch_id
+        epoch_id: continuation.prefixes.selected
       }
 
-      next = %{
-        continuation
-        | messages: messages,
-          revision: revision,
-          active_request: nil,
-          tool_checkpoint: nil,
-          dispatch: nil,
-          boundaries: Enum.concat(continuation.boundaries, [boundary])
-      }
-
-      {:ok, next}
+      {:ok,
+       %{
+         continuation
+         | revision: revision,
+           boundaries: Enum.concat(continuation.boundaries, [boundary])
+       }}
     end
   end
 
@@ -784,16 +842,13 @@ defmodule MingaAgent.Session.Continuation do
   def replace_messages(%__MODULE__{dispatch: {_owner, %Dispatch{}}}, _messages),
     do: {:error, :stale_dispatch}
 
-  def replace_messages(%__MODULE__{}, []),
-    do: {:error, :invalid_message}
-
-  def replace_messages(%__MODULE__{} = continuation, [_ | _] = messages) do
+  def replace_messages(%__MODULE__{} = continuation, messages) when is_list(messages) do
     with :ok <- validate_messages(messages) do
       revision = continuation.revision + 1
 
       boundaries =
-        case List.last(continuation.boundaries) do
-          %{transcript_id: transcript_id} ->
+        case {messages, Enum.reverse(continuation.boundaries)} do
+          {[_ | _], [%{transcript_id: transcript_id} | _rest]} ->
             [
               %{
                 transcript_id: transcript_id,
@@ -803,7 +858,7 @@ defmodule MingaAgent.Session.Continuation do
               }
             ]
 
-          nil ->
+          _ ->
             []
         end
 

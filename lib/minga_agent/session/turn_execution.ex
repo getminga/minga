@@ -412,26 +412,18 @@ defmodule MingaAgent.Session.TurnExecution do
   def resolve_approval(%__MODULE__{}, _approval_id, _decision, _generation),
     do: {:error, :no_pending_approval}
 
-  @doc "Records a trusted approval, or rejects it outside an admitted turn."
+  @doc "Records a trusted approval in starting, thinking, or tool execution without disturbing an unrelated pending approval."
   @spec auto_approve(t(), Event.ToolApproval.t(), trust_scope()) ::
           {:approved, ToolApproval.t(), t()} | {:rejected, ToolApproval.t()}
   def auto_approve(
-        %__MODULE__{phase: inactive},
+        %__MODULE__{phase: {:active, activity, interaction, _error}} = execution,
         %Event.ToolApproval{} = event,
-        _scope
+        scope
       )
-      when inactive in [:idle, :stopped],
-      do: {:rejected, approval_from_event(event)}
-
-  def auto_approve(
-        %__MODULE__{phase: {:failure, _message}},
-        %Event.ToolApproval{} = event,
-        _scope
-      ),
-      do: {:rejected, approval_from_event(event)}
-
-  def auto_approve(%__MODULE__{} = execution, %Event.ToolApproval{} = event, scope)
-      when scope in [:session, :turn] do
+      when scope in [:session, :turn] and
+             (is_nil(interaction) or is_struct(interaction, ToolApproval)) and
+             (activity in [:starting, :thinking] or
+                (is_tuple(activity) and elem(activity, 0) == :tool_execution)) do
     next = %{
       execution
       | pending_auto_approvals:
@@ -440,6 +432,9 @@ defmodule MingaAgent.Session.TurnExecution do
 
     {:approved, approval_from_event(event), next}
   end
+
+  def auto_approve(%__MODULE__{}, %Event.ToolApproval{} = event, _scope),
+    do: {:rejected, approval_from_event(event)}
 
   @doc "Starts one tool after provider start when no blocking interaction is pending, recording its stable identity."
   @spec tool_started(t(), Event.ToolStart.t()) ::
@@ -1227,11 +1222,19 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def recover(%__MODULE__{}), do: :unchanged
 
-  @doc "Moves an admitted turn without active tools or pending interactions into completion."
+  @doc "Returns true when completion can begin after retiring orphaned interactions."
+  @spec can_begin_completion_retiring_interactions?(t()) :: boolean()
+  def can_begin_completion_retiring_interactions?(%__MODULE__{
+        phase: {:active, :thinking, _interaction, _error}
+      }),
+      do: true
+
+  def can_begin_completion_retiring_interactions?(%__MODULE__{}), do: false
+
+  @doc "Moves a thinking turn without pending interactions into completion."
   @spec begin_completion(t()) :: {:ok, t()} | {:error, :invalid_phase}
-  def begin_completion(%__MODULE__{phase: {:active, activity, nil, _error}} = execution)
-      when activity in [:starting, :thinking, :completion],
-      do: {:ok, activate(execution, :completion)}
+  def begin_completion(%__MODULE__{phase: {:active, :thinking, nil, _error}} = execution),
+    do: {:ok, activate(execution, :completion)}
 
   def begin_completion(%__MODULE__{}), do: {:error, :invalid_phase}
 

@@ -281,11 +281,16 @@ defmodule MingaAgent.Session.ProviderLifecycle do
 
   def retry_due(%__MODULE__{} = lifecycle, _token), do: {:stale, lifecycle}
 
-  @doc "Clears the failure sequence on explicit Retry or after a verified health milestone."
+  @doc "Clears the failure sequence on explicit Retry or after a verified health milestone while preserving a starting lease."
   @spec reset_retry(t()) :: {:reset, t(), retry_timer() | reference() | nil}
   def reset_retry(%__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}} = lifecycle) do
     next = %{lifecycle | phase: {:running, pid, monitor_ref, lease, initial_retry_state()}}
     {:reset, next, retry.health_timer}
+  end
+
+  def reset_retry(%__MODULE__{phase: {:starting, lease, _retry}} = lifecycle) do
+    next = %{lifecycle | phase: {:starting, lease, initial_retry_state()}}
+    {:reset, next, nil}
   end
 
   def reset_retry(%__MODULE__{} = lifecycle) do

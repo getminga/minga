@@ -1280,6 +1280,9 @@ defmodule MingaAgent.Tools do
   defp result_view(_result), do: ""
 
   @spec job_admission_message(admission_error()) :: String.t()
+  defp job_admission_message({:service_already_running, name}),
+    do: "Service already running: #{name}. Stop it with job_cancel before starting another."
+
   defp job_admission_message({:job_limit, :session, limit}),
     do:
       "Job limit reached: this session already runs #{limit} jobs. Wait for one to finish or cancel one with job_cancel."
