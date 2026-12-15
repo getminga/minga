@@ -1,6 +1,6 @@
 defmodule MingaEditor.Journeys.QueueRestoreTest do
   # The Sessions picker and local Session both read the default XDG config root; config tests replace it while running.
-  use Minga.Test.EditorCase, async: false
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   alias Minga.Config.Options
   alias MingaAgent.Session.Continuation

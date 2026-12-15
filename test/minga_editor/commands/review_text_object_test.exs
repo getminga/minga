@@ -1,5 +1,5 @@
 defmodule MingaEditor.Commands.ReviewTextObjectTest do
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Buffer.EditSource

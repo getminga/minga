@@ -5,7 +5,7 @@ defmodule MingaEditor.Agent.StandInAgentTest do
 
   # The stand-in's route reads its script from the process registered as `MingaAgent.ProviderPacks.StandIn`,
   # one name per VM, so this file cannot run beside another that starts it.
-  use Minga.Test.EditorCase, async: false
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
 

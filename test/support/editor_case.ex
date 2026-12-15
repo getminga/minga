@@ -485,6 +485,17 @@ defmodule Minga.Test.EditorCase do
     get_editor_state(editor)
   end
 
+  @doc """
+  Sends a semantic `gui_action` and waits for the editor GenServer to process it.
+  Unlike `send_gui_action/2`, it does not trigger or await a render frame, so it works with `rendering: :disabled`.
+  """
+  @spec send_gui_action_sync(editor_ctx(), term()) :: map()
+  def send_gui_action_sync(%{editor: editor, port: port}, action) do
+    send(editor, {:minga_input, {:gui_action, action}})
+    Process.delete({:last_frame_snapshot, port})
+    get_editor_state(editor)
+  end
+
   @doc "Activates the displayed New Task Start offer, as a semantic frontend does for Return."
   @spec submit_new_task(editor_ctx()) :: map()
   def submit_new_task(%{editor: editor} = ctx) do

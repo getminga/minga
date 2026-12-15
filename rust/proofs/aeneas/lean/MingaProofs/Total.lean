@@ -434,8 +434,8 @@ meta def takesCursor (fn : Name) : MetaM Bool := do
   forallTelescope (← getConstInfo fn).type fun xs _ => do
     return (← xs.filterM fun x => return (← inferType x).isConstOf cursorType).size == 1
 
-/-- The theorem command for one function. A loop is proved by `loop_total`. Everything else is proved by stepping through its body with the theorems of the functions it calls. `weaker` is how much less the statement promises than `total_of% f`: at 1 no fewest number of bytes, at 2 nothing about how far on the cursor is. -/
-meta def totalTheorem (fn : Name) (weaker : Nat := 0) : CommandElabM Syntax := do
+/-- The theorem command for one function. A loop is proved by `loop_total`. Everything else is proved by stepping through its body with the theorems of the functions it calls. `weaker` is how much less the statement promises than `total_of% f`: at 1 no fewest number of bytes, at 2 nothing about how far on the cursor is. When `runAsync` is true, Lean elaborates each proof body asynchronously across cores. -/
+meta def totalTheorem (fn : Name) (weaker : Nat := 0) (runAsync : Bool := false) : CommandElabM Syntax := do
   let thm := mkIdent (`_root_ ++ fn ++ `total)
   let f := mkIdent (`_root_ ++ fn)
   let body := mkIdent (`_root_ ++ fn ++ `body)
@@ -444,19 +444,41 @@ meta def totalTheorem (fn : Name) (weaker : Nat := 0) : CommandElabM Syntax := d
     | 1 => `(total_of% $f 0)
     | _ => `(total_of% $f within)
   if (← liftTermElabM (loopState fn)).isSome then
+    if runAsync then
+      `(command|
+        set_option maxRecDepth 8192 in
+        set_option maxHeartbeats 40000000 in
+        @[step] theorem $thm : $stmt := by
+          intros
+          unfold $f
+          loop_total
+          · simp only [Prod.forall]
+            intros
+            unfold $body
+            total_steps
+          · total_close)
+    else
+      `(command|
+        set_option Elab.async false in
+        set_option maxRecDepth 8192 in
+        set_option maxHeartbeats 40000000 in
+        @[step] theorem $thm : $stmt := by
+          intros
+          unfold $f
+          loop_total
+          · simp only [Prod.forall]
+            intros
+            unfold $body
+            total_steps
+          · total_close)
+  else if runAsync then
     `(command|
-      set_option Elab.async false in
       set_option maxRecDepth 8192 in
       set_option maxHeartbeats 40000000 in
       @[step] theorem $thm : $stmt := by
         intros
         unfold $f
-        loop_total
-        · simp only [Prod.forall]
-          intros
-          unfold $body
-          total_steps
-        · total_close)
+        total_steps)
   else
     `(command|
       set_option Elab.async false in
@@ -486,34 +508,84 @@ structure TotalRun where
   noForward : Array Name := #[]
   failed : Array Name := #[]
 
-/-- Proves `f.total` for each function under `ns` that has neither `f.total` nor `f.spec`, leaving out the sub-namespaces in `skipped`. With `stopAtFailure` the first function it cannot prove ends the run with that error; otherwise it goes on and returns the functions it could not prove. -/
+/-- Functions under `ns` called by at least one other function under `ns`, so sharded files can prove them once in a shared base module. -/
+meta def sharedFunctions (ns : Name) : MetaM NameSet := do
+  let fns ← translatedFunctions ns none
+  let root := ns.getRoot
+  let mut shared : NameSet := {}
+  for fn in fns do
+    let below ← calledBy root fn
+    for c in below.toList do
+      if c != fn && ns.isPrefixOf c then
+        shared := shared.insert c
+  return shared
+
+/-- The functions `prove_total` may prove against a statement that promises less than `total_of% f`: that they return and keep the cursor inside its bytes, without the promise that it only moves forward. Each sets `cursor.pos` from a length it read. A function that is not here and needs the weaker statement fails the build, so a theorem cannot be weakened without a change to this list. -/
+meta def weakerStatementAllowed : Array Name := #[
+  `minga_wire.hand.window_rows.decode_window_section,
+  `minga_wire.hand.gui_agent_chat.read_section_body,
+  `minga_wire.hand.gui_status_bar.decode_section]
+
+/-- Proves `f.total` for each function under `ns` that has neither `f.total` nor `f.spec`, leaving out the sub-namespaces in `skipped`. Optional `filter?` and `shard?` select a deterministic subset for parallel Lean module builds. -/
 meta def proveTotal (ns : Name) (part : Option String) (skipped : Array Name) (stopAtFailure : Bool)
-    (calleesOf : Option Name := none) : CommandElabM TotalRun := do
+    (calleesOf : Option Name := none) (filter? : Option (Name → Bool) := none)
+    (shard? : Option (Nat × Nat) := none) : CommandElabM TotalRun := do
   let fns ← liftTermElabM (translatedFunctions ns part)
   let fns ← match calleesOf with
     | none => pure fns
     | some f => do
       let below ← liftCoreM (calledBy ns.getRoot f)
       pure (fns.filter fun fn => fn != f && below.contains fn)
-  let mut run : TotalRun := {}
+  let env ← getEnv
+  let mut unproven : Array Name := #[]
   for fn in fns do
-    let env ← getEnv
     if env.contains (fn ++ `total) || env.contains (fn ++ `spec) then continue
     if skipped.any (fun sub => (ns ++ sub).isPrefixOf fn) then continue
+    if let some pred := filter? then
+      unless pred fn do continue
+    unproven := unproven.push fn
+  let selected ← match shard? with
+    | none => pure unproven
+    | some (shardPart, shardTotal) =>
+      if shardTotal == 0 || shardPart == 0 || shardPart > shardTotal then
+        throwError m!"invalid shard {shardPart}/{shardTotal}, expected 1 ≤ part ≤ total"
+      else
+        let mut out : Array Name := #[]
+        let mut idx := 0
+        for fn in unproven do
+          if idx % shardTotal == shardPart - 1 then
+            out := out.push fn
+          idx := idx + 1
+        pure out
+  let mut run : TotalRun := {}
+  if stopAtFailure then
+    for fn in selected do
+      let curEnv ← getEnv
+      if curEnv.contains (fn ++ `total) || curEnv.contains (fn ++ `spec) then continue
+      let weaker := if weakerStatementAllowed.contains fn then 2 else 0
+      elabCommand (← totalTheorem fn weaker (runAsync := true))
+      run := { run with proved := run.proved + 1 }
+      if weaker == 2 then run := { run with noForward := run.noForward.push fn }
+    return run
+  for fn in selected do
+    let curEnv ← getEnv
+    if curEnv.contains (fn ++ `total) || curEnv.contains (fn ++ `spec) then continue
     let saved ← get
-    elabCommand (← totalTheorem fn)
+    let weakerOnly := weakerStatementAllowed.contains fn
+    let firstWeaker := if weakerOnly then 2 else 0
+    elabCommand (← totalTheorem fn firstWeaker (runAsync := false))
     let mut ok := !((← get).messages.hasErrors && !saved.messages.hasErrors)
-    let mut weaker := 0
-    if !ok && (← liftTermElabM (minAdvance fn)).getD 0 != 0 then
+    let mut weaker := firstWeaker
+    if !ok && !weakerOnly && (← liftTermElabM (minAdvance fn)).getD 0 != 0 then
       -- The guess at the fewest bytes was wrong, or true but out of the stepper's reach: state the function without it.
       set saved
-      elabCommand (← totalTheorem fn 1)
+      elabCommand (← totalTheorem fn 1 (runAsync := false))
       ok := !((← get).messages.hasErrors && !saved.messages.hasErrors)
       weaker := 1
-    if !ok && (← liftTermElabM (takesCursor fn)) then
+    if !ok && !weakerOnly && (← liftTermElabM (takesCursor fn)) then
       -- Some functions do move their cursor back on `Ok` when it starts past the end: state only where it stays.
       set saved
-      elabCommand (← totalTheorem fn 2)
+      elabCommand (← totalTheorem fn 2 (runAsync := false))
       ok := !((← get).messages.hasErrors && !saved.messages.hasErrors)
       weaker := 2
     if ok then
@@ -522,15 +594,8 @@ meta def proveTotal (ns : Name) (part : Option String) (skipped : Array Name) (s
       if weaker == 2 then run := { run with noForward := run.noForward.push fn }
     else
       run := { run with failed := run.failed.push fn }
-      if stopAtFailure then return run
       set saved
   return run
-
-/-- The functions `prove_total` may prove against a statement that promises less than `total_of% f`: that they return and keep the cursor inside its bytes, without the promise that it only moves forward. Each sets `cursor.pos` from a length it read. A function that is not here and needs the weaker statement fails the build, so a theorem cannot be weakened without a change to this list. -/
-meta def weakerStatementAllowed : Array Name := #[
-  `minga_wire.hand.window_rows.decode_window_section,
-  `minga_wire.hand.gui_agent_chat.read_section_body,
-  `minga_wire.hand.gui_status_bar.decode_section]
 
 /-- Fails for a function that was proved against a statement that promises less than `total_of% f` and is not in `weakerStatementAllowed`, and names in the build log the ones that are. -/
 meta def TotalRun.report (run : TotalRun) : CommandElabM Unit := do
@@ -558,6 +623,19 @@ elab_rules : command
 elab "prove_total_callees " ns:ident f:ident : command => do
   let fn ← liftCoreM (realizeGlobalConstNoOverloadWithInfo f)
   let run ← proveTotal ns.getId none #[] true (some fn)
+  run.report
+  unless run.failed.isEmpty do logError m!"could not prove that {run.failed} never panics"
+
+/-- `prove_total_shared ns` proves every function under `ns` that another function under `ns` calls, preparing a shared base for parallel shards. -/
+elab "prove_total_shared " ns:ident : command => do
+  let shared ← liftTermElabM (sharedFunctions ns.getId)
+  let run ← proveTotal ns.getId none #[] true none (some shared.contains)
+  run.report
+  unless run.failed.isEmpty do logError m!"could not prove that {run.failed} never panics"
+
+/-- `prove_total_shard ns part total` proves shard `part` of `total` (1-indexed) of the unproven functions under `ns`. -/
+elab "prove_total_shard " ns:ident part:num total:num : command => do
+  let run ← proveTotal ns.getId none #[] true none none (some (part.getNat, total.getNat))
   run.report
   unless run.failed.isEmpty do logError m!"could not prove that {run.failed} never panics"
 

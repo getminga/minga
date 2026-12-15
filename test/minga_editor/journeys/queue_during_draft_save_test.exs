@@ -5,7 +5,7 @@ defmodule MingaEditor.Journeys.QueueDuringDraftSaveTest do
   The test holds the Editor while the autosave timer and the queue key arrive, so the key always lands while the save is in flight, the way a fast typist's does.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Buffer
   alias Minga.Config.Options

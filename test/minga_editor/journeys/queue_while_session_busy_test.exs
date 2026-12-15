@@ -7,7 +7,7 @@ defmodule MingaEditor.Journeys.QueueWhileSessionBusyTest do
 
   # Mention resolution reads the global `Minga.Project` workspace root, which this
   # module points at its own project for the file-mention case.
-  use Minga.Test.EditorCase, async: false
+  use Minga.Test.EditorCase, async: false, rendering: :disabled
 
   alias Minga.Config.Options
   alias Minga.Project

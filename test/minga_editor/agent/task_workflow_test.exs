@@ -3,7 +3,7 @@ defmodule MingaEditor.Agent.TaskWorkflowTest do
   The Editor keeps every session it follows as a task, including the approval of a session no tab shows, and alerts you once when a task starts needing you while Minga is in the background.
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   alias Minga.Config.Options
   alias Minga.Test.Call

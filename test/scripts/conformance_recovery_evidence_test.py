@@ -253,7 +253,7 @@ class RecoveryEvidenceTest(unittest.TestCase):
                     evidence.clone_cache(source, darwin_dst)
                     self.assertTrue(darwin_dst.parent.is_dir())
                     mock_run.assert_called_once_with(
-                        ["cp", "-cR", str(source), str(darwin_dst)],
+                        ["cp", "-cpR", str(source), str(darwin_dst)],
                         check=True,
                     )
 

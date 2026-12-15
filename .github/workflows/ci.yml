@@ -43,6 +43,7 @@ jobs:
       rust_proofs_aeneas_part: ${{ steps.classify.outputs.rust_proofs_aeneas_part }}
       rust_fuzz: ${{ steps.classify.outputs.rust_fuzz }}
       rust: ${{ steps.classify.outputs.rust }}
+      rust_loom: ${{ steps.classify.outputs.rust_loom }}
       rust_only: ${{ steps.classify.outputs.rust_only }}
     steps:
       - name: Skip no-op scheduled runs when main HEAD already passed CI
@@ -322,6 +323,12 @@ jobs:
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
+          # The connection under loom only covers minga-model/minga-wire and their workspace lock/toolchain inputs.
+          RUST_LOOM = [
+              ".github/workflows/ci.yml", "rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml",
+              "rust/.cargo/**", "rust/minga-model/**", "rust/minga-wire/**",
+          ]
+
           # The Rust workspace, and what its generated code and fixture tests are built from.
           RUST = [
               ".github/workflows/ci.yml", "rust/**", "docs/protocol_schema.toml", "mix/protocol_generator.ex", "mix/protocol_generator/**",
@@ -418,6 +425,7 @@ jobs:
               "rust_proofs": required(RUST_PROOFS + proof_sources()) or workspace_proof_deps_changed,
               "rust_fuzz": required(RUST_FUZZ),
               "rust": required(RUST),
+              "rust_loom": required(RUST_LOOM),
               "rust_only": changed is not None and only_rust(changed),
           }
 
@@ -499,7 +507,7 @@ jobs:
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
-      - name: Run Credo, ExDNA, and Reach architecture checks in parallel
+      - name: Run Credo, ExDNA, and Architecture checks in parallel
         run: |
           set -euo pipefail
           logs=$(mktemp -d)
@@ -507,12 +515,12 @@ jobs:
           pid_credo=$!
           mix ex_dna --max-clones 0 >"$logs/ex_dna.log" 2>&1 &
           pid_ex_dna=$!
-          mix reach.check --arch >"$logs/reach.log" 2>&1 &
-          pid_reach=$!
-          rc_credo=0; rc_ex_dna=0; rc_reach=0
+          mix reach.check --arch >"$logs/arch.log" 2>&1 &
+          pid_arch=$!
+          rc_credo=0; rc_ex_dna=0; rc_arch=0
           wait "$pid_credo" || rc_credo=$?
           wait "$pid_ex_dna" || rc_ex_dna=$?
-          wait "$pid_reach" || rc_reach=$?
+          wait "$pid_arch" || rc_arch=$?
           echo "::group::mix credo --strict"
           cat "$logs/credo.log"
           echo "::endgroup::"
@@ -520,10 +528,10 @@ jobs:
           cat "$logs/ex_dna.log"
           echo "::endgroup::"
           echo "::group::mix reach.check --arch"
-          cat "$logs/reach.log"
+          cat "$logs/arch.log"
           echo "::endgroup::"
           rm -rf "$logs"
-          test "$rc_credo" -eq 0 -a "$rc_ex_dna" -eq 0 -a "$rc_reach" -eq 0
+          test "$rc_credo" -eq 0 -a "$rc_ex_dna" -eq 0 -a "$rc_arch" -eq 0
 
   elixir-conformance:
     name: Elixir conformance and render gates
@@ -920,11 +928,18 @@ jobs:
         with:
           version-file: .tool-versions
           version-type: strict
+      - *linux-deps-platform
+      - name: Restore cached Linux native test binaries
+        id: gtk4-native-bins
+        uses: actions/cache/restore@v6
+        with:
+          path: *linux-native-bins-paths
+          key: *linux-native-bins-key
       - uses: mlugg/setup-zig@v2
+        if: steps.gtk4-native-bins.outputs.cache-hit != 'true'
         with:
           version: 0.17.1
           cache-key: elixir-native-support
-      - *linux-deps-platform
       - name: Restore compiled Linux dev dependencies
         id: linux-dev-deps
         uses: actions/cache/restore@v6
@@ -980,6 +995,7 @@ jobs:
           key: &gtk4-rust-target-key gtk4-rust-target-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: ${{ github.event_name == 'pull_request' && format('gtk4-rust-target-v1-{0}-{1}-{2}-', steps.linux-deps-platform.outputs.image, runner.arch, hashFiles('rust/rust-toolchain.toml')) || '' }}
       - run: mix native.build.support
+        if: steps.gtk4-native-bins.outputs.cache-hit != 'true'
         env:
           ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
       - run: make native.gtk
@@ -1108,7 +1124,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_only != 'true' }}
     runs-on: ubuntu-latest
-    # A warm run takes about 5 to 8 minutes; a cold PLT build adds the OTP, Elixir, and dependency PLTs. The bound turns a hang into an explicit timeout.
+    # Incremental runs finish in about 1 minute; cold start builds the dependency PLTs once. The bound turns a hang into an explicit timeout.
     timeout-minutes: 40
     env:
       MIX_ENV: dev
@@ -1120,16 +1136,22 @@ jobs:
           version-file: .tool-versions
           version-type: strict
 
-      # Separate cache from test jobs: dialyzer needs _build/dev, not _build/test.
-      # mix.exs also sets the PLT app list; an exact cache hit cannot save a repaired PLT.
-      - name: Cache deps & PLT
-        uses: actions/cache@v6
+      - *linux-deps-platform
+      # Reuse compiled dev dependencies across Dialyzer and GTK4 without caching compiled Minga beams in the deps key.
+      - name: Restore compiled Linux dev dependencies
+        id: linux-dev-deps
+        uses: actions/cache/restore@v6
+        with: *linux-dev-deps-cache
+
+      - name: Restore incremental Dialyzer cache
+        id: dialyzer-inc-plt
+        uses: actions/cache/restore@v6
         with:
-          path: |
-            deps
-            _build/dev
-          key: dialyzer-v2-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.exs', 'mix.lock') }}
-          restore-keys: dialyzer-v2-${{ runner.os }}-${{ hashFiles('.tool-versions') }}-
+          path: _build/dev/dialyzer_incremental
+          key: &dialyzer-inc-key dialyzer-inc-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock') }}-${{ github.sha }}
+          restore-keys: |
+            dialyzer-inc-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock') }}-
+            dialyzer-inc-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-
 
       # Dialyzer's analysis peaks near the 16 GB runner limit (#3869). Larger GitHub runners need an organization on a paid plan, so add swap: a peak past RAM pages instead of losing the runner.
       - name: Add swap
@@ -1147,26 +1169,42 @@ jobs:
           df -h . "$HOME"
 
       - run: mix deps.get
+      - name: Load or compile dev dependencies
+        run: mix deps.loadpaths
 
-      # Compile, PLT build, and analysis run as separate steps so a lost runner shows which phase it was in, and completed phases keep their logs. The memory guard fails a step with an explicit error before memory exhaustion starves the runner.
+      - name: Save compiled Linux dev dependencies
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.linux-dev-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with: *linux-dev-deps-cache
+
+      # Compile and incremental analysis run as separate steps so a lost runner shows which phase it was in.
       - name: Compile
         timeout-minutes: 10
         run: .github/scripts/run-with-memory-guard.sh mix compile
 
-      - name: Build or update PLT
+      - name: Run incremental Dialyzer
         timeout-minutes: 25
-        run: .github/scripts/run-with-memory-guard.sh mix dialyzer --plt
+        run: .github/scripts/run-with-memory-guard.sh mix dialyzer.incremental
         env:
           # Dialyzer sizes its worker pool from the online BEAM schedulers.
           ERL_FLAGS: "+S 2:2"
-
-      - name: Run Dialyzer
-        timeout-minutes: 15
-        run: .github/scripts/run-with-memory-guard.sh mix dialyzer
-        env:
-          ERL_FLAGS: "+S 2:2"
           # Analysis peaks near the 16 GB of RAM (#3869); the added swap absorbs the excess and the guard counts RAM plus free swap.
           MEMORY_GUARD_MIN_AVAILABLE_MB: "768"
+
+      - name: Prune stale incremental Dialyzer PLTs on main
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.dialyzer-inc-plt.outputs.cache-hit != 'true'
+        run: |
+          newest=$(ls -t _build/dev/dialyzer_incremental/*.plt 2>/dev/null | head -n 1)
+          if [ -n "$newest" ]; then
+            find _build/dev/dialyzer_incremental -maxdepth 1 -name '*.plt' ! -path "$newest" -delete
+          fi
+
+      - name: Save incremental Dialyzer cache
+        if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.dialyzer-inc-plt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: _build/dev/dialyzer_incremental
+          key: *dialyzer-inc-key
 
   # Separate jobs keep a selective rerun from masking an unfinished Linux architecture behind a single matrix result.
   release-prerequisites-linux-x64:
@@ -1475,17 +1513,17 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+      - name: Test the connection under loom
+        if: needs.changes.outputs.rust_loom == 'true'
+        env:
+          RUSTFLAGS: --cfg loom -C debug-assertions=on
+          CARGO_TARGET_DIR: target/loom
+        run: cargo test --release --lib --locked -p minga-model connection
+
       - name: Verify native run helper protocol and process cleanup
         run: |
           cargo build --locked --release -p minga-helpers --bin minga-run
           python3 ../test/zig/run_protocol_test.py target/release/minga-run
-
-      # The connection's reader, slot and writer threads under every interleaving loom explores. Its own target directory keeps the `--cfg loom` build from replacing the normal one.
-      - name: Test the connection under loom
-        env:
-          RUSTFLAGS: --cfg loom
-          CARGO_TARGET_DIR: target/loom
-        run: cargo test --locked -p minga-model connection
 
       # Only main writes these caches, so a pull request cannot change what another run restores.
       - name: Save downloaded Rust crates
@@ -1508,7 +1546,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.should_run == 'true' && needs.changes.outputs.draft_pr != 'true' && needs.changes.outputs.rust_proofs == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     permissions:
       contents: read
       # The reuse check reads the run that recorded a result.
@@ -1569,12 +1607,32 @@ jobs:
           path: &aeneas-lean-path rust/proofs/aeneas/lean/.lake/packages
           key: &aeneas-lean-key aeneas-lean-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lakefile.toml', 'rust/proofs/aeneas/lean/lake-manifest.json') }}
 
+      # Compiled project .olean artifacts so incremental Lake builds skip unchanged Lean modules.
+      - name: Restore compiled Aeneas Lean build
+        id: aeneas-build
+        if: steps.select.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: &aeneas-build-path rust/proofs/aeneas/lean/.lake/build
+          key: &aeneas-build-key aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json', 'rust/proofs/aeneas/lean/MingaProofs/**/*.lean', 'rust/proofs/aeneas/lean/MingaModelProofs/**/*.lean', 'rust/proofs/aeneas/lean/MingaParserProofs/**/*.lean', 'rust/minga-wire/src/**/*.rs', 'rust/minga-model/src/**/*.rs', 'rust/minga-parser-core/src/**/*.rs') }}
+          restore-keys: aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json') }}-
+
+      # Add swap so concurrent Lean elaborators cannot hit the 16 GB OOM killer on peak modules.
+      - name: Add swap
+        if: steps.select.outputs.run == 'true'
+        run: |
+          sudo fallocate -l 16G /mnt/aeneas.swap
+          sudo chmod 600 /mnt/aeneas.swap
+          sudo mkswap /mnt/aeneas.swap
+          sudo swapon /mnt/aeneas.swap
+
       # `all` translates minga-wire, minga-model and the trial crate; `model` translates minga-model alone, for a pull request that changes only the state crate (see `aeneas_part` in the classifier).
       - name: Translate the Rust to Lean and check the Lean proofs
         id: check
         if: steps.select.outputs.run == 'true'
         env:
           AENEAS_PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
+          LEAN_NUM_THREADS: "2"
         run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
 
       - name: Save elan toolchain
@@ -1590,6 +1648,13 @@ jobs:
         with:
           path: *aeneas-lean-path
           key: *aeneas-lean-key
+
+      - name: Save compiled Aeneas Lean build
+        if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.aeneas-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *aeneas-build-path
+          key: *aeneas-build-key
 
       - name: Record Aeneas proof result on main
         if: steps.select.outputs.run == 'true' && steps.check.outcome == 'success' && needs.changes.outputs.rust_proofs_aeneas_part != 'model' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
@@ -1653,7 +1718,9 @@ jobs:
         run: rust/proofs/check install fuzz
 
       - name: Fuzz the decoders
-        run: rust/proofs/check fuzz
+        env:
+          FUZZ_SECONDS_ARG: ${{ github.event_name == 'pull_request' && '90' || '' }}
+        run: rust/proofs/check fuzz ${FUZZ_SECONDS_ARG}
 
       - name: Upload the crashing input
         if: failure()

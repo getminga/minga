@@ -40,6 +40,14 @@ runs:
         key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('macos/project.yml', 'macos/Packages/MingaProtocol/Package.swift', 'macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
         restore-keys: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-
 
+    - name: Restore built MingaProtocol package
+      id: swift-protocol-build
+      uses: actions/cache/restore@v6
+      with:
+        path: macos/Packages/MingaProtocol/.build
+        key: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-${{ hashFiles('macos/Packages/MingaProtocol/**', 'docs/protocol_schema.toml') }}
+        restore-keys: swift-protocol-build-v1-${{ runner.arch }}-${{ inputs.xcode-build }}-
+
     - name: Configure compiler cache for correctness builds
       shell: bash
       run: |
@@ -64,12 +72,31 @@ runs:
       shell: bash
       run: scripts/check_macos_release_optimization
 
+    - name: Restore BEAM test build cache
+      id: beam-test-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          deps
+          _build/test
+        key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
+        restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
+
     - name: Build BEAM for native helper tests
       id: native-helper-beam
       shell: bash
       run: |
         TIMEFORMAT='[timing] Native helper BEAM build: %3Rs'
         time env MIX_ENV=test mix compile || exit $?
+
+    - name: Save BEAM test build cache
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          deps
+          _build/test
+        key: ${{ steps.beam-test-cache.outputs.cache-primary-key }}
 
     - name: Restore built Rust helpers
       id: rust-helpers
@@ -136,6 +163,13 @@ runs:
       with:
         path: macos/DerivedData/SourcePackages
         key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}
+
+    - name: Save built MingaProtocol package
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.swift-protocol-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: macos/Packages/MingaProtocol/.build
+        key: ${{ steps.swift-protocol-build.outputs.cache-primary-key }}
 
     # Run after native units, which also use the worker's general pasteboard.
     - name: Test native system clipboard exact text

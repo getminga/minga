@@ -1,0 +1,12 @@
+module
+public import MingaProofs.WireHandBase
+@[expose] public section
+open Aeneas Aeneas.Std Result MingaProofs
+
+set_option linter.unusedTactic false
+
+namespace minga_wire
+
+prove_total minga_wire.hand except skip rich_lines agent_conversation gui_agent_transcript gui_subagent_peek_transcript gui_resident_semantics gui_extension_panel gui_file_tree gui_which_key gui_minibuffer gui_empty_state gui_signature_help gui_config_state gui_hover_popup gui_float_popup gui_agent_chat gui_observatory gui_status_bar window_rows gui_window_content gui_window_rows_delta gui_window_viewport_delta
+
+end minga_wire
