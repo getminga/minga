@@ -1558,12 +1558,22 @@ jobs:
           key: &aeneas-build-key aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json', 'rust/proofs/aeneas/lean/MingaProofs/**/*.lean', 'rust/proofs/aeneas/lean/MingaModelProofs/**/*.lean', 'rust/minga-wire/src/**/*.rs', 'rust/minga-model/src/**/*.rs') }}
           restore-keys: aeneas-build-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ hashFiles('rust/proofs/tools.env', 'rust/proofs/aeneas/lean/lean-toolchain', 'rust/proofs/aeneas/lean/lake-manifest.json') }}-
 
+      # Add swap so concurrent Lean elaborators cannot hit the 16 GB OOM killer on peak modules.
+      - name: Add swap
+        if: steps.select.outputs.run == 'true'
+        run: |
+          sudo fallocate -l 16G /mnt/aeneas.swap
+          sudo chmod 600 /mnt/aeneas.swap
+          sudo mkswap /mnt/aeneas.swap
+          sudo swapon /mnt/aeneas.swap
+
       # `all` translates minga-wire, minga-model and the trial crate; `model` translates minga-model alone, for a pull request that changes only the state crate (see `aeneas_part` in the classifier).
       - name: Translate the Rust to Lean and check the Lean proofs
         id: check
         if: steps.select.outputs.run == 'true'
         env:
           AENEAS_PART: ${{ needs.changes.outputs.rust_proofs_aeneas_part }}
+          LEAN_NUM_THREADS: "2"
         run: rust/proofs/check aeneas "${AENEAS_PART:-all}"
 
       - name: Save elan toolchain
