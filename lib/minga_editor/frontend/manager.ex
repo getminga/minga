@@ -17,7 +17,7 @@ defmodule MingaEditor.Frontend.Manager do
 
   In spawn mode the manager owns the renderer process. When the manager stops, including during `System.stop/1`, it sends `renderer_shutdown` and waits, bounded by `:renderer_exit_timeout_ms`, for the renderer to restore the terminal and exit. The VM therefore never exits while the renderer is still leaving the alternate screen. If the renderer does not exit in time, the manager closes the Port; the renderer also restores the terminal on stdin EOF.
 
-  Output admission always uses `Port.command/3` with `:nosuspend`. An unwritable transport is back-pressure: the macOS frontend hands one packet at a time to its main thread and stops reading while that thread is busy, so a full pipe means the frontend is behind, not gone. The manager retains one current frame, one latest coalesced replacement, the latest control batch per resource, and up to 16 file location actions in order, and retries. A presentation operation is never retained: its caller reports an unwritable write to the IPC client as a failed operation, so it is written now or not at all. A frame-only interval longer than `:output_failure_ms` (50 ms) drops the retained frames and requests correlated keyframe recovery. Retained controls carry effects a later frame does not repeat, so they keep waiting, with frames coalescing behind them, and only an interval longer than `:output_unresponsive_ms` (10 s) ends the transport. A pipe that is actually closed reaches the manager as `:exit_status`, `:eof`, or a Port exit, not as an unwritable write. Synchronous admission calls keep frame binaries out of the manager mailbox while leaving the process free to receive frontend input between attempts.
+  Output admission always uses `Port.command/3` with `:nosuspend`. An unwritable transport is back-pressure: the macOS frontend hands one packet at a time to its main thread and stops reading while that thread is busy, so a full pipe means the frontend is behind, not gone. The manager retains one current frame, one latest coalesced replacement, the latest control batch per resource, and up to 16 file location actions and 16 drop results in order. A presentation operation is never retained: its caller reports an unwritable write to the IPC client as a failed operation, so it is written now or not at all. A frame-only interval that reaches `:output_failure_ms` (50 ms) drops the retained frames and requests correlated keyframe recovery. Retained controls carry effects a later frame does not repeat, so they keep waiting without a deadline, with frames coalescing behind them. A pipe that is actually closed reaches the manager as `:exit_status`, `:eof`, or a Port exit, not as an unwritable write. Synchronous admission calls keep frame binaries out of the manager mailbox while leaving the process free to receive frontend input between attempts.
 
   Subscribers register via `subscribe/1` and receive messages as:
 
@@ -50,12 +50,6 @@ defmodule MingaEditor.Frontend.Manager do
   @typedoc "One recovery reservation: fresh generation and next usable wire sequence."
   @type recovery_context :: OutputPressure.recovery_context()
 
-  @transport_failure_reason :frontend_output_transport_failure
-
-  # How long retained control messages may stay unwritable before the frontend counts as unresponsive. A busy main
-  # thread on a loaded machine stalls reading for tens or hundreds of milliseconds; this is far beyond any such hitch.
-  @output_unresponsive_ms 10_000
-
   # Bounded wait for a spawned renderer to restore the terminal and exit. It stays
   # below the default worker shutdown timeout (5 s) so the supervisor never kills
   # the manager while it waits.
@@ -72,7 +66,6 @@ defmodule MingaEditor.Frontend.Manager do
           | {:command_observer, ([binary()] -> term())}
           | {:output_retry_ms, pos_integer()}
           | {:output_failure_ms, non_neg_integer()}
-          | {:output_unresponsive_ms, non_neg_integer()}
           | {:tty_path, String.t() | nil}
           | {:renderer_env, (-> [{charlist(), charlist()}])}
           | {:renderer_exit_timeout_ms, non_neg_integer()}
@@ -197,7 +190,6 @@ defmodule MingaEditor.Frontend.Manager do
       command_observer: Keyword.get(opts, :command_observer),
       output_retry_ms: Keyword.get(opts, :output_retry_ms, 2),
       output_failure_ms: Keyword.get(opts, :output_failure_ms, 50),
-      output_unresponsive_ms: Keyword.get(opts, :output_unresponsive_ms, @output_unresponsive_ms),
       renderer_exit_timeout_ms:
         Keyword.get(opts, :renderer_exit_timeout_ms, @renderer_exit_timeout_ms),
       renderer_env: Keyword.get(opts, :renderer_env, &TerminalOverrides.launch_env/0)
@@ -215,8 +207,7 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   @impl true
-  @spec handle_call(term(), GenServer.from(), state()) ::
-          {:reply, term(), state()} | {:stop, term(), term(), state()}
+  @spec handle_call(term(), GenServer.from(), state()) :: {:reply, term(), state()}
   def handle_call({:subscribe, pid}, _from, state) do
     Process.monitor(pid)
     subscribers = [pid | state.subscribers] |> Enum.uniq()
@@ -268,9 +259,8 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   def handle_call({:send_commands, commands}, _from, state) do
-    state
-    |> OutputHandler.admit_commands(commands)
-    |> consume_output_call()
+    {admission, state} = OutputHandler.admit_commands(state, commands)
+    {:reply, admission, state}
   end
 
   def handle_call({:send_lifecycle_command, command}, _from, state) do
@@ -282,9 +272,8 @@ defmodule MingaEditor.Frontend.Manager do
     Telemetry.hop_latency(:send_commands, sent_at)
     if state.command_observer, do: state.command_observer.(commands)
 
-    state
-    |> OutputHandler.admit_commands(commands)
-    |> consume_output_call()
+    {admission, state} = OutputHandler.admit_commands(state, commands)
+    {:reply, admission, state}
   end
 
   @impl true
@@ -344,9 +333,7 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   def handle_info({:retry_frontend_output, token}, state) do
-    state
-    |> OutputHandler.retry(token)
-    |> consume_output_info()
+    {:noreply, OutputHandler.retry(state, token)}
   end
 
   def handle_info({port, {:exit_status, 0}}, %{port: port} = state) do
@@ -534,7 +521,7 @@ defmodule MingaEditor.Frontend.Manager do
           {pos_integer(), pos_integer(), Protocol.text_inset()},
           MingaEditor.Frontend.Capabilities.t(),
           non_neg_integer()
-        ) :: {:noreply, state()} | {:stop, :frontend_output_transport_failure, state()}
+        ) :: {:noreply, state()}
   defp handle_ready(state, {width, height, text_inset}, caps, protocol_version) do
     expected = Minga.Protocol.Opcodes.protocol_version()
 
@@ -577,7 +564,7 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   @spec reject_protocol_mismatch(state(), non_neg_integer(), non_neg_integer()) ::
-          {:noreply, state()} | {:stop, :frontend_output_transport_failure, state()}
+          {:noreply, state()}
   defp reject_protocol_mismatch(state, expected, actual) do
     message =
       "Protocol version mismatch: this frontend speaks protocol v#{actual} but the editor " <>
@@ -588,8 +575,7 @@ defmodule MingaEditor.Frontend.Manager do
     reject_protocol_mismatch_output(state, Protocol.encode_protocol_error(message))
   end
 
-  @spec reject_protocol_mismatch_output(state(), binary()) ::
-          {:noreply, state()} | {:stop, :frontend_output_transport_failure, state()}
+  @spec reject_protocol_mismatch_output(state(), binary()) :: {:noreply, state()}
   defp reject_protocol_mismatch_output(%{port: nil} = state, _command),
     do: {:noreply, %{state | ready: false}}
 
@@ -597,58 +583,8 @@ defmodule MingaEditor.Frontend.Manager do
     output_pressure = OutputPressure.revoke_frames(state.output_pressure)
     state = %{state | ready: false, output_pressure: output_pressure}
 
-    case OutputHandler.write_control(state, command) do
-      {:continue, _admission, state} -> {:noreply, state}
-      {:transport_failure, state} -> terminate_transport_info(state)
-    end
-  end
-
-  @spec consume_output_call(OutputHandler.output_result()) ::
-          {:reply, frame_admission(), state()} | {:stop, term(), admission(), state()}
-  defp consume_output_call({:continue, admission, state}), do: {:reply, admission, state}
-
-  defp consume_output_call({:transport_failure, state}),
-    do: terminate_transport_call(state)
-
-  @spec consume_output_info(OutputHandler.retry_result()) ::
-          {:noreply, state()} | {:stop, term(), state()}
-  defp consume_output_info({:continue, state}), do: {:noreply, state}
-  defp consume_output_info({:transport_failure, state}), do: terminate_transport_info(state)
-
-  @spec terminate_transport_call(state()) ::
-          {:reply, admission(), state()} | {:stop, term(), admission(), state()}
-  defp terminate_transport_call(%{port_mode: :spawn} = state) do
-    state = report_transport_failure(state)
-    {:stop, @transport_failure_reason, :unwritable, state}
-  end
-
-  defp terminate_transport_call(%{port_mode: :connected} = state) do
-    state = report_transport_failure(state)
-    maybe_stop_system(1)
-    {:reply, :unwritable, state}
-  end
-
-  @spec terminate_transport_info(state()) :: {:noreply, state()} | {:stop, term(), state()}
-  defp terminate_transport_info(%{port_mode: :spawn} = state) do
-    state = report_transport_failure(state)
-    {:stop, @transport_failure_reason, state}
-  end
-
-  defp terminate_transport_info(%{port_mode: :connected} = state) do
-    state = report_transport_failure(state)
-    maybe_stop_system(1)
+    {_admission, state} = OutputHandler.write_control(state, command)
     {:noreply, state}
-  end
-
-  @spec report_transport_failure(state()) :: state()
-  defp report_transport_failure(state) do
-    Minga.Log.error(
-      :port,
-      "Frontend output transport remained unwritable with retained control messages " <>
-        "for #{state.output_unresponsive_ms} ms; treating the frontend as unresponsive"
-    )
-
-    OutputHandler.disconnect(state)
   end
 
   @spec broadcast([pid()], term()) :: :ok
