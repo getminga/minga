@@ -345,6 +345,18 @@ defmodule MingaAgent.Config do
     {overrides, :agent_thinking_level |> get(nil) |> thinking_level_value()}
   end
 
+  @doc "The per-model thinking levels and the default level of a specific options server, for the model list."
+  @spec remembered_thinking_levels(Minga.Config.Options.server()) ::
+          {%{String.t() => String.t()}, String.t() | nil}
+  def remembered_thinking_levels(Minga.Config.Options), do: remembered_thinking_levels()
+
+  def remembered_thinking_levels(options_server) do
+    overrides =
+      options_server |> get(:agent_thinking_level_model_overrides, nil) |> level_overrides()
+
+    {overrides, options_server |> get(:agent_thinking_level, nil) |> thinking_level_value()}
+  end
+
   @spec level_overrides(term()) :: %{String.t() => String.t()}
   defp level_overrides(%{} = overrides) do
     for {key, level} <- overrides,

@@ -586,6 +586,26 @@ defmodule MingaEditor.Agent.SlashCommandTest do
       assert SlashCommand.remembered_levels(state).in_use == "xhigh"
     end
 
+    test "remembered_levels reads default and overrides from state.interaction.options_server" do
+      events = Module.concat(__MODULE__, "RememberedEvents#{System.unique_integer([:positive])}")
+      start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+      {:ok, "high"} = Minga.Config.Options.set(options, :agent_thinking_level, "high")
+
+      {:ok, _} =
+        Minga.Config.Options.set(options, :agent_thinking_level_model_overrides, %{
+          "openai/gpt-4o" => "low"
+        })
+
+      state = mock_state()
+      state = %{state | interaction: %{state.interaction | options_server: options}}
+
+      assert %{
+               default: "high",
+               overrides: %{"openai/gpt-4o" => "low"}
+             } = SlashCommand.remembered_levels(state)
+    end
+
     test "renders every exact route when many are available", %{tmp_dir: dir} do
       candidates =
         Enum.map(1..25, fn index ->

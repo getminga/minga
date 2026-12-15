@@ -1118,7 +1118,7 @@ defmodule Minga.Test.Storyboard.Session do
 
   @spec set_storyboard_native_model!(EditorCase.editor_ctx(), pid()) :: :ok
   defp set_storyboard_native_model!(ctx, session) do
-    :ok = MingaAgent.Session.set_model(session, "anthropic:claude-sonnet-4-5")
+    :ok = MingaAgent.Session.set_model(session, "anthropic:claude-sonnet-4-5", Call.timeout())
     :ok = MingaAgent.Session.set_thinking_level(session, "low")
 
     EditorCase.wait_until(
@@ -3251,8 +3251,6 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   @spec start_options(keyword()) :: {keyword(), [term()]}
-  defp start_options([]), do: {[], []}
-
   defp start_options(values) do
     # A scenario's edits must still be unsaved when it is captured. The default one-second autosave would save them
     # on a slow machine before the capture, so the tab drops its [+] and themes draw different grids.

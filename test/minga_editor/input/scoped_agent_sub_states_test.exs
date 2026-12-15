@@ -797,6 +797,12 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
       :ok = EffectScheduler.attach(scheduler, self())
 
+      events =
+        Module.concat(__MODULE__, "RefreshLevelEvents#{System.unique_integer([:positive])}")
+
+      start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+
       state =
         base_state(keymap_scope: :agent, input_focused: true)
         |> mount_conversation(session)
@@ -805,7 +811,8 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       state = %{
         state
         | effect_scheduler: scheduler,
-          frontend: %{state.frontend | rendering: :disabled}
+          frontend: %{state.frontend | rendering: :disabled},
+          interaction: MingaEditor.State.Interaction.new(options_server: options)
       }
 
       Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 7})
@@ -933,6 +940,12 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
       :ok = EffectScheduler.attach(scheduler, self())
 
+      events =
+        Module.concat(__MODULE__, "RefreshLevelEvents#{System.unique_integer([:positive])}")
+
+      start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+
       state =
         base_state(keymap_scope: :agent, input_focused: true)
         |> mount_conversation(session)
@@ -941,7 +954,8 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       state = %{
         state
         | effect_scheduler: scheduler,
-          frontend: %{state.frontend | rendering: :disabled}
+          frontend: %{state.frontend | rendering: :disabled},
+          interaction: MingaEditor.State.Interaction.new(options_server: options)
       }
 
       Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 7})
@@ -1316,6 +1330,12 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
       :ok = EffectScheduler.attach(scheduler, self())
 
+      events =
+        Module.concat(__MODULE__, "RefreshLevelEvents#{System.unique_integer([:positive])}")
+
+      start_supervised!({Registry, keys: :duplicate, name: events}, id: events)
+      options = start_supervised!({Minga.Config.Options, name: nil, events_registry: events})
+
       state =
         base_state(keymap_scope: :agent, input_focused: true)
         |> mount_conversation(session)
@@ -1324,7 +1344,8 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
       state = %{
         state
         | effect_scheduler: scheduler,
-          frontend: %{state.frontend | rendering: :disabled}
+          frontend: %{state.frontend | rendering: :disabled},
+          interaction: MingaEditor.State.Interaction.new(options_server: options)
       }
 
       Minga.Buffer.move_to(state.workspace.agent_ui.panel.prompt_buffer, {0, 7})

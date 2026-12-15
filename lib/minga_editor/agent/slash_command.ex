@@ -361,9 +361,20 @@ defmodule MingaEditor.Agent.SlashCommand do
   @doc "Reads remembered thinking-level overrides and the current conversation's level."
   @spec remembered_levels(state() | nil) :: ModelChoices.remembered()
   def remembered_levels(state) do
-    {overrides, default} = MingaAgent.Config.remembered_thinking_levels()
+    {overrides, default} = remembered_thinking_levels(state)
     %{overrides: overrides, default: default, in_use: level_in_use(state)}
   end
+
+  @spec remembered_thinking_levels(state() | nil) ::
+          {%{String.t() => String.t()}, String.t() | nil}
+  defp remembered_thinking_levels(%{interaction: %{options_server: nil}}),
+    do: MingaAgent.Config.remembered_thinking_levels()
+
+  defp remembered_thinking_levels(%{interaction: %{options_server: options_server}}),
+    do: MingaAgent.Config.remembered_thinking_levels(options_server)
+
+  defp remembered_thinking_levels(_state),
+    do: MingaAgent.Config.remembered_thinking_levels()
 
   @doc "Returns the active extension provider and sub-model identity for completion tagging."
   @spec active_provider(state() | nil) :: active_provider()
