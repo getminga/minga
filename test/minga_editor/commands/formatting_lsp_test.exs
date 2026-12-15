@@ -23,7 +23,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     new_state = Formatting.format_buffer(state)
 
     assert_receive {:format_request, ref, caller}
-    assert caller == self()
+    assert is_pid(caller)
     assert {:ok, operation} = LSPState.fetch_format(new_state.lsp, ref)
     assert operation.buffer == buffer
     assert operation.identity == Minga.Buffer.file_sync_revision(buffer)
@@ -61,13 +61,12 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     buffer = state.workspace.buffers.active
     client = fake_client(self())
     register_client(buffer, client)
-    version = Minga.Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
-    caller = self()
+    continuation = {:save_after_format, buffer, Minga.Buffer.file_sync_revision(buffer), :save}
 
     assert {:pending, new_state} = Formatting.format_for_save(state, buffer, continuation)
 
-    assert_receive {:format_request, ref, ^caller}
+    assert_receive {:format_request, ref, worker}
+    assert is_pid(worker)
     assert {:ok, operation} = LSPState.fetch_format(new_state.lsp, ref)
     assert operation.continuation == continuation
   end
@@ -75,10 +74,11 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
   test "format_for_save rejects stale save continuation before sending an LSP request" do
     state = base_state("hello\n")
     buffer = state.workspace.buffers.active
-    client = fake_client(self(), fn -> Minga.Buffer.insert_text(buffer, "new ") end)
+    client = fake_client(self())
     register_client(buffer, client)
     version = Minga.Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Minga.Buffer.file_sync_revision(buffer), :save}
+    :ok = Minga.Buffer.insert_text(buffer, "new ")
 
     assert {:rejected, state} = Formatting.format_for_save(state, buffer, continuation)
     refute_received {:format_request, _, _}
@@ -98,7 +98,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     client = fake_client(self())
     register_client(buffer, client)
     :ok = BufferProcess.insert_text(buffer, "new ")
-    continuation = {:save_after_format, buffer, BufferProcess.version(buffer), :save}
+    continuation = {:save_after_format, buffer, BufferProcess.file_sync_revision(buffer), :save}
 
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
     assert_receive {:format_request, ref, _caller}
@@ -134,7 +134,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
 
       :ok = BufferProcess.insert_text(buffer, "new ")
       version = BufferProcess.version(buffer)
-      continuation = {:save_after_format, buffer, version, :save}
+      continuation = {:save_after_format, buffer, BufferProcess.file_sync_revision(buffer), :save}
       assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
       assert_receive {:format_request, ref, _caller}
 
@@ -168,7 +168,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     assert :ok = BufferProcess.move_to(buffer, {0, 3})
     requested_version = BufferProcess.version(buffer)
     assert requested_version == 0
-    continuation = {:save_after_format, buffer, requested_version, :save}
+    continuation = {:save_after_format, buffer, BufferProcess.file_sync_revision(buffer), :save}
 
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
     assert_receive {:format_request, version_zero_ref, _caller}
@@ -203,7 +203,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
              "Save skipped: buffer changed during formatting"
 
     repeated_reload_continuation =
-      {:save_after_format, buffer, first_reload_version, :save}
+      {:save_after_format, buffer, BufferProcess.file_sync_revision(buffer), :save}
 
     assert {:pending, state} =
              Formatting.format_for_save(state, buffer, repeated_reload_continuation)
@@ -231,8 +231,8 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
              "Save skipped: buffer changed during formatting"
 
-    current_version = BufferProcess.version(buffer)
-    current_continuation = {:save_after_format, buffer, current_version, :save}
+    current_snapshot = BufferProcess.file_sync_revision(buffer)
+    current_continuation = {:save_after_format, buffer, current_snapshot, :save}
     assert {:pending, state} = Formatting.format_for_save(state, buffer, current_continuation)
     assert_receive {:format_request, current_ref, _caller}
 
@@ -262,13 +262,40 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     refute BufferProcess.dirty?(buffer)
   end
 
+  test "an unchanged LSP format-on-save reply rejects edit+undo that aliases Buffer.version" do
+    state = base_state("hello\n")
+    buffer = state.workspace.buffers.active
+    path = BufferProcess.file_path(buffer)
+    client = fake_client(self())
+    register_client(buffer, client)
+    :ok = BufferProcess.insert_text(buffer, "keep ")
+    :ok = BufferProcess.break_undo_coalescing(buffer)
+    {_, version, seq0} = snapshot = BufferProcess.file_sync_revision(buffer)
+    continuation = {:save_after_format, buffer, snapshot, :save}
+
+    assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
+    assert_receive {:format_request, ref, _caller}
+
+    :ok = BufferProcess.insert_text(buffer, "temp ")
+    :ok = BufferProcess.undo(buffer)
+    assert {^version, seq_after} = BufferProcess.sync_revision(buffer)
+    assert seq_after > seq0
+
+    {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, []}})
+
+    assert File.read!(path) == "hello\n"
+    assert BufferProcess.dirty?(buffer)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) ==
+             "Save skipped: buffer changed during formatting"
+  end
+
   test "format save timeout rejects an edit after save intent capture" do
     state = base_state("hello\n")
     buffer = state.workspace.buffers.active
     client = fake_client(self())
     register_client(buffer, client)
-    version = Minga.Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Minga.Buffer.file_sync_revision(buffer), :save}
 
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
     assert_receive {:format_request, ref, _caller}
@@ -288,8 +315,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     buffer = state.workspace.buffers.active
     client = fake_client(self())
     register_client(buffer, client)
-    version = Minga.Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Minga.Buffer.file_sync_revision(buffer), :save}
 
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
     assert_receive {:format_request, first_ref, _caller}
@@ -312,8 +338,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     buffer = state.workspace.buffers.active
     client = fake_client(self())
     register_client(buffer, client)
-    version = Minga.Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
+    continuation = {:save_after_format, buffer, Minga.Buffer.file_sync_revision(buffer), :save}
 
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
     assert_receive {:format_request, ref, _caller}
@@ -334,12 +359,10 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
     buffer = state.workspace.buffers.active
     client = fake_client(self())
     register_client(buffer, client)
-    version = Minga.Buffer.version(buffer)
-    continuation = {:save_after_format, buffer, version, :save}
-    caller = self()
-
+    continuation = {:save_after_format, buffer, Minga.Buffer.file_sync_revision(buffer), :save}
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
-    assert_receive {:format_request, ref, ^caller}
+    assert_receive {:format_request, ref, worker}
+    assert is_pid(worker)
 
     edits = [
       %{
@@ -360,19 +383,23 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
   test "client exit between capability lookup and request admission does not crash the Editor transition" do
     state = base_state()
     buffer = state.workspace.buffers.active
+    parent = self()
 
     client =
       start_supervised!(
         {Task,
          fn ->
-           receive do
-             {:"$gen_call", from, :capabilities} ->
-               GenServer.reply(from, %{"documentFormattingProvider" => true})
-           end
+           Minga.LSP.Client.Metadata.publish(%{"documentFormattingProvider" => true}, :utf16)
+           send(parent, {:exiting_client_ready, self()})
+           receive do: (:exit_now -> :ok)
          end},
         id: {:exiting_client, make_ref()}
       )
 
+    assert_receive {:exiting_client_ready, ^client}
+    ref = Process.monitor(client)
+    send(client, :exit_now)
+    assert_receive {:DOWN, ^ref, :process, ^client, :normal}
     register_client(buffer, client)
 
     new_state = Formatting.format_buffer(state)
@@ -427,10 +454,19 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
   end
 
   defp fake_client(parent, on_capabilities \\ fn -> :ok end) do
-    start_supervised!(
-      {Task, fn -> fake_client_loop(parent, on_capabilities) end},
-      id: {:fake_client, make_ref()}
-    )
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{"documentFormattingProvider" => true}, :utf16)
+           send(parent, {:fake_format_client_ready, self()})
+           fake_client_loop(parent, on_capabilities)
+         end},
+        id: {:fake_client, make_ref()}
+      )
+
+    assert_receive {:fake_format_client_ready, ^client}
+    client
   end
 
   defp fake_client_loop(parent, on_capabilities) do
@@ -450,6 +486,12 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
 
       {:"$gen_cast", {:cancel_request, ref}} ->
         send(parent, {:cancel_request, ref})
+        fake_client_loop(parent, on_capabilities)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, "textDocument/formatting", _params,
+        caller, ref}} ->
+        send(parent, {:format_request, ref, caller})
         fake_client_loop(parent, on_capabilities)
 
       {:"$gen_call", from,

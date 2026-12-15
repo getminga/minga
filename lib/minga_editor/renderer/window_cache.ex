@@ -72,7 +72,7 @@ defmodule MingaEditor.Renderer.WindowCache do
           last_line_count: integer(),
           last_cursor_line: integer(),
           last_buf_version: integer(),
-          fetch_version: non_neg_integer() | nil,
+          fetch_revision: {non_neg_integer(), non_neg_integer()} | nil,
           review_lease: RendererConsume.review_lease() | nil,
           pending_review_damage: RendererConsume.review_damage() | nil,
           gutter_authorship: Minga.RenderModel.Window.Gutter.Authorship.t() | nil,
@@ -114,7 +114,7 @@ defmodule MingaEditor.Renderer.WindowCache do
             last_line_count: -1,
             last_cursor_line: -1,
             last_buf_version: -1,
-            fetch_version: nil,
+            fetch_revision: nil,
             review_lease: nil,
             pending_review_damage: nil,
             gutter_authorship: nil,
@@ -195,13 +195,14 @@ defmodule MingaEditor.Renderer.WindowCache do
   @spec mark_fully_dirty(t()) :: t()
   def mark_fully_dirty(%__MODULE__{} = cache), do: %{cache | fully_dirty?: true}
 
-  @doc "Pins bounded line fetches to the version atomically consumed by the renderer."
-  @spec with_fetch_version(t(), non_neg_integer() | nil) :: t()
-  def with_fetch_version(%__MODULE__{} = cache, version), do: %{cache | fetch_version: version}
+  @doc "Pins bounded line fetches to `{version, sequence}` atomically consumed by the renderer."
+  @spec with_fetch_revision(t(), {non_neg_integer(), non_neg_integer()} | nil) :: t()
+  def with_fetch_revision(%__MODULE__{} = cache, revision),
+    do: %{cache | fetch_revision: revision}
 
-  @doc "Returns the renderer-consumed version required by bounded fetches."
-  @spec fetch_version(t()) :: non_neg_integer() | nil
-  def fetch_version(%__MODULE__{fetch_version: version}), do: version
+  @doc "Returns the renderer-consumed `{version, sequence}` required by bounded fetches."
+  @spec fetch_revision(t()) :: {non_neg_integer(), non_neg_integer()} | nil
+  def fetch_revision(%__MODULE__{fetch_revision: revision}), do: revision
 
   @doc """
   Checks current frame parameters against last-frame tracking fields

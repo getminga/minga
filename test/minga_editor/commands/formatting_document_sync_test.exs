@@ -108,7 +108,7 @@ defmodule MingaEditor.Commands.FormattingDocumentSyncTest do
       start_supervised!({Buffer, content: "other pane", events_registry: events}, id: :other)
 
     :ok = Buffer.insert_text(buffer, "new ")
-    continuation = {:save_after_format, buffer, Buffer.version(buffer), :save}
+    continuation = {:save_after_format, buffer, Buffer.file_sync_revision(buffer), :save}
 
     assert {:pending, state} =
              Formatting.format_for_save(editor_state(buffer, other), buffer, continuation)

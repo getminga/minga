@@ -319,15 +319,19 @@ defmodule MingaEditor.RenderPipeline.Input do
     chrome_fingerprint(input, fingerprint_data)
   end
 
-  @spec chrome_fingerprint(t(), {{non_neg_integer(), non_neg_integer()}, non_neg_integer()}) ::
+  @spec chrome_fingerprint(
+          t(),
+          {{non_neg_integer(), non_neg_integer()},
+           {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
+        ) ::
           integer()
-  def chrome_fingerprint(%__MODULE__{} = input, {buf_cursor, buf_version}) do
+  def chrome_fingerprint(%__MODULE__{} = input, {buf_cursor, buf_revision}) do
     frame = input.intent.frame
 
     :erlang.phash2({
       input.workspace.buffers.active,
       buf_cursor,
-      buf_version,
+      buf_revision,
       frame.theme,
       status_bar_fingerprint(input),
       input.workspace.editing.mode,
@@ -349,13 +353,14 @@ defmodule MingaEditor.RenderPipeline.Input do
   end
 
   @spec buffer_fingerprint_data(pid() | nil) ::
-          {{non_neg_integer(), non_neg_integer()}, non_neg_integer()}
-  defp buffer_fingerprint_data(nil), do: {{0, 0}, 0}
+          {{non_neg_integer(), non_neg_integer()},
+           {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
+  defp buffer_fingerprint_data(nil), do: {{0, 0}, {0, 0}}
 
   defp buffer_fingerprint_data(buf) when is_pid(buf) do
-    {Minga.Buffer.cursor(buf), Minga.Buffer.version(buf)}
+    {Minga.Buffer.cursor(buf), Minga.Buffer.sync_revision(buf)}
   catch
-    :exit, _ -> {{0, 0}, 0}
+    :exit, _ -> {{0, 0}, {0, 0}}
   end
 
   @spec sync_active_window_cursor(t()) :: t()

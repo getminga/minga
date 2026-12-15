@@ -96,7 +96,7 @@ defmodule MingaEditor.Agent.PromptInput do
          %MingaEditor.Window{content: {:agent_chat, _conversation_id}} <-
            Windows.active_struct(state.workspace.windows),
          reader when reader != nil <- state.render.text_interaction_reader,
-         {:ok, {^buffer, _version, owner}} <-
+         {:ok, {^buffer, _revision, owner}} <-
            Reader.prompt_source(reader, 65_534, generation),
          ^owner <- current_owner(state) do
       Workflow.install_agent_ui(state, PromptBuffer.insert_char(ui, text))
@@ -109,23 +109,24 @@ defmodule MingaEditor.Agent.PromptInput do
           state()
   defp with_displayed_draft(state, generation, offer, dispatch) do
     with reader when reader != nil <- state.render.text_interaction_reader,
-         {:ok, {buffer, version, owner}} <-
+         {:ok, {buffer, {version, seq}, owner}} when is_integer(seq) <-
            Reader.prompt_source(reader, 65_534, generation),
          ^buffer <- state.workspace.agent_ui.panel.prompt_buffer,
          ^owner <- current_owner(state),
          %{content: {:agent_chat, _conversation_id}} <-
            Windows.active_struct(state.workspace.windows),
          ^offer <- DraftSave.attachment_offer(state.workspace.agent_ui.draft_save),
-         {:ok, ^version} <- prompt_version(buffer) do
+         {:ok, {^version, ^seq}} <- prompt_revision(buffer) do
       dispatch.(state)
     else
       _stale -> stale_submission(state)
     end
   end
 
-  @spec prompt_version(pid()) :: {:ok, non_neg_integer()} | :unavailable
-  defp prompt_version(buffer) do
-    {:ok, Buffer.version(buffer)}
+  @spec prompt_revision(pid()) ::
+          {:ok, {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}} | :unavailable
+  defp prompt_revision(buffer) do
+    {:ok, Buffer.sync_revision(buffer)}
   catch
     :exit, _reason -> :unavailable
   end
@@ -260,12 +261,13 @@ defmodule MingaEditor.Agent.PromptInput do
       })
       |> MingaEditor.Mouse.TextEvent.new()
 
-    with {:ok, %Text{} = target} <- Reader.resolve(reader, event),
+    with {:ok, %Text{source_sequence: seq} = target} when is_integer(seq) <-
+           Reader.resolve(reader, event),
          {:ok, target} <- current_target(state, target),
          {:ok, resolved} <-
-           Buffer.resolve_position_if_version(
+           Buffer.resolve_position_if_revision(
              target.buffer,
-             target.source_version,
+             {target.source_version, seq},
              Text.position(target)
            ) do
       {:ok, target.buffer, resolved}
@@ -296,7 +298,7 @@ defmodule MingaEditor.Agent.PromptInput do
     %Panel{prompt_buffer: buffer} = panel = state.workspace.agent_ui.panel
 
     with reader when reader != nil <- state.render.text_interaction_reader,
-         {:ok, {^buffer, _version}} <- source_for_action(reader, generation, action),
+         {:ok, {^buffer, _version, _sequence}} <- source_for_action(reader, generation, action),
          {:ok, id} <- agent_window(state) do
       {:ok, panel, id}
     else
@@ -307,7 +309,8 @@ defmodule MingaEditor.Agent.PromptInput do
   defp admit(_state, _window_id, _generation, _action), do: {:error, :target_mismatch}
 
   @spec source_for_action(Reader.t(), pos_integer(), :fit | :scroll | :focus) ::
-          {:ok, {pid(), non_neg_integer()}} | {:error, atom()}
+          {:ok, {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil}}
+          | {:error, atom()}
   defp source_for_action(reader, generation, :fit),
     do: Reader.retained_source(reader, 65_534, generation)
 

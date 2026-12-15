@@ -56,11 +56,12 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     :scroll,
     :oracle
   ]
-  defstruct @enforce_keys
+  defstruct [:sequence | @enforce_keys]
 
   @type t :: %__MODULE__{
           buffer: pid(),
           version: non_neg_integer(),
+          sequence: Minga.Buffer.ChangeLog.sequence() | nil,
           lines: [String.t()],
           cursor: position(),
           columns: pos_integer(),
@@ -135,6 +136,7 @@ defmodule MingaEditor.Agent.View.PromptProjection do
     projection = %__MODULE__{
       buffer: panel.prompt_buffer,
       version: snapshot.version,
+      sequence: snapshot.change_sequence,
       lines: snapshot.lines,
       cursor: snapshot.cursor,
       columns: columns,

@@ -136,7 +136,8 @@ defmodule MingaEditor.Agent.View.PromptRenderWindow do
           projection.version,
           identity,
           {:windowed, entries},
-          id
+          id,
+          projection.sequence
         )
 
       {%{

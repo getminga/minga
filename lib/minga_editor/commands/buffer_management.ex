@@ -68,7 +68,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @type save_then :: {module(), atom(), list()}
   @typedoc "The tab and window a `:wq` came from, so a late format closes only the window it was typed in."
   @type save_quit_origin :: {Tab.id() | nil, MingaEditor.Window.id() | nil}
-  @type save_continuation :: {:save_after_format, pid(), non_neg_integer(), save_action()}
+  @type save_continuation :: {:save_after_format, pid(), TextSnapshot.identity(), save_action()}
   @type format_terminal ::
           {:committed, TextSnapshot.identity()}
           | :unchanged
@@ -1976,16 +1976,17 @@ defmodule MingaEditor.Commands.BufferManagement do
         )
 
       {true, _path} ->
-        version = Buffer.version(buffer)
+        snapshot = Buffer.file_sync_revision(buffer)
         action = {:quit_save, origin, rest, name}
-        continuation = {:save_after_format, buffer, version, action}
+        continuation = {:save_after_format, buffer, snapshot, action}
 
         case format_quit_buffer(state, buffer, continuation) do
           {:pending, state} ->
             state
 
           {:not_configured, state} ->
-            elem(finish_save_continuation(state, continuation, :unchanged), 1)
+            opts = [expected_snapshot: snapshot]
+            elem(finish_save_continuation(state, continuation, :unchanged, opts), 1)
 
           {:failed, reason, state} ->
             fail_quit_save(
@@ -2237,7 +2238,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp save_active_buffer(%{workspace: %{buffers: %{active: buf}}} = state, action) do
     try do
-      version = Buffer.version(buf)
+      snapshot = Buffer.file_sync_revision(buf)
 
       action =
         if action == :save_quit,
@@ -2246,7 +2247,7 @@ defmodule MingaEditor.Commands.BufferManagement do
              {state.shell_runtime.state.tab_bar.active_id, state.workspace.windows.active}},
           else: action
 
-      continuation = {:save_after_format, buf, version, action}
+      continuation = {:save_after_format, buf, snapshot, action}
 
       case maybe_format_on_save(state, buf, continuation) do
         {:pending, state} ->
@@ -2256,7 +2257,7 @@ defmodule MingaEditor.Commands.BufferManagement do
           {:error, state}
 
         {:ready, state} ->
-          finish_save_continuation(state, continuation, :unchanged)
+          finish_save_continuation(state, continuation, :unchanged, expected_snapshot: snapshot)
       end
     catch
       :exit, reason ->
@@ -2473,13 +2474,19 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec write_buffer_as(state(), pid(), Buffer.save_intent()) :: state()
   defp write_buffer_as(state, buf, intent) do
     adopt_target_filetype(buf, intent.target)
-    version = Buffer.version(buf)
-    continuation = {:save_after_format, buf, version, {:save_as, intent}}
+    snapshot = Buffer.file_sync_revision(buf)
+    continuation = {:save_after_format, buf, snapshot, {:save_as, intent}}
 
     case maybe_format_on_save(state, buf, continuation) do
-      {:pending, state} -> state
-      {:rejected, state} -> state
-      {:ready, state} -> elem(finish_save_continuation(state, continuation, :unchanged), 1)
+      {:pending, state} ->
+        state
+
+      {:rejected, state} ->
+        state
+
+      {:ready, state} ->
+        opts = [expected_snapshot: snapshot]
+        elem(finish_save_continuation(state, continuation, :unchanged, opts), 1)
     end
   end
 
@@ -2510,12 +2517,8 @@ defmodule MingaEditor.Commands.BufferManagement do
     reject_token = CancellationGate.begin_reject_save(buffer, drop_tasks)
 
     try do
-      save_then_version(
-        state,
-        buffer,
-        Buffer.version(buffer),
-        {then, drop_tasks, nil, reject_token}
-      )
+      snapshot = Buffer.file_sync_revision(buffer)
+      save_then_snapshot(state, buffer, snapshot, {then, drop_tasks, nil, reject_token})
     catch
       :exit, _reason ->
         CancellationGate.end_reject_save(reject_token)
@@ -2523,7 +2526,7 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  @doc "Saves only the offered file version, carrying the exact Reject units through formatting."
+  @doc "Saves only the offered file revision, carrying the exact Reject units through formatting."
   @spec save_then_reject(state(), BufferProcess.task_reject_offer(), save_then(), [String.t()]) ::
           state()
   def save_then_reject(state, %{buffer: buffer, version: version} = offer, then, drop_tasks) do
@@ -2531,7 +2534,14 @@ defmodule MingaEditor.Commands.BufferManagement do
 
     try do
       if BufferProcess.task_reject_current?(buffer, offer) do
-        save_then_version(state, buffer, version, {then, drop_tasks, offer, reject_token})
+        case Buffer.file_sync_revision(buffer) do
+          {_, ^version, _} = snapshot ->
+            save_then_snapshot(state, buffer, snapshot, {then, drop_tasks, offer, reject_token})
+
+          _stale ->
+            CancellationGate.end_reject_save(reject_token)
+            run_save_then(state, then, {:not_saved, :stale_review})
+        end
       else
         CancellationGate.end_reject_save(reject_token)
         run_save_then(state, then, {:not_saved, :stale_review})
@@ -2543,40 +2553,46 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  @spec save_then_version(
+  @spec save_then_snapshot(
           state(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
            CancellationGate.reject_token()}
         ) :: state()
-  defp save_then_version(state, buffer, version, then) do
-    continuation = {:save_after_format, buffer, version, {:then, then}}
+  defp save_then_snapshot(state, buffer, {_, _, _} = snapshot, then) do
+    continuation = {:save_after_format, buffer, snapshot, {:then, then}}
 
     case maybe_format_on_save(state, buffer, continuation) do
-      {:pending, state} -> state
-      {:rejected, state} -> state
-      {:ready, state} -> elem(finish_save_continuation(state, continuation, :unchanged), 1)
+      {:pending, state} ->
+        state
+
+      {:rejected, state} ->
+        state
+
+      {:ready, state} ->
+        opts = [expected_snapshot: snapshot]
+        elem(finish_save_continuation(state, continuation, :unchanged, opts), 1)
     end
   end
 
-  @spec saved_version(format_terminal(), non_neg_integer()) ::
-          {:ok, non_neg_integer()} | {:not_saved, term()}
-  defp saved_version(:unchanged, requested), do: {:ok, requested}
-  defp saved_version({:committed, {_, version, _}}, _requested), do: {:ok, version}
-  defp saved_version({:failed, :not_alive}, _requested), do: {:not_saved, :buffer_closed}
+  @spec saved_snapshot(format_terminal(), TextSnapshot.identity()) ::
+          {:ok, TextSnapshot.identity()} | {:not_saved, term()}
+  defp saved_snapshot(:unchanged, requested), do: {:ok, requested}
+  defp saved_snapshot({:committed, {_, _, _} = committed}, _requested), do: {:ok, committed}
+  defp saved_snapshot({:failed, :not_alive}, _requested), do: {:not_saved, :buffer_closed}
 
-  defp saved_version({:failed, %Minga.Editing.Formatter.Failure{}}, _requested),
+  defp saved_snapshot({:failed, %Minga.Editing.Formatter.Failure{}}, _requested),
     do: {:not_saved, :formatter_failed}
 
   # Like `:w`, a formatter that could not run does not stop the save.
-  defp saved_version({:failed, _reason}, requested), do: {:ok, requested}
-  defp saved_version(_stale_or_canceled, _requested), do: {:not_saved, :changed_during_format}
+  defp saved_snapshot({:failed, _reason}, requested), do: {:ok, requested}
+  defp saved_snapshot(_stale_or_canceled, _requested), do: {:not_saved, :changed_during_format}
 
   @spec save_then_now(
           state(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
            CancellationGate.reject_token()},
           keyword()
@@ -2584,7 +2600,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp save_then_now(
          state,
          buffer,
-         version,
+         {_, version, _} = snapshot,
          {then, drop_tasks, offer, reject_token},
          opts
        ) do
@@ -2592,9 +2608,15 @@ defmodule MingaEditor.Commands.BufferManagement do
 
     try do
       saved =
-        if offer,
-          do: BufferProcess.save_task_reject(buffer, version, offer, opts),
-          else: Buffer.save_if_version(buffer, version, opts)
+        if offer do
+          opts = Keyword.put_new(opts, :expected_snapshot, snapshot)
+          BufferProcess.save_task_reject(buffer, version, offer, opts)
+        else
+          case save_snapshot_for_revision(buffer, snapshot, opts) do
+            {:ok, exact_snapshot} -> Buffer.save_if_snapshot(buffer, exact_snapshot, opts)
+            {:error, :stale} -> {:error, :stale}
+          end
+        end
 
       case saved do
         :ok ->
@@ -2651,17 +2673,15 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec finish_save_continuation(state(), save_continuation(), format_terminal(), keyword()) ::
           save_result()
-  defp finish_save_continuation(state, continuation, terminal, opts \\ [])
-
   defp finish_save_continuation(
          state,
-         {:save_after_format, buf, requested_version, {:then, then}},
+         {:save_after_format, buf, requested_snapshot, {:then, then}},
          terminal,
          opts
        ) do
-    case saved_version(terminal, requested_version) do
-      {:ok, version} ->
-        save_then_now(state, buf, version, then, opts)
+    case saved_snapshot(terminal, requested_snapshot) do
+      {:ok, snapshot} ->
+        save_then_now(state, buf, snapshot, then, opts)
 
       {:not_saved, reason} ->
         CancellationGate.end_reject_save(elem(then, 3))
@@ -2671,14 +2691,14 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp finish_save_continuation(
          state,
-         {:save_after_format, buffer, requested_version, {:quit_save, origin, rest, name}},
+         {:save_after_format, buffer, requested_snapshot, {:quit_save, origin, rest, name}},
          terminal,
          opts
        ) do
     finish_quit_format(
       state,
       buffer,
-      requested_version,
+      requested_snapshot,
       origin,
       rest,
       name,
@@ -2689,7 +2709,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp finish_save_continuation(
          state,
-         {:save_after_format, buf, requested_version, action},
+         {:save_after_format, buf, requested_snapshot, action},
          terminal,
          opts
        ) do
@@ -2704,16 +2724,16 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:error, NoticeWorkflow.publish_failure(state, "Save failed: buffer closed")}
 
       :unchanged ->
-        save_continued(state, buf, requested_version, action, opts)
+        save_continued(state, buf, requested_snapshot, action, opts)
 
       {:failed, %Minga.Editing.Formatter.Failure{}} ->
         {:error, NoticeWorkflow.publish(state, "Save skipped: formatter failed")}
 
       {:failed, _reason} ->
-        save_continued(state, buf, requested_version, action, opts)
+        save_continued(state, buf, requested_snapshot, action, opts)
 
-      {:committed, {_, committed_version, _}} ->
-        save_continued(state, buf, committed_version, action, opts)
+      {:committed, {_, _, _} = committed_snapshot} ->
+        save_continued(state, buf, committed_snapshot, action, opts)
     end
   catch
     :exit, _reason ->
@@ -2727,7 +2747,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec finish_quit_format(
           state(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           QuitPrompt.origin(),
           [{pid(), String.t()}],
           String.t(),
@@ -2737,7 +2757,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp finish_quit_format(
          state,
          buffer,
-         requested_version,
+         requested_snapshot,
          origin,
          rest,
          name,
@@ -2748,7 +2768,7 @@ defmodule MingaEditor.Commands.BufferManagement do
          save_continued(
            state,
            buffer,
-           requested_version,
+           requested_snapshot,
            {:quit_save, origin, rest, name},
            opts
          )
@@ -2756,18 +2776,18 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp finish_quit_format(
          state,
          buffer,
-         _requested_version,
+         _requested_snapshot,
          origin,
          rest,
          name,
-         {:committed, {_, committed_version, _}},
+         {:committed, {_, _, _} = committed_snapshot},
          opts
        ),
        do:
          save_continued(
            state,
            buffer,
-           committed_version,
+           committed_snapshot,
            {:quit_save, origin, rest, name},
            opts
          )
@@ -2775,7 +2795,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp finish_quit_format(
          state,
          _buffer,
-         _requested_version,
+         _requested_snapshot,
          origin,
          _rest,
          name,
@@ -2799,8 +2819,41 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp application_quit_format_failure_detail({:failed, reason}),
     do: "formatting failed: #{inspect(reason)}"
 
-  defp save_continued(state, buf, version, :save, opts) do
-    case Buffer.save_if_version(buf, version, opts ++ save_transform_opts(buf)) do
+  @spec save_snapshot_for_revision(pid(), TextSnapshot.identity(), keyword()) ::
+          {:ok, TextSnapshot.identity()} | {:error, :stale}
+  defp save_snapshot_for_revision(buffer, {_path, _version, _seq} = expected_snapshot, opts) do
+    case Keyword.get(opts, :expected_snapshot) do
+      ^expected_snapshot ->
+        {:ok, expected_snapshot}
+
+      {_, _, _} ->
+        {:error, :stale}
+
+      nil ->
+        case Buffer.file_sync_revision(buffer) do
+          ^expected_snapshot -> {:ok, expected_snapshot}
+          _stale -> {:error, :stale}
+        end
+    end
+  end
+
+  @spec save_with_snapshot(
+          pid(),
+          TextSnapshot.identity(),
+          keyword(),
+          (TextSnapshot.identity(), keyword() -> :ok | {:error, term()})
+        ) :: :ok | {:error, term()}
+  defp save_with_snapshot(buf, expected_snapshot, opts, save_fn) do
+    full_opts = opts ++ save_transform_opts(buf)
+
+    case save_snapshot_for_revision(buf, expected_snapshot, full_opts) do
+      {:ok, snapshot} -> save_fn.(snapshot, full_opts)
+      {:error, :stale} -> {:error, :stale}
+    end
+  end
+
+  defp save_continued(state, buf, snapshot, :save, opts) do
+    case save_with_snapshot(buf, snapshot, opts, &Buffer.save_if_snapshot(buf, &1, &2)) do
       :ok ->
         name = Helpers.buffer_display_name(buf)
         {:ok, NoticeWorkflow.publish(state, "Wrote #{name}")}
@@ -2819,8 +2872,8 @@ defmodule MingaEditor.Commands.BufferManagement do
     end
   end
 
-  defp save_continued(state, buf, version, {:save_quit, origin}, opts) do
-    case save_continued(state, buf, version, :save, opts) do
+  defp save_continued(state, buf, snapshot, {:save_quit, origin}, opts) do
+    case save_continued(state, buf, snapshot, :save, opts) do
       {:ok, state} -> {:ok, close_saved_window_or_quit(state, origin)}
       error -> error
     end
@@ -2829,11 +2882,11 @@ defmodule MingaEditor.Commands.BufferManagement do
   defp save_continued(
          state,
          buffer,
-         version,
+         snapshot,
          {:quit_save, origin, rest, name},
          opts
        ) do
-    case Buffer.save_if_version(buffer, version, opts ++ save_transform_opts(buffer)) do
+    case save_with_snapshot(buffer, snapshot, opts, &Buffer.save_if_snapshot(buffer, &1, &2)) do
       :ok ->
         {:ok, save_quit_buffers(state, origin, rest)}
 
@@ -2860,8 +2913,13 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, fail_quit_save(state, origin, name, "buffer closed: #{inspect(reason)}")}
   end
 
-  defp save_continued(state, buf, version, {:save_as, intent}, opts) do
-    case Buffer.save_as_if_version(buf, version, intent, opts ++ save_transform_opts(buf)) do
+  defp save_continued(state, buf, snapshot, {:save_as, intent}, opts) do
+    case save_with_snapshot(
+           buf,
+           snapshot,
+           opts,
+           &Buffer.save_as_if_snapshot(buf, &1, intent, &2)
+         ) do
       :ok ->
         state =
           state
@@ -3092,18 +3150,18 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec ex_line_target(Mode.state(), pid(), Minga.Command.Parser.range()) ::
           {:ok, SearchCommands.line_target()} | {:error, :stale_selection}
   defp ex_line_target(
-         %Minga.Mode.CommandState{visual_lines: {buffer, version, first, last}},
+         %Minga.Mode.CommandState{visual_lines: {buffer, revision, first, last}},
          buffer,
          :visual
        ),
-       do: {:ok, {:lines, {first, last}, version}}
+       do: {:ok, {:lines, {first, last}, revision}}
 
   defp ex_line_target(_mode, _buffer, :visual), do: {:error, :stale_selection}
   defp ex_line_target(_mode, _buffer, :whole_buffer), do: {:ok, {:lines, :whole, :current}}
 
   defp ex_line_target(_mode, buffer, :current_line) do
-    %{line: line, version: version} = Buffer.cursor_context(buffer)
-    {:ok, {:lines, {line, line}, version}}
+    %{line: line, version: version, sequence: sequence} = Buffer.cursor_context(buffer)
+    {:ok, {:lines, {line, line}, {version, sequence}}}
   end
 
   defp ex_line_target(_mode, _buffer, :last_line), do: {:ok, {:lines, :last, :current}}
@@ -3118,28 +3176,36 @@ defmodule MingaEditor.Commands.BufferManagement do
         ]) :: state()
   defp execute_sort(state, buf, range, flags) do
     with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
-         {doc, version} = Buffer.snapshot_with_version(buf),
-         {:ok, first, last} <- resolve_text_rows(target, Lines.last_text_line(doc), version) do
-      sort_addressed_lines(state, buf, doc, version, first, last, flags)
+         %TextSnapshot{version: version, sequence: sequence, content: content} =
+           snapshot = Buffer.text_snapshot(buf),
+         doc = Document.new(content),
+         {:ok, first, last} <-
+           resolve_text_rows(target, Lines.last_text_line(doc), {version, sequence}) do
+      sort_addressed_lines(state, buf, doc, TextSnapshot.identity(snapshot), first, last, flags)
     else
       error -> report_ex_range_error(state, error)
     end
   end
 
-  @spec resolve_text_rows(SearchCommands.line_target(), non_neg_integer(), non_neg_integer()) ::
+  @spec resolve_text_rows(
+          SearchCommands.line_target(),
+          non_neg_integer(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}
+        ) ::
           {:ok, non_neg_integer(), non_neg_integer()}
           | {:error, :stale_selection | {:invalid_range, integer(), integer()}}
-  defp resolve_text_rows({:lines, _address, expected}, _final, version)
-       when is_integer(expected) and expected != version, do: {:error, :stale_selection}
+  defp resolve_text_rows({:lines, _address, {_v, _s} = expected}, _final, revision)
+       when expected != revision,
+       do: {:error, :stale_selection}
 
-  defp resolve_text_rows({:lines, :whole, _}, final, _version), do: {:ok, 0, final}
-  defp resolve_text_rows({:lines, :last, _}, final, _version), do: {:ok, final, final}
+  defp resolve_text_rows({:lines, :whole, _}, final, _revision), do: {:ok, 0, final}
+  defp resolve_text_rows({:lines, :last, _}, final, _revision), do: {:ok, final, final}
 
-  defp resolve_text_rows({:lines, {first, last}, expected}, final, _version) do
+  defp resolve_text_rows({:lines, {first, last}, expected}, final, _revision) do
     # A Visual endpoint or current cursor can sit after the final newline.
     # A typed numeric address cannot: reject it rather than editing a different line.
     {first, last} =
-      if is_integer(expected), do: {min(first, final), min(last, final)}, else: {first, last}
+      if is_tuple(expected), do: {min(first, final), min(last, final)}, else: {first, last}
 
     if first <= last and last <= final,
       do: {:ok, first, last},
@@ -3159,12 +3225,12 @@ defmodule MingaEditor.Commands.BufferManagement do
           state(),
           pid(),
           Document.t(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           non_neg_integer(),
           [Minga.Command.Parser.sort_flag()]
         ) :: state()
-  defp sort_addressed_lines(state, buf, doc, version, first, last, flags) do
+  defp sort_addressed_lines(state, buf, doc, identity, first, last, flags) do
     start = Lines.start_of(doc, first)
     stop = Lines.start_of(doc, last) + Lines.content_length(doc, last)
     original = Document.slice_byte_range(doc, start, stop - start)
@@ -3186,8 +3252,8 @@ defmodule MingaEditor.Commands.BufferManagement do
         {byte_size(original), IO.iodata_to_binary([head | following])}
       end
 
-    case Buffer.replace_byte_range_if_version(buf, version, {first, 0}, length, replacement) do
-      {:ok, _version} -> NoticeWorkflow.publish(state, "Sorted lines #{first + 1}-#{last + 1}")
+    case Buffer.replace_byte_range_if_snapshot(buf, identity, {first, 0}, length, replacement) do
+      {:ok, _identity} -> NoticeWorkflow.publish(state, "Sorted lines #{first + 1}-#{last + 1}")
       {:error, :stale} -> stale_ex_selection(state)
       {:error, :read_only} -> NoticeWorkflow.publish(state, "Buffer is read-only, sort skipped")
       {:error, :invalid_range} -> NoticeWorkflow.publish(state, "Invalid sort range")
@@ -3407,8 +3473,8 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp execute_normal(state, buf, range, keys) do
     with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
-         {final, version} = Buffer.text_row_extent(buf),
-         {:ok, first, last} <- resolve_text_rows(target, final, version) do
+         {final, revision} = Buffer.text_row_extent(buf),
+         {:ok, first, last} <- resolve_text_rows(target, final, revision) do
       feed_keys_on_range(state, buf, first, last, normal_keys(keys), fn state ->
         NoticeWorkflow.publish(state, "Normal executed on #{first + 1}-#{last + 1}")
       end)

@@ -7,7 +7,9 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   alias Minga.Core.Face
   alias Minga.Core.PositionEncoding, as: ExactPosition
   alias Minga.Diagnostics
-  alias Minga.LSP.{Client, HoverContent, PositionEncoding, SyncServer}
+  alias Minga.Events.BufferChangedEvent
+  alias Minga.LSP.{HoverContent, PositionEncoding, SyncServer}
+  alias Minga.LSP.Client.Metadata
   alias Minga.Log
   alias MingaEditor.{FocusTree, HoverPopup, Layout, Viewport, Window}
   alias MingaEditor.Agent.Tasks
@@ -80,6 +82,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
           viewport: viewport,
           buffer: buffer,
           version: cursor.version,
+          sequence: cursor.sequence,
           position: CursorContext.position(cursor),
           anchor: anchor,
           path: cursor.file_path
@@ -111,12 +114,14 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
           state
       ) do
     case pointer_source(state) do
-      %{buffer: buffer, version: version, position: {line, col}} = source ->
+      %{buffer: buffer, position: {line, col}} = source ->
+        {path, current_version, current_seq} = Buffer.file_sync_revision(buffer)
         line_text = List.first(Buffer.lines(buffer, line, 1), "")
 
-        if Buffer.version(buffer) == version and visible_character?(line_text, col),
-          do: open_at(state, source, line_text),
-          else: state
+        if {path, current_version, current_seq} == {source.path, source.version, source.sequence} and
+             visible_character?(line_text, col),
+           do: open_at(state, source, line_text),
+           else: state
 
       nil ->
         state
@@ -147,25 +152,26 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
   def finish(state, _ref, _client, _result), do: state
 
-  @doc "Dismisses a code hover when an edit advances its source buffer past the displayed revision."
-  @spec source_edited(State.t(), pid(), non_neg_integer() | nil) ::
+  @doc "Dismisses a code hover when an edit advances its source buffer past the displayed sequence."
+  @spec source_edited(State.t(), BufferChangedEvent.t()) ::
           {:dismissed, State.t()} | :unchanged
   def source_edited(
         %{
           shell_runtime: %{
             state: %ShellState{
-              hover_popup: %HoverPopup{code_source: %{buffer: buffer, version: shown}}
+              hover_popup: %HoverPopup{
+                code_source: %{buffer: buffer, sequence: shown_sequence}
+              }
             }
           }
         } = state,
-        buffer,
-        version
+        %BufferChangedEvent{buffer: buffer, sequence: sequence}
       )
-      when is_integer(version) and version > shown do
+      when is_integer(sequence) and sequence > shown_sequence do
     {:dismissed, HoverPopupWorkflow.dismiss(state)}
   end
 
-  def source_edited(_state, _buffer, _version), do: :unchanged
+  def source_edited(_state, _event), do: :unchanged
 
   @doc "Dismisses a code hover when its pane view or keyboard source position changes."
   @spec reconcile_source(State.t()) :: State.t()
@@ -186,11 +192,12 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   @spec source_live?(State.t(), HoverPopup.code_source() | nil) :: boolean()
   def source_live?(_state, nil), do: true
 
-  def source_live?(state, source) do
+  def source_live?(state, %{sequence: sequence} = source) do
     if source_viewport_current?(state, source) do
       cursor = Buffer.cursor_context(source.buffer)
 
       cursor.version == source.version and cursor.file_path == source.path and
+        cursor.sequence == sequence and
         cursor_matches?(state, source, CursorContext.position(cursor)) and
         review_offer_current?(source)
     else
@@ -200,11 +207,19 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     :exit, _gone -> false
   end
 
-  @spec review_offer_current?(HoverPopup.code_source()) :: boolean()
-  defp review_offer_current?(%{buffer: buffer, version: version, review_offer: target})
-       when target != nil,
-       do: Buffer.review_offer_current(buffer, version, target) == :ok
+  def source_live?(_state, _source), do: false
 
+  @spec review_offer_current?(HoverPopup.code_source()) :: boolean()
+  defp review_offer_current?(%{
+         buffer: buffer,
+         version: version,
+         sequence: sequence,
+         review_offer: target
+       })
+       when target != nil and is_integer(sequence),
+       do: Buffer.review_offer_current(buffer, {version, sequence}, target) == :ok
+
+  defp review_offer_current?(%{review_offer: target}) when target != nil, do: false
   defp review_offer_current?(_source), do: true
 
   @spec cursor_origin_current?(State.t(), HoverPopup.code_source()) :: boolean()
@@ -268,7 +283,7 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     range = source_character(source.position, line_text)
 
     case request_docs(source, uri, line_text) do
-      {:ok, ref, client} ->
+      {:ok, ref, client, worker} ->
         popup =
           source.trigger
           |> pending_lines(local_lines)
@@ -276,7 +291,12 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
           |> HoverPopup.highlight_code(range)
           |> HoverPopup.await_code(ref, sections)
 
-        %{state | lsp: LSPState.track_hover_request(state.lsp, ref, client)}
+        lsp =
+          state.lsp
+          |> LSPState.track_hover_request(ref, client, source.buffer)
+          |> LSPState.track_async_worker(ref, worker)
+
+        %{state | lsp: lsp}
         |> present_pending(popup)
 
       :unavailable when local_lines == [] ->
@@ -328,16 +348,13 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
          source,
          client
        ) do
-    encoding = Client.encoding(client)
-
-    with {:ok, start} <- exact_endpoint(source, first, encoding),
+    with {:ok, encoding} <- ready_client_encoding(client),
+         {:ok, start} <- exact_endpoint(source, first, encoding),
          {:ok, stop} <- exact_endpoint(source, last, encoding) do
       if start <= source.position and source.position < stop, do: {start, stop}
     else
-      :error -> nil
+      _error -> nil
     end
-  catch
-    :exit, _gone -> nil
   end
 
   defp server_range(_result, _source, _client), do: nil
@@ -345,12 +362,17 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   @spec exact_endpoint(HoverPopup.code_source(), term(), PositionEncoding.encoding()) ::
           {:ok, Buffer.position()} | :error
   defp exact_endpoint(
-         %{buffer: buffer, version: version, position: position},
+         %{buffer: buffer, version: version, sequence: sequence, position: position},
          %{"line" => line, "character" => col},
          encoding
        )
        when is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
-    with %InspectionSnapshot{version: ^version, line_count: count, viewport_lines: [text]}
+    with %InspectionSnapshot{
+           version: ^version,
+           sequence: ^sequence,
+           line_count: count,
+           viewport_lines: [text]
+         }
          when line < count <- Buffer.inspection_snapshot(buffer, line, 1, position),
          {:ok, byte} <- ExactPosition.exact_byte_column(text, col, encoding) do
       {:ok, {line, byte}}
@@ -581,15 +603,32 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     do: Diagnostics.at(uri, position, line_text)
 
   @spec request_docs(HoverPopup.code_source(), String.t() | nil, String.t()) ::
-          {:ok, reference(), pid()} | :unavailable
+          {:ok, reference(), pid(), pid()} | :unavailable
   defp request_docs(_source, nil, _line_text), do: :unavailable
 
   defp request_docs(source, uri, line_text) do
     case SyncServer.clients_for_buffer(source.buffer) do
       [client | _] ->
-        position = PositionEncoding.to_lsp(source.position, line_text, Client.encoding(client))
-        params = %{"textDocument" => %{"uri" => uri}, "position" => position}
-        {:ok, Client.request(client, "textDocument/hover", params), client}
+        case ready_client_encoding(client) do
+          {:ok, encoding} ->
+            snapshot = {source.path, source.version, source.sequence}
+            position = PositionEncoding.to_lsp(source.position, line_text, encoding)
+            params = %{"textDocument" => %{"uri" => uri}, "position" => position}
+
+            {ref, worker} =
+              SyncServer.request_document_async(
+                source.buffer,
+                client,
+                snapshot,
+                "textDocument/hover",
+                params
+              )
+
+            {:ok, ref, client, worker}
+
+          {:error, _reason} ->
+            :unavailable
+        end
 
       [] ->
         :unavailable
@@ -598,6 +637,18 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     :exit, reason ->
       Log.debug(:lsp, "Could not request hover: #{inspect(reason)}")
       :unavailable
+  end
+
+  @spec ready_client_encoding(pid()) :: {:ok, PositionEncoding.encoding()} | {:error, atom()}
+  defp ready_client_encoding(client) when is_pid(client) do
+    if Process.alive?(client) do
+      case Metadata.get(client) do
+        %Metadata{encoding: encoding} -> {:ok, encoding}
+        nil -> {:error, :client_not_ready}
+      end
+    else
+      {:error, :client_unavailable}
+    end
   end
 
   @spec source_current?(State.t(), HoverPopup.code_source()) :: boolean()
@@ -622,12 +673,24 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
     do: FocusTree.cursor_screen_pos(state, Layout.get(state)) == anchor
 
   defp same_position?(state, %{trigger: :pointer} = source) do
-    %{window: window, buffer: buffer, version: version, position: position, anchor: anchor} =
-      source
+    %{
+      window: window,
+      buffer: buffer,
+      version: version,
+      sequence: sequence,
+      position: position,
+      anchor: anchor
+    } = source
 
     case pointer_source(state) do
-      %{window: ^window, buffer: ^buffer, version: ^version, position: ^position, anchor: ^anchor} =
-          current ->
+      %{
+        window: ^window,
+        buffer: ^buffer,
+        version: ^version,
+        sequence: ^sequence,
+        position: ^position,
+        anchor: ^anchor
+      } = current ->
         Map.get(current, :presentation) == Map.get(source, :presentation) and
           Map.get(current, :terminal_caret_row) == Map.get(source, :terminal_caret_row)
 
@@ -655,9 +718,12 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp presented_pointer_source(_state, _event, nil), do: nil
 
   defp presented_pointer_source(state, event, reader) do
-    with {:ok, %TextTarget{} = target} <- Reader.resolve_character(reader, event),
+    with {:ok, %TextTarget{source_sequence: seq} = target} when is_integer(seq) <-
+           Reader.resolve_character(reader, event),
          %Window{content: {:buffer, buffer}, viewport: viewport} when buffer == target.buffer <-
-           Map.get(state.workspace.windows.map, target.window_id) do
+           Map.get(state.workspace.windows.map, target.window_id),
+         {path, current_version, ^seq} when current_version == target.source_version <-
+           Buffer.file_sync_revision(buffer) do
       %{
         trigger: :pointer,
         tab: active_tab(state),
@@ -665,10 +731,11 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
         viewport: viewport,
         buffer: buffer,
         version: target.source_version,
+        sequence: seq,
         position: TextTarget.position(target),
         anchor: event.anchor,
         terminal_caret_row: event.terminal_caret_row,
-        path: Buffer.file_path(buffer),
+        path: path,
         presentation: event.presentation_id
       }
     else
@@ -680,16 +747,19 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   defp legacy_pointer_source(state, row, col) do
     with {:buffer, target} <- HitTest.resolve_text(state, row, col),
          %Window{viewport: viewport} <- Map.get(state.workspace.windows.map, target.window_id) do
+      {path, version, sequence} = Buffer.file_sync_revision(target.buffer)
+
       %{
         trigger: :pointer,
         tab: active_tab(state),
         window: target.window_id,
         viewport: viewport,
         buffer: target.buffer,
-        version: Buffer.version(target.buffer),
+        version: version,
+        sequence: sequence,
         position: {target.line, target.col},
         anchor: {row, col},
-        path: Buffer.file_path(target.buffer)
+        path: path
       }
     else
       _ -> nil

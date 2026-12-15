@@ -109,7 +109,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
     identity = {:wrapped_resident, :width_basis, 1, :identity}
 
     presentation =
-      TextPresentation.new(5, buffer, 11, identity, {:resident, next}, 7)
+      TextPresentation.new(5, buffer, 11, identity, {:resident, next}, 7, 110)
       |> TextPresentation.settle_scroll(4)
 
     index = TextInteractionIndex.publish(index, presentation)
@@ -119,7 +119,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
              Reader.scroll_anchor(
                reader,
                5,
-               {buffer, 11, :width_basis},
+               {buffer, 11, 110, :width_basis},
                {1, 127},
                1,
                {4, @last_line}
@@ -129,7 +129,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
              Reader.scroll_anchor(
                reader,
                5,
-               {buffer, 11, :width_basis},
+               {buffer, 11, 110, :width_basis},
                {1, 128},
                -1,
                {4, @last_line}
@@ -139,7 +139,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
              Reader.scroll_anchor(
                reader,
                5,
-               {buffer, 10, :width_basis},
+               {buffer, 10, 110, :width_basis},
                {1, 128},
                1,
                {4, @last_line}
@@ -149,7 +149,17 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
              Reader.scroll_anchor(
                reader,
                5,
-               {buffer, 11, :stale_width},
+               {buffer, 11, 109, :width_basis},
+               {1, 128},
+               1,
+               {4, @last_line}
+             )
+
+    assert :error =
+             Reader.scroll_anchor(
+               reader,
+               5,
+               {buffer, 11, 110, :stale_width},
                {1, 128},
                1,
                {4, @last_line}
@@ -158,7 +168,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
     next_identity = {:wrapped_resident, :width_basis, 2, :identity}
 
     next_presentation =
-      TextPresentation.new(5, buffer, 11, next_identity, {:resident, next}, 8)
+      TextPresentation.new(5, buffer, 11, next_identity, {:resident, next}, 8, 110)
       |> TextPresentation.settle_scroll(4)
 
     index = TextInteractionIndex.publish(index, next_presentation)
@@ -168,7 +178,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
                reader,
                5,
                7,
-               {buffer, 11, :width_basis, 2},
+               {buffer, 11, 110, :width_basis, 2},
                0,
                {4, @last_line}
              )
@@ -195,7 +205,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
              Reader.scroll_anchor(
                reader,
                5,
-               {buffer, 11, :width_basis},
+               {buffer, 11, 110, :width_basis},
                {1, 128},
                1,
                {4, @last_line}
@@ -207,12 +217,12 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
     reader = TextInteractionIndex.reader(index)
     buffer = self()
     rows = {:resident, ResidentStore.from_entries(Enum.map(0..2, &visual_entry/1))}
-    scroll_context = {buffer, 11, :width_basis, 1}
+    scroll_context = {buffer, 11, 110, :width_basis, 1}
 
     displayed_identity = {:wrapped_resident, :width_basis, 1, :identity}
 
     displayed =
-      TextPresentation.new(5, buffer, 11, displayed_identity, rows, 7)
+      TextPresentation.new(5, buffer, 11, displayed_identity, rows, 7, 110)
       |> TextPresentation.settle_scroll(4)
 
     index = TextInteractionIndex.publish(index, displayed)
@@ -221,7 +231,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
     echo_identity = {:wrapped_resident, :width_basis, 1, :echo}
 
     echo =
-      TextPresentation.new(5, buffer, 11, echo_identity, rows, 8)
+      TextPresentation.new(5, buffer, 11, echo_identity, rows, 8, 110)
       |> TextPresentation.settle_scroll(4)
 
     index = TextInteractionIndex.publish(index, echo)
@@ -229,23 +239,33 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
     assert {:ok, {1, 0}, false} =
              Reader.seek_scroll_rank(reader, 5, 7, scroll_context, 1, {1, @last_line})
 
+    assert :error =
+             Reader.seek_scroll_rank(
+               reader,
+               5,
+               7,
+               {buffer, 11, 109, :width_basis, 1},
+               1,
+               {1, @last_line}
+             )
+
     reanchored_identity = {:wrapped_resident, :width_basis, 1, :reanchored}
 
     reanchored =
-      TextPresentation.new(5, buffer, 11, reanchored_identity, rows, 9)
+      TextPresentation.new(5, buffer, 11, reanchored_identity, rows, 9, 110)
       |> TextPresentation.settle_scroll(5)
 
     index = TextInteractionIndex.publish(index, reanchored)
 
     assert TextInteractionIndex.last_publication_nodes(index) == 0
-    assert {:ok, {^buffer, 11}} = Reader.source(reader, 5, 7)
+    assert {:ok, {^buffer, 11, 110}} = Reader.source(reader, 5, 7)
     assert :error = Reader.seek_scroll_rank(reader, 5, 7, scroll_context, 1, {1, @last_line})
 
     assert {:ok, {1, 0}, false} =
              Reader.scroll_anchor(
                reader,
                5,
-               {buffer, 11, :width_basis},
+               {buffer, 11, 110, :width_basis},
                {0, 0},
                1,
                {1, @last_line}
@@ -644,7 +664,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
       identity = {:wrapped_resident, :width_basis, 1, :identity}
 
       presentation =
-        TextPresentation.new(5, self(), 11, identity, {:resident, store}, 7)
+        TextPresentation.new(5, self(), 11, identity, {:resident, store}, 7, 110)
         |> TextPresentation.settle_scroll(4)
 
       index = TextInteractionIndex.publish(index, presentation)
@@ -655,7 +675,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
                Reader.scroll_anchor(
                  reader,
                  5,
-                 {self(), 11, :width_basis},
+                 {self(), 11, 110, :width_basis},
                  {1, 2},
                  1,
                  {1, @last_line}
@@ -665,7 +685,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
                Reader.scroll_anchor(
                  reader,
                  5,
-                 {self(), 11, :width_basis},
+                 {self(), 11, 110, :width_basis},
                  {6, 0},
                  -1,
                  {1, @last_line}
@@ -676,7 +696,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
                Reader.scroll_anchor(
                  reader,
                  5,
-                 {self(), 11, :width_basis},
+                 {self(), 11, 110, :width_basis},
                  {3, 0},
                  1,
                  {1, @last_line}
@@ -729,7 +749,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
       identity = {:wrapped_resident, :width_basis, 1, :identity}
 
       presentation =
-        TextPresentation.new(5, self(), 11, identity, {:resident, store}, 7)
+        TextPresentation.new(5, self(), 11, identity, {:resident, store}, 7, 110)
         |> TextPresentation.settle_scroll(4)
 
       index = TextInteractionIndex.publish(index, presentation)
@@ -742,7 +762,7 @@ defmodule MingaEditor.RenderModel.Window.ResidentStoreTest do
                Reader.scroll_anchor(
                  reader,
                  5,
-                 {self(), 11, :width_basis},
+                 {self(), 11, 110, :width_basis},
                  {line + 299, 64},
                  1,
                  {1, @last_line}

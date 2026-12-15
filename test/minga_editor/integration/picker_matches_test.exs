@@ -388,11 +388,15 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
     target = Path.join(dir, "symbols.txt")
     File.write!(target, "é😀 target\n")
     source = ctx.buffer
+    parent = self()
 
     client =
       start_supervised!(
         {Task,
          fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           send(parent, {:workspace_symbol_client_ready, self()})
+
            serve_workspace_symbols(%{
              "name" => "target",
              "kind" => 12,
@@ -403,6 +407,8 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
            })
          end}
       )
+
+    assert_receive {:workspace_symbol_client_ready, ^client}
 
     SyncServer.put_clients(source, [client])
     on_exit(fn -> :ets.delete(SyncServer.registry_table(), source) end)

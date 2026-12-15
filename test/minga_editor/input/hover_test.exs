@@ -189,6 +189,7 @@ defmodule MingaEditor.Input.HoverTest do
           viewport: state.frontend.terminal_viewport,
           buffer: state.workspace.buffers.active,
           version: 0,
+          sequence: 0,
           position: {0, 0},
           anchor: {5, 2},
           terminal_caret_row: 20,

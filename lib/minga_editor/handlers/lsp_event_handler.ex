@@ -36,6 +36,18 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   @typedoc "Effects that the LSP event handler may return."
   @type lsp_effect :: :render_now
 
+  defguardp admission_rejection?(reason)
+            when reason in [
+                   :no_file_path,
+                   :client_not_ready,
+                   :client_unavailable,
+                   :client_replaced,
+                   :stale_document,
+                   :unknown_document,
+                   :sync_unavailable,
+                   :sync_timeout
+                 ] or (is_tuple(reason) and elem(reason, 0) == :client_exited)
+
   @doc "Applies one LSP/completion message and its focused render action."
   @spec dispatch(EditorState.t(), term()) :: EditorState.t()
   def dispatch(%EditorState{} = state, message) do
@@ -47,13 +59,16 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   @spec complete_navigation(EditorState.t(), reference(), term()) ::
           {:resume | :abort, EditorState.t()}
   def complete_navigation(state, ref, result) do
-    case LSPState.take_pending_request(state.lsp, ref) do
+    {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
+    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+
+    case LSPState.take_pending_request(lsp, ref) do
       {:ok, {:navigation, _, _, _, _, _} = request, lsp} ->
         {outcome, state} = resolve_navigation(request, %{state | lsp: lsp}, result)
         {outcome, apply_effects(state, [:render_now])}
 
       :error ->
-        {:abort, state}
+        {:abort, %{state | lsp: lsp}}
     end
   end
 
@@ -61,14 +76,22 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   @spec abandon_navigation(EditorState.t(), reference(), Ordered.abandon_reason()) ::
           EditorState.t()
   def abandon_navigation(state, ref, reason) do
-    case LSPState.take_pending_request(state.lsp, ref) do
+    {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
+
+    case LSPState.take_pending_request(lsp, ref) do
       {:ok, {:navigation, kind, context, _, _, _}, lsp} ->
-        Client.cancel_request(context.client, ref)
+        if is_pid(worker) and Process.alive?(worker) do
+          SyncServer.cancel_document_request(worker)
+        else
+          Client.cancel_request(context.client, ref)
+        end
+
         state = retire_navigation(%{state | lsp: lsp}, kind, reason)
         apply_effects(state, [:render_now])
 
       :error ->
-        state
+        if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+        %{state | lsp: lsp}
     end
   end
 
@@ -96,9 +119,16 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   def handle(state, {:completion_debounce, _gen}), do: {state, []}
 
+  def handle(state, {:lsp_document_admitted, ref, %DocumentContext{} = context}) do
+    {%{state | lsp: LSPState.update_admitted_context(state.lsp, ref, context)}, []}
+  end
+
   def handle(state, {:lsp_response, ref, result}) do
-    case LSPState.take_pending_request(state.lsp, ref) do
-      {:ok, {:hover, client}, lsp} ->
+    {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
+    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+
+    case LSPState.take_pending_request(lsp, ref) do
+      {:ok, {:hover, client, _buffer}, lsp} ->
         {CodeHoverWorkflow.finish(%{state | lsp: lsp}, ref, client, result), [:render_now]}
 
       {:ok, request, lsp} ->
@@ -106,7 +136,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         {dispatch_pending_response(request, state, result), [:render_now]}
 
       :error ->
-        semantic_or_unknown_response(state, ref, result)
+        semantic_or_unknown_response(%{state | lsp: lsp}, ref, result)
     end
   end
 
@@ -174,7 +204,9 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         {state, []}
 
       {:ok, operation} ->
-        state = %{state | lsp: (&LSPState.drop_format(&1, ref)).(state.lsp)}
+        {worker, lsp} = LSPState.take_async_worker(state.lsp, ref)
+        if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+        state = %{state | lsp: LSPState.drop_format(lsp, ref)}
         FormatLifecycle.cancel(operation)
         state = NoticeWorkflow.publish(state, "Format timed out [r to retry]")
         state = continue_format_save(state, operation, {:failed, :timeout})
@@ -229,6 +261,28 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
+         {:workspace_response, :code_action, generation, context, tab_id, _cursor},
+         state,
+         {:error, reason}
+       )
+       when admission_rejection?(reason) do
+    active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
+
+    if tab_id == if(active_tab, do: active_tab.id) and
+         LSPState.workspace_generation_current?(
+           state.lsp,
+           :code_action,
+           context.buffer,
+           generation
+         ) and
+         state.workspace.buffers.active == context.buffer do
+      NoticeWorkflow.publish(state, LspActions.document_rejection_message(:code_action, reason))
+    else
+      state
+    end
+  end
+
+  defp dispatch_pending_response(
          {:workspace_response, :code_action, generation, context, tab_id, cursor},
          state,
          result
@@ -260,7 +314,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
-         {:completion_result, role, client, buffer, version, gen, trigger_pos},
+         {:completion_result, role, client, buffer, snapshot, gen, trigger_pos},
          state,
          result
        ) do
@@ -269,7 +323,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       role,
       client,
       buffer,
-      version,
+      snapshot,
       gen,
       trigger_pos,
       result
@@ -327,21 +381,21 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
-         {:response, kind, client, buffer, version, tab_id, cursor},
+         {:response, kind, client, buffer, snapshot, tab_id, cursor},
          state,
          result
        ) do
-    if response_current?(state, client, buffer, version, tab_id, cursor),
-      do: dispatch_current_response(kind, state, result, {client, buffer, version, tab_id}),
+    if response_current?(state, client, buffer, snapshot, tab_id, cursor),
+      do: dispatch_current_response(kind, state, result, {client, buffer, snapshot, tab_id}),
       else: state
   end
 
   defp dispatch_pending_response(
-         {:inlay_hint, client, buffer, version, tab_id, viewport_top, viewport_rows},
+         {:inlay_hint, client, buffer, snapshot, tab_id, viewport_top, viewport_rows},
          state,
          result
        ) do
-    if response_current?(state, client, buffer, version, tab_id, nil) and
+    if response_current?(state, client, buffer, snapshot, tab_id, nil) and
          inlay_viewport_current?(state, viewport_top, viewport_rows),
        do: dispatch_lsp_response(:inlay_hint, state, result),
        else: state
@@ -349,6 +403,19 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   @spec resolve_navigation(LSPState.pending_request(), EditorState.t(), term()) ::
           {:resume | :abort, EditorState.t()}
+  defp resolve_navigation(
+         {:navigation, kind, context, _tab_id, _cursor, focus},
+         state,
+         {:error, reason}
+       )
+       when admission_rejection?(reason) do
+    if focus == Ordered.focus_stamp(state) and state.workspace.buffers.active == context.buffer do
+      {:abort, LspActions.handle_rejected_navigation(state, kind, reason)}
+    else
+      {:abort, retire_navigation(state, kind, :stale)}
+    end
+  end
+
   defp resolve_navigation({:navigation, kind, context, tab_id, cursor, focus}, state, result) do
     if focus == Ordered.focus_stamp(state) and navigation_current?(state, context, tab_id, cursor) do
       kind
@@ -463,6 +530,46 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp apply_signature_help_response(state, _result), do: state
 
   @spec dispatch_lsp_response(term(), EditorState.t(), term()) :: EditorState.t()
+  defp dispatch_lsp_response(
+         {:rename, operation_id, origin_tab_id, context},
+         state,
+         {:error, reason}
+       )
+       when admission_rejection?(reason) do
+    {state, active_tab} = MingaEditor.Shell.Workflow.resolve_active_tab(state)
+
+    if operation_response_current?(origin_tab_id, active_tab) and
+         state.workspace.buffers.active == context.buffer do
+      %{
+        state
+        | feedback:
+            Feedback.accept_operation_feedback(
+              state.feedback,
+              OperationFeedback.finish(
+                state.feedback.operation_feedback,
+                operation_id,
+                :error,
+                LspActions.document_rejection_message(:rename, reason)
+              )
+            )
+      }
+    else
+      %{
+        state
+        | feedback:
+            Feedback.accept_operation_feedback(
+              state.feedback,
+              OperationFeedback.finish(
+                state.feedback.operation_feedback,
+                operation_id,
+                :stale,
+                "Rename response ignored after source document changed"
+              )
+            )
+      }
+    end
+  end
+
   defp dispatch_lsp_response({:rename, operation_id, origin_tab_id, context}, state, result) do
     {state, active_tab} = MingaEditor.Shell.Workflow.resolve_active_tab(state)
 
@@ -604,13 +711,13 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       end
   end
 
-  defp response_current?(state, client, buffer, version, tab_id, cursor) do
+  defp response_current?(state, client, buffer, snapshot, tab_id, cursor) do
     active_tab = MingaEditor.Shell.Runtime.active_tab(state.shell_runtime)
 
     tab_id == if(active_tab, do: active_tab.id) and state.workspace.buffers.active == buffer and
       match?([^client | _], Minga.LSP.SyncServer.clients_for_buffer(buffer)) and
-      buffer_value(buffer, &Minga.Buffer.version/1) == version and
-      (is_nil(cursor) or buffer_value(buffer, &Minga.Buffer.cursor/1) == cursor)
+      buffer_value(buffer, &Buffer.file_sync_revision/1) == snapshot and
+      (is_nil(cursor) or buffer_value(buffer, &Buffer.cursor/1) == cursor)
   end
 
   @spec navigation_current?(

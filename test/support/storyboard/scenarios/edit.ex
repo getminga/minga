@@ -241,7 +241,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
 
               assert %{target: :agent_tasks, compact: "1"} = facts.needs_you
 
-              assert %{text: "Minga's edit 1 of 2", target: {:next_minga_change, _, _, _, _, _}} =
+              assert %{
+                       text: "Minga's edit 1 of 2",
+                       target: {:next_minga_change, _, _, _, _, _, _}
+                     } =
                        facts.change
 
               assert %{
@@ -411,7 +414,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
            } =
              facts.filename
 
-    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _}, text: "Minga's edit 1 of 1"} =
+    assert %{drop: 0, target: {:next_minga_change, _, _, _, _, _, _}, text: "Minga's edit 1 of 1"} =
              facts.change
 
     assert %{drop: 4, text: "main", icon: :branch} = facts.git

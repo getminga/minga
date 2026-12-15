@@ -88,9 +88,11 @@ defmodule MingaEditor.LspLocationNavigation do
   defp move_to_location(buffer, position, nil), do: Buffer.move_to(buffer, position)
 
   defp move_to_location(buffer, {line, column}, check) do
-    with %{lines: [text], version: version} <- Buffer.render_snapshot(buffer, line, 1),
+    with %{lines: [text], file_path: path, version: version, change_sequence: sequence} <-
+           Buffer.render_snapshot(buffer, line, 1),
          {:ok, byte_column} <- checked_byte_column(text, column, check),
-         {:ok, _position} <- Buffer.move_to_if_version(buffer, version, {line, byte_column}) do
+         {:ok, _position} <-
+           Buffer.move_to_if_snapshot(buffer, {path, version, sequence}, {line, byte_column}) do
       :ok
     else
       %{lines: []} -> {:error, :line_out_of_range}

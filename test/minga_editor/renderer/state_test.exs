@@ -163,7 +163,7 @@ defmodule MingaEditor.Renderer.StateTest do
     :ets.insert(table, {active_key, event.presentation_id})
     assert {:error, :inactive} = Reader.resolve(reader, event)
 
-    :ets.insert(table, {lease_key, {self(), 0, {:resident, root}, nil, 0}})
+    :ets.insert(table, {lease_key, {self(), 0, 0, {:resident, root}, nil, 0}})
     assert {:error, :unavailable} = Reader.resolve(reader, %{event | row_index: 1})
 
     :ets.insert(table, {{:node_header, root}, {1, nil, nil, nil, nil, nil, nil, 0}})

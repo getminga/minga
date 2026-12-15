@@ -175,9 +175,8 @@ defmodule MingaEditor.QuickfixWorkflow do
     opened = BufferManagement.execute(state, {:execute_ex_command, {:edit, path}})
 
     with buffer when is_pid(buffer) <- opened.workspace.buffers.active,
-         ^path <- Buffer.file_path(buffer),
-         version = Buffer.version(buffer),
-         {:ok, ^position} <- Buffer.move_to_if_version(buffer, version, position) do
+         {^path, _ver, _seq} = identity <- Buffer.file_sync_revision(buffer),
+         {:ok, ^position} <- Buffer.move_to_if_snapshot(buffer, identity, position) do
       {:ok, opened}
     else
       _ -> {:error, opened}

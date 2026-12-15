@@ -132,7 +132,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
       ) do
     with drawer when drawer != nil <- TraditionalState.diagnostics_drawer(shell),
          {:ok, source, position} <- DiagnosticsDrawer.target(drawer, offer_id, row_id) do
-      visit(state, source, position)
+      visit(state, source, position, DiagnosticsDrawer.snapshot(drawer))
     else
       _stale -> state
     end
@@ -189,10 +189,11 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
           EditorState.t()
   defp run_remedy(state, drawer, command) do
     source = DiagnosticsDrawer.source(drawer)
+    snapshot = DiagnosticsDrawer.snapshot(drawer)
 
     with {_title, _why, choices, _selected} <- DiagnosticsDrawer.recovery(drawer),
          {^command, _label} <- List.keyfind(choices, command, 0),
-         {:ok, buffer} <- remedy_source(state.workspace, source) do
+         {:ok, buffer} <- remedy_source(state.workspace, source, snapshot) do
       case command do
         :lsp_restart -> LspCommands.restart_buffer_clients(state, buffer)
         :lsp_info -> LspCommands.info_buffer_clients(close(state), buffer)
@@ -209,14 +210,17 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
     end
   end
 
-  @spec remedy_source(SessionState.t(), DiagnosticsDrawer.source()) ::
-          {:ok, pid()} | :stale | :unavailable
-  defp remedy_source(workspace, {{window, generation}, buffer, version, uri, revision}) do
+  @spec remedy_source(
+          SessionState.t(),
+          DiagnosticsDrawer.source(),
+          Minga.Buffer.TextSnapshot.identity() | nil
+        ) :: {:ok, pid()} | :stale | :unavailable
+  defp remedy_source(workspace, {{window, generation}, buffer, version, uri, revision}, snapshot) do
     with %Window{id: ^window, accessibility_generation: ^generation, content: {:buffer, ^buffer}} <-
            Map.get(workspace.windows.map, window),
          ^uri <- buffer_uri(buffer),
          ^revision <- publication_revision(uri),
-         ^version <- Buffer.version(buffer) do
+         :ok <- check_buffer_revision(buffer, version, snapshot) do
       {:ok, buffer}
     else
       _stale -> :stale
@@ -253,16 +257,19 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
         :unchanged
 
       true ->
-        version = Buffer.version(buffer)
+        {_path, version, _seq} = snapshot = Buffer.file_sync_revision(buffer)
         rows = diagnostic_rows(buffer, diagnostics)
 
-        {:offered,
-         DiagnosticsDrawer.new(
-           identity(),
-           {{id, generation}, buffer, version, uri, revision},
-           rows,
-           check
-         )}
+        drawer =
+          DiagnosticsDrawer.new(
+            identity(),
+            {{id, generation}, buffer, version, uri, revision},
+            rows,
+            check
+          )
+          |> DiagnosticsDrawer.with_snapshot(snapshot)
+
+        {:offered, drawer}
     end
   catch
     :exit, {_, {GenServer, :call, [^buffer | _]}} -> :unavailable
@@ -308,15 +315,19 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
     end)
   end
 
-  @spec visit(EditorState.t(), DiagnosticsDrawer.source(), Diagnostic.position()) ::
-          EditorState.t()
-  defp visit(state, {{window, generation}, buffer, version, uri, revision}, position) do
+  @spec visit(
+          EditorState.t(),
+          DiagnosticsDrawer.source(),
+          Diagnostic.position(),
+          Minga.Buffer.TextSnapshot.identity() | nil
+        ) :: EditorState.t()
+  defp visit(state, {{window, generation}, buffer, version, uri, revision}, position, snapshot) do
     with %Window{accessibility_generation: ^generation} <-
            Map.get(state.workspace.windows.map, window),
          {:ok, prepared} <- WindowFocus.prepare_buffer_focus_result(state, window, buffer),
          ^uri <- buffer_uri(buffer),
          ^revision <- Diagnostics.revision(uri),
-         {:ok, _point} <- Buffer.move_to_if_version(buffer, version, position) do
+         {:ok, _point} <- move_to_diagnostic(buffer, version, snapshot, position) do
       next = prepared |> WindowFocus.prepared_buffer_focus_state() |> close()
       next = %{next | workspace: SessionState.mark_authoritative_scroll(next.workspace)}
       WindowFocus.commit_prepared_buffer_focus(prepared, next)
@@ -326,6 +337,35 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow do
   catch
     :exit, _unavailable ->
       NoticeWorkflow.publish(state, "This diagnostic's buffer is no longer available.")
+  end
+
+  @spec check_buffer_revision(
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.TextSnapshot.identity() | nil
+        ) :: :ok | :stale
+  defp check_buffer_revision(buffer, _version, {_, _, _} = snapshot) do
+    if Buffer.file_sync_revision(buffer) == snapshot, do: :ok, else: :stale
+  end
+
+  defp check_buffer_revision(buffer, version, nil) do
+    if match?({_, ^version, _}, Buffer.file_sync_revision(buffer)), do: :ok, else: :stale
+  end
+
+  @spec move_to_diagnostic(
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.TextSnapshot.identity() | nil,
+          Diagnostic.position()
+        ) :: {:ok, Diagnostic.position()} | {:error, :stale | :position_out_of_range}
+  defp move_to_diagnostic(buffer, _version, {_, _, _} = snapshot, position),
+    do: Buffer.move_to_if_snapshot(buffer, snapshot, position)
+
+  defp move_to_diagnostic(buffer, version, nil, position) do
+    case Buffer.file_sync_revision(buffer) do
+      {_, ^version, _} = snapshot -> Buffer.move_to_if_snapshot(buffer, snapshot, position)
+      _stale -> {:error, :stale}
+    end
   end
 
   @spec buffer_uri(pid()) :: Diagnostics.uri() | nil

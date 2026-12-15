@@ -7,6 +7,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
 
   alias Minga.Buffer
   alias Minga.Buffer.UndoHistory
+  alias Minga.LSP.SyncServer
   alias MingaEditor.MessageLog
   alias Minga.Project.FileRef
   alias Minga.Project.Root
@@ -30,6 +31,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.{Conversation, Conversations}
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.Windows
@@ -252,6 +254,9 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   def remove_retired_buffer(%EditorState{} = state, buffer) when is_pid(buffer) do
     retargeted =
       for {id, %Window{content: {:buffer, ^buffer}}} <- state.workspace.windows.map, do: id
+
+    {_lsp, retired_workers} = LSPState.retire_buffer_workers(state.lsp, buffer)
+    Enum.each(retired_workers, &SyncServer.cancel_document_request/1)
 
     state
     |> EditorState.remove_buffer(buffer)

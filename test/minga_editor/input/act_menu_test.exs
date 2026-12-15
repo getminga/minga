@@ -359,11 +359,14 @@ defmodule MingaEditor.Input.ActMenuTest do
     window = state.workspace.windows.active
     change(buffer, 0, "ONE", "task")
     :ok = Buffer.set_read_only(buffer, true)
-    %{review_lease: lease} = Buffer.renderer_consume(buffer)
+    %{review_lease: lease, change_sequence: sequence} = Buffer.renderer_consume(buffer)
     assert {:ok, [{:text, id, {0, 0}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
 
     index =
-      TextInteractionIndex.publish_gutters(TextInteractionIndex.new(), %{window => {1, lease}})
+      TextInteractionIndex.publish_gutters(
+        TextInteractionIndex.new(),
+        %{window => {1, lease, {elem(lease, 1), sequence}}}
+      )
 
     render = Render.connect_renderer(state.render, self(), TextInteractionIndex.reader(index))
     state = %{state | render: render}
@@ -813,6 +816,56 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert "Reject change" in labels
     assert "Show diff" in labels
     assert "Open agent" in labels
+  end
+
+  test "open_ribbon and confirm_review_reject reject an edit+undo that aliases Buffer.version" do
+    state = TestHelpers.base_state(content: "one\nmine\n")
+    buffer = state.workspace.buffers.active
+    window = state.workspace.windows.active
+    change(buffer, 0, "ONE", "task")
+    %{review_lease: lease, change_sequence: seq0} = Buffer.renderer_consume(buffer)
+    version = elem(lease, 1)
+    assert {:ok, [{:text, id, {0, 0}, 0}]} = Buffer.render_review_regions(buffer, lease, [{0, 0}])
+
+    index =
+      TextInteractionIndex.publish_gutters(
+        TextInteractionIndex.new(),
+        %{window => {1, lease, {version, seq0}}}
+      )
+
+    render = Render.connect_renderer(state.render, self(), TextInteractionIndex.reader(index))
+    state = %{state | render: render}
+
+    # Edit and undo aliases version back to the lease version while advancing sequence.
+    assert :ok = Buffer.move_to(buffer, {1, 0})
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    {^version, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+
+    ribbon_rejected = ActMenuWorkflow.open_ribbon(state, window, 1, {:text, id, {0, 0}}, {0, 0})
+    assert ActMenuWorkflow.current(ribbon_rejected) == nil
+
+    assert NoticeWorkflow.message(ribbon_rejected) ==
+             "The target changed. Open the act menu again."
+
+    # confirm_review_reject also refuses nil snapshot or an aliased snapshot sequence.
+    assert {:ok, target, _, 1} = Buffer.prepare_review(buffer, {:task, {:minga, "task"}})
+    file = {window, buffer, version, {0, 0}}
+    review_source = {:review, file, target, 1, {:visual, nil, {0, 0}}}
+    {path, ^version, current_seq} = Buffer.file_sync_revision(buffer)
+    stale_snapshot = {path, version, current_seq - 1}
+
+    assert NoticeWorkflow.message(
+             ActMenuWorkflow.confirm_review_reject(state, review_source, nil)
+           ) ==
+             "The target changed. Open the act menu again."
+
+    assert NoticeWorkflow.message(
+             ActMenuWorkflow.confirm_review_reject(state, review_source, stale_snapshot)
+           ) == "The target changed. Open the act menu again."
+
+    assert Buffer.content(buffer) == "ONE\nmine\n"
   end
 
   defp change(buffer, row, text, task),

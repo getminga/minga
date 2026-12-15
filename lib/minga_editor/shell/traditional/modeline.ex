@@ -621,7 +621,7 @@ defmodule MingaEditor.Shell.Traditional.Modeline do
   defp change_label(_ctx, {:task_review_selection, :task_review_next, _}, index, total),
     do: "Next edit (Minga's edit #{index} of #{total})"
 
-  defp change_label(ctx, {:next_minga_change, _, _, _, _, _}, index, total) do
+  defp change_label(ctx, {:next_minga_change, _, _, _, _, _, _}, index, total) do
     label = "Minga's edit #{index} of #{total} · Inspect modeline for actions"
 
     case Minga.Keymap.leader_keys_for(ctx.keymap_server, :inspect_modeline) do

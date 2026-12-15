@@ -16,40 +16,79 @@ defmodule MingaEditor.Renderer.TextPresentation do
   @type target :: TextTarget.t() | VisualRow.block_target() | fold_capsule_target()
 
   @enforce_keys [:window_id, :presentation_id, :buffer, :source_version, :identity, :rows]
-  defstruct [{:settled_scroll_seq, nil} | @enforce_keys]
+  defstruct [{:settled_scroll_seq, nil}, {:source_sequence, nil} | @enforce_keys]
 
   @type t :: %__MODULE__{
           window_id: Window.id(),
           presentation_id: pos_integer(),
           buffer: pid(),
           source_version: non_neg_integer(),
+          source_sequence: Minga.Buffer.ChangeLog.sequence() | nil,
           identity: term(),
           rows: rows(),
           settled_scroll_seq: non_neg_integer() | nil
         }
 
-  @spec new(Window.id(), pid(), non_neg_integer(), term(), rows(), pos_integer()) :: t()
-  def new(window_id, buffer, source_version, identity, rows, presentation_id)
+  @spec new(
+          Window.id(),
+          pid(),
+          non_neg_integer(),
+          term(),
+          rows(),
+          pos_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil
+        ) :: t()
+  def new(
+        window_id,
+        buffer,
+        source_version,
+        identity,
+        rows,
+        presentation_id,
+        source_sequence \\ nil
+      )
       when is_integer(window_id) and window_id > 0 and is_pid(buffer) and
-             is_integer(source_version) and source_version >= 0 do
+             is_integer(source_version) and source_version >= 0 and
+             (is_nil(source_sequence) or (is_integer(source_sequence) and source_sequence >= 0)) do
     %__MODULE__{
       window_id: window_id,
       presentation_id: presentation_id,
       buffer: buffer,
       source_version: source_version,
+      source_sequence: source_sequence,
       identity: identity,
       rows: rows
     }
   end
 
   @doc "Reuses the prior presentation only when its immutable interaction identity matches."
-  @spec retain(t() | nil, Window.id(), pid(), non_neg_integer(), term(), rows(), pos_integer()) ::
-          t()
+  @spec retain(
+          t() | nil,
+          Window.id(),
+          pid(),
+          non_neg_integer(),
+          term(),
+          rows(),
+          pos_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil
+        ) :: t()
+  def retain(
+        previous,
+        window_id,
+        buffer,
+        source_version,
+        identity,
+        rows,
+        presentation_id,
+        source_sequence \\ nil
+      )
+
   def retain(
         %__MODULE__{
           window_id: window_id,
           buffer: buffer,
           source_version: version,
+          source_sequence: sequence,
           identity: identity
         } =
           presentation,
@@ -58,12 +97,22 @@ defmodule MingaEditor.Renderer.TextPresentation do
         version,
         identity,
         _rows,
-        _presentation_id
+        _presentation_id,
+        sequence
       ),
       do: presentation
 
-  def retain(_previous, window_id, buffer, source_version, identity, rows, presentation_id),
-    do: new(window_id, buffer, source_version, identity, rows, presentation_id)
+  def retain(
+        _previous,
+        window_id,
+        buffer,
+        source_version,
+        identity,
+        rows,
+        presentation_id,
+        sequence
+      ),
+      do: new(window_id, buffer, source_version, identity, rows, presentation_id, sequence)
 
   @doc "Records the scroll authority settled for this exact wrapped resident frame."
   @spec settle_scroll(t(), non_neg_integer()) :: t()
@@ -83,22 +132,30 @@ defmodule MingaEditor.Renderer.TextPresentation do
   end
 
   @doc "Returns this pane's mixed measurements only for the same source and wrap basis."
-  @spec matching_mixed_wrap(t() | nil, pid(), non_neg_integer(), tuple() | nil) ::
+  @spec matching_mixed_wrap(
+          t() | nil,
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil,
+          tuple() | nil
+        ) ::
           {DisplayMap.sources(), map()}
   def matching_mixed_wrap(
         %__MODULE__{
           buffer: buffer,
           source_version: version,
+          source_sequence: sequence,
           identity: {:wrapped_windowed, basis, _, {:mixed_layout, sources, builds, _}}
         },
         buffer,
         version,
+        sequence,
         basis
       )
-      when is_tuple(basis),
+      when is_integer(sequence) and is_tuple(basis),
       do: {sources, builds}
 
-  def matching_mixed_wrap(_presentation, _buffer, _version, _basis), do: {%{}, %{}}
+  def matching_mixed_wrap(_presentation, _buffer, _version, _sequence, _basis), do: {%{}, %{}}
 
   @doc "Drops renderer-only measurements before retaining a frontend input lease."
   @spec for_lease(t()) :: t()
@@ -122,20 +179,29 @@ defmodule MingaEditor.Renderer.TextPresentation do
   def windowed_wrap_counts(%__MODULE__{}), do: nil
 
   @doc "Reuses a window's counts only for the same source and wrap basis."
-  @spec matching_wrap_counts(t() | nil, pid(), non_neg_integer(), tuple()) :: WrapLayout.counts()
+  @spec matching_wrap_counts(
+          t() | nil,
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil,
+          tuple()
+        ) :: WrapLayout.counts()
   def matching_wrap_counts(
-        %__MODULE__{buffer: buffer, source_version: version} = presentation,
+        %__MODULE__{buffer: buffer, source_version: version, source_sequence: sequence} =
+          presentation,
         buffer,
         version,
+        sequence,
         basis
-      ) do
+      )
+      when is_integer(sequence) do
     case windowed_wrap_counts(presentation) do
       {^basis, counts} -> counts
       _ -> %{}
     end
   end
 
-  def matching_wrap_counts(_presentation, _buffer, _version, _basis), do: %{}
+  def matching_wrap_counts(_presentation, _buffer, _version, _sequence, _basis), do: %{}
 
   @doc "Resolves one rank-addressed row after verifying its durable row id."
   @spec resolve(t(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
@@ -149,7 +215,8 @@ defmodule MingaEditor.Renderer.TextPresentation do
           presentation.source_version,
           row,
           row_id,
-          utf16_offset
+          utf16_offset,
+          presentation.source_sequence
         )
 
       :error ->
@@ -164,7 +231,8 @@ defmodule MingaEditor.Renderer.TextPresentation do
           non_neg_integer(),
           VisualRow.t(),
           non_neg_integer(),
-          non_neg_integer()
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil
         ) :: {:ok, target()} | {:error, :row_id_mismatch | :not_source_backed}
   def resolve_row(
         window_id,
@@ -172,7 +240,8 @@ defmodule MingaEditor.Renderer.TextPresentation do
         source_version,
         %VisualRow{row: %Row{row_id: stored_row_id}} = row,
         row_id,
-        utf16_offset
+        utf16_offset,
+        source_sequence \\ nil
       ) do
     if stored_row_id != row_id do
       {:error, :row_id_mismatch}
@@ -180,7 +249,7 @@ defmodule MingaEditor.Renderer.TextPresentation do
       case VisualRow.block_target(row, utf16_offset) do
         nil ->
           window_id
-          |> resolve_character(buffer, source_version, row, utf16_offset)
+          |> resolve_character(buffer, source_version, row, utf16_offset, source_sequence)
           |> on_fold_capsule(row, utf16_offset)
 
         target ->
@@ -196,15 +265,27 @@ defmodule MingaEditor.Renderer.TextPresentation do
           non_neg_integer(),
           VisualRow.t(),
           non_neg_integer(),
-          non_neg_integer()
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil
         ) :: {:ok, TextTarget.t()} | {:error, :row_id_mismatch | :no_character}
+  def resolve_row_character(
+        window_id,
+        buffer,
+        source_version,
+        row,
+        row_id,
+        utf16_offset,
+        source_sequence \\ nil
+      )
+
   def resolve_row_character(
         window_id,
         buffer,
         source_version,
         %VisualRow{row: %Row{row_id: row_id}} = row,
         row_id,
-        utf16_offset
+        utf16_offset,
+        source_sequence
       ) do
     case VisualRow.source_character_under(row, utf16_offset) do
       {:ok, {line, byte}} ->
@@ -213,6 +294,7 @@ defmodule MingaEditor.Renderer.TextPresentation do
            window_id: window_id,
            buffer: buffer,
            source_version: source_version,
+           source_sequence: source_sequence,
            line: line,
            byte: byte
          })}
@@ -222,12 +304,18 @@ defmodule MingaEditor.Renderer.TextPresentation do
     end
   end
 
-  def resolve_row_character(_window_id, _buffer, _version, %VisualRow{}, _row_id, _offset),
+  def resolve_row_character(_window_id, _buffer, _version, %VisualRow{}, _row_id, _offset, _seq),
     do: {:error, :row_id_mismatch}
 
-  @spec resolve_character(Window.id(), pid(), non_neg_integer(), VisualRow.t(), non_neg_integer()) ::
-          {:ok, TextTarget.t()} | {:error, :not_source_backed}
-  defp resolve_character(window_id, buffer, source_version, row, utf16_offset) do
+  @spec resolve_character(
+          Window.id(),
+          pid(),
+          non_neg_integer(),
+          VisualRow.t(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil
+        ) :: {:ok, TextTarget.t()} | {:error, :not_source_backed}
+  defp resolve_character(window_id, buffer, source_version, row, utf16_offset, source_sequence) do
     case VisualRow.source_character_position(row, utf16_offset) do
       {:ok, {line, byte}} ->
         {:ok,
@@ -235,6 +323,7 @@ defmodule MingaEditor.Renderer.TextPresentation do
            window_id: window_id,
            buffer: buffer,
            source_version: source_version,
+           source_sequence: source_sequence,
            line: line,
            byte: byte,
            painted_source?: VisualRow.painted_source_hit?(row, utf16_offset)

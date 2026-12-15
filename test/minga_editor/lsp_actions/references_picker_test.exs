@@ -113,8 +113,21 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     File.write!(target_path, @content)
     ctx = start_editor(@content, file_path: source_path)
     parent = self()
-    client = spawn_link(fn -> reference_client(parent, :utf16) end)
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           send(parent, {:references_client_ready, self()})
+           reference_client(parent, :utf16)
+         end},
+        id: {:reference_client, make_ref()}
+      )
+
+    assert_receive {:references_client_ready, ^client}
     SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
     Minga.Buffer.move_to(ctx.buffer, {4, 13})
 
     Call.replace_state(ctx.editor, &LspActions.find_references/1)
@@ -145,8 +158,21 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     File.write!(target_path, @content)
     ctx = start_editor(@content, file_path: source_path)
     parent = self()
-    client = spawn_link(fn -> reference_client(parent, :utf8) end)
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf8)
+           send(parent, {:references_client_ready, self()})
+           reference_client(parent, :utf8)
+         end},
+        id: {:reference_client, make_ref()}
+      )
+
+    assert_receive {:references_client_ready, ^client}
     SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
     Minga.Buffer.move_to(ctx.buffer, {4, 13})
 
     Call.replace_state(ctx.editor, &LspActions.find_references/1)
@@ -189,14 +215,23 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
     File.write!(path, content)
     ctx = start_editor(content, file_path: path)
     parent = self()
-    client = spawn_link(fn -> reference_client(parent, :utf8) end)
+
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf8)
+           send(parent, {:references_client_ready, self()})
+           reference_client(parent, :utf8)
+         end},
+        id: {:reference_client, make_ref()}
+      )
+
+    assert_receive {:references_client_ready, ^client}
     Minga.Buffer.move_to(ctx.buffer, {0, 12})
     SyncServer.put_clients(ctx.buffer, [client])
 
-    on_exit(fn ->
-      SyncServer.remove_buffer(ctx.buffer)
-      Process.exit(client, :normal)
-    end)
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
 
     Call.replace_state(ctx.editor, &LspActions.find_references/1)
 
@@ -274,6 +309,12 @@ defmodule MingaEditor.LspActions.ReferencesPickerTest do
       {:set_encoding, next_encoding} ->
         send(parent, {:encoding_changed, next_encoding})
         reference_client(parent, next_encoding)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, "textDocument/references", params,
+        _caller, ref}} ->
+        send(parent, {:references_request, params, ref})
+        reference_client(parent, encoding)
 
       {:"$gen_call", from,
        {:request_document, uri, buffer, snapshot, "textDocument/references", params, _caller, ref}} ->

@@ -371,6 +371,7 @@ defmodule Minga.Frontend.NativeIPCTest do
         "target_token" => "1",
         "buffer_id" => "2",
         "buffer_revision" => 0,
+        "buffer_sequence" => 0,
         "line" => 0,
         "column" => 0
       },
@@ -381,8 +382,19 @@ defmodule Minga.Frontend.NativeIPCTest do
         "target_token" => "1",
         "buffer_id" => "2",
         "buffer_revision" => 0,
+        "buffer_sequence" => 0,
         "line" => 1,
         "column" => -1
+      },
+      %{
+        "type" => "goto_location",
+        "tab_id" => 1,
+        "pane_id" => 1,
+        "target_token" => "1",
+        "buffer_id" => "2",
+        "buffer_revision" => 0,
+        "line" => 1,
+        "column" => 0
       },
       %{
         "type" => "focus_pane",

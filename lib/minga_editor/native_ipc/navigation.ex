@@ -125,6 +125,7 @@ defmodule MingaEditor.NativeIPC.Navigation do
       pane_id: command.pane_id,
       buffer_id: command.buffer_id,
       buffer_revision: command.buffer_revision,
+      buffer_sequence: command.buffer_sequence,
       line: command.line,
       column: command.column,
       picker_generation: command.picker_generation,

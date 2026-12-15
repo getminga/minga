@@ -24,10 +24,10 @@ defmodule MingaEditor.State.MouseTest do
       assert Mouse.active_drag(mouse) == :idle
     end
 
-    test "start_text_drag/5 binds the gesture to its buffer source version" do
-      mouse = Mouse.start_text_drag(%Mouse{}, {2, 3}, 7, {self(), {nil, 11, 15}}, 11)
+    test "start_text_drag/6 binds the gesture to its buffer source version and sequence" do
+      mouse = Mouse.start_text_drag(%Mouse{}, {2, 3}, 7, {self(), {nil, 11, 15}}, 11, 19)
 
-      assert Mouse.active_text_drag(mouse) == {:active, {2, 3}, 7, self(), 11, 1}
+      assert Mouse.active_text_drag(mouse) == {:active, {2, 3}, 7, self(), {11, 19}, 1}
       assert Mouse.active_drag(mouse) == {:active, {2, 3}, 7, 1}
     end
 
@@ -66,16 +66,21 @@ defmodule MingaEditor.State.MouseTest do
 
   describe "text click history" do
     test "same row offsets in different windows remain separate clicks" do
-      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), 7, 44, 3, 1, 100)
+      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), {7, nil}, 44, 3, 1, 100)
       assert Mouse.click_count(mouse) == 1
 
-      mouse = Mouse.record_text_press_at(mouse, 2, self(), 7, 44, 3, 1, 120)
+      mouse = Mouse.record_text_press_at(mouse, 2, self(), {7, nil}, 44, 3, 1, 120)
       assert Mouse.click_count(mouse) == 1
     end
 
-    test "a new source version resets timing-derived click history" do
-      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), 7, 44, 3, 1, 100)
-      mouse = Mouse.record_text_press_at(mouse, 1, self(), 8, 44, 3, 1, 120)
+    test "a new source version or sequence resets timing-derived click history" do
+      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), {7, 5}, 44, 3, 1, 100)
+      mouse = Mouse.record_text_press_at(mouse, 1, self(), {8, 5}, 44, 3, 1, 120)
+
+      assert Mouse.click_count(mouse) == 1
+
+      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), {7, 5}, 44, 3, 1, 100)
+      mouse = Mouse.record_text_press_at(mouse, 1, self(), {7, 7}, 44, 3, 1, 120)
 
       assert Mouse.click_count(mouse) == 1
     end
@@ -139,7 +144,7 @@ defmodule MingaEditor.State.MouseTest do
     end
 
     test "only a capsule press starts a series the header's text can continue" do
-      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), 7, 44, 3, 1, 100)
+      mouse = Mouse.record_text_press_at(%Mouse{}, 1, self(), {7, nil}, 44, 3, 1, 100)
 
       assert :new_press = Mouse.continue_fold_capsule_series(mouse, 1, self(), 4, 2, 120)
     end

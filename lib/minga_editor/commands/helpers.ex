@@ -881,7 +881,8 @@ defmodule MingaEditor.Commands.Helpers do
   end
 
   def apply_text_object(%{workspace: %{buffers: %{active: buf}}} = state, modifier, spec, action) do
-    {doc, version} = Buffer.snapshot_with_version(buf)
+    snapshot = Buffer.file_sync_revision(buf)
+    doc = Buffer.snapshot(buf)
     cursor = Document.cursor(doc)
 
     case compute_text_object_range(doc, cursor, modifier, spec, buf) do
@@ -889,9 +890,7 @@ defmodule MingaEditor.Commands.Helpers do
         {:error, state}
 
       {first, last} ->
-        object = resolved_text_object(spec, first, last)
-        receipt = Buffer.apply_text_object_at_version(buf, version, action, object)
-        publish_text_object(buf, state, receipt, action)
+        commit_resolved_text_object(buf, state, snapshot, spec, first, last, action)
     end
   end
 
@@ -948,6 +947,22 @@ defmodule MingaEditor.Commands.Helpers do
       {:ok, state} -> {:resume, state}
       {:error, state} -> {:abort, reset_active_register(state)}
     end
+  end
+
+  @doc "Atomically commits a resolved text-object range at its exact file snapshot identity."
+  @spec commit_resolved_text_object(
+          pid(),
+          state(),
+          Minga.Buffer.TextSnapshot.identity(),
+          term(),
+          Buffer.position(),
+          Buffer.position(),
+          text_object_action()
+        ) :: {:ok, state()} | {:error, state()}
+  def commit_resolved_text_object(buf, state, snapshot, spec, first, last, action) do
+    object = resolved_text_object(spec, first, last)
+    receipt = Buffer.apply_text_object_at_snapshot(buf, snapshot, action, object)
+    publish_text_object(buf, state, receipt, action)
   end
 
   @spec resolved_text_object(term(), Buffer.position(), Buffer.position()) ::

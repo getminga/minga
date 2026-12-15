@@ -1417,10 +1417,20 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp fake_lsp_client(parent) do
-    start_supervised!(
-      {Task, fn -> fake_lsp_client_loop(parent) end},
-      id: {:fake_lsp_client, make_ref()}
-    )
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{"documentFormattingProvider" => true}, :utf16)
+           send(parent, {:fake_lsp_client_ready, self()})
+           fake_lsp_client_loop(parent)
+         end},
+        id: {:fake_lsp_client, make_ref()}
+      )
+
+    receive do
+      {:fake_lsp_client_ready, ^client} -> client
+    end
   end
 
   defp fake_lsp_client_loop(parent) do
@@ -1439,6 +1449,12 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
       {:"$gen_cast", {:cancel_request, ref}} ->
         send(parent, {:cancel_request, ref})
+        fake_lsp_client_loop(parent)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, "textDocument/formatting", _params,
+        caller, ref}} ->
+        send(parent, {:format_request, ref, caller})
         fake_lsp_client_loop(parent)
 
       {:"$gen_call", from,

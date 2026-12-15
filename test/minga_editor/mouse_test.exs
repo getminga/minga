@@ -1588,6 +1588,35 @@ defmodule MingaEditor.MouseTest do
       refute MouseState.dragging?(state.workspace.mouse)
     end
 
+    test "undo/redo version aliasing rejects a stale text target whose version matches but sequence changed" do
+      {state, buffer} = start_mouse_state("alpha\nbeta")
+      {orig_version, orig_sequence} = BufferProcess.sync_revision(buffer)
+      :ok = BufferProcess.insert_text(buffer, "x")
+      :ok = BufferProcess.undo(buffer)
+      :ok = BufferProcess.move_to(buffer, {0, 0})
+
+      {aliased_version, new_sequence} = BufferProcess.sync_revision(buffer)
+      assert aliased_version == orig_version
+      assert new_sequence > orig_sequence
+
+      event = text_event(state, :press)
+
+      stale_target =
+        TextTarget.new(%{
+          window_id: state.workspace.windows.active,
+          buffer: buffer,
+          source_version: orig_version,
+          source_sequence: orig_sequence,
+          line: 1,
+          byte: 2
+        })
+
+      next_state = Mouse.handle_text_event(state, event, stale_target)
+
+      assert BufferProcess.cursor(buffer) == {0, 0}
+      refute MouseState.dragging?(next_state.workspace.mouse)
+    end
+
     test "a valid Unicode byte target moves atomically and preserves the origin window" do
       {state, buffer} = start_mouse_state("a😀b\nsecond")
       version = BufferProcess.version(buffer)
@@ -1634,6 +1663,49 @@ defmodule MingaEditor.MouseTest do
         )
 
       assert BufferProcess.cursor(buffer) == cursor_after_edit
+      assert state.workspace.editing.mode == :normal
+      refute MouseState.dragging?(state.workspace.mouse)
+    end
+
+    test "edit plus undo that aliases Buffer.version between press and drag rejects the stale press anchor" do
+      {state, buffer} = start_mouse_state("alpha beta")
+      {version, seq0} = BufferProcess.sync_revision(buffer)
+      press = text_event(state, :press)
+
+      press_target =
+        TextTarget.new(%{
+          window_id: state.workspace.windows.active,
+          buffer: buffer,
+          source_version: version,
+          source_sequence: seq0,
+          line: 0,
+          byte: 1
+        })
+
+      state = Mouse.handle_text_event(state, press, press_target)
+      assert MouseState.dragging?(state.workspace.mouse)
+
+      :ok = BufferProcess.insert_text(buffer, "!")
+      :ok = BufferProcess.undo(buffer)
+      {^version, seq_after} = BufferProcess.sync_revision(buffer)
+      assert seq_after > seq0
+      cursor_after_undo = BufferProcess.cursor(buffer)
+
+      drag = %{press | event_type: :drag, presentation_id: press.presentation_id + 1}
+
+      drag_target =
+        TextTarget.new(%{
+          window_id: state.workspace.windows.active,
+          buffer: buffer,
+          source_version: version,
+          source_sequence: seq_after,
+          line: 0,
+          byte: 7
+        })
+
+      state = Mouse.handle_text_event(state, drag, drag_target)
+
+      assert BufferProcess.cursor(buffer) == cursor_after_undo
       assert state.workspace.editing.mode == :normal
       refute MouseState.dragging?(state.workspace.mouse)
     end
@@ -1921,10 +1993,13 @@ defmodule MingaEditor.MouseTest do
     do: text_target_for_window(state.workspace.windows.active, buffer, version, position)
 
   defp text_target_for_window(window_id, buffer, version, {line, byte}) do
+    {_current_version, sequence} = BufferProcess.sync_revision(buffer)
+
     TextTarget.new(%{
       window_id: window_id,
       buffer: buffer,
       source_version: version,
+      source_sequence: sequence,
       line: line,
       byte: byte
     })

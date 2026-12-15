@@ -112,6 +112,10 @@ defmodule MingaEditor.Input.Ordered do
   def waiting_for(%{interaction: %{ordered_input: %{wait: %{key: key}}}}), do: key
   def waiting_for(_state), do: nil
 
+  @doc "Returns whether `Ordered` currently holds an active wait."
+  @spec waiting?(State.t()) :: boolean()
+  def waiting?(state), do: waiting_for(state) != nil
+
   @doc "Whether the current playback step suspended the ordered stream."
   @spec suspended_replay?(State.t()) :: boolean()
   def suspended_replay?(%{interaction: %{ordered_input: %{dispatching?: true, wait: wait}}}),
@@ -284,10 +288,7 @@ defmodule MingaEditor.Input.Ordered do
 
   @doc "Retires dependents of a picker transition that failed instead of routing them into the old scope."
   @spec picker_failed(State.t()) :: State.t()
-  def picker_failed(%{interaction: %{ordered_input: %{dispatching?: true}}} = state),
-    do: target_failed(state)
-
-  def picker_failed(state), do: state
+  def picker_failed(state), do: target_failed(state)
 
   @doc "Retires queued input when its target died before the Editor received the close notification."
   @spec target_failed(State.t()) :: State.t()
@@ -333,6 +334,7 @@ defmodule MingaEditor.Input.Ordered do
   @spec run(State.t(), continuation()) :: State.t()
   defp run(state, action) do
     order = state.interaction.ordered_input
+    was_dispatching? = order.dispatching?
     next = action.(put(state, %{order | dispatching?: true}))
     current = next.interaction.ordered_input
 
@@ -341,7 +343,7 @@ defmodule MingaEditor.Input.Ordered do
         do: record_focus(current, Target.focus(next)),
         else: current
 
-    next = put(next, %{current | dispatching?: false})
+    next = put(next, %{current | dispatching?: was_dispatching?})
 
     if not :queue.is_empty(current.queue) and Target.closed?(order.focus, next),
       do: retire_epoch(next),

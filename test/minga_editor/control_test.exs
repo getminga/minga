@@ -116,12 +116,19 @@ defmodule MingaEditor.ControlTest do
       target_token: String.to_integer(pane2_info["target_token"]),
       buffer_id: String.to_integer(pane2_info["buffer"]["id"]),
       buffer_revision: pane2_info["buffer"]["revision"],
+      buffer_sequence: pane2_info["buffer"]["sequence"],
       line: 2,
       column: 2
     }
 
     assert {:ok, _moved, :editor_visible_focused} = Navigate.apply(state, scope_id, goto_cmd)
     assert Buffer.cursor(buffer) == {1, 2}
+
+    # Edit+undo that aliases Buffer.version back to buffer_revision must be rejected by sequence.
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == goto_cmd.buffer_revision
+    assert {:error, :stale_revision} = Navigate.apply(state, scope_id, goto_cmd)
 
     # Picker choice activation
     with_picker = PickerUI.open(state, TestChoiceSource)

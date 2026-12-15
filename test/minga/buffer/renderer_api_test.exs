@@ -210,13 +210,29 @@ defmodule Minga.Buffer.RendererAPITest do
     consume = Buffer.renderer_consume(buffer)
 
     assert {:ok, %RenderSnapshot{lines: ["one", "two"], first_line: 1} = view} =
-             Buffer.render_lines(buffer, consume.version, 1, 2)
+             Buffer.render_lines(buffer, {consume.version, consume.change_sequence}, 1, 2)
 
     refute Map.has_key?(Map.from_struct(view), :document)
     assert :erlang.external_size(view) < 10_000
 
     :ok = Buffer.insert_text(buffer, "changed")
-    assert :stale = Buffer.render_lines(buffer, consume.version, 1, 2)
+    assert :stale = Buffer.render_lines(buffer, {consume.version, consume.change_sequence}, 1, 2)
+  end
+
+  test "render_lines rejects an older sequence even when edit and undo alias Buffer.version" do
+    buffer =
+      start_supervised!({Buffer, content: "zero\none\ntwo\nthree"}, id: :render_lines_alias)
+
+    {version, seq0} = Buffer.sync_revision(buffer)
+
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+
+    assert {^version, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+    assert :stale = Buffer.render_lines(buffer, {version, seq0}, 0, 2)
+    assert {:ok, _snapshot} = Buffer.render_lines(buffer, {version, seq_after}, 0, 2)
   end
 
   test "Keep changes the authored gutter lease without a text resnapshot or edit delta" do
@@ -282,7 +298,7 @@ defmodule Minga.Buffer.RendererAPITest do
               %{type: :modified, start_line: 2, count: 1, old_start: 2, old_lines: ["end"]}
             ]} = Buffer.review_source_hunks(buffer, offered)
 
-    assert :ok = Buffer.review_offer_current(buffer, version, offered)
+    assert :ok = Buffer.review_offer_current(buffer, Buffer.sync_revision(buffer), offered)
 
     assert Buffer.content(buffer) == "ABC\nmiddle\nEND\n"
 
@@ -612,12 +628,12 @@ defmodule Minga.Buffer.RendererAPITest do
     other_source = EditSource.minga("other", "untouched decision")
     assert :ok = Buffer.apply_edit(buffer, 3, 0, 3, 1, "GH", other_source)
     :ok = Buffer.move_to(buffer, {2, 0})
-    assert {{2, 0}, {{1, 2}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{2, 0}, {{1, 2}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
     %{review_lease: before} = Buffer.renderer_consume(buffer)
 
     assert {:ok, target, {:minga, "task"}, 1} = Buffer.prepare_review(buffer, {:at_byte, 3})
     assert :ok = Buffer.decide_review(buffer, target, :keep)
-    assert {{2, 0}, {{2, 3}, _, _, _}} = Buffer.cursor_with_review_position(buffer)
+    assert {{2, 0}, {{2, 3}, _, _, _, _}} = Buffer.cursor_with_review_position(buffer)
 
     assert %RendererConsume{review_lease: lease, review_damage: {:since, ^before, damage}} =
              Buffer.renderer_consume(buffer)

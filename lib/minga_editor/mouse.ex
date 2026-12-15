@@ -256,11 +256,12 @@ defmodule MingaEditor.Mouse do
           non_neg_integer()
         ) ::
           state()
-  defp visit_clicked_result(pressed, released, %TextTarget{} = target, 0) do
+  defp visit_clicked_result(pressed, released, %TextTarget{source_sequence: seq} = target, 0)
+       when is_integer(seq) do
     %TextTarget{window_id: window, buffer: buffer, source_version: version} = target
 
-    with {^window, ^buffer, ^version, _list} <- ResultListWorkflow.focused(released),
-         {:active, {row, _}, ^window, ^buffer, ^version, 1} <-
+    with {^window, ^buffer, {^version, ^seq}, _list} <- ResultListWorkflow.focused(released),
+         {:active, {row, _}, ^window, ^buffer, {^version, ^seq}, 1} <-
            MouseState.active_text_drag(pressed.workspace.mouse),
          {:ok, {^row, _}} <- validate_target(target) do
       if Minga.Editing.selecting?(released),
@@ -345,7 +346,7 @@ defmodule MingaEditor.Mouse do
         original.workspace.mouse,
         event.window_id,
         target.buffer,
-        target.source_version,
+        {target.source_version, target.source_sequence},
         event.row_id,
         event.utf16_offset,
         event.click_count,
@@ -586,21 +587,17 @@ defmodule MingaEditor.Mouse do
   @spec handle_text_drag(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp handle_text_drag(state, event, %TextTarget{} = target) do
     case MouseState.active_text_drag(state.workspace.mouse) do
-      {:active, anchor, origin_window, buffer, source_version, click_count} ->
-        cond do
-          origin_window != 65_534 and not live_text_buffer_owner?(state, origin_window, buffer) ->
-            update_mouse(state, &MouseState.retire_drag/1)
-
-          origin_window == target.window_id and buffer == target.buffer and
-              source_version == target.source_version ->
-            apply_captured_text_drag(state, event, target, anchor, click_count)
-
-          origin_window != 65_534 and Buffer.version(buffer) != source_version ->
-            update_mouse(state, &MouseState.retire_drag/1)
-
-          true ->
-            state
-        end
+      {:active, anchor, origin_window, buffer, revision, click_count} ->
+        continue_text_drag(
+          state,
+          event,
+          target,
+          anchor,
+          origin_window,
+          buffer,
+          revision,
+          click_count
+        )
 
       :idle ->
         state
@@ -608,6 +605,73 @@ defmodule MingaEditor.Mouse do
   catch
     :exit, _reason -> update_mouse(state, &MouseState.retire_drag/1)
   end
+
+  @spec continue_text_drag(
+          state(),
+          TextEvent.t(),
+          TextTarget.t(),
+          text_position(),
+          MingaEditor.Window.id(),
+          pid(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil},
+          pos_integer()
+        ) :: state()
+  defp continue_text_drag(
+         state,
+         event,
+         target,
+         anchor,
+         origin_window,
+         buffer,
+         {source_version, source_sequence} = revision,
+         click_count
+       ) do
+    cond do
+      not drag_owner_live?(state, origin_window, buffer) ->
+        update_mouse(state, &MouseState.retire_drag/1)
+
+      drag_target_matches?(origin_window, buffer, revision, target) ->
+        apply_captured_text_drag(state, event, target, anchor, click_count)
+
+      drag_revision_stale?(origin_window, buffer, source_version, source_sequence) ->
+        update_mouse(state, &MouseState.retire_drag/1)
+
+      true ->
+        state
+    end
+  end
+
+  @spec drag_owner_live?(state(), MingaEditor.Window.id(), pid()) :: boolean()
+  defp drag_owner_live?(_state, 65_534, _buffer), do: true
+
+  defp drag_owner_live?(state, origin_window, buffer),
+    do: live_text_buffer_owner?(state, origin_window, buffer)
+
+  @spec drag_target_matches?(
+          MingaEditor.Window.id(),
+          pid(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil},
+          TextTarget.t()
+        ) :: boolean()
+  defp drag_target_matches?(origin_window, buffer, {source_version, source_sequence}, target)
+       when is_integer(source_sequence) do
+    origin_window == target.window_id and buffer == target.buffer and
+      {source_version, source_sequence} == {target.source_version, target.source_sequence}
+  end
+
+  defp drag_target_matches?(_origin_window, _buffer, _revision, _target), do: false
+
+  @spec drag_revision_stale?(
+          MingaEditor.Window.id(),
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil
+        ) :: boolean()
+  defp drag_revision_stale?(65_534, _buffer, _version, _sequence), do: false
+  defp drag_revision_stale?(_window, _buffer, _version, nil), do: true
+
+  defp drag_revision_stale?(_window, buffer, source_version, source_sequence),
+    do: Buffer.sync_revision(buffer) != {source_version, source_sequence}
 
   @spec apply_captured_text_drag(
           state(),
@@ -783,7 +847,8 @@ defmodule MingaEditor.Mouse do
         anchor,
         target.window_id,
         source,
-        target.source_version
+        target.source_version,
+        target.source_sequence
       )
 
   @spec target_anchor_source(text_target()) :: VisualState.anchor_source()
@@ -867,19 +932,23 @@ defmodule MingaEditor.Mouse do
   defp move_target(%BufferTarget{buffer: buffer, snapshot: snapshot}, position),
     do: Buffer.move_to_if_snapshot(buffer, snapshot, position)
 
-  defp move_target(%TextTarget{} = target, position),
-    do: Buffer.move_to_if_version(target.buffer, target.source_version, position)
+  defp move_target(%TextTarget{source_sequence: seq} = target, position) when is_integer(seq),
+    do: Buffer.move_to_if_revision(target.buffer, {target.source_version, seq}, position)
+
+  defp move_target(%TextTarget{}, _position), do: {:error, :stale}
 
   @spec validate_target(text_target()) :: {:ok, text_position()} | {:error, atom()}
   defp validate_target(%BufferTarget{} = target), do: {:ok, BufferTarget.position(target)}
 
-  defp validate_target(%TextTarget{} = target),
-    do:
-      Buffer.resolve_position_if_version(
-        target.buffer,
-        target.source_version,
-        TextTarget.position(target)
-      )
+  defp validate_target(%TextTarget{source_sequence: seq} = target) when is_integer(seq) do
+    Buffer.resolve_position_if_revision(
+      target.buffer,
+      {target.source_version, seq},
+      TextTarget.position(target)
+    )
+  end
+
+  defp validate_target(%TextTarget{}), do: {:error, :stale}
 
   @doc "Dispatches a mouse event routed to a focus-tree node."
   @spec handle_at_node(
@@ -2164,8 +2233,9 @@ defmodule MingaEditor.Mouse do
   @spec current_text_buffer_capture?(state()) :: boolean()
   defp current_text_buffer_capture?(%{workspace: %{mouse: mouse}} = state) do
     case MouseState.active_text_drag(mouse) do
-      {:active, _, window_id, buffer, version, _} ->
-        live_text_buffer_owner?(state, window_id, buffer) and Buffer.version(buffer) == version
+      {:active, _, window_id, buffer, {version, sequence}, _} ->
+        live_text_buffer_owner?(state, window_id, buffer) and is_integer(sequence) and
+          Buffer.sync_revision(buffer) == {version, sequence}
 
       :idle ->
         false

@@ -572,6 +572,13 @@ defmodule Minga.LSP.Client do
           started_at: System.monotonic_time(:second)
         }
 
+        Metadata.publish_lifecycle(
+          server_config.name,
+          root_path,
+          :starting,
+          state.started_at
+        )
+
         broadcast_status_changed(state, :starting)
         send(self(), :send_initialize)
         {:ok, state}
@@ -830,7 +837,14 @@ defmodule Minga.LSP.Client do
              params,
              {:async, caller, ref}
            ) do
-        {:ok, state, _document} ->
+        {:ok, state, doc} ->
+          baseline = %{
+            document_context(state, doc)
+            | workspace_baselines: state.open_documents,
+              buffer_file_path: snapshot.file_path
+          }
+
+          send(caller, {:lsp_document_admitted, ref, baseline})
           {:noreply, state}
 
         {:error, _reason} = error ->
@@ -2117,6 +2131,8 @@ defmodule Minga.LSP.Client do
 
   @spec broadcast_status_changed(State.t(), Minga.Events.LspStatusEvent.status(), term()) :: :ok
   defp broadcast_status_changed(state, status, failure \\ nil) do
+    Metadata.update_status(status)
+
     Minga.Events.LspStatusEvent.publish(
       {state.server_config.name, state.root_path},
       status,

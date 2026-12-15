@@ -20,6 +20,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
     :pane_id,
     :buffer_id,
     :buffer_revision,
+    :buffer_sequence,
     :line,
     :column,
     :picker_generation,
@@ -36,6 +37,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
           pane_id: pos_integer() | nil,
           buffer_id: non_neg_integer() | nil,
           buffer_revision: non_neg_integer() | nil,
+          buffer_sequence: non_neg_integer() | nil,
           line: pos_integer() | nil,
           column: non_neg_integer() | nil,
           picker_generation: pos_integer() | nil,
@@ -84,6 +86,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
           "target_token" => token,
           "buffer_id" => buffer_id,
           "buffer_revision" => revision,
+          "buffer_sequence" => sequence,
           "line" => line,
           "column" => column
         } = command
@@ -94,6 +97,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
              "pane_id",
              "buffer_id",
              "buffer_revision",
+             "buffer_sequence",
              "line",
              "column"
            ]) do
@@ -102,6 +106,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
         pane_id: pane_id,
         buffer_id: buffer_id,
         buffer_revision: revision,
+        buffer_sequence: sequence,
         line: line,
         column: column
       )
@@ -195,8 +200,9 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
        when name in [:tab_id, :pane_id, :line, :picker_generation, :activation_id],
        do: parse_positive(value)
 
-  defp parse_field(name, value) when name in [:buffer_id, :buffer_revision, :column],
-    do: parse_u64(value)
+  defp parse_field(name, value)
+       when name in [:buffer_id, :buffer_revision, :buffer_sequence, :column],
+       do: parse_u64(value)
 
   defp parse_field(_name, _value), do: {:error, :invalid_navigation_request}
 

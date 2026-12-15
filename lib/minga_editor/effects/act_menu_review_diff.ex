@@ -4,6 +4,7 @@ defmodule MingaEditor.Effects.ActMenuReviewDiff do
 
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Buffer.TextSnapshot
   alias MingaEditor.Agent.DiffReview
   alias MingaEditor.Effect.{Outcome, Policy, Request}
   alias MingaEditor.EffectScheduler
@@ -20,20 +21,29 @@ defmodule MingaEditor.Effects.ActMenuReviewDiff do
   alias MingaEditor.State
   alias MingaEditor.Window
 
-  @enforce_keys [:file, :target]
+  @enforce_keys [:file, :target, :snapshot]
   defstruct @enforce_keys
 
-  @type t :: %__MODULE__{file: ActMenu.file_source(), target: BufferProcess.review_target()}
+  @type t :: %__MODULE__{
+          file: ActMenu.file_source(),
+          target: BufferProcess.review_target(),
+          snapshot: TextSnapshot.identity() | nil
+        }
 
   @doc "Admits a preview for the same captured window and history, not the current caret."
-  @spec open(State.t(), ActMenu.file_source(), BufferProcess.review_target()) :: State.t()
-  def open(%State{effect_scheduler: nil} = state, _file, _target),
+  @spec open(
+          State.t(),
+          ActMenu.file_source(),
+          BufferProcess.review_target(),
+          TextSnapshot.identity() | nil
+        ) :: State.t()
+  def open(%State{effect_scheduler: nil} = state, _file, _target, _snapshot),
     do: NoticeWorkflow.publish(state, "Diff preview is unavailable")
 
-  def open(%State{} = state, {window, _, _, _} = file, target) do
+  def open(%State{} = state, {window, _, _, _} = file, target, snapshot) do
     request =
       Request.new(
-        %__MODULE__{file: file, target: target},
+        %__MODULE__{file: file, target: target, snapshot: snapshot},
         {:act_menu_diff, window},
         Policy.latest_wins()
       )
@@ -100,11 +110,18 @@ defmodule MingaEditor.Effects.ActMenuReviewDiff do
   end
 
   @spec live_source(State.t(), t()) :: {:ok, non_neg_integer()} | :stale
-  defp live_source(state, %__MODULE__{file: {id, buffer, version, {line, _}}, target: target}) do
+  defp live_source(
+         state,
+         %__MODULE__{
+           file: {id, buffer, version, {line, _}},
+           target: target,
+           snapshot: {_, version, sequence}
+         }
+       ) do
     with nil <- ActMenuWorkflow.current(state),
          %Window{id: ^id, content: {:buffer, ^buffer}, viewport: viewport} <-
            SessionState.active_window_struct(state.workspace),
-         :ok <- Buffer.review_offer_current(buffer, version, target) do
+         :ok <- Buffer.review_offer_current(buffer, {version, sequence}, target) do
       {:ok, max(0, min(viewport.rows - 1, line - viewport.top))}
     else
       _gone -> :stale
@@ -112,6 +129,8 @@ defmodule MingaEditor.Effects.ActMenuReviewDiff do
   catch
     :exit, _gone -> :stale
   end
+
+  defp live_source(_state, %__MODULE__{}), do: :stale
 
   @spec show(State.t(), non_neg_integer(), Outcome.value()) :: State.t()
   defp show(state, row, {:completed, text}) do

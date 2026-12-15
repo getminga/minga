@@ -1069,6 +1069,8 @@ defmodule MingaEditor do
     if is_integer(tab_id) do
       case fetch_pane_for_buffer(state, buffer_pid) do
         {:ok, pane_id, window} ->
+          {buffer_revision, buffer_sequence} = Buffer.sync_revision(buffer_pid)
+
           {:ok,
            %ControlCommand{
              kind: :goto_location,
@@ -1076,7 +1078,8 @@ defmodule MingaEditor do
              tab_id: tab_id,
              pane_id: pane_id,
              buffer_id: Control.buffer_id(scope_id, buffer_pid),
-             buffer_revision: Buffer.version(buffer_pid),
+             buffer_revision: buffer_revision,
+             buffer_sequence: buffer_sequence,
              line: line,
              column: column
            }}
@@ -1116,7 +1119,7 @@ defmodule MingaEditor do
         ) :: {:reply, term(), state()}
   defp finish_mcp_open_location(state, caller_pid, canonical_path, buffer_pid, column, wait_for) do
     {new_line, byte_col} = Buffer.cursor(buffer_pid)
-    version = Buffer.version(buffer_pid)
+    {version, _sequence} = Buffer.sync_revision(buffer_pid)
 
     base_result = %{
       "path" => canonical_path,
@@ -1825,6 +1828,10 @@ defmodule MingaEditor do
     end
   end
 
+  def handle_info({:lsp_document_admitted, _ref, _context} = msg, state) do
+    {:noreply, LspEventHandler.dispatch(state, msg)}
+  end
+
   # A buffer's process converted a semantic token answer (`MingaEditor.SemanticTokenSync`).
   def handle_info({:buffer_lines, {:semantic_tokens, _ref}, _result} = msg, state) do
     {:noreply, LspEventHandler.dispatch(state, msg)}
@@ -2183,11 +2190,11 @@ defmodule MingaEditor do
   end
 
   def handle_info(
-        {:completion_processed, gen, mode, payload, trigger_pos, buffer, version},
+        {:completion_processed, gen, mode, payload, trigger_pos, buffer, snapshot},
         state
       ) do
     new_state =
-      CompletionHandling.apply_processed(state, gen, mode, payload, trigger_pos, buffer, version)
+      CompletionHandling.apply_processed(state, gen, mode, payload, trigger_pos, buffer, snapshot)
 
     {:noreply, Renderer.render_or_async(new_state)}
   end
@@ -2300,7 +2307,8 @@ defmodule MingaEditor do
   end
 
   @spec observe_input_focus(state()) :: state()
-  defp observe_input_focus(state), do: state |> Input.Ordered.observe_focus() |> drain_input()
+  defp observe_input_focus(state),
+    do: state |> Input.Ordered.observe_focus() |> drain_input()
 
   @spec drain_input(state()) :: state()
   defp drain_input(%{workspace: %{buffers: %{active: buffer}}} = state) do

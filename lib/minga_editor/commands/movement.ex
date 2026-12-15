@@ -104,14 +104,15 @@ defmodule MingaEditor.Commands.Movement do
   @spec execute(
           state(),
           Mode.command()
-          | {:next_minga_change, pid(), non_neg_integer(), pos_integer(), non_neg_integer()}
+          | {:next_minga_change, pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(),
+             pos_integer(), non_neg_integer()}
         ) :: state()
 
   def execute(state, command) when command in [:next_minga_change, :prev_minga_change],
     do: execute(state, {command, 1})
 
-  def execute(state, {:next_minga_change, buffer, version, revision, point}) do
-    case Buffer.move_to_presented_review_change(buffer, version, revision, point) do
+  def execute(state, {:next_minga_change, buffer, version, sequence, revision, point}) do
+    case Buffer.move_to_presented_review_change(buffer, version, sequence, revision, point) do
       {:ok, _position} -> reset_desired_col(state)
       _unchanged -> state
     end
@@ -393,6 +394,9 @@ defmodule MingaEditor.Commands.Movement do
             {:abort, state}
         end
 
+      state, {:error, :stale} ->
+        {:abort, state}
+
       state, _miss ->
         {:resume, state}
     end)
@@ -400,16 +404,13 @@ defmodule MingaEditor.Commands.Movement do
 
   # ── Structural AST navigation ─────────────────────────────────────────────
 
-  def execute(state, :nav_parent), do: structural_nav(state, :parent) |> reset_desired_col()
+  def execute(state, :nav_parent), do: structural_nav(state, :parent)
 
-  def execute(state, :nav_first_child),
-    do: structural_nav(state, :first_child) |> reset_desired_col()
+  def execute(state, :nav_first_child), do: structural_nav(state, :first_child)
 
-  def execute(state, :nav_next_sibling),
-    do: structural_nav(state, :next_sibling) |> reset_desired_col()
+  def execute(state, :nav_next_sibling), do: structural_nav(state, :next_sibling)
 
-  def execute(state, :nav_prev_sibling),
-    do: structural_nav(state, :prev_sibling) |> reset_desired_col()
+  def execute(state, :nav_prev_sibling), do: structural_nav(state, :prev_sibling)
 
   # ── Paragraph motions ─────────────────────────────────────────────────────
 
@@ -628,7 +629,7 @@ defmodule MingaEditor.Commands.Movement do
     if mixed_layout_required?(state, buf) do
       case mixed_wrapped_position_at_row(state, buf, vp, row) do
         nil -> :ok
-        {version, target} -> Buffer.move_to_if_version(buf, version, target)
+        {snapshot_id, target} -> Buffer.move_to_if_snapshot(buf, snapshot_id, target)
       end
     else
       content_w = content_width(state)
@@ -675,7 +676,7 @@ defmodule MingaEditor.Commands.Movement do
   end
 
   @spec mixed_wrapped_position_at_row(state(), pid(), Viewport.t(), non_neg_integer()) ::
-          {non_neg_integer(), Buffer.position()} | nil
+          {Minga.Buffer.TextSnapshot.identity(), Buffer.position()} | nil
   defp mixed_wrapped_position_at_row(state, buf, viewport, target_row) do
     case MingaEditor.Session.State.active_window_struct(state.workspace) do
       %Window{fold_map: fold_map} = window ->
@@ -707,7 +708,7 @@ defmodule MingaEditor.Commands.Movement do
                 elem(cursor, 0)
               )
 
-            versioned_target(snapshot.version, target)
+            snapshot_target(snapshot, target)
 
           :stale ->
             nil
@@ -720,10 +721,12 @@ defmodule MingaEditor.Commands.Movement do
     :exit, _ -> nil
   end
 
-  @spec versioned_target(non_neg_integer(), Buffer.position() | nil) ::
-          {non_neg_integer(), Buffer.position()} | nil
-  defp versioned_target(_version, nil), do: nil
-  defp versioned_target(version, target), do: {version, target}
+  @spec snapshot_target(RenderSnapshot.t(), Buffer.position() | nil) ::
+          {Minga.Buffer.TextSnapshot.identity(), Buffer.position()} | nil
+  defp snapshot_target(_snapshot, nil), do: nil
+
+  defp snapshot_target(snapshot, target),
+    do: {{snapshot.file_path, snapshot.version, snapshot.change_sequence}, target}
 
   @spec target_entry([DisplayMap.entry()], non_neg_integer()) :: DisplayMap.entry() | nil
   defp target_entry(entries, row), do: target_entry(entries, row, nil)
@@ -1091,12 +1094,15 @@ defmodule MingaEditor.Commands.Movement do
             {:abort, state}
         end
 
+      state, {:error, :stale} ->
+        {:abort, state}
+
       state, _miss ->
         {:resume, state}
     end)
   end
 
-  defp structural_nav(state, _action), do: state
+  defp structural_nav(state, _action), do: reset_desired_col(state)
 
   @spec structural_nav_action_code(structural_nav_action()) :: 0..3
   defp structural_nav_action_code(:parent), do: 0

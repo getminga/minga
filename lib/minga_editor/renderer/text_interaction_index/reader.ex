@@ -28,7 +28,7 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
              | :not_source_backed
              | :unavailable}
   def resolve(%__MODULE__{} = reader, %TextEvent{} = event),
-    do: resolve_with(reader, event, &TextPresentation.resolve_row/6)
+    do: resolve_with(reader, event, &TextPresentation.resolve_row/7)
 
   @doc """
   Resolves input only when it lands on displayed source text.
@@ -39,12 +39,13 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
           {:ok, TextTarget.t()}
           | {:error, :inactive | :row_not_found | :row_id_mismatch | :no_character | :unavailable}
   def resolve_character(%__MODULE__{} = reader, %TextEvent{} = event),
-    do: resolve_with(reader, event, &TextPresentation.resolve_row_character/6)
+    do: resolve_with(reader, event, &TextPresentation.resolve_row_character/7)
 
   @spec resolve_with(t(), TextEvent.t(), function()) :: {:ok, term()} | {:error, atom()}
   defp resolve_with(%__MODULE__{table: table}, event, resolve_row) do
     with :ok <- active_still_exact(table, event.window_id, event.presentation_id),
-         {:ok, {buffer, source_version, rows, _scroll_request, _settled_scroll_seq}} <-
+         {:ok,
+          {buffer, source_version, source_sequence, rows, _scroll_request, _settled_scroll_seq}} <-
            read(table, {:lease, event.window_id, event.presentation_id}),
          {:ok, row} <- row_at(table, rows, event.row_index),
          {:ok, target} <-
@@ -54,7 +55,8 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
              source_version,
              row,
              event.row_id,
-             event.utf16_offset
+             event.utf16_offset,
+             source_sequence
            ),
          :ok <- active_still_exact(table, event.window_id, event.presentation_id) do
       {:ok, target}
@@ -66,26 +68,36 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
 
   @doc "Resolves the exact active source lease without inventing a row hit."
   @spec source(t(), pos_integer(), pos_integer()) ::
-          {:ok, {pid(), non_neg_integer()}} | {:error, :inactive | :unavailable}
+          {:ok, {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil}}
+          | {:error, :inactive | :unavailable}
   def source(%__MODULE__{table: table}, window_id, presentation_id) do
     with {:ok, ^presentation_id} <- read(table, {:active, window_id}),
-         {:ok, {buffer, version, _rows, _scroll_request, _settled_scroll_seq}} <-
+         {:ok, {buffer, version, sequence, _rows, _scroll_request, _settled_scroll_seq}} <-
            read(table, {:lease, window_id, presentation_id}),
          :ok <- active_still_exact(table, window_id, presentation_id) do
-      {:ok, {buffer, version}}
+      {:ok, {buffer, version, sequence}}
     else
       {:error, :unavailable} -> {:error, :unavailable}
       _ -> {:error, :inactive}
     end
   end
 
-  @doc "Resolves the render lease of the exact acknowledged authored gutter."
+  @doc "Resolves the exact active source lease including its change sequence when recorded."
+  @spec source_revision(t(), pos_integer(), pos_integer()) ::
+          {:ok, {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil}}
+          | {:error, :inactive | :unavailable}
+  def source_revision(%__MODULE__{} = reader, window_id, presentation_id),
+    do: source(reader, window_id, presentation_id)
+
+  @doc "Resolves the render lease and source revision of the exact acknowledged authored gutter."
   @spec gutter_source(t() | nil, pos_integer(), pos_integer()) ::
-          {:ok, RendererConsume.review_lease()} | :stale
+          {:ok, RendererConsume.review_lease(),
+           {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
+          | :stale
   def gutter_source(%__MODULE__{table: table}, window_id, revision) do
     with {:ok, leases} <- read(table, :gutter_leases),
-         {:ok, {^revision, lease}} <- Map.fetch(leases, window_id) do
-      {:ok, lease}
+         {:ok, {^revision, lease, {version, sequence}}} <- Map.fetch(leases, window_id) do
+      {:ok, lease, {version, sequence}}
     else
       _stale -> :stale
     end
@@ -95,12 +107,14 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
 
   @doc "Resolves the owner and revision of the exact active composer presentation."
   @spec prompt_source(t(), pos_integer(), pos_integer()) ::
-          {:ok, {pid(), non_neg_integer(), PromptInput.submission_owner()}}
+          {:ok,
+           {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil},
+            PromptInput.submission_owner()}}
           | {:error, :inactive | :unavailable}
   def prompt_source(%__MODULE__{table: table} = reader, window_id, presentation_id) do
     with {:ok, owner} <- read(table, {:prompt_owner, window_id, presentation_id}),
-         {:ok, {buffer, version}} <- source(reader, window_id, presentation_id) do
-      {:ok, {buffer, version, owner}}
+         {:ok, {buffer, version, seq}} <- source_revision(reader, window_id, presentation_id) do
+      {:ok, {buffer, {version, seq}, owner}}
     else
       :error -> {:error, :inactive}
       {:error, _reason} = error -> error
@@ -109,11 +123,12 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
 
   @doc "Resolves a published retained source for physical observations, without admitting text input."
   @spec retained_source(t(), pos_integer(), pos_integer()) ::
-          {:ok, {pid(), non_neg_integer()}} | {:error, :unknown | :unavailable}
+          {:ok, {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence() | nil}}
+          | {:error, :unknown | :unavailable}
   def retained_source(%__MODULE__{table: table}, window_id, presentation_id) do
     case read(table, {:lease, window_id, presentation_id}) do
-      {:ok, {buffer, version, _rows, _scroll_request, _settled_scroll_seq}} ->
-        {:ok, {buffer, version}}
+      {:ok, {buffer, version, sequence, _rows, _scroll_request, _settled_scroll_seq}} ->
+        {:ok, {buffer, version, sequence}}
 
       :error ->
         {:error, :unknown}
@@ -124,16 +139,30 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   end
 
   @doc "Reads complete wrapped-line counts for the current compatible windowed source."
-  @spec windowed_wrap_counts(t() | nil, pos_integer(), pid(), non_neg_integer(), tuple()) ::
-          WrapLayout.counts()
-  def windowed_wrap_counts(%__MODULE__{table: table}, window_id, buffer, version, basis) do
+  @spec windowed_wrap_counts(
+          t() | nil,
+          pos_integer(),
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil,
+          tuple()
+        ) :: WrapLayout.counts()
+  def windowed_wrap_counts(
+        %__MODULE__{table: table},
+        window_id,
+        buffer,
+        version,
+        sequence,
+        basis
+      )
+      when is_integer(sequence) do
     case read(table, {:windowed_wrap_counts, window_id}) do
-      {:ok, {^buffer, ^version, ^basis, counts}} -> counts
+      {:ok, {^buffer, ^version, ^sequence, ^basis, counts}} -> counts
       _ -> %{}
     end
   end
 
-  def windowed_wrap_counts(nil, _window_id, _buffer, _version, _basis), do: %{}
+  def windowed_wrap_counts(_reader, _window_id, _buffer, _version, _sequence, _basis), do: %{}
 
   @doc """
   Moves the live editor anchor using a compatible immutable wrapped root.
@@ -145,7 +174,7 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   @spec scroll_anchor(
           t(),
           pos_integer(),
-          {pid(), non_neg_integer(), term()},
+          {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(), term()},
           {non_neg_integer(), non_neg_integer()},
           integer(),
           {pos_integer(), non_neg_integer()}
@@ -153,16 +182,17 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   def scroll_anchor(
         %__MODULE__{table: table},
         window_id,
-        {buffer, version, basis},
+        {buffer, version, sequence, basis},
         {line, offset},
         delta,
         {fitted, last_line}
-      ) do
+      )
+      when is_integer(sequence) do
     key = {:scroll_root, window_id}
     header = fn ref -> rank_header(table, ref) end
 
     # Relative wheel input uses the live anchor, independent of settled scroll authority.
-    with {:ok, {^buffer, ^version, ^basis, root, _}} <- read(table, key),
+    with {:ok, {^buffer, ^version, ^sequence, ^basis, root, _}} <- read(table, key),
          {:ok, {size, lines, _, _, _, _, _, _}} when lines > 0 <-
            read(table, {:node_header, root}),
          line = min(line, lines - 1),
@@ -174,12 +204,14 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
          target =
            Viewport.scroll_top(current, delta, Viewport.last_scroll_top(last_row, size, fitted)),
          {_, _} = anchor <- ResidentStore.locate_anchor(root, target, header),
-         {:ok, {^buffer, ^version, ^basis, ^root, _}} <- read(table, key) do
+         {:ok, {^buffer, ^version, ^sequence, ^basis, ^root, _}} <- read(table, key) do
       {:ok, anchor, target >= bottom}
     else
       _ -> :error
     end
   end
+
+  def scroll_anchor(_reader, _window_id, _source, _anchor, _delta, _bounds), do: :error
 
   @doc """
   Seeks a target `{line, offset}` anchor directly inside a compatible immutable wrapped root.
@@ -240,7 +272,8 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
           t(),
           pos_integer(),
           pos_integer(),
-          {pid(), non_neg_integer(), term(), non_neg_integer()},
+          {pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(), term(),
+           non_neg_integer()},
           non_neg_integer(),
           {pos_integer(), non_neg_integer()}
         ) :: {:ok, {non_neg_integer(), non_neg_integer()}, boolean()} | :error
@@ -248,18 +281,21 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
         %__MODULE__{table: table},
         window_id,
         presentation_id,
-        {buffer, version, basis, authoritative_seq},
+        {buffer, version, sequence, basis, authoritative_seq},
         rank,
         {fitted, last_line}
-      ) do
+      )
+      when is_integer(sequence) do
     key = {:scroll_root, window_id}
     header = &rank_header(table, &1)
 
     with {:ok, ^presentation_id} <- read(table, {:active, window_id}),
-         {:ok, {^buffer, ^version, {:resident, root}, ^authoritative_seq, settled_scroll_seq}}
+         {:ok,
+          {^buffer, ^version, ^sequence, {:resident, root}, ^authoritative_seq,
+           settled_scroll_seq}}
          when is_integer(settled_scroll_seq) <-
            read(table, {:lease, window_id, presentation_id}),
-         identity = {buffer, version, basis, root, settled_scroll_seq},
+         identity = {buffer, version, sequence, basis, root, settled_scroll_seq},
          {:ok, ^identity} <- read(table, key),
          {:ok, {size, lines, _, _, _, _, _, _}} when lines > 0 <-
            read(table, {:node_header, root}),
@@ -275,6 +311,8 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
       _ -> :error
     end
   end
+
+  def seek_scroll_rank(_reader, _window_id, _presentation_id, _source, _rank, _bounds), do: :error
 
   defp rank_header(table, ref) do
     case read(table, {:node_header, ref}) do

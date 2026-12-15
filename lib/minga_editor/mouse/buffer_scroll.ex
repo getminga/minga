@@ -154,7 +154,8 @@ defmodule MingaEditor.Mouse.BufferScroll do
            reader,
            window.id,
            presentation_id,
-           {buffer, snapshot.version, basis, Window.authoritative_scroll_seq(window)},
+           {buffer, snapshot.version, snapshot.change_sequence, basis,
+            Window.authoritative_scroll_seq(window)},
            rank,
            {fitted, RenderSnapshot.last_text_line(snapshot)}
          ) do
@@ -320,7 +321,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
       case resident_anchor(
              reader,
              window.id,
-             {buffer, source.version, basis},
+             {buffer, source.version, source.change_sequence, basis},
              anchor,
              delta,
              {rows, RenderSnapshot.last_text_line(source)}
@@ -374,7 +375,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
   @spec resident_anchor(
           Reader.t() | nil,
           Window.id(),
-          {pid(), non_neg_integer(), tuple()},
+          {pid(), non_neg_integer(), non_neg_integer(), tuple()},
           {non_neg_integer(), non_neg_integer()},
           integer(),
           {pos_integer(), non_neg_integer()}
@@ -382,8 +383,22 @@ defmodule MingaEditor.Mouse.BufferScroll do
           {:ok, {non_neg_integer(), non_neg_integer()}, boolean()} | :error
   defp resident_anchor(nil, _id, _source, _anchor, _delta, _rows), do: :error
 
-  defp resident_anchor(reader, id, {buffer, version, basis}, anchor, delta, {rows, last_line}) do
-    Reader.scroll_anchor(reader, id, {buffer, version, basis}, anchor, delta, {rows, last_line})
+  defp resident_anchor(
+         reader,
+         id,
+         {buffer, version, sequence, basis},
+         anchor,
+         delta,
+         {rows, last_line}
+       ) do
+    Reader.scroll_anchor(
+      reader,
+      id,
+      {buffer, version, sequence, basis},
+      anchor,
+      delta,
+      {rows, last_line}
+    )
   end
 
   @spec advance_windowed(
@@ -410,14 +425,26 @@ defmodule MingaEditor.Mouse.BufferScroll do
     first = max(top + min(delta, 0) - rows + 1, 0)
     last = min(top + max(delta, 0) + rows, source.line_count - 1)
 
-    case Buffer.render_lines(buffer, source.version, first, last - first + 1) do
+    case Buffer.render_lines(
+           buffer,
+           {source.version, source.change_sequence},
+           first,
+           last - first + 1
+         ) do
       {:ok, snapshot} ->
         width = text_width(text_inset, viewport, snapshot)
         cursor_line = elem(pane_cursor(window, active?, snapshot.cursor), 0)
         basis = WrapLayout.basis(snapshot, width, oracle, cursor_line)
 
         retained_counts =
-          Reader.windowed_wrap_counts(reader, window.id, buffer, snapshot.version, basis)
+          Reader.windowed_wrap_counts(
+            reader,
+            window.id,
+            buffer,
+            snapshot.version,
+            snapshot.change_sequence,
+            basis
+          )
 
         {lines, _matches} =
           SearchHighlight.maybe_substitute_preview(preview, snapshot.lines, first, snapshot)
@@ -673,14 +700,26 @@ defmodule MingaEditor.Mouse.BufferScroll do
       first = min(top, target)
       last = max(top, target)
 
-      case Buffer.render_lines(buffer, source.version, first, last - first + 1) do
+      case Buffer.render_lines(
+             buffer,
+             {source.version, source.change_sequence},
+             first,
+             last - first + 1
+           ) do
         {:ok, snapshot} ->
           width = text_width(text_inset, viewport, snapshot)
           cursor_line = elem(pane_cursor(window, active?, snapshot.cursor), 0)
           basis = WrapLayout.basis(snapshot, width, oracle, cursor_line)
 
           retained =
-            Reader.windowed_wrap_counts(reader, window.id, buffer, snapshot.version, basis)
+            Reader.windowed_wrap_counts(
+              reader,
+              window.id,
+              buffer,
+              snapshot.version,
+              snapshot.change_sequence,
+              basis
+            )
 
           {lines, _} =
             SearchHighlight.maybe_substitute_preview(preview, snapshot.lines, first, snapshot)

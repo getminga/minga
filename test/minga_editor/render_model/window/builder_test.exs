@@ -110,7 +110,7 @@ defmodule MingaEditor.RenderModel.Window.BuilderTest do
       {:ok, deltas} -> WindowCache.apply_edit_deltas(cache, buffer, deltas, consumed.snapshot)
       :reset_required -> WindowCache.mark_identity_reset(cache)
     end
-    |> WindowCache.with_fetch_version(consumed.version)
+    |> WindowCache.with_fetch_revision({consumed.version, consumed.change_sequence})
     |> WindowCache.with_review_lease(
       consumed.review_lease,
       consumed.review_damage,

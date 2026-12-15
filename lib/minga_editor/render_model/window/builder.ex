@@ -425,7 +425,8 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         if(is_integer(state.frame_seq),
           do: state.frame_seq + 1,
           else: System.unique_integer([:positive, :monotonic])
-        )
+        ),
+        snapshot.change_sequence
       )
 
     {resident_semantic_state, resident_semantics} =
@@ -579,6 +580,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         RendererWindow.text_presentation(scroll.window),
         buffer,
         scroll.snapshot.version,
+        scroll.snapshot.change_sequence,
         page.wrap_basis
       )
 

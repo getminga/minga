@@ -83,7 +83,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                  kind,
                  client,
                  buffer,
-                 7,
+                 {"/test", 7, 12},
                  nil,
                  nil
                )
@@ -100,7 +100,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
         cursor_required_kind,
         client,
         buffer,
-        7,
+        {"/test", 7, 12},
         nil,
         nil
       )
@@ -162,6 +162,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
   test "consuming a code-action reply keeps its generation but frees its reference" do
     client = self()
     buffer = spawn_process()
+    other_buffer = spawn_process()
     context = document_context(client, buffer)
     ref = make_ref()
     next_ref = make_ref()
@@ -198,7 +199,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
              generation
            )
 
-    assert {:ok, pending} = PendingRequests.track_hover(pending, ref, client)
+    assert {:ok, pending} = PendingRequests.track_hover(pending, ref, client, other_buffer)
 
     assert {:ok, newer} =
              PendingRequests.track_workspace_response(
@@ -213,7 +214,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     retired = PendingRequests.retire_buffer(pending, buffer)
 
     for state <- [newer, retired] do
-      assert PendingRequests.fetch(state, ref) == {:ok, {:hover, client}}
+      assert PendingRequests.fetch(state, ref) == {:ok, {:hover, client, other_buffer}}
 
       refute PendingRequests.workspace_generation_current?(
                state,
@@ -222,6 +223,9 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                generation
              )
     end
+
+    assert PendingRequests.fetch(PendingRequests.retire_buffer(newer, other_buffer), ref) ==
+             :error
 
     assert PendingRequests.fetch(PendingRequests.retire_buffer(newer, buffer), next_ref) == :error
   end
@@ -238,7 +242,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                :primary,
                client,
                buffer,
-               1,
+               {"/test", 1, 2},
                2,
                {3, 4}
              )
@@ -267,10 +271,19 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     inlay_ref = make_ref()
 
     assert {:ok, pending} =
-             PendingRequests.track_inlay_hint(pending, inlay_ref, client, buffer, 1, nil, 5, 24)
+             PendingRequests.track_inlay_hint(
+               pending,
+               inlay_ref,
+               client,
+               buffer,
+               {"/test", 1, 3},
+               nil,
+               5,
+               24
+             )
 
     assert PendingRequests.fetch(pending, inlay_ref) ==
-             {:ok, {:inlay_hint, client, buffer, 1, nil, 5, 24}}
+             {:ok, {:inlay_hint, client, buffer, {"/test", 1, 3}, nil, 5, 24}}
 
     refute function_exported?(PendingRequests, :track_response, 3)
   end
@@ -314,7 +327,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                :primary,
                client,
                buffer,
-               1,
+               {"/test", 1, 2},
                2,
                {3, 4}
              )
@@ -355,7 +368,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.newest_format(pending) == format
   end
 
-  test "current-origin response rejects invalid version and cursor" do
+  test "current-origin response rejects invalid snapshot identity and cursor" do
     client = spawn_process()
     buffer = spawn_process()
 
@@ -366,7 +379,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
         :document_highlight,
         client,
         buffer,
-        -1,
+        {"/test", -1, 0},
         nil,
         {0, 0}
       )
@@ -379,7 +392,20 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
         :document_highlight,
         client,
         buffer,
-        0,
+        {"/test", 0, -1},
+        nil,
+        {0, 0}
+      )
+    end
+
+    assert_raise FunctionClauseError, fn ->
+      PendingRequests.track_response(
+        PendingRequests.new(),
+        make_ref(),
+        :document_highlight,
+        client,
+        buffer,
+        {"/test", 0, 0},
         nil,
         {-1, 0}
       )
@@ -391,7 +417,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
         make_ref(),
         client,
         buffer,
-        0,
+        {"/test", 0, 0},
         nil,
         -1,
         1
@@ -404,7 +430,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
         make_ref(),
         client,
         buffer,
-        0,
+        {"/test", 0, 0},
         nil,
         0,
         0
@@ -425,12 +451,21 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                :primary,
                self(),
                spawn_process(),
-               0,
+               {"/test", 0, 0},
                1,
                {0, 0}
              )
 
-    assert PendingRequests.track_inlay_hint(pending, ref, self(), spawn_process(), 0, nil, 0, 1) ==
+    assert PendingRequests.track_inlay_hint(
+             pending,
+             ref,
+             self(),
+             spawn_process(),
+             {"/test", 0, 0},
+             nil,
+             0,
+             1
+           ) ==
              {:error, :duplicate_ref}
 
     assert PendingRequests.track_navigation(
@@ -484,7 +519,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                :code_lens,
                spawn_process(),
                spawn_process(),
-               0,
+               {"/test", 0, 0},
                nil,
                nil
              )
@@ -526,20 +561,104 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.fetch(pending, other_ref) ==
              {:ok, {:workspace_operation, :rename, 2, 20, context}}
 
-    assert {:ok, {:response, :code_lens, _client, _buffer, 0, nil, nil}} =
+    assert {:ok, {:response, :code_lens, _client, _buffer, {"/test", 0, 0}, nil, nil}} =
              PendingRequests.fetch(pending, response_ref)
 
     assert PendingRequests.fetch_format(pending, format.ref) == {:ok, format}
   end
 
-  test "hover requests preserve identity exactly" do
-    hover_ref = make_ref()
+  test "retire_buffer purges buffer-bound pending requests without touching other buffers" do
     client = spawn_process()
+    retired = spawn_process()
+    survivor = spawn_process()
+    retired_ctx = document_context(client, retired)
+    survivor_ctx = document_context(client, survivor)
+    r_lens = make_ref()
+    r_inlay = make_ref()
+    r_nav = make_ref()
+    s_lens = make_ref()
+
+    {:ok, pending} =
+      PendingRequests.new()
+      |> PendingRequests.track_response(
+        r_lens,
+        :code_lens,
+        client,
+        retired,
+        {"/a", 0, 0},
+        nil,
+        nil
+      )
+
+    {:ok, pending} =
+      PendingRequests.track_inlay_hint(
+        pending,
+        r_inlay,
+        client,
+        retired,
+        {"/a", 0, 0},
+        nil,
+        0,
+        10
+      )
+
+    {:ok, pending} =
+      PendingRequests.track_navigation(
+        pending,
+        r_nav,
+        :definition,
+        retired_ctx,
+        nil,
+        {0, 0},
+        {1, {:traditional, nil, nil, retired, :editor, nil}}
+      )
+
+    {:ok, pending} =
+      PendingRequests.track_navigation(
+        pending,
+        s_lens,
+        :definition,
+        survivor_ctx,
+        nil,
+        {0, 0},
+        {1, {:traditional, nil, nil, survivor, :editor, nil}}
+      )
+
+    retired_format_ref = make_ref()
+    survivor_format_ref = make_ref()
+    {:ok, pending} = PendingRequests.track_format(pending, operation(retired, retired_format_ref))
+
+    {:ok, pending} =
+      PendingRequests.track_format(pending, operation(survivor, survivor_format_ref))
+
+    cleaned = PendingRequests.retire_buffer(pending, retired)
+
+    assert PendingRequests.fetch(cleaned, r_lens) == :error
+    assert PendingRequests.fetch(cleaned, r_inlay) == :error
+    assert PendingRequests.fetch(cleaned, r_nav) == :error
+    assert PendingRequests.fetch(cleaned, retired_format_ref) == :error
+    assert PendingRequests.format_for_buffer(cleaned, retired) == nil
+    assert PendingRequests.newest_format(cleaned).ref == survivor_format_ref
+    assert {:ok, _} = PendingRequests.fetch(cleaned, s_lens)
+  end
+
+  test "hover requests preserve identity and retire with their buffer" do
+    hover_ref = make_ref()
+    other_ref = make_ref()
+    client = spawn_process()
+    buffer = spawn_process()
+    other_buffer = spawn_process()
 
     assert {:ok, pending} =
-             PendingRequests.track_hover(PendingRequests.new(), hover_ref, client)
+             PendingRequests.track_hover(PendingRequests.new(), hover_ref, client, buffer)
 
-    assert PendingRequests.fetch(pending, hover_ref) == {:ok, {:hover, client}}
+    assert {:ok, pending} = PendingRequests.track_hover(pending, other_ref, client, other_buffer)
+
+    assert PendingRequests.fetch(pending, hover_ref) == {:ok, {:hover, client, buffer}}
+
+    retired = PendingRequests.retire_buffer(pending, buffer)
+    assert PendingRequests.fetch(retired, hover_ref) == :error
+    assert PendingRequests.fetch(retired, other_ref) == {:ok, {:hover, client, other_buffer}}
   end
 
   defp operation(buffer, ref) do

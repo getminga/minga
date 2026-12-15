@@ -92,6 +92,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                         }
                       }, ref}
 
+      state = flush_lsp(state)
       assert Buffer.cursor(ctx.buffer) == {1, 0}
       :ok = Buffer.move_to(ctx.buffer, {0, 6})
       {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [action()]}})
@@ -137,6 +138,8 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       :ok = WorkspaceLsp.restore_after_capture(ctx.buffer, {0, 6})
 
       state = LspActions.code_action(state)
+      assert_receive {:lsp_response, _, {:error, :stale_document}} = rejection
+      {state, _effects} = LspEventHandler.handle(state, rejection)
 
       assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(ctx.buffer)
       assert restored_sequence > sequence
@@ -168,6 +171,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
     test "ignores a held code-action reply after the admitted version is reused", ctx do
       state = LspActions.code_action(ctx.state)
       assert_receive {:workspace_lsp_request, "textDocument/codeAction", _params, ref}
+      state = flush_lsp(state)
       {path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
       :ok = Buffer.insert_text(ctx.buffer, "x")
@@ -181,6 +185,17 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       assert Runtime.state(state.shell_runtime).modal == :none
       assert Buffer.content(ctx.buffer) == @source
       assert File.read!(ctx.path) == @source
+    end
+  end
+
+  @spec flush_lsp(EditorState.t()) :: EditorState.t()
+  defp flush_lsp(state) do
+    receive do
+      {:lsp_document_admitted, _ref, _context} = msg ->
+        {state, _effects} = LspEventHandler.handle(state, msg)
+        flush_lsp(state)
+    after
+      200 -> state
     end
   end
 

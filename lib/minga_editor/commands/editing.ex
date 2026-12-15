@@ -147,11 +147,11 @@ defmodule MingaEditor.Commands.Editing do
   def execute(state, :join_lines), do: execute(state, {:join_lines, 2})
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:join_lines, count}) do
-    {version, {line, _col}} = Buffer.inspection_marker(buf)
-
+    context = Buffer.cursor_context(buf)
+    snapshot = Minga.Buffer.CursorContext.identity(context)
     requested = max(count, 2)
 
-    case join_next_rows(buf, version, line, requested - 1) do
+    case join_next_rows(buf, snapshot, context.line, requested - 1) do
       :error ->
         state |> ChangeTracking.abort_replay() |> MacroReplay.abort()
 
@@ -274,7 +274,7 @@ defmodule MingaEditor.Commands.Editing do
 
       count == nil and
           match?(%{mode: :visual, mode_state: %VisualState{}}, state.workspace.editing) ->
-        execute(state, {:review_visual, buf, Buffer.version(buf), command})
+        execute(state, {:review_visual, buf, Buffer.sync_revision(buf), command})
 
       decision == :reject ->
         RejectWorkflow.reject_change(state, buf, {{:cursor, count || 1}, {:normal, count}})
@@ -292,11 +292,11 @@ defmodule MingaEditor.Commands.Editing do
           }
         } =
           state,
-        {:review_visual, buffer, version, command}
+        {:review_visual, buffer, {_version, _sequence} = revision, command}
       ) do
     decision = if command == :keep_minga_change, do: :keep, else: :reject
     cursor = Buffer.cursor(buffer)
-    selection = {:visual, visual.visual_type, visual.visual_anchor, cursor, version}
+    selection = {:visual, visual.visual_type, visual.visual_anchor, cursor, revision}
 
     if decision == :reject,
       do: RejectWorkflow.reject_change(state, buffer, {selection, {:visual, visual, cursor}}),
@@ -692,7 +692,9 @@ defmodule MingaEditor.Commands.Editing do
           String.t()
         ) ::
           {Ordered.outcome(), state()}
-  defp finish_open_line(state, _origin, "", nil, _separator), do: {:resume, state}
+  defp finish_open_line(state, %{buffer: buf, marker: marker}, "", nil, _separator) do
+    if Buffer.edit_marker(buf) == marker, do: {:resume, state}, else: {:abort, state}
+  end
 
   defp finish_open_line(state, %{buffer: buf, marker: marker}, indent, nil, _separator) do
     line_edit_outcome(state, Buffer.insert_text_at_marker(buf, marker, indent, nil), "Indent")
@@ -1186,11 +1188,15 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  @spec join_next_rows(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
-          {:ok, non_neg_integer()} | :error
-  defp join_next_rows(_buf, _version, _line, 0), do: {:ok, 0}
+  @spec join_next_rows(
+          pid(),
+          Minga.Buffer.TextSnapshot.identity(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: {:ok, non_neg_integer()} | :error
+  defp join_next_rows(_buf, _snapshot, _line, 0), do: {:ok, 0}
 
-  defp join_next_rows(buf, version, line, remaining) do
+  defp join_next_rows(buf, snapshot, line, remaining) do
     next_terminated? = line + 2 < Buffer.line_count(buf)
 
     case Buffer.lines(buf, line, 2) do
@@ -1199,8 +1205,8 @@ defmodule MingaEditor.Commands.Editing do
         left = String.replace_suffix(first, "\r", "")
         right = if next_terminated?, do: String.replace_suffix(second, "\r", ""), else: second
 
-        case join_rows(buf, version, line, left, byte_size(first) - byte_size(left) + 1, right) do
-          {:ok, joined_version} -> join_next_rows(buf, joined_version, line, remaining - 1)
+        case join_rows(buf, snapshot, line, left, byte_size(first) - byte_size(left) + 1, right) do
+          {:ok, joined_snapshot} -> join_next_rows(buf, joined_snapshot, line, remaining - 1)
           {:error, _reason} -> :error
         end
 
@@ -1210,45 +1216,51 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  @spec join_rows(pid(), non_neg_integer(), non_neg_integer(), binary(), 1 | 2, binary()) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  defp join_rows(buf, version, line, left, terminator_size, right) do
+  @spec join_rows(
+          pid(),
+          Minga.Buffer.TextSnapshot.identity(),
+          non_neg_integer(),
+          binary(),
+          1 | 2,
+          binary()
+        ) :: {:ok, Minga.Buffer.TextSnapshot.identity()} | {:error, term()}
+  defp join_rows(buf, snapshot, line, left, terminator_size, right) do
     remainder = trim_join_indent(right)
     col = byte_size(left)
     removed = terminator_size + byte_size(right) - byte_size(remainder)
     separator = join_separator(left, remainder)
 
-    with {:ok, joined_version} <-
-           Buffer.replace_byte_range_if_version(buf, version, {line, col}, removed, separator),
+    with {:ok, joined_snapshot} <-
+           Buffer.replace_byte_range_if_snapshot(buf, snapshot, {line, col}, removed, separator),
          cursor_col = if(remainder == "", do: Document.last_grapheme_byte_offset(left), else: col),
          {:ok, _position} <-
-           move_to_join_if_version(
+           move_to_join_if_snapshot(
              buf,
-             joined_version,
+             joined_snapshot,
              {line, cursor_col},
              left,
              separator,
              remainder
            ) do
-      {:ok, joined_version}
+      {:ok, joined_snapshot}
     end
   end
 
-  @spec move_to_join_if_version(
+  @spec move_to_join_if_snapshot(
           pid(),
-          non_neg_integer(),
+          Minga.Buffer.TextSnapshot.identity(),
           Document.position(),
           binary(),
           binary(),
           binary()
         ) :: {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
-  defp move_to_join_if_version(buf, version, {line, col} = position, left, separator, remainder) do
-    case Buffer.move_to_if_version(buf, version, position) do
+  defp move_to_join_if_snapshot(buf, snapshot, {line, col} = position, left, separator, remainder) do
+    case Buffer.move_to_if_snapshot(buf, snapshot, position) do
       {:error, :position_out_of_range} ->
         # Joining can merge graphemes across the former newline. Normalize the seam against
-        # the committed text only then, and retain the same version guard for the placement.
+        # the committed text only then, and retain the same snapshot guard for the placement.
         column = Cursor.caret_column(left <> separator <> remainder, col)
-        Buffer.move_to_if_version(buf, version, {line, column})
+        Buffer.move_to_if_snapshot(buf, snapshot, {line, column})
 
       result ->
         result

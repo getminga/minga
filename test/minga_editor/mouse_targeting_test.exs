@@ -256,16 +256,30 @@ defmodule MingaEditor.MouseTargetingTest do
   defp start_fake_lsp_client do
     parent = self()
 
-    start_supervised!(
-      {Task, fn -> fake_lsp_client_loop(parent) end},
-      id: {:fake_lsp_client, make_ref()}
-    )
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           send(parent, {:fake_lsp_client_ready, self()})
+           fake_lsp_client_loop(parent)
+         end},
+        id: {:fake_lsp_client, make_ref()}
+      )
+
+    assert_receive {:fake_lsp_client_ready, ^client}
+    client
   end
 
   defp fake_lsp_client_loop(parent) do
     receive do
       {:"$gen_call", from, :ready_encoding} ->
         GenServer.reply(from, {:ok, :utf16})
+        fake_lsp_client_loop(parent)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, method, params, _caller, _ref}} ->
+        send(parent, {:lsp_request, method, params})
         fake_lsp_client_loop(parent)
 
       {:"$gen_call", from,

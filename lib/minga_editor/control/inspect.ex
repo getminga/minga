@@ -301,6 +301,7 @@ defmodule MingaEditor.Control.Inspect do
       "kind" => "buffer",
       "id" => encode_token(Control.buffer_id(scope_id, buffer)),
       "revision" => snapshot.version,
+      "sequence" => snapshot.sequence,
       "name" => bounded_string(snapshot.display_name),
       "path" => snapshot.file_path,
       "line_count" => snapshot.line_count,

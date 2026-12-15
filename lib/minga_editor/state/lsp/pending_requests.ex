@@ -35,24 +35,24 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         }
   @type request ::
           {:response, MingaEditor.State.LSP.current_origin_response_kind(), pid(), pid(),
-           non_neg_integer(), MingaEditor.State.Tab.id() | nil, position() | nil}
+           TextSnapshot.identity(), MingaEditor.State.Tab.id() | nil, position() | nil}
           | {:navigation, MingaEditor.State.LSP.navigation_kind(), DocumentContext.t(),
              MingaEditor.State.Tab.id() | nil, position(),
              MingaEditor.Input.Ordered.focus_stamp()}
           | {:prepare_rename, Minga.Mode.CommandState.rename_target(),
              Minga.LSP.PositionEncoding.encoding(), MingaEditor.State.Tab.id() | nil, position()}
           | {:selection_range, selection_origin()}
-          | {:inlay_hint, pid(), pid(), non_neg_integer(), MingaEditor.State.Tab.id() | nil,
+          | {:inlay_hint, pid(), pid(), TextSnapshot.identity(), MingaEditor.State.Tab.id() | nil,
              non_neg_integer(), pos_integer()}
           | {:completion_result, MingaEditor.CompletionTrigger.tracking_fact()}
           | {:completion_resolve, pid(), reference(), pid(), TextSnapshot.identity(), reference(),
              non_neg_integer(), Minga.Editing.Completion.Item.provider_id(),
              Minga.Editing.Completion.Item.id(), map()}
           | {:completion_result, MingaEditor.CompletionTrigger.response_role(), pid(), pid(),
-             non_neg_integer(), non_neg_integer(), position()}
+             TextSnapshot.identity(), non_neg_integer(), position()}
           | {:completion_resolve, pid(), pid(), TextSnapshot.identity(), non_neg_integer(), map()}
           | {:signature_help, pid(), pid(), TextSnapshot.identity(), position()}
-          | {:hover, pid()}
+          | {:hover, pid(), pid()}
           | {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
              MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
           | {:workspace_response, :code_action, workspace_generation(),
@@ -105,12 +105,22 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           MingaEditor.CompletionTrigger.response_role(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           position()
         ) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_completion_result(pending, ref, role, client, buffer, version, gen, pos) do
-    track_request(pending, ref, {:completion_result, role, client, buffer, version, gen, pos})
+  def track_completion_result(
+        pending,
+        ref,
+        role,
+        client,
+        buffer,
+        {path, version, sequence} = snapshot,
+        gen,
+        pos
+      )
+      when valid_text_identity_guard(path, version, sequence) do
+    track_request(pending, ref, {:completion_result, role, client, buffer, snapshot, gen, pos})
   end
 
   @doc "Tracks one lazy resolve request by its full session and item identity."
@@ -167,12 +177,22 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           MingaEditor.State.LSP.current_origin_response_kind(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           MingaEditor.State.Tab.id() | nil,
           {non_neg_integer(), non_neg_integer()} | nil
         ) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_response(%__MODULE__{} = pending, ref, kind, client, buffer, version, tab_id, nil)
-      when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
+  def track_response(
+        %__MODULE__{} = pending,
+        ref,
+        kind,
+        client,
+        buffer,
+        {path, version, sequence} = snapshot,
+        tab_id,
+        nil
+      )
+      when is_reference(ref) and is_pid(client) and is_pid(buffer) and
+             valid_text_identity_guard(path, version, sequence) and
              kind in [
                :document_symbol,
                :workspace_symbol,
@@ -181,12 +201,22 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                :code_lens,
                :code_lens_resolve
              ] and
-             version >= 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) do
-    track_request(pending, ref, {:response, kind, client, buffer, version, tab_id, nil})
+             (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) do
+    track_request(pending, ref, {:response, kind, client, buffer, snapshot, tab_id, nil})
   end
 
-  def track_response(%__MODULE__{} = pending, ref, kind, client, buffer, version, tab_id, cursor)
-      when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
+  def track_response(
+        %__MODULE__{} = pending,
+        ref,
+        kind,
+        client,
+        buffer,
+        {path, version, sequence} = snapshot,
+        tab_id,
+        cursor
+      )
+      when is_reference(ref) and is_pid(client) and is_pid(buffer) and
+             valid_text_identity_guard(path, version, sequence) and
              kind in [
                :hover,
                :document_highlight,
@@ -194,9 +224,9 @@ defmodule MingaEditor.State.LSP.PendingRequests do
                :prepare_call_hierarchy,
                :prepare_outgoing_hierarchy
              ] and
-             version >= 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
+             (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
              valid_cursor_guard(cursor) do
-    track_request(pending, ref, {:response, kind, client, buffer, version, tab_id, cursor})
+    track_request(pending, ref, {:response, kind, client, buffer, snapshot, tab_id, cursor})
   end
 
   @spec track_navigation(
@@ -303,7 +333,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           MingaEditor.State.Tab.id() | nil,
           non_neg_integer(),
           pos_integer()
@@ -313,26 +343,27 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         ref,
         client,
         buffer,
-        version,
+        {path, version, sequence} = snapshot,
         tab_id,
         viewport_top,
         viewport_rows
       )
-      when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             version >= 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
+      when is_reference(ref) and is_pid(client) and is_pid(buffer) and
+             valid_text_identity_guard(path, version, sequence) and
+             (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
              is_integer(viewport_top) and viewport_top >= 0 and is_integer(viewport_rows) and
              viewport_rows > 0 do
     track_request(
       pending,
       ref,
-      {:inlay_hint, client, buffer, version, tab_id, viewport_top, viewport_rows}
+      {:inlay_hint, client, buffer, snapshot, tab_id, viewport_top, viewport_rows}
     )
   end
 
-  @spec track_hover(t(), reference(), pid()) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_hover(%__MODULE__{} = pending, ref, client)
-      when is_reference(ref) and is_pid(client) do
-    track_request(pending, ref, {:hover, client})
+  @spec track_hover(t(), reference(), pid(), pid()) :: {:ok, t()} | {:error, :duplicate_ref}
+  def track_hover(%__MODULE__{} = pending, ref, client, buffer)
+      when is_reference(ref) and is_pid(client) and is_pid(buffer) do
+    track_request(pending, ref, {:hover, client, buffer})
   end
 
   @spec track_workspace_operation(
@@ -386,6 +417,49 @@ defmodule MingaEditor.State.LSP.PendingRequests do
     end
   end
 
+  @doc "Updates a pending admitted request's producing document context preserving open targets."
+  @spec update_admitted_context(t(), reference(), DocumentContext.t()) :: t()
+  def update_admitted_context(%__MODULE__{} = pending, ref, %DocumentContext{} = context)
+      when is_reference(ref) do
+    case Map.fetch(pending.by_ref, ref) do
+      {:ok, {:workspace_response, :code_action, gen, old_context, tab_id, cursor}} ->
+        updated = %{context | open_targets: old_context.open_targets}
+
+        %{
+          pending
+          | by_ref:
+              Map.put(
+                pending.by_ref,
+                ref,
+                {:workspace_response, :code_action, gen, updated, tab_id, cursor}
+              )
+        }
+
+      {:ok, {:workspace_operation, :rename, op_id, tab_id, old_context}} ->
+        updated = %{context | open_targets: old_context.open_targets}
+
+        %{
+          pending
+          | by_ref:
+              Map.put(
+                pending.by_ref,
+                ref,
+                {:workspace_operation, :rename, op_id, tab_id, updated}
+              )
+        }
+
+      {:ok, {:selection_range, origin}} ->
+        %{
+          pending
+          | by_ref:
+              Map.put(pending.by_ref, ref, {:selection_range, %{origin | document: context}})
+        }
+
+      _other ->
+        pending
+    end
+  end
+
   @spec take_operations_for_tab(t(), MingaEditor.State.Tab.id()) :: {[request()], t()}
   def take_operations_for_tab(%__MODULE__{} = pending, tab_id)
       when is_integer(tab_id) and tab_id > 0 do
@@ -430,7 +504,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
     %{pending | by_ref: by_ref}
   end
 
-  @doc "Drops pending workspace responses and generation state for a retired buffer."
+  @doc "Drops pending buffer-bound requests and workspace generation state for a retired buffer."
   @spec retire_buffer(t(), pid()) :: t()
   def retire_buffer(%__MODULE__{} = pending, buffer) when is_pid(buffer) do
     pending =
@@ -440,10 +514,87 @@ defmodule MingaEditor.State.LSP.PendingRequests do
       end
 
     {admission, admissions} = Map.pop(pending.workspace_admissions, {:code_action, buffer})
-    by_ref = drop_workspace_ref(pending.by_ref, admission)
+    {_format_ref, format_by_buffer} = Map.pop(pending.format_by_buffer, buffer)
 
-    %{pending | by_ref: by_ref, workspace_admissions: admissions}
+    newest_formats =
+      Enum.reject(pending.newest_formats, fn ref ->
+        match?(
+          {:ok, {:format, %FormatOperation{buffer: ^buffer}}},
+          Map.fetch(pending.by_ref, ref)
+        )
+      end)
+
+    by_ref =
+      pending.by_ref
+      |> drop_workspace_ref(admission)
+      |> Map.reject(fn {_ref, request} -> request_for_buffer?(request, buffer) end)
+
+    %{
+      pending
+      | by_ref: by_ref,
+        format_by_buffer: format_by_buffer,
+        newest_formats: newest_formats,
+        workspace_admissions: admissions
+    }
   end
+
+  defp request_for_buffer?({:response, _kind, _client, buffer, _snapshot, _tab, _cursor}, buffer),
+    do: true
+
+  defp request_for_buffer?(
+         {:navigation, _kind, %{buffer: buffer}, _tab, _cursor, _focus},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?({:selection_range, %{document: %{buffer: buffer}}}, buffer), do: true
+
+  defp request_for_buffer?(
+         {:inlay_hint, _client, buffer, _snapshot, _tab, _top, _rows},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?(
+         {:completion_result, {_ref, _role, _pid, _client, buffer, _snap, _sid, _gen, _pos}},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?(
+         {:completion_result, _role, _client, buffer, _ver, _gen, _pos},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?(
+         {:completion_resolve, _client, _ref, buffer, _snap, _sid, _gen, _prov, _id, _raw},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?({:completion_resolve, _client, buffer, _snap, _gen, _raw}, buffer),
+    do: true
+
+  defp request_for_buffer?({:signature_help, _client, buffer, _snap, _pos}, buffer), do: true
+
+  defp request_for_buffer?({:hover, _client, buffer}, buffer), do: true
+
+  defp request_for_buffer?(
+         {:workspace_operation, _kind, _op_id, _tab, %{buffer: buffer}},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?(
+         {:workspace_response, _kind, _gen, %{buffer: buffer}, _tab, _cursor},
+         buffer
+       ),
+       do: true
+
+  defp request_for_buffer?({:format, %FormatOperation{buffer: buffer}}, buffer), do: true
+
+  defp request_for_buffer?(_request, _buffer), do: false
 
   @spec fetch(t(), reference()) :: {:ok, request()} | :error
   def fetch(%__MODULE__{} = pending, ref) when is_reference(ref),

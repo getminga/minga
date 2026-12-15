@@ -188,8 +188,30 @@ defmodule MingaEditor.LspActions.NavigationTest do
       {ctx, _path} = start_navigation(dir)
       {_, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
-      attach_client(ctx, {:ok, :utf16}, fn -> edit_and_restore(ctx.buffer) end)
-      :ok = Minga.API.execute(unquote(command), ctx.editor)
+      attach_client(ctx, {:ok, :utf16})
+      :sys.suspend(SyncServer)
+
+      on_exit(fn ->
+        try do
+          :sys.resume(SyncServer)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:execute_command, Atom.to_string(unquote(command))}}}
+      )
+
+      GenServer.call(ctx.editor, :api_mode)
+      assert Ordered.waiting?(editor_state(ctx))
+      edit_and_restore(ctx.buffer)
+      :sys.resume(SyncServer)
+
+      wait_until(ctx, fn state -> not Ordered.waiting?(state) end,
+        message: "stale navigation wait never completed"
+      )
 
       assert {_, ^version, current_sequence} = Buffer.file_sync_revision(ctx.buffer)
       assert current_sequence > sequence
@@ -197,7 +219,12 @@ defmodule MingaEditor.LspActions.NavigationTest do
       assert minibuffer(ctx) == "Navigation request rejected because the document changed"
       refute_receive {:navigation_request, unquote(method), _params, _ref}
 
-      assert OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback) == nil
+      if unquote(command) == :find_references do
+        assert %{status: :stale} =
+                 OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback)
+      else
+        assert OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback) == nil
+      end
     end
   end
 
@@ -907,8 +934,21 @@ defmodule MingaEditor.LspActions.NavigationTest do
     parent = self()
 
     client =
-      start_supervised!({Task, fn -> serve_requests(parent, ready_encoding, before_reply) end})
+      start_supervised!(
+        {Task,
+         fn ->
+           case ready_encoding do
+             {:ok, encoding} -> Minga.LSP.Client.Metadata.publish(%{}, encoding)
+             _not_ready -> :ok
+           end
 
+           send(parent, {:navigation_client_ready, self()})
+           serve_requests(parent, ready_encoding, before_reply)
+         end},
+        id: {:navigation_client, make_ref()}
+      )
+
+    assert_receive {:navigation_client_ready, ^client}
     register_client(ctx, client)
   end
 
@@ -944,6 +984,14 @@ defmodule MingaEditor.LspActions.NavigationTest do
       {:"$gen_call", from, :sync_kind} ->
         GenServer.reply(from, :full)
         serve_requests(parent, ready_encoding, before_reply)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, method, params, _caller, ref}} ->
+        before_reply.()
+        {:ok, encoding} = ready_encoding
+        send(parent, {:navigation_request, method, params, ref})
+        next_encoding = if encoding == :utf8, do: :utf16, else: :utf8
+        serve_requests(parent, {:ok, next_encoding}, fn -> :ok end)
 
       {:"$gen_call", from,
        {:request_document, uri, buffer, snapshot, method, params, _caller, ref}} ->

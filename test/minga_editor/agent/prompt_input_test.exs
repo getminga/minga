@@ -95,7 +95,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert WindowEncoder.encode_text_presentation(model) in commands
     assert {:ok, registry} = TextPresentations.activate(registry, 65_534, 101)
     reader = TextPresentations.reader(registry)
-    assert {:ok, {owner, version}} = Reader.source(reader, 65_534, 101)
+    assert {:ok, {owner, version, _seq}} = Reader.source(reader, 65_534, 101)
     assert owner == state.workspace.agent_ui.panel.prompt_buffer
     assert version == Buffer.version(owner)
 
@@ -177,6 +177,37 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert length(
              :binary.matches(PromptBuffer.input_text(rejected_again.workspace.agent_ui), "!")
            ) == 1
+  end
+
+  test "Send and Queue reject a presentation after edit+undo aliases Buffer.version" do
+    {state, _regular} = prompt_state("draft to send")
+    {state, _runtime, _connection, ui} = with_send_owner(state)
+    {state, _output, _model, _lease, _registry} = present(state, 20, 201)
+    buffer = ui.panel.prompt_buffer
+    {version, seq0} = Buffer.sync_revision(buffer)
+
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    {^version, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+
+    dispatch = fn accepted ->
+      send(self(), :dispatched)
+      accepted
+    end
+
+    rejected_send = PromptInput.submit_displayed(state, 201, nil, dispatch)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_send) ==
+             "The draft changed. Review it and send again."
+
+    rejected_queue = PromptInput.queue_displayed(state, 201, nil, dispatch)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_queue) ==
+             "The draft changed. Review it and send again."
+
+    refute_receive :dispatched
   end
 
   test "a late parent IME commit can neither refocus a transcript nor write into a different pane" do
@@ -403,7 +434,7 @@ defmodule MingaEditor.Agent.PromptInputTest do
     reader = TextPresentations.reader(registry)
     state = %{state | render: Render.connect_renderer(state.render, self(), reader)}
     assert {:error, :inactive} = Reader.source(reader, 65_534, 701)
-    assert {:ok, {owner, _version}} = Reader.retained_source(reader, 65_534, 701)
+    assert {:ok, {owner, _version, _seq}} = Reader.retained_source(reader, 65_534, 701)
     assert owner == state.workspace.agent_ui.panel.prompt_buffer
     fitted = PromptInput.fit(state, 65_534, 701, 3, 2)
     assert fitted.workspace.agent_ui.panel.prompt_viewport.fit == {3, 2}

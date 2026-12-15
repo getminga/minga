@@ -84,7 +84,7 @@ defmodule MingaEditor.Input.WhichKey do
   @spec open_visual_leader(state(), pid()) :: MingaEditor.Input.Handler.result()
   defp open_visual_leader(state, buffer) do
     root = Minga.Keymap.leader_trie(state.interaction.keymap_server)
-    version = Buffer.version(buffer)
+    revision = Buffer.sync_revision(buffer)
 
     visual_root =
       Enum.reduce(root.children, Bindings.new(), fn
@@ -95,7 +95,7 @@ defmodule MingaEditor.Input.WhichKey do
               Bindings.bind(
                 acc,
                 [group_key, key],
-                {:review_visual, buffer, version, command},
+                {:review_visual, buffer, revision, command},
                 description
               )
 

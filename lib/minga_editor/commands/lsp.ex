@@ -242,9 +242,12 @@ defmodule MingaEditor.Commands.Lsp do
 
   @spec client_key(pid()) :: [{atom(), String.t()}]
   defp client_key(pid) do
-    [Client.server_key(pid)]
-  catch
-    :exit, _ -> []
+    with %Client.Metadata{} = meta <- Client.Metadata.lifecycle(pid),
+         {_name, _root} = key <- Client.Metadata.server_key(meta) do
+      [key]
+    else
+      _missing -> []
+    end
   end
 
   @spec server_names([{atom(), String.t()}]) :: String.t()
@@ -299,8 +302,8 @@ defmodule MingaEditor.Commands.Lsp do
 
   # Returns a markdown snippet with tool manager info for a server,
   # or empty string if the server isn't managed by Minga.
-  @spec tool_info_for_server(atom()) :: String.t()
-  defp tool_info_for_server(server_name) do
+  @spec tool_info_for_server(atom() | String.t()) :: String.t()
+  defp tool_info_for_server(server_name) when is_atom(server_name) do
     command = Atom.to_string(server_name)
 
     case RecipeRegistry.for_command(command) do
@@ -308,6 +311,8 @@ defmodule MingaEditor.Commands.Lsp do
       recipe -> format_tool_info(recipe)
     end
   end
+
+  defp tool_info_for_server(_other), do: ""
 
   @spec format_tool_info(Recipe.t()) :: String.t()
   defp format_tool_info(recipe) do
@@ -333,14 +338,19 @@ defmodule MingaEditor.Commands.Lsp do
 
   @spec gather_client_info(pid()) :: map()
   defp gather_client_info(pid) do
-    name = Client.server_name(pid)
-    status = Client.status(pid)
-    encoding = Client.encoding(pid)
-    root = Client.root_path(pid)
-    uptime = pid |> Client.started_at() |> format_uptime()
-    %{name: name, status: status, encoding: encoding, root: root, uptime: uptime}
-  catch
-    :exit, _ -> %{name: "unknown", status: :dead, encoding: "?", root: "?", uptime: "?"}
+    case {Process.alive?(pid), Client.Metadata.lifecycle(pid)} do
+      {true, %Client.Metadata{} = meta} ->
+        %{
+          name: meta.server_name || "unknown",
+          status: meta.status,
+          encoding: meta.encoding || "?",
+          root: meta.root_path || "?",
+          uptime: format_uptime(meta.started_at)
+        }
+
+      _missing ->
+        %{name: "unknown", status: :dead, encoding: "?", root: "?", uptime: "?"}
+    end
   end
 
   @spec format_uptime(integer() | nil) :: String.t()
