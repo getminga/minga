@@ -1388,7 +1388,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
 
   defp review_pointer_target(ctx, review, label) do
     {_, {^review, window, _}} = TaskReviewWorkflow.focused(editor_state(ctx))
-    {content, version} = Buffer.content_with_version(review)
+    %{content: content, version: version, sequence: sequence} = Buffer.text_snapshot(review)
 
     {line, text, byte} =
       content
@@ -1407,7 +1407,15 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     visual = VisualRow.new(row, offsets, 0, Unicode.display_width(text), 0)
 
     presentation =
-      TextPresentation.new(window, review, version, :displayed, {:windowed, {visual}}, 1)
+      TextPresentation.new(
+        window,
+        review,
+        version,
+        :displayed,
+        {:windowed, {visual}},
+        1,
+        sequence
+      )
 
     utf16 = SourceOffsetMap.source_to_composed_utf16(offsets, byte, :start)
 
