@@ -91,13 +91,14 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
     send_keys_sync(ctx, "<SPC>av")
     session = await_session(ctx)
-    # The counter is held explicitly with a message gate, so shorten the synchronous wait window.
-    Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
 
     # No provider has credentials here, so the session starts without a model; the on-device
     # model is picked the way the model picker picks it.
     assert :ok = Session.set_model(session, "apple:system", Call.timeout())
     await_model(ctx)
+    # Now that the initial model selection has finished, shorten the synchronous count wait for
+    # the explicitly gated cold counts below.
+    Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
     Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
 
     %{editor_ctx: ctx, session: session, root: root}
