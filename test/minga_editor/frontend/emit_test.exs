@@ -16,6 +16,7 @@ defmodule MingaEditor.Frontend.EmitTest do
   alias MingaEditor.Frontend.Emit
   alias MingaEditor.Frontend.Emit.Context
   alias MingaEditor.Frontend.FrameTransaction
+  alias MingaEditor.Frontend.ResourcePolicy
   alias Minga.Core.Face
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.Window, as: RenderWindow
@@ -114,6 +115,37 @@ defmodule MingaEditor.Frontend.EmitTest do
       ctx = put_port_manager(ctx, nil)
 
       assert {_caches, _font_registry, {:refused, :not_ready}} = Emit.emit(frame, ctx)
+    end
+
+    test "the advertised ceiling includes the whole render packet and accepts an exact fit" do
+      frame = ComposedFrame.new([], Cursor.new(0, 0, :block))
+      state = gui_state(port_manager: Process.get(:emit_test_frontend))
+      ctx = Context.from_editor_state(state)
+      {_id, fonts, true} = FontRegistry.get_or_register(ctx.font_registry, "Limit Test Font")
+      ctx = %{ctx | font_registry: fonts}
+      caches = %Caches{}
+
+      assert {_caches, _fonts, :accepted} = Emit.emit(frame, ctx, nil, caches, 0)
+      packet_bytes = IO.iodata_length(assert_receive_frame_commands())
+
+      limit = fn bytes ->
+        capabilities = %{
+          ctx.intent.frame.capabilities
+          | resource_policy: ResourcePolicy.new(1, bytes, 0, 0)
+        }
+
+        %{ctx | intent: %{ctx.intent | frame: %{ctx.intent.frame | capabilities: capabilities}}}
+      end
+
+      assert {last_good, _fonts, :accepted} =
+               Emit.emit(frame, limit.(packet_bytes), nil, caches, 0)
+
+      assert IO.iodata_length(assert_receive_frame_commands()) == packet_bytes
+
+      assert {^last_good, ^fonts, {:refused, :frame_byte_limit}} =
+               Emit.emit(frame, limit.(packet_bytes - 1), nil, last_good, 0)
+
+      refute_received {:frontend_commands, _frontend, [<<@op_begin_frame, _::binary>> | _]}
     end
 
     test "GUI config state is emitted inside the frame transaction" do

@@ -5,7 +5,7 @@ use minga_reference::build::{indent_guides, register_font};
 use minga_reference::frame::Frame as ReferenceFrameOf;
 use minga_reference::generate::full_window;
 use minga_reference::state::{StoreMode, Window as NeutralWindow};
-use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
 use minga_wire::generated::messages::Span;
 use minga_wire::hand::begin_frame::BeginFrame;
 use minga_wire::hand::commit_frame::CommitFrame;
@@ -234,22 +234,31 @@ fn a_caller_check_can_refuse_a_frame_before_it_is_published() {
     let held = neutral(&model);
 
     let (_, command) = replace_row(&window, 1, 77);
-    let second = delta(2, vec![command]);
-    let (status, kept) = model.handle_checked(&transaction(&second), |_, _| {
-        Err::<(), _>(FrameRejectionReason::InvalidRetainedRows)
-    });
-    assert_eq!(
-        status,
-        Some(Outbound::FrameRejected(FrameRejected {
-            generation: 1,
-            frame_seq: 2,
-            last_applied_frame_seq: 1,
-            reason: FrameRejectionReason::InvalidRetainedRows.to_wire(),
-            disposition: 1,
-        }))
-    );
-    assert_eq!(kept, None);
-    assert_eq!(neutral(&model), held, "a refused frame publishes nothing");
+    let second = transaction(&delta(2, vec![command]));
+    for (reason, disposition) in [
+        (
+            FrameRejectionReason::ResourcePolicy,
+            FrameRejectionDisposition::TerminalFrontendFailure,
+        ),
+        (
+            FrameRejectionReason::InvalidRetainedRows,
+            FrameRejectionDisposition::RetryableRecovery,
+        ),
+    ] {
+        let (status, kept) = model.handle_checked(&second, |_, _| Err::<(), _>(reason));
+        assert_eq!(
+            status,
+            Some(Outbound::FrameRejected(FrameRejected {
+                generation: 1,
+                frame_seq: 2,
+                last_applied_frame_seq: 1,
+                reason: reason.to_wire(),
+                disposition: disposition.to_wire(),
+            }))
+        );
+        assert_eq!(kept, None);
+        assert_eq!(neutral(&model), held, "a refused frame publishes nothing");
+    }
 
     // A frame on the wrong base is refused by `validate`, so the check never runs.
     let stale = ReferenceFrameOf::committed(1, 3, 2, Vec::new());

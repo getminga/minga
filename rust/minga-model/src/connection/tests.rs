@@ -414,7 +414,9 @@ fn a_length_over_the_packet_limit_ends_the_connection() {
     let waker = Waker::new();
     let connection = Connection::open(input, Output::default(), ready(), waker.callback()).unwrap();
     assert_eq!(
-        run_main_loop(&connection, &waker, |item| accept_all(&item)),
+        run_main_loop(&connection, &waker, |item| {
+            panic!("an oversized prefix cannot identify a frame to reject: {item:?}")
+        }),
         TransportEnd::PacketTooLarge(MAX_PACKET_BYTES as u32 + 1)
     );
     drop(beam);
