@@ -539,7 +539,7 @@ defmodule MingaAgent.Session.Continuation do
     if matching_outcome?(request, outcome) and not interrupted_checkpoint?(continuation) do
       revision = continuation.revision + 1
 
-      with :ok <- validate_boundary_transcript_id(continuation.boundaries, transcript_id),
+      with :ok <- validate_boundary_transcript_id(continuation, transcript_id),
            :ok <- validate_messages(outcome.messages),
            :ok <- validate_initial_request_prefix(outcome.messages, request.messages),
            :ok <-
@@ -734,7 +734,7 @@ defmodule MingaAgent.Session.Continuation do
 
   def complete_external(%__MODULE__{} = continuation, transcript_id, nil)
       when is_integer(transcript_id) and transcript_id > 0 do
-    with :ok <- validate_boundary_transcript_id(continuation.boundaries, transcript_id) do
+    with :ok <- validate_boundary_transcript_id(continuation, transcript_id) do
       revision = continuation.revision + 1
 
       boundary = %{
@@ -968,7 +968,7 @@ defmodule MingaAgent.Session.Continuation do
 
   def seed_messages(%__MODULE__{} = continuation, messages, transcript_id)
       when is_list(messages) and is_integer(transcript_id) and transcript_id > 0 do
-    with :ok <- validate_boundary_transcript_id(continuation.boundaries, transcript_id),
+    with :ok <- validate_boundary_transcript_id(continuation, transcript_id),
          :ok <- validate_messages(messages) do
       revision = continuation.revision + 1
       messages = continuation.messages ++ messages
@@ -1919,16 +1919,12 @@ defmodule MingaAgent.Session.Continuation do
     Enum.find(boundaries, &(&1.transcript_id == transcript_id))
   end
 
-  @spec validate_boundary_transcript_id([boundary()], pos_integer()) ::
+  @spec validate_boundary_transcript_id(t(), pos_integer()) ::
           :ok | {:error, :invalid_continuation_boundaries}
-  defp validate_boundary_transcript_id(boundaries, transcript_id) do
-    case Enum.reverse(boundaries) do
-      [%{transcript_id: previous} | _rest] when transcript_id <= previous ->
-        {:error, :invalid_continuation_boundaries}
-
-      _other ->
-        :ok
-    end
+  defp validate_boundary_transcript_id(%__MODULE__{} = continuation, transcript_id) do
+    if transcript_id <= max_recorded_boundary_id(continuation),
+      do: {:error, :invalid_continuation_boundaries},
+      else: :ok
   end
 
   @spec running_checkpoint?(t()) :: boolean()

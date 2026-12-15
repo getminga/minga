@@ -3533,6 +3533,217 @@ defmodule MingaAgent.SessionPersistenceTest do
       )
 
     assert :ok = Session.subscribe(session)
+    {req, cp1_id, cp2_id, assistant2, args2} = advance_to_second_tool_group(session, prompt)
+    {session, req, cp1_id, cp2_id, assistant2, args2}
+  end
+
+  test "branch_at, switch_branch, and compact clear stopped_request_id and disallow continuing stale history",
+       %{tmp_dir: dir} do
+    options = start_supervised!({Minga.Config.Options, name: nil})
+    {:ok, 150} = Minga.Config.Options.set(options, :agent_compaction_keep_recent_tokens, 150)
+
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true,
+        options_server: options
+      )
+
+    provider = Session.get_provider(session)
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+
+    padding = String.duplicate("context ", 45)
+
+    for n <- 1..3 do
+      assert :ok = Session.send_prompt(session, "task #{n} #{padding}")
+      assert_receive {:continuation_request, req}
+
+      assert :ok =
+               Minga.Test.SessionContinuationProvider.complete(
+                 provider,
+                 req,
+                 Enum.concat(req.messages, [Context.assistant("done #{n} #{padding}")])
+               )
+
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    end
+
+    turn_one_end =
+      Enum.find_index(
+        Session.messages(session),
+        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
+      )
+
+    # 1. branch_at while :stopped clears stopped_request_id and continue_target.
+    assert :ok = Session.send_prompt(session, "will stop before branch")
+    assert_receive {:continuation_request, stop_req1}
+    %{stop_target: stop_target1} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target1)
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+    target1 = {session_id, stop_req1.request_id}
+    assert Call.state(session).stopped_request_id == stop_req1.request_id
+    assert Session.editor_snapshot(session).continue_target == target1
+
+    assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
+    assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert Call.state(session).stopped_request_id == nil
+    assert Session.editor_snapshot(session).continue_target == nil
+    assert {:error, :turn_not_stopped} = Session.continue(session)
+    assert {:error, :stale_turn} = Session.continue_stopped(session, target1)
+
+    # 2. switch_branch while :stopped clears stopped_request_id and continue_target.
+    assert :ok = Session.send_prompt(session, "will stop before switch")
+    assert_receive {:continuation_request, stop_req2}
+    %{stop_target: stop_target2} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target2)
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+    target2 = {session_id, stop_req2.request_id}
+    assert Call.state(session).stopped_request_id == stop_req2.request_id
+    assert Session.editor_snapshot(session).continue_target == target2
+
+    assert :ok = Session.switch_branch(session, 0)
+    assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert Call.state(session).stopped_request_id == nil
+    assert Session.editor_snapshot(session).continue_target == nil
+    assert {:error, :turn_not_stopped} = Session.continue(session)
+    assert {:error, :stale_turn} = Session.continue_stopped(session, target2)
+
+    # 3. compact while :stopped clears stopped_request_id and disallows stale continue.
+    assert :ok = Session.send_prompt(session, "will stop before compact")
+    assert_receive {:continuation_request, stop_req3}
+    %{stop_target: stop_target3} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target3)
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+    target3 = {session_id, stop_req3.request_id}
+    assert Call.state(session).stopped_request_id == stop_req3.request_id
+    assert Session.editor_snapshot(session).continue_target == target3
+
+    assert {:ok, "test summary"} = Session.compact(session)
+    assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert Call.state(session).stopped_request_id == nil
+    assert Session.editor_snapshot(session).continue_target == nil
+    assert {:error, :turn_not_stopped} = Session.continue(session)
+    assert {:error, :stale_turn} = Session.continue_stopped(session, target3)
+
+    prior_max_id = max_recorded_boundary_id(Call.state(session).continuation)
+    assert :ok = Session.send_prompt(session, "fresh after compact")
+    assert_receive {:continuation_request, post_req}
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               provider,
+               post_req,
+               Enum.concat(post_req.messages, [Context.assistant("fresh reply")])
+             )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    assert List.last(Call.state(session).continuation.boundaries).transcript_id > prior_max_id
+  end
+
+  test "Group-2 Stop and Reload before Group-2 ToolStart create boundaries strictly above active and archived branch boundaries with selectable rows",
+       %{tmp_dir: dir} do
+    {session, prior_max_stop, assistant2} = setup_archived_branch_at_group2(dir, "g2 stop race")
+
+    %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+    stopped = Call.state(session)
+    stop_boundary = List.last(stopped.continuation.boundaries)
+    assert stop_boundary.transcript_id > prior_max_stop
+    assert [last_res, ^assistant2 | _] = Enum.reverse(stopped.continuation.messages)
+    assert last_res.metadata.minga_effect_status == :not_executed
+
+    stop_entries = Session.messages_with_ids(session)
+
+    stop_g2_idx =
+      Enum.find_index(stop_entries, fn
+        {id, {:tool_call, %ToolCall{id: "g2-call"}}} -> id == stop_boundary.transcript_id
+        _other -> false
+      end)
+
+    assert is_integer(stop_g2_idx)
+    assert {:ok, _msg} = Session.branch_at(session, stop_g2_idx)
+
+    {reload_src, prior_max_reload, ^assistant2} =
+      setup_archived_branch_at_group2(dir, "g2 reload race")
+
+    reload_id = Session.session_id(reload_src)
+
+    reloaded =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.load_session(reloaded, reload_id)
+    assert Session.status(reloaded) == :idle
+
+    reloaded_state = Call.state(reloaded)
+    reload_boundary = List.last(reloaded_state.continuation.boundaries)
+    assert reload_boundary.transcript_id > prior_max_reload
+    assert [reload_res, ^assistant2 | _] = Enum.reverse(reloaded_state.continuation.messages)
+    assert reload_res.metadata.minga_effect_status == :not_executed
+
+    reload_entries = Session.messages_with_ids(reloaded)
+
+    reload_g2_idx =
+      Enum.find_index(reload_entries, fn
+        {id, {:tool_call, %ToolCall{id: "g2-call"}}} -> id == reload_boundary.transcript_id
+        _other -> false
+      end)
+
+    assert is_integer(reload_g2_idx)
+    assert {:ok, _msg} = Session.branch_at(reloaded, reload_g2_idx)
+  end
+
+  defp setup_archived_branch_at_group2(dir, prompt) do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    provider = Session.get_provider(session)
+    assert :ok = Session.subscribe(session)
+
+    for {p, reply} <- [{"turn one", "answer one"}, {"turn two", "answer two"}] do
+      assert :ok = Session.send_prompt(session, p)
+      assert_receive {:continuation_request, r}
+
+      assert :ok =
+               Minga.Test.SessionContinuationProvider.complete(
+                 provider,
+                 r,
+                 Enum.concat(r.messages, [Context.assistant(reply)])
+               )
+
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    end
+
+    turn_one_end =
+      Enum.find_index(
+        Session.messages(session),
+        &match?({:tool_call, %ToolCall{id: "display-tool-call"}}, &1)
+      )
+
+    assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
+    prior_max_id = max_recorded_boundary_id(Call.state(session).continuation)
+    {_req, _cp1_id, _cp2_id, assistant2, _args2} = advance_to_second_tool_group(session, prompt)
+    {session, prior_max_id, assistant2}
+  end
+
+  defp advance_to_second_tool_group(session, prompt) do
     assert :ok = Session.send_prompt(session, prompt)
     assert_receive {:continuation_request, req}
     :ok = admit_stub_dispatch!(session, req.request_id)
@@ -3601,7 +3812,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, cp2_id} =
              Call.call(session, {:checkpoint_tool_group, req.request_id, group2_messages, calls2})
 
-    {session, req, cp1_id, cp2_id, assistant2, args2}
+    {req, cp1_id, cp2_id, assistant2, args2}
   end
 
   defp max_recorded_boundary_id(continuation) do

@@ -1099,6 +1099,24 @@ defmodule MingaAgent.Session.ContinuationTest do
     assert List.last(reconciled.boundaries).transcript_id == 7
     assert reconciled.next_boundary_id == 8
 
+    # After branching back to 5, archived boundary 7 still prevents complete/external/seed from reusing 6 or 7.
+    {:ok, branched} = Continuation.branch_at(reconciled, "archived", 5)
+
+    assert {:error, :invalid_continuation_boundaries} =
+             Continuation.seed_messages(branched, [Context.user("x")], 7)
+
+    assert {:error, :invalid_continuation_boundaries} =
+             Continuation.complete_external(branched, 7)
+
+    {:ok, req3, active3} = Continuation.begin_request(branched, "req-3", 8, "three")
+
+    assert {:error, :invalid_continuation_boundaries} =
+             Continuation.complete(
+               active3,
+               Outcome.new(req3, req3.messages ++ [Context.assistant("a3")]),
+               7
+             )
+
     assert {:ok, ^reconciled} =
              reconciled |> ContinuationCodec.encode() |> ContinuationCodec.decode()
   end

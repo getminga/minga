@@ -5600,6 +5600,7 @@ defmodule MingaAgent.Session do
           state
           | transcript: Transcript.advance_next_id(transcript, continuation.next_boundary_id),
             continuation: continuation,
+            stopped_request_id: nil,
             checklist: checklist,
             checklist_archive: archive
         }
@@ -5624,6 +5625,8 @@ defmodule MingaAgent.Session do
          :ok <- maybe_fork_external_provider(state),
          {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
+      committed = notify_continue_target_cleared(state, committed)
+
       {:reply, {:ok, "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'."},
        publish_checklist(committed)}
     else
@@ -5687,7 +5690,8 @@ defmodule MingaAgent.Session do
       state
       | transcript: transcript,
         checklist: checklist,
-        checklist_archive: archive
+        checklist_archive: archive,
+        stopped_request_id: nil
     }
 
     case Continuation.switch_branch(state.continuation, branch_name) do
@@ -5724,7 +5728,7 @@ defmodule MingaAgent.Session do
     with :ok <- validate_branch_model(candidate),
          {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
-      {:reply, :ok, publish_checklist(committed)}
+      {:reply, :ok, state |> notify_continue_target_cleared(committed) |> publish_checklist()}
     else
       {:error, reason, failed} ->
         {:reply, {:error, {:conversation_persistence_failed, reason}}, failed}
@@ -5824,6 +5828,7 @@ defmodule MingaAgent.Session do
       state
       | transcript: transcript,
         continuation: Continuation.reset(state.continuation),
+        stopped_request_id: nil,
         checklist: Checklist.new(),
         checklist_archive: ChecklistArchive.new(),
         file_changes: [],
@@ -7748,6 +7753,12 @@ defmodule MingaAgent.Session do
     EffectAdmission.retire_cursor_turn(state.cursor_turn)
     Minga.Buffer.clear_minga_cursors(state.session_id)
     %{state | cursor_turn: nil}
+  end
+
+  @spec notify_continue_target_cleared(state(), state()) :: state()
+  defp notify_continue_target_cleared(previous, next) do
+    announce_continue_target(previous, next)
+    next
   end
 
   @spec announce_continue_target(state(), state()) :: state()
@@ -16987,12 +16998,22 @@ defmodule MingaAgent.Session do
         "The conversation changed while it was being compacted, so the summary was set aside."}}
     else
       with {:ok, compacted} <- Continuation.replace_messages(continuation, messages),
-           {persisted, :ok} <- persist_completed_boundary(%{state | continuation: compacted}) do
-        {broadcast_context_usage(persisted, messages), outcome}
+           {persisted, :ok} <-
+             persist_completed_boundary(%{
+               state
+               | continuation: compacted,
+                 stopped_request_id: nil
+             }) do
+        {state
+         |> notify_continue_target_cleared(persisted)
+         |> broadcast_context_usage(messages), outcome}
       else
         {persisted, {:error, _reason}} ->
-          {%{persisted | continuation: continuation},
-           {:error, "The compacted conversation could not be saved, so it was not installed."}}
+          {%{
+             persisted
+             | continuation: continuation,
+               stopped_request_id: state.stopped_request_id
+           }, {:error, "The compacted conversation could not be saved, so it was not installed."}}
 
         {:error, reason} ->
           {state, {:error, compaction_failure_text(reason)}}
