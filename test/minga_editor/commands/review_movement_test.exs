@@ -7,6 +7,28 @@ defmodule MingaEditor.Commands.ReviewMovementTest do
   alias Minga.Events
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
 
+  setup context do
+    case context do
+      %{tmp_dir: root} -> on_exit(fn -> cleanup_tmp_buffers(root) end)
+      _other -> :ok
+    end
+
+    :ok
+  end
+
+  @spec cleanup_tmp_buffers(String.t()) :: :ok
+  defp cleanup_tmp_buffers(root) do
+    prefix = Path.expand(root) <> "/"
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if is_binary(path) and String.starts_with?(path, prefix) do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
+  end
+
   test "counted motions skip contiguous pieces and reach a deletion-only head at EOF" do
     ctx = start_editor("prefix\nabcdef\nmiddle\nTAIL")
     buffer = active_buffer(ctx)

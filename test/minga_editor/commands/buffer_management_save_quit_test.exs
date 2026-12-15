@@ -41,7 +41,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     :ok
   end
 
-  setup do
+  setup %{tmp_dir: root} do
     previous_shutdown_fn = Application.get_env(:minga, :shutdown_fn)
     test_pid = self()
 
@@ -55,9 +55,24 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         shutdown_fn -> Application.put_env(:minga, :shutdown_fn, shutdown_fn)
       end
+
+      cleanup_tmp_buffers(root)
     end)
 
     :ok
+  end
+
+  @spec cleanup_tmp_buffers(String.t()) :: :ok
+  defp cleanup_tmp_buffers(root) do
+    prefix = Path.expand(root) <> "/"
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if is_binary(path) and String.starts_with?(path, prefix) do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
   end
 
   test "failed :wq keeps the window open and preserves the save notice" do

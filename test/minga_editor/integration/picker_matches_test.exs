@@ -20,6 +20,24 @@ defmodule MingaEditor.Integration.PickerMatchesTest do
 
   @moduletag :tmp_dir
 
+  setup %{tmp_dir: dir} do
+    on_exit(fn -> cleanup_tmp_buffers(dir) end)
+    :ok
+  end
+
+  @spec cleanup_tmp_buffers(String.t()) :: :ok
+  defp cleanup_tmp_buffers(dir) do
+    prefix = Path.expand(dir) <> "/"
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if is_binary(path) and String.starts_with?(path, prefix) do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
+  end
+
   test "Visual g. sends exactly the chosen rows to Quickfix from a read-only export", %{
     tmp_dir: dir
   } do
