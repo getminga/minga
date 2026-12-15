@@ -12,6 +12,7 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
     assert {:snapshot, %Snapshot{} = initial} = Session.transcript_since(session, :snapshot)
     assert {:unchanged, cursor} = Session.transcript_since(session, initial.cursor)
     assert :ok = Session.continue(session)
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "atomic",
@@ -58,6 +59,7 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
     assert {:snapshot, %Snapshot{cursor: cursor}} = Session.transcript_since(session, :snapshot)
     assert :ok = Session.continue(session)
     assert %{active_tools: []} = Session.editor_snapshot(session)
+    send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
       tool_call_id: "arriving",

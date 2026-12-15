@@ -105,6 +105,7 @@ defmodule MingaAgent.SessionApprovalTest do
     test "explicit denial updates the current call before retiring controls and ignores late partials" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(session, %Event.ToolStart{tool_call_id: "tc1", name: "shell", args: %{}})
 
@@ -418,6 +419,7 @@ defmodule MingaAgent.SessionApprovalTest do
     test "auto-approved scope survives active updates and completion" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
       assert :ok = Session.set_tool_trust(session, "shell", :turn)
 
       approval = %Event.ToolApproval{
@@ -532,57 +534,59 @@ defmodule MingaAgent.SessionApprovalTest do
       start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts})
       {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
 
-      client = fn _model, _messages, _opts ->
-        count = :counters.get(call_count, 1)
-        :counters.add(call_count, 1, 1)
+      client = fn _model, messages, opts ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+          count = :counters.get(call_count, 1)
+          :counters.add(call_count, 1, 1)
 
-        chunks =
-          case count do
-            0 ->
-              [
-                ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
-                  id: "tc_1",
-                  index: 0
-                }),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ]
+          chunks =
+            case count do
+              0 ->
+                [
+                  ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                    id: "tc_1",
+                    index: 0
+                  }),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ]
 
-            1 ->
-              [
-                ReqLLM.StreamChunk.text("first turn done"),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
-              ]
+              1 ->
+                [
+                  ReqLLM.StreamChunk.text("first turn done"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ]
 
-            2 ->
-              [
-                ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
-                  id: "tc_2",
-                  index: 0
-                }),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
-              ]
+              2 ->
+                [
+                  ReqLLM.StreamChunk.tool_call("read_file", %{"path" => "test.txt"}, %{
+                    id: "tc_2",
+                    index: 0
+                  }),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :tool_use})
+                ]
 
-            _ ->
-              [
-                ReqLLM.StreamChunk.text("follow-up done"),
-                ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
-              ]
-          end
+              _ ->
+                [
+                  ReqLLM.StreamChunk.text("follow-up done"),
+                  ReqLLM.StreamChunk.meta(%{finish_reason: :stop})
+                ]
+            end
 
-        # Observe consumption in Native, not construction of the mocked StreamResponse.
-        stream =
-          Stream.transform(
-            chunks,
-            fn -> count end,
-            fn chunk, call -> {[chunk], call} end,
-            fn call ->
-              send(test_pid, {:queued_response_stream_exhausted, call})
-              {[], call}
-            end,
-            fn _call -> :ok end
-          )
+          # Observe consumption in Native, not construction of the mocked StreamResponse.
+          stream =
+            Stream.transform(
+              chunks,
+              fn -> count end,
+              fn chunk, call -> {[chunk], call} end,
+              fn call ->
+                send(test_pid, {:queued_response_stream_exhausted, call})
+                {[], call}
+              end,
+              fn _call -> :ok end
+            )
 
-        build_stream_response(stream)
+          build_stream_response(stream)
+        end
       end
 
       tools = MingaAgent.Tools.all(project_root: dir)
@@ -832,6 +836,54 @@ defmodule MingaAgent.SessionApprovalTest do
           assert Session.list_tool_trust(session) == %{}
         end
       end
+    end
+
+    test "AgentEnd while a tool is active preserves a pending approval and stays active" do
+      session =
+        start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+
+      assert :ok = Session.send_prompt(session, "run tools")
+      assert_receive {:continuation_request, request}
+      send_provider_event(session, %Event.AgentStart{})
+
+      send_provider_event(session, %Event.ToolStart{
+        tool_call_id: "active-tool",
+        name: "read_file",
+        args: %{"path" => "README.md"}
+      })
+
+      assert_receive {:agent_event, ^session, {:tool_started, %Event.ToolStart{}}}
+
+      send_provider_event(session, %Event.ToolApproval{
+        tool_call_id: "approval-call",
+        name: "shell",
+        args: %{"command" => "pwd"},
+        reply_to: self()
+      })
+
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending, %Public{target: %Target{} = target} = public}}
+
+      outcome =
+        MingaAgent.Session.Outcome.new(
+          request,
+          request.messages ++ [ReqLLM.Context.assistant("premature")]
+        )
+
+      send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+      send_provider_event(session, %Event.AgentEnd{})
+
+      refute_receive {:tool_approval_response, "approval-call", _}, 50
+      refute_received {:agent_event, ^session, {:approval_resolved, _target, _resolution}}
+
+      assert Session.editor_snapshot(session).pending_approval === public
+      assert Session.editor_snapshot(session).display_status == :approval_waiting
+
+      assert MingaAgent.Session.TurnExecution.phase(Minga.Test.Call.state(session).turn_execution) ==
+               :approval_waiting
+
+      assert :ok = Session.respond_to_approval(session, target, :approve)
+      assert_receive {:tool_approval_response, "approval-call", :approve}
     end
   end
 

@@ -155,6 +155,8 @@ defmodule MingaEditor.Agent.EventRoutingTest do
 
       state = tool_event_state(session)
 
+      Minga.Test.SessionCase.send_provider_event(session, %Event.AgentStart{})
+
       Minga.Test.SessionCase.send_provider_event(
         session,
         %Event.ToolStart{tool_call_id: "tc1", name: "alpha", args: %{}}
@@ -240,6 +242,8 @@ defmodule MingaEditor.Agent.EventRoutingTest do
       assert :ok = Session.send_prompt(session, "run a tool")
       provider = Session.get_provider(session)
       :erlang.trace(session, true, [:receive, {:tracer, self()}])
+
+      Minga.Test.SessionCase.send_provider_event(session, %Event.AgentStart{})
 
       Minga.Test.SessionCase.send_provider_event(
         session,

@@ -48,29 +48,37 @@ defmodule Minga.Test.Storyboard.SubagentPeekProvider do
 
   @spec respond(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) ::
           {:ok, ReqLLM.StreamResponse.t()} | {:error, term()}
-  defp respond(model, messages, _opts) do
-    user = Enum.find(Enum.reverse(messages), &(&1.role == :user))
+  defp respond(model, messages, opts) do
+    case Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+      :ok ->
+        user = Enum.find(Enum.reverse(messages), &(&1.role == :user))
 
-    prompt =
-      if user, do: for(%{type: :text, text: text} <- user.content, into: "", do: text), else: ""
+        prompt =
+          if user,
+            do: for(%{type: :text, text: text} <- user.content, into: "", do: text),
+            else: ""
 
-    last = List.last(messages).role
+        last = List.last(messages).role
 
-    cond do
-      String.starts_with?(prompt, "Review the marketing site") ->
-        respond_as_parent(model, last)
+        cond do
+          String.starts_with?(prompt, "Review the marketing site") ->
+            respond_as_parent(model, last)
 
-      String.starts_with?(prompt, "Host notice") ->
-        stream(model, [StreamChunk.text("Noted.")], :stop)
+          String.starts_with?(prompt, "Host notice") ->
+            stream(model, [StreamChunk.text("Noted.")], :stop)
 
-      briefed?(prompt, hd(@subagents)) ->
-        respond_as_reviewer(model, last)
+          briefed?(prompt, hd(@subagents)) ->
+            respond_as_reviewer(model, last)
 
-      Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
-        hold_next_report()
+          Enum.any?(tl(@subagents), &briefed?(prompt, &1)) ->
+            hold_next_report()
 
-      true ->
-        stream(model, [StreamChunk.text("Follow-up received by this subagent.")], :stop)
+          true ->
+            stream(model, [StreamChunk.text("Follow-up received by this subagent.")], :stop)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

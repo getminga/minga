@@ -766,8 +766,8 @@ defmodule Minga.Distribution.RemoteSessionE2ETest do
     assert {:error, :not_driver} = retire.({id, session}, fresh.pid, fresh.reservation)
     assert :ok = retire.({id, session}, old.pid, old.reservation)
     late = prepare_reservation(server, id, session, token)
-    assert {:error, :not_driver} = commit_reservation(server, id, session, token, late)
-    assert Session.subscriber_role(session, late.pid) == nil
+    assert {:ok, %{role: :viewer}} = commit_reservation(server, id, session, token, late)
+    assert Session.subscriber_role(session, late.pid) == :viewer
     assert Session.subscriber_role(session, fresh.pid) == :driver
   end
 

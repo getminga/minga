@@ -14,8 +14,8 @@ defmodule MingaAgent.Session.ChildrenTest do
     {:ok, _records, ledger} =
       ChildLedger.admit(children.ledger, [%{agent: :task, task: task, context: ""}], @now)
 
-    {_started, ledger} = ChildLedger.start_ready(ledger)
     ledger = ChildLedger.bind_runner(ledger, "agent-1", self())
+    {_started, ledger} = ChildLedger.start_ready(ledger)
     ledger = ChildLedger.attach(ledger, "agent-1", self(), "session-1", "model")
     %{children | ledger: ledger}
   end
@@ -79,4 +79,67 @@ defmodule MingaAgent.Session.ChildrenTest do
     do: {id, {seq, %{record | status: {:ended, :failed}, notice: :pending}}}
 
   defp owe_result(entry), do: entry
+
+  test "await from an exited caller does not consume pending notices" do
+    children =
+      running_child("work")
+      |> Children.event("agent-1", self(), {:settled, :completed, "done"}, @now)
+
+    {dead_pid, ref} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^ref, :process, ^dead_pid, :normal}
+
+    assert {:reply, {:ok, %{records: [], timed_out?: false}}, unchanged} =
+             Children.await(children, {dead_pid, make_ref()}, ["agent-1"], 1_000)
+
+    assert [%Record{id: "agent-1", notice: :pending}] =
+             ChildLedger.pending_notices(unchanged.ledger)
+  end
+
+  test "await preserves pending notices until explicit notice delivery" do
+    children =
+      running_child("work")
+      |> Children.event("agent-1", self(), {:settled, :completed, "done"}, @now)
+
+    assert {:reply, {:ok, %{records: [%Record{id: "agent-1"}], timed_out?: false}}, still_pending} =
+             Children.await(children, {self(), make_ref()}, ["agent-1"], 1_000)
+
+    assert [%Record{id: "agent-1", notice: :pending}] =
+             ChildLedger.pending_notices(still_pending.ledger)
+
+    delivered = Children.mark_delivered(still_pending, ["agent-1"])
+    assert [] == ChildLedger.pending_notices(delivered.ledger)
+  end
+
+  test "stopping a queued follow-up shuts down its open runner and clears runner" do
+    children = running_child("first")
+
+    # Fill remaining running slots plus one queued waiter so agent-33 takes slot 32 when agent-1 settles.
+    extra =
+      for n <- 2..(ChildLedger.max_running() + 1),
+          do: %{agent: :task, task: "slot #{n}", context: ""}
+
+    {:ok, extra_records, ledger} = ChildLedger.admit(children.ledger, extra, @now)
+
+    ledger =
+      Enum.reduce(extra_records, ledger, fn record, acc ->
+        ChildLedger.bind_runner(acc, record.id, spawn(fn -> :ok end))
+      end)
+
+    {_started, ledger} = ChildLedger.start_ready(ledger)
+    children = %{children | ledger: ledger}
+    children = Children.event(children, "agent-1", self(), {:settled, :completed, "first"}, @now)
+
+    assert {:ok, queued} = Children.message(children, "agent-1", "follow-up", @now)
+    assert {:ok, %Record{status: :queued, runner: pid}} = Children.fetch(queued, "agent-1")
+    assert pid == self()
+
+    assert {:ok, stopped} = Children.stop(queued, "agent-1", @now)
+    assert_received {:"$gen_cast", :shut_down}
+
+    assert {:ok, %Record{status: {:ended, :cancelled}, runner: nil}} =
+             Children.fetch(stopped, "agent-1")
+
+    assert [%Record{id: "agent-1", notice: :pending}] =
+             ChildLedger.pending_notices(stopped.ledger)
+  end
 end

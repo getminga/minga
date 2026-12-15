@@ -102,7 +102,11 @@ defmodule MingaAgent.SessionChildAgentsTest do
     File.mkdir_p!(root)
 
     owner = self()
-    child_client = fn model, messages, _opts -> child_turn(owner, model, messages) end
+
+    child_client = fn model, messages, opts ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts),
+           do: child_turn(owner, model, messages)
+    end
 
     manager =
       start_supervised!(
@@ -299,13 +303,9 @@ defmodule MingaAgent.SessionChildAgentsTest do
     owner = self()
 
     # The first prompt spawns the children; every later call is the parent working on or reading a notice.
-    parent_client = fn model, messages, _opts ->
-      if Enum.any?(messages, &(&1.role == :tool or JobNotice.notice?(&1))) do
-        send(owner, {:parent_request, messages})
-        stream(model, [StreamChunk.text("parent keeps working")], :stop)
-      else
-        stream(model, [StreamChunk.tool_call("task", args, %{id: "spawn"})], :tool_use)
-      end
+    parent_client = fn model, messages, opts ->
+      with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, opts),
+           do: parent_turn(owner, model, messages, args)
     end
 
     assert {:ok, _id, parent} =
@@ -331,6 +331,15 @@ defmodule MingaAgent.SessionChildAgentsTest do
 
   defp await_waiter(parent) do
     HandledObserver.await(parent, &(&1.children.waiters != []))
+  end
+
+  defp parent_turn(owner, model, messages, args) do
+    if Enum.any?(messages, &(&1.role == :tool or JobNotice.notice?(&1))) do
+      send(owner, {:parent_request, messages})
+      stream(model, [StreamChunk.text("parent keeps working")], :stop)
+    else
+      stream(model, [StreamChunk.tool_call("task", args, %{id: "spawn"})], :tool_use)
+    end
   end
 
   defp child_turn(owner, model, messages) do

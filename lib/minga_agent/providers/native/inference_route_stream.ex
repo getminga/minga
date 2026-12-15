@@ -8,15 +8,18 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
   alias Minga.Extension.CodeLease
   alias MingaAgent.InferenceRouteRegistry
   alias MingaAgent.InferenceRouteRegistry.Entry
-  alias MingaAgent.InferenceRoute.Response
+  alias MingaAgent.InferenceRoute.{Model, Request, Response}
   alias MingaAgent.Providers.Native.{InferenceRouteCancel, InferenceRouteRequest}
   alias MingaAgent.Providers.Native.InferenceRouteResponse
   alias ReqLLM.StreamResponse
+
+  @estimate_bytes_per_token 4
 
   @typedoc "Failure before any stream exists."
   @type start_error ::
           {:inference_route_unavailable, String.t()}
           | {:inference_route_failed, String.t(), term()}
+          | {:request_admission_refused, term()}
           | InferenceRouteRequest.error()
 
   @doc """
@@ -36,6 +39,7 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
     with {:ok, entry} <- fetch_route(registry, route_id),
          {:ok, model} <- route_model(entry, model_id),
          {:ok, request} <- InferenceRouteRequest.build(model, messages, opts),
+         :ok <- admit_contributed(request, model, opts),
          {:ok, lease} <- lease(entry) do
       entry
       |> call_route(request)
@@ -44,6 +48,46 @@ defmodule MingaAgent.Providers.Native.InferenceRouteStream do
       |> hold_lease(lease, route_id)
     end
   end
+
+  @spec admit_contributed(Request.t(), Model.t(), keyword()) :: :ok | {:error, start_error()}
+  defp admit_contributed(request, model, opts) do
+    case Keyword.get(opts, :contributed_admission) do
+      admission when is_function(admission, 4) ->
+        binary = :erlang.term_to_binary({request.system, request.messages, request.tools})
+        digest = :crypto.hash(:sha256, binary)
+        tokens = ceil(byte_size(binary) / 2)
+        smallest = smallest_contributed_tokens(request)
+        cap = contributed_cap(request)
+
+        case admission.(digest, {:upper_bound, tokens, smallest}, cap, model.context_window) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:request_admission_refused, reason}}
+        end
+
+      _none ->
+        :ok
+    end
+  end
+
+  @spec smallest_contributed_tokens(Request.t()) :: non_neg_integer()
+  defp smallest_contributed_tokens(request) do
+    fixed_bytes =
+      :erlang.term_to_binary({request.system, request.tools, request.options}) |> byte_size()
+
+    largest_message =
+      request.messages
+      |> Enum.map(&(&1 |> :erlang.term_to_binary() |> byte_size()))
+      |> Enum.max(fn -> 0 end)
+
+    div(fixed_bytes + largest_message + @estimate_bytes_per_token - 1, @estimate_bytes_per_token)
+  end
+
+  @spec contributed_cap(Request.t()) :: {:encoded, pos_integer()} | :unenforced
+  defp contributed_cap(%Request{options: %{max_output_tokens: cap}})
+       when is_integer(cap) and cap > 0,
+       do: {:encoded, cap}
+
+  defp contributed_cap(_request), do: :unenforced
 
   @spec fetch_route(GenServer.server(), String.t()) ::
           {:ok, Entry.t()} | {:error, start_error()}

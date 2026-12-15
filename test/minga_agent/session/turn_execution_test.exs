@@ -281,6 +281,40 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.phase(still_waiting) == :approval_waiting
     assert TurnExecution.pending_approval(still_waiting).tool_call_id == "approval-1"
 
+    admitting = state(:exec, :admitting)
+
+    assert {:rejected, %{tool_call_id: "tool-admitting"}} =
+             TurnExecution.auto_approve(admitting, approval_event("tool-admitting"), :session)
+
+    completing = state(:exec, :completion)
+
+    assert {:rejected, %{tool_call_id: "tool-completion"}} =
+             TurnExecution.auto_approve(completing, approval_event("tool-completion"), :session)
+
+    {:ok, question} = Question.new("Pick one", [])
+
+    question = %PendingQuestion{
+      question: question,
+      target: %QuestionTarget{
+        session_id: "s",
+        request_id: "r",
+        checkpoint_id: "c",
+        tool_call_id: "q-1"
+      },
+      reply_to: {self(), make_ref()},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    assert {:ok, question_waiting} = TurnExecution.request_question(execution, question)
+
+    assert {:rejected, %{tool_call_id: "tool-question"}} =
+             TurnExecution.auto_approve(
+               question_waiting,
+               approval_event("tool-question"),
+               :session
+             )
+
     idle = state(:exec, :idle)
 
     assert {:rejected, idle_rejected} =
@@ -328,6 +362,12 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     failed = state(:exec, :failure)
     assert {:error, :invalid_phase} = TurnExecution.tool_started(failed, first)
 
+    starting = state(:exec, :starting)
+    assert {:error, :invalid_phase} = TurnExecution.tool_started(starting, first)
+
+    waiting = state(:exec, :approval_waiting)
+    assert {:error, :invalid_phase} = TurnExecution.tool_started(waiting, first)
+
     errored = TurnExecution.report_error(source, "provider warning")
     assert {:ok, nil, errored_tool} = TurnExecution.tool_started(errored, first)
     assert TurnExecution.error(errored_tool) == "provider warning"
@@ -353,10 +393,10 @@ defmodule MingaAgent.Session.TurnExecutionTest do
              TurnExecution.tool_completed(remaining, first_end)
 
     second_end = tool_end("tool-2", "shell")
-    assert {:ok, completed} = TurnExecution.tool_completed(remaining, second_end)
-    assert TurnExecution.phase(completed) == :completion
-    assert TurnExecution.active_tools(completed) == []
-    assert TurnExecution.status(completed) == :tool_executing
+    assert {:ok, thinking} = TurnExecution.tool_completed(remaining, second_end)
+    assert TurnExecution.phase(thinking) == :thinking
+    assert TurnExecution.active_tools(thinking) == []
+    assert TurnExecution.status(thinking) == :thinking
   end
 
   test "tool completion preserves a concurrent approval wait" do
@@ -373,13 +413,13 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.phase(next) == :approval_waiting
     assert TurnExecution.active_tools(next) == []
     assert TurnExecution.pending_approval(next).tool_call_id == "approval-1"
-    assert TurnExecution.status(next) == :tool_executing
+    assert TurnExecution.status(next) == :thinking
 
     assert {:ok, _approval, resumed} =
              TurnExecution.resolve_approval(next, "approval-1", :approve)
 
-    assert TurnExecution.phase(resumed) == :completion
-    assert TurnExecution.status(resumed) == :tool_executing
+    assert TurnExecution.phase(resumed) == :thinking
+    assert TurnExecution.status(resumed) == :thinking
   end
 
   test "prompt admission is exhaustive across runtime phases" do
@@ -689,11 +729,11 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     running = state(:exec, :tool_execution)
     errored = TurnExecution.report_error(running, "hook rejected")
 
-    assert {:ok, completing} =
+    assert {:ok, thinking} =
              TurnExecution.tool_completed(errored, tool_end("tool-1", "shell"))
 
-    assert TurnExecution.phase(completing) == :completion
-    assert TurnExecution.error(completing) == "hook rejected"
+    assert TurnExecution.phase(thinking) == :thinking
+    assert TurnExecution.error(thinking) == "hook rejected"
   end
 
   test "failure clears pending approval and active tools" do
@@ -708,11 +748,11 @@ defmodule MingaAgent.Session.TurnExecutionTest do
   end
 
   test "completion clears turn trust and admits queued work" do
-    waiting = state(:exec, :approval_waiting)
-    waiting = TurnExecution.put_trust(waiting, "read_file", :turn)
+    thinking = state(:exec, :thinking)
+    thinking = TurnExecution.put_trust(thinking, "read_file", :turn)
 
     {:queued, queued} =
-      TurnExecution.admit_prompt(waiting, :follow_up, "next")
+      TurnExecution.admit_prompt(thinking, :follow_up, "next")
 
     assert {:ok, completing} = TurnExecution.begin_completion(queued)
     assert {:send_next, ["next"], starting} = TurnExecution.finish_completion(completing)
@@ -724,9 +764,9 @@ defmodule MingaAgent.Session.TurnExecutionTest do
   end
 
   test "a held completion keeps its queue and trust until the compaction releases it" do
-    waiting = state(:exec, :approval_waiting)
-    waiting = TurnExecution.put_trust(waiting, "read_file", :turn)
-    {:queued, queued} = TurnExecution.admit_prompt(waiting, :follow_up, "next")
+    thinking = state(:exec, :thinking)
+    thinking = TurnExecution.put_trust(thinking, "read_file", :turn)
+    {:queued, queued} = TurnExecution.admit_prompt(thinking, :follow_up, "next")
     {:ok, completing} = TurnExecution.begin_completion(queued)
 
     assert {:ok, held} = TurnExecution.hold_completion(completing)
@@ -749,11 +789,17 @@ defmodule MingaAgent.Session.TurnExecutionTest do
              TurnExecution.release_queue(state(:exec, :approval_waiting))
   end
 
-  test "only an admitted turn can enter completion and only completion can finish" do
+  test "only a thinking or tool-free turn without pending interactions can enter completion" do
     for mode <- @modes, phase <- @phases do
       source = state(mode, phase)
 
-      if phase in [:admitting | inactive_phases()] do
+      if phase in [
+           :admitting,
+           :starting,
+           :approval_waiting,
+           :tool_execution,
+           :completion | inactive_phases()
+         ] do
         assert {:error, :invalid_phase} = TurnExecution.begin_completion(source)
       else
         assert {:ok, completing} = TurnExecution.begin_completion(source)
@@ -765,6 +811,68 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       source = state(mode, phase)
       assert {:error, :invalid_phase} = TurnExecution.finish_completion(source)
     end
+
+    {:ok, question} = Question.new("Pick one", [])
+
+    {:ok, question_waiting} =
+      TurnExecution.request_question(
+        state(:exec, :thinking),
+        %PendingQuestion{
+          question: question,
+          target: %QuestionTarget{
+            session_id: "s",
+            request_id: "r",
+            checkpoint_id: "c",
+            tool_call_id: "q-1"
+          },
+          reply_to: {self(), make_ref()},
+          monitor: make_ref(),
+          queue_from: 1
+        }
+      )
+
+    assert {:error, :invalid_phase} = TurnExecution.begin_completion(question_waiting)
+
+    assert {:error, :invalid_phase} =
+             TurnExecution.begin_completion(state(:exec, :approval_waiting))
+  end
+
+  test "completion eligibility for retiring orphaned interactions requires zero active tools" do
+    for mode <- @modes, phase <- @phases do
+      source = state(mode, phase)
+      expected = phase in [:thinking, :approval_waiting]
+      assert TurnExecution.can_begin_completion_retiring_interactions?(source) == expected
+    end
+
+    {:ok, question} = Question.new("Pick one", [])
+
+    pending_question = %PendingQuestion{
+      question: question,
+      target: %QuestionTarget{
+        session_id: "s",
+        request_id: "r",
+        checkpoint_id: "c",
+        tool_call_id: "q-1"
+      },
+      reply_to: {self(), make_ref()},
+      monitor: make_ref(),
+      queue_from: 1
+    }
+
+    {:ok, thinking_question} =
+      TurnExecution.request_question(state(:exec, :thinking), pending_question)
+
+    assert TurnExecution.can_begin_completion_retiring_interactions?(thinking_question)
+
+    {:accepted, tool_approval} =
+      TurnExecution.request_approval(state(:exec, :tool_execution), approval("approval-tool"))
+
+    refute TurnExecution.can_begin_completion_retiring_interactions?(tool_approval)
+
+    {:ok, tool_question} =
+      TurnExecution.request_question(state(:exec, :tool_execution), pending_question)
+
+    refute TurnExecution.can_begin_completion_retiring_interactions?(tool_question)
   end
 
   test "failure update and recovery reject non-failure phases" do
@@ -858,12 +966,12 @@ defmodule MingaAgent.Session.TurnExecutionTest do
       is_error: true
     }
 
-    assert {:ok, completing} = TurnExecution.tool_completed(running, failed_event)
+    assert {:ok, thinking} = TurnExecution.tool_completed(running, failed_event)
 
-    assert TurnExecution.phase(completing) == :completion
+    assert TurnExecution.phase(thinking) == :thinking
 
     assert {:error, :tool_not_active} =
-             TurnExecution.tool_completed(completing, failed_event)
+             TurnExecution.tool_completed(thinking, failed_event)
   end
 
   test "abort during tool execution and interrupted completion clear active resources" do
@@ -872,7 +980,7 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     assert TurnExecution.phase(aborted) == :idle
     assert TurnExecution.active_tools(aborted) == []
 
-    {:ok, completing} = TurnExecution.begin_completion(running)
+    completing = state(:exec, :completion)
     interrupted = TurnExecution.abort(completing)
     assert TurnExecution.phase(interrupted) == :idle
     assert TurnExecution.pending_approval(interrupted) == nil

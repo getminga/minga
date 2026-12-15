@@ -112,6 +112,8 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
         %{tool_call_id: "tool-1", name: "read_file", arguments: args}
       ]
 
+      :ok = Minga.Test.SessionCase.admit_stub_dispatch!(state.subscriber, request.request_id)
+
       {:ok, checkpoint_id} =
         Call.call(
           state.subscriber,
@@ -124,6 +126,8 @@ defmodule MingaAgent.EventLog.SessionIntegrationTest do
           state.subscriber,
           {:admit_tool_effect, request.request_id, checkpoint_id, "tool-1", "read_file", args}
         )
+
+      ProviderRequest.emit(state.subscriber, request, %Event.AgentStart{})
 
       ProviderRequest.emit(
         state.subscriber,

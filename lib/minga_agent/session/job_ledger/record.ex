@@ -156,6 +156,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
     %{
       record
       | status: {:terminal, outcome, exit_code},
+        readiness: finished_readiness(record.readiness),
         output_ref: Map.get(output, :reference),
         preview: bounded_preview(Map.get(output, :preview)),
         finished_at: now,
@@ -172,7 +173,13 @@ defmodule MingaAgent.Session.JobLedger.Record do
   @spec interrupt(t(), interrupt_reason(), DateTime.t()) :: t()
   def interrupt(%__MODULE__{status: :running} = record, reason, now)
       when reason in [:owner_down, :restart] do
-    %{record | status: {:interrupted, reason}, finished_at: now, notice: finished_notice(record)}
+    %{
+      record
+      | status: {:interrupted, reason},
+        readiness: finished_readiness(record.readiness),
+        finished_at: now,
+        notice: finished_notice(record)
+    }
   end
 
   def interrupt(%__MODULE__{status: {:terminal, _outcome, _exit_code}} = record, _reason, _now),
@@ -274,7 +281,7 @@ defmodule MingaAgent.Session.JobLedger.Record do
          {:ok, notice} <- decode_notice(notice),
          {:ok, %DateTime{} = started_at} <- decode_datetime(started_at),
          {:ok, finished_at} <- decode_datetime(finished_at),
-         :ok <- validate_finish(status, finished_at, notice),
+         :ok <- validate_finish(status, finished_at, notice, background?),
          {:ok, output_ref} <- decode_reference(output_ref) do
       {:ok,
        %__MODULE__{
@@ -352,14 +359,16 @@ defmodule MingaAgent.Session.JobLedger.Record do
   defp validate_service(_record, nil, nil, :none), do: :ok
 
   defp validate_service(
-         %__MODULE__{background?: true, timeout_secs: :infinity},
+         %__MODULE__{background?: true, timeout_secs: :infinity, status: status},
          name,
          ready,
          readiness
        )
        when is_binary(name) and
               ((is_nil(ready) and readiness == :none) or
-                 (not is_nil(ready) and readiness in [:waiting, :ready, :timed_out])),
+                 (not is_nil(ready) and
+                    (readiness in [:ready, :timed_out] or
+                       (status == :running and readiness == :waiting)))),
        do: :ok
 
   defp validate_service(_record, _name, _ready, _readiness), do: :error
@@ -418,12 +427,14 @@ defmodule MingaAgent.Session.JobLedger.Record do
   defp decode_notice("delivered"), do: {:ok, :delivered}
   defp decode_notice(_invalid), do: :error
 
-  # A running record has no end time and owes no notice yet; an ended record has an end time.
-  @spec validate_finish(status(), DateTime.t() | nil, notice()) :: :ok | :error
-  defp validate_finish(:running, nil, :none), do: :ok
-  defp validate_finish(:running, _finished_at, _notice), do: :error
-  defp validate_finish(_ended, %DateTime{}, _notice), do: :ok
-  defp validate_finish(_ended, nil, _notice), do: :error
+  # A running record has no end time and owes no notice yet; an ended foreground record owes no notice.
+  @spec validate_finish(status(), DateTime.t() | nil, notice(), boolean()) :: :ok | :error
+  defp validate_finish(:running, nil, :none, _background?), do: :ok
+  defp validate_finish(:running, _finished_at, _notice, _background?), do: :error
+  defp validate_finish(_ended, %DateTime{}, :none, false), do: :ok
+  defp validate_finish(_ended, %DateTime{}, _notice, false), do: :error
+  defp validate_finish(_ended, %DateTime{}, _notice, true), do: :ok
+  defp validate_finish(_ended, nil, _notice, _background?), do: :error
 
   @spec encode_datetime(DateTime.t() | nil) :: String.t() | nil
   defp encode_datetime(nil), do: nil
@@ -448,6 +459,10 @@ defmodule MingaAgent.Session.JobLedger.Record do
       {:error, _reason} -> :error
     end
   end
+
+  @spec finished_readiness(readiness()) :: readiness()
+  defp finished_readiness(:waiting), do: :timed_out
+  defp finished_readiness(readiness), do: readiness
 
   @spec finished_notice(t()) :: notice()
   defp finished_notice(%__MODULE__{background?: true}), do: :pending

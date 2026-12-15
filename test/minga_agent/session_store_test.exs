@@ -1213,10 +1213,20 @@ defmodule MingaAgent.SessionStoreTest do
 
     {:ok, checkpoint_id, pending} =
       Continuation.checkpoint_tool_group(
-        continuation,
+        Minga.Test.SessionCase.admit_continuation_dispatch(continuation, request.request_id),
         request.request_id,
         request.messages ++ [assistant],
         [%{tool_call_id: "legacy-call", name: "shell", arguments: %{}}]
+      )
+
+    {:ok, admitted} =
+      Continuation.admit_tool_effect(
+        pending,
+        request.request_id,
+        checkpoint_id,
+        "legacy-call",
+        "shell",
+        %{}
       )
 
     opaque = %{"provider-owned" => %{"blocks" => [1, "kept"]}}
@@ -1224,7 +1234,7 @@ defmodule MingaAgent.SessionStoreTest do
 
     assert {:ok, legacy_continuation} =
              Continuation.complete_tool_effect(
-               pending,
+               admitted,
                request.request_id,
                checkpoint_id,
                "legacy-call",
@@ -2088,7 +2098,7 @@ defmodule MingaAgent.SessionStoreTest do
 
       {:ok, _checkpoint, continuation} =
         Continuation.checkpoint_tool_group(
-          continuation,
+          Minga.Test.SessionCase.admit_continuation_dispatch(continuation, request.request_id),
           request.request_id,
           request.messages ++ [assistant],
           [%{tool_call_id: "nested-call", name: "inspect", arguments: %{"captures" => [output]}}]
@@ -3222,7 +3232,7 @@ defmodule MingaAgent.SessionStoreTest do
 
     {:ok, checkpoint_id, continuation} =
       Continuation.checkpoint_tool_group(
-        continuation,
+        Minga.Test.SessionCase.admit_continuation_dispatch(continuation, request.request_id),
         request.request_id,
         request.messages ++ [assistant],
         [

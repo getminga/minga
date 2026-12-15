@@ -563,6 +563,8 @@ defmodule MingaAgent.SessionLifecycleTest do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
       # Admit a turn before injecting its provider event.
+      send_provider_event(session, %Event.AgentStart{})
+
       send_provider_event(
         session,
         %Event.ToolStart{tool_call_id: "tc1", name: "bash", args: %{}}
@@ -689,6 +691,7 @@ defmodule MingaAgent.SessionLifecycleTest do
     test "includes active tool name while a tool is running" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,
@@ -718,6 +721,7 @@ defmodule MingaAgent.SessionLifecycleTest do
     test "keeps the next tool name active until every tool ends" do
       session = start_subscribed_session()
       assert :ok = Session.continue(session)
+      send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
         session,

@@ -27,9 +27,9 @@ defmodule MingaAgent.Session.SubscriberAttachment do
     %__MODULE__{pid: pid, role: role, monitor_ref: monitor_ref}
   end
 
-  @doc "Records that this subscriber can present and resolve structured questions."
+  @doc "Records that a driver attachment can present and resolve local structured questions."
   @spec support_questions(t()) :: t()
-  def support_questions(%__MODULE__{question_access: :none} = attachment),
+  def support_questions(%__MODULE__{role: :driver, question_access: :none} = attachment),
     do: %{attachment | question_access: :local}
 
   def support_questions(%__MODULE__{} = attachment), do: attachment
@@ -51,14 +51,13 @@ defmodule MingaAgent.Session.SubscriberAttachment do
 
   def remote_question_access(%__MODULE__{} = attachment, _receipt), do: {nil, attachment}
 
-  @doc "Assigns a new role while preserving subscriber and monitor identity."
+  @doc "Assigns a new role while preserving subscriber and monitor identity, clearing question access on demotion to viewer."
   @spec assign_role(t(), role()) :: t()
   def assign_role(%__MODULE__{role: role} = attachment, role), do: attachment
 
-  def assign_role(%__MODULE__{question_access: {:remote, _}} = attachment, :viewer),
+  def assign_role(%__MODULE__{} = attachment, :viewer),
     do: %{attachment | role: :viewer, question_access: :none}
 
-  def assign_role(%__MODULE__{} = attachment, role) when role in [:driver, :viewer] do
-    %{attachment | role: role}
-  end
+  def assign_role(%__MODULE__{} = attachment, :driver),
+    do: %{attachment | role: :driver}
 end

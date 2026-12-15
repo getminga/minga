@@ -147,15 +147,26 @@ defmodule MingaAgent.Session.PrefixTest do
 
     {:ok, next, active} = Continuation.begin_request(idle, "request-2", 3, "inspect again")
 
+    {:ok, dispatch, _messages, assessing} =
+      Continuation.begin_dispatch(active, next.request_id, :initial, [], nil, self())
+
+    {:ok, limits} = Limits.new(%{input: nil, context: nil, output: nil, request_output: 16})
+    fits = RequestCapacity.assess(limits, {:provider_count, 30}, {:encoded, 16}, 100)
+    digest = :crypto.hash(:sha256, "prefix-test-checkpoint")
+    {:ok, admitted_dispatch} = Continuation.assess_dispatch(assessing, dispatch, digest, fits)
+
     assistant = %Message{
       role: :assistant,
       tool_calls: [ReqLLM.ToolCall.new("call", "inspect", "{}")]
     }
 
     {:ok, _checkpoint, checkpointed} =
-      Continuation.checkpoint_tool_group(active, next.request_id, next.messages ++ [assistant], [
-        %{tool_call_id: "call", name: "inspect", arguments: %{}}
-      ])
+      Continuation.checkpoint_tool_group(
+        admitted_dispatch,
+        next.request_id,
+        next.messages ++ [assistant],
+        [%{tool_call_id: "call", name: "inspect", arguments: %{}}]
+      )
 
     assert {:error, :request_active} = Continuation.change_prefix(checkpointed, changed)
     assert {:error, :request_active} = Continuation.change_model_prefix(checkpointed, changed)
@@ -438,10 +449,25 @@ defmodule MingaAgent.Session.PrefixTest do
     assert {:error, :invalid_prefix_store} = restore.([zeta, alpha])
   end
 
-  test "empty native windows retain historical identity and cannot acquire a replacement prefix" do
+  test "empty replacement drops boundaries and empty restored windows keep historical identity" do
     prefix = candidate()
     {_request, history} = completed(prefix)
-    {:ok, compacted} = Continuation.replace_messages(history, [])
+    assert {:ok, cleared} = Continuation.replace_messages(history, [])
+    assert cleared.messages == []
+    assert cleared.boundaries == []
+
+    {:ok, compacted} =
+      Continuation.restore(
+        [],
+        history.revision,
+        history.durable_revision,
+        [],
+        history.branch_messages,
+        :lossless,
+        nil,
+        prefixes: history.prefixes
+      )
+
     assert {:ok, :unchanged, ^compacted} = Continuation.change_prefix(compacted, prefix)
 
     assert {:error, {:portable_context_transition_required, _}} =

@@ -48,54 +48,60 @@ defmodule Minga.Test.Storyboard.TasksActivityProvider do
   end
 
   @spec respond(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) ::
-          {:ok, ReqLLM.StreamResponse.t()}
-  defp respond(model, messages, _opts) do
-    call =
-      case List.last(messages) do
-        %{role: :user} ->
-          StreamChunk.tool_call("read_file", %{"path" => @path}, %{id: "read-retry"})
+          {:ok, ReqLLM.StreamResponse.t()} | {:error, term()}
+  defp respond(model, messages, opts) do
+    case Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+      :ok ->
+        call =
+          case List.last(messages) do
+            %{role: :user} ->
+              StreamChunk.tool_call("read_file", %{"path" => @path}, %{id: "read-retry"})
 
-        %{role: :tool, tool_call_id: "read-retry"} ->
-          plan = %{
-            "expected_revision" => 0,
-            "tasks" => [
-              %{"id" => "read", "description" => "Read the retry rules", "status" => "done"},
-              %{
-                "id" => "edit",
-                "description" => "Edit the classifier",
-                "status" => "in_progress"
-              },
-              %{"id" => "test", "description" => "Run its tests", "status" => "pending"}
-            ]
-          }
+            %{role: :tool, tool_call_id: "read-retry"} ->
+              plan = %{
+                "expected_revision" => 0,
+                "tasks" => [
+                  %{"id" => "read", "description" => "Read the retry rules", "status" => "done"},
+                  %{
+                    "id" => "edit",
+                    "description" => "Edit the classifier",
+                    "status" => "in_progress"
+                  },
+                  %{"id" => "test", "description" => "Run its tests", "status" => "pending"}
+                ]
+              }
 
-          StreamChunk.tool_call("todo_write", plan, %{id: "plan-retry"})
+              StreamChunk.tool_call("todo_write", plan, %{id: "plan-retry"})
 
-        %{role: :tool, tool_call_id: "plan-retry"} ->
-          %{content: content} =
-            Enum.find(messages, &match?(%{role: :tool, tool_call_id: "read-retry"}, &1))
+            %{role: :tool, tool_call_id: "plan-retry"} ->
+              %{content: content} =
+                Enum.find(messages, &match?(%{role: :tool, tool_call_id: "read-retry"}, &1))
 
-          text = for %{type: :text, text: text} <- content, into: "", do: text
-          [_, revision] = Regex.run(~r/\[expected_revision: ([^\]\s]+)\]/, text)
+              text = for %{type: :text, text: text} <- content, into: "", do: text
+              [_, revision] = Regex.run(~r/\[expected_revision: ([^\]\s]+)\]/, text)
 
-          args = %{
-            "path" => @path,
-            "expected_revision" => revision,
-            "edits" => [%{"old_text" => @old, "new_text" => @new}]
-          }
+              args = %{
+                "path" => @path,
+                "expected_revision" => revision,
+                "edits" => [%{"old_text" => @old, "new_text" => @new}]
+              }
 
-          StreamChunk.tool_call("edit_file", args, %{id: "edit-retry"})
-      end
+              StreamChunk.tool_call("edit_file", args, %{id: "edit-retry"})
+          end
 
-    {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
+        {:ok, handle} = MetadataHandle.start_link(fn -> %{usage: %{}, finish_reason: :stop} end)
 
-    {:ok,
-     %ReqLLM.StreamResponse{
-       stream: [call, StreamChunk.meta(%{finish_reason: :tool_use})],
-       metadata_handle: handle,
-       cancel: fn -> :ok end,
-       model: model,
-       context: ReqLLM.Context.new()
-     }}
+        {:ok,
+         %ReqLLM.StreamResponse{
+           stream: [call, StreamChunk.meta(%{finish_reason: :tool_use})],
+           metadata_handle: handle,
+           cancel: fn -> :ok end,
+           model: model,
+           context: ReqLLM.Context.new()
+         }}
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 end

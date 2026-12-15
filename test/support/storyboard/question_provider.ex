@@ -155,31 +155,39 @@ defmodule Minga.Test.Storyboard.QuestionProvider do
       config: %MingaAgent.Config{tool_approval: :none},
       skip_api_key_env: true,
       max_retries: 0,
-      llm_client: fn model, messages, _opts -> respond(model, messages, questions) end
+      llm_client: fn model, messages, opts -> respond(model, messages, opts, questions) end
     ]
   end
 
   @spec task_clock() :: MingaEditor.State.AgentConnection.task_clock()
   def task_clock, do: fn _sample -> 1_700_000_000_250 end
 
-  @spec respond(LLMDB.Model.t(), [ReqLLM.Message.t()], [map()]) ::
-          {:ok, ReqLLM.StreamResponse.t()}
-  defp respond(model, messages, questions) do
-    case List.last(messages) do
-      %{role: :user} ->
-        stream(
-          model,
-          [
-            StreamChunk.text(
-              "The 429 body carries both a reset time and a retry-after window. Before I change the modeline I need a decision on how to show it."
-            ),
-            StreamChunk.tool_call("ask_user", %{"questions" => questions}, %{id: "reset-question"})
-          ],
-          :tool_use
-        )
+  @spec respond(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword(), [map()]) ::
+          {:ok, ReqLLM.StreamResponse.t()} | {:error, term()}
+  defp respond(model, messages, opts, questions) do
+    case Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+      :ok ->
+        case List.last(messages) do
+          %{role: :user} ->
+            stream(
+              model,
+              [
+                StreamChunk.text(
+                  "The 429 body carries both a reset time and a retry-after window. Before I change the modeline I need a decision on how to show it."
+                ),
+                StreamChunk.tool_call("ask_user", %{"questions" => questions}, %{
+                  id: "reset-question"
+                })
+              ],
+              :tool_use
+            )
 
-      %{role: :tool, tool_call_id: "reset-question"} ->
-        stream(model, [StreamChunk.text("Thanks. I’ll continue.")], :stop)
+          %{role: :tool, tool_call_id: "reset-question"} ->
+            stream(model, [StreamChunk.text("Thanks. I’ll continue.")], :stop)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

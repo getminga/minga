@@ -58,18 +58,22 @@ defmodule MingaAgent.Session.JobLedgerTest do
       assert length(JobLedger.list(ledger)) == JobLedger.max_retained()
     end
 
-    test "never evicts a pending notice; refuses when nothing can be evicted" do
+    test "never evicts a pending notice; enforces FIFO delivery before freeing slots" do
       {ledger, records} = fill_retained(fn _i -> [background?: true] end)
 
       assert {:error, {:job_limit, :retained, 64}} = JobLedger.admit(ledger, spec(), 1, @now)
 
-      # Delivering one notice frees exactly that record for eviction.
-      target = Enum.at(records, 10)
-      ledger = JobLedger.mark_notices_delivered(ledger, [target.id])
+      # Out-of-order delivery is rejected and drops nothing.
+      out_of_order = Enum.at(records, 10)
+      assert JobLedger.mark_notices_delivered(ledger, [out_of_order.id]) == ledger
+
+      # Delivering the oldest pending notice frees only that record for eviction.
+      oldest = hd(records)
+      ledger = JobLedger.mark_notices_delivered(ledger, [oldest.id])
 
       assert {:ok, _record, ledger} = JobLedger.admit(ledger, spec(), 1, @now)
-      assert {:error, :job_not_found} = JobLedger.fetch(ledger, target.id)
-      assert {:ok, _record} = JobLedger.fetch(ledger, hd(records).id)
+      assert {:error, :job_not_found} = JobLedger.fetch(ledger, oldest.id)
+      assert {:ok, _record} = JobLedger.fetch(ledger, out_of_order.id)
     end
   end
 
@@ -178,19 +182,19 @@ defmodule MingaAgent.Session.JobLedgerTest do
         )
         |> JobLedger.settle(cancelled.id, 1, :cancelled, nil, @output, @later)
         |> JobLedger.settle(crashed.id, 1, :crashed, nil, @output, @later)
-        |> JobLedger.mark_notices_delivered([cancelled.id])
+        |> JobLedger.mark_notices_delivered([owner_down.id])
 
       assert {:ok, decoded} = round_trip(ledger)
       assert decoded == ledger
 
       expected = [
-        {owner_down.id, {:interrupted, :owner_down}, :pending},
+        {owner_down.id, {:interrupted, :owner_down}, :delivered},
         {restarted.id, {:interrupted, :restart}, :pending},
         {running.id, :running, :none},
         {completed.id, {:terminal, :completed, 0}, :none},
         {failed.id, {:terminal, :failed, 42}, :pending},
         {timed_out.id, {:terminal, :timeout, nil}, :none},
-        {cancelled.id, {:terminal, :cancelled, nil}, :delivered},
+        {cancelled.id, {:terminal, :cancelled, nil}, :pending},
         {crashed.id, {:terminal, :crashed, nil}, :none}
       ]
 
@@ -406,6 +410,67 @@ defmodule MingaAgent.Session.JobLedgerTest do
       ledger = settle(ledger, record)
       assert [%Record{id: id}] = JobLedger.pending_notices(ledger)
       assert id == record.id
+    end
+
+    test "rejects duplicate running service names on admit and invalid decoded ledger invariants" do
+      service = Map.merge(spec(), %{name: "web", ready: %{pattern: "ready", port: 4000}})
+      {:ok, first, ledger} = JobLedger.admit(JobLedger.new(), service, 1, @now)
+
+      assert {:error, {:service_already_running, "web"}} =
+               JobLedger.admit(ledger, service, 1, @now)
+
+      # Settling clears readiness from :waiting to :timed_out so decoded service history stays valid.
+      settled_ledger = JobLedger.settle(ledger, first.id, 1, :cancelled, nil, @output, @later)
+      assert {:ok, %Record{readiness: :timed_out}} = JobLedger.fetch(settled_ledger, first.id)
+      assert {:ok, _decoded} = round_trip(settled_ledger)
+
+      # Reject > 8 running jobs on decode.
+      too_many_running =
+        Enum.reduce(1..9, JobLedger.new(), fn i, acc ->
+          rec = Record.admit("job-#{i}", 1, spec(), @now)
+          %{acc | records: Map.put(acc.records, rec.id, {i, rec}), next_seq: i + 1}
+        end)
+
+      assert {:error, :invalid_job_ledger} =
+               too_many_running |> JobLedger.encode() |> JobLedger.decode()
+
+      # Reject duplicate running service names on decode.
+      rec1 = Record.admit("job-1", 1, service, @now)
+      rec2 = Record.admit("job-2", 1, service, @now)
+
+      dup_services = %JobLedger{
+        records: %{"job-1" => {1, rec1}, "job-2" => {2, rec2}},
+        next_seq: 3
+      }
+
+      assert {:error, :invalid_job_ledger} =
+               dup_services |> JobLedger.encode() |> JobLedger.decode()
+
+      # Reject ended service still claiming readiness == "waiting" on decode.
+      encoded_service = JobLedger.encode(settled_ledger)
+
+      ended_waiting =
+        update_in(
+          encoded_service,
+          ["records", Access.at(0), "record", "service", "readiness"],
+          fn _ -> "waiting" end
+        )
+
+      assert {:error, :invalid_job_ledger} = JobLedger.decode(ended_waiting)
+
+      # Reject unnamed foreground ended record with pending or delivered notice on decode.
+      {fg, fg_ledger} = admit!(JobLedger.new())
+      fg_ledger = settle(fg_ledger, fg)
+      fg_encoded = JobLedger.encode(fg_ledger)
+
+      for bad_notice <- ["pending", "delivered"] do
+        bad_fg =
+          update_in(fg_encoded, ["records", Access.at(0), "record", "notice"], fn _ ->
+            bad_notice
+          end)
+
+        assert {:error, :invalid_job_ledger} = JobLedger.decode(bad_fg)
+      end
     end
   end
 

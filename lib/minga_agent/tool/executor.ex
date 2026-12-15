@@ -48,13 +48,16 @@ defmodule MingaAgent.Tool.Executor do
 
   @doc "Executes a correlated Session invocation through its one-shot final-start owner."
   @spec execute_session(GenServer.server(), Invocation.t(), keyword()) ::
-          {result(), FileMutationResult.t() | nil}
+          {boolean(), result(), FileMutationResult.t() | nil}
   def execute_session(session, %Invocation{} = invocation, opts) do
     receipt_key = make_ref()
+    admitted = :atomics.new(1, [])
 
     start = fn ->
       case GenServer.call(session, {:start_tool_invocation, invocation}, 30_000) do
         {:ok, spec, store, task_id} ->
+          :atomics.put(admitted, 1, 1)
+
           context =
             Context.for_tool_call(
               Keyword.fetch!(opts, :tool_context),
@@ -85,7 +88,7 @@ defmodule MingaAgent.Tool.Executor do
           Keyword.put(opts, :tool_call_id, invocation.call_id)
         )
 
-      {result, Process.get(receipt_key)}
+      {:atomics.get(admitted, 1) == 1, result, Process.get(receipt_key)}
     after
       Process.delete(receipt_key)
     end

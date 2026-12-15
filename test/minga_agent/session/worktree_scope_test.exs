@@ -239,34 +239,36 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     test "the working root is restored after #{@restart}", context do
       calls = :atomics.new(1, [])
 
-      client = fn model, _messages, _options ->
-        chunks =
-          case :atomics.add_get(calls, 1, 1) do
-            1 ->
-              response_chunks(true, 1,
-                tool_calls: [{"set_worktree", %{"path" => "../feature"}, "select"}]
-              )
+      client = fn model, messages, options ->
+        with :ok <- Minga.Test.SessionCase.admit_mock_request!(messages, options) do
+          chunks =
+            case :atomics.add_get(calls, 1, 1) do
+              1 ->
+                response_chunks(true, 1,
+                  tool_calls: [{"set_worktree", %{"path" => "../feature"}, "select"}]
+                )
 
-            3 ->
-              response_chunks(true, 3,
-                tool_calls: [{"read_file", %{"path" => "source.txt"}, "restored-read"}]
-              )
+              3 ->
+                response_chunks(true, 3,
+                  tool_calls: [{"read_file", %{"path" => "source.txt"}, "restored-read"}]
+                )
 
-            5 ->
-              response_chunks(true, 5,
-                tool_calls: [{"set_worktree", %{"path" => context.project}, "reselect"}]
-              )
+              5 ->
+                response_chunks(true, 5,
+                  tool_calls: [{"set_worktree", %{"path" => context.project}, "reselect"}]
+                )
 
-            6 ->
-              response_chunks(true, 6,
-                tool_calls: [{"read_file", %{"path" => "source.txt"}, "reselected-read"}]
-              )
+              6 ->
+                response_chunks(true, 6,
+                  tool_calls: [{"read_file", %{"path" => "source.txt"}, "reselected-read"}]
+                )
 
-            n ->
-              response_chunks(false, n, [])
-          end
+              n ->
+                response_chunks(false, n, [])
+            end
 
-        stream_response(model, chunks)
+          stream_response(model, chunks)
+        end
       end
 
       opts = [

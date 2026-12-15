@@ -98,7 +98,7 @@ defmodule MingaAgent.Session.Children do
   @doc """
   Waits for the named children, or every unfinished child when `ids` is empty, to end.
 
-  Answers at once when they already have; otherwise the caller is answered when they end or `timeout_ms` passes. Ended children's results are consumed by the answer, so their notices are not delivered again.
+  Answers at once when they already have; otherwise the caller is answered when they end or `timeout_ms` passes. Pending notices remain queued until explicit notice delivery.
   """
   @spec await(t(), GenServer.from(), [Record.id()], non_neg_integer()) ::
           {:reply, {:ok, wait_result()} | {:error, {:child_not_found, Record.id()}}, t()}
@@ -109,14 +109,19 @@ defmodule MingaAgent.Session.Children do
         {:reply, {:ok, %{records: [], timed_out?: false}}, children}
 
       {:ok, ids} ->
-        if Enum.all?(ids, &ended?(children, &1)) do
-          {children, result} = take(children, ids, false)
-          {:reply, {:ok, result}, children}
-        else
-          key = make_ref()
-          timer = Process.send_after(self(), {:child_wait_timeout, key}, timeout_ms)
-          waiter = %{from: from, ids: ids, key: key, timer: timer}
-          {:noreply, %{children | waiters: [waiter | children.waiters]}}
+        cond do
+          not caller_alive?(from) ->
+            {:reply, {:ok, %{records: [], timed_out?: false}}, children}
+
+          Enum.all?(ids, &ended?(children, &1)) ->
+            {children, result} = take(children, ids, false)
+            {:reply, {:ok, result}, children}
+
+          true ->
+            key = make_ref()
+            timer = Process.send_after(self(), {:child_wait_timeout, key}, timeout_ms)
+            waiter = %{from: from, ids: ids, key: key, timer: timer}
+            {:noreply, %{children | waiters: [waiter | children.waiters]}}
         end
 
       {:error, _reason} = error ->
@@ -167,7 +172,8 @@ defmodule MingaAgent.Session.Children do
           {:ok, t()} | {:error, :child_not_found | :already_ended}
   def stop(%__MODULE__{} = children, id, now) do
     case ChildLedger.fetch(children.ledger, id) do
-      {:ok, %Record{status: :queued}} ->
+      {:ok, %Record{status: :queued, runner: runner}} ->
+        children = retire_queued_runner(children, runner)
         {:ok, ledger} = ChildLedger.cancel_queued(children.ledger, id, now)
         {:ok, answer_waiters(%{children | ledger: ledger})}
 
@@ -215,18 +221,42 @@ defmodule MingaAgent.Session.Children do
 
   @spec start_ready(t(), DateTime.t()) :: t()
   defp start_ready(children, now) do
+    children = bind_ready_runners(children, now)
     {started, ledger} = ChildLedger.start_ready(children.ledger)
-    Enum.reduce(started, %{children | ledger: ledger}, &start_one(&2, &1, now))
-  end
+    children = %{children | ledger: ledger}
 
-  @spec start_one(t(), {Record.t(), String.t() | nil}, DateTime.t()) :: t()
-  defp start_one(children, {%Record{runner: runner}, prompt}, _now)
-       when is_pid(runner) and is_binary(prompt) do
-    Runner.follow_up(runner, prompt)
+    Enum.each(started, fn
+      {%Record{runner: runner}, prompt} when is_pid(runner) and is_binary(prompt) ->
+        Runner.follow_up(runner, prompt)
+
+      _initial_start ->
+        :ok
+    end)
+
     children
   end
 
-  defp start_one(children, {%Record{} = record, _prompt}, now) do
+  @spec bind_ready_runners(t(), DateTime.t()) :: t()
+  defp bind_ready_runners(children, now) do
+    free = max(ChildLedger.max_running() - ChildLedger.running_count(children.ledger), 0)
+
+    queued =
+      children.ledger
+      |> ChildLedger.list()
+      |> Enum.filter(&(&1.status == :queued))
+
+    bind_queued_slots(children, queued, free, now)
+  end
+
+  @spec bind_queued_slots(t(), [Record.t()], non_neg_integer(), DateTime.t()) :: t()
+  defp bind_queued_slots(children, _queued, 0, _now), do: children
+  defp bind_queued_slots(children, [], _remaining, _now), do: children
+
+  defp bind_queued_slots(children, [%Record{runner: runner} | rest], remaining, now)
+       when is_pid(runner),
+       do: bind_queued_slots(children, rest, remaining - 1, now)
+
+  defp bind_queued_slots(children, [%Record{} = record | rest], remaining, now) do
     opts = [
       parent: self(),
       id: record.id,
@@ -244,17 +274,41 @@ defmodule MingaAgent.Session.Children do
       {:ok, runner} ->
         ref = Process.monitor(runner)
 
-        %{
+        updated = %{
           children
           | refs: Map.put(children.refs, ref, runner),
             ledger: ChildLedger.bind_runner(children.ledger, record.id, runner)
         }
 
+        bind_queued_slots(updated, rest, remaining - 1, now)
+
       {:error, reason} ->
         message = "Could not start the child agent: #{inspect(reason, limit: 5)}"
-        %{children | ledger: ChildLedger.fail_start(children.ledger, record.id, message, now)}
+
+        updated = %{
+          children
+          | ledger: ChildLedger.fail_start(children.ledger, record.id, message, now)
+        }
+
+        bind_queued_slots(updated, rest, remaining, now)
     end
   end
+
+  @spec retire_queued_runner(t(), pid() | nil) :: t()
+  defp retire_queued_runner(children, runner) when is_pid(runner) do
+    Runner.shut_down(runner)
+
+    case Enum.find(children.refs, fn {_ref, pid} -> pid == runner end) do
+      {ref, ^runner} ->
+        Process.demonitor(ref, [:flush])
+        %{children | refs: Map.delete(children.refs, ref)}
+
+      nil ->
+        children
+    end
+  end
+
+  defp retire_queued_runner(children, _runner), do: children
 
   @spec answer_waiters(t()) :: t()
   defp answer_waiters(children) do
@@ -282,6 +336,10 @@ defmodule MingaAgent.Session.Children do
     end
   end
 
+  @spec caller_alive?(GenServer.from()) :: boolean()
+  defp caller_alive?({caller, _tag}) when is_pid(caller), do: Process.alive?(caller)
+  defp caller_alive?(_from), do: false
+
   # Admission evicted these records; their runners end the sessions they still hold.
   @spec shut_down_evicted(ChildLedger.t(), ChildLedger.t()) :: :ok
   defp shut_down_evicted(before, kept) do
@@ -293,12 +351,11 @@ defmodule MingaAgent.Session.Children do
     |> Enum.each(&Runner.shut_down/1)
   end
 
-  # Returns the children's records and consumes the results of those that ended.
+  # Returns the children's records without clearing pending notices; only explicit notice delivery marks them delivered.
   @spec take(t(), [Record.id()], boolean()) :: {t(), wait_result()}
   defp take(children, ids, timed_out?) do
     records = Enum.flat_map(ids, &List.wrap(fetch_or_nil(children, &1)))
-    ended = for %Record{} = record <- records, Record.ended?(record), do: record.id
-    {mark_delivered(children, ended), %{records: records, timed_out?: timed_out?}}
+    {children, %{records: records, timed_out?: timed_out?}}
   end
 
   @spec resolve_ids(t(), [Record.id()]) ::

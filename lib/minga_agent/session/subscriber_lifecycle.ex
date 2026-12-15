@@ -22,6 +22,7 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
   """
 
   alias MingaAgent.Session.SubscriberAttachment
+  alias MingaAgent.Session.TurnExecution
 
   @typedoc "Remote attachment role."
   @type role :: SubscriberAttachment.role()
@@ -273,14 +274,14 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
     end
   end
 
-  @doc "Reconciles the installed reclaim timer with attachment and turn eligibility."
-  @spec reconcile_reclaim(t(), boolean(), boolean()) ::
+  @doc "Reconciles the installed reclaim timer with attachment and real turn state."
+  @spec reconcile_reclaim(t(), boolean(), TurnExecution.t()) ::
           {:start_timer, reclaim_preparation()}
           | {:cancel_timer, reference(), t()}
           | :unchanged
-  def reconcile_reclaim(%__MODULE__{} = lifecycle, enabled?, turn_reclaimable?)
-      when is_boolean(enabled?) and is_boolean(turn_reclaimable?) do
-    reconcile_reclaim(lifecycle, reclaim_eligible?(lifecycle, enabled?, turn_reclaimable?))
+  def reconcile_reclaim(%__MODULE__{} = lifecycle, enabled?, %TurnExecution{} = execution)
+      when is_boolean(enabled?) do
+    reconcile_reclaim(lifecycle, reclaim_eligible?(lifecycle, enabled?, execution))
   end
 
   @doc "Installs an OTP reclaim timer when the validated source is still current."
@@ -296,21 +297,21 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
     complete_reclaim_schedule(lifecycle, source, timer_ref, lifecycle == source)
   end
 
-  @doc "Accepts only the installed timer identity and rechecks reclaim eligibility."
-  @spec reclaim_timeout(t(), reference(), boolean()) ::
+  @doc "Accepts only the installed timer identity and rechecks real turn and attachment reclaim eligibility."
+  @spec reclaim_timeout(t(), reference(), TurnExecution.t()) ::
           {:reclaim, t()} | {:keep, t()} | {:error, :stale_timer}
   def reclaim_timeout(
         %__MODULE__{reclaim_timer: timer_ref} = lifecycle,
         timer_ref,
-        turn_reclaimable?
+        %TurnExecution{} = execution
       )
-      when is_reference(timer_ref) and is_boolean(turn_reclaimable?) do
+      when is_reference(timer_ref) do
     next = %{lifecycle | reclaim_timer: nil}
-    reclaim_after_timeout(next, detached?(lifecycle) and turn_reclaimable?)
+    reclaim_after_timeout(next, reclaim_eligible?(next, true, execution))
   end
 
-  def reclaim_timeout(%__MODULE__{}, timer_ref, turn_reclaimable?)
-      when is_reference(timer_ref) and is_boolean(turn_reclaimable?),
+  def reclaim_timeout(%__MODULE__{}, timer_ref, %TurnExecution{})
+      when is_reference(timer_ref),
       do: {:error, :stale_timer}
 
   @doc "Clears lifecycle ownership and returns timer then monitor cleanup identities."
@@ -430,9 +431,9 @@ defmodule MingaAgent.Session.SubscriberLifecycle do
     map_size(attachments) == 0 and map_size(reservations) == 0
   end
 
-  @spec reclaim_eligible?(t(), boolean(), boolean()) :: boolean()
-  defp reclaim_eligible?(lifecycle, enabled?, turn_reclaimable?) do
-    enabled? and detached?(lifecycle) and turn_reclaimable?
+  @spec reclaim_eligible?(t(), boolean(), TurnExecution.t()) :: boolean()
+  defp reclaim_eligible?(lifecycle, enabled?, %TurnExecution{} = execution) do
+    enabled? and detached?(lifecycle) and TurnExecution.reclaimable?(execution)
   end
 
   @spec complete_reclaim_schedule(t(), t(), reference(), boolean()) ::

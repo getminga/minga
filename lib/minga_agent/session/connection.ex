@@ -25,10 +25,13 @@ defmodule MingaAgent.Session.Connection do
           | {:failed, reference(), ConnectionTarget.t()}
   @type refusal ::
           :stale_target
+          | :invalid_ref
           | :superseded
           | :cancelled
           | :already_committed
           | :method_mismatch
+          | :not_pending
+          | :operation_pending
           | :worker_already_registered
           | :credential_store_failed
 
@@ -36,6 +39,7 @@ defmodule MingaAgent.Session.Connection do
           epoch: reference(),
           conversation: reference(),
           operation: operation(),
+          issued_refs: MapSet.t(reference()),
           resolver_problem: ModelResolver.resolution_error() | nil,
           provider_problem: Event.Error.kind() | :startup_failed | nil,
           published: ConnectionSnapshot.t() | nil
@@ -48,7 +52,8 @@ defmodule MingaAgent.Session.Connection do
     :resolver_problem,
     :provider_problem,
     :published,
-    operation: :none
+    operation: :none,
+    issued_refs: MapSet.new()
   ]
 
   @doc "Creates an isolated live target generation."
@@ -77,33 +82,78 @@ defmodule MingaAgent.Session.Connection do
 
   def selection_changed(%__MODULE__{} = connection), do: invalidate_epoch(connection)
 
-  @doc "Admits a new operation after the caller has validated its method and target."
+  @doc "Admits a new operation when no pending operation holds unretired dependencies."
   @spec begin(t(), ConnectionTarget.t(), method(), dependency(), notification()) ::
-          {:ok, t(), reference()}
-  def begin(%__MODULE__{} = connection, target, method, owner, notify \\ nil) do
-    ref = make_ref()
-    {:ok, %{connection | operation: {:pending, ref, target, method, {owner, notify}, nil}}, ref}
+          {:ok, t(), reference()} | {:error, :operation_pending | :stale_target}
+  def begin(connection, target, method, owner, notify \\ nil)
+
+  def begin(%__MODULE__{operation: {:pending, _, _, _, _, _}}, _target, _method, _owner, _notify),
+    do: {:error, :operation_pending}
+
+  def begin(
+        %__MODULE__{epoch: epoch} = connection,
+        %ConnectionTarget{epoch: target_epoch} = target,
+        method,
+        owner,
+        notify
+      ) do
+    if target_epoch == epoch do
+      ref = make_ref()
+
+      next = %{
+        connection
+        | operation: {:pending, ref, target, method, {owner, notify}, nil},
+          issued_refs: MapSet.put(connection.issued_refs, ref)
+      }
+
+      {:ok, next, ref}
+    else
+      {:error, :stale_target}
+    end
   end
 
-  @doc "Checks the exact operation receipt and then the current target."
+  @doc "Checks target/epoch freshness first, then receipt validity, then exact operation state."
   @spec authorize(t(), ConnectionTarget.t(), reference(), ConnectionTarget.t()) ::
           :ok | {:error, refusal()}
-  def authorize(%__MODULE__{operation: {:committed, ref, target}}, target, ref, _current),
-    do: {:error, :already_committed}
+  def authorize(%__MODULE__{} = connection, target, ref, current) do
+    cond do
+      target != current or target.epoch != connection.epoch or
+          stale_operation_target?(connection.operation, current, connection.epoch) ->
+        {:error, :stale_target}
 
-  def authorize(%__MODULE__{operation: {:cancelled, ref, target}}, target, ref, current)
-      when target == current, do: {:error, :cancelled}
+      not (is_reference(ref) and MapSet.member?(connection.issued_refs, ref)) ->
+        {:error, :invalid_ref}
 
-  def authorize(%__MODULE__{operation: {:failed, ref, target}}, target, ref, current)
-      when target == current, do: {:error, :credential_store_failed}
+      true ->
+        authorize_issued_ref(connection.operation, target, ref)
+    end
+  end
 
-  def authorize(%__MODULE__{operation: {:pending, ref, target, _, _, _}}, target, ref, target),
+  @spec stale_operation_target?(operation(), ConnectionTarget.t(), reference()) :: boolean()
+  defp stale_operation_target?(:none, _current, _epoch), do: false
+
+  defp stale_operation_target?({_tag, _ref, op_target}, current, epoch),
+    do: op_target != current or op_target.epoch != epoch
+
+  defp stale_operation_target?({:pending, _ref, op_target, _method, _adm, _w}, current, epoch),
+    do: op_target != current or op_target.epoch != epoch
+
+  @spec authorize_issued_ref(operation(), ConnectionTarget.t(), reference()) ::
+          :ok | {:error, refusal()}
+  defp authorize_issued_ref({:pending, ref, target, _method, _admission, _worker}, target, ref),
     do: :ok
 
-  def authorize(%__MODULE__{}, target, _ref, current) when target != current,
-    do: {:error, :stale_target}
+  defp authorize_issued_ref({:committed, ref, target}, target, ref),
+    do: {:error, :already_committed}
 
-  def authorize(%__MODULE__{}, _target, _ref, _current), do: {:error, :superseded}
+  defp authorize_issued_ref({:cancelled, ref, target}, target, ref),
+    do: {:error, :cancelled}
+
+  defp authorize_issued_ref({:failed, ref, target}, target, ref),
+    do: {:error, :credential_store_failed}
+
+  defp authorize_issued_ref(_operation, _target, _ref),
+    do: {:error, :superseded}
 
   @doc "Checks the credential writer against the method that was admitted."
   @spec match_method(t(), method() | :oauth) :: :ok | {:error, :method_mismatch}
@@ -114,15 +164,19 @@ defmodule MingaAgent.Session.Connection do
   def match_method(%__MODULE__{operation: {:pending, _, _, method, _, _}}, method), do: :ok
   def match_method(%__MODULE__{}, _method), do: {:error, :method_mismatch}
 
-  @doc "Binds acquisition once, never replacing an already owned worker."
-  @spec register_worker(t(), dependency()) :: {:ok, t()} | {:error, :worker_already_registered}
+  @doc "Binds acquisition once when pending, never replacing an already owned worker."
+  @spec register_worker(t(), dependency()) ::
+          {:ok, t()} | {:error, :not_pending | :worker_already_registered}
   def register_worker(
         %__MODULE__{operation: {:pending, ref, target, method, owner, nil}} = c,
         worker
       ),
       do: {:ok, %{c | operation: {:pending, ref, target, method, owner, worker}}}
 
-  def register_worker(%__MODULE__{}, _worker), do: {:error, :worker_already_registered}
+  def register_worker(%__MODULE__{operation: {:pending, _, _, _, _, _pending}}, _worker),
+    do: {:error, :worker_already_registered}
+
+  def register_worker(%__MODULE__{}, _worker), do: {:error, :not_pending}
   @doc "Cancels admitted work; receipts distinguish cancellation from persistence."
   @spec cancel(t()) :: {:cancelled, t()} | {:error, refusal()}
   def cancel(%__MODULE__{operation: {:pending, ref, target, _, _, _}} = c),
@@ -133,15 +187,37 @@ defmodule MingaAgent.Session.Connection do
   def cancel(%__MODULE__{operation: {:failed, _, _}}), do: {:error, :credential_store_failed}
   def cancel(%__MODULE__{operation: :none}), do: {:error, :superseded}
 
-  @doc "Retains a secret-free receipt only after the credential writer succeeds."
+  @doc "Retains a secret-free receipt only after the credential writer succeeds on the current target and epoch."
   @spec committed(t()) :: {:committed, t()} | {:error, refusal()}
-  def committed(%__MODULE__{operation: {:pending, ref, target, _, _, _}} = c),
-    do: {:committed, %{c | operation: {:committed, ref, target}, provider_problem: nil}}
+  def committed(%__MODULE__{epoch: epoch, operation: {:pending, ref, target, _, _, _}} = c) do
+    if target.epoch == epoch do
+      {:committed, %{c | operation: {:committed, ref, target}, provider_problem: nil}}
+    else
+      {:error, :stale_target}
+    end
+  end
+
+  def committed(%__MODULE__{
+        epoch: epoch,
+        operation: {tag, _ref, %ConnectionTarget{epoch: target_epoch}}
+      })
+      when tag in [:committed, :cancelled, :failed] and target_epoch != epoch,
+      do: {:error, :stale_target}
 
   def committed(%__MODULE__{operation: {:committed, _, _}}), do: {:error, :already_committed}
   def committed(%__MODULE__{operation: {:cancelled, _, _}}), do: {:error, :cancelled}
   def committed(%__MODULE__{operation: {:failed, _, _}}), do: {:error, :credential_store_failed}
   def committed(%__MODULE__{operation: :none}), do: {:error, :superseded}
+
+  @doc "Retains a secret-free receipt only when target matches the exact current connection target and epoch."
+  @spec committed(t(), ConnectionTarget.t()) :: {:committed, t()} | {:error, refusal()}
+  def committed(%__MODULE__{} = c, %ConnectionTarget{} = current) do
+    if stale_operation_target?(c.operation, current, c.epoch) do
+      {:error, :stale_target}
+    else
+      committed(c)
+    end
+  end
 
   @doc "Retires a failed writer without retaining its material or error text."
   @spec failed(t()) :: {:failed, t()} | {:error, refusal()}
