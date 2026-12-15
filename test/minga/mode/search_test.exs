@@ -94,5 +94,25 @@ defmodule Minga.Mode.SearchTest do
       assert {:continue, ^s} = Search.handle_key({57_352, 0}, s)
       assert {:continue, ^s} = Search.handle_key({57_353, 0}, s)
     end
+
+    test "C1 controls, surrogates, Kitty functional PUA, NSEvent, and out-of-range codepoints are ignored" do
+      s = state(input: "test")
+
+      for cp <- [
+            128,
+            159,
+            0xD800,
+            0xDFFF,
+            57_344,
+            57_364,
+            57_454,
+            0xF700,
+            0xF704,
+            0xF747,
+            0x110000
+          ] do
+        assert {:continue, ^s} = Search.handle_key({cp, 0}, s)
+      end
+    end
   end
 end

@@ -1,5 +1,5 @@
 name = "minga_proofs"
-defaultTargets = ["MingaProofs", "MingaModelProofs"]
+defaultTargets = ["MingaProofs", "MingaModelProofs", "MingaParserProofs"]
 
 # Pinned to the Aeneas commit whose release binaries rust/proofs/tools.env names.
 [[require]]
@@ -14,3 +14,7 @@ name = "MingaProofs"
 # The proofs of rust/minga-model. A library of its own, which imports nothing of the wire crate's translation, so it builds without it.
 [[lean_lib]]
 name = "MingaModelProofs"
+
+# The proofs of rust/minga-parser-core. A library of its own, importing only `MingaProofs.Total` for `prove_total`/`audit_total`.
+[[lean_lib]]
+name = "MingaParserProofs"

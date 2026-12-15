@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Writes the fuzzer's seed corpus from the fixtures the wire crate is already tested against.
+"""Writes the fuzzer's seed corpus from the fixtures the wire and parser-core crates are tested against.
 
-    rust/proofs/fuzz/seed_corpus.py DEST
+    rust/proofs/fuzz/seed_corpus.py [--target {wire,parser}] DEST
 
 Every golden fixture payload (test/fixtures/protocol_golden/*.json) and every packet in the conformance corpus (test/conformance/corpus) becomes one file in DEST, named by the SHA-1 of its bytes as libFuzzer names its own inputs. Each BEAM packet is also written behind its 4-byte length prefix, so the stream path starts from real packets too. The seeds are built on every run and never committed, so they cannot drift from the fixtures.
 """
 
+import argparse
 import base64
 import hashlib
 import json
@@ -38,19 +39,48 @@ def corpus_packets():
                 yield struct.pack(">I", len(packet)) + packet
 
 
+def parser_payloads():
+    fixtures = json.loads((GOLDEN / "beam_to_parser.json").read_text())
+    payloads = []
+    for fixture in fixtures:
+        payload = base64.b64decode(fixture["payload"])
+        payloads.append(payload)
+        yield payload
+        yield struct.pack(">I", len(payload)) + payload
+
+    # Multi-command batched packets and multi-packet streams seed `split_commands`, `decode_packet`, and multi-step `ParserState` lifecycles.
+    stream = bytearray()
+    for start in range(0, len(payloads), 6):
+        batch = b"".join(payloads[start : start + 6])
+        framed = struct.pack(">I", len(batch)) + batch
+        yield batch
+        yield framed
+        stream.extend(framed)
+    if stream:
+        yield bytes(stream)
+
+
 def main(argv):
-    if len(argv) != 2:
-        print(__doc__, file=sys.stderr)
-        return 2
-    dest = Path(argv[1])
-    dest.mkdir(parents=True, exist_ok=True)
-    seeds = {hashlib.sha1(data).hexdigest(): data for source in (golden_payloads(), corpus_packets()) for data in source}
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--target", choices=("wire", "parser"), default="wire")
+    parser.add_argument("dest", type=Path)
+    args = parser.parse_args(argv[1:])
+
+    args.dest.mkdir(parents=True, exist_ok=True)
+    if args.target == "parser":
+        sources = (parser_payloads(),)
+        min_seeds = 50
+    else:
+        sources = (golden_payloads(), corpus_packets())
+        min_seeds = 500
+
+    seeds = {hashlib.sha1(data).hexdigest(): data for source in sources for data in source}
     for name, data in seeds.items():
-        (dest / name).write_bytes(data)
-    if len(seeds) < 500:
-        print(f"only {len(seeds)} seeds: the fixtures or the conformance corpus are missing", file=sys.stderr)
+        (args.dest / name).write_bytes(data)
+    if len(seeds) < min_seeds:
+        print(f"only {len(seeds)} seeds for {args.target}: the fixtures or the conformance corpus are missing", file=sys.stderr)
         return 1
-    print(f"{len(seeds)} seeds in {dest}")
+    print(f"{len(seeds)} seeds for {args.target} in {args.dest}")
     return 0
 
 

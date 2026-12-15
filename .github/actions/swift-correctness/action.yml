@@ -72,12 +72,31 @@ runs:
       shell: bash
       run: scripts/check_macos_release_optimization
 
+    - name: Restore BEAM test build cache
+      id: beam-test-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          deps
+          _build/test
+        key: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-${{ hashFiles('.tool-versions', 'mix.exs', 'mix.lock', 'config/**') }}
+        restore-keys: swift-beam-test-v1-${{ runner.arch }}-${{ inputs.macos-build }}-
+
     - name: Build BEAM for native helper tests
       id: native-helper-beam
       shell: bash
       run: |
         TIMEFORMAT='[timing] Native helper BEAM build: %3Rs'
         time env MIX_ENV=test mix compile || exit $?
+
+    - name: Save BEAM test build cache
+      if: (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.beam-test-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          deps
+          _build/test
+        key: ${{ steps.beam-test-cache.outputs.cache-primary-key }}
 
     - name: Restore built Rust helpers
       id: rust-helpers

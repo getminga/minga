@@ -322,8 +322,19 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     idle = state(:exec, :idle)
     assert {:error, :invalid_phase} = TurnExecution.tool_started(idle, first)
 
+    admitting = state(:exec, :admitting)
+    assert {:error, :invalid_phase} = TurnExecution.tool_started(admitting, first)
+
     failed = state(:exec, :failure)
     assert {:error, :invalid_phase} = TurnExecution.tool_started(failed, first)
+
+    errored = TurnExecution.report_error(source, "provider warning")
+    assert {:ok, nil, errored_tool} = TurnExecution.tool_started(errored, first)
+    assert TurnExecution.error(errored_tool) == "provider warning"
+
+    completing = state(:exec, :completion)
+    assert {:ok, nil, multi_round} = TurnExecution.tool_started(completing, first)
+    assert TurnExecution.active_tools(multi_round) == [{"tool-1", "read_file"}]
   end
 
   test "tool completion removes only matching identity and rejects stale duplicates" do

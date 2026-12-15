@@ -125,6 +125,23 @@ defmodule MingaEditor.State.ModalOverlayTest do
     assert ModalOverlay.completion({:picker, picker_payload()}) == nil
   end
 
+  test "update_completion and navigate_completion skip pending modals with nil completion, while put_completion installs one" do
+    pending = {:completion, CompletionPayload.new(7, presentation_generation: 5)}
+
+    never_called = fn _ -> flunk("callback must not be invoked when completion is nil") end
+
+    assert ModalOverlay.update_completion(pending, never_called) == pending
+    assert ModalOverlay.navigate_completion(pending, never_called) == pending
+
+    installed_completion = Completion.new([], {2, 4})
+    installed = ModalOverlay.put_completion(pending, installed_completion)
+    assert ModalOverlay.completion(installed) == installed_completion
+    assert ModalOverlay.completion_generation(installed) == 5
+
+    navigated = ModalOverlay.navigate_completion(installed, &%{&1 | selected: 1})
+    assert %Completion{selected: 1} = ModalOverlay.completion(navigated)
+  end
+
   test "completion generation is stable within one modal lifecycle and changes on replacement" do
     payload = completion_payload(7)
     generation = CompletionPayload.presentation_generation(payload)

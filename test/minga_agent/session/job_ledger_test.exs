@@ -256,7 +256,9 @@ defmodule MingaAgent.Session.JobLedgerTest do
         %{
           encoded
           | "records" => [%{entry | "record" => %{record_map | "output_ref" => %{"token" => 1}}}]
-        }
+        },
+        Map.put(encoded, "extra", 1),
+        %{encoded | "records" => [Map.put(entry, "extra", 1)]}
       ]
 
       for value <- invalid do
@@ -264,6 +266,40 @@ defmodule MingaAgent.Session.JobLedgerTest do
       end
 
       assert record.id == record_map["id"]
+    end
+
+    test "rejects malformed service invariants and extra status map keys on decode" do
+      service = Map.merge(spec(), %{name: "web", ready: %{pattern: "ready", port: 4000}})
+      {:ok, record, ledger} = JobLedger.admit(JobLedger.new(), service, 1, @now)
+      ledger = JobLedger.settle(ledger, record.id, 1, :completed, 0, @output, @later)
+      encoded = JobLedger.encode(ledger)
+      [entry] = encoded["records"]
+      service_record = entry["record"]
+
+      invalid_records = [
+        %{service_record | "background" => false},
+        %{service_record | "timeout_secs" => 30},
+        update_in(
+          service_record,
+          ["service"],
+          &Map.merge(&1, %{"pattern" => nil, "port" => nil})
+        ),
+        update_in(service_record, ["service", "readiness"], fn _ -> "none" end),
+        update_in(service_record, ["service"], &Map.put(&1, "extra", 1)),
+        update_in(service_record, ["status"], &Map.put(&1, "extra", 1)),
+        %{
+          service_record
+          | "status" => %{"state" => "interrupted", "reason" => "restart", "extra" => 1}
+        }
+      ]
+
+      for bad_record <- invalid_records do
+        assert {:error, :invalid_job_record} = Record.decode(bad_record), inspect(bad_record)
+
+        assert {:error, :invalid_job_ledger} =
+                 JobLedger.decode(%{encoded | "records" => [%{entry | "record" => bad_record}]}),
+               inspect(bad_record)
+      end
     end
 
     test "references lists every retained output reference" do

@@ -1,6 +1,6 @@
 //! Renders and exercises `AgentApprovalCard` and `AgentQuestionCard` inside a real GTK4 window on a private Xvfb server with Cairo.
 //!
-//! Covers diff approval card, shell command approval card, resolved approval card, single-choice recommended question card (with `"Recommended"` pill glued to final word and hanging indent), multi-select 4-step question card with checkboxes and typed answer (growing up to 6 lines then scrolling inside itself), `:backdrop` focus-lost styling, and all 3 bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`).
+//! Covers diff approval card, shell command approval card, approval cards with non-zero status and empty actions across all protocol statuses, tool cards across all protocol tool statuses, single-choice recommended question card (with `"Recommended"` pill glued to final word and hanging indent), multi-select 4-step question card with checkboxes and typed answer (growing up to 6 lines then scrolling inside itself), `:backdrop` focus-lost styling, and all 3 bundled themes (`catppuccin_frappe`, `catppuccin_latte`, `astrodark`).
 //!
 //! When `MINGA_CAPTURE_DIR` is set, writes PNG renders of every state for visual inspection.
 
@@ -18,22 +18,27 @@ use gtk::{gdk, glib, graphene};
 use gtk4 as gtk;
 use minga_gtk::editor::EditorTheme;
 use minga_gtk::shell::chrome::Chrome;
+use minga_gtk::shell::composition::Ime;
 use minga_gtk::shell::intents::IntentSink;
+use minga_gtk::shell::keys::{self, Commit, KeyRoute};
 use minga_gtk::style::{Stylesheet, bundled_themes};
 use minga_gtk::surface::agent::AgentSurface;
+use minga_gtk::surface::agent::tool_card::{ToolParts, render_tool_card};
 use minga_gtk::surface::agent_approval_card::AgentApprovalCard;
 use minga_gtk::surface::agent_question_card::{AgentQuestionCard, action_id};
 use minga_gtk::surface::{Presented, Surface, SurfaceKind};
-use minga_model::design_tokens::ColorRole;
+use minga_model::design_tokens::{ColorRole, SpineState};
 use minga_model::{Frame, FrameEnd, Model};
 use minga_reference::build::theme_slots;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::AgentApprovalDecision;
-use minga_wire::generated::messages::{GuiAgentChatConversationTitle, GuiAgentChatHeader};
+use minga_wire::generated::messages::{
+    GuiAgentChatConversationTitle, GuiAgentChatHeader, GuiFocusOwner,
+};
 use minga_wire::hand::agent_conversation::{
-    ApprovalAction, ApprovalCard, MessageBody, PreviewKind, Transcript, TranscriptMessage,
-    TranscriptUpdate,
+    ApprovalAction, ApprovalCard, AutoApproval, MessageBody, PreviewKind, ToolCallFooter,
+    ToolCallHeader, ToolStatus, Transcript, TranscriptMessage, TranscriptUpdate,
 };
 use minga_wire::hand::gui_agent_chat::{
     AgentChatSection, ChatLifecycle, GuiAgentChat, LifecycleKind, LifecycleRemedy, QuestionCard,
@@ -41,7 +46,7 @@ use minga_wire::hand::gui_agent_chat::{
 };
 use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{
-    ApprovalDecision, GuiAction, Outbound, QuestionActionId, QuestionIndex, QuestionStep,
+    ApprovalDecision, GuiAction, KeyPress, Outbound, QuestionActionId, QuestionIndex, QuestionStep,
 };
 
 const CHILD: &str = "MINGA_APPROVAL_QUESTION_CHILD";
@@ -505,26 +510,232 @@ fn child() {
         &shell_png,
     );
 
-    // ── 3. Resolved approval card ───────────────────────────────────────────────────────────
-    window.set_default_size(560, 320);
-    approval.set_card(&diff_approval_card(1));
-    let mut resolved_btns: Vec<gtk::Button> = Vec::new();
-    collect_descendants(&approval.widget(), &mut resolved_btns);
-    assert!(
-        resolved_btns.is_empty(),
-        "resolved approval card hides interactive action buttons"
+    // ── 3. Approval card parity with macOS across all protocol statuses & empty actions ─────
+    // ProtocolDecoder+Agent.swift ignores `status` (pos + 1); AgentApprovalCard.swift always draws
+    // `.needsYou` mark/chrome, draws controls iff `!offer.actions.isEmpty`, draws keyHint iff non-nil,
+    // never shows `name`, and never invents "Approved" / "Denied" / "Answered" badges.
+    window.set_default_size(560, 380);
+    let mut non_zero_shell = shell_approval_card();
+    non_zero_shell.status = 3;
+    approval.set_card(&non_zero_shell);
+    let mut non_zero_shell_btns: Vec<gtk::Button> = Vec::new();
+    collect_descendants(&approval.widget(), &mut non_zero_shell_btns);
+    assert_eq!(
+        non_zero_shell_btns.len(),
+        4,
+        "non-zero status must still draw all BEAM-sent actions"
     );
-    let badge: gtk::Label = find_descendant(&approval.widget(), |l: &gtk::Label| {
-        l.css_classes().iter().any(|c| c == "minga-approval-badge")
+    assert!(
+        find_descendant(&approval.widget(), |l: &gtk::Label| {
+            l.has_css_class("minga-approval-hint-keys") && l.text() == "esc esc"
+        })
+        .is_some(),
+        "non-zero status must still draw BEAM-sent key hint"
+    );
+
+    let mut all_labels: Vec<gtk::Label> = Vec::new();
+    for status in [1u8, 2, 3, 4, 5, 255] {
+        let card = diff_approval_card(status);
+        approval.set_card(&card);
+
+        assert!(
+            !approval.widget().has_css_class("minga-approval-resolved"),
+            "status {status} must not apply .minga-approval-resolved"
+        );
+
+        let mut btns: Vec<gtk::Button> = Vec::new();
+        collect_descendants(&approval.widget(), &mut btns);
+        assert_eq!(
+            btns.len(),
+            4,
+            "status {status} with actions must draw all 4 controls"
+        );
+        btns[0].emit_clicked();
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::GuiAction(GuiAction::AgentToolApproval {
+                session_id: b"sess-1".to_vec(),
+                request_id: b"req-1".to_vec(),
+                tool_call_id: b"call-edit-1".to_vec(),
+                decision: ApprovalDecision::Approve,
+            })],
+            "clicking control on status {status} card must send its BEAM decision"
+        );
+        sent.borrow_mut().clear();
+
+        let mut dots: Vec<gtk::DrawingArea> = Vec::new();
+        collect_descendants(&approval.widget(), &mut dots);
+        assert!(
+            dots[0].has_css_class("minga-role-needs_you"),
+            "header state mark must stay in minga-role-needs_you for status {status}"
+        );
+        for forbidden in ["minga-role-done", "minga-role-failure", "minga-muted"] {
+            assert!(
+                !dots[0].has_css_class(forbidden),
+                "header state mark must not use {forbidden} for status {status}"
+            );
+        }
+
+        all_labels.clear();
+        collect_descendants(&approval.widget(), &mut all_labels);
+        for lbl in &all_labels {
+            let text = lbl.text();
+            assert!(
+                !lbl.has_css_class("minga-approval-badge"),
+                "no frontend status badge allowed (status {status})"
+            );
+            assert!(
+                !matches!(text.as_str(), "Approved" | "Denied" | "Answered"),
+                "frontend must never invent status word `{text}` (status {status})"
+            );
+            assert!(
+                !text.contains("edit_file"),
+                "raw tool name must never appear on card (`{text}`)"
+            );
+        }
+
+        let status_png = render_png(&window, root.upcast_ref(), 560, 380);
+        assert_eq!(
+            status_png, diff_frappe,
+            "approval card with status {status} and actions must render identically to status 0"
+        );
+    }
+
+    // Card with no actions (`actions: vec![]`): draws headline, preview, access lines, no buttons, no badge.
+    let mut no_actions_zero = diff_approval_card(0);
+    no_actions_zero.actions.clear();
+    approval.set_card(&no_actions_zero);
+    let mut no_action_btns: Vec<gtk::Button> = Vec::new();
+    collect_descendants(&approval.widget(), &mut no_action_btns);
+    assert!(
+        no_action_btns.is_empty(),
+        "card with no actions must render zero buttons"
+    );
+    let summary_lbl = find_descendant(&approval.widget(), |l: &gtk::Label| {
+        l.has_css_class("minga-approval-summary")
     })
-    .expect("resolved badge exists");
-    assert_eq!(badge.text(), "Approved");
-    let resolved_png = render_png(&window, root.upcast_ref(), 560, 320);
+    .expect("summary headline exists without actions");
+    assert_eq!(summary_lbl.text(), "Allow this edit to lib/minga/retry.ex?");
+    let no_actions_png = render_png(&window, root.upcast_ref(), 560, 380);
     maybe_save(
         capture_dir.as_deref(),
-        "approval-resolved-frappe.png",
-        &resolved_png,
+        "approval-no-actions-frappe.png",
+        &no_actions_png,
     );
+
+    for status in [1u8, 2, 3, 4, 5] {
+        let mut no_actions = diff_approval_card(status);
+        no_actions.actions.clear();
+        approval.set_card(&no_actions);
+        let mut btns: Vec<gtk::Button> = Vec::new();
+        collect_descendants(&approval.widget(), &mut btns);
+        assert!(btns.is_empty());
+        assert!(
+            find_descendant(&approval.widget(), |l: &gtk::Label| {
+                l.has_css_class("minga-approval-badge")
+                    || matches!(l.text().as_str(), "Approved" | "Denied" | "Answered")
+            })
+            .is_none(),
+            "card with no actions and status {status} must not invent a status badge"
+        );
+        let png = render_png(&window, root.upcast_ref(), 560, 380);
+        assert_eq!(
+            png, no_actions_png,
+            "card with no actions and status {status} must render identically to status 0"
+        );
+    }
+
+    // Tool cards across all protocol ToolStatus values (0..=5) render BEAM step words & SpineState mark.
+    let tool_cases = [
+        (
+            ToolStatus::Running,
+            1u8,
+            SpineState::Working,
+            b"Running `mix test`".as_slice(),
+        ),
+        (
+            ToolStatus::Complete,
+            6u8,
+            SpineState::Done,
+            b"Ran `mix test`".as_slice(),
+        ),
+        (
+            ToolStatus::Error,
+            5u8,
+            SpineState::Failed,
+            b"Command failed".as_slice(),
+        ),
+        (
+            ToolStatus::Denied,
+            5u8,
+            SpineState::Failed,
+            b"You denied running `mix test`".as_slice(),
+        ),
+        (
+            ToolStatus::Cancelled,
+            4u8,
+            SpineState::Stopped,
+            b"Stopped while running `mix test`".as_slice(),
+        ),
+        (
+            ToolStatus::ApprovalExpired,
+            5u8,
+            SpineState::Failed,
+            b"Approval expired for running `mix test`".as_slice(),
+        ),
+    ];
+    for (status, state_wire, expected_state, step_bytes) in tool_cases {
+        let header = ToolCallHeader {
+            status,
+            error: false,
+            collapsed: true,
+            duration_ms: 0,
+            name: b"shell".to_vec(),
+            summary: Vec::new(),
+            state: state_wire,
+            step: step_bytes.to_vec(),
+        };
+        let footer = ToolCallFooter {
+            auto_approved: AutoApproval::No,
+            preview_kind: PreviewKind::Args,
+            preview_lines: Vec::new(),
+        };
+        let parts = ToolParts {
+            header: &header,
+            result: None,
+            result_lines: None,
+            footer: &footer,
+            retained_output_offer: None,
+            folder_recovery: None,
+            source: None,
+        };
+        let card_box = render_tool_card(42, &parts, true, &sink);
+        let expected_role = format!("minga-role-{}", expected_state.token().role.id());
+        let mark: gtk::DrawingArea =
+            find_descendant(card_box.upcast_ref(), |d: &gtk::DrawingArea| {
+                d.has_css_class(&expected_role)
+            })
+            .unwrap_or_else(|| {
+                panic!("tool card for status {status:?} must draw state mark with {expected_role}")
+            });
+        assert!(mark.has_css_class(&expected_role));
+        let mut labels: Vec<gtk::Label> = Vec::new();
+        collect_descendants(card_box.upcast_ref(), &mut labels);
+        let joined: String = labels
+            .iter()
+            .map(|l| l.text().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !matches!(joined.as_str(), "Approved" | "Denied" | "Answered"),
+            "tool card must render BEAM sentence `{joined}`, never a numeric-status word"
+        );
+        let expected_step = std::str::from_utf8(step_bytes).unwrap();
+        assert!(
+            joined.contains("mix test") || joined == expected_step,
+            "tool card must render BEAM step `{expected_step}`, got `{joined}`"
+        );
+    }
 
     // ── 4. Single-choice recommended question card ──────────────────────────────────────────
     approval.widget().set_visible(false);
@@ -762,7 +973,7 @@ fn child() {
         })
     };
     sheet.set_roles(&frappe.roles);
-    let surface = AgentSurface::new(SurfaceKind::AgentChat, mounted_sink);
+    let surface = AgentSurface::new(SurfaceKind::AgentChat, mounted_sink.clone());
     surface.set_theme(frappe.roles.clone(), EditorTheme::from_roles(&frappe.roles));
     let chat_impl = surface.as_chat().expect("agent chat impl").clone();
 
@@ -772,11 +983,59 @@ fn child() {
         .build();
     mounted_window.set_child(Some(&surface.widget()));
     mounted_window.present();
+    settle(&mounted_window);
 
-    let mut model = Model::new();
-    let mut chrome = Chrome::default();
-    let publish_chat = |model: &mut Model,
-                        chrome: &mut Chrome,
+    let gdk_surface = mounted_window
+        .surface()
+        .expect("mapped window has a GDK surface");
+    let mounted_display = WidgetExt::display(&mounted_window);
+    let keyboard = mounted_display
+        .default_seat()
+        .and_then(|seat| seat.keyboard())
+        .expect("Xvfb has a keyboard");
+    let im = gtk::IMContextSimple::new();
+    im.set_client_widget(Some(&mounted_window));
+    im.focus_in();
+
+    let model = Rc::new(RefCell::new(Model::new()));
+    let chrome = Rc::new(RefCell::new(Chrome::default()));
+    let ime_chrome = Rc::clone(&chrome);
+    let ime_sink = mounted_sink.clone();
+    let ime = Ime::connect(
+        &im,
+        move || ime_chrome.borrow().commit_owner(),
+        |_| {},
+        move |routed| {
+            if let Some(Commit::Keys(chars)) = routed {
+                for ch in chars {
+                    ime_sink.key(ch, 0);
+                }
+            }
+        },
+    );
+    let dispatch_key = |keyval: gdk::Key, state: gdk::ModifierType| {
+        let code = mounted_display
+            .map_keyval(keyval)
+            .and_then(|keys| keys.first().map(|k| k.keycode()))
+            .unwrap_or_else(|| panic!("US keymap has {keyval:?}"));
+        let handled = ime.key_pressed_with(|ctx| {
+            ctx.filter_key(true, &gdk_surface, &keyboard, 0, code, state, 0)
+        });
+        let _ = ime
+            .context()
+            .filter_key(false, &gdk_surface, &keyboard, 0, code, state, 0);
+        if !handled
+            && let KeyRoute::Key {
+                codepoint,
+                modifiers,
+            } = keys::route(keyval, Some(keyval), state)
+        {
+            mounted_sink.key(codepoint, modifiers);
+        }
+    };
+
+    let publish_chat = |model: &RefCell<Model>,
+                        chrome: &RefCell<Chrome>,
                         seq: u32,
                         question: Option<QuestionCard>,
                         lifecycle: Option<ChatLifecycle>,
@@ -829,6 +1088,10 @@ fn child() {
             0,
             vec![
                 frappe_theme_cmd,
+                Command::GuiFocusOwner(GuiFocusOwner {
+                    surface: 2,
+                    ..GuiFocusOwner::default()
+                }),
                 Command::GuiAgentChat(GuiAgentChat { sections }),
                 Command::GuiAgentTranscript(Transcript {
                     epoch: 1,
@@ -849,23 +1112,47 @@ fn child() {
             commands: rf.commands(),
             end: FrameEnd::Commit(commit),
         };
-        let (status, staged) = model.apply_checked(&frame, |next, f| chrome.stage(next, f));
+        let (status, staged) = model
+            .borrow_mut()
+            .apply_checked(&frame, |next, f| chrome.borrow().stage(next, f));
         assert!(matches!(status, Some(minga_model::Status::Applied(_))));
-        *chrome = staged.expect("frame staged").chrome;
+        *chrome.borrow_mut() = staged.expect("frame staged").chrome;
+        let model_ref = model.borrow();
+        let chrome_ref = chrome.borrow();
         surface.present(Presented {
-            committed: model.committed(),
-            chrome,
+            committed: model_ref.committed(),
+            chrome: &chrome_ref,
         });
     };
 
-    publish_chat(
-        &mut model,
-        &mut chrome,
-        1,
-        Some(single_q.clone()),
-        None,
-        true,
+    publish_chat(&model, &chrome, 1, Some(single_q.clone()), None, true);
+    // Keys pressed immediately upon presenting the question card reach the outbound queue with zero local delay.
+    assert!(chat_impl.question_slot().is_visible());
+    let empty_mods = gdk::ModifierType::empty();
+    dispatch_key(gdk::Key::_1, empty_mods);
+    dispatch_key(gdk::Key::n, empty_mods);
+    dispatch_key(gdk::Key::space, empty_mods);
+    dispatch_key(gdk::Key::Return, empty_mods);
+    dispatch_key(gdk::Key::Return, gdk::ModifierType::SUPER_MASK);
+    let immediate_keys: Vec<(char, u8)> = mounted_sent
+        .borrow()
+        .iter()
+        .map(|msg| match msg {
+            Outbound::KeyPress(KeyPress {
+                codepoint,
+                modifiers,
+                ..
+            }) => (*codepoint, *modifiers),
+            other => panic!("expected immediate KeyPress, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        immediate_keys,
+        vec![('1', 0), ('n', 0), (' ', 0), ('\r', 0), ('\r', 0x08)],
+        "question card keys must reach the outbound queue immediately upon presentation"
     );
+    mounted_sent.borrow_mut().clear();
+
     let mounted_png = render_png(&mounted_window, &surface.widget(), 720, 780);
     maybe_save(
         capture_dir.as_deref(),
@@ -917,8 +1204,8 @@ fn child() {
 
     // Lifecycle disables interactive actions on both transcript approval card and question_slot.
     publish_chat(
-        &mut model,
-        &mut chrome,
+        &model,
+        &chrome,
         2,
         Some(single_q),
         Some(ChatLifecycle {
@@ -946,7 +1233,7 @@ fn child() {
     assert!(!disabled_approve.is_sensitive());
 
     // Closing chat hides question_slot and clears the question card.
-    publish_chat(&mut model, &mut chrome, 3, None, None, false);
+    publish_chat(&model, &chrome, 3, None, None, false);
     settle(&mounted_window);
     assert!(!chat_impl.question_slot().is_visible());
 

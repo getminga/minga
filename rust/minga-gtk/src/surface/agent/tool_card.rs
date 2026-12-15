@@ -1,8 +1,5 @@
-//! Tool step rows, consecutive read/search grouping, retained-output/source/recovery controls,
-//! and the Wave 4A-3 fallback for inline approval cards (`AgentToolCallCard.swift`).
-
-use std::rc::Rc;
-use std::sync::Arc;
+//! Tool step rows, retained-output/source/recovery controls, and the Wave 4A-3 fallback for
+//! inline approval cards (`AgentToolCallCard.swift`).
 
 use gtk::cairo;
 use gtk::prelude::*;
@@ -11,7 +8,7 @@ use minga_model::design_tokens::SpineState;
 use minga_wire::generated::enums::AgentApprovalDecision;
 use minga_wire::hand::agent_conversation::{
     ApprovalCard, MessageBody, Offer, SourceLink, StyledLine, ToolCallFooter, ToolCallHeader,
-    ToolStatus, TranscriptMessage,
+    ToolStatus,
 };
 use minga_wire::outbound::{ApprovalDecision, GuiAction};
 
@@ -27,86 +24,6 @@ const MAX_RESULT_HEIGHT_PX: i32 = 200;
 const STEP_MARK_GAP: i32 = (metrics::spacing::MD + metrics::spacing::HAIRLINE) as i32;
 /// `ConversationMetrics.toolStepMinHeight` (26 px).
 const TOOL_STEP_MIN_HEIGHT_PX: i32 = 26;
-
-/// Category for grouping consecutive finished read/search/list calls (`MingaEditor.Agent.ToolGroup`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolGroupKind {
-    Read,
-    Search,
-    List,
-}
-
-/// Returns the group kind if `msg` is eligible to join a consecutive finished read/search group.
-/// Calls that failed, are still running, or carry source/recovery/retained offers stay on their own row.
-pub fn classify_groupable(msg: &TranscriptMessage) -> Option<ToolGroupKind> {
-    let header = match &msg.body {
-        MessageBody::ToolCall(call) => &call.header,
-        MessageBody::StyledToolCall(call) => &call.header,
-        _ => return None,
-    };
-    if header.status != ToolStatus::Complete || header.error {
-        return None;
-    }
-    match header.name.as_slice() {
-        b"read_file" => Some(ToolGroupKind::Read),
-        b"grep" | b"find" => Some(ToolGroupKind::Search),
-        b"list_directory" => Some(ToolGroupKind::List),
-        _ => None,
-    }
-}
-
-/// Formats the summary sentence for a run of consecutive finished read/search/list calls
-/// (`"Read 3 files and searched for 2 patterns"`), matching `MingaEditor.Agent.ToolGroup.sentence/1`.
-pub fn group_sentence(calls: &[Arc<TranscriptMessage>]) -> String {
-    let mut reads = 0usize;
-    let mut searches = 0usize;
-    let mut lists = 0usize;
-    for call in calls {
-        match classify_groupable(call) {
-            Some(ToolGroupKind::Read) => reads += 1,
-            Some(ToolGroupKind::Search) => searches += 1,
-            Some(ToolGroupKind::List) => lists += 1,
-            None => {}
-        }
-    }
-    sentence_from_counts(reads, searches, lists)
-}
-
-pub fn sentence_from_counts(reads: usize, searches: usize, lists: usize) -> String {
-    let mut parts = Vec::with_capacity(3);
-    if reads > 0 {
-        parts.push(phrase("read", reads, "file"));
-    }
-    if searches > 0 {
-        parts.push(phrase("searched for", searches, "pattern"));
-    }
-    if lists > 0 {
-        parts.push(phrase("listed", lists, "folder"));
-    }
-    let joined = match parts.as_slice() {
-        [] => return String::new(),
-        [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, c] => format!("{a}, {b} and {c}"),
-        _ => parts.join(", "),
-    };
-    capitalize_first(&joined)
-}
-
-fn phrase(verb: &str, count: usize, noun: &str) -> String {
-    let suffix = if count == 1 { "" } else { "s" };
-    format!("{verb} {count} {noun}{suffix}")
-}
-
-fn capitalize_first(text: &str) -> String {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    let mut out: String = first.to_uppercase().collect();
-    out.push_str(chars.as_str());
-    out
-}
 
 /// Formats a tool call's elapsed duration (`AgentToolCallCard.durationLabel`).
 pub fn duration_label(duration_ms: u32) -> Option<String> {
@@ -219,15 +136,6 @@ pub fn extract_tool_parts(body: &MessageBody) -> Option<ToolParts<'_>> {
         }),
         _ => None,
     }
-}
-
-pub fn total_duration_ms(calls: &[Arc<TranscriptMessage>]) -> u32 {
-    calls
-        .iter()
-        .filter_map(|m| extract_tool_parts(&m.body))
-        .fold(0u32, |acc, parts| {
-            acc.saturating_add(parts.header.duration_ms)
-        })
 }
 
 /// Returns the tool call's resolved state (`AgentToolCallCard.resolvedState`).
@@ -591,91 +499,6 @@ pub fn render_tool_card_in_rail(
 
     if !parts.header.collapsed && has_detail {
         root.append(&build_expanded_detail(parts, is_failed));
-    }
-
-    root
-}
-
-/// Parameters for rendering a grouped summary row of consecutive finished read/search calls.
-pub struct ToolGroupView<'a> {
-    pub group_id: u32,
-    pub calls: &'a [Arc<TranscriptMessage>],
-    pub sentence: &'a str,
-    pub total_ms: u32,
-    pub expanded: bool,
-    pub actions_enabled: bool,
-}
-
-/// Renders a grouped summary row for 2+ consecutive finished read/search/list calls.
-pub fn render_tool_group(
-    view: &ToolGroupView<'_>,
-    sink: &IntentSink,
-    on_toggle_group: Rc<dyn Fn(u32)>,
-) -> gtk::Box {
-    let group_id = view.group_id;
-    let calls = view.calls;
-    let sentence = view.sentence;
-    let total_ms = view.total_ms;
-    let expanded = view.expanded;
-    let actions_enabled = view.actions_enabled;
-    let root = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(metrics::spacing::XS as i32)
-        .hexpand(true)
-        .build();
-
-    let row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(metrics::spacing::SM as i32)
-        .height_request(TOOL_STEP_MIN_HEIGHT_PX)
-        .hexpand(true)
-        .build();
-
-    let lead = build_step_lead(SpineState::Done, sentence, false, true, !expanded, false);
-    lead.set_hexpand(true);
-
-    let btn = gtk::Button::builder()
-        .child(&lead)
-        .hexpand(true)
-        .focus_on_click(false)
-        .can_focus(false)
-        .css_classes(["minga-agent-tool-row-btn"])
-        .build();
-    btn.set_cursor_from_name(Some("pointer"));
-    btn.update_property(&[gtk::accessible::Property::Label(&format!(
-        "Done: {sentence}"
-    ))]);
-    btn.connect_clicked(move |_| {
-        on_toggle_group(group_id);
-    });
-    row.append(&btn);
-
-    if let Some(duration) = duration_label(total_ms) {
-        let dur_lbl = gtk::Label::builder()
-            .label(&duration)
-            .valign(gtk::Align::Center)
-            .css_classes(["minga-agent-tool-duration"])
-            .build();
-        dur_lbl.update_property(&[gtk::accessible::Property::Label(&format!(
-            "took {duration}"
-        ))]);
-        row.append(&dur_lbl);
-    }
-
-    root.append(&row);
-
-    if expanded {
-        let children_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(metrics::spacing::XS as i32)
-            .css_classes(["minga-agent-tool-group-children"])
-            .build();
-        for call in calls {
-            if let Some(parts) = extract_tool_parts(&call.body) {
-                children_box.append(&render_tool_card(call.id, &parts, actions_enabled, sink));
-            }
-        }
-        root.append(&children_box);
     }
 
     root
@@ -1167,38 +990,7 @@ fn build_retained_output_icon() -> gtk::DrawingArea {
 
 #[cfg(test)]
 mod tests {
-    use minga_wire::hand::agent_conversation::{AutoApproval, PreviewKind, ToolCall};
-
     use super::*;
-
-    fn tool_msg(
-        id: u32,
-        name: &[u8],
-        status: ToolStatus,
-        duration_ms: u32,
-    ) -> Arc<TranscriptMessage> {
-        Arc::new(TranscriptMessage {
-            id,
-            body: MessageBody::ToolCall(ToolCall {
-                header: ToolCallHeader {
-                    status,
-                    error: status == ToolStatus::Error,
-                    collapsed: true,
-                    duration_ms,
-                    name: name.to_vec(),
-                    summary: Vec::new(),
-                    state: 6,
-                    step: format!("Step {id}").into_bytes(),
-                },
-                result: Vec::new(),
-                footer: ToolCallFooter {
-                    auto_approved: AutoApproval::No,
-                    preview_kind: PreviewKind::Args,
-                    preview_lines: Vec::new(),
-                },
-            }),
-        })
-    }
 
     #[test]
     fn duration_label_matches_macos_formatting() {
@@ -1211,56 +1003,17 @@ mod tests {
     }
 
     #[test]
-    fn group_sentence_formats_reads_searches_and_lists() {
-        let calls = vec![
-            tool_msg(1, b"read_file", ToolStatus::Complete, 50),
-            tool_msg(2, b"read_file", ToolStatus::Complete, 70),
-            tool_msg(3, b"read_file", ToolStatus::Complete, 80),
-            tool_msg(4, b"grep", ToolStatus::Complete, 100),
-            tool_msg(5, b"find", ToolStatus::Complete, 100),
-        ];
-        assert_eq!(
-            group_sentence(&calls),
-            "Read 3 files and searched for 2 patterns"
-        );
-        assert_eq!(total_duration_ms(&calls), 400);
-
-        assert_eq!(
-            sentence_from_counts(1, 0, 1),
-            "Read 1 file and listed 1 folder"
-        );
-        assert_eq!(sentence_from_counts(0, 1, 0), "Searched for 1 pattern");
-        assert_eq!(
-            sentence_from_counts(2, 1, 2),
-            "Read 2 files, searched for 1 pattern and listed 2 folders"
-        );
-    }
-
-    #[test]
-    fn classify_groupable_excludes_running_failed_and_source_calls() {
-        assert_eq!(
-            classify_groupable(&tool_msg(1, b"read_file", ToolStatus::Complete, 10)),
-            Some(ToolGroupKind::Read)
-        );
-        assert_eq!(
-            classify_groupable(&tool_msg(2, b"read_file", ToolStatus::Running, 0)),
-            None
-        );
-        assert_eq!(
-            classify_groupable(&tool_msg(3, b"read_file", ToolStatus::Error, 10)),
-            None
-        );
-        assert_eq!(
-            classify_groupable(&tool_msg(4, b"bash", ToolStatus::Complete, 10)),
-            None
-        );
-    }
-
-    #[test]
     fn split_sentence_splits_verbs_compound_clauses_and_strips_backticks() {
         assert_eq!(
             split_sentence("Reading lib/foo.ex"),
             ("Reading".to_string(), "lib/foo.ex".to_string())
+        );
+        assert_eq!(
+            split_sentence("Read 3 files and searched for 2 patterns"),
+            (
+                "Read".to_string(),
+                "3 files and searched for 2 patterns".to_string()
+            )
         );
         assert_eq!(
             split_sentence("Running `cargo test --lib`"),
@@ -1303,5 +1056,31 @@ mod tests {
         assert_eq!(resolved_state(&h), SpineState::Done);
         h.error = true;
         assert_eq!(resolved_state(&h), SpineState::Failed);
+    }
+
+    #[test]
+    fn resolved_state_honors_beam_state_across_all_protocol_tool_statuses() {
+        let cases = [
+            (ToolStatus::Running, 1u8, SpineState::Working),
+            (ToolStatus::Complete, 6u8, SpineState::Done),
+            (ToolStatus::Error, 5u8, SpineState::Failed),
+            (ToolStatus::Denied, 5u8, SpineState::Failed),
+            (ToolStatus::Cancelled, 4u8, SpineState::Stopped),
+            (ToolStatus::ApprovalExpired, 5u8, SpineState::Failed),
+        ];
+        for (status, state_wire, expected) in cases {
+            let h = ToolCallHeader {
+                status,
+                error: false,
+                collapsed: true,
+                duration_ms: 0,
+                name: b"shell".to_vec(),
+                summary: Vec::new(),
+                state: state_wire,
+                step: b"BEAM-authored step".to_vec(),
+            };
+            assert_eq!(resolved_state(&h), expected);
+            assert_eq!(tool_sentence(&h), "BEAM-authored step");
+        }
     }
 }

@@ -57,5 +57,13 @@ harness = false
 name = "split_pane_header"
 harness = false
 
+[[test]]
+name = "modeline"
+harness = false
+
+[[test]]
+name = "act_menu"
+harness = false
+
 [lints]
 workspace = true

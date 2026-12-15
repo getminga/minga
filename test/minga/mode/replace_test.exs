@@ -99,6 +99,26 @@ defmodule Minga.Mode.ReplaceTest do
       # printable clause ({codepoint, 0}), so they fall through to {:continue, state}.
       assert {:continue, _} = Replace.handle_key({?a, 0x02}, fresh_state())
     end
+
+    test "C1 controls, surrogates, Kitty functional PUA, NSEvent, and out-of-range codepoints are no-ops" do
+      state = fresh_state()
+
+      for cp <- [
+            128,
+            159,
+            0xD800,
+            0xDFFF,
+            57_344,
+            57_364,
+            57_454,
+            0xF700,
+            0xF704,
+            0xF747,
+            0x110000
+          ] do
+        assert {:continue, ^state} = Replace.handle_key({cp, 0}, state)
+      end
+    end
   end
 
   describe "Mode dispatcher integration" do

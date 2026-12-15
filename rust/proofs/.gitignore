@@ -10,3 +10,7 @@ aeneas/lean/MingaProofs/Wire/*_Template.lean
 aeneas/lean/MingaModelProofs/Model/Types.lean
 aeneas/lean/MingaModelProofs/Model/Funs.lean
 aeneas/lean/MingaModelProofs/Model/*_Template.lean
+# The same for minga-parser-core. FunsExternal.lean beside them is hand-written and committed.
+aeneas/lean/MingaParserProofs/Parser/Types.lean
+aeneas/lean/MingaParserProofs/Parser/Funs.lean
+aeneas/lean/MingaParserProofs/Parser/*_Template.lean

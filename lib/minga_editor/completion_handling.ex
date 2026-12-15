@@ -1256,7 +1256,7 @@ defmodule MingaEditor.CompletionHandling do
         |> Completion.filter(prefix)
 
       state = ModalWorkflow.put_completion_trigger(state, trigger)
-      ModalWorkflow.update_completion(state, fn _ -> completion end)
+      ModalWorkflow.put_completion(state, completion)
     end
   end
 

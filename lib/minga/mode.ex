@@ -92,6 +92,14 @@ defmodule Minga.Mode do
   @typedoc "A key event: `{codepoint, modifiers}`."
   @type key :: {non_neg_integer(), non_neg_integer()}
 
+  @doc """
+  True when `codepoint` is a printable Unicode scalar value (excluding ASCII/C1 controls, UTF-16 surrogates, Kitty functional PUA keys, and macOS NSEvent keys).
+  """
+  defguard is_printable_codepoint(codepoint)
+           when is_integer(codepoint) and codepoint >= 32 and codepoint <= 0x10FFFF and
+                  codepoint not in 127..159 and codepoint not in 0xD800..0xDFFF and
+                  codepoint not in 57_344..57_454 and codepoint not in 0xF700..0xF747
+
   # ── Behaviour ────────────────────────────────────────────────────────────────
 
   @doc """

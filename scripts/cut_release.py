@@ -39,9 +39,7 @@ def ci_run_has_release_coverage(repo, run):
 
 
 def latest_ci_run_for_sha(repo, sha):
-    runs = coverage.api(f"repos/{repo}/actions/workflows/{CI_WORKFLOW}/runs?branch=main&head_sha={sha}&per_page=20").get("workflow_runs", [])
-    matching = [run for run in runs if coverage.run_for_source(run, repo, sha)]
-    return max(matching, key=lambda run: run["id"], default=None)
+    return coverage.latest_substantive_run(repo, sha)
 
 
 def latest_workflow_run_id(repo, workflow_file):

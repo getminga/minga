@@ -741,6 +741,11 @@ defmodule MingaEditor.Shell.Traditional.State do
 
   defp put_modal(state, modal), do: %{state | modal: modal, act_menu: nil}
 
+  @doc "Installs or replaces the active completion value."
+  @spec put_modal_completion(t(), Minga.Editing.Completion.t()) :: t()
+  def put_modal_completion(%__MODULE__{} = state, %Minga.Editing.Completion{} = completion),
+    do: %{state | modal: ModalOverlay.put_completion(state.modal, completion)}
+
   @doc "Updates the active completion value."
   @spec update_modal_completion(t(), (Minga.Editing.Completion.t() ->
                                         Minga.Editing.Completion.t())) ::

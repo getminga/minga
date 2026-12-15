@@ -1,4 +1,4 @@
-//! Popups near the text: notifications, hover, signature help, floating popups, completion and the act menu. Not drawn yet: each shows its fallback while the BEAM says it is open, and its keys still go to the BEAM.
+//! Popups near the text: notifications, hover, signature help, floating popups and completion. Not drawn yet: each shows its fallback while the BEAM says it is open, and its keys still go to the BEAM.
 //!
 //! Hover, signature help and floating popups have the decoding gap `which_key` describes: `minga-wire` reads only their visibility byte, so a frame that shows one is rejected until their hand decoders land.
 
@@ -8,13 +8,12 @@ use super::fallback::Placeholder;
 use super::{IntentSink, Presented, Surface, SurfaceKind};
 
 /// The surfaces this module owns.
-pub const KINDS: [SurfaceKind; 6] = [
+pub const KINDS: [SurfaceKind; 5] = [
     SurfaceKind::Notifications,
     SurfaceKind::Hover,
     SurfaceKind::SignatureHelp,
     SurfaceKind::FloatPopup,
     SurfaceKind::Completion,
-    SurfaceKind::ActMenu,
 ];
 
 pub struct Popup {

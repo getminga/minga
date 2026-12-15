@@ -234,6 +234,12 @@ check_expected() {
     return 0
   fi
   jobs="$(parallel_jobs)"
+  local per_job_workers=1
+  if [[ -z "${TLC_JOBS:-}" && "$WORKERS" == "auto" && "$jobs" -ge 4 ]]; then
+    # Run 2 configs x 2 workers on a 4-core host so long-tail finding/bug checks finish in half the time without oversubscribing CPUs.
+    jobs=2
+    per_job_workers=2
+  fi
   if [[ ${#configs[@]} -le 1 || "$jobs" -le 1 ]]; then
     for cfg in "${configs[@]}"; do
       check_one_expected "$protocol" "$folder" "$dir" "$module" "$cfg" "$WORKERS" || failed=1
@@ -246,7 +252,7 @@ check_expected() {
     (
       for ((i = w; i < ${#configs[@]}; i += jobs)); do
         rc=0
-        check_one_expected "$protocol" "$folder" "$dir" "$module" "${configs[$i]}" 1 >"$tmp/$i.out" 2>&1 || rc=$?
+        check_one_expected "$protocol" "$folder" "$dir" "$module" "${configs[$i]}" "$per_job_workers" >"$tmp/$i.out" 2>&1 || rc=$?
         printf '%s\n' "$rc" >"$tmp/$i.rc"
       done
     ) &

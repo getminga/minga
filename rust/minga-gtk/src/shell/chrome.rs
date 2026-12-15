@@ -12,7 +12,7 @@ use minga_model::{Committed, Frame};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
-    GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
+    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
     GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
     GuiWhichKeyPanel, GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect,
 };
@@ -91,6 +91,7 @@ pub struct Chrome {
     task_review: Option<Rc<GuiTaskReview>>,
     agent_pane_target: Option<GuiAgentChatPaneTarget>,
     split_separators: Option<Rc<GuiSplitSeparators>>,
+    act_menu: Option<Rc<GuiActMenu>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -201,6 +202,10 @@ impl Chrome {
         self.split_separators.as_deref()
     }
 
+    pub fn act_menu(&self) -> Option<&GuiActMenu> {
+        self.act_menu.as_deref()
+    }
+
     /// Returns `(window_id, displayed_token)` when the subagent peek composer owns keyboard focus (`surface == 2`, `focused && editing`).
     pub fn active_subagent_peek_insert_target(&self) -> Option<(u16, &[u8])> {
         if !self.focus.as_ref().is_some_and(|f| f.surface == 2) {
@@ -226,6 +231,18 @@ impl Chrome {
                 CommitOwner::Document {
                     window_id,
                     presentation_id,
+                }
+            }
+            Some(focus) if focus.surface == 16 => {
+                if let Some(menu) = self.act_menu.as_deref()
+                    && menu.visible != 0
+                    && menu.bound_keys != 0
+                {
+                    CommitOwner::ActMenuBound {
+                        offer_id: menu.offer_id,
+                    }
+                } else {
+                    CommitOwner::Other
                 }
             }
             Some(_) => {
@@ -358,6 +375,11 @@ impl Chrome {
                     let open = drawer.visible != 0;
                     chrome.open.insert(SurfaceKind::TasksDrawer, open);
                     chrome.tasks_drawer = open.then(|| Rc::new(drawer.clone()));
+                }
+                Command::GuiActMenu(menu) => {
+                    let open = menu.visible != 0;
+                    chrome.open.insert(SurfaceKind::ActMenu, open);
+                    chrome.act_menu = open.then(|| Rc::new(menu.clone()));
                 }
                 Command::GuiSurfaceLayout(layout) => {
                     chrome.surface_layout = Some(Rc::new(layout.clone()));

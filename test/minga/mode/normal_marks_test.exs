@@ -109,5 +109,13 @@ defmodule Minga.Mode.NormalMarksTest do
       assert {:continue, %ModeState{pending: nil}} =
                Normal.handle_key({27, 0}, pending_mark_jump_exact())
     end
+
+    test "cancelling any pending mark clears accumulated count" do
+      for pending <- [{:mark, :set}, {:mark, :jump_line}, {:mark, :jump_exact}],
+          key <- [{27, 0}, {?1, 0}, {?A, 0}] do
+        state = %{fresh_state() | pending: pending, count: 5}
+        assert {:continue, %ModeState{pending: nil, count: nil}} = Normal.handle_key(key, state)
+      end
+    end
   end
 end

@@ -195,6 +195,14 @@ defmodule Minga.Mode.CommandTest do
       assert new_state.input == "wr"
       assert new_state.candidate_index == 0
     end
+
+    test "C1 controls, surrogates, Kitty functional PUA, NSEvent, and out-of-range codepoints are ignored" do
+      state = fresh_state("w")
+
+      for cp <- [128, 159, 0xD800, 0xDFFF, 57_344, 57_364, 57_454, 0xF704, 0xF747, 0x110000] do
+        assert {:continue, ^state} = Command.handle_key({cp, 0}, state)
+      end
+    end
   end
 
   describe "command cursor editing" do

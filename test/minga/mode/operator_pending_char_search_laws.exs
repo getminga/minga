@@ -58,7 +58,9 @@ defmodule Minga.Mode.OperatorPendingCharSearchLaws do
           by_cases h : n ≤ 126
           · exact h
           · simp [low, h] at requires
-        have notDEL : n ≠ 127 := by omega
+        have leMax : n ≤ 0x10ffff := by omega
+        have notC1 : ¬ 127 ≤ n := by omega
+        have notSurrogate : ¬ 0xd800 ≤ n := by omega
         have notKitty : ¬ 57344 ≤ n := by omega
         have notNSEvent : ¬ 63232 ≤ n := by omega
         have valid : 0 ≤ n ∧ n ≤ 0x10ffff ∧ (n < 0xd800 ∨ 0xdfff < n) := by omega
@@ -66,9 +68,10 @@ defmodule Minga.Mode.OperatorPendingCharSearchLaws do
           simp [Lynx.Term.Bitstring.utf8Segment, valid]
         unfold «printable_target:ensures/1» Elixir.Minga.Mode.OperatorPending.«handle_key/2»
         set_option maxRecDepth 4096 in
-          simp [low, notDEL, notKitty, notNSEvent, encoded, Lynx.Except.andAlso,
-            Lynx.Term.getMapKeys, Lynx.Except.guard, Erlang.erlang.«is_integer/1»,
-            Erlang.erlang.«not/1», Lynx.Term.true, Lynx.Term.false]
+          simp [low, leMax, notC1, notSurrogate, notKitty, notNSEvent, encoded,
+            Lynx.Except.andAlso, Lynx.Term.getMapKeys, Lynx.Except.guard,
+            Erlang.erlang.«is_integer/1», Erlang.erlang.«not/1»,
+            Lynx.Term.true, Lynx.Term.false]
           rfl
       """
     )

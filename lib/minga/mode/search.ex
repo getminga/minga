@@ -24,6 +24,8 @@ defmodule Minga.Mode.Search do
   alias Minga.Mode
   alias Minga.Mode.SearchState
 
+  require Minga.Mode
+
   # Special codepoints
   @escape 27
   @enter 13
@@ -87,18 +89,8 @@ defmodule Minga.Mode.Search do
 
   # Printable Unicode characters → append to input, trigger incremental search
   def handle_key({codepoint, 0}, %SearchState{input: input} = state)
-      when codepoint >= 32 and codepoint <= 0x10FFFF do
-    char =
-      try do
-        <<codepoint::utf8>>
-      rescue
-        ArgumentError -> nil
-      end
-
-    case char do
-      nil -> {:continue, state}
-      c -> {:execute, :incremental_search, %{state | input: input <> c}}
-    end
+      when Mode.is_printable_codepoint(codepoint) do
+    {:execute, :incremental_search, %{state | input: input <> <<codepoint::utf8>>}}
   end
 
   # Ignore all other keys

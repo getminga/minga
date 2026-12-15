@@ -9,13 +9,13 @@ use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::enums::{FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind};
 use minga_wire::generated::messages::{
-    GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter,
-    GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow, GuiSubagentPeek, GuiSurfaceLayout,
-    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
-    GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
-    GuiWindowRowsDeltaHeader, GutterEntry, PaneFileIcon, PaneFileIdentity, PaneReviewSource, Rect,
-    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
-    WhichKeyPanelEntry,
+    ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
+    GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterResident, GuiGutterWindow,
+    GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
+    GuiWindowContentAccessibility, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
+    GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader, GutterEntry, PaneFileIcon,
+    PaneFileIdentity, PaneReviewSource, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField,
+    TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
@@ -1292,4 +1292,80 @@ fn agent_pane_target_and_split_separators_stage_and_clear() {
         .unwrap()
         .chrome;
     assert_eq!(chrome.split_separators(), None);
+}
+
+#[test]
+fn act_menu_is_stored_retained_hidden_and_cleared_on_keyframe() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let menu = GuiActMenu {
+        visible: 1,
+        offer_id: 42,
+        role: 1,
+        bound_keys: 1,
+        anchor_row: 3,
+        anchor_column: 5,
+        selected: 1,
+        title: b"Minga's change".to_vec(),
+        query: Vec::new(),
+        lead: vec![ActMenuRow {
+            id: 1,
+            key: b"y".to_vec(),
+            label: b"Keep".to_vec(),
+            hint: b"SPC a y".to_vec(),
+            detail: b"Accept 4 lines".to_vec(),
+            section: b"This change".to_vec(),
+            destructive: 0,
+        }],
+        rows: Vec::new(),
+    };
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), Command::GuiActMenu(menu.clone())],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::ActMenu));
+    assert_eq!(chrome.act_menu(), Some(&menu));
+
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(chrome.is_open(SurfaceKind::ActMenu));
+    assert_eq!(chrome.act_menu(), Some(&menu));
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            3,
+            vec![Command::GuiActMenu(GuiActMenu {
+                visible: 0,
+                ..GuiActMenu::default()
+            })],
+        ),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::ActMenu));
+    assert_eq!(chrome.act_menu(), None);
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(4, vec![Command::GuiActMenu(menu.clone())]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::ActMenu));
+    assert_eq!(chrome.act_menu(), Some(&menu));
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(5, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::ActMenu));
+    assert_eq!(chrome.act_menu(), None);
 }

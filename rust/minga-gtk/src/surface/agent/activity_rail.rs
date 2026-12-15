@@ -373,7 +373,7 @@ fn classify_category(name: &str, sentence: &str) -> ToolCategory {
             ToolCategory::Edit(1)
         }
         "grep" | "find" => ToolCategory::Search(1),
-        "tool_group" => {
+        "minga_tool_group" | "tool_group" => {
             let count = leading_count(sentence).unwrap_or(1);
             if sentence.starts_with("Searched") || sentence.starts_with("Searching") {
                 ToolCategory::Search(count)
@@ -866,14 +866,15 @@ mod tests {
         let entries = vec![
             tool(1, b"read_file", "Read lib/a.ex", 6, 100),
             tool(2, b"tool_group", "Searched 3 patterns", 6, 200),
-            tool(3, b"edit_file", "Edited lib/a.ex", 6, 150),
-            tool(4, b"shell", "Ran mix test", 6, 550),
+            tool(3, b"minga_tool_group", "Read 2 files", 6, 100),
+            tool(4, b"edit_file", "Edited lib/a.ex", 6, 150),
+            tool(5, b"shell", "Ran mix test", 6, 450),
         ];
         let analysis = RailAnalysis::inspect(&entries, false, true);
         let summary = analysis.summary(&entries);
         assert_eq!(
             summary.title,
-            "Read 1 file, edited 1 file, searched 3 times, ran 1 command"
+            "Read 3 files, edited 1 file, searched 3 times, ran 1 command"
         );
         assert_eq!(summary.trailing, "1.0 s");
         assert_eq!(summary.state, SpineState::Done);

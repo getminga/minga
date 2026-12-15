@@ -503,6 +503,7 @@ defmodule MingaAgent.Session.Continuation do
              | :duplicate_outcome
              | :invalid_attachment
              | :invalid_message
+             | :invalid_continuation_boundaries
              | :unresolved_tool_checkpoint
              | :invalid_checkpoint_progression}
   def complete(%__MODULE__{active_request: nil}, %Outcome{}, _transcript_id),
@@ -517,7 +518,8 @@ defmodule MingaAgent.Session.Continuation do
     if matching_outcome?(request, outcome) do
       revision = continuation.revision + 1
 
-      with :ok <- validate_messages(outcome.messages),
+      with :ok <- validate_boundary_transcript_id(continuation.boundaries, transcript_id),
+           :ok <- validate_messages(outcome.messages),
            :ok <- validate_initial_request_prefix(outcome.messages, request.messages),
            :ok <-
              validate_outcome_checkpoint(
@@ -737,9 +739,17 @@ defmodule MingaAgent.Session.Continuation do
 
   @doc "Installs provider-produced compacted messages as a new Session-owned boundary."
   @spec replace_messages(t(), [Message.t()]) ::
-          {:ok, t()} | {:error, :request_active | :invalid_attachment | :invalid_message}
+          {:ok, t()}
+          | {:error,
+             :request_active
+             | :effect_reconciliation_required
+             | :invalid_attachment
+             | :invalid_message}
   def replace_messages(%__MODULE__{active_request: %Request{}}, _messages),
     do: {:error, :request_active}
+
+  def replace_messages(%__MODULE__{tool_checkpoint: %{}}, _messages),
+    do: {:error, :effect_reconciliation_required}
 
   def replace_messages(%__MODULE__{} = continuation, messages) when is_list(messages) do
     with :ok <- validate_messages(messages) do
@@ -761,7 +771,14 @@ defmodule MingaAgent.Session.Continuation do
             []
         end
 
-      updated = %{continuation | messages: messages, revision: revision, boundaries: boundaries}
+      updated = %{
+        continuation
+        | messages: messages,
+          revision: revision,
+          dispatch: nil,
+          boundaries: boundaries
+      }
+
       {:ok, prune_prefixes(updated)}
     end
   end
@@ -1477,9 +1494,10 @@ defmodule MingaAgent.Session.Continuation do
     reconciliation = Enum.reverse(reversed_reconciliation)
     revision = continuation.revision + 1
     inputs = frozen_inputs(checkpoint)
+    boundary_transcript_id = monotonic_transcript_id(continuation.boundaries, transcript_id)
 
     boundary = %{
-      transcript_id: transcript_id,
+      transcript_id: boundary_transcript_id,
       message_count: length(checkpoint.messages) + length(result_messages) + length(inputs),
       revision: revision,
       epoch_id: Map.get(checkpoint, :epoch_id, :unknown)
@@ -1552,6 +1570,26 @@ defmodule MingaAgent.Session.Continuation do
   @spec matching_boundary([boundary()], pos_integer()) :: boundary() | nil
   defp matching_boundary(boundaries, transcript_id) do
     Enum.find(boundaries, &(&1.transcript_id == transcript_id))
+  end
+
+  @spec validate_boundary_transcript_id([boundary()], pos_integer()) ::
+          :ok | {:error, :invalid_continuation_boundaries}
+  defp validate_boundary_transcript_id(boundaries, transcript_id) do
+    case List.last(boundaries) do
+      %{transcript_id: previous} when transcript_id < previous ->
+        {:error, :invalid_continuation_boundaries}
+
+      _other ->
+        :ok
+    end
+  end
+
+  @spec monotonic_transcript_id([boundary()], pos_integer()) :: pos_integer()
+  defp monotonic_transcript_id(boundaries, transcript_id) do
+    case List.last(boundaries) do
+      %{transcript_id: previous} -> max(transcript_id, previous)
+      nil -> transcript_id
+    end
   end
 
   @spec validate_boundaries([boundary()], non_neg_integer(), non_neg_integer()) ::
