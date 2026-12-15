@@ -5247,7 +5247,18 @@ defmodule MingaAgent.Session do
       {:reply, {:error, "A compaction or branch summary is running. Move when it finishes."},
        state}
 
+  defp navigate_branch(%{admission: %{}} = state, _target, _opts),
+    do: {:reply, {:error, :request_active}, state}
+
   defp navigate_branch(state, target, opts) do
+    if TurnExecution.active?(state.turn_execution),
+      do: {:reply, {:error, :request_active}, state},
+      else: execute_branch_navigation(state, target, opts)
+  end
+
+  @spec execute_branch_navigation(state(), branch_target(), [branch_option()]) ::
+          {:reply, term(), state()}
+  defp execute_branch_navigation(state, target, opts) do
     hooks = branch_switch_hooks(state)
 
     case abandoned_messages(state, target) do
@@ -5601,6 +5612,7 @@ defmodule MingaAgent.Session do
           | transcript: Transcript.advance_next_id(transcript, continuation.next_boundary_id),
             continuation: continuation,
             stopped_request_id: nil,
+            turn_execution: TurnExecution.clear_stopped(state.turn_execution),
             checklist: checklist,
             checklist_archive: archive
         }
@@ -5625,7 +5637,7 @@ defmodule MingaAgent.Session do
          :ok <- maybe_fork_external_provider(state),
          {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
-      committed = notify_continue_target_cleared(state, committed)
+      committed = announce_maintenance_transition(state, committed)
 
       {:reply, {:ok, "Branched at turn #{turn_index}. Branch saved as '#{branch_name}'."},
        publish_checklist(committed)}
@@ -5691,7 +5703,8 @@ defmodule MingaAgent.Session do
       | transcript: transcript,
         checklist: checklist,
         checklist_archive: archive,
-        stopped_request_id: nil
+        stopped_request_id: nil,
+        turn_execution: TurnExecution.clear_stopped(state.turn_execution)
     }
 
     case Continuation.switch_branch(state.continuation, branch_name) do
@@ -5728,7 +5741,7 @@ defmodule MingaAgent.Session do
     with :ok <- validate_branch_model(candidate),
          {:ok, candidate} <- decorate.(candidate),
          {:ok, committed} <- commit_conversation_transition(state, candidate) do
-      {:reply, :ok, state |> notify_continue_target_cleared(committed) |> publish_checklist()}
+      {:reply, :ok, state |> announce_maintenance_transition(committed) |> publish_checklist()}
     else
       {:error, reason, failed} ->
         {:reply, {:error, {:conversation_persistence_failed, reason}}, failed}
@@ -7745,7 +7758,7 @@ defmodule MingaAgent.Session do
     state
     |> announce_display_status_change(previous, next)
     |> broadcast({:stop_target_changed, next_target})
-    |> announce_continue_target(projected)
+    |> announce_continue_target_change(state, projected)
   end
 
   @spec retire_edit_cursors(state()) :: state()
@@ -7755,17 +7768,43 @@ defmodule MingaAgent.Session do
     %{state | cursor_turn: nil}
   end
 
-  @spec notify_continue_target_cleared(state(), state()) :: state()
-  defp notify_continue_target_cleared(previous, next) do
-    announce_continue_target(previous, next)
+  @spec announce_maintenance_transition(state(), state()) :: state()
+  defp announce_maintenance_transition(previous, next) do
     next
+    |> announce_continue_target_change(previous, next)
+    |> broadcast_maintenance_display_status(previous)
+    |> broadcast_maintenance_status(previous)
   end
 
-  @spec announce_continue_target(state(), state()) :: state()
-  defp announce_continue_target(state, projected) do
-    case {continue_target(state), continue_target(projected)} do
-      {target, target} -> state
-      {_previous, next} -> broadcast(state, {:continue_target_changed, next})
+  @spec announce_continue_target_change(state(), state(), state()) :: state()
+  defp announce_continue_target_change(broadcast_state, previous, next) do
+    case {continue_target(previous), continue_target(next)} do
+      {target, target} ->
+        broadcast_state
+
+      {_previous, next_target} ->
+        broadcast(broadcast_state, {:continue_target_changed, next_target})
+    end
+  end
+
+  @spec broadcast_maintenance_display_status(state(), state()) :: state()
+  defp broadcast_maintenance_display_status(state, previous) do
+    announce_display_status_change(
+      state,
+      TurnExecution.display_status(previous.turn_execution),
+      TurnExecution.display_status(state.turn_execution)
+    )
+  end
+
+  @spec broadcast_maintenance_status(state(), state()) :: state()
+  defp broadcast_maintenance_status(state, previous) do
+    prev_status = TurnExecution.status(previous.turn_execution)
+    next_status = TurnExecution.status(state.turn_execution)
+
+    if prev_status != next_status and TurnExecution.mode(state.turn_execution) == :exec do
+      broadcast(state, {:status_changed, next_status})
+    else
+      state
     end
   end
 
@@ -17002,17 +17041,19 @@ defmodule MingaAgent.Session do
              persist_completed_boundary(%{
                state
                | continuation: compacted,
-                 stopped_request_id: nil
+                 stopped_request_id: nil,
+                 turn_execution: TurnExecution.clear_stopped(state.turn_execution)
              }) do
         {state
-         |> notify_continue_target_cleared(persisted)
+         |> announce_maintenance_transition(persisted)
          |> broadcast_context_usage(messages), outcome}
       else
         {persisted, {:error, _reason}} ->
           {%{
              persisted
              | continuation: continuation,
-               stopped_request_id: state.stopped_request_id
+               stopped_request_id: state.stopped_request_id,
+               turn_execution: state.turn_execution
            }, {:error, "The compacted conversation could not be saved, so it was not installed."}}
 
         {:error, reason} ->

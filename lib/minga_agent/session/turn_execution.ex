@@ -1233,6 +1233,13 @@ defmodule MingaAgent.Session.TurnExecution do
 
   def recover(%__MODULE__{}), do: :unchanged
 
+  @doc "Resets a stopped turn back to `:idle` after history maintenance."
+  @spec clear_stopped(t()) :: t()
+  def clear_stopped(%__MODULE__{phase: :stopped} = execution),
+    do: %{execution | phase: :idle}
+
+  def clear_stopped(%__MODULE__{} = execution), do: execution
+
   @doc "Returns true when completion can begin after retiring orphaned interactions."
   @spec can_begin_completion_retiring_interactions?(t()) :: boolean()
   def can_begin_completion_retiring_interactions?(%__MODULE__{

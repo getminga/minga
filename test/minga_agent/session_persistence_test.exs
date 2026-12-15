@@ -3586,11 +3586,20 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     target1 = {session_id, stop_req1.request_id}
     assert Call.state(session).stopped_request_id == stop_req1.request_id
+    assert Session.status(session) == :stopped
+    assert Session.metadata(session).status == :stopped
+    assert Session.editor_snapshot(session).display_status == :stopped
     assert Session.editor_snapshot(session).continue_target == target1
 
     assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
     assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert_receive {:agent_event, ^session, {:display_status_changed, :idle}}
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
     assert Call.state(session).stopped_request_id == nil
+    assert Session.status(session) == :idle
+    assert Session.metadata(session).status == :idle
+    assert Session.editor_snapshot(session).status == :idle
+    assert Session.editor_snapshot(session).display_status == :idle
     assert Session.editor_snapshot(session).continue_target == nil
     assert {:error, :turn_not_stopped} = Session.continue(session)
     assert {:error, :stale_turn} = Session.continue_stopped(session, target1)
@@ -3604,11 +3613,20 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     target2 = {session_id, stop_req2.request_id}
     assert Call.state(session).stopped_request_id == stop_req2.request_id
+    assert Session.status(session) == :stopped
+    assert Session.metadata(session).status == :stopped
+    assert Session.editor_snapshot(session).display_status == :stopped
     assert Session.editor_snapshot(session).continue_target == target2
 
     assert :ok = Session.switch_branch(session, 0)
     assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert_receive {:agent_event, ^session, {:display_status_changed, :idle}}
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
     assert Call.state(session).stopped_request_id == nil
+    assert Session.status(session) == :idle
+    assert Session.metadata(session).status == :idle
+    assert Session.editor_snapshot(session).status == :idle
+    assert Session.editor_snapshot(session).display_status == :idle
     assert Session.editor_snapshot(session).continue_target == nil
     assert {:error, :turn_not_stopped} = Session.continue(session)
     assert {:error, :stale_turn} = Session.continue_stopped(session, target2)
@@ -3622,11 +3640,20 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     target3 = {session_id, stop_req3.request_id}
     assert Call.state(session).stopped_request_id == stop_req3.request_id
+    assert Session.status(session) == :stopped
+    assert Session.metadata(session).status == :stopped
+    assert Session.editor_snapshot(session).display_status == :stopped
     assert Session.editor_snapshot(session).continue_target == target3
 
     assert {:ok, "test summary"} = Session.compact(session)
     assert_receive {:agent_event, ^session, {:continue_target_changed, nil}}
+    assert_receive {:agent_event, ^session, {:display_status_changed, :idle}}
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
     assert Call.state(session).stopped_request_id == nil
+    assert Session.status(session) == :idle
+    assert Session.metadata(session).status == :idle
+    assert Session.editor_snapshot(session).status == :idle
+    assert Session.editor_snapshot(session).display_status == :idle
     assert Session.editor_snapshot(session).continue_target == nil
     assert {:error, :turn_not_stopped} = Session.continue(session)
     assert {:error, :stale_turn} = Session.continue_stopped(session, target3)
