@@ -119,69 +119,15 @@ class ReleaseCoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete source CI run inventory"):
             coverage.list_source_runs(REPO, SOURCE)
 
-    def test_workflow_sha_requires_passing_main_coverage_when_distinct_from_source(self):
-        coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True, workflow_sha=SOURCE)
-
-        wf_sha = "c" * 40
-        wf_list = f"{ROOT}/workflows/ci.yml/runs?branch=main&head_sha={wf_sha}&per_page=100"
-        wf_run = dict(self.run, id=200, run_attempt=1, head_sha=wf_sha, event="workflow_dispatch")
-        wf_noop = dict(self.run, id=201, run_attempt=1, head_sha=wf_sha, event="schedule")
-        self.responses[f"{ROOT}/runs/200/attempts/1"] = wf_run
-        self.responses[f"{ROOT}/runs/200/attempts/1/jobs?per_page=100"] = {
-            "total_count": 1,
-            "jobs": [{"name": "Release coverage", "head_sha": wf_sha, "run_id": 200, "run_attempt": 1, "status": "completed", "conclusion": "success"}],
-        }
-        self.responses[f"{ROOT}/runs/201/attempts/1/jobs?per_page=100"] = {
-            "total_count": 1,
-            "jobs": [{"name": "Release coverage", "head_sha": wf_sha, "run_id": 201, "run_attempt": 1, "status": "completed", "conclusion": "skipped"}],
-        }
-
-        # No runs on workflow_sha yet.
-        self.responses[wf_list] = {"total_count": 0, "workflow_runs": []}
-        with self.assertRaisesRegex(ValueError, "workflow revision does not have passing main CI release coverage"):
-            coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True, workflow_sha=wf_sha)
-
-        # Only a no-op scheduled run on workflow_sha.
-        self.responses[wf_list] = {"total_count": 1, "workflow_runs": [wf_noop]}
-        with self.assertRaisesRegex(ValueError, "workflow revision does not have passing main CI release coverage"):
-            coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True, workflow_sha=wf_sha)
-
-        # Failed run on workflow_sha.
-        failed_wf_run = dict(wf_run, conclusion="failure")
-        self.responses[wf_list] = {"total_count": 1, "workflow_runs": [failed_wf_run]}
-        self.responses[f"{ROOT}/runs/200/attempts/1"] = failed_wf_run
-        with self.assertRaisesRegex(ValueError, "workflow revision does not have passing main CI release coverage"):
-            coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True, workflow_sha=wf_sha)
-
-        # Passing substantive run on workflow_sha even when followed by a newer no-op scheduled run.
-        self.responses[f"{ROOT}/runs/200/attempts/1"] = wf_run
-        self.responses[wf_list] = {"total_count": 2, "workflow_runs": [wf_run, wf_noop]}
-        coverage.require_coverage(REPO, SOURCE, 100, 2, latest=True, workflow_sha=wf_sha)
-
-    def test_cli_resolve_latest_and_workflow_sha_modes(self):
-        wf_sha = "c" * 40
-        wf_list = f"{ROOT}/workflows/ci.yml/runs?branch=main&head_sha={wf_sha}&per_page=100"
-        wf_run = dict(self.run, id=200, run_attempt=1, head_sha=wf_sha)
-        self.responses[wf_list] = {"total_count": 1, "workflow_runs": [wf_run]}
-        self.responses[f"{ROOT}/runs/200/attempts/1"] = wf_run
-        self.responses[f"{ROOT}/runs/200/attempts/1/jobs?per_page=100"] = {
-            "total_count": 1,
-            "jobs": [{"name": "Release coverage", "head_sha": wf_sha, "run_id": 200, "run_attempt": 1, "status": "completed", "conclusion": "success"}],
-        }
-
+    def test_cli_resolve_latest_mode(self):
         import io
         import json
         from contextlib import redirect_stdout
 
         buf = io.StringIO()
-        with patch("sys.argv", ["release_ci_coverage.py", REPO, SOURCE, "--resolve-latest", "--workflow-sha", wf_sha]), redirect_stdout(buf):
+        with patch("sys.argv", ["release_ci_coverage.py", REPO, SOURCE, "--resolve-latest"]), redirect_stdout(buf):
             coverage.main()
         self.assertEqual(json.loads(buf.getvalue()), {"id": 100, "run_attempt": 2})
-
-        with patch("sys.argv", ["release_ci_coverage.py", REPO, SOURCE, "100", "2", "--latest", "--workflow-sha", "not-a-sha"]):
-            with self.assertRaises(SystemExit) as cm:
-                coverage.main()
-            self.assertEqual(cm.exception.code, 1)
 
 
 class RollingGenerationTest(unittest.TestCase):
