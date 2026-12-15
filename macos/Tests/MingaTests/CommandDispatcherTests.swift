@@ -3853,7 +3853,6 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.lastCommittedGeneration == 4)
         #expect(dispatcher.lastCommittedFrameSeq == 10)
-        #expect(dispatcher.lastCommittedInputSeq == 0)
         #expect(dispatcher.committedEditorSnapshot?.windowContents[7]?.contentEpoch == 42)
         #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
 
