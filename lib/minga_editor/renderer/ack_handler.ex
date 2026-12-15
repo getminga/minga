@@ -25,10 +25,24 @@ defmodule MingaEditor.Renderer.AckHandler do
 
   def handle(
         %State{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
+        {:frame_rejected, generation, seq, last_applied, :resource_policy, :adapted_retry}
+      ) do
+    if matching_base?(lease, generation, seq, last_applied) do
+      RecoveryHandler.adapted(state, last_applied, :resource_policy)
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle(
+        %State{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
         {:frame_rejected, generation, seq, last_applied, reason, :adapted_retry}
       ) do
     if matching_base?(lease, generation, seq, last_applied) do
-      RecoveryHandler.adapted(state, last_applied, reason)
+      RecoveryHandler.status(
+        state,
+        {:frame_rejected, generation, seq, last_applied, reason, :adapted_retry}
+      )
     else
       {:noreply, state}
     end

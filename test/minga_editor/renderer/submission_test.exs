@@ -302,10 +302,21 @@ defmodule MingaEditor.Renderer.SubmissionTest do
     highlight: highlight,
     render: render
   } do
+    policy = MingaEditor.Frontend.ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+    editor = %{
+      editor
+      | frontend: %{
+          editor.frontend
+          | backend: :gui,
+            capabilities: %{editor.frontend.capabilities | resource_policy: policy}
+        }
+    }
+
     renderer = start_renderer()
     {generation, 0} = Server.acknowledgement_state(renderer)
     {render, first} = submit(render, editor)
-    # Establish the ack lease before testing asynchronous rejection/coalescing;
+    # Establish the ack lease before testing adaptation rejection;
     # cold module loading is not part of this fixture's timing contract.
     assert {:ok, %RenderReceipt{frame_seq: 1}} = Server.render_sync(renderer, first, 1)
     assert_received {:presented, 1, ^generation, false, ["keyword"]}
@@ -314,29 +325,45 @@ defmodule MingaEditor.Renderer.SubmissionTest do
              Call.state(renderer).frame_credit
 
     updated = put_highlight(editor, buffer, Highlight.put_names(highlight, ["function"]))
-    {render, change} = submit(render, updated)
-    Server.cast_snapshot(renderer, change, 2)
+
+    assert :ok =
+             Server.record_adaptation(
+               renderer,
+               generation,
+               1,
+               :frame_bytes,
+               1_000,
+               800,
+               Submission.full(Intent.from_editor_state(updated))
+             )
 
     Server.frame_status(
       renderer,
-      {:frame_rejected, generation, 1, 0, :unsupported, :terminal_frontend_failure}
+      {:frame_rejected, generation, 1, 0, :resource_policy, :adapted_retry}
+    )
+
+    assert_receive {:presented, 2, adapted_generation, true, ["function"]}
+
+    Server.frame_status(
+      renderer,
+      {:frame_rejected, adapted_generation, 2, 0, :resource_policy, :adapted_retry}
     )
 
     assert Server.terminal_failure(renderer)
 
-    {render, blocked} = submit(render, editor)
+    {render, blocked} = submit(render, updated)
     Server.cast_snapshot(renderer, blocked, 3)
     refute Server.rendering?(renderer)
     refute_receive {:presented, 3, _, _, _}, 0
 
-    intent = Intent.from_editor_state(editor, 1)
+    intent = Intent.from_editor_state(updated, 1)
 
     {_render, next} =
-      Render.prepare_submission(render, intent, editor.lsp.semantic_token_revisions)
+      Render.prepare_submission(render, intent, updated.lsp.semantic_token_revisions)
 
     Server.cast_snapshot(renderer, next, 4)
-    assert_receive {:presented, 4, ^generation, false, ["keyword"]}
-    Server.frame_status(renderer, {:frame_applied, generation, 4})
+    assert_receive {:presented, 4, ^adapted_generation, false, ["function"]}
+    Server.frame_status(renderer, {:frame_applied, adapted_generation, 4})
   end
 
   test "connection reset and recovery hydrate unchanged deltas", %{editor: editor, render: render} do

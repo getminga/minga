@@ -259,7 +259,11 @@ defmodule MingaEditor.Renderer.State do
   @spec schedule_frame(t(), FrameAttempt.t(), reference()) :: t()
   def schedule_frame(%__MODULE__{} = state, %FrameAttempt{} = attempt, token)
       when is_reference(token) do
-    %{state | frame_credit: {:scheduled, token, attempt, 0, nil}}
+    %{
+      state
+      | frame_credit: {:scheduled, token, attempt, 0, nil},
+        rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+    }
   end
 
   @spec coalesce_frame(t(), FrameAttempt.t()) ::
@@ -270,15 +274,24 @@ defmodule MingaEditor.Renderer.State do
         %__MODULE__{frame_credit: {:scheduled, token, current, retry_count, successor}} = state,
         %FrameAttempt{} = attempt
       ) do
-    {:coalesced, %{state | frame_credit: {:scheduled, token, current, retry_count, attempt}},
-     successor}
+    {:coalesced,
+     %{
+       state
+       | frame_credit: {:scheduled, token, current, retry_count, attempt},
+         rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+     }, successor}
   end
 
   def coalesce_frame(
         %__MODULE__{frame_credit: {:awaiting_ack, lease, successor}} = state,
         %FrameAttempt{} = attempt
       ) do
-    {:coalesced, %{state | frame_credit: {:awaiting_ack, lease, attempt}}, successor}
+    {:coalesced,
+     %{
+       state
+       | frame_credit: {:awaiting_ack, lease, attempt},
+         rejection_state: RejectionState.clear_adaptation(state.rejection_state)
+     }, successor}
   end
 
   @spec consume_render_token(t(), reference()) ::
@@ -339,18 +352,26 @@ defmodule MingaEditor.Renderer.State do
           Intent.t()
         ) :: {:ok, t()} | {:error, t()}
   def record_adaptation(
-        %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
+        %__MODULE__{
+          frame_credit:
+            {:awaiting_ack,
+             %AckLease{
+               generation: generation,
+               attempt: %FrameAttempt{seq: frame_seq, variant: :full} = attempt
+             }, nil},
+          rejection_state: %RejectionState{adaptation: nil}
+        } = state,
         generation,
         frame_seq,
         %{dimension: dimension, rejected_value: rejected_value, adapted_value: adapted_value} =
           descriptor,
         %Intent{} = adapted
       )
-      when lease.generation == generation and lease.attempt.seq == frame_seq and
+      when is_integer(generation) and generation > 0 and
              dimension in [:frame_bytes, :frame_commands, :window_rows] and
              is_integer(rejected_value) and is_integer(adapted_value) and
              rejected_value > 0 and adapted_value > 0 and rejected_value != adapted_value do
-    rejected = lease.attempt.intent
+    rejected = attempt.intent
     # An adapted retry renders the original attempt's transcript root, never a fresh update.
     adapted =
       adapted
@@ -370,9 +391,10 @@ defmodule MingaEditor.Renderer.State do
   def record_adaptation(%__MODULE__{} = state, _generation, _frame_seq, _descriptor, %Intent{}),
     do: {:error, state}
 
-  @spec terminal_failure(t(), non_neg_integer(), atom()) :: t()
+  @spec terminal_failure(t(), non_neg_integer(), atom()) ::
+          {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
   def terminal_failure(
-        %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
+        %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, successor}} = state,
         last_good_frame_seq,
         reason
       ) do
@@ -383,11 +405,27 @@ defmodule MingaEditor.Renderer.State do
         lease.attempt.seq,
         last_good_frame_seq,
         reason,
-        lease.attempt.intent
+        lease.attempt.intent,
+        lease.attempt.origin_intent
       )
 
-    %{state | frame_credit: :idle, rejection_state: rejection_state}
+    resolve_terminal_failure(state, rejection_state, successor)
   end
+
+  @spec resolve_terminal_failure(t(), RejectionState.t(), FrameAttempt.t() | nil) ::
+          {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
+  defp resolve_terminal_failure(state, rejection_state, %FrameAttempt{} = successor) do
+    if RejectionState.blocks?(rejection_state, successor.intent) do
+      {:idle, %{state | frame_credit: :idle, rejection_state: rejection_state}}
+    else
+      {:schedule,
+       %{state | frame_credit: :idle, rejection_state: RejectionState.clear(rejection_state)},
+       successor}
+    end
+  end
+
+  defp resolve_terminal_failure(state, rejection_state, nil),
+    do: {:idle, %{state | frame_credit: :idle, rejection_state: rejection_state}}
 
   @spec terminal_failure(t()) :: RejectionState.terminal() | nil
   def terminal_failure(%__MODULE__{} = state), do: state.rejection_state.terminal
@@ -395,7 +433,12 @@ defmodule MingaEditor.Renderer.State do
   @spec consume_adaptation(t(), AckLease.t()) :: {:ok, t(), Intent.t()} | :error
   def consume_adaptation(
         %__MODULE__{
-          frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor},
+          frame_credit:
+            {:awaiting_ack,
+             %AckLease{
+               generation: generation,
+               attempt: %FrameAttempt{seq: frame_seq, variant: :full} = attempt
+             }, nil},
           rejection_state: %{
             adaptation: %{
               generation: generation,
@@ -407,11 +450,14 @@ defmodule MingaEditor.Renderer.State do
             }
           }
         } = state,
-        %AckLease{generation: generation, attempt: %FrameAttempt{seq: frame_seq}}
+        %AckLease{
+          generation: generation,
+          attempt: %FrameAttempt{seq: frame_seq, variant: :full}
+        }
       )
-      when lease.generation == generation and lease.attempt.seq == frame_seq and
-             rejected_value != adapted_value and adapted != lease.attempt.intent do
-    rejected = lease.attempt.intent
+      when is_integer(generation) and generation > 0 and
+             rejected_value != adapted_value and adapted != attempt.intent do
+    rejected = attempt.intent
 
     if advertised_dimension?(rejected, dimension) do
       cleared = %{state | rejection_state: RejectionState.clear(state.rejection_state)}
@@ -524,7 +570,8 @@ defmodule MingaEditor.Renderer.State do
       | caches: Caches.reset_frontend_state(state.caches, recovery_generation),
         font_registry: FontRegistry.require_reregistration(state.font_registry),
         resident_windows: residents,
-        observed_buffers: ObservedBuffers.reset_review(state.observed_buffers)
+        observed_buffers: ObservedBuffers.reset_review(state.observed_buffers),
+        rejection_state: RejectionState.clear_adaptation(state.rejection_state)
     }
   end
 

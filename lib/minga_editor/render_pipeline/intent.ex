@@ -126,6 +126,11 @@ defmodule MingaEditor.RenderPipeline.Intent do
   def force_keyframe(%__MODULE__{} = intent),
     do: %{intent | frame: FrameIntent.force_keyframe(intent.frame)}
 
+  @doc "Returns the canonical semantic intent with recovery-only flags stripped."
+  @spec semantic_identity(t()) :: t()
+  def semantic_identity(%__MODULE__{} = intent),
+    do: %{intent | frame: FrameIntent.semantic_identity(intent.frame)}
+
   @doc "Routes the immutable intent to another frontend without changing editor viewport ownership."
   @spec for_frontend(t(), GenServer.server(), keyword()) :: t()
   def for_frontend(%__MODULE__{} = intent, manager, opts),

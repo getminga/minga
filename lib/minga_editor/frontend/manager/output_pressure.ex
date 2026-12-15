@@ -15,7 +15,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
             last_applied_frame_seq: 0
 
   @type control_key :: non_neg_integer() | {non_neg_integer(), non_neg_integer()}
-  @type timeout_disposition :: :continue | {:recover_frame, PendingFrame.t()} | :transport_failure
+  @type timeout_disposition :: :continue | {:recover_frame, PendingFrame.t()}
   @type recovery_context ::
           {generation :: pos_integer(), next_frame_seq :: pos_integer()}
 
@@ -176,20 +176,20 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
   def expired?(%__MODULE__{}, _now, _failure_ms), do: false
 
   @doc """
-  Classifies the shared unwritable interval against its two budgets.
+  Classifies the shared unwritable interval against the frame recovery budget.
 
-  A full pipe is back-pressure from a frontend that is busy, not a failure. Retained frames can be replaced, so a frame-only interval longer than `frame_recovery_ms` drops them and asks for a keyframe. Retained controls carry effects a later frame does not repeat (a title, a clipboard write, a file action), so they wait, with frames coalescing behind them, and only an interval longer than `unresponsive_ms` ends the transport.
+  A full pipe is back-pressure from a frontend that is busy, not a failure. Retained frames can be replaced, so a frame-only interval longer than `frame_recovery_ms` drops them and asks for a keyframe. Retained controls carry effects a later frame does not repeat (a title, a clipboard write, a file action), so they wait as pure back-pressure with frames coalescing behind them and never fail the transport.
   """
   @spec classify_timeout(t(), integer(), non_neg_integer(), non_neg_integer()) ::
           timeout_disposition()
   def classify_timeout(
-        %__MODULE__{controls: controls} = pressure,
-        now,
+        %__MODULE__{controls: controls},
+        _now,
         _frame_recovery_ms,
-        unresponsive_ms
+        _unresponsive_ms
       )
       when map_size(controls) > 0 do
-    if expired?(pressure, now, unresponsive_ms), do: :transport_failure, else: :continue
+    :continue
   end
 
   def classify_timeout(
@@ -232,19 +232,6 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
         unwritable_since: nil,
         retry_token: nil,
         minimum_ack_generation: max(pressure.minimum_ack_generation, failed.generation + 1)
-    }
-  end
-
-  @doc "Drops retained output and invalidates retry correlation after terminal transport failure."
-  @spec fail_transport(t()) :: t()
-  def fail_transport(%__MODULE__{} = pressure) do
-    %{
-      pressure
-      | current: nil,
-        replacement: nil,
-        controls: %{},
-        unwritable_since: nil,
-        retry_token: nil
     }
   end
 

@@ -42,6 +42,13 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
         end
       )
 
+    epoch =
+      receive do
+        {^capture, :batch, <<0x63, probe_epoch::32>>} -> probe_epoch
+      after
+        5_000 -> raise "Manager did not emit reset_probe on connected start"
+      end
+
     port = :sys.get_state(manager).port
     cols = Keyword.get(opts, :cols, 80)
     rows = Keyword.get(opts, :rows, 24)
@@ -50,7 +57,9 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
 
     send(
       manager,
-      {port, {:data, <<3, cols::16, rows::16, 1, 7, capabilities::binary, version::16>>}}
+      {port,
+       {:data,
+        <<3, cols::16, rows::16, 1, 7, capabilities::binary, version::16, 0::8, epoch::32>>}}
     )
 
     true = Manager.ready?(manager)

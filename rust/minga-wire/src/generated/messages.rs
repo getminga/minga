@@ -1427,6 +1427,12 @@ pub struct GuiFileTreePrefix {
     pub status: u8,
 }
 
+/// The `reset_probe` command.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResetProbe {
+    pub epoch: u32,
+}
+
 /// The `gui_picker` command (0x77). A section the frame did not send is `None`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiPicker {

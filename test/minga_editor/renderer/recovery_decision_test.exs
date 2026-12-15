@@ -28,18 +28,67 @@ defmodule MingaEditor.Renderer.RecoveryDecisionTest do
     end
   end
 
-  test "frontend base evidence is required; local timeout does not impersonate a rejection" do
+  test "frontend base evidence accepts bases in [last_acknowledged_seq, seq) and rejects out-of-range bases" do
     lease = lease(1, 20)
+
+    # Equal to rBase (19) and strictly above rBase (when rBase was reset to 0 or 15) are accepted
+    reset_lease = %{lease | output: %{caches: %Caches{last_acknowledged_frame_seq: 0}}}
+
+    for status <- [
+          {:frame_rejected, 1, 20, 19, :base_sequence_mismatch, :retryable_recovery},
+          {:window_ref_miss, 1, 20, 19, 1}
+        ] do
+      assert {:retry, _plan} = RecoveryDecision.decide(reset_lease, status, 21)
+    end
 
     for status <- [
           {:frame_rejected, 1, 20, 18, :base_sequence_mismatch, :retryable_recovery},
-          {:window_ref_miss, 1, 20, 18, 1}
+          {:frame_rejected, 1, 20, 20, :base_sequence_mismatch, :retryable_recovery},
+          {:window_ref_miss, 1, 20, 18, 1},
+          {:window_ref_miss, 1, 20, 20, 1}
         ] do
       assert RecoveryDecision.decide(lease, status, 21) == :stale
     end
 
     assert {:retry, %{generation: 2, seq: 21, force_keyframe?: true}} =
              RecoveryDecision.decide(lease, {:timeout, 1, 20}, 0)
+  end
+
+  test "window_ref_miss only targets same-generation replacement for deltas on base > 0" do
+    keyframe_base_lease = %{
+      lease(1, 20)
+      | output: %{caches: %Caches{last_acknowledged_frame_seq: 0}}
+    }
+
+    assert {:retry, %{generation: 2, seq: 21, force_keyframe?: true, invalidate_window: nil}} =
+             RecoveryDecision.decide(keyframe_base_lease, {:window_ref_miss, 1, 20, 0, 1}, 21)
+
+    forced_kf_lease = %{
+      lease(1, 20)
+      | attempt: %FrameAttempt{
+          intent: %{windows: %{1 => :present}, frame: %{force_keyframe?: true}},
+          seq: 20,
+          pushed_at: 0
+        }
+    }
+
+    assert {:retry, %{generation: 2, seq: 21, force_keyframe?: true, invalidate_window: nil}} =
+             RecoveryDecision.decide(forced_kf_lease, {:window_ref_miss, 1, 20, 19, 1}, 21)
+  end
+
+  test "adapted_retry source is stale when the awaiting attempt is already adapted" do
+    adapted_lease = %{
+      lease(1, 20)
+      | attempt: %FrameAttempt{
+          intent: %{windows: %{1 => :present}},
+          seq: 20,
+          pushed_at: 0,
+          variant: :adapted,
+          origin_intent: %{windows: %{1 => :original}}
+        }
+    }
+
+    assert RecoveryDecision.decide(adapted_lease, {:adapted_retry, 1, 20}, 21) == :stale
   end
 
   test "queued caller sequences and repeated retries reserve deterministic identities" do

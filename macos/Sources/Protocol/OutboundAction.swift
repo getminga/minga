@@ -100,7 +100,7 @@ nonisolated public enum TextPresentationState: UInt8, Equatable, Sendable {
 /// exhaustively chooses the wire encoding for every case.
 nonisolated public enum OutboundAction: Equatable, Sendable {
     /// `textInset` is the columns at the end of every editor pane's text area that the gutter margins cover (`GridFit.textInsetColumns`).
-    case ready(cols: UInt16, rows: UInt16, textInset: UInt8 = 0)
+    case ready(cols: UInt16, rows: UInt16, textInset: UInt8 = 0, connEpoch: UInt32? = nil)
     case keyPress(codepoint: UInt32, modifiers: UInt8, sequence: UInt32, composerOffer: UInt64 = 0)
     case resize(cols: UInt16, rows: UInt16, textInset: UInt8 = 0)
     /// Whether the app is in the foreground (active) or in the background. Sent once after `ready` and on every change.

@@ -5,7 +5,7 @@
 use crate::framing::Framing;
 
 /// The exact wire-contract version the frontend sends in `ready`. The BEAM admits only an exact match.
-pub const PROTOCOL_VERSION: u16 = 111;
+pub const PROTOCOL_VERSION: u16 = 112;
 
 /// `key_press`, frontend_to_beam.
 pub const KEY_PRESS: u8 = 0x01;
@@ -77,6 +77,8 @@ pub const PRESENTATION_OPERATION: u8 = 0x1C;
 pub const AGENT_DESKTOP_NOTIFICATION: u8 = 0x61;
 /// `protocol_error`, beam_to_frontend.
 pub const PROTOCOL_ERROR: u8 = 0x18;
+/// `reset_probe`, beam_to_frontend.
+pub const RESET_PROBE: u8 = 0x63;
 /// `set_font`, beam_to_frontend.
 pub const SET_FONT: u8 = 0x50;
 /// `set_font_fallback`, beam_to_frontend.
@@ -458,7 +460,7 @@ pub const GUI_ACTION_AGENT_OPEN_TRANSCRIPT_SOURCE: u8 = 0x81;
 pub const GUI_ACTION_PANE_ROW_FIT: u8 = 0x86;
 
 /// Every `beam_to_frontend` opcode, in numeric order. `minga-wire` consumes each one: `Command` has a variant for every entry.
-pub const BEAM_TO_FRONTEND: [u8; 74] = [
+pub const BEAM_TO_FRONTEND: [u8; 75] = [
     BEGIN_FRAME,
     COMMIT_FRAME,
     RENDERER_SHUTDOWN,
@@ -474,6 +476,7 @@ pub const BEAM_TO_FRONTEND: [u8; 74] = [
     SET_FONT_FALLBACK,
     REGISTER_FONT,
     AGENT_DESKTOP_NOTIFICATION,
+    RESET_PROBE,
     GUI_WHICH_KEY,
     GUI_COMPLETION,
     GUI_THEME,
@@ -611,6 +614,7 @@ pub fn beam_to_frontend_name(opcode: u8) -> Option<&'static str> {
         SET_FONT_FALLBACK => Some("set_font_fallback"),
         REGISTER_FONT => Some("register_font"),
         AGENT_DESKTOP_NOTIFICATION => Some("agent_desktop_notification"),
+        RESET_PROBE => Some("reset_probe"),
         GUI_WHICH_KEY => Some("gui_which_key"),
         GUI_COMPLETION => Some("gui_completion"),
         GUI_THEME => Some("gui_theme"),
@@ -692,6 +696,7 @@ pub fn framing_of(opcode: u8) -> Option<Framing> {
         SET_FONT_FALLBACK => Some(Framing::Custom),
         REGISTER_FONT => Some(Framing::Custom),
         AGENT_DESKTOP_NOTIFICATION => Some(Framing::Fixed(18)),
+        RESET_PROBE => Some(Framing::Fixed(5)),
         GUI_WHICH_KEY => Some(Framing::Custom),
         GUI_COMPLETION => Some(Framing::Custom),
         GUI_THEME => Some(Framing::Custom),

@@ -3347,13 +3347,13 @@ struct CommandDispatcherStagingTests {
             observationCount.withLock { $0 += 1 }
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 2))
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.setCursorShape(.beam))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(observationCount.withLock { $0 } == 0)
         #expect(resetCount == 1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 3))
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
         dispatcher.dispatch(.guiWindowContent(data: try windowContent(windowId: 8)))
         dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
         #expect(observationCount.withLock { $0 } == 1)
@@ -4516,8 +4516,104 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(dispatcher.publicationCount == 0)
+        #expect(gui.resyncState.pending == true)
+        #expect(results == [.rejected(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, reason: .missingWindowReference(windowId: 99))])
+    }
+
+    @Test("delta missing window geometry or reference emits targeted window_ref_miss without resync")
+    @MainActor func deltaMissingWindowReferenceEmitsTargetedMiss() throws {
+        let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent(windowId: 1)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowOverlayDelta(data: overlayDelta(windowId: 99)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+
+        #expect(dispatcher.publicationCount == 1)
         #expect(gui.resyncState.pending == false)
-        #expect(results == [.windowRefMiss(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, windowId: 99)])
+        #expect(results.last == .windowRefMiss(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, windowId: 99))
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 2, geometry: nil)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+
+        #expect(dispatcher.publicationCount == 1)
+        #expect(gui.resyncState.pending == false)
+        #expect(results.last == .windowRefMiss(generation: 1, frameSeq: 3, lastAppliedFrameSeq: 1, windowId: 2))
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 1, generation: 1))
+        dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 2, geometry: editorGeometry(windowId: 2))))
+        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+
+        #expect(dispatcher.publicationCount == 1)
+        #expect(gui.resyncState.pending == false)
+        #expect(results.last == .windowRefMiss(generation: 1, frameSeq: 4, lastAppliedFrameSeq: 1, windowId: 2))
+    }
+
+    @Test("older generation and mismatched delta generation emit typed rejections")
+    @MainActor func olderGenerationAndDeltaGenerationMismatchReject() throws {
+        let (dispatcher, _) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 2))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent(windowId: 1)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+
+        // Older generation must reject with non-increasing sequence instead of silently dropping.
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+            reason: .frameSequenceNotIncreasing(lastFrameSeq: 1, incomingFrameSeq: 2)
+        ))
+
+        // Delta across generations must reject with base_sequence_mismatch even when base_frame_seq matches.
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 3))
+        dispatcher.dispatch(.setCursorShape(.beam))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        #expect(results.last == .rejected(
+            generation: 3, frameSeq: 3, lastAppliedFrameSeq: 1,
+            reason: .baseSequenceMismatch(expectedFrameSeq: 1, actualBaseFrameSeq: 1)
+        ))
+        #expect(dispatcher.publicationCount == 1)
+    }
+
+    @Test("reset_probe clears committed and open transaction state and emits epoch callback")
+    @MainActor func resetProbeClearsProtocolStateAndEmitsEpoch() throws {
+        let (dispatcher, gui) = makeDispatcher()
+        var probedEpochs: [UInt32] = []
+        dispatcher.onResetProbe = { probedEpochs.append($0) }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 4))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent(windowId: 1)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 4))
+        dispatcher.dispatch(.resetProbe(epoch: 77))
+
+        #expect(probedEpochs == [77])
+        #expect(dispatcher.openFrameSeq == nil)
+        #expect(dispatcher.lastCommittedFrameSeq == 0)
+        #expect(dispatcher.lastCommittedGeneration == 0)
+        #expect(dispatcher.committedEditorSnapshot == nil)
+        #expect(gui.windowContents.isEmpty)
+
+        // Fresh keyframe from generation 1, seq 1 is accepted after reset_probe.
+        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        #expect(dispatcher.lastCommittedGeneration == 1)
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
     }
 
     @Test("incomplete, resource-rejected, and superseded frames replay no effects")

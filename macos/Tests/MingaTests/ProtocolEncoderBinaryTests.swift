@@ -286,6 +286,17 @@ struct EncoderReadyTests {
         #expect(readU16(payload, 27) == PROTOCOL_VERSION) // protocol_version tail
         #expect(payload[29] == 3) // text_inset
     }
+
+    @Test("ready event appends optional u32 conn_epoch when responding to reset_probe")
+    func readyLayoutWithEpoch() {
+        let payload = captureFrame { $0.send(.ready(cols: 120, rows: 40, textInset: 3, connEpoch: 0x0102_0304)) }
+
+        #expect(payload.count == 34)
+        #expect(payload[0] == OP_READY)
+        #expect(readU16(payload, 27) == PROTOCOL_VERSION)
+        #expect(payload[29] == 3)
+        #expect(readU32(payload, 30) == 0x0102_0304)
+    }
 }
 
 // MARK: - Request keyframe

@@ -19,21 +19,29 @@ defmodule MingaEditor.Renderer.AckLeaseTest do
     assert_receive {:frame_ack_timeout, 7, 42}
   end
 
-  test "matches requires exact generation and sequence" do
+  test "matches requires exact positive generation and sequence" do
     lease = AckLease.start(FrameAttempt.new(intent(), 42, 100), input(7), 1_000)
     on_exit(fn -> AckLease.cancel_timer(lease) end)
 
     assert AckLease.matches?(lease, 7, 42)
     refute AckLease.matches?(lease, 8, 42)
     refute AckLease.matches?(lease, 7, 43)
+
+    zero_lease = AckLease.start(FrameAttempt.new(intent(), 42, 100), input(0), 1_000)
+    on_exit(fn -> AckLease.cancel_timer(zero_lease) end)
+    refute AckLease.matches?(zero_lease, 0, 42)
   end
 
-  test "matches_base also requires the acknowledged base" do
+  test "matches_base accepts base in [last_acknowledged_seq, seq) for positive generation" do
     lease = AckLease.start(FrameAttempt.new(intent(), 42, 100), input(7), 1_000)
     on_exit(fn -> AckLease.cancel_timer(lease) end)
 
     assert AckLease.matches_base?(lease, 7, 42, 41, 41)
-    refute AckLease.matches_base?(lease, 7, 42, 40, 41)
+    assert AckLease.matches_base?(lease, 7, 42, 41, 35)
+    assert AckLease.matches_base?(lease, 7, 42, 35, 35)
+    refute AckLease.matches_base?(lease, 7, 42, 34, 35)
+    refute AckLease.matches_base?(lease, 7, 42, 42, 35)
+    refute AckLease.matches_base?(lease, 7, 42, 43, 35)
     refute AckLease.matches_base?(lease, 8, 42, 41, 41)
     refute AckLease.matches_base?(lease, 7, 43, 41, 41)
   end

@@ -116,6 +116,9 @@ package final class CommandDispatcher {
     /// frame as a full keyframe.
     package var onRequestKeyframe: ((UInt32) -> Void)?
 
+    /// Delivers one out-of-band `reset_probe(epoch)` after resetting protocol state so the app sends an epoch-tagged `ready`.
+    package var onResetProbe: ((UInt32) -> Void)?
+
     /// Delivers the BEAM-owned result for one correlated AppKit quit request.
     package var onApplicationQuitResponse: ((ApplicationQuitResponse) -> Void)?
 
@@ -313,7 +316,6 @@ package final class CommandDispatcher {
     /// base_frame_seq and BEAM-owned generation of the open transaction.
     private var openBaseFrameSeq: UInt32 = 0
     private var openGeneration: UInt32 = 0
-    private var openGenerationIsStale = false
 
     /// Value-semantic builder for the open frame. Commands are classified and
     /// window deltas are resolved during staging; commit only freezes and publishes.
@@ -389,10 +391,14 @@ package final class CommandDispatcher {
     /// Installs a replacement BEAM connection and clears every identity-bound protocol authority.
     package func replaceConnection(with connectionID: UInt64) {
         guard self.connectionID != connectionID else { return }
+        self.connectionID = connectionID
+        resetProtocolState()
+    }
 
+    /// Resets frame and semantic protocol state after `reset_probe(epoch)` or connection replacement.
+    private func resetProtocolState() {
         latency.replaceConnection()
         guiState.presentationMetrics.replaceConnection()
-        self.connectionID = connectionID
 
         // The grid and its configured line spacing are presentation inputs to the row
         // fit, not connection authority. Keeping them makes reconnect report the rows a
@@ -421,7 +427,6 @@ package final class CommandDispatcher {
         openFrameSeq = nil
         openBaseFrameSeq = 0
         openGeneration = 0
-        openGenerationIsStale = false
         endStageInterval()
         transactionBuilder = nil
         registeredFontIds = [0]
@@ -439,6 +444,11 @@ package final class CommandDispatcher {
         applicationEffectSink(.linkCursorChanged(false))
         applicationEffectSink(.agentChatVisibilityChanged(false))
         applicationEffectSink(.documentEditedChanged(false))
+    }
+
+    private func handleResetProbe(epoch: UInt32) {
+        resetProtocolState()
+        onResetProbe?(epoch)
     }
 
     /// Returns true when a queued delivery or asynchronous callback belongs to the live connection.
@@ -495,6 +505,9 @@ package final class CommandDispatcher {
 
         case .commitFrame(let frameSeq, let seq):
             commitTransaction(frameSeq: frameSeq, inputSeq: seq)
+
+        case .resetProbe(let epoch):
+            handleResetProbe(epoch: epoch)
 
         // Sanctioned out-of-band commands: the BEAM legitimately emits these
         // outside a begin/commit bracket. If one arrives inside an open
@@ -594,7 +607,6 @@ package final class CommandDispatcher {
         openFrameSeq = frameSeq
         openBaseFrameSeq = baseFrameSeq
         openGeneration = generation
-        openGenerationIsStale = hasCommitted && generation < lastCommittedGeneration
         openPresentationTarget = nil
         // Seed the builder from the prior committed editor snapshot — the single
         // semantic authority — never from the resident-window backing or mutable
@@ -627,12 +639,6 @@ package final class CommandDispatcher {
     /// before `publish(_:)` is entered, so a rejected frame has no observable writes.
     private func commitTransaction(frameSeq: UInt32, inputSeq: UInt32) {
         endStageInterval()
-        if openGenerationIsStale {
-            openFrameSeq = nil
-            transactionBuilder = nil
-            openGenerationIsStale = false
-            return
-        }
         guard let open = openFrameSeq else {
             reject(
                 .commitWithoutBegin(frameSeq: frameSeq),
@@ -649,17 +655,17 @@ package final class CommandDispatcher {
             )
             return
         }
-        guard !hasCommitted || frameSeq > lastCommittedFrameSeq else {
+        guard (!hasCommitted || openGeneration >= lastCommittedGeneration) && frameSeq > lastCommittedFrameSeq else {
             reject(
                 .frameSequenceNotIncreasing(lastFrameSeq: lastCommittedFrameSeq, incomingFrameSeq: frameSeq),
                 frameSeq: frameSeq,
-                logReason: "frame_seq \(frameSeq) is not newer than \(lastCommittedFrameSeq)"
+                logReason: "generation \(openGeneration)/frame_seq \(frameSeq) is not newer than \(lastCommittedGeneration)/\(lastCommittedFrameSeq)"
             )
             return
         }
 
         let baseValid = openBaseFrameSeq == 0 ||
-            (hasCommitted && openBaseFrameSeq == lastCommittedFrameSeq)
+            (hasCommitted && openGeneration == lastCommittedGeneration && openBaseFrameSeq == lastCommittedFrameSeq)
         guard baseValid else {
             reject(
                 .baseSequenceMismatch(expectedFrameSeq: lastCommittedFrameSeq, actualBaseFrameSeq: openBaseFrameSeq),
@@ -902,21 +908,21 @@ package final class CommandDispatcher {
         let rejectedGeneration = generation ?? openGeneration
         let rejectedFrameSeq = frameSeq ?? 0
         let rejectedPresentationTarget = openPresentationTarget
+        let isDelta = openBaseFrameSeq > 0
         endStageInterval()
         openFrameSeq = nil
         openBaseFrameSeq = 0
         transactionBuilder = nil
-        openGenerationIsStale = false
         openPresentationTarget = nil
         operationReadiness.reject(target: rejectedPresentationTarget)
 
-        if case .missingWindowReference(let windowId) = rejection {
+        if isDelta, let windowId = rejection.missingWindowReferenceId {
             // A row/window reference miss has a targeted BEAM recovery path. Keep
             // unrelated committed surfaces live and do not enter global base-zero
             // resync; the replacement window arrives on the acknowledged base.
             PortLogger.warn("Frame transaction missed window \(windowId) (\(logReason)\(opcodeContext)); awaiting targeted replacement")
             onTransactionResult?(.windowRefMiss(
-                generation: openGeneration,
+                generation: rejectedGeneration,
                 frameSeq: rejectedFrameSeq,
                 lastAppliedFrameSeq: lastCommittedFrameSeq,
                 windowId: windowId
@@ -1167,7 +1173,7 @@ package final class CommandDispatcher {
             // Correlation commands are consumed by staging or the readiness owner.
             break
 
-        case .beginFrame, .commitFrame:
+        case .beginFrame, .commitFrame, .resetProbe:
             // Frame markers drive the transaction state machine in `dispatch`,
             // not the presented state. They are intercepted before `apply` is
             // called and are never staged into a prepared transaction, so reaching

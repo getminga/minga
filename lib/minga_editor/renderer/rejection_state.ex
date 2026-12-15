@@ -9,7 +9,8 @@ defmodule MingaEditor.Renderer.RejectionState do
           required(:frame_seq) => non_neg_integer(),
           required(:last_good_frame_seq) => non_neg_integer(),
           required(:reason) => atom(),
-          required(:intent) => Intent.t()
+          required(:intent) => Intent.t(),
+          optional(:origin_intent) => Intent.t() | nil
         }
 
   @type adaptation :: %{
@@ -33,9 +34,24 @@ defmodule MingaEditor.Renderer.RejectionState do
   def new, do: %__MODULE__{}
 
   @doc "Records a terminal failure while retaining the rejected semantic intent."
-  @spec terminal(t(), non_neg_integer(), non_neg_integer(), non_neg_integer(), atom(), Intent.t()) ::
-          t()
-  def terminal(%__MODULE__{} = state, generation, frame_seq, last_good, reason, intent) do
+  @spec terminal(
+          t(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer(),
+          atom(),
+          Intent.t(),
+          Intent.t() | nil
+        ) :: t()
+  def terminal(
+        %__MODULE__{} = state,
+        generation,
+        frame_seq,
+        last_good,
+        reason,
+        intent,
+        origin_intent \\ nil
+      ) do
     %{
       state
       | terminal: %{
@@ -43,7 +59,8 @@ defmodule MingaEditor.Renderer.RejectionState do
           frame_seq: frame_seq,
           last_good_frame_seq: last_good,
           reason: reason,
-          intent: intent
+          intent: Intent.semantic_identity(intent),
+          origin_intent: origin_intent && Intent.semantic_identity(origin_intent)
         },
         adaptation: nil
     }
@@ -75,12 +92,23 @@ defmodule MingaEditor.Renderer.RejectionState do
     %{state | adaptation: evidence}
   end
 
+  @doc "Clears any pending adaptation when a newer intent supersedes the in-flight frame."
+  @spec clear_adaptation(t()) :: t()
+  def clear_adaptation(%__MODULE__{} = state), do: %{state | adaptation: nil}
+
   @doc "Clears terminal visibility and adaptation evidence after a material state change."
   @spec clear(t()) :: t()
   def clear(%__MODULE__{}), do: new()
 
-  @doc "Returns whether an intent is byte-for-byte the same semantic intent that failed terminally."
+  @doc "Returns whether an intent matches the semantic intent or origin intent that failed terminally."
   @spec blocks?(t(), Intent.t()) :: boolean()
-  def blocks?(%__MODULE__{terminal: %{intent: intent}}, intent), do: true
-  def blocks?(%__MODULE__{}, %Intent{}), do: false
+  def blocks?(%__MODULE__{terminal: nil}, %Intent{}), do: false
+
+  def blocks?(%__MODULE__{terminal: terminal}, %Intent{} = intent),
+    do: matches_terminal?(terminal, Intent.semantic_identity(intent))
+
+  @spec matches_terminal?(terminal(), Intent.t()) :: boolean()
+  defp matches_terminal?(%{intent: intent}, intent), do: true
+  defp matches_terminal?(%{origin_intent: %Intent{} = intent}, intent), do: true
+  defp matches_terminal?(_terminal, _intent), do: false
 end

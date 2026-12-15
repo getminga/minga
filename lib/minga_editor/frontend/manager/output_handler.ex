@@ -20,12 +20,11 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @queued_file_location_actions 16
   @queued_drop_results 16
 
-  @typedoc "Internal output admission or terminal transport-failure disposition."
-  @type output_result ::
-          {:continue, Manager.frame_admission(), State.t()} | {:transport_failure, State.t()}
+  @typedoc "Internal output admission disposition."
+  @type output_result :: {:continue, Manager.frame_admission(), State.t()}
 
   @typedoc "Internal retry disposition."
-  @type retry_result :: {:continue, State.t()} | {:transport_failure, State.t()}
+  @type retry_result :: {:continue, State.t()}
 
   @doc """
   Attempts one command batch without suspending the Port owner.
@@ -111,7 +110,14 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @spec disconnect(State.t()) :: State.t()
   def disconnect(state) do
     state = MingaEditor.Frontend.Manager.AgentNotifications.disconnect(state)
-    %{state | port: nil, ready: false, output_pressure: OutputPressure.new()}
+
+    %{
+      state
+      | port: nil,
+        ready: false,
+        pending_probe_epoch: nil,
+        output_pressure: OutputPressure.new()
+    }
   end
 
   @doc "Attempts and, if needed, retains one out-of-band control write."
@@ -149,9 +155,6 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
       {:recover_frame, failed} ->
         {:continue, :unwritable, require_keyframe_recovery(state, failed)}
-
-      :transport_failure ->
-        {:transport_failure, fail_transport(state)}
     end
   end
 
@@ -218,9 +221,6 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
       {:recover_frame, failed} ->
         {:continue, :unwritable, require_keyframe_recovery(state, failed)}
-
-      :transport_failure ->
-        {:transport_failure, fail_transport(state)}
     end
   end
 
@@ -308,12 +308,6 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
     retry_or_recover_current(state, System.monotonic_time(:millisecond))
   end
 
-  @spec fail_transport(State.t()) :: State.t()
-  defp fail_transport(state) do
-    output_pressure = OutputPressure.fail_transport(state.output_pressure)
-    %{state | output_pressure: output_pressure}
-  end
-
   @spec settle_output(State.t()) :: State.t()
   defp settle_output(state) do
     output_pressure = OutputPressure.settled(state.output_pressure)
@@ -322,14 +316,10 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   @spec retry_result(output_result()) :: retry_result()
   defp retry_result({:continue, _admission, state}), do: {:continue, state}
-  defp retry_result({:transport_failure, state}), do: {:transport_failure, state}
 
   @spec preserve_initial_admission(output_result()) :: output_result()
   defp preserve_initial_admission({:continue, _successor_admission, state}),
     do: {:continue, :accepted, state}
-
-  defp preserve_initial_admission({:transport_failure, state}),
-    do: {:transport_failure, state}
 
   @spec output_pending?(OutputPressure.t()) :: boolean()
   defp output_pending?(%OutputPressure{current: current} = pressure),

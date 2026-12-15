@@ -870,6 +870,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         disp.onFileDialogRequest = { [weak self] request in
             self?.presentFileDialog(request)
         }
+        disp.onResetProbe = { [weak self] epoch in
+            self?.handleResetProbe(epoch: epoch)
+        }
 
         // Wire the latency HUD (ticket #2215) to the recorder. The snapshot is
         // computed outside the stamp/resolve critical sections, so the HUD's
@@ -1447,6 +1450,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editorNSView?.announceReadyIfLaidOut()
 
         sendCurrentPowerThermalState(reason: "Power state after BEAM connection")
+    }
+
+    private func handleResetProbe(epoch: UInt32) {
+        recoveryManager?.transportDidReconnect()
+        dismissInputRejection()
+        coreConnectionIsLive = true
+        if !appState.hasReceivedFirstFrame {
+            appState.startup = .waiting
+            installStartupFrameCallback()
+        }
+        editorNSView?.respondToResetProbe(epoch: epoch)
     }
 
     // MARK: - Font change

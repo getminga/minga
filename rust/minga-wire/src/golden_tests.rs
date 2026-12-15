@@ -112,6 +112,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiPicker(m) => Some(golden::golden_gui_picker(m)),
         Command::GuiGutter(m) => Some(golden::golden_gui_gutter(m)),
         Command::GuiSurfaceLayout(m) => Some(golden::golden_gui_surface_layout(m)),
+        Command::ResetProbe(m) => Some(golden::golden_reset_probe(m)),
     }
 }
 

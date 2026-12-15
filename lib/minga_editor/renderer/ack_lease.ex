@@ -27,8 +27,11 @@ defmodule MingaEditor.Renderer.AckLease do
   end
 
   @spec matches?(t(), non_neg_integer(), non_neg_integer()) :: boolean()
-  def matches?(%__MODULE__{} = lease, generation, seq),
-    do: lease.generation == generation and lease.attempt.seq == seq
+  def matches?(%__MODULE__{generation: generation, attempt: %{seq: seq}}, generation, seq)
+      when is_integer(generation) and generation > 0,
+      do: true
+
+  def matches?(%__MODULE__{}, _generation, _seq), do: false
 
   @spec matches_base?(
           t(),
@@ -37,14 +40,26 @@ defmodule MingaEditor.Renderer.AckLease do
           non_neg_integer(),
           non_neg_integer()
         ) :: boolean()
-  def matches_base?(%__MODULE__{} = lease, generation, seq, last_applied, last_acknowledged_seq) do
-    matches?(lease, generation, seq) and last_applied == last_acknowledged_seq
+  def matches_base?(
+        %__MODULE__{generation: generation, attempt: %{seq: seq}},
+        generation,
+        seq,
+        last_applied,
+        last_acknowledged_seq
+      )
+      when is_integer(generation) and generation > 0 and
+             is_integer(last_applied) and is_integer(last_acknowledged_seq) and
+             last_applied >= last_acknowledged_seq and last_applied < seq do
+    true
   end
+
+  def matches_base?(%__MODULE__{}, _generation, _seq, _last_applied, _last_acknowledged_seq),
+    do: false
 
   @doc "Keeps rejection identity while projecting the latest coalesced semantic windows."
   @spec recovery_context(t(), FrameAttempt.t()) :: t()
   def recovery_context(%__MODULE__{} = lease, %FrameAttempt{} = latest) do
-    attempt = FrameAttempt.new(latest.intent, lease.attempt.seq, latest.pushed_at)
+    attempt = %{latest | seq: lease.attempt.seq}
     %{lease | attempt: attempt}
   end
 

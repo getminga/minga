@@ -2587,6 +2587,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_reset_probe(map()) :: iodata()
+  def encode_reset_probe(model), do: encode_reset_probe(model, :reset_probe, [])
+
+  @spec encode_reset_probe(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_reset_probe(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:epoch | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :epoch)),
+    ]
+  end
+
   @spec validate_uint!(atom(), [atom() | non_neg_integer()], term(), non_neg_integer()) :: :ok
   defp validate_uint!(_command, _path, value, max)
        when is_integer(value) and value >= 0 and value <= max,

@@ -423,7 +423,7 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
 
     private func encode(_ action: OutboundAction) {
         switch action {
-        case .ready(let cols, let rows, let textInset): encodeReady(cols: cols, rows: rows, textInset: textInset)
+        case .ready(let cols, let rows, let textInset, let connEpoch): encodeReady(cols: cols, rows: rows, textInset: textInset, connEpoch: connEpoch)
         case .keyPress(let codepoint, let modifiers, let sequence, let composerOffer): encodeKeyPress(codepoint: codepoint, modifiers: modifiers, seq: sequence, composerOffer: composerOffer)
         case .resize(let cols, let rows, let textInset): encodeResize(cols: cols, rows: rows, textInset: textInset)
         case .frontendForeground(let foreground): encodeFrontendForeground(foreground)
@@ -784,8 +784,8 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
     /// `WindowContentRenderer`/`CommandDispatcher`), so it advertises
     /// `semantic_ui = true`. The BEAM uses this capability, not `frontend_type`,
     /// to select the semantic render/chrome path shared with the Go TUI.
-    private func encodeReady(cols: UInt16, rows: UInt16, textInset: UInt8) {
-        var buf = Data(count: 30)
+    private func encodeReady(cols: UInt16, rows: UInt16, textInset: UInt8, connEpoch: UInt32? = nil) {
+        var buf = Data(count: connEpoch == nil ? 30 : 34)
         buf[0] = OP_READY
         writeU16(&buf, 1, cols)
         writeU16(&buf, 3, rows)
@@ -807,6 +807,9 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         writeU16(&buf, 27, PROTOCOL_VERSION)
         // text_inset (u8, protocol_version 105): pane text columns the gutter margins cover.
         buf[29] = textInset
+        if let connEpoch {
+            writeU32(&buf, 30, connEpoch)
+        }
         writeFrame(buf)
     }
 

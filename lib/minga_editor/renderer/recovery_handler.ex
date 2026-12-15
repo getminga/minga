@@ -25,15 +25,8 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
         {:noreply, state}
 
       {:terminal, reason} ->
-        Minga.Log.warning(
-          :render,
-          "Frontend terminally rejected frame #{lease.attempt.seq}: #{reason}"
-        )
-
-        AckLease.cancel_timer(lease)
-
-        {:noreply,
-         State.terminal_failure(state, state.caches.last_acknowledged_frame_seq, reason)}
+        {:frame_rejected, _gen, _seq, last_applied, _reason, _disp} = status
+        finish_terminal_failure(state, lease, last_applied, reason)
 
       {:retry, plan} ->
         Minga.Log.warning(
@@ -42,7 +35,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
         )
 
         attempt = State.latest_successor(retry_state, lease.attempt)
-        retry = FrameAttempt.new(attempt.intent, plan.seq, attempt.pushed_at)
+        retry = FrameAttempt.with_seq(attempt, plan.seq)
         {:noreply, apply_retry(retry_state, retry, plan)}
     end
   end
@@ -119,26 +112,16 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
             %AckLease{generation: generation, attempt: attempt},
             _successor
           },
-          caches: %{last_acknowledged_frame_seq: committed_base}
+          caches: %{last_acknowledged_frame_seq: committed_base},
+          rejection_state: %{terminal: nil}
         } = state,
         failed_generation,
         last_applied_frame_seq
       )
-      when generation == failed_generation and committed_base == last_applied_frame_seq,
-      do: recover_request(state, attempt)
-
-  def request(
-        %State{
-          frame_credit: {:scheduled, _token, %FrameAttempt{} = attempt, _, _successor},
-          caches: %{
-            recovery_generation: generation,
-            last_acknowledged_frame_seq: committed_base
-          }
-        } = state,
-        failed_generation,
-        last_applied_frame_seq
-      )
-      when generation == failed_generation and committed_base == last_applied_frame_seq,
+      when is_integer(generation) and generation > 0 and generation == failed_generation and
+             is_integer(last_applied_frame_seq) and
+             last_applied_frame_seq >= committed_base and
+             last_applied_frame_seq < attempt.seq,
       do: recover_request(state, attempt)
 
   def request(state, _failed_generation, _last_applied_frame_seq),
@@ -156,7 +139,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
         adapted_transaction(adapted_state, adapted_intent, lease.attempt)
 
       :error ->
-        terminal_without_adaptation(state, last_applied, reason)
+        finish_terminal_failure(state, lease, last_applied, reason)
     end
   end
 
@@ -173,7 +156,14 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
         next_seq
       )
 
-    retry = FrameAttempt.new(adapted_intent, plan.seq, rejected_attempt.pushed_at)
+    retry =
+      FrameAttempt.adapted(
+        adapted_intent,
+        plan.seq,
+        rejected_attempt.pushed_at,
+        rejected_attempt.origin_intent || rejected_attempt.intent
+      )
+
     state = apply_retry(state, FrameAttempt.force_keyframe(retry), plan)
     {:noreply, state}
   end
@@ -201,7 +191,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
       )
 
     attempt = State.latest_successor(state, rejected_attempt)
-    retry = FrameAttempt.new(attempt.intent, plan.seq, attempt.pushed_at)
+    retry = FrameAttempt.with_seq(attempt, plan.seq)
     apply_retry(state, retry, plan)
   end
 
@@ -225,7 +215,7 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
     )
 
     attempt = State.latest_successor(state, rejected_attempt)
-    retry = FrameAttempt.new(attempt.intent, plan.seq, attempt.pushed_at)
+    retry = FrameAttempt.with_seq(attempt, plan.seq)
     {:noreply, apply_retry(state, retry, plan)}
   end
 
@@ -264,11 +254,23 @@ defmodule MingaEditor.Renderer.RecoveryHandler do
     |> State.schedule_frame(attempt, schedule_render())
   end
 
-  @spec terminal_without_adaptation(State.t(), non_neg_integer(), atom()) ::
+  @spec finish_terminal_failure(State.t(), AckLease.t(), non_neg_integer(), atom()) ::
           {:noreply, State.t()}
-  defp terminal_without_adaptation(state, last_applied, reason) do
-    state |> State.awaiting_lease() |> AckLease.cancel_timer()
-    {:noreply, State.terminal_failure(state, last_applied, reason)}
+  defp finish_terminal_failure(state, lease, last_applied, reason) do
+    Minga.Log.warning(
+      :render,
+      "Frontend terminally rejected frame #{lease.attempt.seq}: #{reason}"
+    )
+
+    AckLease.cancel_timer(lease)
+
+    case State.terminal_failure(state, last_applied, reason) do
+      {:idle, terminal_state} ->
+        {:noreply, terminal_state}
+
+      {:schedule, next_state, %FrameAttempt{} = successor} ->
+        {:noreply, State.schedule_frame(next_state, successor, schedule_render())}
+    end
   end
 
   @spec schedule_render() :: reference()

@@ -52,7 +52,7 @@ package extension GUIFrameImpact {
         case .guiOutputDrawer, .guiExtensionPanel:
             return [.shell, .windowOverlay]
 
-        case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
+        case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .setTitle, .setWindowBg,
              .clipboardWrite, .guiConfigState, .guiMenuBar, .guiFocusOwner:
             return []
 
@@ -131,6 +131,20 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
         case .outOfTransactionCommand: return GeneratedProtocol.FrameRejectionReason.outOfTransactionCommand.rawValue
         case .invalidRowSplice: return GeneratedProtocol.FrameRejectionReason.invalidRowSplice.rawValue
         case .resourcePolicy: return GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
+        }
+    }
+
+    /// Window identifier for rejections caused by a missing or incompatible window/row reference.
+    var missingWindowReferenceId: UInt16? {
+        switch self {
+        case .missingWindowReference(let windowId),
+             .missingWindowGeometry(let windowId),
+             .missingWindowGutter(let windowId),
+             .incompatibleWindowGeometry(let windowId),
+             .invalidActiveWindow(let windowId):
+            return windowId
+        default:
+            return nil
         }
     }
 
@@ -689,7 +703,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .chrome
             )
 
-        case .beginFrame, .commitFrame, .presentationOperation, .applicationQuitResponse,
+        case .beginFrame, .commitFrame, .presentationOperation, .resetProbe, .applicationQuitResponse,
              .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult:
             break
         }
@@ -1240,6 +1254,7 @@ private extension RenderCommand {
         case .guiConversationRect: 76
         case .guiTaskReview: 77
         case .guiDropResult: 78
+        case .resetProbe: 79
         }
     }
 }

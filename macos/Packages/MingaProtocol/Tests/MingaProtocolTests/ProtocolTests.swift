@@ -390,6 +390,21 @@ struct ProtocolDecoderTests {
         #expect(generation == 9)
     }
 
+    @Test("Decode reset_probe command")
+    func decodeResetProbe() throws {
+        let data = Data([OP_RESET_PROBE, 0, 0, 0, 42])
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == 5)
+        guard case .resetProbe(let epoch) = cmd else {
+            Issue.record("Expected .resetProbe, got \(String(describing: cmd))")
+            return
+        }
+        #expect(epoch == 42)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: Data([OP_RESET_PROBE, 0, 0, 1]), offset: 0)
+        }
+    }
+
     @Test("The retired agent context opcode fails closed")
     func retiredAgentContextOpcodeIsRejected() throws {
         let retiredOpcode: UInt8 = 0x88

@@ -9,6 +9,7 @@ defmodule MingaEditor.Renderer.StateTest do
   alias MingaEditor.RenderModel.Window.VisualRow
   alias MingaEditor.Frontend.ResourcePolicy
   alias MingaEditor.RenderPipeline.Input
+  alias MingaEditor.RenderPipeline.Intent
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Renderer.AckHandler
   alias MingaEditor.Renderer.AckLease
@@ -170,10 +171,10 @@ defmodule MingaEditor.Renderer.StateTest do
     assert {:error, :row_not_found} = Reader.resolve(reader, %{event | row_index: 1})
   end
 
-  test "AckHandler ignores adapted_retry when last_applied diverges from lease base even if state caches match" do
+  test "AckHandler checks last_applied in [last_acknowledged, seq) against lease base" do
     base_input = %{
       input()
-      | caches: %Caches{recovery_generation: 1, last_acknowledged_frame_seq: 19}
+      | caches: %Caches{recovery_generation: 1, last_acknowledged_frame_seq: 18}
     }
 
     lease = AckLease.start(attempt(20), base_input, 60_000)
@@ -185,16 +186,20 @@ defmodule MingaEditor.Renderer.StateTest do
         caches: %Caches{recovery_generation: 1, last_acknowledged_frame_seq: 18}
     }
 
-    assert {:noreply, ^state} =
-             AckHandler.handle(
-               state,
-               {:frame_rejected, 1, 20, 18, :resource_policy, :adapted_retry}
-             )
+    # Below lease base (17 < 18) and >= frame_seq (20 >= 20) are stale
+    for stale_base <- [17, 20] do
+      assert {:noreply, ^state} =
+               AckHandler.handle(
+                 state,
+                 {:frame_rejected, 1, 20, stale_base, :resource_policy, :adapted_retry}
+               )
 
-    assert state.frame_credit == {:awaiting_ack, lease, nil}
-    assert State.terminal_failure(state) == nil
-    refute_received {:do_render, _token}
+      assert state.frame_credit == {:awaiting_ack, lease, nil}
+      assert State.terminal_failure(state) == nil
+      refute_received {:do_render, _token}
+    end
 
+    # Base 19 is in [18, 20): accepted even though state caches sit at 18
     assert {:noreply, terminal_state} =
              AckHandler.handle(
                state,
@@ -207,6 +212,143 @@ defmodule MingaEditor.Renderer.StateTest do
              State.terminal_failure(terminal_state)
 
     refute_received {:do_render, _token}
+  end
+
+  test "State blocks chained adaptations, coalesced adaptations, and re-submission of terminal origin intent" do
+    base_input = input()
+    policy = ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+    rejected = %{
+      base_input.intent
+      | frame: %{
+          base_input.intent.frame
+          | capabilities: %{base_input.intent.frame.capabilities | resource_policy: policy}
+        }
+    }
+
+    adapted = %{
+      rejected
+      | frame: %{
+          rejected.frame
+          | capabilities: %{rejected.frame.capabilities | semantic_ui: true}
+        }
+    }
+
+    descriptor = %{dimension: :frame_bytes, rejected_value: 1_000, adapted_value: 800}
+
+    full_lease =
+      AckLease.start(
+        FrameAttempt.new(rejected, 20, 0),
+        %{base_input | caches: %Caches{recovery_generation: 1}},
+        60_000
+      )
+
+    on_exit(fn -> AckLease.cancel_timer(full_lease) end)
+
+    # Cannot record adaptation when a newer successor was coalesced
+    coalesced_state = %{
+      State.new([])
+      | frame_credit: {:awaiting_ack, full_lease, FrameAttempt.new(adapted, 21, 1)}
+    }
+
+    assert {:error, ^coalesced_state} =
+             State.record_adaptation(coalesced_state, 1, 20, descriptor, adapted)
+
+    # Cannot record adaptation on an already-adapted frame
+    adapted_lease =
+      AckLease.start(
+        FrameAttempt.adapted(adapted, 21, 0, rejected),
+        %{base_input | caches: %Caches{recovery_generation: 2}},
+        60_000
+      )
+
+    on_exit(fn -> AckLease.cancel_timer(adapted_lease) end)
+    adapted_state = %{State.new([]) | frame_credit: {:awaiting_ack, adapted_lease, nil}}
+
+    assert {:error, ^adapted_state} =
+             State.record_adaptation(adapted_state, 2, 21, descriptor, rejected)
+
+    # Terminal failure on an adapted attempt blocks both the adapted intent and its original full intent,
+    # even when force_keyframe? differs between the failed attempt and the resubmitted semantic snapshot
+    assert {:idle, failed} = State.terminal_failure(adapted_state, 19, :resource_policy)
+    assert {:blocked, ^failed} = State.accept_intent(failed, adapted)
+    assert {:blocked, ^failed} = State.accept_intent(failed, rejected)
+    assert {:blocked, ^failed} = State.accept_intent(failed, Intent.force_keyframe(adapted))
+    assert {:blocked, ^failed} = State.accept_intent(failed, Intent.force_keyframe(rejected))
+  end
+
+  test "State.terminal_failure advances a distinct coalesced successor and blocks an unchanged one" do
+    base_input = input()
+    rejected = base_input.intent
+    distinct = %{rejected | revision: 99}
+
+    lease =
+      AckLease.start(
+        FrameAttempt.new(Intent.force_keyframe(rejected), 20, 0),
+        %{base_input | caches: %Caches{recovery_generation: 1}},
+        60_000
+      )
+
+    on_exit(fn -> AckLease.cancel_timer(lease) end)
+
+    same_successor = FrameAttempt.new(rejected, 21, 1)
+    same_state = %{State.new([]) | frame_credit: {:awaiting_ack, lease, same_successor}}
+    assert {:idle, blocked_state} = State.terminal_failure(same_state, 19, :resource_policy)
+    assert blocked_state.frame_credit == :idle
+    assert State.terminal_failure(blocked_state).frame_seq == 20
+
+    newer_successor = FrameAttempt.new(distinct, 22, 2)
+    newer_state = %{State.new([]) | frame_credit: {:awaiting_ack, lease, newer_successor}}
+
+    assert {:schedule, cleared_state, ^newer_successor} =
+             State.terminal_failure(newer_state, 19, :resource_policy)
+
+    assert cleared_state.frame_credit == :idle
+    assert State.terminal_failure(cleared_state) == nil
+  end
+
+  test "State.schedule_frame and State.reset_frontend clear orphaned adaptation evidence" do
+    base_input = input()
+    policy = ResourcePolicy.new(1, 64 * 1_048_576, 0, 0)
+
+    rejected = %{
+      base_input.intent
+      | frame: %{
+          base_input.intent.frame
+          | capabilities: %{base_input.intent.frame.capabilities | resource_policy: policy}
+        }
+    }
+
+    adapted = %{
+      rejected
+      | frame: %{
+          rejected.frame
+          | capabilities: %{rejected.frame.capabilities | semantic_ui: true}
+        }
+    }
+
+    descriptor = %{dimension: :frame_bytes, rejected_value: 1_000, adapted_value: 800}
+
+    lease =
+      AckLease.start(
+        FrameAttempt.new(rejected, 20, 0),
+        %{base_input | caches: %Caches{recovery_generation: 1}},
+        60_000
+      )
+
+    on_exit(fn -> AckLease.cancel_timer(lease) end)
+
+    state = %{State.new([]) | frame_credit: {:awaiting_ack, lease, nil}}
+    assert {:ok, with_adaptation} = State.record_adaptation(state, 1, 20, descriptor, adapted)
+    assert with_adaptation.rejection_state.adaptation != nil
+
+    reset_state = State.reset_frontend(with_adaptation, 2)
+    assert reset_state.rejection_state.adaptation == nil
+
+    scheduled_state =
+      State.schedule_frame(with_adaptation, FrameAttempt.new(rejected, 21, 1), make_ref())
+
+    assert scheduled_state.rejection_state.adaptation == nil
   end
 
   test "State.record_adaptation rejects no-op and non-positive descriptors" do

@@ -404,6 +404,18 @@ defmodule MingaEditor.Frontend.ProtocolTest do
       assert <<0x18, 3::16, "bad">> = Protocol.encode_protocol_error("bad")
     end
 
+    test "reset_probe encodes opcode and 32-bit epoch" do
+      assert <<0x63, 42::32>> = Protocol.encode_reset_probe(42)
+    end
+
+    test "ready with epoch decodes text_inset and conn_epoch" do
+      version = Minga.Protocol.Opcodes.protocol_version()
+      caps = <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
+      packet = <<0x03, 120::16, 40::16, 2, 20, caps::binary, version::16, 3::8, 7::32>>
+
+      assert {:ok, {:ready, 120, 40, _caps, ^version, 3, 7}} = Protocol.decode_event(packet)
+    end
+
     test "commit_frame carries frame_seq + input_seq (opcode + 8 bytes)" do
       assert <<0x11, 0::32, 0::32>> = Protocol.encode_commit_frame(0)
     end

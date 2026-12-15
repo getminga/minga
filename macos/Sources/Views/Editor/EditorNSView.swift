@@ -164,6 +164,8 @@ package final class EditorNSView: MTKView {
     /// Whether the ready event has been sent to the BEAM. Deferred until
     /// setFrameSize so we send the actual window dimensions, not hardcoded defaults.
     private var readySent = false
+    /// Pending reset-probe connection epoch to attach to the next `ready` event.
+    private var pendingReadyEpoch: UInt32?
 
     // MARK: - Live-resize presentation (#2655)
 
@@ -762,6 +764,7 @@ package final class EditorNSView: MTKView {
         self.encoder = ClosureOutboundActionEncoder { _ in .rejected(.disconnected) }
         inputEnabled = false
         readySent = false
+        pendingReadyEpoch = nil
         inputConnectionGeneration &+= 1
         horizontalPanSequence = 0
         pendingHorizontalPans.removeAll()
@@ -1249,6 +1252,21 @@ package final class EditorNSView: MTKView {
         sendCurrentGridSize(reason: "Window ready")
     }
 
+    /// Re-announces `ready` tagged with the probe's `epoch` after the BEAM restarts over surviving pipes.
+    package func respondToResetProbe(epoch: UInt32) {
+        readySent = false
+        pendingReadyEpoch = epoch
+        horizontalPanSequence = 0
+        pendingHorizontalPans.removeAll()
+        lastTextHover = nil
+        cancelPendingCapacityRedraw()
+        cancelResizeFlushTask()
+        foldTransition = nil
+        foldWatchedContents = [:]
+        hardResetSmoothScroll()
+        sendCurrentGridSize(reason: "Reset probe \(epoch)")
+    }
+
     /// Sends the current grid dimensions to the BEAM after an external display change.
     private func sendCurrentGridSize(reason: String) {
         guard frame.width > 0, frame.height > 0 else { return }
@@ -1261,9 +1279,11 @@ package final class EditorNSView: MTKView {
             reportedTextInset = grid.textInset
             encoder.send(.resize(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
         } else {
+            let connEpoch = pendingReadyEpoch
+            pendingReadyEpoch = nil
             readySent = true
             reportedTextInset = grid.textInset
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
+            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, connEpoch: connEpoch))
             sendForeground()
         }
 
@@ -1486,10 +1506,12 @@ package final class EditorNSView: MTKView {
         if !readySent {
             // First real frame size: send the ready event with actual
             // window dimensions so the BEAM never sees wrong defaults.
+            let connEpoch = pendingReadyEpoch
+            pendingReadyEpoch = nil
             readySent = true
             dispatcher.applyViewportResize(newCols: grid.cols, newRows: grid.rows)
             reportedTextInset = grid.textInset
-            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset))
+            encoder.send(.ready(cols: grid.cols, rows: grid.rows, textInset: grid.textInset, connEpoch: connEpoch))
             sendForeground()
             os_signpost(.event, log: startupLog, name: "ReadySent", "%{public}dx%{public}d", grid.cols, grid.rows)
             PortLogger.info("Window ready: \(grid.cols)x\(grid.rows) rows (\(Int(newSize.width))x\(Int(newSize.height))pt)")

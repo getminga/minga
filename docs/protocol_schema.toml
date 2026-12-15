@@ -153,7 +153,8 @@ version = "2.0.0"
 # protocol_version 109 (#5433) adds gui_agent_chat section 0x17 (model_pill: the prompt box's "Sonnet 5 · Low" label), appends more_lines(u16), send_now(u8) and attachments (u8 count of string16 labels) to each gui_agent_queue row, adds agent_queue_action 7 (send now), and adds gui_agent_transcript message kind 0x10 (a message sent now, drawn inside the reply that read it; same layout as 0x01).
 # protocol_version 110 (#5558) adds the len32 gui_which_key_panel opcode (0xB8) with BEAM-authored semantic icon names on each entry, alongside legacy gui_which_key (0x72) while Rust GTK migrates.
 # protocol_version 111 (#5571) adds gui_action pane_row_fit (0x86) so native GUI frontends report body row capacity under the 32 pt split pane header rail, gui_agent_chat section 0x18 (pane_target) for clicking an unfocused conversation header to focus it, and section 0x13 (file_icon) on gui_window_content / deltas so split file headers share Devicon parity with the status bar.
-protocol_version = 111
+# protocol_version 112 adds reset_probe (0x63) and epoch-tagged ready rehandshake so connected-mode BEAM Manager restarts re-synchronize surviving frontend pipes deterministically.
+protocol_version = 112
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -511,6 +512,19 @@ value = 0x18
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
+
+# reset_probe notifies a connected-mode frontend over surviving pipes that a new
+# BEAM Manager generation is starting at `epoch`. The frontend resets its frame
+# state and answers with an epoch-tagged `ready` carrying the same epoch.
+# fixed:5 = opcode(1) + epoch(u32).
+[[opcodes]]
+category = "render"
+name = "reset_probe"
+value = 0x63
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Terminal TUI always restarts via spawned port and never reuses pipes" }
+framing = "fixed:5"
 
 # Frontend configuration commands.
 [[opcodes]]
@@ -4093,3 +4107,7 @@ fields = [
   { name = "flags", type = "u8" },
   { name = "status", type = "u8" },
 ]
+
+[[command_fields]]
+opcode = "reset_probe"
+fields = [{ name = "epoch", type = "u32" }]

@@ -180,7 +180,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
     assert OutputPressure.classify_timeout(frame_only, 150, 50, 10_000) == {:recover_frame, frame}
   end
 
-  test "retained controls wait out the frame budget and fail only past the unresponsive budget" do
+  test "retained controls treat slow readers as pure back-pressure indefinitely" do
     frame = frame(7, 6, 1)
     control = Protocol.encode_set_title("Minga")
     token = make_ref()
@@ -194,7 +194,8 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
 
     assert OutputPressure.classify_timeout(with_control, 150, 50, 10_000) == :continue
     assert OutputPressure.classify_timeout(with_control, 10_099, 50, 10_000) == :continue
-    assert OutputPressure.classify_timeout(with_control, 10_100, 50, 10_000) == :transport_failure
+    assert OutputPressure.classify_timeout(with_control, 10_100, 50, 10_000) == :continue
+    assert OutputPressure.classify_timeout(with_control, 100_000, 50, 10_000) == :continue
 
     control_only =
       OutputPressure.new()
@@ -203,7 +204,7 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
 
     assert OutputPressure.classify_timeout(control_only, 150, 50, 10_000) == :continue
     assert OutputPressure.classify_timeout(control_only, 149, 50, 50) == :continue
-    assert OutputPressure.classify_timeout(control_only, 150, 50, 50) == :transport_failure
+    assert OutputPressure.classify_timeout(control_only, 150, 50, 50) == :continue
   end
 
   test "queued controls keep their order and drop the oldest past the limit" do
@@ -222,24 +223,6 @@ defmodule MingaEditor.Frontend.Manager.OutputPressureTest do
              pressure
              |> OutputPressure.control_admitted(Opcodes.set_title())
              |> OutputPressure.next_control()
-  end
-
-  test "terminal transport failure clears retained output and invalidates retry correlation" do
-    frame = frame(7, 6, 1)
-    control = Protocol.encode_set_title("Minga")
-    token = make_ref()
-
-    {:attempt, pressure} = OutputPressure.enqueue(OutputPressure.new(), frame)
-
-    pressure =
-      pressure
-      |> OutputPressure.retain_control(Opcodes.set_title(), control)
-      |> OutputPressure.mark_unwritable(100, token)
-      |> OutputPressure.fail_transport()
-
-    assert OutputPressure.consume_retry(pressure, token) == :stale
-    assert OutputPressure.classify_timeout(pressure, 200, 50, 50) == :continue
-    assert OutputPressure.stats(pressure).total_retained_bytes == 0
   end
 
   defp frame(frame_seq, base_frame_seq, generation) do
