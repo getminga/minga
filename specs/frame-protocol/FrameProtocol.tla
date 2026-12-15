@@ -43,6 +43,10 @@
 (*           MingaEditor.Frontend.Manager.State,                           *)
 (*           MingaEditor.Frontend.Manager.OutputPressure.admitted/1,       *)
 (*           MingaEditor.Frontend.Emit.{emit/4, emit/5, frame_base/4}      *)
+(*   ManagerWriteControl                                                   *)
+(*     BEAM: MingaEditor.Frontend.Manager.OutputHandler.retry/2,           *)
+(*           MingaEditor.Frontend.Manager.OutputPressure.{next_control/1,  *)
+(*           control_admitted/2}                                           *)
 (*   OutputBudgetExpires                                                   *)
 (*     BEAM: MingaEditor.Frontend.Manager.OutputPressure.classify_timeout/4*)
 (*           (ideal retained control stays pure back-pressure; current     *)
@@ -66,7 +70,7 @@
 (*            rust/minga-model/src/model.rs Model::{apply_checked, publish}, *)
 (*            rust/minga-model/src/connection/handoff.rs Slot::take,       *)
 (*            rust/minga-model/src/frame.rs frame::validate, window.rs,    *)
-(*            rust/minga-gtk/src/shell/chrome.rs, editor/authorship.rs     *)
+(*            rust/minga-frontend-core/src/chrome.rs, authorship.rs        *)
 (*   ClientAcknowledge                                                     *)
 (*     macOS: CommandDispatcher defer releaseAdmission + queue status      *)
 (*     Rust:  rust/minga-gtk/src/app.rs +                                  *)
@@ -131,7 +135,9 @@ CONSTANTS
     BEAMTargetsWindowRefMiss,              \* TRUE: BEAM recovers active-window ref miss via same-gen replacement
     ResourcePolicyUsesTerminalDisposition, \* TRUE: resource_policy uses terminal/adapted disposition (never retryable)
     BEAMHaltsTerminalRejection,            \* TRUE: BEAM stops retrying terminally rejected intent
-    AdaptedIsIntentScoped                  \* TRUE: adapted variant never carries across SubmitIntent boundaries
+    AdaptedIsIntentScoped,                 \* TRUE: adapted variant never carries across SubmitIntent boundaries
+    AllowEqualSeqRepublish,                \* FALSE: frontend rejects equal (g, s) frame republication
+    DrainPreservesControl                  \* TRUE: PipeDrains preserves mCtl until ManagerWriteControl writes it
 
 VARIABLES
     frontend,
@@ -160,6 +166,7 @@ VARIABLES
     mCur,
     mRepl,
     mCtl,
+    mCtlWritten,
     pipeOpen,
     stallTime,
     toF,
@@ -187,7 +194,7 @@ vars == <<
     latestIid, rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit,
     rLease, rTerminal, rAdapt, rHydrateWins, rPendingVariant,
     mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-    mCur, mRepl, mCtl, pipeOpen, stallTime,
+    mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime,
     toF, fToM, mToR,
     slotOwner, cHeld, cSlot, cPendingAck, cOut,
     fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
@@ -416,6 +423,7 @@ TypeOK ==
     /\ (mCur = NoFrame \/ IsFrame(mCur))
     /\ (mRepl = NoFrame \/ IsFrame(mRepl))
     /\ mCtl \in BOOLEAN
+    /\ mCtlWritten \in 0..MaxFaults
     /\ pipeOpen \in BOOLEAN
     /\ stallTime \in 0..StallTicks
     /\ SeqOf(toF, IsItem)
@@ -469,6 +477,7 @@ Init ==
     /\ mCur = NoFrame
     /\ mRepl = NoFrame
     /\ mCtl = FALSE
+    /\ mCtlWritten = 0
     /\ pipeOpen = TRUE
     /\ stallTime = StallTicks
     /\ toF = <<>>
@@ -577,7 +586,7 @@ SubmitIntent ==
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease, rHydrateWins,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -615,7 +624,7 @@ RendererRender ==
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNeedKf, rAdapt, rHydrateWins,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -630,7 +639,7 @@ ManagerWriteProbe ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl,
-                 pipeOpen, stallTime, fToM, mToR,
+                 mCtlWritten, pipeOpen, stallTime, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -655,7 +664,7 @@ ManagerWrite ==
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
-                 mReady, mPendingProbe, mMinAckGen, mAppG, mAppS, mCtl,
+                 mReady, mPendingProbe, mMinAckGen, mAppG, mAppS, mCtl, mCtlWritten,
                  pipeOpen, stallTime, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
@@ -717,18 +726,34 @@ OutputBudgetExpires ==
                            rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                            rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                            fConnEpoch, fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen>>
-    /\ UNCHANGED <<frontend, latestIid, faults, spuriousTimeouts, adaptations>>
+    /\ UNCHANGED <<frontend, latestIid, mCtlWritten, faults, spuriousTimeouts, adaptations>>
+
+ManagerWriteControl ==
+    /\ pipeOpen
+    /\ mReady
+    /\ mPendingProbe = 0
+    /\ mCtl
+    /\ mCtl' = FALSE
+    /\ mCtlWritten' = mCtlWritten + 1
+    /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
+                 rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
+                 rTerminal, rAdapt, rHydrateWins, rPendingVariant,
+                 mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl,
+                 pipeOpen, stallTime, toF, fToM, mToR,
+                 slotOwner, cHeld, cSlot, cPendingAck, cOut,
+                 fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
+                 faults, spuriousTimeouts, adaptations>>
 
 PipeDrains ==
     /\ ~pipeOpen
     /\ pipeOpen' = TRUE
     /\ stallTime' = StallTicks
-    /\ mCtl' = FALSE
+    /\ mCtl' = IF DrainPreservesControl THEN mCtl ELSE FALSE
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS, mCur, mRepl,
-                 toF, fToM, mToR,
+                 mCtlWritten, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -750,7 +775,7 @@ ClientRead ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, fToM, mToR,
                  cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -783,7 +808,7 @@ ClientHandoff ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -819,12 +844,18 @@ ResourceDisp(faultKind) ==
     THEN "adapted"
     ELSE "terminal"
 
+EqualSeqAllowed(item) ==
+    AllowEqualSeqRepublish /\ fHas /\ item.g = fGen /\ item.s = fSeq
+
+SeqRejected(item) ==
+    CheckMonotonicSeq /\ fHas /\ (item.g < fGen \/ item.s <= fSeq) /\ ~EqualSeqAllowed(item)
+
 ApplyFrameOutcome(item, faultKind) ==
     IF item.connEpoch # fConnEpoch
     THEN \* Frame from an expired connection epoch dropped before apply
          /\ cPendingAck' = NoStatus
          /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
-    ELSE IF CheckMonotonicSeq /\ fHas /\ (item.g < fGen \/ item.s <= fSeq)
+    ELSE IF SeqRejected(item)
     THEN ApplyRejectWith(item, "non_increasing_frame_seq", "retryable", "set")
     ELSE IF item.kf
     THEN \* Keyframe path
@@ -869,7 +900,7 @@ ClientApply(faultKind) ==
        THEN faults' = faults
        ELSE /\ cSlot.kind = "frame"
             /\ cSlot.connEpoch = fConnEpoch
-            /\ ~(CheckMonotonicSeq /\ fHas /\ (cSlot.g < fGen \/ cSlot.s <= fSeq))
+            /\ ~SeqRejected(cSlot)
             /\ faults < MaxFaults
             /\ (faultKind = "kf_ref_miss" => cSlot.kf)
             /\ (faultKind \in {"ref_miss_1", "ref_miss_2"} =>
@@ -892,7 +923,7 @@ ClientApply(faultKind) ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  cHeld, cOut, spuriousTimeouts, adaptations>>
 
 ClientAcknowledge ==
@@ -908,7 +939,7 @@ ClientAcknowledge ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  cHeld, cSlot,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -921,7 +952,7 @@ ClientWrite ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -957,7 +988,7 @@ ManagerReceive ==
              ELSE /\ mToR' = Append(mToR, msg)
                   /\ UNCHANGED <<mReady, mPendingProbe, mAppG, mAppS, rendererVars>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
-                 mMinAckGen, mAdmG, mAdmS, mCur, mRepl, mCtl, pipeOpen, stallTime,
+                 mMinAckGen, mAdmG, mAdmS, mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime,
                  toF, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -1047,7 +1078,7 @@ RendererReceive ==
                 ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mAdmG, mAdmS, mAppG, mAppS, mPendingProbe, mCtl,
-                 pipeOpen, stallTime, toF, fToM,
+                 mCtlWritten, pipeOpen, stallTime, toF, fToM,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -1070,7 +1101,7 @@ Timeout(kind) ==
     /\ rTerminal' = rTerminal
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mPendingProbe, mAdmG, mAdmS, mAppG, mAppS, mCtl,
-                 pipeOpen, stallTime, toF, fToM, mToR,
+                 mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, adaptations>>
@@ -1088,7 +1119,7 @@ RecordAdaptation ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts>>
@@ -1102,7 +1133,7 @@ FrontendManualRetry ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  spuriousTimeouts, adaptations>>
@@ -1118,7 +1149,7 @@ PipeStalls ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, mCtl, toF, fToM, mToR,
+                 mCur, mRepl, mCtl, mCtlWritten, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  spuriousTimeouts, adaptations>>
@@ -1133,7 +1164,7 @@ EmitControl ==
                  rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rCredit, rLease,
                  rTerminal, rAdapt, rHydrateWins, rPendingVariant,
                  mReady, mPendingProbe, mMinAckGen, mAdmG, mAdmS, mAppG, mAppS,
-                 mCur, mRepl, pipeOpen, stallTime, toF, fToM, mToR,
+                 mCur, mRepl, mCtlWritten, pipeOpen, stallTime, toF, fToM, mToR,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
@@ -1160,7 +1191,7 @@ RendererCrash ==
     /\ rTerminal' = NoTerminal
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mPendingProbe, mAdmG, mAdmS, mAppG, mAppS, mCtl,
-                 pipeOpen, stallTime, toF, fToM,
+                 mCtlWritten, pipeOpen, stallTime, toF, fToM,
                  slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  spuriousTimeouts, adaptations>>
@@ -1189,7 +1220,7 @@ TransportReconnect ==
              ELSE \* Broken shared-ownership: reader, slot, and writer queue outlive connection
                   /\ fToM' = <<ReadyMsg(newEp)>>
                   /\ UNCHANGED <<slotOwner, cHeld, cSlot, cPendingAck, cOut>>
-    /\ UNCHANGED <<frontend, latestIid, spuriousTimeouts, adaptations>>
+    /\ UNCHANGED <<frontend, latestIid, mCtlWritten, spuriousTimeouts, adaptations>>
 
 ConnectedManagerRestart ==
     /\ frontend \in ConnectedModeFrontends
@@ -1202,7 +1233,7 @@ ConnectedManagerRestart ==
           /\ ResetManagerCommon(newEp, probe)
           /\ ResetRendererOnReconnect
           /\ mToR' = <<>>
-    /\ UNCHANGED <<frontend, fConnEpoch, latestIid, pipeOpen, stallTime,
+    /\ UNCHANGED <<frontend, fConnEpoch, latestIid, mCtlWritten, pipeOpen, stallTime,
                  toF, fToM, slotOwner, cHeld, cSlot, cPendingAck, cOut,
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  spuriousTimeouts, adaptations>>
@@ -1216,6 +1247,7 @@ Next ==
     \/ RendererRender
     \/ ManagerWriteProbe
     \/ ManagerWrite
+    \/ ManagerWriteControl
     \/ OutputBudgetExpires
     \/ PipeDrains
     \/ ClientRead
@@ -1245,6 +1277,7 @@ Fairness ==
     /\ WF_vars(RendererRender)
     /\ WF_vars(ManagerWriteProbe)
     /\ WF_vars(ManagerWrite)
+    /\ WF_vars(ManagerWriteControl)
     /\ WF_vars(PipeDrains)
     /\ WF_vars(ClientRead)
     /\ WF_vars(ClientHandoff)
@@ -1335,7 +1368,7 @@ NoWrongBase ==
 
 MonotonicCommitSeq ==
     [][ (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
-         /\ fConnEpoch' = fConnEpoch /\ fSeq' # fSeq /\ fHas)
+         /\ fConnEpoch' = fConnEpoch /\ cPendingAck'.kind = "applied" /\ fHas)
         => (fGen' >= fGen /\ fSeq' > fSeq)
     ]_vars
 
@@ -1344,7 +1377,7 @@ IdentityMovesForward ==
               /\ toF'[Len(toF')].kind = "frame" /\ mConnEpoch' = mConnEpoch /\ mAdmG > 0)
              => (toF'[Len(toF')].g >= mAdmG /\ toF'[Len(toF')].s > mAdmS) )
         /\ ( (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
-              /\ fConnEpoch' = fConnEpoch /\ fSeq' # fSeq /\ fHas)
+              /\ fConnEpoch' = fConnEpoch /\ cPendingAck'.kind = "applied" /\ fHas)
              => (fGen' >= fGen /\ fSeq' > fSeq) )
     ]_vars
 
@@ -1378,10 +1411,15 @@ SlowReaderKeepsConnection ==
         => (mConnEpoch' = mConnEpoch /\ mReady' = mReady)
     ]_vars
 
+RetainedControlWritten ==
+    [][ (mCtl /\ ~mCtl' /\ mReady /\ mReady' /\ mConnEpoch' = mConnEpoch)
+        => (pipeOpen /\ pipeOpen' /\ mCtlWritten' = mCtlWritten + 1)
+    ]_vars
+
 KeyframeAppliesFromEmpty ==
     [][ (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
          /\ cSlot.connEpoch = fConnEpoch /\ cSlot.kf
-         /\ ~(CheckMonotonicSeq /\ fHas /\ (cSlot.g < fGen \/ cSlot.s <= fSeq))
+         /\ ~SeqRejected(cSlot)
          /\ faults' = faults)
         => (fHas' /\ fGen' = cSlot.g /\ fSeq' = cSlot.s /\ fIid' = cSlot.iid)
     ]_vars
@@ -1395,7 +1433,7 @@ PublishIsWholeOrNothing ==
 DeltaRefMissIsTargeted ==
     [][ /\ ( (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
               /\ cSlot.connEpoch = fConnEpoch
-              /\ ~(CheckMonotonicSeq /\ fHas /\ (cSlot.g < fGen \/ cSlot.s <= fSeq))
+              /\ ~SeqRejected(cSlot)
               /\ ~cSlot.kf
               /\ fHas /\ cSlot.g = fGen /\ cSlot.b = fSeq
               /\ cPendingAck'.kind \in {"rejected", "ref_miss"}
@@ -1463,11 +1501,11 @@ NoRecoveryLoop ==
     [](rNeedKf => <> (~rNeedKf \/ (rTerminal # NoTerminal /\ rTerminal.iid = latestIid /\ rCredit = "idle")))
 
 SettledAt(i) ==
-    \/ (i = 0 /\ mReady /\ fConnEpoch = mConnEpoch /\ ~fResync /\ rCredit = "idle" /\ fIid = 0)
-    \/ (i > 0 /\ mReady /\ fConnEpoch = mConnEpoch
+    \/ (i = 0 /\ mReady /\ fConnEpoch = mConnEpoch /\ ~mCtl /\ ~fResync /\ rCredit = "idle" /\ fIid = 0)
+    \/ (i > 0 /\ mReady /\ fConnEpoch = mConnEpoch /\ ~mCtl
         /\ fHas /\ fIid = i /\ rBase = fSeq /\ rBaseIid = i
         /\ ~rNeedKf /\ ~fResync /\ rCredit = "idle" /\ fWindows = IntentWindows(i))
-    \/ (i > 0 /\ mReady /\ fConnEpoch = mConnEpoch
+    \/ (i > 0 /\ mReady /\ fConnEpoch = mConnEpoch /\ ~mCtl
         /\ rTerminal # NoTerminal /\ rTerminal.iid = i /\ ~fResync /\ rCredit = "idle"
         /\ (IF fHas THEN rBase <= fSeq ELSE rBase = 0))
 

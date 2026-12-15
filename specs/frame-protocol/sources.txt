@@ -47,5 +47,7 @@ macos/Sources/Views/Editor/EditorNSView.swift
 rust/minga-model/src/**
 # The GTK app's part of applying and acknowledging a frame: its handler calls Model::handle_checked, installs chrome, and resolves authorship. Each glob ends in "*" after the file's stem, so it covers the file and a module directory of the same name.
 rust/minga-gtk/src/app*
+rust/minga-frontend-core/src/chrome*
+rust/minga-frontend-core/src/authorship*
 rust/minga-gtk/src/shell/chrome*
 rust/minga-gtk/src/editor/authorship*
