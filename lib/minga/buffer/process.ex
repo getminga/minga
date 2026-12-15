@@ -1121,7 +1121,8 @@ defmodule Minga.Buffer.Process do
 
   @doc "Returns the cursor and requested line contents, excluding terminators, together with their exact file revision."
   @spec cursor_lines(GenServer.server(), non_neg_integer() | nil) ::
-          {TextSnapshot.identity(), Document.position(), %{non_neg_integer() => String.t()}}
+          {Minga.Buffer.TextSnapshot.identity(), Document.position(),
+           %{non_neg_integer() => String.t()}}
   def cursor_lines(server, other_line \\ nil)
       when is_nil(other_line) or (is_integer(other_line) and other_line >= 0) do
     GenServer.call(server, {:cursor_lines, other_line})
