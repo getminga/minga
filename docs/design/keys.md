@@ -15,8 +15,8 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 1. **Mnemonic leader sequences first.** `SPC`, then the which-key group letter, then the action letter. The groups are `a` agent, `b` buffers, `c` code, `f` files, `g` git, `h` help, `o` open, `p` project, `q` quit and session, `s` search, `t` toggles, `w` windows.
 2. **Vim grammar inside buffers.** Operators, motions, text objects, `]x` / `[x` pairs and the `g` prefix.
 3. **Single mnemonic letters only in special buffers.** `y` yes or keep, `n` no or reject, `r` retry, `o` output, `q` quit, and so on, in buffers where letters are not text.
-4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
-5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode.
+4. **Modifiers only where letters must type text,** and only from established conventions. The allow-list: `⌃J` / `⌃K` to move in a list, `⌃V` / `⌃T` / `⌃Q` in pickers (Telescope), `⌥↩`, `⌃↩` and `⌃X ⌃S` in the composer, `⌃↩` / `⌃⌫` to keep or reject a pending Minga change in a file on terminals and Linux, `⌃\ ⌃N` to leave the terminal, `⌃.` for the act menu. Never a chord that collides with text editing: `⌃A`, `⌃E`, `⌃H`, `⌃W`, `⌃U`, `⌃K` (outside list movement).
+5. **macOS platform keys only as aliases** of a binding that needs no modifier: ⌘S, ⌘Z, ⌘W, ⌘Q, ⌘., ⌘1 to ⌘4, ⌘[ and ⌘]. In the composer only, ⌘↩ sends, as `↩` does in the composer's Normal mode. In a file, ⌘↩ and ⌘⌫ keep or reject a pending Minga change, aliasing `SPC a y` and `SPC a d`.
 6. **Never** three-modifier chords, ⌃⌘ or ⌥⌘ combinations, or function keys.
 
 **Doom first.** Where Doom Emacs has a binding, Minga matches it. Neovim and LazyVim conventions come second. A deliberate divergence is written down with its reason. The key-grammar test (`test/minga/keymap/grammar_test.exs`, with a baseline of today's violations that only ever shrinks) enforces all of this.
@@ -98,8 +98,8 @@ SPC a  Agent
 | `SPC a u` | Reject all of an agent's changes, after "y/n" | kept key (166), now confirms |
 | `SPC a v` | Agent split; from a window with no file (the project home), the agent fills the window | kept (140); was "Conversation split" |
 | `SPC a i` | Inspect an agent or subagent in a split | shipped |
-| `SPC a y` | Keep Minga's change at the cursor or in the selection | shipped; replaces the proposed `SPC g k` |
-| `SPC a d` | Reject Minga's change at the cursor or in the selection | shipped; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
+| `SPC a y` | Keep Minga's change at the cursor or in the selection (`⌘↩` on macOS, `⌃↩` in terminals and on Linux) | shipped; replaces the proposed `SPC g k` |
+| `SPC a d` | Reject Minga's change at the cursor or in the selection (`⌘⌫` on macOS, `⌃⌫` in terminals and on Linux) | shipped; replaces the proposed `SPC g r`; mirrors `y` / `n` in review |
 | `SPC a ?` | Ask about the line or selection | kept (145) |
 | `SPC a r` | Review Minga's live changes in the agent review buffer | shipped |
 | `SPC a w` | Watch Minga: a split that follows Minga's edits and shows Minga's commands in `*run*` | new |
@@ -155,6 +155,7 @@ The modeline answers a stop of the agent it speaks for: it reads "Minga stopped"
 
 | Keys | Action | Status |
 |---|---|---|
+| `⌘↩` / `⌘⌫` (`⌃↩` / `⌃⌫` in terminals and on Linux) | Keep / reject Minga's change at the cursor or in the selection, from any editing mode | shipped; aliases `SPC a y` / `SPC a d` |
 | `]h` / `[h` | Next / previous pending Minga change in the file | Replaces the virtual timeline motion; counts skip distinct region heads |
 | `ih` / `ah` | Text object: one Minga change, inner or with context | new |
 | `vah SPC a y` | Keep every pending change touched by the selection | applies whole units, even when a selected unit also has a region elsewhere in the file |

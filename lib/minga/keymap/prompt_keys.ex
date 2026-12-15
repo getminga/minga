@@ -204,10 +204,14 @@ defmodule Minga.Keymap.PromptKeys do
   defp hint_rank({_cp, 0}, _list_keys?), do: 3
   defp hint_rank(_key, _list_keys?), do: 4
 
+  @doc "Formats a key tuple as macOS-style modifier glyphs and key symbol (for example, `⌘↩` or `⌃⌫`)."
+  @spec format_chord(Bindings.key()) :: String.t()
+  def format_chord({cp, mods}), do: modifier_label(mods) <> key_label(cp, mods)
+
   # Every modifier is named, so a key held with ⌥ or ⌘ never reads as the plain key, which would type in a prompt.
   @spec hint_label(Bindings.key() | nil) :: String.t() | nil
   defp hint_label(nil), do: nil
-  defp hint_label({cp, mods}), do: modifier_label(mods) <> key_label(cp, mods)
+  defp hint_label(key), do: format_chord(key)
 
   @spec modifier_label(non_neg_integer()) :: String.t()
   defp modifier_label(mods) do

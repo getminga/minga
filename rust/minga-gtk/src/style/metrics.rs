@@ -214,7 +214,7 @@ pub mod conversation {
 
 /// Act menu overlay measurements (`macos/Sources/Views/Overlays/ActMenuOverlay.swift`).
 pub mod act_menu {
-    use super::spacing;
+    use super::{spacing, task_review};
 
     /// Minimum panel width (`docs/design/anatomy.md`, Popover and menu).
     pub const MIN_WIDTH_PX: u32 = 280;
@@ -230,12 +230,12 @@ pub mod act_menu {
     pub const DECISION_MIN_HEIGHT_PX: u32 = 48;
     /// Minimum height of a list action row (`ActMenuOverlay.swift:363`).
     pub const ROW_MIN_HEIGHT_PX: u32 = 28;
-    /// Leading key column width in decision cards (`ActMenuOverlay.swift:288`, `Spacing.xl`).
-    pub const DECISION_KEY_WIDTH_PX: u32 = spacing::XL;
-    /// Leading key column width in list rows (`ActMenuOverlay.swift:267`, `Spacing.panel`).
+    /// Leading key column minimum width in decision cards (`ActMenuOverlay.swift:288`, `TaskReviewMetrics.keycapMinWidth`).
+    pub const DECISION_KEY_WIDTH_PX: u32 = task_review::KEYCAP_MIN_WIDTH_PX;
+    /// Leading key column minimum width in list rows (`ActMenuOverlay.swift:267`, `Spacing.panel`).
     pub const ROW_KEY_WIDTH_PX: u32 = spacing::PANEL;
-    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `Spacing.xl + Spacing.sm`).
-    pub const DECISION_DETAIL_INDENT_PX: u32 = spacing::XL + spacing::SM;
+    /// Leading detail indent under decision cards (`ActMenuOverlay.swift:302`, `TaskReviewMetrics.keycapMinWidth + Spacing.sm`).
+    pub const DECISION_DETAIL_INDENT_PX: u32 = task_review::KEYCAP_MIN_WIDTH_PX + spacing::SM;
     /// Selected list row accent stripe width (`ActMenuOverlay.swift:389`, `Spacing.hairline`).
     pub const ROW_STRIPE_WIDTH_PX: u32 = spacing::HAIRLINE;
     /// Selected list row accent stripe leading inset (`ActMenuOverlay.swift:390`, `Spacing.xs`).
@@ -587,9 +587,9 @@ mod tests {
                 act_menu::DECISION_MIN_HEIGHT_PX,
                 act_menu::ROW_MIN_HEIGHT_PX
             ),
-            "key(row.key).frame(width: Spacing.xl".to_string(),
-            "key(row.key).frame(width: Spacing.panel".to_string(),
-            ".padding(.leading, Spacing.xl + Spacing.sm)".to_string(),
+            "key(row.key).frame(minWidth: TaskReviewMetrics.keycapMinWidth".to_string(),
+            "key(row.key).frame(minWidth: Spacing.panel".to_string(),
+            ".padding(.leading, TaskReviewMetrics.keycapMinWidth + Spacing.sm)".to_string(),
             "width: Spacing.hairline".to_string(),
             ".padding(.leading, Spacing.xs)".to_string(),
         ] {

@@ -102,6 +102,11 @@ defmodule Minga.Editing.Model.Vim do
   def key_sequence_pending?(%__MODULE__{mode_state: %{describe_key: %Mode.DescribeKey{}}}),
     do: true
 
+  # Normal single-key target waits (`f`/`F`/`t`/`T`/`r`/`m`/`'`/`"`/`q`/`@`) own the next keystroke.
+  def key_sequence_pending?(%__MODULE__{mode: :normal, mode_state: %{pending: pending}})
+      when pending != nil,
+      do: true
+
   def key_sequence_pending?(%__MODULE__{}), do: false
 
   @impl Minga.Editing.Model

@@ -23,20 +23,74 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @normal_prefixes Keymap.NormalPrefixes.trie()
   @normal_defaults Keymap.Defaults.normal_bindings()
 
+  @cmd 0x08
+  @ctrl 0x02
+
   @doc "The key that reaches a file review command from the active editing model."
   @spec source_key(State.t(), atom()) :: String.t()
   def source_key(state, command) do
     model = Minga.Editing.binding_state(state)
-    server = state.interaction.keymap_server
-    context = [keymap_server: server]
+    editor_state = if model == :cua, do: :cua, else: :normal
+    context = [keymap_server: state.interaction.keymap_server]
 
-    case Enum.find(Scope.single_key_bindings(:editor, model, context), fn {{_, mods}, bound} ->
-           bound == command and (model == :cua or Bitwise.band(mods, 0x08) != 0)
-         end) do
-      {key, _} -> Bindings.format_key(key)
+    Scope.single_key_bindings(:editor, editor_state, context)
+    |> Enum.filter(fn {key, bound} ->
+      bound == command and reachable_editor_key?(state, model, key)
+    end)
+    |> Enum.min_by(&editor_key_rank(elem(&1, 0)), fn -> nil end)
+    |> case do
+      {key, _} -> format_editor_key(key)
       nil -> leader_or_vim_key(state, model, command)
     end
   end
+
+  @spec reachable_editor_key?(State.t(), atom(), Bindings.key()) :: boolean()
+  defp reachable_editor_key?(state, model, {_cp, mods} = key) do
+    cond do
+      Bitwise.band(mods, @cmd) != 0 -> native_gui?(state)
+      ctrl_return_or_backspace?(key) -> ctrl_enter?(state)
+      true -> model == :cua
+    end
+  end
+
+  @spec editor_key_rank(Bindings.key()) :: {0 | 1 | 2, Bindings.key()}
+  defp editor_key_rank({_cp, mods} = key) do
+    rank =
+      cond do
+        Bitwise.band(mods, @cmd) != 0 -> 0
+        ctrl_return_or_backspace?(key) -> 1
+        true -> 2
+      end
+
+    {rank, key}
+  end
+
+  @spec ctrl_return_or_backspace?(Bindings.key()) :: boolean()
+  defp ctrl_return_or_backspace?({cp, mods}),
+    do: cp in [13, 127] and Bitwise.band(mods, @ctrl) != 0
+
+  @spec native_gui?(State.t()) :: boolean()
+  defp native_gui?(%{frontend: %{backend: backend, capabilities: caps}}),
+    do: backend != :gtk and caps.platform != :gtk4 and MingaEditor.Frontend.gui?(caps)
+
+  @spec ctrl_enter?(State.t()) :: boolean()
+  defp ctrl_enter?(%{frontend: frontend}) do
+    MingaEditor.Frontend.gui?(frontend.capabilities) or
+      kitty_keyboard?(MingaEditor.State.Frontend.terminal_report(frontend))
+  end
+
+  @spec kitty_keyboard?(MingaEditor.Frontend.TerminalReport.t() | nil) :: boolean()
+  defp kitty_keyboard?(%MingaEditor.Frontend.TerminalReport{} = report),
+    do: MingaEditor.Frontend.TerminalReport.status(report, :kitty_keyboard) == :detected
+
+  defp kitty_keyboard?(nil), do: false
+
+  @spec format_editor_key(Bindings.key()) :: String.t()
+  defp format_editor_key({cp, mods} = key)
+       when mods != 0 and (cp in [13, 127] or Bitwise.band(mods, @cmd) != 0),
+       do: Keymap.PromptKeys.format_chord(key)
+
+  defp format_editor_key(key), do: Bindings.format_key(key)
 
   @spec leader_or_vim_key(State.t(), atom(), atom()) :: String.t()
   defp leader_or_vim_key(state, model, command) do

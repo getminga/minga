@@ -292,6 +292,10 @@ defmodule MingaEditor.Commands.Editing do
       count == nil and BlockedReviewWorkflow.offered_for?(state, buf) ->
         BlockedReviewWorkflow.decide(state, buf, decision)
 
+      count == nil and
+          match?(%{mode: :visual, mode_state: %VisualState{}}, state.workspace.editing) ->
+        execute(state, {:review_visual, buf, Buffer.version(buf), command})
+
       decision == :reject ->
         RejectWorkflow.reject_change(state, buf, {{:cursor, count || 1}, {:normal, count}})
 

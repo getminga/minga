@@ -78,6 +78,14 @@ defmodule MingaEditor.FocusOwner do
            ],
       do: buffer_edit_target(state) != :none
 
+  def admits_buffer_edit_command?(state, command)
+      when command in [:keep_minga_change, :reject_minga_change],
+      do: buffer_edit_target(state) == :document
+
+  def admits_buffer_edit_command?(state, {command, _count})
+      when command in [:keep_minga_change, :reject_minga_change],
+      do: buffer_edit_target(state) == :document
+
   def admits_buffer_edit_command?(state, {command, _count})
       when command in [:paste_after, :paste_before],
       do: buffer_edit_target(state) != :none

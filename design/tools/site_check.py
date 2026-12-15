@@ -154,7 +154,7 @@ class KeySets:
 
 SIGIL_RE = re.compile(r"~[kK]\(([^)]*)\)")
 TUPLE_RE = re.compile(r"\{(@\w+|\?.|0x[0-9A-Fa-f]+|\d[\d_]*),\s*(@\w+|0x[0-9A-Fa-f]+|0)\}")
-TUPLE_KEYS = {"@enter": "RET", "13": "RET", "@arrow_up": "UP", "@arrow_down": "DOWN", "@arrow_up_mac": "UP", "@arrow_down_mac": "DOWN", "0xF700": "UP", "0xF701": "DOWN", "57_352": "UP", "57_353": "DOWN", "0x0A": "LF"}
+TUPLE_KEYS = {"@enter": "RET", "13": "RET", "@backspace": "DEL", "127": "DEL", "@arrow_up": "UP", "@arrow_down": "DOWN", "@arrow_up_mac": "UP", "@arrow_down_mac": "DOWN", "0xF700": "UP", "0xF701": "DOWN", "57_352": "UP", "57_353": "DOWN", "0x0A": "LF"}
 TUPLE_MODS = {"@ctrl": {"C"}, "@alt": {"M"}, "@shift": {"S"}, "@cmd": {"D"}, "0": set(), "0x01": {"S"}, "0x02": {"C"}, "0x04": {"M"}, "0x08": {"D"}}
 
 
