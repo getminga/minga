@@ -70,12 +70,16 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     %{credential_opts: credential_opts, resolver_opts: resolver_opts}
   end
 
-  setup %{credential_opts: credential_opts, resolver_opts: resolver_opts} do
+  setup %{credential_opts: shared_credential_opts, resolver_opts: resolver_opts} = context do
     dir = Minga.Test.TempDir.create!()
 
     # The session retains the supplied project spelling, but reload canonicalizes plain folders.
     # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
     {:ok, dir} = Minga.Project.Root.canonical_path(dir)
+
+    credential_opts =
+      maybe_private_credentials(dir, shared_credential_opts, context[:private_oauth])
+
     suffix = System.unique_integer([:positive])
     events = unique_name("Events", suffix)
     start_supervised!({Registry, name: events, keys: :duplicate})
@@ -127,6 +131,20 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       suffix: suffix
     }
   end
+
+  defp maybe_private_credentials(dir, shared_credential_opts, true) do
+    credentials_dir = Path.join(dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
+    File.mkdir_p!(credentials_dir)
+    File.cp!(Keyword.fetch!(shared_credential_opts, :oauth_path), oauth_path)
+    File.chmod!(oauth_path, 0o600)
+
+    shared_credential_opts
+    |> Keyword.put(:config_dir, credentials_dir)
+    |> Keyword.put(:oauth_path, oauth_path)
+  end
+
+  defp maybe_private_credentials(_dir, shared_credential_opts, _other), do: shared_credential_opts
 
   @spec install_write_tool(map(), binary(), (-> term()), String.t()) :: :ok
   def install_write_tool(
