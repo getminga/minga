@@ -680,10 +680,13 @@ impl AgentChatSurface {
 
         let title = checked_text(&chat.title);
         let available_width_px = self.frame.pane_width_px(placement.as_ref());
+        let header_focused = chat
+            .pane_label
+            .map(|focused| focused || chat.question.as_ref().is_some_and(|q| q.focused));
         self.pane_label.update(
             chat.status,
             title.as_ref(),
-            chat.pane_label,
+            header_focused,
             pane_target,
             available_width_px,
         );

@@ -237,7 +237,7 @@ impl EditorSource for WireSource {
             .map(|s| SpanStyle {
                 start_col: s.start_col,
                 end_col: s.end_col,
-                fg: rgb24(s.fg),
+                fg: (s.fg != 0).then(|| rgb24(s.fg)),
                 bg: (s.bg != 0).then(|| rgb24(s.bg)),
                 attrs: s.attrs,
                 font_weight: s.font_weight,
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(source.top_row(), 2);
         let row = source.row(0).unwrap();
         assert_eq!((row.row_id, row.text.as_ref()), (1, "def x"));
-        assert_eq!(row.spans[0].fg, crate::style::Rgb(0xFF, 0x7A, 0xB2));
+        assert_eq!(row.spans[0].fg, Some(crate::style::Rgb(0xFF, 0x7A, 0xB2)));
         assert!(row.spans[0].bold() && row.spans[0].bg.is_none());
         // Header rows count from the viewport top.
         let caret = source.caret().unwrap();

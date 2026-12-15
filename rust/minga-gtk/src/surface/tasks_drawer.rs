@@ -2109,15 +2109,18 @@ fn build_view_line(view: u8, line: &TasksDrawerLine, num_width: usize) -> gtk::W
         row.append(&num_lbl);
     }
 
-    let line_class = if raw.starts_with('+') {
-        "minga-tasks-diff-add"
+    let (line_class, row_class) = if raw.starts_with('+') {
+        ("minga-tasks-diff-add", Some("minga-tasks-diff-add-row"))
     } else if raw.starts_with('-') {
-        "minga-tasks-diff-del"
+        ("minga-tasks-diff-del", Some("minga-tasks-diff-del-row"))
     } else if raw.starts_with("@@") {
-        "minga-tasks-diff-hunk"
+        ("minga-tasks-diff-hunk", None)
     } else {
-        "minga-tasks-view-line"
+        ("minga-tasks-view-line", None)
     };
+    if let Some(rc) = row_class {
+        row.add_css_class(rc);
+    }
     let text_lbl = gtk::Label::builder()
         .label(shown)
         .xalign(0.0)

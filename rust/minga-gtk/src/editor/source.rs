@@ -23,7 +23,8 @@ pub mod attrs {
 pub struct SpanStyle {
     pub start_col: u16,
     pub end_col: u16,
-    pub fg: Rgb,
+    /// `None` when the span uses the theme's default editor foreground (`fg` of 0 on the wire).
+    pub fg: Option<Rgb>,
     /// `None` when the span paints no background (`bg` of 0 on the wire).
     pub bg: Option<Rgb>,
     /// The [`attrs`] bits.

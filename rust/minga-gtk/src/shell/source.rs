@@ -446,7 +446,7 @@ impl EditorSource for ModelSource {
             .map(|s| SpanStyle {
                 start_col: s.start_col,
                 end_col: s.end_col,
-                fg: rgb24(s.fg),
+                fg: (s.fg != 0).then(|| rgb24(s.fg)),
                 bg: (s.bg != 0).then(|| rgb24(s.bg)),
                 attrs: s.attrs,
                 font_weight: s.font_weight,

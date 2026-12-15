@@ -180,7 +180,7 @@ impl RunStyle {
 
     fn of(span: &SpanStyle) -> RunStyle {
         RunStyle {
-            ink: Ink::Rgb(span.fg),
+            ink: span.fg.map_or(Ink::Text, Ink::Rgb),
             bold: span.bold(),
             italic: span.italic(),
             attrs: span.attrs,
@@ -419,7 +419,7 @@ pub fn shape_label(
     let span = SpanStyle {
         start_col: 0,
         end_col: u16::MAX,
-        fg: Rgb(0, 0, 0),
+        fg: None,
         bg: None,
         attrs: if bold { attrs::BOLD } else { 0 },
         font_weight: 0,
@@ -449,5 +449,24 @@ mod tests {
     fn an_image_caption_sits_inside_its_brackets() {
         assert_eq!(caption_cols("󰋩 [Image 1]", 10), Some((13, 20)));
         assert_eq!(caption_cols("plain", 0), None);
+    }
+
+    #[test]
+    fn span_without_explicit_foreground_uses_theme_default_ink() {
+        let unstyled = SpanStyle {
+            start_col: 0,
+            end_col: 14,
+            fg: None,
+            bg: None,
+            attrs: 0,
+            font_weight: 0,
+            font_id: 0,
+        };
+        let styled = SpanStyle {
+            fg: Some(Rgb(0xFF, 0x7A, 0xB2)),
+            ..unstyled
+        };
+        assert_eq!(RunStyle::of(&unstyled).ink, Ink::Text);
+        assert_eq!(RunStyle::of(&styled).ink, Ink::Rgb(Rgb(0xFF, 0x7A, 0xB2)));
     }
 }

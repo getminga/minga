@@ -38,7 +38,7 @@ const ICON_SIZE_PILL_CPU: i32 = 12;
 const ICON_SIZE_CHEVRON: i32 = 9;
 const ICON_SIZE_OVERFLOW: i32 = 12;
 const ICON_SIZE_ACTION: i32 = 12;
-const ICON_SIZE_STOP: i32 = 10;
+const ICON_SIZE_STOP: i32 = 11;
 const ICON_SIZE_NOTE: i32 = 12;
 const ICON_SIZE_CHECK: i32 = 12;
 
@@ -611,7 +611,7 @@ fn draw_icon(cr: &cairo::Context, icon: ComposerIcon) {
             let _ = cr.stroke();
         }
         ComposerIcon::StopSquare => {
-            rounded_rect_path(cr, 4.2, 4.2, 7.6, 7.6, 1.5);
+            rounded_rect_path(cr, 2.8, 2.8, 10.4, 10.4, 1.8);
             let _ = cr.fill();
         }
         ComposerIcon::PlayTriangle => {
