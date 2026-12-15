@@ -41,10 +41,14 @@ defmodule Minga.Extension.Git do
   Returns `{:ok, update_info}` if there are new commits available,
   `:up_to_date` if already current, or `{:error, reason}` on failure.
   """
-  @spec fetch_updates(atom(), %{url: String.t(), branch: String.t() | nil, ref: String.t() | nil}) ::
+  @spec fetch_updates(
+          atom(),
+          %{url: String.t(), branch: String.t() | nil, ref: String.t() | nil},
+          keyword()
+        ) ::
           {:ok, update_info()} | :up_to_date | {:error, String.t()}
-  def fetch_updates(name, git_opts) do
-    dest = extension_path(name)
+  def fetch_updates(name, git_opts, opts \\ []) do
+    dest = extension_path(name, opts)
 
     if File.dir?(Path.join(dest, ".git")) do
       fetch_and_compare(name, git_opts, dest)
@@ -97,9 +101,9 @@ defmodule Minga.Extension.Git do
   end
 
   @doc "Returns the local cache path for a named extension."
-  @spec extension_path(atom()) :: String.t()
-  def extension_path(name) do
-    data_dir = Minga.UserPaths.data_dir()
+  @spec extension_path(atom(), keyword()) :: String.t()
+  def extension_path(name, opts \\ []) do
+    data_dir = Keyword.get_lazy(opts, :data_dir, &Minga.UserPaths.data_dir/0)
     id = Atom.to_string(name)
     legacy_path = Path.join([data_dir, "extensions", id])
 

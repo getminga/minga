@@ -106,7 +106,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends elan
-          elan toolchain install "$(tr -d '[:space:]' < lean-toolchain)"
+          toolchain="$(tr -d '[:space:]' < lean-toolchain)"
+          if ! elan toolchain list | awk '{print $1}' | grep -Fxq "$toolchain"; then
+            elan toolchain install "$toolchain"
+          fi
       - name: Verify Lynx laws against the test build
         if: inputs.lane == 'isolated'
         run: |
