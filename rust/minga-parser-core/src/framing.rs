@@ -90,10 +90,7 @@ pub fn split_packets(stream: &[u8]) -> Result<Vec<PacketSpan>, DecodeError> {
 
 /// Wraps `payload` in a 4-byte big-endian `{:packet, 4}` header.
 pub fn encode_packet(payload: &[u8]) -> Result<Vec<u8>, EncodeError> {
-    let first_opcode = match payload.first() {
-        Some(&op) => op,
-        None => 0,
-    };
+    let first_opcode = if payload.is_empty() { 0 } else { payload[0] };
     if payload.len() > MAX_PACKET_BYTES {
         return Err(EncodeError {
             opcode: first_opcode,
@@ -116,10 +113,7 @@ pub fn encode_packet(payload: &[u8]) -> Result<Vec<u8>, EncodeError> {
 
 /// Appends `payload` wrapped in a 4-byte big-endian `{:packet, 4}` header into `out`.
 pub fn encode_packet_into(payload: &[u8], out: &mut Vec<u8>) -> Result<(), EncodeError> {
-    let first_opcode = match payload.first() {
-        Some(&op) => op,
-        None => 0,
-    };
+    let first_opcode = if payload.is_empty() { 0 } else { payload[0] };
     if payload.len() > MAX_PACKET_BYTES {
         return Err(EncodeError {
             opcode: first_opcode,

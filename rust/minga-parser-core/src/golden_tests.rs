@@ -3,9 +3,11 @@ use crate::decode::{decode_command, decode_command_ref, decode_packet, decode_pa
 use crate::encode::{
     encode_budget_exceeded_fixed, encode_event, encode_event_into, encode_indent_result_fixed,
     encode_match_item_result_fixed, encode_parse_complete_fixed, encode_request_reparse_fixed,
-    encode_textobject_result_fixed, encode_textobject_target_result_fixed,
+    encode_textobject_result_fixed, encode_textobject_target_result_fixed, encoded_event_len,
 };
-use crate::framing::{MAX_PACKET_BYTES, encode_packet, next_packet, split_commands, split_packets};
+use crate::framing::{
+    MAX_PACKET_BYTES, encode_packet, encode_packet_into, next_packet, split_commands, split_packets,
+};
 use crate::state::{
     Effect, FenceVerdict, ParserState, RequestKind, TransitionStatus, validate_edit_deltas,
 };
@@ -15,8 +17,8 @@ use crate::types::{
     GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
     InjectionRanges, LanguageAtResponse, LineSpanRecord, LoadGrammar, LogLevel, LogMessage,
     MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_CLOSE_BUFFER,
-    OP_EDIT_BUFFER, OP_LOAD_GRAMMAR, OP_PARSE_BUFFER, OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT,
-    OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT, OP_REQUEST_MATCH_ITEM,
+    OP_EDIT_BUFFER, OP_FOLD_RANGES, OP_LOAD_GRAMMAR, OP_PARSE_BUFFER, OP_PREPARE_LANGUAGE,
+    OP_QUERY_LANGUAGE_AT, OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT, OP_REQUEST_MATCH_ITEM,
     OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT, OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET,
     OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY, OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY,
     OP_SET_LANGUAGE, OP_SET_TAGS_QUERY, OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseComplete,
@@ -1367,4 +1369,65 @@ fn prepare_language_and_load_grammar_readiness() {
     }));
     assert_eq!(prep2.status, TransitionStatus::AlreadyPrepared);
     assert!(prep2.effects.is_empty());
+}
+
+#[test]
+fn encode_fold_ranges_matches_exact_bytes_across_batch_boundaries() {
+    for count in [0usize, 1, 63, 64, 65, 128, 500] {
+        let ranges: Vec<FoldRange> = (0..count)
+            .map(|i| FoldRange {
+                start_line: (i as u32) * 3 + 1,
+                end_line: (i as u32) * 3 + 10,
+            })
+            .collect();
+        let ev = ParserEvent::FoldRanges(FoldRanges {
+            buffer_id: 0x1122_3344,
+            version: 0x5566_7788,
+            ranges: ranges.clone(),
+        });
+
+        let expected_len = 13 + count * 8;
+        assert_eq!(encoded_event_len(&ev), Ok(expected_len));
+
+        let encoded = encode_event(&ev).expect("encode_event should succeed");
+        assert_eq!(encoded.len(), expected_len);
+
+        let mut into = vec![0xAA, 0xBB];
+        encode_event_into(&ev, &mut into).expect("encode_event_into should succeed");
+        assert_eq!(&into[2..], encoded.as_slice());
+
+        assert_eq!(encoded[0], OP_FOLD_RANGES);
+        assert_eq!(&encoded[1..5], &0x1122_3344u32.to_be_bytes());
+        assert_eq!(&encoded[5..9], &0x5566_7788u32.to_be_bytes());
+        assert_eq!(&encoded[9..13], &(count as u32).to_be_bytes());
+        for (i, range) in ranges.iter().enumerate() {
+            let offset = 13 + i * 8;
+            assert_eq!(
+                &encoded[offset..offset + 4],
+                &range.start_line.to_be_bytes()
+            );
+            assert_eq!(
+                &encoded[offset + 4..offset + 8],
+                &range.end_line.to_be_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn encode_packet_and_encode_packet_into_handle_empty_and_non_empty_payloads() {
+    let empty = encode_packet(&[]).expect("empty payload should frame");
+    assert_eq!(empty, vec![0, 0, 0, 0]);
+
+    let mut into = vec![0xFF];
+    encode_packet_into(&[], &mut into).expect("empty payload into should frame");
+    assert_eq!(into, vec![0xFF, 0, 0, 0, 0]);
+
+    let payload = [0x3F, 0x01, 0x02, 0x03];
+    let framed = encode_packet(&payload).expect("non-empty payload should frame");
+    assert_eq!(framed, vec![0, 0, 0, 4, 0x3F, 0x01, 0x02, 0x03]);
+
+    let mut into_non_empty = Vec::new();
+    encode_packet_into(&payload, &mut into_non_empty).expect("non-empty payload into should frame");
+    assert_eq!(into_non_empty, framed);
 }
