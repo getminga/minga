@@ -2,7 +2,7 @@
 
 Some of Minga's protocols only break under one particular order of messages, crashes and restarts, which unit tests and driver runs rarely hit. For those protocols we keep a bounded TLA+ model under `specs/`. The TLC model checker explores every order of events within the model's bounds and, when a rule can be broken, prints the exact sequence of steps that breaks it.
 
-A model checks the design, not the code. That is why each model maps every one of its actions to the BEAM, Swift and Go functions that perform it, in a comment table at the top of the `.tla` file, so a reader can hold the two side by side.
+A model checks the design, not the code. That is why each model maps every one of its actions to the BEAM, Swift and Rust functions that perform it, in a comment table at the top of the `.tla` file, so a reader can hold the two side by side.
 
 ## When to update a model
 
@@ -63,25 +63,25 @@ Then check the trace against the code. Either the code really can do this, which
 
 ## The frame protocol model
 
-`specs/frame-protocol/FrameProtocol.tla` covers the frame transaction protocol: the renderer's single frame credit and recovery generation, the frontend manager's admission and acknowledgement watermarks and output back-pressure, and the macOS and Go TUI frontends' staging and committed watermarks, and the Rust frontend's reader, handoff, apply, acknowledgement and writer. Its bounds are three render intents and two faults (crashes, reconnects, stalls, spurious timeouts, decode failures, manual retries). It checks:
+`specs/frame-protocol/FrameProtocol.tla` models the first-principles contract of the frame transaction protocol across BEAM (`Renderer.Server`, `Renderer.State`, `Frontend.Manager`, `OutputPressure`) and both live native frontends (`"macos"` Swift/Metal and `"rust"` GTK4), with zero frontend exemptions. Its bounds are three material intents across two windows (`Window2Intents = {1, 2}`, shape change at intent 3) plus crashes, connected-mode restarts, full pipes, decode failures, missing window references, resource-policy rejections, one-shot local adaptations, spurious timeouts and manual retries. Three configs check both `"macos"` and `"rust"` together:
 
-- `BaseIsApplied` and `NoWrongBase`: the BEAM only builds deltas on a frame the frontend applied with the content the BEAM expects.
-- `IdentityMovesForward`: frame identities on one connection never move back.
-- `OnlyMatchingAppliedAdvances`, `StaleStatusIsInert` and `RecoveryClearsOnKeyframeAck`: only a matching `frame_applied` advances the base or returns the credit; any other status changes nothing; recovery clears only when the keyframe's matching status arrives.
-- `NoRecoveryLoop` and `Progress`: recovery always ends, and once faults and intents stop, the frontend shows the latest intent and the BEAM knows it.
+- `FrameProtocol.cfg`: one fault and one spurious timeout (`34,059` distinct states, `162 s`).
+- `checks/adapted-retry.cfg`: one fault and one producer-local adaptation record (`11,153` distinct states, `73 s`).
+- `checks/multi-fault.cfg`: two concurrent or sequential faults (`45,425` distinct states, `109 s`).
 
-The model also covers the Rust frontend, which is modelled before it is built so that its code is written against a design TLC has already checked (#5401). It is a third frontend kind whose steps between the pipe and the committed model are separate actions: the reader thread decodes a whole transaction (`ClientRead`) and puts it in a slot that holds one unread frame (`ClientHandoff`), the main loop validates the whole transaction and publishes it in one swap (`ClientApply`) and then queues the status (`ClientAcknowledge`), and the writer thread writes queued messages in order (`ClientWrite`). The reader owns the slot before it reads, as the macOS reader does, so one decoded frame exists at a time. A reconnect starts a new connection generation that owns a new reader, slot and writer queue. The frontend kind is fixed for a whole run, so `FrameProtocol.cfg` (macOS and the Go TUI) and `checks/rust-client.cfg` (the Rust client) together cover every run. The Rust slice checks every rule above, and these:
+It checks:
 
-- `AppliedMeansPublished`: a `frame_applied` exists only for a frame the client has published on this connection. The main config checks it too.
-- `SlotKeepsNewest`: no handoff loses the newest frame the reader has read.
-- `ReaderWaitsForAdmission`: the reader holds a decoded frame only while it owns the slot, so it never reads ahead of the main loop.
-- `SlowReaderKeepsConnection`, the back-pressure rule of #4695 (`SlowReaderIsBackPressure = TRUE`), which the main config also checks. The model does not tie a waiting reader to a full pipe: a stall is a separate fault in every slice.
-- `KeyframeAppliesFromEmpty`: a keyframe is published whatever the retained state holds.
-- `PublishIsWholeOrNothing`: the committed frame changes only when a whole validated frame is published or the connection starts again, so a stale, duplicate, wrong-generation or rejected frame changes nothing.
+- `BaseIsApplied` and `NoWrongBase`: the BEAM builds deltas only on a frame the frontend actually committed on the active connection with matching intent identity.
+- `IdentityMovesForward` and `MonotonicCommitSeq`: both admitted (`ManagerWrite`) and committed (`ClientApply`) frame identities advance monotonically per connection (`generation` non-decreasing, `frame_seq` strictly increasing) across both macOS and Rust.
+- `OnlyMatchingAppliedAdvances`, `StaleStatusIsInert` and `RecoveryClearsOnKeyframeAck`: only a matching `frame_applied` advances `rBase` or clears recovery on an awaiting keyframe; stale or mismatched statuses never mutate renderer state.
+- `AppliedMeansPublished`, `PublishIsWholeOrNothing` and `KeyframeAppliesFromEmpty`: a `frame_applied` after the latest `ready` exists only for a frame already committed on that connection; rejections and `window_ref_miss` leave every committed field untouched; healthy keyframes apply regardless of prior committed state.
+- `ReaderWaitsForAdmission` and `SlotKeepsNewest`: the frontend reader owns the admission slot (`"free" -> "reader" -> "slot" -> "main"`) before decoding so at most one decoded frame exists ahead of publish, and admitted frames on a live connection are never silently lost.
+- `SlowReaderKeepsConnection`: under `SlowReaderIsBackPressure = TRUE`, retained controls waiting on an unwritable pipe stay pure back-pressure and never tear down the transport (current `output_pressure.ex` still has a 10s `:transport_failure` timer gap recorded against `bugs/4666-slow-reader-ends-connection.cfg`).
+- `DeltaRefMissIsTargeted`: a missing window reference on a delta emits scoped `window_ref_miss` without entering global resync (the BEAM sends a same-generation targeted replacement if the window remains active, or falls back to a keyframe if retired), whereas a keyframe ref miss emits `frame_rejected`.
+- `ResourcePolicyIsTerminal`, `AdaptedRetryBounded` and `TerminalFailureStopsUnchangedRetry`: `resource_policy` rejections default to `terminal` disposition, never `retryable`; one-shot local adaptation evidence (`rAdapt`) authorizes at most one fresh adapted keyframe; terminal failure cancels credit without retrying the unchanged intent.
+- `NoRecoveryLoop` and `Progress`: connected-mode macOS `Manager` restarts re-handshake via `ResetProbe` and epoch-tagged `Ready` (`ConnectedRehandshake = TRUE`), recovery always clears or reaches a terminal halt, and once intents and faults stop, the frontend settles on the latest intent.
 
-The Rust rows of the action table name the code that performs each step: in `rust/minga-model`, the `connection` module and the state crate's apply path, and in `rust/minga-gtk`, the app's apply path (`src/app.rs`, which hands each delivery to `Model::handle_checked`), the chrome that publishes with the model (`src/shell/chrome.rs`) and the gutter's retained authorship (`src/editor/authorship.rs`). `sources.txt` lists those files, so a change to them runs the model. The `bugs/rust-*.cfg` configs are design mistakes the Rust client must not make, and each one is a test the state crate must pass. `findings/*.md` records the design questions the model raised for the Rust client and the decision a review made on each.
-
-`SlowReaderKeepsConnection` (a stall alone never ends the connection) is the back-pressure rule from #4666 and #4695. Since #4695 merged it is today's design: the main config sets `SlowReaderIsBackPressure = TRUE` and checks the property, and `bugs/4666-slow-reader-ends-connection.cfg` brings back the old rule, where a retained control ends the transport, and must fail it.
+Each of the 16 configs under `specs/frame-protocol/bugs/` reintroduces a historical defect or current-code divergence (`bugs/macos-manager-restart-stalls.cfg`, `bugs/rust-task-review-miss-sends-rejected.cfg`, `bugs/rust-resource-policy-retryable.cfg`, `bugs/terminal-rejection-retried.cfg`, `bugs/non-increasing-seq-accepted.cfg` and the #3274, #3278, #3886, #4666 and `bugs/rust-*` defects) and must violate its expected invariant or property. `findings/*.md` records the two settled design decisions for the Rust client; `findings/` holds zero `.cfg` exemptions. `sources.txt` tracks the BEAM, Swift and Rust files implementing these steps.
 
 ## The agent turn model
 
