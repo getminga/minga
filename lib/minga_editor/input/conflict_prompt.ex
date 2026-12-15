@@ -3,8 +3,9 @@ defmodule MingaEditor.Input.ConflictPrompt do
   Input handler for the file-changed-on-disk conflict prompt.
 
   When a buffer's file has been modified externally and the user hasn't
-  responded yet, this handler intercepts all keys. `r` reloads the buffer
-  from disk, `k` keeps the local version, and all other keys are swallowed.
+  responded yet, this handler intercepts all keys. `f` force-saves the
+  buffer, `r` reloads the buffer from disk, `k` keeps the local version,
+  and all other keys are swallowed.
 
   The conflict prompt lives on `state.shell_runtime.state.modal` as
   `{:conflict, %ModalOverlay.Conflict{}}`. While active, the gate's
@@ -25,6 +26,30 @@ defmodule MingaEditor.Input.ConflictPrompt do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
+  def handle_key(
+        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
+        ?f,
+        mods
+      )
+      when is_pid(buf) and band(mods, @chord_mods) == 0 do
+    name = Path.basename(Buffer.file_path(buf) || "buffer")
+
+    case Buffer.force_save(buf) do
+      :ok ->
+        {:handled,
+         state
+         |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss()
+         |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Wrote #{name}")}
+
+      {:error, reason} ->
+        {:handled,
+         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
+           state,
+           "#{name} save failed: #{inspect(reason)}"
+         )}
+    end
+  end
+
   def handle_key(
         %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
         ?r,
@@ -52,7 +77,8 @@ defmodule MingaEditor.Input.ConflictPrompt do
   end
 
   def handle_key(
-        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
+        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf, allow_keep?: true}}}}} =
+          state,
         ?k,
         mods
       )

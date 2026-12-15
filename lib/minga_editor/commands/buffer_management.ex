@@ -12,6 +12,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.Shell.Traditional.InFileReview
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.Document
   alias Minga.Buffer.Lines
   alias Minga.Buffer.Process, as: BufferProcess
@@ -58,7 +59,9 @@ defmodule MingaEditor.Commands.BufferManagement do
           | {:save_quit, save_quit_origin()}
           | {:save_as, Buffer.save_intent()}
           | {:quit_save, QuitPrompt.origin(), [{pid(), String.t()}], String.t()}
-          | {:then, {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil}}
+          | {:then,
+             {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
+              CancellationGate.reject_token()}}
   @typedoc """
   What runs after `save_then/3` saves a buffer, or fails to: `apply(module, function, [state, outcome | args])`, where `outcome` is `:saved` or `{:not_saved, reason}`.
   """
@@ -2504,27 +2507,48 @@ defmodule MingaEditor.Commands.BufferManagement do
   @spec save_then(state(), pid(), save_then(), [String.t()]) :: state()
   def save_then(state, buffer, {module, function, args} = then, drop_tasks \\ [])
       when is_pid(buffer) and is_atom(module) and is_atom(function) and is_list(args) do
-    save_then_version(state, buffer, Buffer.version(buffer), {then, drop_tasks, nil})
-  catch
-    :exit, _reason -> run_save_then(state, then, {:not_saved, :buffer_closed})
+    reject_token = CancellationGate.begin_reject_save(buffer, drop_tasks)
+
+    try do
+      save_then_version(
+        state,
+        buffer,
+        Buffer.version(buffer),
+        {then, drop_tasks, nil, reject_token}
+      )
+    catch
+      :exit, _reason ->
+        CancellationGate.end_reject_save(reject_token)
+        run_save_then(state, then, {:not_saved, :buffer_closed})
+    end
   end
 
   @doc "Saves only the offered file version, carrying the exact Reject units through formatting."
   @spec save_then_reject(state(), BufferProcess.task_reject_offer(), save_then(), [String.t()]) ::
           state()
   def save_then_reject(state, %{buffer: buffer, version: version} = offer, then, drop_tasks) do
-    if BufferProcess.task_reject_current?(buffer, offer),
-      do: save_then_version(state, buffer, version, {then, drop_tasks, offer}),
-      else: run_save_then(state, then, {:not_saved, :stale_review})
-  catch
-    :exit, _reason -> run_save_then(state, then, {:not_saved, :buffer_closed})
+    reject_token = CancellationGate.begin_reject_save(buffer, drop_tasks)
+
+    try do
+      if BufferProcess.task_reject_current?(buffer, offer) do
+        save_then_version(state, buffer, version, {then, drop_tasks, offer, reject_token})
+      else
+        CancellationGate.end_reject_save(reject_token)
+        run_save_then(state, then, {:not_saved, :stale_review})
+      end
+    catch
+      :exit, _reason ->
+        CancellationGate.end_reject_save(reject_token)
+        run_save_then(state, then, {:not_saved, :buffer_closed})
+    end
   end
 
   @spec save_then_version(
           state(),
           pid(),
           non_neg_integer(),
-          {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil}
+          {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
+           CancellationGate.reject_token()}
         ) :: state()
   defp save_then_version(state, buffer, version, then) do
     continuation = {:save_after_format, buffer, version, {:then, then}}
@@ -2553,33 +2577,44 @@ defmodule MingaEditor.Commands.BufferManagement do
           state(),
           pid(),
           non_neg_integer(),
-          {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil},
+          {save_then(), [String.t()], BufferProcess.task_reject_offer() | nil,
+           CancellationGate.reject_token()},
           keyword()
         ) :: save_result()
-  defp save_then_now(state, buffer, version, {then, drop_tasks, offer}, opts) do
+  defp save_then_now(
+         state,
+         buffer,
+         version,
+         {then, drop_tasks, offer, reject_token},
+         opts
+       ) do
     opts = [drop_minga_waits: drop_tasks] ++ opts ++ save_transform_opts(buffer)
 
-    saved =
-      if offer,
-        do: BufferProcess.save_task_reject(buffer, version, offer, opts),
-        else: Buffer.save_if_version(buffer, version, opts)
+    try do
+      saved =
+        if offer,
+          do: BufferProcess.save_task_reject(buffer, version, offer, opts),
+          else: Buffer.save_if_version(buffer, version, opts)
 
-    case saved do
-      :ok ->
-        {:ok, run_save_then(state, then, :saved)}
+      case saved do
+        :ok ->
+          {:ok, run_save_then(state, then, :saved)}
 
-      {:ok, exact} ->
-        {:ok, run_save_then(state, then, {:saved, exact})}
+        {:ok, exact} ->
+          {:ok, run_save_then(state, then, {:saved, exact})}
 
-      {:error, :file_changed} ->
-        state = handle_file_changed_on_save(state, buffer)
-        {:error, run_save_then(state, then, {:not_saved, :file_changed})}
+        {:error, :file_changed} ->
+          state = handle_file_changed_on_save(state, buffer)
+          {:error, run_save_then(state, then, {:not_saved, :file_changed})}
 
-      {:error, reason} ->
-        {:error, run_save_then(state, then, {:not_saved, reason})}
+        {:error, reason} ->
+          {:error, run_save_then(state, then, {:not_saved, reason})}
+      end
+    catch
+      :exit, _reason -> {:error, run_save_then(state, then, {:not_saved, :buffer_closed})}
+    after
+      CancellationGate.end_reject_save(reject_token)
     end
-  catch
-    :exit, _reason -> {:error, run_save_then(state, then, {:not_saved, :buffer_closed})}
   end
 
   @spec run_save_then(
@@ -2625,8 +2660,12 @@ defmodule MingaEditor.Commands.BufferManagement do
          opts
        ) do
     case saved_version(terminal, requested_version) do
-      {:ok, version} -> save_then_now(state, buf, version, then, opts)
-      {:not_saved, reason} -> {:error, run_save_then(state, elem(then, 0), {:not_saved, reason})}
+      {:ok, version} ->
+        save_then_now(state, buf, version, then, opts)
+
+      {:not_saved, reason} ->
+        CancellationGate.end_reject_save(elem(then, 3))
+        {:error, run_save_then(state, elem(then, 0), {:not_saved, reason})}
     end
   end
 

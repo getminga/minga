@@ -1055,6 +1055,10 @@ defmodule Minga.Buffer do
   @doc "Acknowledge the current disk metadata after keeping local edits during a file-change conflict."
   @spec acknowledge_disk_change(t()) :: :ok
   defdelegate acknowledge_disk_change(server), to: BufferProcess
+
+  @doc "Returns true when auto-save is paused on an unresolved external disk conflict."
+  @spec save_conflict_blocked?(t()) :: boolean()
+  defdelegate save_conflict_blocked?(server), to: BufferProcess
   @doc "Reconciles one external disk hint against current buffer state."
   @spec reconcile_disk_change(t(), String.t(), :native | :bulk) ::
           :ignored | :unchanged | :reloaded | :conflict | {:error, term()}

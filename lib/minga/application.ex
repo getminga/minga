@@ -116,6 +116,7 @@ defmodule Minga.Application do
     # This table survives process crashes so LoggerHandler can queue messages
     # before Minga.Log.MessagesBuffer subscribes and drains it on init.
     Minga.LoggerHandler.ensure_buffer_table()
+    Minga.Buffer.CancellationGate.init()
     Grammar.init_registry()
     DevHandler.attach()
 

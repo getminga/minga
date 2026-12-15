@@ -29,6 +29,7 @@ defmodule Minga.Events do
   | Topic            | Payload struct    | Required fields              |
   |------------------|-------------------|------------------------------|
   | `:buffer_saved`   | `BufferEvent`        | `buffer: pid(), path: String.t()`              |
+  | `:buffer_save_conflict` | `BufferSaveConflictEvent` | `buffer: pid(), path: String.t(), reason: :file_changed \| :deleted` |
   | `:buffer_opened`  | `BufferEvent`        | `buffer: pid(), path: String.t()`              |
   | `:buffer_path_changed` | `BufferEvent`    | `buffer: pid(), path: String.t()`              |
   | `:buffer_closed`  | `BufferClosedEvent`  | `buffer: pid(), path: String.t() \| :scratch`  |
@@ -131,6 +132,21 @@ defmodule Minga.Events do
     defstruct [:buffer]
 
     @type t :: %__MODULE__{buffer: pid()}
+  end
+
+  defmodule BufferSaveConflictEvent do
+    @moduledoc "Payload broadcast when auto-save hits an external file modification or deletion."
+
+    @type reason :: :file_changed | :deleted
+
+    @enforce_keys [:buffer, :path, :reason]
+    defstruct [:buffer, :path, :reason]
+
+    @type t :: %__MODULE__{
+            buffer: pid(),
+            path: String.t(),
+            reason: reason()
+          }
   end
 
   defmodule BufferClosedEvent do

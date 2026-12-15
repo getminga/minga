@@ -11,6 +11,7 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
   alias Minga.Session.Swap
   alias Minga.Session.Swap.Recovery
   alias Minga.Test.Call
+  alias Minga.Test.HandledObserver
   alias MingaAgent.Session, as: AgentSession
 
   @moduletag :tmp_dir
@@ -746,6 +747,227 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     assert {:ok, [_]} = Buffer.decide_review(reopened, target, :reject)
     assert Buffer.content(reopened) == "Xbefore\nother\n"
     assert File.read!(ctx.path) == "Xbefore\nother\n"
+  end
+
+  test "externally modified dirty swap attaches surviving review and commits clean checkpoint on open",
+       ctx do
+    buffer = start_buffer(ctx)
+    replace(buffer, {0, 0}, 6, "AFTER", @first)
+    assert :ok = Buffer.save(buffer)
+    replace(buffer, {1, 0}, 5, "USER", :user)
+    send(buffer, :write_swap)
+    HandledObserver.await(buffer, &(&1.swap.active == nil and &1.swap.pending == nil))
+    assert {:ok, %{kind: :dirty}, "AFTER\nUSER\n"} = Swap.read(swap_path(ctx))
+
+    monitor = Process.monitor(buffer)
+    Process.exit(buffer, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^buffer, :killed}
+
+    # External edit modifies line 2 while leaving Minga's line 1 intact.
+    File.write!(ctx.path, "AFTER\nexternal\n")
+
+    reopened = start_buffer(ctx)
+    assert Buffer.content(reopened) == "AFTER\nexternal\n"
+    refute Buffer.dirty?(reopened)
+    assert Buffer.author_at(reopened, {0, 0}) == @task
+    assert {:ok, target, @task, 1} = Buffer.prepare_review(reopened, {:step, @first})
+
+    assert {:ok, %{kind: :clean, review: %{unreviewed: true, pending: nil}}, ""} =
+             Swap.read(swap_path(ctx))
+
+    assert [%{path: path, swap_path: held}] =
+             Recovery.scan(swap_dir: ctx.swap_dir, pid_alive?: fn _pid -> true end)
+
+    assert path == ctx.path
+    assert {:ok, _source, "AFTER\nUSER\n"} = Recovery.read(held)
+
+    assert {:ok, [_]} = Buffer.decide_review(reopened, target, :reject)
+    assert Buffer.content(reopened) == "before\nexternal\n"
+  end
+
+  test "foreign externally modified dirty swap reuses attribution without deleting the dirty draft",
+       ctx do
+    source = start_buffer(ctx, swap_backend_options: [os_pid: 99_999])
+    replace(source, {0, 0}, 6, "AFTER", @first)
+    assert :ok = Buffer.save(source)
+    replace(source, {1, 0}, 5, "USER", :user)
+    send(source, :write_swap)
+    HandledObserver.await(source, &(&1.swap.active == nil and &1.swap.pending == nil))
+
+    foreign_swap = Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir, os_pid: 99_999)
+    assert {:ok, %{kind: :dirty}, "AFTER\nUSER\n"} = Swap.read(foreign_swap)
+
+    monitor = Process.monitor(source)
+    Process.exit(source, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^source, :killed}
+
+    File.write!(ctx.path, "AFTER\nexternal\n")
+
+    reopened = start_buffer(ctx)
+    assert Buffer.author_at(reopened, {0, 0}) == @task
+    assert {:ok, _target, @task, 1} = Buffer.prepare_review(reopened, {:step, @first})
+    assert {:ok, %{kind: :clean, review: %{unreviewed: true}}, ""} = Swap.read(swap_path(ctx))
+    assert {:ok, %{kind: :dirty}, "AFTER\nUSER\n"} = Swap.read(foreign_swap)
+  end
+
+  test "failed write_saved_swap during take_over_saved_review logs warning and retries on close",
+       ctx do
+    source = start_buffer(ctx, swap_backend_options: [os_pid: 99_999])
+    replace(source, {0, 0}, 6, "AFTER", @first)
+    assert :ok = Buffer.save(source)
+    assert :ok = GenServer.stop(source)
+
+    foreign_swap = Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir, os_pid: 99_999)
+    assert File.exists?(foreign_swap)
+
+    # Simulate an external edit so opening rebases and calls take_over_saved_review.
+    File.write!(ctx.path, "AFTER\nchanged\n")
+    Events.subscribe(:log_message)
+
+    try do
+      test_pid = self()
+
+      reopen =
+        Task.async(fn ->
+          {:ok, buf} =
+            BufferProcess.start_link(
+              file_path: ctx.path,
+              swap_dir: ctx.swap_dir,
+              swap_backend: ControllableSwapBackend,
+              swap_backend_options: [controller: test_pid]
+            )
+
+          buf
+        end)
+
+      assert_receive {:swap_prepare, worker, generation, path, ""}
+      send(worker, {:swap_prepare_result, generation, {:error, :disk_full}})
+      reopened = Task.await(reopen, wait_timeout())
+
+      on_exit(fn ->
+        if Process.alive?(reopened), do: Process.exit(reopened, :kill)
+      end)
+
+      await_log_warnings([
+        "review_takeover_failed",
+        "could not commit its review checkpoint"
+      ])
+
+      assert File.exists?(foreign_swap)
+      assert {:ok, _target, @task, 1} = Buffer.prepare_review(reopened, {:step, @first})
+
+      # Clean close retries committing the checkpoint and retires the stale foreign swap.
+      stop = Task.async(fn -> GenServer.stop(reopened) end)
+      release_prepare(reopened, path, "", :ok)
+      assert :ok = Task.await(stop, wait_timeout())
+      refute File.exists?(foreign_swap)
+      assert {:ok, %{kind: :clean, review: %{unreviewed: true}}, ""} = Swap.read(swap_path(ctx))
+    after
+      Events.unsubscribe(:log_message)
+    end
+  end
+
+  test "failed write_saved_swap during :e! reload marks checkpoint uncommitted and retries on close",
+       ctx do
+    buffer = controlled_buffer(ctx)
+    replace(buffer, {0, 0}, 6, "AFTER", @first)
+    path = ctx.path
+
+    save = Task.async(fn -> Buffer.save(buffer) end)
+    release_prepare(buffer, path, "AFTER\nother\n", :ok)
+    release_prepare(buffer, path, "", :ok)
+    assert :ok = Task.await(save, wait_timeout())
+
+    File.write!(path, "AFTER\nexternal\n")
+    Events.subscribe(:log_message)
+
+    try do
+      reload = Task.async(fn -> Buffer.reload(buffer) end)
+      release_prepare(buffer, path, "", {:error, :disk_full})
+      assert :ok = Task.await(reload, wait_timeout())
+
+      await_log_warnings(["review history could not be saved"])
+      assert :sys.get_state(buffer, :infinity).swap.checkpoint_pending_commit?
+
+      stop = Task.async(fn -> GenServer.stop(buffer) end)
+      release_prepare(buffer, path, "", :ok)
+      assert :ok = Task.await(stop, wait_timeout())
+      assert {:ok, %{kind: :clean, review: %{unreviewed: true}}, ""} = Swap.read(swap_path(ctx))
+    after
+      Events.unsubscribe(:log_message)
+    end
+  end
+
+  test "clean buffer crash with uncommitted review checkpoint flushes it in flush_swap_for_crash",
+       ctx do
+    source = start_buffer(ctx, swap_backend_options: [os_pid: 99_998])
+    replace(source, {0, 0}, 6, "AFTER", @first)
+    assert :ok = Buffer.save(source)
+    assert :ok = GenServer.stop(source)
+
+    foreign_swap = Swap.swap_path(ctx.path, swap_dir: ctx.swap_dir, os_pid: 99_998)
+    File.write!(ctx.path, "AFTER\nchanged\n")
+    test_pid = self()
+
+    reopen =
+      Task.async(fn ->
+        {:ok, buf} =
+          BufferProcess.start_link(
+            file_path: ctx.path,
+            swap_dir: ctx.swap_dir,
+            swap_backend: ControllableSwapBackend,
+            swap_backend_options: [controller: test_pid]
+          )
+
+        buf
+      end)
+
+    assert_receive {:swap_prepare, worker, generation, path, ""}
+    send(worker, {:swap_prepare_result, generation, {:error, :disk_full}})
+    reopened = Task.await(reopen, wait_timeout())
+
+    on_exit(fn ->
+      if Process.alive?(reopened), do: Process.exit(reopened, :kill)
+    end)
+
+    refute Buffer.dirty?(reopened)
+    assert :sys.get_state(reopened, :infinity).swap.checkpoint_pending_commit?
+
+    # An abnormal exit while clean still flushes the pending checkpoint and retires foreign swaps.
+    Process.unlink(reopened)
+    mon = Process.monitor(reopened)
+    GenServer.cast(reopened, :nonexistent_clause_to_crash)
+    release_prepare(reopened, path, "", :ok)
+    assert_receive {:DOWN, ^mon, :process, ^reopened, _reason}, wait_timeout()
+
+    refute File.exists?(foreign_swap)
+    assert {:ok, %{kind: :clean, review: %{unreviewed: true}}, ""} = Swap.read(swap_path(ctx))
+
+    recovered = start_buffer(ctx)
+    assert Buffer.content(recovered) == "AFTER\nchanged\n"
+    assert Buffer.author_at(recovered, {0, 0}) == @task
+    assert {:ok, _target, @task, 1} = Buffer.prepare_review(recovered, :latest)
+  end
+
+  defp await_log_warnings(
+         pending,
+         deadline \\ System.monotonic_time(:millisecond) + wait_timeout()
+       )
+
+  defp await_log_warnings([], _deadline), do: :ok
+
+  defp await_log_warnings(pending, deadline) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:minga_event, :log_message, %Events.LogMessageEvent{level: :warning, text: text}} ->
+        pending
+        |> Enum.reject(&String.contains?(text, &1))
+        |> await_log_warnings(deadline)
+    after
+      remaining ->
+        flunk("timed out waiting for log warnings: #{inspect(pending)}")
+    end
   end
 
   defp start_agent(ctx, opts \\ []) do

@@ -10,6 +10,7 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   @behaviour MingaEditor.Effect
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Buffer.TaskReject
   alias Minga.Core.Plural
@@ -328,12 +329,12 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   end
 
   @doc """
-  `y` on the `SPC a u` prompt. With unsaved files, it stops the task if it is still running, drops its parked edits, and saves the files one by one before it rejects.
+  `y` on the `SPC a u` prompt. Stops the task if it is still running, saves any unsaved files one by one, and then rejects the task in every file.
   """
   @spec confirm_task(EditorState.t(), task_context()) :: EditorState.t()
   def confirm_task(state, context) do
     if origin(state) == context.origin and current_offer?(context.offer) do
-      if context.unsaved != [], do: stop_running(state, context.task)
+      stop_running(state, context.task)
       save_next(state, context)
     else
       NoticeWorkflow.publish(state, "Nothing rejected: the changes moved; run SPC a u again.")
@@ -473,7 +474,8 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflow do
   # waits for (ADR-0012, decision 6).
   @spec stop_running(EditorState.t(), Minga.Buffer.UndoHistory.task()) :: :ok
   defp stop_running(state, {:minga, id}) when is_binary(id) do
-    case Tasks.stoppable_task(state.agent_connection.tasks, id) do
+    case Tasks.stoppable_task(state.agent_connection.tasks, id) ||
+           CancellationGate.running_task_turn(id) do
       {session, target} ->
         # minga:allow-blocking — SPC a u's y must not reject until the task has halted (ADR-0012, decision 6).
         _stopped = AgentSession.stop_turn(session, target)

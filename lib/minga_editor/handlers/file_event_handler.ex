@@ -71,8 +71,40 @@ defmodule MingaEditor.Handlers.FileEventHandler do
         else: state
 
     state = if author == :you, do: Notifications.offer_config_reload(state, path), else: state
+    state = if author == :you, do: dismiss_resolved_conflict(state, buf), else: state
 
     handle_buffer_saved(state, buf, author)
+  end
+
+  def handle(
+        state,
+        {:minga_event, :buffer_save_conflict,
+         %Minga.Events.BufferSaveConflictEvent{buffer: buf, path: path, reason: reason}}
+      ) do
+    if BufferRegistry.buffer_tracked?(state, buf) do
+      name = Path.basename(path)
+
+      {notice, allow_keep?} =
+        case reason do
+          :deleted ->
+            {"#{name} deleted on disk during auto-save. [f]orce save / [k]eep", true}
+
+          :file_changed ->
+            {"#{name} changed on disk during auto-save. [f]orce save / [r]eload", false}
+        end
+
+      next =
+        state
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
+          {:conflict,
+           MingaEditor.State.ModalOverlay.Conflict.new(buf, path, allow_keep?: allow_keep?)}
+        )
+        |> NoticeWorkflow.publish(notice)
+
+      {next, [{:render, 16}]}
+    else
+      {state, []}
+    end
   end
 
   def handle(
@@ -140,6 +172,15 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   def handle(state, _msg) do
     {state, []}
   end
+
+  @spec dismiss_resolved_conflict(EditorState.t(), pid()) :: EditorState.t()
+  defp dismiss_resolved_conflict(
+         %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
+         buf
+       ),
+       do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
+
+  defp dismiss_resolved_conflict(state, _buf), do: state
 
   # ── Private helpers ──────────────────────────────────────────────────────
 

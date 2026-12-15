@@ -46,6 +46,7 @@ defmodule Minga.Buffer.State.Swap do
           saved_text: binary() | nil,
           saved_unreviewed: boolean(),
           held_for_recovery: boolean(),
+          checkpoint_pending_commit?: boolean(),
           sources: %{String.t() => source()},
           adopted: source() | nil,
           active: active_work() | nil,
@@ -64,6 +65,7 @@ defmodule Minga.Buffer.State.Swap do
             saved_text: nil,
             saved_unreviewed: false,
             held_for_recovery: false,
+            checkpoint_pending_commit?: false,
             sources: %{},
             adopted: nil,
             active: nil,
@@ -106,7 +108,18 @@ defmodule Minga.Buffer.State.Swap do
 
   @doc "A new publication superseded any unadopted record at this buffer's own swap path."
   @spec published(t()) :: t()
-  def published(%__MODULE__{} = state), do: %{state | held_for_recovery: false}
+  def published(%__MODULE__{} = state),
+    do: %{state | held_for_recovery: false, checkpoint_pending_commit?: false}
+
+  @doc "Records that the in-memory review checkpoint has not yet been committed to disk."
+  @spec mark_checkpoint_uncommitted(t()) :: t()
+  def mark_checkpoint_uncommitted(%__MODULE__{} = state),
+    do: %{state | checkpoint_pending_commit?: true}
+
+  @doc "Clears the pending commit marker once the saved review checkpoint is durable."
+  @spec checkpoint_committed(t()) :: t()
+  def checkpoint_committed(%__MODULE__{} = state),
+    do: %{state | checkpoint_pending_commit?: false}
 
   @doc "Retains the exact source until the replacement generation is durable."
   @spec track_source(t(), source() | nil) :: t()

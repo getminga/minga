@@ -5,6 +5,7 @@ defmodule Minga.Buffer.MingaWriteTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Buffer.CancellationGate
   alias Minga.Buffer.ControllableFileSystem
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.EffectAdmission
@@ -683,6 +684,151 @@ defmodule Minga.Buffer.MingaWriteTest do
                {:buffer, "/scratch"},
                @source
              )
+  end
+
+  describe "reject-save TOCTOU cancellation" do
+    test "EffectAdmission.claim/1 rejects an active reject-save flag and seals the admission",
+         ctx do
+      task_id = "claim-reject-#{System.unique_integer([:positive])}"
+      turn = EffectAdmission.new_cursor_turn()
+
+      explicit_admission =
+        EffectAdmission.new(self(), "call-1", self(), {:file, ctx.path}, turn, nil, task_id)
+
+      token = CancellationGate.begin_reject_save(self(), [task_id])
+
+      try do
+        assert {:error, :stopped} = EffectAdmission.claim(explicit_admission)
+        refute EffectAdmission.claimed?(explicit_admission)
+        assert :not_claimed = EffectAdmission.seal(explicit_admission)
+
+        # Fallback via active local Session ETS turn entry when task_id is nil.
+        CancellationGate.ensure_turn_gate(self(), task_id, {task_id, "req-1"})
+
+        fallback_admission =
+          EffectAdmission.new(self(), "call-2", self(), {:file, ctx.path}, turn)
+
+        assert {:error, :stopped} = EffectAdmission.claim(fallback_admission)
+        refute EffectAdmission.claimed?(fallback_admission)
+        assert :not_claimed = EffectAdmission.seal(fallback_admission)
+      after
+        CancellationGate.end_reject_save(token)
+        CancellationGate.retire_session(self(), task_id, {task_id, "req-1"})
+      end
+    end
+
+    test "begin_reject_save between write_checked recheck and EffectAdmission.claim refuses without landing",
+         ctx do
+      buffer = start_buffer(ctx)
+      task_id = "recheck-race-#{System.unique_integer([:positive])}"
+      source = EditSource.minga(task_id, "step")
+      parent = self()
+      turn = EffectAdmission.new_cursor_turn()
+
+      admission =
+        EffectAdmission.new(self(), "call-race", buffer, {:file, ctx.path}, turn, nil, task_id)
+
+      expected = revision(buffer, ctx.path)
+
+      token_holder =
+        Task.async(fn ->
+          target =
+            {{ctx.path, ctx.path},
+             fn _path, phase ->
+               if phase == :recheck do
+                 send(parent, {:recheck_hit, self()})
+
+                 receive do
+                   :proceed -> {:ok, {ctx.path, ctx.path}}
+                 end
+               else
+                 {:ok, {ctx.path, ctx.path}}
+               end
+             end}
+
+          result =
+            BufferProcess.conditional_mutate(
+              buffer,
+              expected,
+              {:edit, [{"two", "TWO"}]},
+              {:buffer, ctx.path},
+              source,
+              target: target,
+              admission: fn _owner -> {:ok, admission} end
+            )
+
+          result
+        end)
+
+      assert_receive {:recheck_hit, waiter}, wait_timeout()
+      reject_token = CancellationGate.begin_reject_save(buffer, [task_id])
+
+      try do
+        send(waiter, :proceed)
+        assert {:error, :stopped} = Task.await(token_holder, wait_timeout())
+        refute EffectAdmission.claimed?(admission)
+        assert File.read!(ctx.path) == "one\ntwo\nthree\n"
+        assert Buffer.content(buffer) == "one\ntwo\nthree\n"
+      after
+        CancellationGate.end_reject_save(reject_token)
+      end
+    end
+
+    test "begin_reject_save after EffectAdmission.claim is caught at before_commit and settles :stopped",
+         ctx do
+      buffer =
+        start_buffer(ctx,
+          persistence_file_system: ControllableFileSystem,
+          persistence_file_system_options: [open_controller: self()]
+        )
+
+      task_id = "before-commit-race-#{System.unique_integer([:positive])}"
+      source = EditSource.minga(task_id, "step")
+      turn = EffectAdmission.new_cursor_turn()
+      session = self()
+
+      admission =
+        EffectAdmission.new(
+          session,
+          "call-commit-race",
+          buffer,
+          {:file, ctx.path},
+          turn,
+          nil,
+          task_id
+        )
+
+      ref = admission.ref
+
+      writer =
+        Task.async(fn ->
+          BufferProcess.conditional_mutate(
+            buffer,
+            revision(buffer, ctx.path),
+            {:edit, [{"two", "TWO"}]},
+            {:buffer, ctx.path},
+            source,
+            admission: fn _owner -> {:ok, admission} end
+          )
+        end)
+
+      assert_receive {:local_save_temp_opened, ^buffer, _temp}, wait_timeout()
+      assert EffectAdmission.claimed?(admission)
+      reject_token = CancellationGate.begin_reject_save(buffer, [task_id])
+
+      try do
+        send(buffer, :continue_local_save_write)
+        assert {:error, :stopped} = Task.await(writer, wait_timeout())
+
+        assert_receive {:live_effect_settled, "call-commit-race", ^ref, {:error, :stopped}},
+                       wait_timeout()
+
+        assert File.read!(ctx.path) == "one\ntwo\nthree\n"
+        assert Buffer.content(buffer) == "one\ntwo\nthree\n"
+      after
+        CancellationGate.end_reject_save(reject_token)
+      end
+    end
   end
 
   defp mutate(buffer, path, operation),

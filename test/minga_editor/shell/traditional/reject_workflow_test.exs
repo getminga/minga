@@ -15,10 +15,13 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   alias Minga.Session.{ReviewIndex, Swap}
   alias Minga.Test.Call
   alias Minga.Test.HandledObserver
+  alias MingaAgent.Session, as: AgentSession
   alias MingaAgent.SessionStore
+  alias MingaEditor.Agent.Tasks
   alias MingaEditor.Commands.Editing
   alias MingaEditor.Effect.Outcome
   alias MingaEditor.EffectScheduler
+  alias MingaEditor.Handlers.LspEventHandler
   alias MingaEditor.PromptUI
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.RejectWorkflow
@@ -99,6 +102,58 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
                "Nothing rejected: one.txt was not saved: the file changed on disk."
 
       assert {:ok, _target, {:minga, "task"}, 1} = Buffer.prepare_review(buffer, :latest)
+    end
+
+    test "y blocks parked auto-save retries and clean-after-autosave edits during async format_on_save before save_task_reject arrives",
+         ctx do
+      {path, buffer} = file_buffer(ctx, "one.txt", "one\ntwo\n")
+      minga_edit(buffer, path, {:edit, [{"two", "TWO"}]}, "task")
+      user_edit(buffer, {0, 0}, "> ")
+
+      # Arm a debounced auto-save and park a task edit behind the user's unsaved edit.
+      {:ok, 500} = BufferProcess.set_option(buffer, :auto_save_delay_ms, 500)
+      token = :sys.get_state(buffer, :infinity).auto_save_token
+      assert is_reference(token)
+
+      waiting = Task.async(fn -> mutate(buffer, path, {:edit, [{"one", "ONE"}]}, "task") end)
+      await_parked(buffer)
+
+      # Configure an async LSP formatter so `y` stays suspended in format_on_save before calling save_task_reject.
+      {:ok, true} = BufferProcess.set_option(buffer, :format_on_save, true)
+      parent = self()
+      client = fake_formatting_client(parent)
+      Minga.LSP.SyncServer.put_clients(buffer, [client])
+
+      on_exit(fn ->
+        try do
+          Minga.LSP.SyncServer.remove_buffer(buffer)
+        rescue
+          ArgumentError -> :ok
+        end
+      end)
+
+      Buffer.move_to(buffer, {1, 0})
+      prompt = Editing.execute(command_state(buffer), :reject_minga_change)
+      assert label(prompt) == "Save one.txt and reject the change? (y/n)"
+
+      pending_state = confirm(prompt)
+      assert_receive {:format_request, ref, _caller}
+
+      # Auto-save fires BEFORE save_task_reject arrives, cleaning the buffer!
+      # Both the parked wait and any subsequent clean-buffer edit from "task" must be stopped.
+      send(buffer, {:auto_save, token})
+      assert {:error, :stopped_while_waiting} = Task.await(waiting, wait_timeout())
+      refute Buffer.dirty?(buffer)
+
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"one", "ONE"}]}, "task")
+      assert File.read!(path) == "> one\nTWO\n"
+
+      # Finish formatting; save_task_reject + reject run cleanly without Minga's late edits.
+      {final_state, _effects} =
+        LspEventHandler.handle(pending_state, {:lsp_response, ref, {:ok, []}})
+
+      assert File.read!(path) == "> one\ntwo\n"
+      assert NoticeWorkflow.message(final_state) == "Rejected 1 Minga change"
     end
   end
 
@@ -437,6 +492,129 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
       assert File.read!(first_path) == "a\n"
       assert File.read!(second_path) == "changed outside\n"
       assert NoticeWorkflow.message(state) == "Rejected agent task in 2 files"
+    end
+
+    test "on clean buffers still stops a running task and waits for halt before rejecting", ctx do
+      session =
+        start_supervised!(
+          {AgentSession,
+           workdir: ctx.dir,
+           provider: Minga.Test.SessionMockProvider,
+           persist?: false,
+           hooks_enabled?: false,
+           session_start_hook_enabled?: false,
+           recover_interrupted_work?: false},
+          id: make_ref(),
+          restart: :temporary
+        )
+
+      assert :ok = AgentSession.continue(session)
+      task_id = AgentSession.session_id(session)
+      snapshot = AgentSession.editor_snapshot(session)
+      assert {^task_id, _req_id} = snapshot.stop_target
+
+      {path, buffer} = file_buffer(ctx, "clean.txt", "a\n")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)
+      refute Buffer.dirty?(buffer)
+
+      state = state_with([buffer])
+
+      connection =
+        state.agent_connection
+        |> AgentConnection.follow_task(session, 0, session_id: task_id)
+        |> AgentConnection.observe_task_event(
+          session,
+          {:stop_target_changed, snapshot.stop_target},
+          0
+        )
+
+      prompt = open_offer(%{state | agent_connection: connection})
+      assert label(prompt) =~ "Reject all 1 change in 1 file"
+
+      state = confirm_task(prompt)
+      assert AgentSession.status(session) == :stopped
+      assert File.read!(path) == "a\n"
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
+      assert File.read!(path) == "a\n"
+    end
+
+    test "on clean buffers halts running session even when Tasks.stoppable_task has no stop_target yet",
+         ctx do
+      session =
+        start_supervised!(
+          {AgentSession,
+           workdir: ctx.dir,
+           provider: Minga.Test.SessionMockProvider,
+           persist?: false,
+           hooks_enabled?: false,
+           session_start_hook_enabled?: false,
+           recover_interrupted_work?: false},
+          id: make_ref(),
+          restart: :temporary
+        )
+
+      assert :ok = AgentSession.continue(session)
+      task_id = AgentSession.session_id(session)
+      {path, buffer} = file_buffer(ctx, "clean-unobserved.txt", "a\n")
+      minga_edit(buffer, path, {:edit, [{"a", "A"}]}, task_id)
+      refute Buffer.dirty?(buffer)
+
+      state = state_with([buffer])
+      assert nil == Tasks.stoppable_task(state.agent_connection.tasks, task_id)
+
+      prompt = open_offer(state)
+      state = confirm_task(prompt)
+      assert AgentSession.status(session) == :stopped
+      assert File.read!(path) == "a\n"
+      assert NoticeWorkflow.message(state) == "Rejected 1 change"
+      assert {:error, :stopped} = mutate(buffer, path, {:edit, [{"a", "LATE"}]}, task_id)
+      assert File.read!(path) == "a\n"
+    end
+  end
+
+  defp fake_formatting_client(parent) do
+    start_supervised!(
+      {Task, fn -> fake_formatting_loop(parent) end},
+      id: {:fake_formatting_client, make_ref()}
+    )
+  end
+
+  defp fake_formatting_loop(parent) do
+    receive do
+      {:"$gen_call", from, :capabilities} ->
+        GenServer.reply(from, %{"documentFormattingProvider" => true})
+        fake_formatting_loop(parent)
+
+      {:"$gen_call", from, :encoding} ->
+        GenServer.reply(from, :utf16)
+        fake_formatting_loop(parent)
+
+      {:"$gen_call", from, :sync_kind} ->
+        GenServer.reply(from, :full)
+        fake_formatting_loop(parent)
+
+      {:"$gen_cast", {:cancel_request, ref}} ->
+        send(parent, {:cancel_request, ref})
+        fake_formatting_loop(parent)
+
+      {:"$gen_call", from,
+       {:request_document, uri, buffer, snapshot, "textDocument/formatting", _params, _caller,
+        ref}} ->
+        context = %Minga.LSP.DocumentContext{
+          client: self(),
+          buffer: buffer,
+          uri: uri,
+          buffer_file_path: snapshot.file_path,
+          buffer_revision: snapshot.version,
+          buffer_sequence: snapshot.sequence,
+          lsp_version: snapshot.sequence + 1,
+          encoding: :utf16
+        }
+
+        send(parent, {:format_request, ref, self()})
+        GenServer.reply(from, {:ok, ref, context})
+        fake_formatting_loop(parent)
     end
   end
 
