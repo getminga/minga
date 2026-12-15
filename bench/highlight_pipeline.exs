@@ -1,5 +1,3 @@
-# Zig builds share the project-wide local cache owned by the Mix Zig compiler.
-Code.require_file("../mix/compilers/minga_zig.ex", __DIR__)
 Code.require_file("fixtures/highlight_fixtures.exs", __DIR__)
 
 defmodule Minga.Bench.HighlightPipeline do
@@ -13,7 +11,7 @@ defmodule Minga.Bench.HighlightPipeline do
 
   Two layers, one run:
 
-    * Parser: `zig build highlight-bench` replays the parser's `edit_buffer` work for every edit of every
+    * Parser: `highlight-bench` replays the parser's `edit_buffer` work for every edit of every
       fixture. Every edit runs the full highlight query on the incrementally reparsed tree. It reports
       query-cursor matches and captures per result kind, spans, bytes per message, and stage times. After each
       edit it also makes one text-object target request and one document symbols request on the edited tree
@@ -31,8 +29,8 @@ defmodule Minga.Bench.HighlightPipeline do
       MIX_ENV=test mix run bench/highlight_pipeline.exs
       MIX_ENV=test mix run bench/highlight_pipeline.exs --profile ci --output /tmp/highlight.json
 
-  The first run builds a `ReleaseSafe` parser and the benchmark binary into `_build/highlight_bench/` with
-  `zig build` (several minutes cold, cached afterwards). `--parser PATH` and `--bench-binary PATH` use existing
+  The first run builds the release Rust parser and `highlight-bench` binary into `rust/target/release/` with `cargo build`.
+  `--parser PATH` and `--bench-binary PATH` use existing
   binaries instead.
 
   Options:

@@ -1,5 +1,3 @@
-# Zig builds share the project-wide local cache owned by the Mix Zig compiler.
-Code.require_file("../mix/compilers/minga_zig.ex", __DIR__)
 Code.require_file("fixtures/highlight_fixtures.exs", __DIR__)
 
 defmodule Minga.Bench.OpenFilePipeline do
@@ -108,35 +106,23 @@ defmodule Minga.Bench.OpenFilePipeline do
   defp split(value), do: String.split(value, ",", trim: true)
 
   defp build_parser do
-    prefix = Path.join([@root, "_build", "highlight_bench", "ReleaseSafe"])
-    binary = Path.join([prefix, "bin", "minga-parser"])
+    binary = Path.join([@root, "rust", "target", "release", "minga-parser"])
 
     unless File.exists?(binary) do
-      args =
-        ["build", "install", "-Doptimize=ReleaseSafe", "--prefix", prefix] ++ zig_target_args()
+      args = ["build", "--locked", "--release", "-p", "minga-parser"]
 
-      IO.puts("Building ReleaseSafe parser: zig #{Enum.join(args, " ")}")
+      IO.puts("Building release Rust parser: cargo #{Enum.join(args, " ")}")
 
-      case System.cmd("zig", args,
-             cd: Path.join(@root, "zig"),
-             env: Mix.Tasks.Compile.MingaZig.zig_env(),
+      case System.cmd("cargo", args,
+             cd: Path.join(@root, "rust"),
              stderr_to_stdout: true
            ) do
         {_output, 0} -> :ok
-        {output, status} -> raise "zig build failed (#{status}):\n#{output}"
+        {output, status} -> raise "cargo build failed (#{status}):\n#{output}"
       end
     end
 
     binary
-  end
-
-  # The same target pin as the Mix Zig compiler.
-  defp zig_target_args do
-    case {:os.type(), :erlang.system_info(:system_architecture) |> to_string()} do
-      {{:unix, :darwin}, "aarch64" <> _rest} -> ["-Dtarget=aarch64-macos.26.0"]
-      {{:unix, :darwin}, "x86_64" <> _rest} -> ["-Dtarget=x86_64-macos.26.0"]
-      _other -> []
-    end
   end
 
   defp git_head do
