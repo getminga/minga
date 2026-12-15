@@ -284,7 +284,7 @@ version = "0.10.0"
         aeneas.record(self.results, env, root=self.root, plat="ubuntu-24.04-x86_64")
 
         # Add an unrelated workspace member and an unrelated Cargo.lock dependency.
-        self.write("rust/Cargo.toml", base_manifest.replace('"minga-gtk"]', '"minga-gtk", "minga-parser-core"]'))
+        self.write("rust/Cargo.toml", base_manifest.replace('"minga-gtk"]', '"minga-gtk", "minga-mcp"]'))
         self.write("rust/Cargo.lock", base_lock + '\n[[package]]\nname = "tree-sitter"\nversion = "0.25.0"\n')
         self.commit()
         should_run, out = self.select()
@@ -299,6 +299,14 @@ version = "0.10.0"
 
         self.write("rust/Cargo.lock", base_lock)
         self.write("rust/Cargo.toml", base_manifest.replace('edition = "2024"', 'edition = "2027"'))
+        self.commit()
+        should_run, out = self.select()
+        self.assertTrue(should_run, out)
+        self.assertIn("a different fingerprint", out)
+
+        # Adding a proved parser-core source change invalidates the fingerprint.
+        self.write("rust/Cargo.toml", base_manifest)
+        self.write("rust/minga-parser-core/src/lib.rs", "pub fn decode() {}\n")
         self.commit()
         should_run, out = self.select()
         self.assertTrue(should_run, out)

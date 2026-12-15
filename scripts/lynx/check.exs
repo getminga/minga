@@ -54,10 +54,23 @@ selected =
       files
 
     {:partition, part, total} ->
+      buckets = List.duplicate({0, []}, total)
+
       files
-      |> Enum.with_index()
-      |> Enum.filter(fn {_file, idx} -> rem(idx, total) == part - 1 end)
-      |> Enum.map(&elem(&1, 0))
+      |> Enum.sort_by(fn file -> {-File.stat!(file).size, file} end)
+      |> Enum.reduce(buckets, fn file, acc ->
+        size = File.stat!(file).size
+
+        {{min_bytes, min_files}, min_idx} =
+          acc
+          |> Enum.with_index()
+          |> Enum.min_by(fn {{bytes, _files}, idx} -> {bytes, idx} end)
+
+        List.replace_at(acc, min_idx, {min_bytes + size, [file | min_files]})
+      end)
+      |> Enum.at(part - 1)
+      |> elem(1)
+      |> Enum.reverse()
   end
 
 case selected do
