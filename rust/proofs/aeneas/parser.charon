@@ -1,0 +1,41 @@
+# What `rust/proofs/check aeneas` translates from rust/minga-parser-core to Lean, one Charon flag and its pattern per line.
+# `--start-from` names what is translated, with everything it calls. `--exclude` drops an item.
+#
+# Eleven items in `minga-parser-core` are left out here because pinned Aeneas (`nightly-2026.12.09-0a8562f`)
+# cannot translate them yet without code-side reshapes (and this spec PR leaves `rust/minga-parser-core` untouched):
+# - `framing::encode_packet`, `framing::encode_packet_into`: `match payload.first()` inside `let` triggers an Aeneas internal error.
+# - `types::ParserCommandRef::{Clone, PartialEq, to_owned}` and `decode::{decode_command_ref, decode_command_ref_at, decode_packet_ref, decode_command_ref_body, decode_edit_buffer_ref, decode_edit_delta_ref}`: borrowed lifetimes in enums and loops trigger Aeneas region abstraction errors.
+# - `encode::encode_fold_ranges`: `out[start..].as_chunks_mut::<8>()` + `ev.ranges.iter().zip(slots.iter_mut())` (added in PR #5677) triggers `Could not match the contexts` / missing `Iterator::zip` builtin model in Aeneas.
+# - `state::ParserState::{handle_set_language, handle_parse_buffer, ensure_open_slot}`: nested `match` on `Option<&mut T>` / `Option<&T>` triggers an Aeneas internal error.
+--start-from minga_parser_core::codec
+--start-from minga_parser_core::types::TextobjectKind::from_wire
+--start-from minga_parser_core::types::TextobjectKind::to_wire
+--start-from minga_parser_core::types::TextobjectDirection::from_wire
+--start-from minga_parser_core::types::TextobjectDirection::to_wire
+--start-from minga_parser_core::types::StructuralNavAction::from_wire
+--start-from minga_parser_core::types::StructuralNavAction::to_wire
+--start-from minga_parser_core::types::SymbolKind::from_wire
+--start-from minga_parser_core::types::SymbolKind::to_wire
+--start-from minga_parser_core::types::BudgetSubject::from_wire
+--start-from minga_parser_core::types::BudgetSubject::to_wire
+--start-from minga_parser_core::types::LogLevel::from_wire
+--start-from minga_parser_core::types::LogLevel::to_wire
+--start-from minga_parser_core::types::ParserCommand::opcode
+--start-from minga_parser_core::types::ParserEvent::opcode
+--start-from minga_parser_core::framing::next_packet
+--start-from minga_parser_core::framing::split_packets
+--start-from minga_parser_core::framing::next_command
+--start-from minga_parser_core::framing::split_commands
+--start-from minga_parser_core::decode::decode_command
+--start-from minga_parser_core::decode::decode_command_at
+--start-from minga_parser_core::decode::decode_packet
+--start-from minga_parser_core::encode
+--start-from minga_parser_core::state::BudgetState::unlimited
+--start-from minga_parser_core::state::BudgetState::set_milliseconds
+--start-from minga_parser_core::state::BudgetState::is_exceeded_after
+--start-from minga_parser_core::state::BudgetState::charge
+--start-from minga_parser_core::state::validate_edit_deltas
+--exclude {impl core::fmt::Debug for _}
+--exclude {impl core::fmt::Display for _}
+--exclude {impl core::error::Error for _}
+--opaque minga_parser_core::encode::encode_fold_ranges

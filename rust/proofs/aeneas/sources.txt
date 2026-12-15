@@ -11,6 +11,8 @@ rust/minga-model/src/window.rs
 rust/minga-model/src/store.rs
 rust/minga-model/src/semantics.rs
 rust/minga-model/src/conversation.rs
+# The parser-core crate: `rust/proofs/check aeneas` translates it, and the proofs in lean/MingaParserProofs are about that translation.
+rust/minga-parser-core/src/*.rs
 # The trial crates from #5399, which live inside this unit.
 rust/proofs/aeneas/trial/src/*.rs
 rust/proofs/aeneas/imbl_trial/src/*.rs

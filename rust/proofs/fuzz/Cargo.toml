@@ -10,11 +10,19 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+minga-parser-core = { path = "../../minga-parser-core" }
 minga-wire = { path = "../../minga-wire" }
 
 [[bin]]
 name = "decode"
 path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parser_decode"
+path = "fuzz_targets/parser_decode.rs"
 test = false
 doc = false
 bench = false

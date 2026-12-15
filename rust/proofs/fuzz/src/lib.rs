@@ -7,6 +7,8 @@
 //! 2. as one packet: `split_commands`, then `decode_command` on each command, and on the first byte even when the packet does not split;
 //! 3. as an opcode byte and a body: the harness writes a correct length prefix for a `len16` or `len32` opcode, so the bytes reach the body decoder without the fuzzer having to guess a length.
 
+pub mod parser;
+
 use minga_wire::generated::opcodes::framing_of;
 use minga_wire::hand::window_rows::{RowBuffer, RowEntry, RowRef, RowSplices};
 use minga_wire::{

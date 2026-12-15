@@ -2,8 +2,9 @@
 # Runs the machine-checked proofs of the Rust crates, and the fuzzer that covers what they do not reach, with the tool versions pinned in tools.env.
 #
 #   rust/proofs/check install        install the pinned tools under $MINGA_PROOF_TOOLS
-#   rust/proofs/check aeneas         translate minga-wire, minga-model and the trial crate to Lean, then check the Lean proofs against them
+#   rust/proofs/check aeneas         translate minga-wire, minga-model, minga-parser-core and the trial crate to Lean, then check the Lean proofs against them
 #   rust/proofs/check aeneas model   the same for minga-model alone, which takes about a minute where the wire crate takes most of the run
+#   rust/proofs/check aeneas parser  the same for minga-parser-core alone
 #   rust/proofs/check anneal         verify the Anneal proof and print its receipt
 #   rust/proofs/check tests          format-check, lint and test the trial crates and the imbl equivalence tests
 #   rust/proofs/check fuzz [SECONDS] fuzz the minga-wire decoders from the fixture seeds (default: FUZZ_SECONDS in tools.env)
@@ -23,6 +24,7 @@ lean_dir="$here/aeneas/lean"
 generated="MingaProofs/Trial"
 wire_generated="MingaProofs/Wire"
 model_generated="MingaModelProofs/Model"
+parser_generated="MingaParserProofs/Parser"
 
 fail() {
   echo "rust/proofs/check: $*" >&2
@@ -129,10 +131,23 @@ translate_model() {
   python3 "$here/aeneas/model_fixups.py" "$lean_dir/$model_generated/Types.lean" "$lean_dir/$model_generated/Funs.lean"
 }
 
+# Translates minga-parser-core to Lean into $lean_dir/$parser_generated, keeping the committed FunsExternal.lean beside it.
+translate_parser() {
+  local scratch args=() line
+  scratch=$(mktemp -d)
+  while IFS= read -r line; do
+    case "$line" in ''|'#'*) ;; *) args+=("${line%% *}" "${line#* }") ;; esac
+  done < "$here/aeneas/parser.charon"
+  (cd "$here/../minga-parser-core" && "$aeneas_dir/charon" cargo --preset=aeneas "${args[@]}" --dest-file "$scratch/parser.llbc")
+  rm -f "$lean_dir/$parser_generated"/{Types,Funs,TypesExternal_Template,FunsExternal_Template}.lean
+  "$aeneas_dir/aeneas" -backend lean -dest "$lean_dir" -subdir "$parser_generated" -split-files -no-progress-bar "$scratch/parser.llbc"
+  rm -rf "$scratch"
+}
+
 # The translation is generated on every run and never committed: it belongs to the code, so a change to the
 # Rust changes what the unchanged proofs are checked against, and a proof that no longer holds fails the build.
 # The proofs of minga-model are their own Lean library (MingaModelProofs) and import nothing of the wire crate's,
-# so `aeneas model` checks them without translating minga-wire.
+# so `aeneas model` checks them without translating minga-wire. The same holds for `aeneas parser` (MingaParserProofs).
 aeneas() {
   local part=${1:-all}
   check_pins
@@ -144,13 +159,18 @@ aeneas() {
       translate "$lean_dir"
       translate_wire
       translate_model
+      translate_parser
       (cd "$lean_dir" && lake exe cache get && lake build --wfail)
       ;;
     model)
       translate_model
       (cd "$lean_dir" && lake exe cache get && lake build --wfail MingaModelProofs)
       ;;
-    *) fail "unknown part: $part (expected all or model)" ;;
+    parser)
+      translate_parser
+      (cd "$lean_dir" && lake exe cache get && lake build --wfail MingaParserProofs)
+      ;;
+    *) fail "unknown part: $part (expected all, model or parser)" ;;
   esac
 }
 
@@ -181,9 +201,11 @@ fuzz() {
   cargo "+$RUST_TOOLCHAIN" fmt --check --manifest-path "$here/fuzz/Cargo.toml"
   cargo "+$RUST_TOOLCHAIN" clippy --locked --all-targets --manifest-path "$here/fuzz/Cargo.toml" -- -D warnings
   rm -rf "$here/fuzz/seeds"
-  python3 "$here/fuzz/seed_corpus.py" "$here/fuzz/seeds"
-  mkdir -p "$here/fuzz/corpus/decode"
-  (cd "$here/fuzz" && PATH="$fuzz_root/bin:$PATH" cargo "+$FUZZ_RUST_TOOLCHAIN" fuzz run --debug-assertions --fuzz-dir . decode corpus/decode seeds -- -max_total_time="$seconds" -print_final_stats=1)
+  python3 "$here/fuzz/seed_corpus.py" "$here/fuzz/seeds/decode"
+  python3 "$here/fuzz/seed_corpus.py" --target parser "$here/fuzz/seeds/parser_decode"
+  mkdir -p "$here/fuzz/corpus/decode" "$here/fuzz/corpus/parser_decode"
+  (cd "$here/fuzz" && PATH="$fuzz_root/bin:$PATH" cargo "+$FUZZ_RUST_TOOLCHAIN" fuzz run --debug-assertions --fuzz-dir . decode corpus/decode seeds/decode -- -max_total_time="$seconds" -print_final_stats=1)
+  (cd "$here/fuzz" && PATH="$fuzz_root/bin:$PATH" cargo "+$FUZZ_RUST_TOOLCHAIN" fuzz run --debug-assertions --fuzz-dir . parser_decode corpus/parser_decode seeds/parser_decode -- -max_total_time="$seconds" -print_final_stats=1)
 }
 
 case "${1:-}" in
