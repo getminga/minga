@@ -624,7 +624,7 @@ pub fn footer_hints(question: &QuestionCard) -> Vec<FooterHintSpec> {
             index: next_step,
         });
         hints.push(FooterHintSpec {
-            key: "\u{21e7}Tab".to_string(),
+            key: "Shift+Tab".to_string(),
             label: "previous".to_string(),
             action: action_id::STEP,
             index: prev_step,
@@ -1280,16 +1280,14 @@ impl AgentQuestionCard {
         clear_box(&self.footer_box);
 
         let submit_text = checked_text(&q.submit_label);
-        let hints_flow = if !submit_text.is_empty() {
-            WrapFlow::new_with_trailing(
-                metrics::spacing::MD as i32,
-                metrics::spacing::XS as i32,
-                metrics::spacing::MD as i32,
-            )
-        } else {
-            WrapFlow::new(metrics::spacing::MD as i32, metrics::spacing::XS as i32)
-        };
+        let footer_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(metrics::spacing::MD as i32)
+            .hexpand(true)
+            .build();
+        let hints_flow = WrapFlow::new(metrics::spacing::LG as i32, metrics::spacing::XS as i32);
         hints_flow.set_hexpand(true);
+        hints_flow.set_valign(gtk::Align::Center);
 
         for spec in footer_hints(q) {
             let content = gtk::Box::builder()
@@ -1335,6 +1333,7 @@ impl AgentQuestionCard {
             hints_flow.append(&btn);
         }
 
+        footer_row.append(&hints_flow);
         if !submit_text.is_empty() {
             let content = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
@@ -1357,6 +1356,7 @@ impl AgentQuestionCard {
                 .child(&content)
                 .can_focus(false)
                 .focus_on_click(false)
+                .halign(gtk::Align::End)
                 .valign(gtk::Align::Center)
                 .css_classes(["minga-question-submit"])
                 .build();
@@ -1374,10 +1374,10 @@ impl AgentQuestionCard {
             submit_btn.connect_clicked(move |_| {
                 send_question_action(&sink, offer, step, act, 0);
             });
-            hints_flow.append(&submit_btn);
+            footer_row.append(&submit_btn);
         }
 
-        self.footer_box.append(&hints_flow);
+        self.footer_box.append(&footer_row);
     }
 
     fn schedule_highlight_scroll(&self, index: usize) {
@@ -1653,7 +1653,7 @@ mod tests {
                 "space",
                 "i",
                 "Tab",
-                "\u{21e7}Tab",
+                "Shift+Tab",
                 "n",
                 "esc"
             ]
@@ -1671,7 +1671,7 @@ mod tests {
                 ("\u{21a9}", "keep"),
                 ("esc", "options"),
                 ("Tab", "next"),
-                ("\u{21e7}Tab", "previous"),
+                ("Shift+Tab", "previous"),
             ]
         );
     }

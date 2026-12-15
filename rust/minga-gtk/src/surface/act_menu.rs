@@ -91,9 +91,11 @@ pub fn place_panel(
 ) -> PlacementRect {
     let inset = metrics::act_menu::WINDOW_INSET_PX as i32;
     let gap = metrics::act_menu::ANCHOR_GAP_PX as i32;
+    let min_width = metrics::act_menu::MIN_WIDTH_PX as i32;
     let max_width = metrics::act_menu::MAX_WIDTH_PX as i32;
 
-    let width = (bounds_width - 2 * inset).clamp(0, max_width);
+    let avail_w = (bounds_width - 2 * inset).max(0);
+    let width = avail_w.clamp(min_width.min(avail_w), max_width);
     let max_height = (bounds_height - 2 * inset).max(0);
     let height = ideal_height.clamp(0, max_height);
 
@@ -656,6 +658,11 @@ impl ActMenu {
             });
         }
         let (_, filter_nat_w, _, _) = filter_btn.measure(gtk::Orientation::Horizontal, -1);
+        let inline_filter =
+            query_text.is_empty() || (query_text.chars().count() <= 16 && filter_nat_w <= 160);
+        if inline_filter {
+            filter_btn.set_halign(gtk::Align::End);
+        }
 
         let title_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -663,7 +670,7 @@ impl ActMenu {
             .hexpand(true)
             .build();
         title_row.append(&title_label);
-        if query_text.is_empty() {
+        if inline_filter {
             title_row.append(&filter_btn);
             header.append(&title_row);
         } else {
@@ -871,12 +878,30 @@ impl ActMenu {
             .valign(gtk::Align::Baseline)
             .css_classes(["minga-act-decision-label"])
             .build();
+        let detail_text = checked_text(&row.detail);
+        let single_line = detail_text.is_empty();
+        if single_line {
+            content.set_vexpand(false);
+            content.set_valign(gtk::Align::Center);
+        }
         top.append(&key_lbl);
         top.append(&title_lbl);
+        if single_line && shows_shortcut {
+            let hint_text = checked_text(&row.hint);
+            if !hint_text.is_empty() {
+                let shortcut_lbl = gtk::Label::builder()
+                    .label(hint_text.as_ref())
+                    .single_line_mode(true)
+                    .xalign(1.0)
+                    .valign(gtk::Align::Baseline)
+                    .css_classes(["minga-act-shortcut", "monospace"])
+                    .build();
+                top.append(&shortcut_lbl);
+            }
+        }
         content.append(&top);
 
-        let detail_text = checked_text(&row.detail);
-        if !detail_text.is_empty() {
+        if !single_line {
             let detail_lbl = gtk::Label::builder()
                 .label(detail_text.as_ref())
                 .xalign(0.0)
@@ -891,7 +916,7 @@ impl ActMenu {
             content.append(&detail_lbl);
         }
 
-        if shows_shortcut {
+        if shows_shortcut && !single_line {
             let spacer = gtk::Box::builder().vexpand(true).build();
             content.append(&spacer);
             let hint_text = checked_text(&row.hint);
@@ -975,25 +1000,7 @@ impl ActMenu {
             content.append(&shortcut_lbl);
         }
 
-        let selected = menu.selected != 0 && row.id == menu.selected;
-        let btn = self.wrap_action_button(menu, row, &content, false);
-        if selected {
-            let overlay = gtk::Overlay::builder().hexpand(true).build();
-            overlay.set_child(Some(&btn));
-            let stripe = gtk::Box::builder()
-                .width_request(metrics::act_menu::ROW_STRIPE_WIDTH_PX as i32)
-                .halign(gtk::Align::Start)
-                .vexpand(true)
-                .can_target(false)
-                .focusable(false)
-                .css_classes(["minga-act-row-stripe"])
-                .build();
-            stripe.set_accessible_role(gtk::AccessibleRole::Presentation);
-            overlay.add_overlay(&stripe);
-            overlay.upcast()
-        } else {
-            btn
-        }
+        self.wrap_action_button(menu, row, &content, false)
     }
 
     fn wrap_action_button(

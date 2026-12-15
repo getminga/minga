@@ -760,7 +760,7 @@ button.minga-composer-primary:active {{ opacity: 0.80; }}
 button.minga-composer-primary:disabled {{ background-color: alpha(@minga_text, 0.08); color: alpha(@minga_text, 0.35); }}
 button.minga-composer-primary:backdrop {{ background-color: alpha(@minga_text_muted, 0.45); color: @minga_surface; }}
 
-button.minga-composer-stop {{ background-color: alpha(@minga_text, 0.10); color: @minga_failure; }}
+button.minga-composer-stop {{ background-color: alpha(@minga_failure, 0.14); color: @minga_failure; }}
 button.minga-composer-stop:hover {{ background-color: alpha(@minga_failure, 0.18); }}
 button.minga-composer-stop:active {{ background-color: alpha(@minga_failure, 0.26); }}
 button.minga-composer-stop:disabled {{ background-color: alpha(@minga_text, 0.05); color: alpha(@minga_text, 0.35); }}
@@ -2576,6 +2576,8 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
 .minga-tasks-view-title-lead {{ font-size: {emphasis}px; font-weight: 600; }}
 .minga-tasks-view-line {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text; }}
 .minga-tasks-line-num {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text_muted; }}
+.minga-tasks-diff-add-row {{ background-color: alpha(@minga_done, 0.10); border-radius: {radius_sm}px; padding: 0 {xs}px; }}
+.minga-tasks-diff-del-row {{ background-color: alpha(@minga_failure, 0.10); border-radius: {radius_sm}px; padding: 0 {xs}px; }}
 .minga-tasks-diff-add {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_done; }}
 .minga-tasks-diff-del {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_failure; }}
 .minga-tasks-diff-hunk {{ font-size: {body}px; line-height: {mono_line_h}px; color: @minga_text_muted; }}
@@ -2615,9 +2617,8 @@ fn act_menu() -> String {
     let title = TypeStep::Title.px();
     let edge_w = metrics::act_menu::EDGE_WIDTH_PX;
     let decision_min_h = metrics::act_menu::DECISION_MIN_HEIGHT_PX;
+    let decision_content_min_h = decision_min_h.saturating_sub(2 * md);
     let row_min_h = metrics::act_menu::ROW_MIN_HEIGHT_PX;
-    let stripe_w = metrics::act_menu::ROW_STRIPE_WIDTH_PX;
-    let stripe_inset = metrics::act_menu::ROW_STRIPE_INSET_PX;
     format!(
         "
 .minga-act-scrim {{ background-color: transparent; }}
@@ -2670,7 +2671,7 @@ button.minga-act-filter:active {{ background-color: alpha(@minga_text, 0.14); }}
 .minga-act-decision-bar {{ padding: {md}px {lg}px; }}
 
 button.minga-act-decision {{
-  min-height: {decision_min_h}px;
+  min-height: {decision_content_min_h}px;
   padding: {md}px {lg}px;
   border-radius: {radius_md}px;
   background-color: alpha(@minga_text, 0.03);
@@ -2718,12 +2719,6 @@ button.minga-act-row:active {{ background-color: alpha(@minga_text, 0.12); }}
 .minga-act-role-failure button.minga-act-row.minga-act-selected {{ background-color: alpha(@minga_failure, 0.08); }}
 .minga-act-panel:backdrop button.minga-act-row.minga-act-selected {{ background-color: alpha(@minga_text, 0.08); }}
 
-.minga-act-row-stripe {{ min-width: {stripe_w}px; margin-left: {stripe_inset}px; }}
-.minga-act-role-neutral .minga-act-row-stripe {{ background-color: @minga_border; }}
-.minga-act-role-minga .minga-act-row-stripe {{ background-color: @minga_minga; }}
-.minga-act-role-failure .minga-act-row-stripe {{ background-color: @minga_failure; }}
-.minga-act-panel:backdrop .minga-act-row-stripe {{ opacity: 0.65; }}
-
 button.minga-act-decision:disabled,
 button.minga-act-row:disabled {{
   opacity: 0.42;
@@ -2764,6 +2759,7 @@ fn picker() -> String {
     let pad10 = md + hairline;
     let row_h = metrics::ROW_PITCH + xs;
     let stacked_h = row_h + xxl;
+    let stacked_content_h = stacked_h.saturating_sub(2 * xs);
     let drawer_header_h = metrics::list_drawer::HEADER_HEIGHT_PX;
     let drawer_row_h = metrics::list_drawer::ROW_HEIGHT_PX;
     let pill_h = metrics::list_drawer::PILL_HEIGHT_PX;
@@ -2771,7 +2767,6 @@ fn picker() -> String {
     let edge_w = metrics::list_drawer::SELECTION_EDGE_WIDTH_PX;
     let keycap_min_w = metrics::task_review::KEYCAP_MIN_WIDTH_PX;
     let keycap_h = metrics::task_review::KEYCAP_HEIGHT_PX;
-    let sub_drawer_pad = xl + lg;
     let emphasis = TypeStep::Emphasis.px();
     let body = TypeStep::Body.px();
     let small = TypeStep::Small.px();
@@ -2895,6 +2890,7 @@ entry.minga-picker-query text selection {{
 .minga-picker-hints {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-picker-divider {{ background-color: alpha(@minga_border, 0.3); min-height: 1px; }}
 
+.minga-picker-popup .minga-picker-list {{ padding: {xs}px 0; }}
 .minga-picker-switcher .minga-picker-list-wrap {{ padding-top: {sm}px; }}
 .minga-picker-list {{ background-color: transparent; }}
 
@@ -2920,7 +2916,7 @@ entry.minga-picker-query text selection {{
   font-weight: 400;
 }}
 .minga-picker-switcher .minga-picker-list row.minga-picker-subgroup {{
-  padding: {xs}px {xl}px {xs}px {sub_drawer_pad}px;
+  padding: {xs}px {xl}px {xs}px {xl}px;
 }}
 .minga-picker-list row.minga-picker-section:hover,
 .minga-picker-list row.minga-picker-subgroup:hover {{
@@ -2935,7 +2931,7 @@ entry.minga-picker-query text selection {{
   color: @minga_text;
 }}
 .minga-picker-list row.minga-picker-row.minga-picker-row-stacked {{
-  min-height: {stacked_h}px;
+  min-height: {stacked_content_h}px;
   padding: {xs}px {md}px;
 }}
 .minga-picker-list row.minga-picker-row:hover {{ background-color: alpha(@minga_text, 0.06); }}
@@ -3050,7 +3046,7 @@ entry.minga-picker-query text selection {{
 .minga-picker-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
 .minga-picker-surface:backdrop .minga-picker-empty-title {{ color: @minga_text_muted; }}
 
-.minga-picker-preview {{ padding: {md}px; }}
+.minga-picker-preview {{ background-color: @minga_surface; padding: {md}px; }}
 .minga-picker-preview-line {{ font-size: {small}px; color: @minga_text; }}
 .minga-picker-surface:backdrop .minga-picker-preview-line {{ color: @minga_text_muted; }}
 "

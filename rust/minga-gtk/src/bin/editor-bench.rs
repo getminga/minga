@@ -53,7 +53,7 @@ impl BenchRow {
                 .map(|&(start_col, end_col, fg, bg, attrs)| SpanStyle {
                     start_col,
                     end_col,
-                    fg: rgb24(fg),
+                    fg: (fg != 0).then(|| rgb24(fg)),
                     bg: (bg != 0).then(|| rgb24(bg)),
                     attrs,
                     font_weight: 0,

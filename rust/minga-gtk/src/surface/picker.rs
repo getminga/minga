@@ -1775,6 +1775,11 @@ impl PickerInner {
         }
 
         let shows_active_column = picker.items.iter().any(|it| it.flags & FLAG_IS_ACTIVE != 0);
+        let shows_icon_column = picker.items.iter().any(|it| {
+            !split_leading_icon(checked_text(&it.label).as_ref())
+                .0
+                .is_empty()
+        });
         let is_next_step = picker.empty.is_some();
         let selected_idx = usize::from(picker.header.selected_index);
         let is_backdrop = self.host.state_flags().contains(gtk::StateFlags::BACKDROP);
@@ -1799,6 +1804,7 @@ impl PickerInner {
                 is_next_step,
                 is_switcher,
                 shows_active_column,
+                shows_icon_column,
                 is_backdrop,
                 colors,
                 gen_id,
@@ -1918,6 +1924,7 @@ impl PickerInner {
         is_next_step: bool,
         is_drawer: bool,
         shows_active_column: bool,
+        shows_icon_column: bool,
         is_backdrop: bool,
         colors: (Rgb, Rgb, Rgb),
         activation_generation: u32,
@@ -1988,6 +1995,10 @@ impl PickerInner {
                 icon_lbl.add_css_class("minga-muted");
             }
             content.append(&icon_lbl);
+        } else if shows_icon_column {
+            let spacer = gtk::Box::builder().width_request(18).build();
+            spacer.set_accessible_role(gtk::AccessibleRole::Presentation);
+            content.append(&spacer);
         }
 
         let mut label_classes = vec!["minga-text-emphasis"];
@@ -2086,6 +2097,7 @@ impl PickerInner {
         } else {
             content.append(&label_widget);
             if let Some(d) = &desc_widget {
+                d.set_margin_start(metrics::spacing::SM as i32);
                 content.append(d);
             } else {
                 let spacer = gtk::Box::builder().hexpand(true).build();

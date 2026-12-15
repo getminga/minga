@@ -216,6 +216,8 @@ pub mod conversation {
 pub mod act_menu {
     use super::spacing;
 
+    /// Minimum panel width (`docs/design/anatomy.md`, Popover and menu).
+    pub const MIN_WIDTH_PX: u32 = 280;
     /// Maximum panel width (`ActMenuOverlay.swift:21`, `min(420, size.width - 2 * Spacing.md)`).
     pub const MAX_WIDTH_PX: u32 = 420;
     /// Window edge clamp inset (`ActMenuOverlay.swift:21, 33`, `Spacing.md`).
