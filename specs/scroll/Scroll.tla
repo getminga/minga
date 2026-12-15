@@ -1,780 +1,1176 @@
 ------------------------------- MODULE Scroll -------------------------------
 (***************************************************************************)
-(* Scroll reconciliation between the BEAM and both live frontends (#4712). *)
+(* First-principles specification of scroll ownership and reconciliation between the BEAM editor core and Minga's live native frontends (macOS Swift/Metal and Linux Rust/GTK4). *)
 (*                                                                         *)
-(* A frontend moves the view as soon as wheel or trackpad input arrives    *)
-(* and reports the movement in a `scroll_batch`. The BEAM owns the         *)
-(* committed top line. Vertical wheel input has no acknowledgement, so     *)
-(* each frontend works out from later frames which of its local movement   *)
-(* the BEAM has taken. Swift subtracts the anchor's movement from its      *)
-(* unconfirmed lines; Go drops its whole local offset whenever the anchor  *)
-(* moves. This model runs both rules side by side against one BEAM, fed    *)
-(* the same user input, so it checks each rule and whether they agree.     *)
+(* Ownership contract (docs/agents/rendering-ownership.md, ADR-0001):      *)
+(* - The BEAM owns buffer content, cursor position (line and column), wheel detachment, committed viewport anchor, authoritative scroll sequencing, and cursor-follow. *)
+(* - Buffer edits mutate Buffer.Process synchronously and publish asynchronous BufferChangedEvent notifications to MingaEditor while prefetch renders can read all visible panes before notifications arrive; each pane tracks anchorVer so edits apply at most once across scroll snapshots, wheel re-anchors, and notification delivery. *)
+(* - Ordinary cursor moves (including horizontal moves on an offscreen line) leave wheel detachment intact until the renderer emits a reattached/reanchored receipt and MingaEditor integrates it, without clobbering any newer wheel intent or losing its detach/echo ownership. *)
+(* - Replacing the buffer shown by an existing pane ID advances the pane's content epoch, attachment identity, and authoritative scroll sequence, emits reset_required on the first replacement frame, resets frontend local presentation, and rejects stale-epoch wheel intents from the prior buffer even when buffer sequences numerically match. *)
+(* - Non-replacement row-store epoch changes advance content_epoch without emitting reset_required and keep frontend local presentation and valid same-attachment wheel intents intact, while renderer-only identity resets (RowSlotExhaustedError in content.ex) advance the renderer epoch and emit reset_required on the rendered frame without advancing the editor's wheel fence until Observe integrates the receipt. *)
+(* - Each frontend owns pixel-native row fit (ready/resize/pane_row_fit), immediate local scroll presentation over its resident row store, and ordered, sequence-numbered, versioned, epoch/authority/fold-fenced scroll intents acknowledged in ScrollPresentation. *)
+(* - Layout-generation changes that do not advance authoritative scroll_seq or trigger reset_required preserve unacknowledged local scroll motion, wrapped continuation offsets (including wide-then-narrow resize roundtrips before acknowledgement), and active gestures. *)
 (*                                                                         *)
-(* Scope: one unwrapped resident buffer pane with no folds, the default    *)
-(* editor pane. Wrapped rows and folds are out of scope (#4518, #4677).    *)
-(* `cursor` is this pane's cursor, not the live cursor of another pane.    *)
-(* Inactive panes sharing a buffer keep their own parked cursor; focusing  *)
-(* the pane restores that cursor without constituting a jump or motion.    *)
-(* Horizontal pan has its own acknowledgement and is left out. Sub-line    *)
-(* pixel residue, the settle easing and the rubber band are presentation   *)
-(* detail; the model tracks the whole-line top each frontend aims at.      *)
-(* Wheel velocity is left out: it only delays cursor-follow after the      *)
-(* cursor moves, and every cursor move here is an authoritative jump,      *)
-(* which resets the velocity.                                              *)
+(* Frontend symmetry under Defect = "none":                                *)
+(*   Under Defect = "none", variable fe appears only in Init (fe \in Frontends), TypeOK (fe \in AllFrontends), and UNCHANGED <<fe, ...>> (noLocal is gated on Defect = "rust-no-local-scroll"). Therefore Frontends = {"macos"} and Frontends = {"rust"} generate bit-for-bit isomorphic reachable state graphs, so complementary slices distribute across "macos" and "rust" without duplicating identical checks. *)
 (*                                                                         *)
-(* Each action maps to the code that performs it:                          *)
-(*                                                                         *)
-(* Action          | Code                                                  *)
-(* ----------------+------------------------------------------------------ *)
-(* UserWheel       | Swift EditorNSView.handleTrackpadScroll and           *)
-(*                 |   applyVerticalTrackpadDelta; Go                      *)
-(*                 |   semantic_mouse.go scrollWindowByWheel and           *)
-(*                 |   previewVerticalScroll                               *)
-(* UserTick        | Swift EditorNSView.handleDiscreteScroll and           *)
-(*                 |   seedDiscreteScrollAnimation; Go as UserWheel        *)
-(* UserBegin       | Swift handleTrackpadScroll(startsGesture: true),      *)
-(*                 |   resetScrollReconciliation for an unwrapped pane     *)
-(* UserEnd         | Swift finishSmoothScrollGesture and beginScrollSettle *)
-(* UserJump        | a keyboard jump (gg, G) on the ordered input channel  *)
-(* UserResize      | a grid report (resize) on the ordered input channel   *)
-(* BeamWheel       | MingaEditor.Mouse.apply_scroll_intent,                *)
-(*                 |   BufferScroll.advance_logical and pane_cursor,       *)
-(*                 |   Window.scroll_buffer_viewport, mark_scroll_echo,    *)
-(*                 |   record_scroll_event, Viewport.last_scroll_top and   *)
-(*                 |   scroll_top, RenderSnapshot.last_text_line           *)
-(* BeamJump        | command sets the cursor, then                         *)
-(*                 |   Window.mark_authoritative_scroll                    *)
-(* BeamResize      | Window.resize and Viewport.resize (keep the top)      *)
-(* BeamEdit        | an edit above the view made elsewhere; the viewport   *)
-(*                 |   keeps its line number (#4548)                       *)
-(* Submit (inside  | Input.Router.post_action_housekeeping -> do_render -> *)
-(*  each Beam* step) |   Renderer.submit_frame, State.submit_render_intent *)
-(* Render          | BufferPrefetch.scroll_window (cursor follow:          *)
-(*                 |   Viewport.scroll_to_cursor, settle_followed_top;     *)
-(*                 |   layout_anchor clamp), RenderWindow.settle_scroll_seq*)
-(*                 |   and WindowCache.settle_scroll_seq, prepare_epoch    *)
-(*                 |   (a new row count is a new layout generation),       *)
-(*                 |   window_encoder ScrollPresentation section           *)
-(* Coalesce        | the renderer rendering only the newest snapshot       *)
-(* Observe         | RenderHandler.handle_render_done reads buffer revision *)
-(*                 |   State.integrate_fresh_renderer_receipt ->           *)
-(*                 |   RenderCorrelation.classify_receipt ->               *)
-(*                 |   Session.State.observe_window -> Window.observe_render*)
-(* Receive, Swift  | CommandDispatcher.shouldResetScrollPresentation,      *)
-(*   half          |   MingaApp scrollPresentationReset ->                 *)
-(*                 |   EditorNSView.resetScrollPresentation; then the draw *)
-(*                 |   prepareLocalScrollPresentationForDraw ->            *)
-(*                 |   advancePresentationScrollAnimation ->               *)
-(*                 |   reconcileUnconfirmedLines,                          *)
-(*                 |   reconciledUnconfirmedLines, boundedScrollOffset,    *)
-(*                 |   WindowContent.residentMaxTop, lastTextLineRank      *)
-(* Receive, Go     | model.go reconcilePresentationScroll ->               *)
-(*   half          |   local_presentation.go reconcileScroll;              *)
-(*                 |   render_content.go presentationSourceStart,          *)
-(*                 |   unwrappedResidentScroll, residentScroll.top,        *)
-(*                 |   documentLastTop, lastTextLineRank                   *)
-(*                                                                         *)
-(* Both frontends draw each frame in the same step, so they are compared   *)
-(* on the same input in the same order (acceptance criterion 3). Each      *)
-(* frontend is still checked against every order of frames and input.     *)
-(* Go applies every wheel tick and frame as it arrives and only paints at  *)
-(* most once per terminal frame (frame_build.go settleFrame, #5377). The   *)
-(* model tracks the top each frontend aims at, which moves per message,    *)
-(* so painting later changes no step here.                                 *)
-(*                                                                         *)
-(* Today's rules and candidate fixes. Each counterexample the model found  *)
-(* against today's design is a constant: TRUE selects today's behaviour,   *)
-(* FALSE a corrected rule. Scroll.cfg sets every one to FALSE and checks   *)
-(* every rule; each specs/scroll/findings/*.cfg sets exactly one to TRUE   *)
-(* and fails. The corrected rules are candidate fixes the model shows are  *)
-(* sufficient at these bounds, not decisions.                              *)
-(*                                                                         *)
-(*   WheelReportIsRelative: a scroll_batch carries a line delta that the *)
-(*     editor adds to its own top. Around a jump the frontend made it      *)
-(*     against the view before the jump and the editor applies it after,   *)
-(*     and before the jump's render receipt returns the editor's top is    *)
-(*     the pre-jump one. Corrected: the report carries the absolute top    *)
-(*     the frontend shows after the move, as scroll_to_line already does,  *)
-(*     and the editor clamps it.                                           *)
-(*   GoZeroesOffsetOnEcho: Go's reconcileScroll zeroes the whole offset    *)
-(*     when the anchor moves and deletes an offset of zero. Corrected:     *)
-(*     the frame acknowledges vertical reports by sequence, as             *)
-(*     horizontal_pan_ack does, and Go draws the target of its newest      *)
-(*     report the frame has not acknowledged.                              *)
-(*   SwiftCountsUnconfirmedLines: Swift infers acknowledgement from anchor *)
-(*     movement (reconcileUnconfirmedLines with the sign-flip clamp in     *)
-(*     reconciledUnconfirmedLines, a settle that ends at zero, the rubber  *)
-(*     band and edge ticks that are sent but not counted). Corrected: as   *)
-(*     for Go.                                                             *)
-(*   NewGestureDropsLines: handleTrackpadScroll resets reconciliation when *)
-(*     a gesture starts on an unwrapped pane. Corrected: it keeps it.      *)
-(*   LayoutResetDropsLines: a new layout generation discards local motion  *)
-(*     still in flight (a resize mid-scroll snaps back). Corrected: keep   *)
-(*     unacknowledged reports; an unwrapped row-count change moves no row. *)
-(*   SwiftDropsGestureTail: after any reset Swift ignores the rest of the  *)
-(*     gesture while Go keeps scrolling. Corrected: keep the gesture.      *)
-(*   EditKeepsTopLine: #4548, an edit above the view keeps the top's line  *)
-(*     number, so the text slides. Corrected: shift the top, the cursor    *)
-(*     and the detachment point by the edit's line delta, and always       *)
-(*     record the shifted top as an echo, so it is not an authoritative    *)
-(*     move.                                                               *)
-(*   AnchorIgnoresEdits: Render compares the resolved top to lastAnchor    *)
-(*     without rebasing lastAnchor through edits since lastVer, so an edit *)
-(*     above the view after a jump looks like an anchor move and bumps     *)
-(*     scroll_seq. Corrected: rebase lastAnchor from lastVer to s.ver.     *)
-(*   BeamAppliesPreJumpWheels: with absolute reports, BeamWheel applies a  *)
-(*     wheel report sent before a jump or cursor-following resize          *)
-(*     (Head(inbox).a < auth) to the post-move view and Ideal includes     *)
-(*     pre-move reports. Corrected: BeamJump and cursor-following          *)
-(*     BeamResize bump auth, and BeamWheel acknowledges stale wheel        *)
-(*     reports without moving the view.                                    *)
-(*   With absolute reports a target goes stale when lines change above it.*)
-(*     Corrected (part of the absolute-report fix): each report carries    *)
-(*     the buffer version it was measured against, the BEAM rebases it     *)
-(*     through the edits since then, and frontends rebase their            *)
-(*     unacknowledged targets when an edit frame arrives.                  *)
-(*                                                                         *)
-(* Today's frontend rules (GoZeroesOffsetOnEcho,                           *)
-(* SwiftCountsUnconfirmedLines) exist only with today's relative reports,  *)
-(* so their findings configs also set WheelReportIsRelative. They always   *)
-(* discard local motion on a reset; LayoutResetDropsLines applies to the   *)
-(* corrected acknowledgement rule. Every frontend rule discards local       *)
-(* motion on an authoritative reset, which the rules allow.                *)
-(*                                                                         *)
-(* Historical bugs, switched on by constants for specs/scroll/bugs/*.cfg   *)
-(* on top of the corrected rules:                                          *)
-(*   Bug3282: a Swift draw during a live gesture keeps its local offset    *)
-(*            relative to the frame before the one it draws, so an         *)
-(*            acknowledged line is counted twice (fixed by #3397).         *)
-(*   Bug4669: the BEAM's wheel limit is the last full page while the       *)
-(*            frontends let the last line reach the top (fixed by #4680).  *)
-(*   Bug4419: an authoritative jump keeps the wheel's detachment, so a     *)
-(*            jump to a cursor that is already there does not follow it    *)
-(*            (fixed by #4420).                                            *)
-(*                                                                         *)
-(* Guards for the model's own checks (specs/scroll/bugs/guard-*.cfg): each *)
-(* removes one piece of a candidate fix, so the rules must fail. The       *)
-(* direction and text checks exempt only frames a ghost marks as a user     *)
-(* jump (jn) or a resize that forces the top to follow the cursor, never    *)
-(* the renderer's own scroll_seq bump, so these guards stay meaningful.    *)
+(* Action to code map (sources.txt lists every file named here):           *)
+(*   UserWheel, UserTick, UserBegin, UserEnd:                              *)
+(*     macOS: macos/Sources/Views/Editor/EditorNSView+Scroll.swift         *)
+(*     Rust: rust/minga-gtk/src/shell/pointer.rs, rust/minga-gtk/src/surface/editor.rs, rust/minga-gtk/src/shell/intents.rs, rust/minga-gtk/src/shell/scroll.rs, rust/minga-gtk/src/editor/widget.rs *)
+(*   UserJump, UserMoveCursor: ordered input stream (key_press / gui_action) *)
+(*   UserResize: macos/Sources/Views/Shared/GridFit.swift, EditorNSView.swift; rust/minga-gtk/src/surface/editor.rs, app.rs *)
+(*   UserToggleFold: fold command on the ordered input stream              *)
+(*   BeamWheel: lib/minga_editor.ex, gui_action_handler.ex, mouse.ex, mouse/buffer_scroll.ex, window_sync.ex, viewport.ex, window.ex *)
+(*   BeamJump, BeamMoveCursor: lib/minga_editor/commands.ex, commands/movement.ex, window_sync.ex, window.ex *)
+(*   BeamSwitchBuffer, BeamRowStoreEpoch: lib/minga_editor/session/state.ex (activate_buffer_surface), window.ex (show_buffer, accepted_content_epoch), renderer/window_cache.ex (prepare_scroll_epoch) *)
+(*   BeamResize, BeamToggleFold: lib/minga_editor.ex, handlers/gui_action_handler.ex, state.ex, state/windows.ex, window_sync.ex, window.ex, viewport.ex *)
+(*   BufPublishEdit: lib/minga/buffer/process.ex (apply_edit, BufferChangedEvent, RenderRevision) *)
+(*   ConsumeEditNotification: lib/minga_editor/handlers/file_event_handler.ex, state/windows.ex, window.ex (apply_buffer_edit) *)
+(*   Render, RenderIdentityReset, Coalesce: lib/minga_editor/render_pipeline/buffer_prefetch.ex, content.ex (RowSlotExhaustedError rescue), renderer/render_window.ex (reset_content_identity), window_cache.ex, window_observation.ex *)
+(*   Observe: lib/minga_editor/handlers/render_handler.ex, state.ex (integrate_renderer_receipt), renderer/receipt_projection.ex, session/state.ex (observe_window), window.ex (observe_render, sync_observed_epoch) *)
+(*   Receive: macos/Sources/Renderer/CommandDispatcher.swift, MingaApp.swift, EditorNSView+Scroll.swift, WindowContent.swift; rust/minga-model/src/model.rs, window.rs, rust/minga-gtk/src/shell/scroll.rs, source.rs, surface/editor.rs *)
 (***************************************************************************)
-EXTENDS Integers, Sequences, TLC
+EXTENDS Integers, Sequences, FiniteSets, TLC
 
 CONSTANTS
-    N0,           \* lines in the buffer at the start
-    InitTops,     \* top lines the pane may start at
-    RowsA,        \* viewport rows at the start
-    RowsB,        \* viewport rows after a resize
-    Margin,       \* the scroll_margin option
-    MaxDelta,     \* the most lines one wheel report may carry
-    MaxWheel,     \* wheel, trackpad and mouse-tick reports in a run
-    MaxGestures,  \* trackpad gestures in a run
-    MaxJumps,     \* keyboard jumps in a run
-    MaxEdits,     \* edits above the view in a run
-    MaxResizes,   \* resizes in a run
-    MaxEvents,    \* jumps, edits and resizes together in a run
-    \* today's behaviour (TRUE) or the corrected rule (FALSE), one per finding
-    WheelReportIsRelative, GoZeroesOffsetOnEcho, SwiftCountsUnconfirmedLines,
-    NewGestureDropsLines, LayoutResetDropsLines, SwiftDropsGestureTail,
-    EditKeepsTopLine, AnchorIgnoresEdits, BeamAppliesPreJumpWheels,
-    \* TRUE when the buffer's text ends with a newline, so its last line is the
-    \* empty line after it, which is not a line of text (#4687)
-    FinalNewline,
-    \* historical bugs
-    Bug3282, Bug4669, Bug4419,
-    \* guards for the model's own checks: each removes one piece of a candidate
-    \* fix, and specs/scroll/bugs/guard-*.cfg asserts the rules then fail
-    GuardEditEchoNone, GuardSettleIgnoresEcho, GuardFrontendNoRebase, GuardBeamNoRebase
+    N0,             \* initial line count in buffer 1
+    InitTops,       \* initial top ranks explored in Init
+    RowsA,          \* initial fitted viewport row count
+    RowsB,          \* post-resize fitted viewport row count
+    Margin,         \* scroll_margin option
+    MaxDelta,       \* maximum lines per wheel batch report
+    MaxWheel,       \* bound on wheel and tick events per run
+    MaxGestures,    \* bound on trackpad gestures per run
+    MaxJumps,       \* bound on keyboard jumps per run
+    MaxEdits,       \* bound on buffer line edits per run
+    MaxResizes,     \* bound on row-fit resize reports per run
+    MaxFolds,       \* bound on fold toggles per run
+    MaxMoves,       \* bound on ordinary cursor move events per run
+    MaxSwitches,    \* bound on same-ID buffer switch events per run
+    MaxStoreBumps,  \* bound on non-replacement row-store epoch bumps per run
+    MaxResets,      \* bound on explicit identity reset_required events per run
+    MaxEvents,      \* combined bound on jumps, edits, resizes, fold toggles, moves, switches, store bumps, and resets
+    Panes,          \* set of window/pane IDs (subset of {1, 2}, with 1 \in Panes)
+    BufIds,         \* set of buffer IDs (subset of {1, 2}, with 1 \in BufIds)
+    Frontends,      \* active live frontends subset of {"macos", "rust"}
+    FinalNewline,   \* TRUE when trailing newline leaves an empty final line (#4687)
+    Wrap,           \* TRUE to verify soft-wrapped resident visual-row anchoring
+    Defect          \* "none" for the ideal contract, or a single named defect for bugs/*.cfg or findings/*.cfg
 
 NONE == -1
-NoObs == [top |-> NONE, fresh |-> FALSE, ver |-> NONE]
+Pos(l, c) == [line |-> l, col |-> c]
+NoPos == [line |-> NONE, col |-> 0]
+NoObs == [top |-> NONE, fresh |-> FALSE, ver |-> NONE, auth |-> [b |-> 0, r |-> 0], cursor |-> NoPos,
+          detach |-> NoPos, echo |-> NONE, folds |-> [on |-> FALSE, f |-> 0, l |-> 0],
+          fg |-> 0, epoch |-> 0, resetEpoch |-> 0, editorEpoch |-> 0, attachId |-> 0, rows |-> RowsA, narrow |-> FALSE,
+          reattached |-> FALSE, reanchored |-> FALSE, wheelGen |-> 0]
+NoFold == [on |-> FALSE, f |-> 0, l |-> 0]
+NoPending == [seq |-> 0, line |-> NONE, off |-> 0, v |-> 0, a |-> [b |-> 0, r |-> 0]]
 Deltas == {d \in -MaxDelta..MaxDelta : d # 0}
-FEs == {"swift", "go"}
+AllFrontends == {"macos", "rust"}
+ActivePane == 1
 
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
 Clamp(x, lo, hi) == Max(lo, Min(x, hi))
 Sign(x) == IF x > 0 THEN 1 ELSE IF x < 0 THEN -1 ELSE 0
 
-\* The last line a top may name: the end of the BEAM's valid range of tops
-\* (Viewport.settle_followed_top/4 and the layout_anchor clamp).
+ScalarSharedAuth == Defect = "scalar-auth-collision"
+Auth0 == [b |-> 0, r |-> 0]
+AuthLt(a1, a2) == a1.b < a2.b \/ (a1.b = a2.b /\ a1.r < a2.r)
+AuthLe(a1, a2) == a1 = a2 \/ AuthLt(a1, a2)
+AuthGt(a1, a2) == AuthLt(a2, a1)
+AuthMax(a1, a2) == IF AuthLt(a1, a2) THEN a2 ELSE a1
+AuthNz(a) == a.b > 0 \/ a.r > 0
+NextBeamAuth(psAuth, minAuth) ==
+    IF ScalarSharedAuth THEN [b |-> psAuth.b + 1, r |-> 0]
+    ELSE [b |-> Max(psAuth.b, minAuth.b) + 1, r |-> 0]
+NextRendAuth(sa, minAuth) ==
+    LET base == AuthMax(sa, minAuth)
+    IN IF ScalarSharedAuth THEN [b |-> base.b + 1, r |-> 0]
+       ELSE [b |-> base.b, r |-> base.r + 1]
+
+-----------------------------------------------------------------------------
+(* Pure visual-row and fold layout geometry.                               *)
+
+WrapIndex(b) == IF ~Wrap THEN -1 ELSE IF \E i \in 1..Len(b) : b[i] = 3 THEN (CHOOSE i \in 1..Len(b) : b[i] = 3) - 1 ELSE -1
+
+VisCountG(n, w, fld, narrow) ==
+    IF ~Wrap THEN n - (IF fld.on THEN fld.l - fld.f ELSE 0)
+    ELSE IF ~narrow \/ w < 0 THEN n
+    ELSE n + 1
+
+VisCount(b, fld, narrow) == VisCountG(Len(b), WrapIndex(b), fld, narrow)
+
+BufToVisG(n, w, line, off, fld, narrow) ==
+    LET clampedLine == Clamp(line, 0, Max(n - 1, 0))
+    IN IF ~Wrap THEN
+           IF ~fld.on THEN clampedLine
+           ELSE IF clampedLine <= fld.f THEN clampedLine
+           ELSE IF clampedLine <= fld.l THEN fld.f
+           ELSE clampedLine - (fld.l - fld.f)
+       ELSE IF ~narrow THEN clampedLine
+       ELSE IF w < 0 \/ clampedLine < w THEN clampedLine
+            ELSE IF clampedLine = w THEN w + Clamp(off, 0, 1)
+            ELSE clampedLine + 1
+
+BufToVis(b, line, off, fld, narrow) == BufToVisG(Len(b), WrapIndex(b), line, off, fld, narrow)
+
+VisToBufG(n, w, rank, fld, narrow) ==
+    LET r == Clamp(rank, 0, Max(VisCountG(n, w, fld, narrow) - 1, 0))
+    IN IF ~Wrap THEN
+           IF ~fld.on THEN <<r, 0>>
+           ELSE IF r <= fld.f THEN <<r, 0>>
+           ELSE <<r + (fld.l - fld.f), 0>>
+       ELSE IF ~narrow THEN <<r, 0>>
+       ELSE IF w < 0 \/ r < w THEN <<r, 0>>
+            ELSE IF r = w THEN <<w, 0>>
+            ELSE IF r = w + 1 THEN <<w, 1>>
+            ELSE <<r - 1, 0>>
+
+VisToBuf(b, rank, fld, narrow) == VisToBufG(Len(b), WrapIndex(b), rank, fld, narrow)
+
+LineIdAtRank(b, rank, fld, narrow) ==
+    LET lo == VisToBuf(b, rank, fld, narrow)
+    IN b[lo[1] + 1]
+
+SurvivesId(b, lid) == \E i \in 1..Len(b) : b[i] = lid
+
+IsLineIdHidden(b, lid, fld) ==
+    fld.on /\ \E i \in 1..Len(b) : b[i] = lid /\ fld.f < i - 1 /\ i - 1 <= fld.l
+
+RankOfId(b, lid, off, fld, narrow) ==
+    LET idx == CHOOSE i \in 1..Len(b) : b[i] = lid
+    IN BufToVis(b, idx - 1, off, fld, narrow)
+
 LastRow(n) == Max(n - 1, 0)
-\* RenderSnapshot.last_text_line/1: a final newline ends the last line instead
-\* of starting another, so the empty line after it is not a line of text.
-LastText(n) == IF FinalNewline /\ n > 1 THEN n - 2 ELSE LastRow(n)
-\* Viewport.last_scroll_top/3: the last line of text may come to the top of
-\* the pane, or further down when the lines from it do not fit the pane.
-LastTop(n, rows) == Max(LastText(n), n - rows)
-\* The top the BEAM lets a wheel report reach. Bug4669 restores the last full page.
-BeamLimit(n, rows) == IF Bug4669 THEN Max(n - rows, 0) ELSE LastTop(n, rows)
-\* Viewport.scroll_top/3: a scroll stops at the limit, and never pulls back a top
-\* already past it, which following the cursor in a short pane can leave.
+LastRowVis(b, fld, narrow) == Max(VisCount(b, fld, narrow) - 1, 0)
+LastTextLine(n) == IF FinalNewline /\ n > 1 THEN n - 2 ELSE LastRow(n)
+
+LastTopVisG(n, w, r, fld, narrow) ==
+    Max(BufToVisG(n, w, LastTextLine(n), 0, fld, narrow), VisCountG(n, w, fld, narrow) - r)
+
+LastTopVis(b, r, fld, narrow) == LastTopVisG(Len(b), WrapIndex(b), r, fld, narrow)
+
+BeamLimitG(n, w, r, fld, narrow) ==
+    IF Defect = "4669-beam-page-limit" THEN Max(VisCountG(n, w, fld, narrow) - r, 0)
+    ELSE LastTopVisG(n, w, r, fld, narrow)
+
+BeamLimit(b, r, fld, narrow) == BeamLimitG(Len(b), WrapIndex(b), r, fld, narrow)
+
+FeLimit(f) == Max(LastTopVis(f.buf, f.rows, f.folds, f.narrow), f.top)
+
 ScrollTo(x, t, lim) == Clamp(x, 0, Max(lim, t))
 
-\* Viewport.scroll_to_cursor/3 (adjust_top) then Viewport.settle_followed_top/4.
-Follow(t, c, rows, n) ==
-    LET m == Min(Margin, (rows - 1) \div 2)
+\* Viewport.scroll_to_cursor + Viewport.settle_followed_top in visible ranks.
+Follow(t, c, r, total) ==
+    LET m == Min(Margin, (r - 1) \div 2)
         f == IF c < t + m THEN Max(c - m, 0)
-             ELSE IF c >= t + rows - m THEN c - rows + 1 + m
+             ELSE IF c >= t + r - m THEN c - r + 1 + m
              ELSE t
-        bottom == Max(n - rows, 0)
+        bottom == Max(total - r, 0)
         s == IF f > t THEN Min(f, Max(t, bottom)) ELSE f
-    IN Min(s, LastRow(n))
+    IN Min(s, Max(total - 1, 0))
 
-\* BufferPrefetch.scroll_window: follow the cursor unless a wheel detached the
-\* view at this cursor position (RenderWindow.scroll_follow_cursor?), then clamp
-\* the top to the end of the buffer (layout_anchor).
-Resolve(s) ==
-    LET n == Len(s.buf)
-        t == IF s.detach = NONE \/ s.detach # s.cursor
-             THEN Follow(s.top, s.cursor, s.rows, n)
-             ELSE s.top
-    IN Min(t, LastRow(n))
+ResolveAtG(n, w, topVis, c, d, r, nr, fld) ==
+    LET total == VisCountG(n, w, fld, nr)
+        cVis == BufToVisG(n, w, c.line, 0, fld, nr)
+        cmp == IF Defect = "guard-cursor-line-only"
+               THEN (d.line = NONE \/ d.line # c.line)
+               ELSE (d = NoPos \/ d # c)
+        t == IF cmp THEN Follow(topVis, cVis, r, total) ELSE topVis
+    IN Min(t, Max(total - 1, 0))
 
-RECURSIVE ApplyAll(_, _, _)
-ApplyAll(t, ds, lim) ==
-    IF ds = <<>> THEN t ELSE ApplyAll(ScrollTo(t + Head(ds), t, lim), Tail(ds), lim)
+ResolveAt(b, topVis, c, d, r, nr, fld) ==
+    ResolveAtG(Len(b), WrapIndex(b), topVis, c, d, r, nr, fld)
 
-\* The edit log holds each edit above the view as <<line, +1 or -1>>; a
-\* frame's and a report's version is the number of edits it reflects.
-\* Shifting a line through one edit, as BeamEdit shifts the top.
-ShiftLine(x, e) == IF x < e[1] THEN x ELSE Max(x + e[2], 0)
+\* Line edits: [p |-> p, sh |-> sh, len |-> newLen, oldW |-> w0, newW |-> w1].
+ShiftLine(x, e) ==
+    LET raw == IF e.sh = 1 THEN (IF x < e.p THEN x ELSE x + 1)
+               ELSE (IF x <= e.p THEN x ELSE x - 1)
+    IN Min(raw, Max(e.len - 1, 0))
+
+ShiftScrollLine(x, e) ==
+    LET shifted == ShiftLine(x, e)
+        maxText == LastTextLine(e.len)
+    IN IF x <= LastTextLine(e.len - e.sh) /\ shifted > maxText THEN maxText ELSE shifted
+
+ShiftPos(pos, e) ==
+    IF pos = NoPos THEN NoPos
+    ELSE LET l2 == ShiftLine(pos.line, e)
+             k2 == IF e.sh = -1 /\ pos.line = e.p /\ e.p > LastRow(e.len) THEN 0 ELSE pos.col
+         IN Pos(l2, k2)
+
 RECURSIVE ShiftThrough(_, _)
-ShiftThrough(x, es) == IF es = <<>> THEN x ELSE ShiftThrough(ShiftLine(x, Head(es)), Tail(es))
+ShiftThrough(x, es) == IF es = <<>> THEN x ELSE ShiftThrough(ShiftScrollLine(x, Head(es)), Tail(es))
+
+RECURSIVE ShiftCurThrough(_, _)
+ShiftCurThrough(pos, es) == IF es = <<>> THEN pos ELSE ShiftCurThrough(ShiftPos(pos, Head(es)), Tail(es))
+
+\* FoldMap.apply_edit in :move (inactive panes) and :reveal (active writer pane).
+ShiftFold(fld, p, sh, reveal) ==
+    IF ~fld.on THEN fld
+    ELSE IF sh = 1 THEN
+        IF p <= fld.f THEN [on |-> TRUE, f |-> fld.f + 1, l |-> fld.l + 1]
+        ELSE IF p <= fld.l THEN (IF reveal THEN NoFold ELSE [on |-> TRUE, f |-> fld.f, l |-> fld.l + 1])
+        ELSE fld
+    ELSE
+        IF p < fld.f THEN [on |-> TRUE, f |-> fld.f - 1, l |-> fld.l - 1]
+        ELSE IF p = fld.f \/ p = fld.l THEN NoFold
+        ELSE IF p < fld.l THEN
+            IF reveal THEN NoFold
+            ELSE IF fld.l - 1 > fld.f THEN [on |-> TRUE, f |-> fld.f, l |-> fld.l - 1] ELSE NoFold
+        ELSE fld
 
 InsertAt(s, i, x) == SubSeq(s, 1, i) \o <<x>> \o SubSeq(s, i + 1, Len(s))
 RemoveAt(s, i) == SubSeq(s, 1, i) \o SubSeq(s, i + 2, Len(s))
 
-VARIABLES
-    \* BEAM editor (MingaEditor.Window fields)
-    buf, top, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget, edits,
-    \* ghost: user jumps the BEAM has handled
-    gj,
-    \* renderer (WindowCache scroll_seq baselines, layout generation)
-    snaps, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, obs,
-    \* channels: ordered input to the BEAM, frames to the frontends
-    inbox, fq,
-    \* each frontend's committed frame and drawn top line
-    com, shown,
-    \* Swift today: scrollUnconfirmedLines, scrollLastConfirmedAnchor, phase
-    unc, lastConf, phase, alive,
-    \* Go today: presentationScroll.rowOffset
-    gOff,
-    \* corrected rule: each report's target as this frontend computed it, the
-    \* report before which local motion was discarded, and the acknowledgement
-    \* and frame top the last draw measured the target against
-    tgt, base, ackUsed, ackTop,
-    \* user and checking state
-    ug, budget, wheelLog, dirF, backstep, textSlide, diverged
+-----------------------------------------------------------------------------
 
-beamVars == <<buf, top, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget, edits, gj>>
-rendVars == <<snaps, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, obs>>
-swiftVars == <<unc, lastConf, phase, alive>>
-ackVars == <<tgt, base, ackUsed, ackTop>>
-userVars == <<ug, budget, wheelLog>>
-checkVars == <<dirF, backstep, textSlide, diverged>>
-vars == <<beamVars, rendVars, inbox, fq, com, shown, swiftVars, gOff, ackVars, userVars, checkVars>>
+VARIABLES
+    fe,                 \* Active frontend kind ("macos" or "rust")
+    bufs, bufCur, edits,\* Per-buffer content, authoritative cursor, and edit ChangeLog
+    editQ,              \* Async BufferChangedEvent mailbox awaiting MingaEditor consumption
+    pane, refPane,      \* Per-pane BEAM editor Window state and ideal once-rebased edit oracle
+    rend,               \* Per-pane Renderer (WindowCache) state and obs receipt
+    inbox,              \* Ordered Frontend -> BEAM input stream
+    fq,                 \* Ordered Renderer -> Frontend committed frame stream
+    fc,                 \* Per-pane Frontend committed frame & local scroll presentation state
+    budget,             \* Action budgets
+    backstep, textSlide, localScrollLag,
+    staleWheelMutated, resetMissed, staleFileApplied, ackDrift, reattachClobbered
+
+beamState == <<bufs, bufCur, edits, editQ, pane, refPane>>
+checkFlags == <<backstep, textSlide, localScrollLag, staleWheelMutated, resetMissed, staleFileApplied, ackDrift, reattachClobbered>>
+vars == <<fe, beamState, rend, inbox, fq, fc, budget, checkFlags>>
+
+Rebase(bId, line, fromV, toV) == ShiftThrough(line, SubSeq(edits[bId], fromV + 1, toV))
+RebaseCur(bId, pos, fromV, toV) == ShiftCurThrough(pos, SubSeq(edits[bId], fromV + 1, toV))
+
+InitBuf(bId) == IF bId = 1 THEN [i \in 1..N0 |-> i] ELSE [i \in 1..Max(N0 - 1, 3) |-> 20 + i]
+
+SnapOf(ps, bId, b, ver) ==
+    [bufId |-> bId, buf |-> b, top |-> ps.top, cursor |-> ps.cursor, detach |-> ps.detach,
+     echo |-> ps.echo, auth |-> ps.auth, rows |-> ps.rows, narrow |-> ps.narrow,
+     folds |-> ps.folds, fg |-> ps.fg, acked |-> ps.acked, jumpTarget |-> ps.jumpTarget,
+     ver |-> ver, anchorVer |-> ps.anchorVer, jn |-> ps.jn, epoch |-> ps.epoch,
+     editorEpoch |-> ps.editorEpoch, fenceEpoch |-> ps.fenceEpoch, attachId |-> ps.attachId,
+     wheelGen |-> ps.wheelGen, lastWheelAuth |-> ps.lastWheelAuth]
+
+\* Advance a pane-like record through one buffer edit record e, tracking cursor/detach/echo/folds/top once.
+StepRecEdit(st, e, isActive, liveBufCur, minAuth, allowDefect, isRenderer) ==
+    LET len0 == e.len - e.sh
+        w0 == e.oldW
+        len1 == e.len
+        w1 == e.newW
+        oldTopLo == VisToBufG(len0, w0, st.top, st.folds, st.narrow)
+        newFld == ShiftFold(st.folds, e.p, e.sh, isActive)
+        fg2 == IF newFld # st.folds THEN st.fg + 1 ELSE st.fg
+        keeps == allowDefect /\ Defect = "4548-edit-keeps-top-line"
+        dropOff == allowDefect /\ Defect = "guard-wrap-drops-offset"
+        echoNone == allowDefect /\ Defect = "guard-edit-echo-none"
+        t == IF keeps THEN Min(st.top, Max(VisCountG(len1, w1, newFld, st.narrow) - 1, 0))
+             ELSE BufToVisG(len1, w1, ShiftScrollLine(oldTopLo[1], e),
+                            IF dropOff THEN 0 ELSE oldTopLo[2],
+                            newFld, st.narrow)
+        c == IF isActive /\ liveBufCur # NoPos THEN liveBufCur
+             ELSE IF keeps THEN Pos(Min(st.cursor.line, LastRow(len1)), st.cursor.col)
+             ELSE ShiftPos(st.cursor, e)
+        d == IF st.detach = NoPos THEN NoPos
+             ELSE IF keeps THEN Pos(Min(st.detach.line, LastRow(len1)), st.detach.col)
+             ELSE ShiftPos(st.detach, e)
+        j == IF st.jumpTarget = NONE THEN NONE
+             ELSE IF keeps THEN Min(st.jumpTarget, LastRow(len1))
+             ELSE ShiftLine(st.jumpTarget, e)
+        postResolved == ResolveAtG(len1, w1, t, c, d, st.rows, st.narrow, newFld)
+        follows == ~keeps /\ (d = NoPos \/ (IF allowDefect /\ Defect = "guard-cursor-line-only" THEN d.line # c.line ELSE d # c)) /\ postResolved # t
+        t2 == IF follows THEN postResolved ELSE t
+        a2 == IF follows THEN (IF isRenderer THEN NextRendAuth(st.auth, minAuth) ELSE NextBeamAuth(st.auth, minAuth)) ELSE st.auth
+        ec == IF follows THEN NONE
+              ELSE IF keeps \/ echoNone THEN st.echo
+              ELSE IF st.echo = NONE THEN NONE
+              ELSE t2
+    IN [st EXCEPT !.top = t2, !.cursor = c, !.detach = d, !.echo = ec,
+                  !.folds = newFld, !.fg = fg2, !.jumpTarget = j, !.auth = a2]
+
+RECURSIVE StepThroughEdits(_, _, _, _, _, _, _, _, _)
+StepThroughEdits(st, bId, idx, toV, isActive, liveCur, minAuth, allowDefect, isRenderer) ==
+    IF idx > toV THEN st
+    ELSE LET curForStep == IF idx = toV THEN liveCur ELSE NoPos
+         IN StepThroughEdits(StepRecEdit(st, edits[bId][idx], isActive, curForStep, minAuth, allowDefect, isRenderer), bId, idx + 1, toV, isActive, liveCur, minAuth, allowDefect, isRenderer)
+
+SyncPaneToBuf(p, ps) ==
+    LET bId == ps.bufId
+        vLive == Len(edits[bId])
+        liveCur == IF p = ActivePane THEN bufCur[bId] ELSE NoPos
+    IN IF ps.anchorVer >= vLive THEN ps
+       ELSE LET stepped == StepThroughEdits(ps, bId, ps.anchorVer + 1, vLive, p = ActivePane, liveCur, rend[p].lastAuth, TRUE, FALSE)
+            IN [stepped EXCEPT !.anchorVer = vLive]
+
+InitPaneRec(p, t, c, nr) ==
+    LET b == InitBuf(1)
+        followed == ResolveAt(b, t, c, NoPos, RowsA, nr, NoFold)
+        det == IF followed = t THEN NoPos ELSE c
+        ech == IF followed = t THEN NONE ELSE t
+    IN [bufId |-> 1, epoch |-> 1, editorEpoch |-> 1, fenceEpoch |-> 1, attachId |-> 1,
+        top |-> t, cursor |-> c, detach |-> det, echo |-> ech,
+        auth |-> Auth0, rows |-> RowsA, narrow |-> nr, folds |-> NoFold, fg |-> 0, acked |-> 0,
+        jumpTarget |-> NONE, jn |-> 0, anchorVer |-> 0, wheelGen |-> 0, lastWheelAuth |-> Auth0]
+
+InitRendRec(ps) ==
+    LET b == InitBuf(1)
+    IN [snaps |-> <<>>, lastBuf |-> b, lastBufId |-> 1, lastAnchor |-> ps.top,
+        lastAuth |-> Auth0, lastVer |-> 0, lastFolds |-> NoFold, lastNarrow |-> ps.narrow,
+        lastEpoch |-> 1, lastResetEpoch |-> 1, lastAttachId |-> 1, lastFg |-> 0, lastCursor |-> ps.cursor, seq |-> 0, lgen |-> 0,
+        lastRows |-> RowsA, obs |-> NoObs]
+
+InitComRec(ps) ==
+    LET b == InitBuf(1)
+    IN [top |-> ps.top, seq |-> 0, lgen |-> 0, bufId |-> 1, epoch |-> 1, buf |-> b,
+        rows |-> RowsA, narrow |-> ps.narrow, folds |-> NoFold, fg |-> 0, acked |-> 0,
+        ver |-> 0, jn |-> 0, cur |-> ps.cursor, auth |-> Auth0, resetReq |-> FALSE, wantReset |-> FALSE]
+
+InitFeRec(ps) ==
+    [com |-> InitComRec(ps), shown |-> ps.top, inGesture |-> FALSE, nextIntentSeq |-> 1,
+     pending |-> NoPending, gestureDropped |-> FALSE, unc |-> 0, lastConf |-> NONE,
+     phase |-> "idle", prevAckTop |-> ps.top, wheelLog |-> <<>>, dir |-> 0, minEpoch |-> 1]
+
+Init ==
+    /\ fe \in Frontends
+    /\ bufs = [b \in BufIds |-> InitBuf(b)]
+    /\ \E nr \in (IF Wrap THEN BOOLEAN ELSE {FALSE}) :
+       \E c1Line \in (IF N0 <= 4 THEN 0..(N0 - 1) ELSE {0, N0 \div 2, N0 - 1}) :
+       \E t1 \in {t \in InitTops : t <= BeamLimit(InitBuf(1), RowsA, NoFold, nr)} :
+       \E t2 \in (IF 2 \in Panes THEN {Min(2, BeamLimit(InitBuf(1), RowsA, NoFold, nr))} ELSE {0}) :
+          LET c1 == Pos(c1Line, 0)
+              c2 == Pos(LastRow(N0), 0)
+              pInit == [p \in Panes |-> IF p = 1 THEN InitPaneRec(1, t1, c1, nr) ELSE InitPaneRec(p, t2, c2, nr)]
+          IN /\ bufCur = [b \in BufIds |-> IF b = 1 THEN c1 ELSE Pos(0, 0)]
+             /\ edits = [b \in BufIds |-> <<>>]
+             /\ editQ = <<>>
+             /\ pane = pInit
+             /\ refPane = pInit
+             /\ rend = [p \in Panes |-> InitRendRec(pInit[p])]
+             /\ fc = [p \in Panes |-> InitFeRec(pInit[p])]
+    /\ inbox = <<>>
+    /\ fq = <<>>
+    /\ budget = [wheel |-> 0, gesture |-> 0, jump |-> 0, edit |-> 0, resize |-> 0, fold |-> 0, move |-> 0, switch |-> 0, storeBump |-> 0, idReset |-> 0]
+    /\ backstep = FALSE
+    /\ textSlide = FALSE
+    /\ localScrollLag = FALSE
+    /\ staleWheelMutated = FALSE
+    /\ resetMissed = FALSE
+    /\ staleFileApplied = FALSE
+    /\ ackDrift = FALSE
+    /\ reattachClobbered = FALSE
 
 -----------------------------------------------------------------------------
-(* Displayed top line for each frontend.                                   *)
+(* User actions and frontend input / local presentation.                   *)
 
-\* The last top both frontends let local motion reach: the BEAM's limit for
-\* the frame's lines and rows, or a committed anchor past it, which still
-\* paints where the BEAM put it (Swift residentMaxTop, Go documentLastTop and
-\* residentScroll.top).
-FeLimit(fe, f) == Max(LastTop(Len(f.buf), f.rows), f.top)
+Events == budget.jump + budget.edit + budget.resize + budget.fold + budget.move + budget.switch + budget.storeBump + budget.idReset
 
-\* boundedScrollOffset with presentationScrollBounds for a resident store:
-\* from 0 to residentMaxTop.
-SwiftTop(f, u) == Clamp(f.top + u, 0, FeLimit("swift", f))
+Against(dirVal, oldRank, newRank) == (newRank - oldRank) * dirVal < 0
 
-\* residentScroll.top.
-GoTop(f, o) == Clamp(f.top + o, 0, FeLimit("go", f))
-
-FeTop(fe, f, o) == IF fe = "swift" THEN SwiftTop(f, o) ELSE GoTop(f, o)
-
-\* The corrected rule: the target of the newest report the frame has not
-\* acknowledged (a) and no reset discarded (b), or the committed top. at is
-\* the frame top the target is measured against; it is f.top except under
-\* Bug3282, which keeps the offset from an older frame (with relative reports
-\* Bug3282 replays reports the frame already acknowledged).
-\* With today's relative reports the corrected rule instead replays, on the
-\* committed top, the line deltas of those reports, clamping each step as the
-\* BEAM does. An absolute target is rebased through the edits between the
-\* version it was measured against and the frame's.
-Rebase(t, v, w) == ShiftThrough(t, SubSeq(edits, v + 1, w))
-
-AckTop(fe, f, a, b, at) ==
-    LET k == Max(a, b)
-    IN IF WheelReportIsRelative
-       THEN ApplyAll(f.top, [i \in 1..(Len(wheelLog) - k) |-> wheelLog[k + i].d], FeLimit(fe, f))
-       ELSE IF Len(tgt[fe]) > k
-       THEN LET e == tgt[fe][Len(tgt[fe])]
-            IN Clamp(f.top + (IF GuardFrontendNoRebase THEN e.t ELSE Rebase(e.t, e.v, f.ver)) - at, 0, FeLimit(fe, f))
-       ELSE f.top
-
-\* reconciledUnconfirmedLines: subtract, and clamp to 0 on a sign flip.
-Reconciled(cur, d) ==
-    IF d = 0 THEN cur
-    ELSE LET nx == cur - d
+Reconciled(cur, delta) ==
+    IF delta = 0 THEN cur
+    ELSE LET nx == cur - delta
          IN IF cur >= 0 /\ nx < 0 THEN 0
             ELSE IF cur <= 0 /\ nx > 0 THEN 0
             ELSE nx
 
-\* reconcileUnconfirmedLines against anchor a. Returns <<unconfirmed, lastConfirmed>>.
-\* Without folds an anchor's visible rank is its line (wheelAnchorDelta).
 Reconcile(u, lc, a) ==
     IF lc = NONE \/ lc = a THEN <<u, a>> ELSE <<Reconciled(u, a - lc), a>>
 
------------------------------------------------------------------------------
-(* Initial state: everything at rest, both frontends showing the frame.    *)
+Wheel(p, d, trackpad) ==
+    LET c == fc[p]
+        lim == Max(LastTopVis(c.com.buf, c.com.rows, c.com.folds, c.com.narrow), c.shown)
+        idealNext == Clamp(c.shown + d, 0, lim)
+        dropped == Defect = "drop-gesture-tail" /\ trackpad /\ c.gestureDropped
+        noLocal == Defect = "rust-no-local-scroll" /\ fe = "rust"
+        r == Reconcile(c.unc, c.lastConf, c.com.top)
+        elastic == (d > 0 /\ c.com.top >= lim) \/ (d < 0 /\ c.com.top <= 0)
+        settling == c.phase = "settle"
+        u0 == IF settling THEN c.unc ELSE 0
+        lc0 == IF settling THEN c.lastConf ELSE NONE
+        seeds == (d < 0 /\ c.com.top > 0) \/ (d > 0 /\ c.com.top < lim)
+        sUnc == IF trackpad THEN (IF elastic THEN 0 ELSE r[1] + d)
+                ELSE (IF seeds THEN u0 + d ELSE u0)
+        sLc == IF trackpad THEN r[2] ELSE (IF seeds /\ lc0 = NONE THEN c.com.top ELSE lc0)
+        sPhase == IF trackpad THEN c.phase ELSE (IF seeds THEN "settle" ELSE c.phase)
+        newShown ==
+            IF dropped THEN c.shown
+            ELSE IF noLocal THEN c.shown
+            ELSE IF Defect = "swift-counts-unconfirmed" THEN Clamp(c.com.top + sUnc, 0, lim)
+            ELSE idealNext
+        reportTarget == IF noLocal THEN idealNext ELSE newShown
+        targetLo == VisToBuf(c.com.buf, reportTarget, c.com.folds, c.com.narrow)
+        s == c.nextIntentSeq
+        report == [seq |-> s, d |-> d, line |-> targetLo[1], off |-> targetLo[2],
+                   v |-> c.com.ver, a |-> c.com.auth, cepoch |-> c.com.epoch, applied |-> FALSE]
+        newPending == IF dropped \/ noLocal THEN c.pending
+                      ELSE [seq |-> s, line |-> targetLo[1], off |-> targetLo[2], v |-> c.com.ver, a |-> c.com.auth]
+        nextC == [c EXCEPT !.shown = newShown,
+                           !.dir = Sign(d),
+                           !.wheelLog = IF dropped THEN c.wheelLog ELSE Append(c.wheelLog, report),
+                           !.nextIntentSeq = IF dropped THEN c.nextIntentSeq ELSE s + 1,
+                           !.pending = newPending,
+                           !.unc = IF ~dropped /\ Defect = "swift-counts-unconfirmed" THEN sUnc ELSE c.unc,
+                           !.lastConf = IF ~dropped /\ Defect = "swift-counts-unconfirmed" THEN sLc ELSE c.lastConf,
+                           !.phase = IF ~dropped /\ Defect = "swift-counts-unconfirmed" THEN sPhase ELSE c.phase]
+    IN /\ budget' = [budget EXCEPT !.wheel = @ + 1]
+       /\ IF dropped THEN UNCHANGED inbox
+          ELSE inbox' = Append(inbox, [pane |-> p, kind |-> "wheel", seq |-> s, d |-> d,
+                                       line |-> targetLo[1], off |-> targetLo[2],
+                                       v |-> c.com.ver, a |-> c.com.auth, fg |-> c.com.fg,
+                                       cepoch |-> c.com.epoch])
+       /\ fc' = [fc EXCEPT ![p] = nextC]
+       /\ localScrollLag' = (localScrollLag \/ (idealNext # c.shown /\ newShown = c.shown))
+       /\ backstep' = (backstep \/ ((newShown - c.shown) * Sign(d) < 0))
+       /\ UNCHANGED <<fe, beamState, rend, fq, textSlide, staleWheelMutated, resetMissed, staleFileApplied, ackDrift, reattachClobbered>>
 
-Snapshot(b, t, c, d, e, a, r, w, j, v, n) ==
-    [buf |-> b, top |-> t, cursor |-> c, detach |-> d, echo |-> e,
-     auth |-> a, rows |-> r, acked |-> w, jt |-> j, ver |-> v, jn |-> n]
+UserWheel(p, d) == fc[p].inGesture /\ budget.wheel < MaxWheel /\ Wheel(p, d, TRUE)
 
-Init ==
-    /\ buf = [i \in 1..N0 |-> i]
-    /\ rows = RowsA
-    /\ top \in {t \in InitTops : t <= BeamLimit(N0, RowsA)}
-    \* At the first line or the last (where gg or G finds it already), or on screen.
-    /\ cursor \in {0, N0 - 1, top}
-    \* A cursor off screen means an earlier wheel scroll detached the view there.
-    /\ \/ /\ top <= cursor /\ cursor < top + RowsA
-          /\ detach = NONE /\ echo = NONE
-          /\ Follow(top, cursor, RowsA, N0) = top
-       \/ /\ ~(top <= cursor /\ cursor < top + RowsA)
-          /\ detach = cursor /\ echo = top
-    /\ auth = 0 /\ wheelsDone = 0 /\ jumpTarget = NONE
-    /\ snaps = <<>> /\ obs = NoObs
-    /\ lastAnchor = top /\ lastAuth = 0 /\ lastVer = 0 /\ seq = 0 /\ lgen = 0 /\ lastRows = RowsA
-    /\ inbox = <<>>
-    /\ fq = <<>>
-    /\ com = [fe \in FEs |-> [top |-> top, seq |-> 0, lgen |-> 0, buf |-> buf,
-                               rows |-> RowsA, acked |-> 0, ver |-> 0, jn |-> 0, cur |-> cursor, auth |-> 0]]
-    /\ edits = <<>>
-    /\ gj = 0
-    /\ shown = [fe \in FEs |-> top]
-    /\ unc = 0 /\ lastConf = NONE /\ phase = "idle" /\ alive = FALSE
-    /\ gOff = 0
-    /\ tgt = [fe \in FEs |-> <<>>]
-    /\ base = [fe \in FEs |-> 0]
-    /\ ackTop = [fe \in FEs |-> top]
-    /\ ackUsed = [fe \in FEs |-> 0]
-    /\ ug = FALSE
-    /\ budget = [wheel |-> 0, gesture |-> 0, jump |-> 0, edit |-> 0, resize |-> 0]
-    /\ wheelLog = <<>>
-    /\ dirF = [fe \in FEs |-> 0]
-    /\ backstep = [fe \in FEs |-> FALSE]
-    /\ textSlide = [fe \in FEs |-> FALSE]
-    /\ diverged = FALSE
+UserTick(p, d) == ~fc[p].inGesture /\ budget.wheel < MaxWheel /\ d \in {-1, 1} /\ Wheel(p, d, FALSE)
 
------------------------------------------------------------------------------
-(* The user. Every input reaches both frontends, so their rules are        *)
-(* compared on the same input.                                             *)
+UserBegin(p) ==
+    LET c == fc[p]
+    IN /\ ~c.inGesture /\ budget.gesture < MaxGestures
+       /\ budget' = [budget EXCEPT !.gesture = @ + 1]
+       /\ LET drop == Defect = "new-gesture-drops-lines"
+              newShown == IF drop THEN c.com.top ELSE c.shown
+              nextC == [c EXCEPT !.inGesture = TRUE, !.gestureDropped = FALSE, !.phase = "live",
+                                 !.pending = IF drop THEN NoPending ELSE c.pending,
+                                 !.unc = IF drop THEN 0 ELSE c.unc,
+                                 !.lastConf = IF drop THEN NONE ELSE c.lastConf,
+                                 !.shown = newShown]
+          IN /\ fc' = [fc EXCEPT ![p] = nextC]
+             /\ backstep' = (backstep \/ (drop /\ Against(c.dir, c.shown, c.com.top)))
+       /\ UNCHANGED <<fe, beamState, rend, inbox, fq, textSlide, localScrollLag, staleWheelMutated, resetMissed, staleFileApplied, ackDrift, reattachClobbered>>
 
-Events == budget.jump + budget.edit + budget.resize
+UserEnd(p) ==
+    LET c == fc[p]
+    IN /\ c.inGesture
+       /\ LET nextC == IF Defect = "swift-counts-unconfirmed" THEN
+                           IF c.unc # 0 THEN [c EXCEPT !.inGesture = FALSE, !.gestureDropped = FALSE,
+                                                       !.phase = "settle",
+                                                       !.lastConf = IF c.lastConf = NONE THEN c.com.top ELSE c.lastConf]
+                           ELSE [c EXCEPT !.inGesture = FALSE, !.gestureDropped = FALSE, !.phase = "idle", !.lastConf = NONE, !.unc = 0]
+                       ELSE [c EXCEPT !.inGesture = FALSE, !.gestureDropped = FALSE, !.phase = "idle"]
+          IN fc' = [fc EXCEPT ![p] = nextC]
+       /\ UNCHANGED <<fe, beamState, rend, inbox, fq, budget, checkFlags>>
 
-\* A move of fe's drawn top from old to new against the user's last direction.
-Against(fe, old, new) == (new - old) * dirF[fe] < 0
-
-\* One wheel report as each frontend handles it. trackpad: inside a gesture.
-\* Both frontends send the report; the model's one BEAM handles Go's copy.
-Wheel(d, trackpad) ==
-    /\ budget' = [budget EXCEPT !.wheel = @ + 1]
-    /\ dirF' = [fe \in FEs |-> Sign(d)]
-    /\ LET fs == com["swift"]
-           fg == com["go"]
-           \* Swift's gesture is gone after a reset when it drops the tail.
-           sTakes == ~trackpad \/ alive
-           \* --- Swift today (applyVerticalTrackpadDelta, seedDiscreteScrollAnimation)
-           r == Reconcile(unc, lastConf, fs.top)
-           \* the rubber band takes motion at an edge and zeroes the count
-           elastic == (d > 0 /\ fs.top >= FeLimit("swift", fs)) \/ (d < 0 /\ fs.top <= 0)
-           settling == phase = "settle"
-           u0 == IF settling THEN unc ELSE 0
-           lc0 == IF settling THEN lastConf ELSE NONE
-           \* discreteTickSeedsPrediction reads the committed frame
-           seeds == (d < 0 /\ fs.top > 0) \/ (d > 0 /\ fs.top < FeLimit("swift", fs))
-           sUnc == IF trackpad THEN (IF elastic THEN 0 ELSE r[1] + d)
-                   ELSE (IF seeds THEN u0 + d ELSE u0)
-           sLc == IF trackpad THEN r[2]
-                  ELSE (IF seeds /\ lc0 = NONE THEN fs.top ELSE lc0)
-           sPhase == IF trackpad THEN phase ELSE (IF seeds THEN "settle" ELSE phase)
-           \* --- Go today (previewVerticalScroll)
-           g2 == GoTop(fg, GoTop(fg, gOff) - fg.top + d) - fg.top
-           \* --- corrected rule: move on from the drawn top; that is the target
-           sNew == IF SwiftCountsUnconfirmedLines THEN SwiftTop(fs, sUnc)
-                   ELSE Clamp(AckTop("swift", fs, fs.acked, base["swift"], fs.top) + d, 0, FeLimit("swift", fs))
-           gNew == IF GoZeroesOffsetOnEcho THEN GoTop(fg, g2)
-                   ELSE Clamp(AckTop("go", fg, fg.acked, base["go"], fg.top) + d, 0, FeLimit("go", fg))
-       IN /\ inbox' = Append(inbox, [kind |-> "wheel", d |-> d, t |-> gNew, v |-> fg.ver, a |-> fg.auth])
-          /\ wheelLog' = Append(wheelLog, [d |-> d, t |-> gNew, v |-> fg.ver, a |-> fg.auth])
-          \* With absolute targets the two frontends must agree on the target.
-          /\ diverged' = (diverged \/ ~sTakes \/ (~WheelReportIsRelative /\ sNew # gNew))
-          /\ IF SwiftCountsUnconfirmedLines /\ sTakes
-             THEN /\ unc' = sUnc /\ lastConf' = sLc /\ phase' = sPhase
-             ELSE UNCHANGED <<unc, lastConf, phase>>
-          /\ gOff' = IF GoZeroesOffsetOnEcho THEN g2 ELSE gOff
-          /\ tgt' = [swift |-> Append(tgt["swift"], [t |-> IF sTakes THEN sNew ELSE shown["swift"], v |-> fs.ver]),
-                     go |-> Append(tgt["go"], [t |-> gNew, v |-> fg.ver])]
-          /\ ackUsed' = [swift |-> fs.acked, go |-> fg.acked]
-          /\ ackTop' = [swift |-> fs.top, go |-> fg.top]
-          /\ shown' = [swift |-> IF sTakes THEN sNew ELSE shown["swift"], go |-> gNew]
-    /\ UNCHANGED <<beamVars, rendVars, fq, com, alive, base, ug, backstep, textSlide>>
-
-UserWheel(d) == ug /\ budget.wheel < MaxWheel /\ Wheel(d, TRUE)
-
-\* A mouse-wheel tick outside a trackpad gesture.
-UserTick(d) == ~ug /\ budget.wheel < MaxWheel /\ d \in {-1, 1} /\ Wheel(d, FALSE)
-
-\* Fingers touch the trackpad.
-UserBegin ==
-    /\ ~ug /\ budget.gesture < MaxGestures
-    /\ budget' = [budget EXCEPT !.gesture = @ + 1]
-    /\ ug' = TRUE
-    /\ phase' = "live" /\ alive' = TRUE
-    /\ LET fs == com["swift"]
-           keepsToday == ~NewGestureDropsLines
-           \* today: resetScrollReconciliation for an unwrapped pane
-           u2 == IF keepsToday THEN unc ELSE 0
-           lc2 == IF keepsToday /\ lastConf # NONE THEN lastConf
-                  ELSE IF keepsToday THEN fs.top ELSE NONE
-           b2 == IF NewGestureDropsLines THEN Len(wheelLog) ELSE base["swift"]
-           new == IF SwiftCountsUnconfirmedLines THEN SwiftTop(fs, u2)
-                  ELSE AckTop("swift", fs, ackUsed["swift"], b2, ackTop["swift"])
-       IN /\ unc' = IF SwiftCountsUnconfirmedLines THEN u2 ELSE unc
-          /\ lastConf' = IF SwiftCountsUnconfirmedLines THEN lc2 ELSE lastConf
-          /\ base' = [base EXCEPT !["swift"] = b2]
-          /\ shown' = [shown EXCEPT !["swift"] = new]
-          /\ backstep' = [backstep EXCEPT !["swift"] = @ \/ Against("swift", shown["swift"], new)]
-    /\ UNCHANGED <<beamVars, rendVars, inbox, fq, com, gOff, tgt, ackUsed, ackTop, wheelLog, dirF, textSlide, diverged>>
-
-\* The gesture and its momentum end. Unconfirmed lines keep settling.
-UserEnd ==
-    /\ ug
-    /\ ug' = FALSE
-    /\ IF SwiftCountsUnconfirmedLines /\ alive
-       THEN IF unc # 0
-            THEN /\ phase' = "settle"
-                 /\ lastConf' = IF lastConf = NONE THEN com["swift"].top ELSE lastConf
-                 /\ unc' = unc
-            ELSE /\ phase' = "idle" /\ lastConf' = NONE /\ unc' = 0
-       ELSE /\ phase' = IF SwiftCountsUnconfirmedLines THEN phase ELSE "idle"
-            /\ UNCHANGED <<lastConf, unc>>
-    /\ alive' = FALSE
-    /\ UNCHANGED <<beamVars, rendVars, inbox, fq, com, shown, gOff, ackVars, budget, wheelLog, checkVars>>
-
-\* A keyboard jump: gg or G.
-UserJump(target) ==
+UserJump(p, target) ==
     /\ budget.jump < MaxJumps /\ Events < MaxEvents
     /\ budget' = [budget EXCEPT !.jump = @ + 1]
-    /\ inbox' = Append(inbox, [kind |-> "jump", d |-> target])
-    /\ UNCHANGED <<beamVars, rendVars, fq, com, shown, swiftVars, gOff, ackVars, ug, wheelLog, checkVars>>
+    /\ inbox' = Append(inbox, [pane |-> p, kind |-> "jump", target |-> target])
+    /\ UNCHANGED <<fe, beamState, rend, fq, fc, checkFlags>>
 
-\* The frontend's row fit changes and it reports its grid.
-UserResize ==
+UserMoveCursor(p, target) ==
+    /\ p = ActivePane
+    /\ budget.move < MaxMoves /\ Events < MaxEvents
+    /\ (editQ # <<>> \/ inbox # <<>> \/ target # bufCur[pane[p].bufId])
+    /\ budget' = [budget EXCEPT !.move = @ + 1]
+    /\ inbox' = Append(inbox, [pane |-> p, kind |-> "move", pos |-> target])
+    /\ UNCHANGED <<fe, beamState, rend, fq, fc, checkFlags>>
+
+UserResize(p) ==
     /\ budget.resize < MaxResizes /\ Events < MaxEvents
-    /\ budget' = [budget EXCEPT !.resize = @ + 1]
-    /\ inbox' = Append(inbox, [kind |-> "resize", d |-> 0])
-    /\ UNCHANGED <<beamVars, rendVars, fq, com, shown, swiftVars, gOff, ackVars, ug, wheelLog, checkVars>>
+    /\ \E nr \in (IF Wrap THEN BOOLEAN ELSE {FALSE}) :
+        /\ budget' = [budget EXCEPT !.resize = @ + 1]
+        /\ inbox' = Append(inbox, [pane |-> p, kind |-> "resize", narrow |-> nr])
+    /\ UNCHANGED <<fe, beamState, rend, fq, fc, checkFlags>>
+
+UserToggleFold(p) ==
+    LET ps == pane[p]
+        b == bufs[ps.bufId]
+    IN /\ budget.fold < MaxFolds /\ Events < MaxEvents /\ ~Wrap
+       /\ Len(b) >= 3
+       /\ \/ /\ ~ps.folds.on
+             /\ \E f1 \in 0..(LastTextLine(Len(b)) - 1) :
+                \E f2 \in {f1 + 1, Min(f1 + 2, LastTextLine(Len(b)))} :
+                /\ budget' = [budget EXCEPT !.fold = @ + 1]
+                /\ inbox' = Append(inbox, [pane |-> p, kind |-> "fold", f |-> f1, l |-> f2])
+          \/ /\ ps.folds.on
+             /\ budget' = [budget EXCEPT !.fold = @ + 1]
+             /\ inbox' = Append(inbox, [pane |-> p, kind |-> "fold", f |-> NONE, l |-> NONE])
+       /\ UNCHANGED <<fe, beamState, rend, fq, fc, checkFlags>>
 
 -----------------------------------------------------------------------------
-(* The BEAM editor process. Every handled input submits a render.          *)
+(* BEAM editor, buffer, and renderer processes.                            *)
 
-Submit(b, t, c, d, e, a, r, w, j, v, n) ==
-    /\ snaps' = Append(snaps, Snapshot(b, t, c, d, e, a, r, w, j, v, n))
-    \* A newer render intent makes any receipt still on its way stale.
-    /\ obs' = IF obs = NoObs THEN obs ELSE [obs EXCEPT !.fresh = FALSE]
+EnqueueSnap(snaps, snap) == IF Len(snaps) >= 2 THEN <<snaps[1], snap>> ELSE Append(snaps, snap)
 
-feVars == <<fq, com, shown, swiftVars, gOff, ackVars>>
+SubmitPane(p, ps, rMap) ==
+    LET bId == ps.bufId
+        snap == SnapOf(ps, bId, bufs[bId], Len(edits[bId]))
+        r == rMap[p]
+        nextObs == IF r.obs = NoObs THEN r.obs ELSE [r.obs EXCEPT !.fresh = FALSE]
+    IN [rMap EXCEPT ![p] = [r EXCEPT !.snaps = EnqueueSnap(@, snap), !.obs = nextObs]]
 
 BeamWheel ==
     /\ inbox # <<>> /\ Head(inbox).kind = "wheel"
-    /\ IF ~BeamAppliesPreJumpWheels /\ ~WheelReportIsRelative /\ Head(inbox).a < auth
-       THEN /\ wheelsDone' = wheelsDone + 1
-            /\ Submit(buf, top, cursor, detach, echo, auth, rows, wheelsDone + 1, jumpTarget, Len(edits), gj)
-            /\ UNCHANGED <<top, echo, detach, jumpTarget>>
-       ELSE LET \* today the line delta moves the editor's own top, which a jump's
-                \* cursor follow reaches only through the render receipt
-                t == IF WheelReportIsRelative
-                     THEN ScrollTo(top + Head(inbox).d, top, BeamLimit(Len(buf), rows))
-                     ELSE ScrollTo(IF GuardBeamNoRebase THEN Head(inbox).t ELSE Rebase(Head(inbox).t, Head(inbox).v, Len(edits)),
-                                   top, BeamLimit(Len(buf), rows))
-            IN /\ top' = t /\ echo' = t /\ detach' = cursor
-               /\ wheelsDone' = wheelsDone + 1 /\ jumpTarget' = NONE
-               /\ Submit(buf, t, cursor, cursor, t, auth, rows, wheelsDone + 1, NONE, Len(edits), gj)
-    /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<gj, edits, buf, cursor, auth, rows, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows,
-                   feVars, userVars, checkVars>>
+    /\ \E msg \in {Head(inbox)} :
+       \E p \in {msg.pane} :
+       \E ps0 \in {pane[p]} :
+       \E psPre \in {IF Defect = "wheel-syncs-before-stale" THEN SyncPaneToBuf(p, ps0) ELSE ps0} :
+       \E staleEpoch0 \in {Defect # "5760-switch-accepts-old-wheel" /\ msg.cepoch < psPre.fenceEpoch} :
+       \E staleAuth0 \in {Defect # "5650-beam-applies-pre-jump-wheel" /\ AuthLt(msg.a, psPre.auth)} :
+          /\ IF staleEpoch0 \/ staleAuth0 THEN
+                \E ps1 \in {[psPre EXCEPT !.acked = Max(psPre.acked, msg.seq)]} :
+                   /\ pane' = [pane EXCEPT ![p] = ps1]
+                   /\ rend' = SubmitPane(p, ps1, rend)
+                   /\ refPane' = refPane
+                   /\ fc' = fc
+                   /\ staleWheelMutated' = (staleWheelMutated \/ ps1.top # ps0.top \/ ps1.echo # ps0.echo \/ ps1.detach # ps0.detach \/ ps1.jumpTarget # ps0.jumpTarget \/ ps1.anchorVer # ps0.anchorVer)
+                   /\ staleFileApplied' = staleFileApplied
+             ELSE
+                \E ps \in {SyncPaneToBuf(p, ps0)} :
+                \E bId \in {ps.bufId} :
+                \E b \in {bufs[bId]} :
+                \E vLive \in {Len(edits[bId])} :
+                \E staleAuth \in {Defect # "5650-beam-applies-pre-jump-wheel" /\ AuthLt(msg.a, ps.auth)} :
+                \E staleFold \in {msg.fg < ps.fg} :
+                   IF staleAuth THEN
+                      \E ps1 \in {[ps EXCEPT !.acked = Max(ps.acked, msg.seq)]} :
+                         /\ pane' = [pane EXCEPT ![p] = ps1]
+                         /\ rend' = SubmitPane(p, ps1, rend)
+                         /\ refPane' = refPane
+                         /\ fc' = fc
+                         /\ staleWheelMutated' = (staleWheelMutated \/ ps1.top # ps.top \/ ps1.echo # ps.echo \/ ps1.detach # ps.detach \/ ps1.jumpTarget # ps.jumpTarget)
+                         /\ staleFileApplied' = staleFileApplied
+                   ELSE IF staleFold THEN
+                      \E ps1 \in {[ps EXCEPT !.auth = NextBeamAuth(ps.auth, rend[p].lastAuth), !.echo = NONE, !.acked = Max(ps.acked, msg.seq)]} :
+                         /\ pane' = [pane EXCEPT ![p] = ps1]
+                         /\ rend' = SubmitPane(p, ps1, rend)
+                         /\ refPane' = [refPane EXCEPT ![p].echo = NONE]
+                         /\ fc' = fc
+                         /\ staleWheelMutated' = staleWheelMutated
+                         /\ staleFileApplied' = (staleFileApplied \/ msg.cepoch < ps0.fenceEpoch)
+                   ELSE
+                      \E lim \in {BeamLimit(b, ps.rows, ps.folds, ps.narrow)} :
+                      \E rLine \in {IF Defect = "guard-beam-no-rebase" THEN Min(msg.line, LastRow(Len(b))) ELSE Rebase(bId, msg.line, msg.v, vLive)} :
+                      \E t \in {IF Defect = "relative-wheel-report" THEN ScrollTo(ps.top + msg.d, ps.top, lim) ELSE ScrollTo(BufToVis(b, rLine, msg.off, ps.folds, ps.narrow), ps.top, lim)} :
+                      \E curNow \in {IF p = ActivePane THEN bufCur[bId] ELSE ps.cursor} :
+                      \E offDropped \in {Defect # "relative-wheel-report" /\ msg.off > 0 /\ VisToBuf(b, t, ps.folds, ps.narrow)[2] < msg.off} :
+                      \E ps1 \in {[ps EXCEPT !.top = t, !.echo = IF offDropped THEN NONE ELSE t,
+                                              !.detach = curNow, !.cursor = curNow,
+                                              !.auth = IF offDropped THEN NextBeamAuth(ps.auth, rend[p].lastAuth) ELSE AuthMax(ps.auth, msg.a),
+                                              !.acked = Max(ps.acked, msg.seq),
+                                              !.jumpTarget = IF AuthLt(msg.a, ps.auth) THEN ps.jumpTarget ELSE NONE,
+                                              !.wheelGen = ps.wheelGen + 1, !.lastWheelAuth = msg.a]} :
+                         /\ pane' = [pane EXCEPT ![p] = ps1]
+                         /\ rend' = SubmitPane(p, ps1, rend)
+                         /\ refPane' = [refPane EXCEPT ![p] = [refPane[p] EXCEPT !.top = ps1.top, !.echo = ps1.echo, !.detach = ps1.detach, !.cursor = ps1.cursor, !.jumpTarget = ps1.jumpTarget]]
+                         /\ fc' = [fc EXCEPT ![p].wheelLog[msg.seq].applied = TRUE]
+                         /\ staleFileApplied' = (staleFileApplied \/ msg.cepoch < ps0.fenceEpoch)
+                         /\ staleWheelMutated' = (staleWheelMutated \/ msg.cepoch < ps0.fenceEpoch \/ AuthLt(msg.a, ps0.auth))
+          /\ inbox' = Tail(inbox)
+       /\ UNCHANGED <<fe, bufs, bufCur, edits, editQ, fq, budget,
+                      backstep, textSlide, localScrollLag, resetMissed, ackDrift, reattachClobbered>>
 
 BeamJump ==
     /\ inbox # <<>> /\ Head(inbox).kind = "jump"
-    /\ LET c == Min(Head(inbox).d, Len(buf) - 1)
-           d2 == IF Bug4419 THEN detach ELSE NONE
-           e2 == IF Bug4419 THEN echo ELSE NONE
-       IN /\ cursor' = c /\ auth' = auth + 1 /\ detach' = d2 /\ echo' = e2
-          /\ jumpTarget' = c /\ gj' = gj + 1
-          /\ Submit(buf, top, c, d2, e2, auth + 1, rows, wheelsDone, c, Len(edits), gj + 1)
-    /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<edits, buf, top, rows, wheelsDone, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows,
-                   feVars, userVars, checkVars>>
+    /\ \E msg \in {Head(inbox)} :
+       \E p \in {msg.pane} :
+       \E ps \in {SyncPaneToBuf(p, pane[p])} :
+       \E bId \in {ps.bufId} :
+       \E b \in {bufs[bId]} :
+       \E cLine \in {Min(msg.target, LastRow(Len(b)))} :
+       \E c \in {Pos(cLine, 0)} :
+       \E d2 \in {IF Defect = "4419-jump-keeps-detach" THEN ps.detach ELSE NoPos} :
+       \E e2 \in {IF Defect = "4419-jump-keeps-detach" THEN ps.echo ELSE NONE} :
+       \E t2 \in {ResolveAt(b, ps.top, c, d2, ps.rows, ps.narrow, ps.folds)} :
+       \E ps1 \in {[ps EXCEPT !.top = t2, !.cursor = c, !.auth = NextBeamAuth(ps.auth, rend[p].lastAuth),
+                               !.detach = d2, !.echo = e2, !.jumpTarget = cLine, !.jn = ps.jn + 1]} :
+       \E rp1 \in {[refPane[p] EXCEPT !.top = t2, !.cursor = c, !.detach = d2, !.echo = e2, !.jumpTarget = cLine]} :
+          /\ IF p = ActivePane THEN bufCur' = [bufCur EXCEPT ![bId] = c] ELSE UNCHANGED bufCur
+          /\ pane' = [pane EXCEPT ![p] = ps1]
+          /\ refPane' = [refPane EXCEPT ![p] = rp1]
+          /\ rend' = SubmitPane(p, ps1, rend)
+          /\ inbox' = Tail(inbox)
+       /\ UNCHANGED <<fe, bufs, edits, editQ, fq, fc, budget, checkFlags>>
+
+BeamMoveCursor ==
+    /\ inbox # <<>> /\ Head(inbox).kind = "move"
+    /\ \E msg \in {Head(inbox)} :
+       \E p \in {msg.pane} :
+       \E ps \in {SyncPaneToBuf(p, pane[p])} :
+       \E bId \in {ps.bufId} :
+       \E cLine \in {Min(msg.pos.line, LastRow(Len(bufs[bId])))} :
+       \E c \in {Pos(cLine, msg.pos.col)} :
+       \E ps1 \in {[ps EXCEPT !.cursor = c, !.jumpTarget = NONE]} :
+       \E rp1 \in {[refPane[p] EXCEPT !.cursor = c, !.jumpTarget = NONE]} :
+          /\ IF p = ActivePane THEN bufCur' = [bufCur EXCEPT ![bId] = c] ELSE UNCHANGED bufCur
+          /\ pane' = [pane EXCEPT ![p] = ps1]
+          /\ refPane' = [refPane EXCEPT ![p] = rp1]
+          /\ rend' = SubmitPane(p, ps1, rend)
+          /\ inbox' = Tail(inbox)
+       /\ UNCHANGED <<fe, bufs, edits, editQ, fq, fc, budget, checkFlags>>
 
 BeamResize ==
     /\ inbox # <<>> /\ Head(inbox).kind = "resize"
-    /\ LET r == IF rows = RowsA THEN RowsB ELSE RowsA
-           follows == Resolve(Snapshot(buf, top, cursor, detach, echo, auth, r, wheelsDone, jumpTarget, Len(edits), gj))
-                      # Resolve(Snapshot(buf, top, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget, Len(edits), gj))
-           a2 == IF ~BeamAppliesPreJumpWheels /\ ~WheelReportIsRelative /\ follows THEN auth + 1 ELSE auth
-       IN /\ rows' = r /\ auth' = a2
-          /\ Submit(buf, top, cursor, detach, echo, a2, r, wheelsDone, jumpTarget, Len(edits), gj)
-    /\ inbox' = Tail(inbox)
-    /\ UNCHANGED <<gj, edits, buf, top, cursor, detach, echo, wheelsDone, jumpTarget,
-                   lastAnchor, lastVer, lastAuth, seq, lgen, lastRows,
-                   feVars, userVars, checkVars>>
+    /\ \E msg \in {Head(inbox)} :
+       \E p \in {msg.pane} :
+       \E nr \in {msg.narrow} :
+       \E ps \in {SyncPaneToBuf(p, pane[p])} :
+       \E b \in {bufs[ps.bufId]} :
+       \E r \in {IF ps.rows = RowsA THEN RowsB ELSE RowsA} :
+       \E curNow \in {IF p = ActivePane THEN bufCur[ps.bufId] ELSE ps.cursor} :
+       \E preTop \in {ResolveAt(b, ps.top, curNow, ps.detach, ps.rows, ps.narrow, ps.folds)} :
+       \E preTopLo \in {VisToBuf(b, preTop, ps.folds, ps.narrow)} :
+       \E tShifted \in {BufToVis(b, preTopLo[1], preTopLo[2], ps.folds, nr)} :
+       \E postTop \in {ResolveAt(b, tShifted, curNow, ps.detach, r, nr, ps.folds)} :
+       \E reanchors \in {preTop # ps.top \/ postTop # tShifted \/ (ps.narrow /\ ~nr /\ preTopLo[2] > 0)} :
+       \E ps1 \in {[ps EXCEPT !.rows = r, !.narrow = nr, !.top = postTop, !.cursor = curNow,
+                               !.auth = IF reanchors THEN NextBeamAuth(ps.auth, rend[p].lastAuth) ELSE ps.auth,
+                               !.echo = IF reanchors THEN NONE ELSE IF ps.echo = NONE THEN NONE ELSE tShifted]} :
+       \E rp1 \in {[refPane[p] EXCEPT !.rows = r, !.narrow = nr, !.top = postTop, !.cursor = curNow, !.echo = ps1.echo]} :
+          /\ pane' = [pane EXCEPT ![p] = ps1]
+          /\ refPane' = [refPane EXCEPT ![p] = rp1]
+          /\ rend' = SubmitPane(p, ps1, rend)
+          /\ inbox' = Tail(inbox)
+       /\ UNCHANGED <<fe, bufs, bufCur, edits, editQ, fq, fc, budget, checkFlags>>
 
-\* An edit made elsewhere inserts or deletes one line above the view. Today
-\* the viewport and the cursor keep their line numbers, as in #4548's
-\* reproduction. The corrected rule shifts the top, the cursor and the wheel's
-\* detachment point with the text, and records the shifted top as an echo.
-\* jumpTarget is a checking ghost for the line a jump went to; it moves with
-\* its text.
-BeamEdit ==
+BeamToggleFold ==
+    /\ inbox # <<>> /\ Head(inbox).kind = "fold"
+    /\ \E msg \in {Head(inbox)} :
+       \E p \in {msg.pane} :
+       \E ps \in {SyncPaneToBuf(p, pane[p])} :
+       \E b \in {bufs[ps.bufId]} :
+       \E newFld \in {IF msg.f = NONE THEN NoFold
+                        ELSE LET f1 == Clamp(msg.f, 0, Max(LastTextLine(Len(b)) - 1, 0))
+                                 f2 == Clamp(msg.l, f1 + 1, LastTextLine(Len(b)))
+                             IN IF f2 > f1 THEN [on |-> TRUE, f |-> f1, l |-> f2] ELSE NoFold} :
+       \E oldTopLo \in {VisToBuf(b, ps.top, ps.folds, ps.narrow)} :
+       \E newTop \in {BufToVis(b, oldTopLo[1], oldTopLo[2], newFld, ps.narrow)} :
+       \E hidTop \in {newFld.on /\ newFld.f < oldTopLo[1] /\ oldTopLo[1] <= newFld.l} :
+       \E curNow \in {IF p = ActivePane THEN bufCur[ps.bufId] ELSE ps.cursor} :
+       \E newCur \in {IF newFld.on /\ newFld.f < curNow.line /\ curNow.line <= newFld.l THEN Pos(newFld.f, 0) ELSE curNow} :
+       \E newDet \in {IF ps.detach = NoPos THEN NoPos
+                         ELSE IF newFld.on /\ newFld.f < ps.detach.line /\ ps.detach.line <= newFld.l THEN Pos(newFld.f, 0)
+                         ELSE ps.detach} :
+       \E postResolved \in {ResolveAt(b, newTop, newCur, newDet, ps.rows, ps.narrow, newFld)} :
+       \E reanchors \in {hidTop \/ (~hidTop /\ (newDet = NoPos \/ newDet # newCur) /\ postResolved # newTop)} :
+       \E finalTop \in {IF reanchors THEN postResolved ELSE newTop} :
+       \E ps1 \in {[ps EXCEPT !.folds = newFld, !.fg = IF newFld # ps.folds THEN ps.fg + 1 ELSE ps.fg,
+                               !.top = finalTop, !.cursor = newCur, !.detach = newDet,
+                               !.echo = IF reanchors THEN NONE ELSE IF ps.echo = NONE THEN NONE ELSE finalTop,
+                               !.auth = IF reanchors THEN NextBeamAuth(ps.auth, rend[p].lastAuth) ELSE ps.auth]} :
+       \E rp1 \in {[refPane[p] EXCEPT !.folds = newFld, !.top = finalTop, !.cursor = newCur, !.detach = newDet, !.echo = ps1.echo]} :
+          /\ IF p = ActivePane THEN bufCur' = [bufCur EXCEPT ![ps.bufId] = ps1.cursor] ELSE UNCHANGED bufCur
+          /\ pane' = [pane EXCEPT ![p] = ps1]
+          /\ refPane' = [refPane EXCEPT ![p] = rp1]
+          /\ rend' = SubmitPane(p, ps1, rend)
+          /\ inbox' = Tail(inbox)
+       /\ UNCHANGED <<fe, bufs, edits, editQ, fq, fc, budget, checkFlags>>
+
+\* Same-ID pane buffer replacement (e.g., Window.show_buffer switching the pane to another buffer).
+BeamSwitchBuffer ==
+    /\ budget.switch < MaxSwitches /\ Events < MaxEvents /\ Cardinality(BufIds) > 1
+    /\ \E p \in Panes :
+       \E b2 \in (BufIds \ {pane[p].bufId}) :
+          LET ps == pane[p]
+              b == bufs[b2]
+              vLive == Len(edits[b2])
+              c == bufCur[b2]
+              t == ResolveAt(b, 0, c, NoPos, ps.rows, ps.narrow, NoFold)
+              noFence == Defect = "5760-switch-accepts-old-wheel"
+              ep2 == Max(ps.epoch, Max(ps.fenceEpoch, rend[p].lastEpoch)) + 1
+              fe2 == ep2
+              aid2 == ps.attachId + 1
+              a2 == IF noFence THEN ps.auth ELSE NextBeamAuth(ps.auth, rend[p].lastAuth)
+              fg2 == IF noFence THEN ps.fg ELSE ps.fg + 1
+              ps1 == [ps EXCEPT !.bufId = b2, !.epoch = ep2, !.editorEpoch = ep2, !.fenceEpoch = fe2,
+                                !.attachId = aid2,
+                                !.top = t, !.cursor = c,
+                                !.detach = NoPos, !.echo = NONE, !.jumpTarget = NONE,
+                                !.folds = NoFold, !.fg = fg2, !.auth = a2,
+                                !.anchorVer = vLive, !.wheelGen = ps.wheelGen + 1,
+                                !.lastWheelAuth = a2]
+          IN /\ budget' = [budget EXCEPT !.switch = @ + 1]
+             /\ pane' = [pane EXCEPT ![p] = ps1]
+             /\ refPane' = [refPane EXCEPT ![p] = ps1]
+             /\ rend' = SubmitPane(p, ps1, rend)
+    /\ UNCHANGED <<fe, bufs, bufCur, edits, editQ, inbox, fq, fc, checkFlags>>
+
+\* Non-replacement row-store content_epoch rebuild (keeps presentation, attachId, fenceEpoch, auth, and scroll_seq).
+BeamRowStoreEpoch ==
+    /\ budget.storeBump < MaxStoreBumps /\ Events < MaxEvents
+    /\ \E p \in Panes :
+          LET ps == pane[p]
+              ep2 == Max(ps.epoch, Max(ps.fenceEpoch, rend[p].lastEpoch)) + 1
+              ps1 == [ps EXCEPT !.epoch = ep2]
+          IN /\ budget' = [budget EXCEPT !.storeBump = @ + 1]
+             /\ pane' = [pane EXCEPT ![p] = ps1]
+             /\ rend' = SubmitPane(p, ps1, rend)
+    /\ UNCHANGED <<fe, bufs, bufCur, edits, editQ, refPane, inbox, fq, fc, checkFlags>>
+
+PaneEditPositions(bId, b, ps, c, oldTop, ancLine) ==
+    {0, oldTop, oldTop + 1, ps.cursor.line}
+    \cup (IF ps.detach # NoPos THEN {ps.detach.line} ELSE {})
+    \cup (IF c.pending.seq > 0 /\ c.com.bufId = bId THEN {c.pending.line} ELSE {})
+    \cup (IF ps.folds.on THEN {ps.folds.f, ps.folds.f + 1, ps.folds.l} ELSE {})
+    \cup (IF ancLine # NONE THEN {ancLine} ELSE {})
+    \cup (IF Wrap /\ WrapIndex(b) >= 0 THEN {WrapIndex(b)} ELSE {})
+
+EditPositionsForPane(bId, b, p, ps) ==
+    PaneEditPositions(bId, b, ps, fc[p],
+        VisToBuf(b, ps.top, ps.folds, ps.narrow)[1],
+        IF rend[p].lastAnchor = NONE \/ rend[p].lastBufId # bId THEN NONE
+        ELSE Rebase(bId, VisToBuf(rend[p].lastBuf, rend[p].lastAnchor, rend[p].lastFolds, rend[p].lastNarrow)[1], rend[p].lastVer, Len(edits[bId])))
+
+EditPositionsForBuf(bId, b, maxP) ==
+    (UNION {EditPositionsForPane(bId, b, p, SyncPaneToBuf(p, pane[p])) : p \in {q \in Panes : pane[q].bufId = bId}} \cup {maxP}) \intersect (0..maxP)
+
+\* Step 1 of buffer editing: mutate Buffer.Process synchronously and enqueue async BufferChangedEvent;
+\* buffer prefetch reads all visible panes viewing that buffer even before the notification arrives.
+BufPublishEdit ==
     /\ budget.edit < MaxEdits /\ Events < MaxEvents
-    \* Above the view: above the editor's top, the top its next render resolves
-    \* to, and the top each frontend draws. An edit inside a view the user has
-    \* scrolled locally, or that a jump is about to show, is out of scope.
-    /\ \E p \in 0..(Min(Min(top, Resolve(Snapshot(buf, top, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget, Len(edits), gj))),
-                         Min(shown["swift"], shown["go"])) - 1),
-          insert \in BOOLEAN :
-        LET b == IF insert THEN InsertAt(buf, p, 100 + budget.edit) ELSE RemoveAt(buf, p)
-            sh == IF insert THEN 1 ELSE -1
-            Shift(x) == IF EditKeepsTopLine \/ x = NONE \/ x < p THEN x ELSE Max(x + sh, 0)
-            t == Shift(top)
-            c == IF EditKeepsTopLine THEN cursor ELSE Min(Shift(cursor), Len(b) - 1)
-            d == Shift(detach)
-            j == IF jumpTarget = NONE THEN NONE ELSE Min(Shift(jumpTarget), Len(b) - 1)
-            \* GuardEditEchoNone skips updating echo on an edit above the view.
-            e == IF EditKeepsTopLine \/ GuardEditEchoNone THEN echo ELSE t
-        IN /\ c < Len(b)
-           /\ buf' = b /\ top' = t /\ cursor' = c /\ detach' = d /\ echo' = e
-           /\ jumpTarget' = j
-           /\ edits' = Append(edits, <<p, sh>>)
-           /\ Submit(b, t, c, d, e, auth, rows, wheelsDone, j, Len(edits) + 1, gj)
-    /\ budget' = [budget EXCEPT !.edit = @ + 1]
-    /\ UNCHANGED <<gj, auth, rows, wheelsDone,
-                   lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, inbox,
-                   feVars, ug, wheelLog, checkVars>>
+    /\ \E bId \in {b \in BufIds : \E p \in Panes : pane[p].bufId = b} :
+       \E insert \in BOOLEAN :
+          /\ (insert \/ Len(bufs[bId]) > (IF FinalNewline THEN 2 ELSE 1))
+          /\ \E b \in {bufs[bId]} :
+             \E pPos \in EditPositionsForBuf(bId, b, IF insert THEN LastRow(Len(b)) ELSE LastTextLine(Len(b))) :
+                LET bNew == IF insert THEN InsertAt(b, pPos, 100 + budget.edit) ELSE RemoveAt(b, pPos)
+                    sh == IF insert THEN 1 ELSE -1
+                    e == [p |-> pPos, sh |-> sh, len |-> Len(bNew), oldW |-> WrapIndex(b), newW |-> WrapIndex(bNew)]
+                    newCur == ShiftPos(bufCur[bId], e)
+                    nextBufs == [bufs EXCEPT ![bId] = bNew]
+                    nextEdits == [edits EXCEPT ![bId] = Append(@, e)]
+                    vNew == Len(nextEdits[bId])
+                    evt == [buf |-> bId, ver |-> vNew, e |-> e]
+                IN /\ bufs' = nextBufs
+                   /\ bufCur' = [bufCur EXCEPT ![bId] = newCur]
+                   /\ edits' = nextEdits
+                   /\ editQ' = Append(editQ, evt)
+                   /\ refPane' = [p \in Panes |->
+                                    IF pane[p].bufId = bId THEN
+                                        LET liveC == IF p = ActivePane THEN newCur ELSE NoPos
+                                        IN StepRecEdit(refPane[p], e, p = ActivePane, liveC, rend[p].lastAuth, FALSE, FALSE)
+                                    ELSE refPane[p]]
+                   /\ rend' = [p \in Panes |->
+                                 IF pane[p].bufId = bId THEN
+                                     LET ps == pane[p]
+                                         snap == SnapOf(ps, bId, bNew, vNew)
+                                         r == rend[p]
+                                         nextObs == IF r.obs = NoObs THEN r.obs ELSE [r.obs EXCEPT !.fresh = FALSE]
+                                     IN [r EXCEPT !.snaps = EnqueueSnap(@, snap), !.obs = nextObs]
+                                 ELSE rend[p]]
+                   /\ budget' = [budget EXCEPT !.edit = @ + 1]
+    /\ UNCHANGED <<fe, pane, inbox, fq, fc, checkFlags>>
 
-\* A render receipt writes the resolved viewport back only at the current
-\* document sequence, and only if no newer render intent superseded it.
-Observe ==
-    /\ obs # NoObs
-    /\ top' = IF obs.fresh /\ obs.ver = Len(edits) THEN obs.top ELSE top
-    /\ obs' = NoObs
-    /\ UNCHANGED <<gj, edits, buf, cursor, detach, echo, auth, rows, wheelsDone, jumpTarget,
-                   snaps, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows,
-                   inbox, feVars, userVars, checkVars>>
+\* Step 2 of buffer editing: MingaEditor consumes BufferChangedEvent and shifts each viewing pane once.
+ConsumeEditNotification ==
+    /\ editQ # <<>>
+    /\ \E evt \in {Head(editQ)} :
+       \E nextPane \in {[p \in Panes |->
+           LET ps == pane[p]
+               bId == evt.buf
+           IN IF ps.bufId # bId THEN ps
+              ELSE IF ps.anchorVer >= evt.ver THEN
+                  IF Defect = "5760-edit-double-shifts" THEN
+                      [StepRecEdit(ps, evt.e, p = ActivePane, NoPos, rend[p].lastAuth, TRUE, FALSE) EXCEPT !.anchorVer = evt.ver]
+                  ELSE ps
+              ELSE
+                  LET liveC == IF p = ActivePane /\ Len(edits[bId]) = evt.ver THEN bufCur[bId] ELSE NoPos
+                      stepped == StepRecEdit(ps, evt.e, p = ActivePane, liveC, rend[p].lastAuth, TRUE, FALSE)
+                  IN [stepped EXCEPT !.anchorVer = evt.ver]]} :
+       \E nextRend \in {[p \in Panes |->
+           IF nextPane[p] # pane[p] THEN
+               LET ps == nextPane[p]
+                   snap == SnapOf(ps, ps.bufId, bufs[ps.bufId], Len(edits[ps.bufId]))
+                   r == rend[p]
+                   nextObs == IF r.obs = NoObs THEN r.obs ELSE [r.obs EXCEPT !.fresh = FALSE]
+               IN [r EXCEPT !.snaps = EnqueueSnap(@, snap), !.obs = nextObs]
+           ELSE rend[p]]} :
+          /\ pane' = nextPane
+          /\ rend' = nextRend
+          /\ editQ' = Tail(editQ)
+    /\ UNCHANGED <<fe, bufs, bufCur, edits, refPane, inbox, fq, fc, budget, checkFlags>>
+
+Observe(p) ==
+    /\ rend[p].obs # NoObs
+    /\ \E r \in {rend[p]} :
+       \E o \in {r.obs} :
+       \E ps \in {pane[p]} :
+       \E bId \in {ps.bufId} :
+       \E vLive \in {Len(edits[bId])} :
+       \E cRebased \in {RebaseCur(bId, o.cursor, o.ver, vLive)} :
+       \E superseded \in {o.attachId # ps.attachId \/ o.editorEpoch # ps.editorEpoch \/ AuthLt(o.auth, ps.auth) \/ o.fg < ps.fg \/ o.rows # ps.rows \/ o.narrow # ps.narrow \/ (IF p = ActivePane THEN bufCur[bId] ELSE RebaseCur(bId, ps.cursor, ps.anchorVer, vLive)) # cRebased} :
+          /\ IF superseded THEN
+                 /\ rend' = [rend EXCEPT ![p].obs = NoObs]
+                 /\ UNCHANGED <<pane, refPane, reattachClobbered>>
+             ELSE IF ps.wheelGen > o.wheelGen /\ ~AuthLt(ps.lastWheelAuth, o.auth) THEN
+                 IF Defect = "5760-reattach-clobbers-wheel" /\ (o.reanchored \/ o.reattached) THEN
+                     \E psSync \in {SyncPaneToBuf(p, ps)} :
+                     \E ps1 \in {[psSync EXCEPT !.top = o.top, !.auth = AuthMax(ps.auth, o.auth), !.epoch = Max(psSync.epoch, o.epoch), !.fenceEpoch = Max(psSync.fenceEpoch, o.resetEpoch), !.detach = NoPos, !.echo = NONE]} :
+                        /\ pane' = [pane EXCEPT ![p] = ps1]
+                        /\ refPane' = refPane
+                        /\ rend' = SubmitPane(p, ps1, [rend EXCEPT ![p].obs = NoObs])
+                        /\ reattachClobbered' = TRUE
+                 ELSE IF Defect = "guard-observe-clears-wheel-detach" /\ (o.reanchored \/ o.reattached) THEN
+                     \* Faulty merge retains the newer wheel top while wrongly clearing detach and echo.
+                     \E ps1 \in {[ps EXCEPT !.auth = AuthMax(ps.auth, o.auth), !.epoch = Max(ps.epoch, o.epoch), !.fenceEpoch = Max(ps.fenceEpoch, o.resetEpoch), !.detach = NoPos, !.echo = NONE]} :
+                        /\ pane' = [pane EXCEPT ![p] = ps1]
+                        /\ refPane' = refPane
+                        /\ rend' = [rend EXCEPT ![p].obs = NoObs]
+                        /\ reattachClobbered' = TRUE
+                 ELSE
+                     \* Newer wheel supersedes receipt reattach/reanchor: preserve wheel top, detach, echo, and anchorVer while advancing observed epoch.
+                     \E ps1 \in {[ps EXCEPT !.auth = AuthMax(ps.auth, o.auth), !.epoch = Max(ps.epoch, o.epoch), !.fenceEpoch = Max(ps.fenceEpoch, o.resetEpoch)]} :
+                        /\ pane' = [pane EXCEPT ![p] = ps1]
+                        /\ refPane' = refPane
+                        /\ rend' = [rend EXCEPT ![p].obs = NoObs]
+                        /\ reattachClobbered' = (reattachClobbered \/ ps1.top # ps.top \/ ps1.detach # ps.detach \/ ps1.echo # ps.echo)
+             ELSE
+                 \E fenceWheel \in {ps.wheelGen > o.wheelGen /\ AuthLt(ps.lastWheelAuth, o.auth)} :
+                 \E clearDet \in {fenceWheel \/ o.reanchored \/ o.reattached} :
+                 \E dropDet \in {IF Defect = "guard-observe-keeps-detach" THEN o.detach ELSE NoPos} :
+                 \E synced \in {SyncPaneToBuf(p, [ps EXCEPT !.top = o.top, !.folds = o.folds, !.fg = Max(ps.fg, o.fg),
+                                                            !.detach = IF clearDet THEN dropDet ELSE o.detach,
+                                                            !.echo = IF clearDet THEN NONE ELSE o.echo,
+                                                            !.auth = AuthMax(ps.auth, o.auth),
+                                                            !.epoch = Max(ps.epoch, o.epoch),
+                                                            !.fenceEpoch = Max(ps.fenceEpoch, o.resetEpoch),
+                                                            !.cursor = o.cursor, !.anchorVer = o.ver])} :
+                 \E jLive \in {IF ps.jumpTarget = NONE THEN NONE ELSE Rebase(bId, ps.jumpTarget, ps.anchorVer, vLive)} :
+                 \E ps1 \in {[synced EXCEPT !.cursor = cRebased, !.jumpTarget = jLive,
+                                            !.lastWheelAuth = IF fenceWheel THEN o.auth ELSE ps.lastWheelAuth]} :
+                    /\ pane' = [pane EXCEPT ![p] = ps1]
+                    /\ refPane' = [refPane EXCEPT ![p] = [refPane[p] EXCEPT !.top = ps1.top, !.echo = ps1.echo, !.detach = ps1.detach, !.cursor = ps1.cursor, !.folds = ps1.folds, !.jumpTarget = ps1.jumpTarget]]
+                    /\ rend' = IF o.ver < vLive \/ fenceWheel THEN SubmitPane(p, ps1, [rend EXCEPT ![p].obs = NoObs])
+                               ELSE [rend EXCEPT ![p].obs = NoObs]
+                    /\ reattachClobbered' = (reattachClobbered \/ (clearDet /\ (ps1.detach # NoPos \/ ps1.echo # NONE)))
+          /\ UNCHANGED <<fe, bufs, bufCur, edits, editQ, inbox, fq, fc, budget,
+                         backstep, textSlide, localScrollLag, staleWheelMutated, resetMissed, staleFileApplied, ackDrift>>
+
+RenderStep(p, resetNow) ==
+    \E r \in {rend[p]} :
+    \E hasSnap \in {r.snaps # <<>>} :
+    \E s0 \in {IF hasSnap THEN Head(r.snaps) ELSE SnapOf(pane[p], pane[p].bufId, bufs[pane[p].bufId], Len(edits[pane[p].bufId]))} :
+    \E bId \in {s0.bufId} :
+    \E b \in {bufs[bId]} :
+    \E vLive \in {Len(edits[bId])} :
+    \E s \in {IF s0.anchorVer < vLive THEN
+                   LET synced == StepThroughEdits(s0, bId, s0.anchorVer + 1, vLive, p = ActivePane, NoPos, r.lastAuth, TRUE, TRUE)
+                   IN [synced EXCEPT !.anchorVer = vLive, !.ver = vLive, !.buf = b]
+               ELSE [s0 EXCEPT !.buf = b, !.ver = vLive]} :
+    \E cNow \in {s.cursor} :
+    \E resolved \in {ResolveAt(b, s.top, cNow, s.detach, s.rows, s.narrow, s.folds)} :
+    \E preLastAuth \in {s.attachId = r.lastAttachId /\ AuthLt(s.auth, r.lastAuth) /\ AuthLt(s.lastWheelAuth, r.lastAuth)} :
+    \E stalePreReanchor \in {preLastAuth /\ s.rows = r.lastRows /\ s.narrow = r.lastNarrow /\ s.fg = r.lastFg /\ s.cursor = RebaseCur(bId, r.lastCursor, r.lastVer, vLive)} :
+    \E rebasedLastAnchor \in {IF r.lastAnchor = NONE \/ r.lastBufId # bId THEN NONE
+                                ELSE LET oldLo == VisToBuf(r.lastBuf, r.lastAnchor, r.lastFolds, r.lastNarrow)
+                                         rLine == Rebase(bId, oldLo[1], r.lastVer, vLive)
+                                     IN BufToVis(b, rLine, oldLo[2], s.folds, s.narrow)} :
+    \E t \in {IF stalePreReanchor /\ rebasedLastAnchor # NONE THEN rebasedLastAnchor ELSE resolved} :
+    \E sameDetach \in {IF Defect = "guard-cursor-line-only" THEN s.detach.line = cNow.line ELSE s.detach = cNow} :
+    \E reattached \in {~stalePreReanchor /\ (s.detach # NoPos /\ ~sameDetach)} :
+    \E cursorFollow \in {~stalePreReanchor /\ (s.detach = NoPos \/ ~sameDetach) /\ t # s.top} :
+    \E beamReanchorSnap \in {~stalePreReanchor /\ r.lastAnchor # NONE /\ AuthNz(s.auth) /\ AuthLe(s.auth, r.lastAuth) /\ s.echo = NONE /\ (t # rebasedLastAnchor \/ (r.lastVer = vLive /\ s.folds # r.lastFolds))} :
+    \E reanchored \in {~stalePreReanchor /\ (AuthGt(s.auth, s0.auth) \/ cursorFollow)} :
+    \E anchorSuperseded \in {~stalePreReanchor /\ preLastAuth /\ r.lastAnchor # NONE /\ t # rebasedLastAnchor} :
+    \E a2 \in {IF stalePreReanchor THEN r.lastAuth
+               ELSE IF cursorFollow \/ anchorSuperseded \/ (reanchored /\ AuthLe(s.auth, r.lastAuth)) THEN NextRendAuth(s.auth, r.lastAuth)
+               ELSE AuthMax(s.auth, r.lastAuth)} :
+    \E anchorRef \in {IF Defect = "5650-anchor-ignores-edits" /\ r.lastBufId = bId THEN r.lastAnchor ELSE rebasedLastAnchor} :
+    \E ep2 \in {IF resetNow THEN Max(s.epoch, Max(s.fenceEpoch, r.lastEpoch)) + 1
+                ELSE IF s.attachId # r.lastAttachId THEN s.epoch
+                ELSE Max(s.epoch, r.lastEpoch)} :
+    \E resetEpoch2 \in {IF resetNow THEN ep2
+                        ELSE IF s.attachId # r.lastAttachId THEN s.fenceEpoch
+                        ELSE Max(s.fenceEpoch, r.lastResetEpoch)} :
+    \E wantReset \in {resetNow \/ s.attachId # r.lastAttachId} :
+    \E resetReq \in {IF Defect = "switch-omits-reset-flag" THEN FALSE ELSE wantReset} :
+    \E echoEff \in {IF reanchored \/ beamReanchorSnap \/ preLastAuth THEN NONE ELSE s.echo} :
+    \E seq2 \in {IF a2 # r.lastAuth \/ beamReanchorSnap \/ (r.lastAnchor # NONE /\ t # anchorRef /\ (Defect = "guard-settle-ignores-echo" \/ t # echoEff)) THEN r.seq + 1 ELSE r.seq} :
+    \E lgen2 \in {IF s.rows # r.lastRows \/ s.narrow # r.lastNarrow THEN r.lgen + 1 ELSE r.lgen} :
+    \E faultyMaskSlide \in {Defect = "guard-stale-ack-masks-slide" /\ ~resetNow /\ ~wantReset /\ s.acked \in 1..Len(fc[p].wheelLog) /\ s.fenceEpoch > 1 /\ s.wheelGen = 0 /\ ~fc[p].wheelLog[s.acked].applied /\ s0.anchorVer < vLive} :
+    \E frameTop \in {IF faultyMaskSlide
+                     THEN LET wk == fc[p].wheelLog[s.acked]
+                              wkL == Rebase(bId, wk.line, wk.v, vLive)
+                          IN ScrollTo(BufToVis(b, wkL, wk.off, s.folds, s.narrow), t, BeamLimit(b, s.rows, s.folds, s.narrow))
+                     ELSE t} :
+    \E frame \in {[pane |-> p, top |-> frameTop, seq |-> seq2, lgen |-> lgen2, bufId |-> bId,
+                   epoch |-> ep2, resetReq |-> resetReq, wantReset |-> wantReset,
+                   buf |-> b, rows |-> s.rows,
+                   narrow |-> s.narrow, folds |-> s.folds, fg |-> s.fg, acked |-> s.acked,
+                   ver |-> vLive, jn |-> s.jn, cur |-> cNow, auth |-> a2]} :
+    \E prevObsDetach \in {IF r.obs # NoObs THEN r.obs.detach ELSE NoPos} :
+    \E prevObsReatt \in {r.obs # NoObs /\ r.obs.reattached} :
+    \E prevObsReanc \in {r.obs # NoObs /\ r.obs.reanchored} :
+    \E newObs \in {IF resetNow \/ reattached \/ reanchored \/ (~stalePreReanchor /\ AuthGt(a2, s.auth)) \/ resetEpoch2 > s.fenceEpoch \/ r.obs # NoObs THEN
+                        [top |-> t, fresh |-> IF hasSnap THEN Len(r.snaps) = 1 ELSE TRUE, ver |-> vLive, auth |-> a2,
+                         cursor |-> cNow,
+                         detach |-> IF stalePreReanchor THEN prevObsDetach ELSE s.detach,
+                         echo |-> echoEff, folds |-> s.folds, fg |-> s.fg, epoch |-> ep2,
+                         resetEpoch |-> resetEpoch2, editorEpoch |-> s.editorEpoch, attachId |-> s.attachId,
+                         rows |-> s.rows, narrow |-> s.narrow,
+                         reattached |-> (reattached \/ (stalePreReanchor /\ prevObsReatt)),
+                         reanchored |-> (reanchored \/ (stalePreReanchor /\ prevObsReanc)),
+                         wheelGen |-> s.wheelGen]
+                    ELSE NoObs} :
+    \E nextSnaps \in {IF hasSnap THEN Tail(r.snaps) ELSE <<>>} :
+    \E nextR \in {[r EXCEPT !.seq = seq2, !.lastBuf = b, !.lastBufId = bId, !.lastAnchor = t,
+                             !.lastAuth = a2, !.lastVer = vLive, !.lastFolds = s.folds,
+                             !.lastNarrow = s.narrow, !.lastEpoch = ep2,
+                             !.lastResetEpoch = resetEpoch2, !.lastAttachId = s.attachId, !.lastFg = s.fg, !.lastCursor = cNow,
+                             !.lgen = lgen2, !.lastRows = s.rows, !.obs = newObs, !.snaps = nextSnaps]} :
+       /\ rend' = [rend EXCEPT ![p] = nextR]
+       /\ fq' = Append(fq, frame)
+       /\ resetMissed' = (resetMissed \/ (wantReset /\ ~resetReq))
+       /\ budget' = IF resetNow THEN [budget EXCEPT !.idReset = @ + 1] ELSE budget
+       /\ UNCHANGED <<fe, beamState, inbox, fc,
+                      backstep, textSlide, localScrollLag, staleWheelMutated, staleFileApplied, ackDrift, reattachClobbered>>
+
+Render(p) ==
+    /\ rend[p].snaps # <<>>
+    /\ RenderStep(p, FALSE)
+
+RenderIdentityReset(p) ==
+    /\ budget.idReset < MaxResets /\ Events < MaxEvents
+    /\ RenderStep(p, TRUE)
+
+Coalesce(p) ==
+    /\ Len(rend[p].snaps) > 1
+    /\ rend' = [rend EXCEPT ![p].snaps = Tail(@)]
+    /\ UNCHANGED <<fe, beamState, inbox, fq, fc, budget, checkFlags>>
 
 -----------------------------------------------------------------------------
-(* The renderer.                                                           *)
+(* Frontend receives and draws committed frames.                           *)
 
-Render ==
-    /\ snaps # <<>>
-    /\ LET s == Head(snaps)
-           t == Resolve(s)
-           authMove == s.auth # lastAuth
-           anchorRef == IF AnchorIgnoresEdits THEN lastAnchor ELSE Rebase(lastAnchor, lastVer, s.ver)
-           anchorMove == lastAnchor # NONE /\ t # anchorRef /\ (GuardSettleIgnoresEcho \/ t # s.echo)
-           seq2 == IF authMove \/ anchorMove THEN seq + 1 ELSE seq
-           lgen2 == IF s.rows # lastRows THEN lgen + 1 ELSE lgen
-           frame == [top |-> t, seq |-> seq2, lgen |-> lgen2, buf |-> s.buf,
-                     rows |-> s.rows, acked |-> s.acked, ver |-> s.ver, jn |-> s.jn, cur |-> s.cursor, auth |-> s.auth]
-       IN /\ seq' = seq2 /\ lastAnchor' = t /\ lastAuth' = s.auth /\ lastVer' = s.ver
-          /\ lgen' = lgen2 /\ lastRows' = s.rows
-          /\ fq' = Append(fq, frame)
-          \* Only the newest receipt can be fresh, so older ones need no queue.
-          /\ obs' = [top |-> t, fresh |-> Len(snaps) = 1, ver |-> s.ver]
-          /\ snaps' = Tail(snaps)
-    /\ UNCHANGED <<beamVars, inbox, com, shown, swiftVars, gOff, ackVars, userVars, checkVars>>
-
-Coalesce ==
-    /\ Len(snaps) > 1
-    /\ snaps' = Tail(snaps)
-    /\ UNCHANGED <<beamVars, lastAnchor, lastAuth, lastVer, seq, lgen, lastRows, obs,
-                   inbox, feVars, userVars, checkVars>>
-
------------------------------------------------------------------------------
-(* The frontends receive and draw frames.                                  *)
-
-\* Where the line drawn at top t of buffer b sits in buffer nb, or t when an
-\* edit deleted it.
-Rebased(b, nb, t) ==
-    LET at == {i \in 1..Len(nb) : nb[i] = b[t + 1]}
-    IN IF at = {} THEN t ELSE (CHOOSE i \in at : TRUE) - 1
-
-\* Whether frame f moved the text at fe's drawn top line (#4548): an edit may
-\* renumber the top, but the line the user was looking at stays on top. A
-\* line the edit deleted cannot stay, so only surviving lines count.
-Survives(b, nb, t) == \E i \in 1..Len(nb) : nb[i] = b[t + 1]
-
-Slid(prev, f, oldTop, newTop) ==
-    /\ prev.buf # f.buf
-    /\ Survives(prev.buf, f.buf, oldTop)
-    /\ Rebased(prev.buf, f.buf, oldTop) # newTop
-
-\* Both frontends draw each frame at the same moment, so they are compared on
-\* the same input in the same order. Each frontend's rule is still checked
-\* against every order of frames and input, because a frame can arrive
-\* between any two inputs.
 Receive ==
     /\ fq # <<>>
-    /\ LET f == Head(fq)
-           prev == com["swift"]
-           \* CommandDispatcher.shouldResetScrollPresentation and reconcileScroll
-           authReset == f.seq > prev.seq
-           \* ghost: this frame carries a user jump the previous one did not
-           jumpFrame == f.jn > prev.jn
-           \* ghost geometry: the user shrank the pane so the cursor must be followed.
-           \* A deliberate exemption for the documented resize-follows-cursor
-           \* behaviour. findings/layout-reset-steps-back.cfg already tracks resets
-           \* on resize and catches any widening of this to all resizes.
-           prevTop == Rebased(prev.buf, f.buf, prev.top)
-           followFrame == f.rows # prev.rows /\ Follow(prevTop, f.cur, f.rows, Len(f.buf)) # prevTop
-           moveOK == jumpFrame \/ followFrame
-           layoutReset == f.lgen # prev.lgen
-           reset == authReset \/ layoutReset
-           \* the corrected rule discards local motion only where today's reset does
-           \* An authoritative reset discards local motion, as today; the rules allow
-           \* it because the jump is authoritative.
-           drops == authReset \/ (layoutReset /\ LayoutResetDropsLines)
-           \* Swift's gesture ends on a reset when it drops the tail
-           alive2 == IF reset /\ SwiftDropsGestureTail THEN FALSE ELSE alive
-           \* --- Swift today
-           reconciles == phase \in {"live", "settle"}
-           r == IF reconciles THEN Reconcile(unc, lastConf, f.top) ELSE <<unc, lastConf>>
-           settled == phase = "settle" /\ r[1] = 0
-           u2 == IF reset THEN 0 ELSE r[1]
-           sPhase == IF reset THEN (IF alive2 THEN "live" ELSE "idle")
-                     ELSE IF settled THEN "idle" ELSE phase
-           \* --- corrected rule; Bug3282 draws a live gesture with the last acknowledgement
-           stale == Bug3282 /\ phase = "live"
-           sAck == IF stale THEN ackUsed["swift"] ELSE f.acked
-           sAt == IF stale THEN ackTop["swift"] ELSE f.top
-           sBase == IF drops THEN Len(wheelLog) ELSE base["swift"]
-           gBase == IF drops THEN Len(wheelLog) ELSE base["go"]
-           \* --- Go today: any reset or a moved anchor drops the offset
-           o2 == IF gOff = 0 \/ reset \/ f.top # prev.top THEN 0 ELSE gOff
-           sNew == IF SwiftCountsUnconfirmedLines THEN SwiftTop(f, u2)
-                   ELSE AckTop("swift", f, sAck, sBase, sAt)
-           gNew == IF GoZeroesOffsetOnEcho THEN GoTop(f, o2)
-                   ELSE AckTop("go", f, f.acked, gBase, f.top)
-           new == [swift |-> sNew, go |-> gNew]
-       IN /\ IF SwiftCountsUnconfirmedLines
-             THEN /\ unc' = u2
-                  /\ lastConf' = IF reset \/ settled THEN NONE ELSE r[2]
-                  /\ phase' = sPhase
-             ELSE UNCHANGED <<unc, lastConf, phase>>
-          /\ alive' = alive2
-          /\ gOff' = IF GoZeroesOffsetOnEcho THEN o2 ELSE gOff
-          /\ base' = [swift |-> sBase, go |-> gBase]
-          /\ ackUsed' = [swift |-> sAck, go |-> f.acked]
-          /\ ackTop' = [swift |-> sAt, go |-> f.top]
-          /\ shown' = new
-          /\ dirF' = [fe \in FEs |-> IF moveOK THEN 0 ELSE dirF[fe]]
-          \* An authoritative jump may move the view anywhere. Otherwise the view
-          \* is measured in text: an edit may renumber the top line, and a top
-          \* line the edit deleted has no text to keep.
-          /\ backstep' = [fe \in FEs |-> backstep[fe] \/
-                             (~moveOK /\ Survives(prev.buf, f.buf, shown[fe])
-                              /\ Against(fe, Rebased(prev.buf, f.buf, shown[fe]), new[fe]))]
-          /\ textSlide' = [fe \in FEs |-> textSlide[fe] \/
-                              (~moveOK /\ Slid(prev, f, shown[fe], new[fe]))]
-          /\ com' = [fe \in FEs |-> f]
+    /\ \E f \in {Head(fq)} :
+       \E p \in {f.pane} :
+       \E c \in {fc[p]} :
+       \E fileChanged \in {IF Defect = "receive-ignores-reset-required" THEN FALSE
+                           ELSE IF Defect = "epoch-bump-drops-pending" THEN (f.resetReq \/ f.epoch # c.com.epoch)
+                           ELSE f.resetReq} :
+       \E authReset \in {f.seq > c.com.seq} :
+       \E layoutReset \in {f.lgen # c.com.lgen} :
+       \E baseDrop \in {fileChanged \/ authReset \/ (Defect = "layout-reset-drops-lines" /\ layoutReset)} :
+       \E beamReanchor \in {f.jn > c.com.jn \/ AuthGt(f.auth, c.com.auth) \/ (authReset /\ f.fg > c.com.fg)} :
+       \E r \in {IF c.phase \in {"live", "settle"} THEN Reconcile(c.unc, c.lastConf, f.top) ELSE <<c.unc, c.lastConf>>} :
+       \E settled \in {c.phase = "settle" /\ r[1] = 0} :
+       \E u2 \in {IF fileChanged \/ authReset \/ layoutReset THEN 0 ELSE r[1]} :
+       \E sPhase \in {IF fileChanged \/ authReset \/ layoutReset THEN (IF c.inGesture THEN "live" ELSE "idle") ELSE IF settled THEN "idle" ELSE c.phase} :
+       \E pendPre \in {~baseDrop /\ c.pending.seq > 0 /\ f.acked < c.pending.seq} :
+       \E pendLine \in {IF pendPre THEN IF Defect = "guard-frontend-no-rebase" THEN Min(c.pending.line, LastRow(Len(f.buf))) ELSE Rebase(f.bufId, c.pending.line, c.pending.v, f.ver) ELSE NONE} :
+       \E hasPending \in {pendPre /\ ~(f.folds.on /\ f.folds.f < pendLine /\ pendLine <= f.folds.l)} :
+       \E pendOff \in {IF Defect = "guard-wrap-drops-offset" THEN 0 ELSE c.pending.off} :
+       \E pendRank \in {IF hasPending THEN BufToVis(f.buf, pendLine, pendOff, f.folds, f.narrow) ELSE 0} :
+       \E storedPendOff \in {IF Defect = "resize-roundtrip-clamps-pending-off" /\ hasPending
+                             THEN VisToBuf(f.buf, pendRank, f.folds, f.narrow)[2]
+                             ELSE pendOff} :
+       \E newShown \in {IF fileChanged THEN f.top
+                          ELSE IF Defect = "swift-counts-unconfirmed" THEN Clamp(f.top + u2, 0, FeLimit(f))
+                          ELSE IF Defect = "3282-double-count" /\ c.inGesture /\ hasPending THEN Clamp(f.top + (pendRank - c.prevAckTop), 0, FeLimit(f))
+                          ELSE IF hasPending THEN Clamp(pendRank, 0, FeLimit(f)) ELSE f.top} :
+       \E newPending \in {IF ~hasPending THEN NoPending ELSE [seq |-> c.pending.seq, line |-> pendLine, off |-> storedPendOff, v |-> f.ver, a |-> c.pending.a]} :
+       \E oldLo \in {VisToBuf(c.com.buf, c.shown, c.com.folds, c.com.narrow)} :
+       \E oldLineId \in {c.com.buf[oldLo[1] + 1]} :
+       \E oldSurvived \in {~f.resetReq /\ SurvivesId(f.buf, oldLineId) /\ ~IsLineIdHidden(f.buf, oldLineId, f.folds)} :
+       \E truePendLine \in {IF c.pending.seq > 0 THEN Rebase(f.bufId, c.pending.line, c.pending.v, f.ver) ELSE NONE} :
+       \E pendVisible \in {c.pending.seq > 0 /\ ~(f.folds.on /\ f.folds.f < truePendLine /\ truePendLine <= f.folds.l)} :
+       \E ackPendingHere \in {~baseDrop /\ ~beamReanchor /\ ~f.resetReq /\ pendVisible /\ f.acked >= c.pending.seq} :
+       \E ackPendRank \in {IF ackPendingHere THEN Clamp(BufToVis(f.buf, truePendLine, c.pending.off, f.folds, f.narrow), 0, FeLimit(f)) ELSE 0} :
+       \E origPendOff \in {IF c.pending.seq \in 1..Len(c.wheelLog) THEN c.wheelLog[c.pending.seq].off ELSE c.pending.off} :
+       \E oldExpOff \in {IF Wrap /\ f.narrow /\ oldLineId = 3 THEN oldLo[2] ELSE 0} :
+       \E expOff \in {IF ~(Wrap /\ f.narrow) THEN 0
+                        ELSE IF hasPending \/ ackPendingHere THEN (IF f.buf[truePendLine + 1] = 3 THEN origPendOff ELSE 0)
+                        ELSE IF oldLineId = 3 THEN oldLo[2] ELSE 0} :
+       \E oldRankInF \in {IF oldSurvived THEN RankOfId(f.buf, oldLineId, oldExpOff, f.folds, f.narrow) ELSE c.shown} :
+       \E expLineId \in {IF hasPending \/ ackPendingHere THEN f.buf[truePendLine + 1] ELSE oldLineId} :
+       \E expLineSurvived \in {~f.resetReq /\ SurvivesId(f.buf, expLineId) /\ ~IsLineIdHidden(f.buf, expLineId, f.folds)} :
+       \E expRankInF \in {IF expLineSurvived THEN RankOfId(f.buf, expLineId, expOff, f.folds, f.narrow) ELSE c.shown} :
+       \E backstepBase \in {IF ~oldSurvived THEN c.shown
+                              ELSE IF c.dir = 1 THEN Min(oldRankInF, Min(FeLimit(f), Max(LastTopVis(f.buf, c.com.rows, f.folds, f.narrow), f.top)))
+                              ELSE oldRankInF} :
+       \E newLo \in {VisToBuf(f.buf, newShown, f.folds, f.narrow)} :
+       \E newLineId \in {f.buf[newLo[1] + 1]} :
+       \E preResetAckMatch \in {
+             ~hasPending /\ ~ackPendingHere /\ f.acked > c.com.acked /\
+             \E k \in (c.com.acked + 1)..Min(f.acked, Len(c.wheelLog)) :
+                 LET wk == c.wheelLog[k]
+                     wkL == Rebase(f.bufId, wk.line, wk.v, f.ver)
+                     wkOff == IF Wrap /\ f.narrow /\ f.buf[wkL + 1] = 3 THEN wk.off ELSE 0
+                     wkVis == Clamp(BufToVis(f.buf, wkL, wkOff, f.folds, f.narrow), 0, FeLimit(f))
+                     wkLo == VisToBuf(f.buf, wkVis, f.folds, f.narrow)
+                     wkId == f.buf[wkLo[1] + 1]
+                     wkShownOff == IF Wrap /\ f.narrow /\ wkId = 3 THEN wkLo[2] ELSE 0
+                 IN /\ wk.applied
+                    /\ ~\E k2 \in (k + 1)..Min(f.acked, Len(c.wheelLog)) : c.wheelLog[k2].applied
+                    /\ (wk.cepoch < c.minEpoch \/ AuthLt(wk.a, c.com.auth))
+                    /\ ~(f.folds.on /\ f.folds.f < wkL /\ wkL <= f.folds.l)
+                    /\ newLineId = wkId
+                    /\ newLo[2] = wkShownOff} :
+       \E textChanged \in {~f.resetReq /\ (f.buf # c.com.buf \/ f.folds # c.com.folds \/ f.narrow # c.com.narrow)} :
+       \E droppedWrapOff \in {expRankInF <= FeLimit(f) /\ newLo[2] # expOff} :
+       \E nextC \in {[c EXCEPT !.prevAckTop = f.top, !.pending = newPending, !.shown = newShown,
+                                !.gestureDropped = (c.gestureDropped \/ ((fileChanged \/ authReset \/ layoutReset) /\ c.inGesture)),
+                                !.dir = IF f.resetReq \/ beamReanchor \/ ~oldSurvived \/ oldRankInF > FeLimit(f) THEN 0 ELSE c.dir,
+                                !.minEpoch = IF f.resetReq THEN f.epoch ELSE c.minEpoch,
+                                !.unc = IF Defect = "swift-counts-unconfirmed" THEN u2 ELSE c.unc,
+                                !.lastConf = IF Defect = "swift-counts-unconfirmed" THEN IF fileChanged \/ authReset \/ layoutReset \/ settled THEN NONE ELSE r[2] ELSE c.lastConf,
+                                !.phase = IF Defect = "swift-counts-unconfirmed" THEN sPhase ELSE c.phase,
+                                !.com = f]} :
+          /\ fc' = [fc EXCEPT ![p] = nextC]
           /\ fq' = Tail(fq)
-    /\ UNCHANGED <<beamVars, rendVars, inbox, tgt, userVars, diverged>>
+          /\ backstep' = (backstep \/ (~f.resetReq /\ ~beamReanchor /\ oldSurvived /\ Against(c.dir, backstepBase, newShown)))
+          /\ textSlide' = (textSlide \/ (~f.resetReq /\ ~beamReanchor /\ textChanged /\ expLineSurvived /\ expRankInF <= FeLimit(f) /\ ~preResetAckMatch /\ (newLineId # expLineId \/ droppedWrapOff)))
+          /\ resetMissed' = (resetMissed \/ (f.resetReq /\ (newPending # NoPending \/ newShown # f.top)))
+          /\ ackDrift' = (ackDrift \/ (ackPendingHere /\ newShown # ackPendRank /\ Defect # "swift-counts-unconfirmed"))
+       /\ UNCHANGED <<fe, beamState, rend, inbox, budget, localScrollLag, staleWheelMutated, staleFileApplied, reattachClobbered>>
 
 -----------------------------------------------------------------------------
 
 Next ==
-    \/ \E d \in Deltas : UserWheel(d)
-    \/ \E d \in Deltas : UserTick(d)
-    \/ UserBegin \/ UserEnd
-    \/ \E t \in {0, N0 - 1} : UserJump(t)
-    \/ UserResize
-    \/ BeamWheel \/ BeamJump \/ BeamResize \/ BeamEdit \/ Observe
-    \/ Render \/ Coalesce
+    \/ \E p \in Panes, d \in Deltas : UserWheel(p, d)
+    \/ \E p \in Panes, d \in {-1, 1} : UserTick(p, d)
+    \/ \E p \in Panes : UserBegin(p) \/ UserEnd(p)
+    \/ \E p \in Panes, t \in {0, N0 \div 2, N0 - 1} : UserJump(p, t)
+    \/ \E p \in {ActivePane} :
+       LET cur == bufCur[pane[p].bufId]
+       IN \E t \in ({Pos(l, 0) : l \in {0, N0 \div 2, N0 - 1}} \cup {Pos(cur.line, 1 - cur.col)}) :
+              UserMoveCursor(p, t)
+    \/ \E p \in Panes : UserResize(p) \/ UserToggleFold(p)
+    \/ BeamWheel \/ BeamJump \/ BeamMoveCursor \/ BeamResize \/ BeamToggleFold
+    \/ BeamSwitchBuffer \/ BeamRowStoreEpoch
+    \/ BufPublishEdit \/ ConsumeEditNotification
+    \/ \E p \in Panes : Observe(p) \/ Render(p) \/ RenderIdentityReset(p) \/ Coalesce(p)
     \/ Receive
 
-Spec == Init /\ [][Next]_vars
+SystemStep ==
+    \/ BeamWheel \/ BeamJump \/ BeamMoveCursor \/ BeamResize \/ BeamToggleFold
+    \/ ConsumeEditNotification
+    \/ \E p \in Panes : Observe(p) \/ Render(p)
+    \/ Receive
+
+drainVars == <<inbox, editQ, rend, fq>>
+
+Spec == Init /\ [][Next]_vars /\ WF_drainVars(SystemStep)
 
 -----------------------------------------------------------------------------
-(* The rules (#4712 acceptance criterion 1).                               *)
+(* Invariants and temporal convergence properties.                         *)
 
-\* Every message has been handled and every frame drawn.
+TypeOK ==
+    /\ fe \in AllFrontends
+    /\ \A b \in BufIds : Len(bufs[b]) >= 1 /\ bufCur[b].line \in 0..LastRow(Len(bufs[b])) /\ bufCur[b].col \in {0, 1}
+    /\ \A p \in Panes :
+        LET ps == pane[p]
+            b == bufs[ps.bufId]
+            c == fc[p]
+        IN /\ ps.bufId \in BufIds
+           /\ ps.anchorVer \in 0..Len(edits[ps.bufId])
+           /\ ps.top >= 0 /\ ps.cursor.line >= 0 /\ ps.cursor.col \in {0, 1}
+           /\ ps.auth.b >= 0 /\ ps.auth.r >= 0 /\ c.com.auth.b >= 0 /\ c.com.auth.r >= 0
+           /\ (ps.anchorVer = Len(edits[ps.bufId])) =>
+                  (/\ ps.top \in 0..LastRowVis(b, ps.folds, ps.narrow)
+                   /\ ps.cursor.line \in 0..LastRow(Len(b)))
+           /\ c.shown \in 0..FeLimit(c.com)
+
 Quiescent ==
-    /\ inbox = <<>> /\ snaps = <<>> /\ obs = NoObs
+    /\ inbox = <<>>
+    /\ editQ = <<>>
+    /\ \A p \in Panes : rend[p].snaps = <<>> /\ rend[p].obs = NoObs
     /\ fq = <<>>
 
-\* The top the BEAM will commit once it has handled the reports sent past frame f.
-Ideal(f) ==
-    LET raw == SubSeq(wheelLog, f.acked + 1, Len(wheelLog))
-        rs == IF ~BeamAppliesPreJumpWheels /\ ~WheelReportIsRelative
-              THEN SelectSeq(raw, LAMBDA r : r.a >= f.auth)
-              ELSE raw
-        lim == BeamLimit(Len(f.buf), f.rows)
-    IN IF WheelReportIsRelative
-       THEN ApplyAll(f.top, [i \in 1..Len(rs) |-> rs[i].d], lim)
-       ELSE IF rs = <<>> THEN f.top
-       ELSE ScrollTo(Rebase(rs[Len(rs)].t, rs[Len(rs)].v, f.ver), f.top, lim)
+RECURSIVE LatestUnfencedWheel(_, _, _, _, _)
+LatestUnfencedWheel(wl, idx, minIdx, minAuth, minEpoch) ==
+    IF idx <= minIdx THEN 0
+    ELSE IF wl[idx].cepoch >= minEpoch /\ ~AuthLt(wl[idx].a, minAuth) THEN idx
+    ELSE LatestUnfencedWheel(wl, idx - 1, minIdx, minAuth, minEpoch)
 
-\* The model's one BEAM handles the reports Go sends. When Swift ignores a
-\* report (SwiftDropsGestureTail) the Swift rules no longer describe a real
-\* run, so they stop applying; SameReports reports that instead. In Scroll.cfg
-\* SameReports holds, so this never excludes a state there.
-SwiftSent == ~diverged
+Ideal(p, f) ==
+    LET idx == LatestUnfencedWheel(fc[p].wheelLog, Len(fc[p].wheelLog), f.acked, f.auth, fc[p].minEpoch)
+        lim == BeamLimit(f.buf, f.rows, f.folds, f.narrow)
+    IN IF idx = 0 THEN f.top
+       ELSE LET last == fc[p].wheelLog[idx]
+                rLine == Rebase(f.bufId, last.line, last.v, f.ver)
+                tRank == BufToVis(f.buf, rLine, last.off, f.folds, f.narrow)
+            IN ScrollTo(tRank, f.top, lim)
 
-\* 1. Once input stops and every frame has arrived, the frontend shows the
-\*    BEAM's committed top line.
-SwiftSettles == (SwiftSent /\ Quiescent) => shown["swift"] = top
-GoSettles == Quiescent => shown["go"] = top
+\* 1. At quiescence, frontend display matches BEAM committed state (including cursor and detach visibility) across all panes and fields.
+Settles ==
+    Quiescent =>
+        \A p \in Panes :
+            LET ps == pane[p]
+                c == fc[p]
+                b == bufs[ps.bufId]
+                cVis == BufToVis(b, ps.cursor.line, 0, ps.folds, ps.narrow)
+            IN /\ c.shown = ps.top
+               /\ c.com.top = ps.top
+               /\ c.com.ver = Len(edits[ps.bufId])
+               /\ c.com.seq = rend[p].seq
+               /\ c.com.auth = ps.auth
+               /\ c.com.lgen = rend[p].lgen
+               /\ c.com.acked = ps.acked
+               /\ c.com.folds = ps.folds
+               /\ c.com.narrow = ps.narrow
+               /\ c.com.epoch = ps.epoch
+               /\ c.com.bufId = ps.bufId
+               /\ c.com.cur = ps.cursor
+               /\ (ps.detach = NoPos \/ ps.detach = ps.cursor)
+               /\ (ps.detach = NoPos => (ps.top <= cVis /\ cVis < ps.top + ps.rows))
 
-\* 2. The view never moves against the user's last scroll direction unless a
-\*    newer authoritative jump arrives. What an edit does to the text on
-\*    screen is TextStays below.
-SwiftNoBackstep == SwiftSent => ~backstep["swift"]
-GoNoBackstep == ~backstep["go"]
+\* 2. The displayed view never steps back against the user's scroll direction, and receipts never clobber newer wheels or drop ownership.
+NoBackstep == ~backstep /\ ~reattachClobbered
 
-\* 3. No scroll movement is applied twice: the drawn top stays between the
-\*    committed top and the top the BEAM will reach for the reports in flight.
-NotPast(fe) ==
-    LET f == com[fe]
-        i == Ideal(f)
-    IN Min(f.top, i) <= shown[fe] /\ shown[fe] <= Max(f.top, i)
-SwiftNoDoubleCount == SwiftSent => NotPast("swift")
-GoNoDoubleCount == NotPast("go")
+\* 3. No scroll movement is double-counted or offset from its rebased anchor target.
+NoDoubleCount ==
+    /\ ~ackDrift
+    /\ \A p \in Panes :
+        LET id == Ideal(p, fc[p].com)
+        IN Min(fc[p].com.top, id) <= fc[p].shown /\ fc[p].shown <= Max(fc[p].com.top, id)
 
-\* 4. The view at rest never sits outside the BEAM's valid range of top lines.
-InRange(fe) == Quiescent => 0 <= shown[fe] /\ shown[fe] <= LastRow(Len(buf))
-SwiftInRange == SwiftSent => InRange("swift")
-GoInRange == InRange("go")
+\* 4. Displayed top stays within committed bounds, and BEAM bounds settle within visible buffer bounds.
+InRange ==
+    \A p \in Panes :
+        LET ps == pane[p]
+            c == fc[p]
+        IN /\ 0 <= c.shown /\ c.shown <= FeLimit(c.com)
+           /\ (Quiescent => (0 <= ps.top /\ ps.top <= LastRowVis(bufs[ps.bufId], ps.folds, ps.narrow)))
 
-\* 5. An authoritative jump wins over earlier local movement: at rest the
-\*    jump's target line is on screen, unless a later wheel report moved on.
-JumpShown(fe) ==
-    (Quiescent /\ jumpTarget # NONE) =>
-        shown[fe] <= jumpTarget /\ jumpTarget < shown[fe] + rows
-SwiftJumpWins == SwiftSent => JumpShown("swift")
-GoJumpWins == JumpShown("go")
+\* 5. Authoritative jump always wins: stale wheel admission changes only acked, and no pre-jump wheel detaches even on same-top jumps.
+JumpWins ==
+    /\ ~staleWheelMutated
+    /\ (Quiescent =>
+           \A p \in Panes :
+               LET ps == pane[p]
+                   c == fc[p]
+               IN ps.jumpTarget # NONE =>
+                      LET jRank == BufToVis(bufs[ps.bufId], ps.jumpTarget, 0, ps.folds, ps.narrow)
+                      IN /\ c.shown <= jRank /\ jRank < c.shown + ps.rows
+                         /\ c.com.cur = ps.cursor
+                         /\ (LatestUnfencedWheel(c.wheelLog, Len(c.wheelLog), 0, ps.auth, c.minEpoch) = 0 => ps.detach = NoPos))
 
-\* Acceptance criterion 3: for the same input, Swift and Go send the same
-\* reports and settle on the same top line.
-SameReports == ~diverged
-SameSettledTop == (Quiescent /\ SwiftSent) => shown["swift"] = shown["go"]
+\* 6. Edits, folds, and non-reanchoring resizes (including wide-narrow roundtrips) keep displayed source line and continuation offset anchored.
+TextStays == ~textSlide
 
-\* #4548: an edit above the view keeps the view on the same text.
-SwiftTextStays == SwiftSent => ~textSlide["swift"]
-GoTextStays == ~textSlide["go"]
+\* 7. Every active wheel or tick event within bounds moves local presentation immediately.
+LocalScrollImmediate == ~localScrollLag
+
+\* 8. Every buffer edit shifts top and echo at most once per pane (checked directly against the once-rebased anchor) and settles anchorVer.
+EditAppliedOnce ==
+    /\ (editQ = <<>> => \A p \in Panes : pane[p].anchorVer = Len(edits[pane[p].bufId]))
+    /\ \A p \in Panes :
+           LET ps == pane[p]
+               rp == refPane[p]
+               synced == SyncPaneToBuf(p, ps)
+           IN /\ (ps.anchorVer = Len(edits[ps.bufId]) => (ps.top = rp.top /\ ps.echo = rp.echo))
+              /\ synced.top = rp.top
+              /\ synced.echo = rp.echo
+              /\ (ps.echo # NONE => ps.echo = ps.top)
+
+\* 9. Same-ID pane buffer replacement and reset_required discard old presentation cleanly and reject old-epoch wheels.
+OldFileRejected == ~staleFileApplied
+PresentationReset ==
+    /\ ~resetMissed
+    /\ \A k \in 1..Len(fq) : fq[k].wantReset => fq[k].resetReq
+
+\* 10. Every behavior eventually drains all channels and settles permanently on BEAM's committed top across all panes.
+EventualConvergence == <>[](Quiescent /\ \A p \in Panes : fc[p].shown = pane[p].top)
 
 =============================================================================
