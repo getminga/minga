@@ -103,6 +103,7 @@ defmodule Minga.RenderModel.Window do
             geometry: nil,
             content_epoch: 0,
             full_refresh: true,
+            scroll_reset_required: nil,
             contiguous_rows: false,
             wrapped: false,
             content_digest: nil,
@@ -112,7 +113,11 @@ defmodule Minga.RenderModel.Window do
             resident_semantics: nil,
             scroll_seq: 0,
             horizontal_pan_ack: 0,
-            horizontal_pan_limit: 0
+            horizontal_pan_limit: 0,
+            scroll_ack: 0,
+            authoritative_scroll_seq: 0,
+            fold_generation: 0,
+            buffer_sequence: 0
 
   @type t :: %__MODULE__{
           window_id: pos_integer(),
@@ -148,6 +153,7 @@ defmodule Minga.RenderModel.Window do
           geometry: PaneGeometry.t() | nil,
           content_epoch: non_neg_integer(),
           full_refresh: boolean(),
+          scroll_reset_required: boolean() | nil,
           contiguous_rows: boolean(),
           wrapped: boolean(),
           content_digest: Minga.RenderModel.Window.ContentDigest.t() | nil,
@@ -157,6 +163,10 @@ defmodule Minga.RenderModel.Window do
           resident_semantics: Minga.RenderModel.Window.ResidentSemantics.t() | nil,
           scroll_seq: non_neg_integer(),
           horizontal_pan_ack: non_neg_integer(),
-          horizontal_pan_limit: non_neg_integer()
+          horizontal_pan_limit: non_neg_integer(),
+          scroll_ack: non_neg_integer(),
+          authoritative_scroll_seq: non_neg_integer(),
+          fold_generation: non_neg_integer(),
+          buffer_sequence: non_neg_integer()
         }
 end

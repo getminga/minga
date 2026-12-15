@@ -1467,9 +1467,27 @@ defmodule Minga.Buffer do
         ) :: {:ok, [Minga.Buffer.RendererConsume.review_region()]} | :stale
   defdelegate render_review_regions(server, lease, ranges), to: BufferProcess
 
+  @doc "Atomically rebases a target scroll line to current sequence and returns a bounded snapshot, or `:stale`."
+  @spec scroll_snapshot(
+          t(),
+          non_neg_integer(),
+          ChangeLog.sequence(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          {:ok, non_neg_integer(), Minga.Buffer.RenderSnapshot.t()}
+          | {:stale, Minga.Buffer.RenderSnapshot.t()}
+  defdelegate scroll_snapshot(server, target_line, from_sequence, first_line, count),
+    to: BufferProcess
+
   @doc "Returns sequence-qualified changes without advancing a consumer cursor."
   @spec changes_since(t(), ChangeLog.sequence()) :: ChangeLog.sequence_changes()
   defdelegate changes_since(server, sequence), to: BufferProcess
+
+  @doc "Returns sequence-qualified bounded changes (`{delta, old_last, new_last}`) without advancing a cursor."
+  @spec bounded_changes_since(t(), ChangeLog.sequence()) ::
+          ChangeLog.sequence_bounded_changes()
+  defdelegate bounded_changes_since(server, sequence), to: BufferProcess
 
   @doc "Returns the atomic content version and monotonic change sequence."
   @spec sync_revision(t()) :: {non_neg_integer(), ChangeLog.sequence()}

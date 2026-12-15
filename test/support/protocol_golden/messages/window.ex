@@ -234,6 +234,10 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       },
       minga_cursors: [minga_cursor(1), minga_cursor(5), minga_cursor(6)],
       scroll_seq: 7,
+      scroll_ack: 5,
+      authoritative_scroll_seq: 4,
+      fold_generation: 2,
+      buffer_sequence: 19,
       horizontal_pan_ack: 3,
       horizontal_pan_limit: 0xFFFF
     )

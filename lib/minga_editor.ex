@@ -1518,6 +1518,17 @@ defmodule MingaEditor do
       ),
       do: {:noreply, state}
 
+  def handle_info(
+        {:minga_input, {:scroll_batch, %MingaEditor.Frontend.Protocol.ScrollBatch{} = batch}},
+        state
+      ) do
+    state = admit_interaction(state)
+    snapshot = Input.Router.capture_snapshot(state)
+    new_state = MingaEditor.Mouse.handle_scroll_batch(state, batch)
+    new_state = Input.Router.post_action_housekeeping(new_state, snapshot)
+    {:noreply, new_state}
+  end
+
   def handle_info({:minga_input, {:scroll_batch, window_id, delta, direction}}, state) do
     state = admit_interaction(state)
     snapshot = Input.Router.capture_snapshot(state)

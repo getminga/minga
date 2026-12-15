@@ -703,6 +703,10 @@ impl Generator {
                 scroll_seq: self.rng.below(9) as u32,
                 horizontal_pan_ack: 0,
                 horizontal_pan_limit: 40,
+                scroll_ack: 0,
+                authoritative_scroll_seq: 0,
+                fold_generation: 0,
+                buffer_sequence: 0,
             })
         } else {
             None

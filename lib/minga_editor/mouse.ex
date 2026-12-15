@@ -36,6 +36,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.BufferDecorations
   alias MingaEditor.FocusTree.Node, as: FocusNode
   alias MingaEditor.FoldMap
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
   alias MingaEditor.Layout
   alias MingaEditor.Layout.SurfaceRegistry
   alias MingaEditor.Mouse.BufferScroll
@@ -890,6 +891,11 @@ defmodule MingaEditor.Mouse do
     handle(state, row, col, button, mods, event_type, click_count)
   end
 
+  @spec handle_scroll_batch(state(), ScrollBatch.t()) :: state()
+  def handle_scroll_batch(state, %ScrollBatch{} = batch) do
+    apply_fenced_scroll_intent(state, batch)
+  end
+
   @spec handle_scroll_batch(state(), non_neg_integer(), integer(), :down | :up) ::
           state()
   def handle_scroll_batch(state, _window_id, 0, _direction), do: state
@@ -920,6 +926,58 @@ defmodule MingaEditor.Mouse do
   # the "no re-anchor storm" contract from #2661. The echo top is sticky and
   # editor-owned (never written back), so the async render round trip cannot
   # latch or clobber it.
+  @spec apply_fenced_scroll_intent(state(), ScrollBatch.t()) :: state()
+  defp apply_fenced_scroll_intent(state, %ScrollBatch{window_id: window_id} = batch) do
+    case Map.fetch(state.workspace.windows.map, window_id) do
+      {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) ->
+        updated = resolve_fenced_buffer_scroll(state, window, buf, batch)
+        replace_scroll_window(state, window_id, updated)
+
+      _ ->
+        state
+    end
+  end
+
+  @spec resolve_fenced_buffer_scroll(state(), Window.t(), pid(), ScrollBatch.t()) :: Window.t()
+  defp resolve_fenced_buffer_scroll(state, window, buf, %ScrollBatch{} = batch) do
+    enforced_fences? = batch.anchored? or batch.seq > 0
+
+    cond do
+      enforced_fences? and
+          batch.authoritative_scroll_seq < Window.authoritative_scroll_seq(window) ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      enforced_fences? and batch.fold_generation < Window.fold_generation(window) ->
+        Window.force_scroll_resync(window, batch.seq)
+
+      batch.anchored? ->
+        now = System.monotonic_time(:millisecond)
+
+        case BufferScroll.seek_anchor(state, window, buf, batch) do
+          {:ok, scrolled, cursor_pos} ->
+            scrolled
+            |> Window.mark_scroll_echo()
+            |> Window.record_scroll_event(now, cursor_pos)
+            |> Window.acknowledge_scroll(batch.seq)
+
+          :stale ->
+            Window.force_scroll_resync(window, batch.seq)
+        end
+
+      batch.delta_rows == 0 ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      true ->
+        now = System.monotonic_time(:millisecond)
+        {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, batch.delta_rows)
+
+        scrolled
+        |> Window.mark_scroll_echo()
+        |> Window.record_scroll_event(now, cursor_pos)
+        |> Window.acknowledge_scroll(batch.seq)
+    end
+  end
+
   @spec apply_scroll_intent(state(), non_neg_integer(), integer(), :down | :up) :: state()
   defp apply_scroll_intent(state, window_id, delta_lines, _direction) do
     case Map.fetch(state.workspace.windows.map, window_id) do
@@ -932,22 +990,27 @@ defmodule MingaEditor.Mouse do
           |> Window.mark_scroll_echo()
           |> Window.record_scroll_event(now, cursor_pos)
 
-        %{
-          state
-          | workspace:
-              MingaEditor.Session.State.set_windows(
-                state.workspace,
-                MingaEditor.State.Windows.replace_window(
-                  state.workspace.windows,
-                  window_id,
-                  updated
-                )
-              )
-        }
+        replace_scroll_window(state, window_id, updated)
 
       _ ->
         state
     end
+  end
+
+  @spec replace_scroll_window(state(), non_neg_integer(), Window.t()) :: state()
+  defp replace_scroll_window(state, window_id, updated) do
+    %{
+      state
+      | workspace:
+          MingaEditor.Session.State.set_windows(
+            state.workspace,
+            MingaEditor.State.Windows.replace_window(
+              state.workspace.windows,
+              window_id,
+              updated
+            )
+          )
+    }
   end
 
   @spec native_gui?(state()) :: boolean()

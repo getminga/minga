@@ -1292,8 +1292,8 @@ struct CommandDispatcherRoutingTests {
         #expect(resetCount == 2)
     }
 
-    @Test("layoutGeneration-only change fires scroll presentation discard")
-    @MainActor func layoutGenerationChangeFiresDiscard() throws {
+    @Test("layoutGeneration-only change preserves scroll presentation without discard")
+    @MainActor func layoutGenerationChangePreservesPresentation() throws {
         var discardCount = 0
         let (dispatcher, _) = makeDispatcher { effect in
             if case .scrollPresentationReset = effect { discardCount += 1 }
@@ -1333,7 +1333,97 @@ struct CommandDispatcherRoutingTests {
             documentHighlights: [],
             scrollPresentation: bumped
         )))
+        #expect(discardCount == 0)
+    }
+
+    @Test("authoritativeScrollSeq advance fires scroll presentation discard")
+    @MainActor func authoritativeScrollSeqChangeFiresDiscard() throws {
+        var discardCount = 0
+        let (dispatcher, _) = makeDispatcher { effect in
+            if case .scrollPresentationReset = effect { discardCount += 1 }
+        }
+
+        let base = GUIScrollPresentation(
+            windowId: 7, resetRequired: false,
+            anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 10, visibleEndLine: 20,
+            overscanStartLine: 5, overscanEndLine: 25,
+            contentEpoch: 42, layoutGeneration: 1,
+            authoritativeScrollSeq: 1
+        )
+
+        dispatcher.applyForTesting(.guiWindowContent(data: try GUIWindowContent(
+            windowId: 7, fullRefresh: true, contentEpoch: 42,
+            cursorRow: 5, cursorCol: 10, cursorShape: .beam,
+            rows: [], selection: nil,
+            searchMatches: [], diagnosticUnderlines: [],
+            documentHighlights: [],
+            scrollPresentation: base
+        )))
+        #expect(discardCount == 0)
+
+        let jumped = GUIScrollPresentation(
+            windowId: 7, resetRequired: false,
+            anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 10, visibleEndLine: 20,
+            overscanStartLine: 5, overscanEndLine: 25,
+            contentEpoch: 42, layoutGeneration: 1,
+            authoritativeScrollSeq: 2
+        )
+
+        dispatcher.applyForTesting(.guiWindowContent(data: try GUIWindowContent(
+            windowId: 7, fullRefresh: true, contentEpoch: 42,
+            cursorRow: 5, cursorCol: 10, cursorShape: .beam,
+            rows: [], selection: nil,
+            searchMatches: [], diagnosticUnderlines: [],
+            documentHighlights: [],
+            scrollPresentation: jumped
+        )))
         #expect(discardCount == 1)
+    }
+
+    @Test("contentEpoch change without authoritative reset preserves scroll presentation")
+    @MainActor func contentEpochChangePreservesPresentation() throws {
+        var discardCount = 0
+        let (dispatcher, _) = makeDispatcher { effect in
+            if case .scrollPresentationReset = effect { discardCount += 1 }
+        }
+
+        let base = GUIScrollPresentation(
+            windowId: 7, resetRequired: false,
+            anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 10, visibleEndLine: 20,
+            overscanStartLine: 5, overscanEndLine: 25,
+            contentEpoch: 42, layoutGeneration: 1
+        )
+
+        dispatcher.applyForTesting(.guiWindowContent(data: try GUIWindowContent(
+            windowId: 7, fullRefresh: true, contentEpoch: 42,
+            cursorRow: 5, cursorCol: 10, cursorShape: .beam,
+            rows: [], selection: nil,
+            searchMatches: [], diagnosticUnderlines: [],
+            documentHighlights: [],
+            scrollPresentation: base
+        )))
+        #expect(discardCount == 0)
+
+        let nextEpoch = GUIScrollPresentation(
+            windowId: 7, resetRequired: false,
+            anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 10, visibleEndLine: 20,
+            overscanStartLine: 5, overscanEndLine: 25,
+            contentEpoch: 43, layoutGeneration: 1
+        )
+
+        dispatcher.applyForTesting(.guiWindowContent(data: try GUIWindowContent(
+            windowId: 7, fullRefresh: true, contentEpoch: 43,
+            cursorRow: 5, cursorCol: 10, cursorShape: .beam,
+            rows: [], selection: nil,
+            searchMatches: [], diagnosticUnderlines: [],
+            documentHighlights: [],
+            scrollPresentation: nextEpoch
+        )))
+        #expect(discardCount == 0)
     }
 
     @Test("identical anchor key does not fire scroll presentation discard")

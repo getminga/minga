@@ -741,12 +741,38 @@ package final class EditorNSView: MTKView {
     var horizontalPanSequence: UInt32 = 0
     var scrollHorizontalAnimator = PresentationScrollAnimator()
 
-    var scrollUnconfirmedLines: Int = 0
-    /// The committed anchor that wheel reconciliation last confirmed.
-    var scrollLastConfirmedAnchor: ConfirmedWheelAnchor?
-    /// A reversal can return to the committed rank before either leg has echoed.
-    /// Keep reconciling until the turning rank is observed or the basis is reset.
-    var scrollWrappedTurningRank: UInt32?
+    struct PendingVerticalScroll: Sendable, Equatable {
+        let seq: UInt32
+        var anchorLine: UInt32
+        var anchorOffset: UInt16
+        var anchorRowID: UInt64
+        var bufferSequence: UInt64
+        var authoritativeScrollSeq: UInt32
+        var foldGeneration: UInt32
+        /// Unacknowledged `(seq, deltaRows)` batches emitted in windowed fallback mode (`target == nil`).
+        var windowedFallbackBatches: [(seq: UInt32, deltaRows: Int)]
+
+        static func == (lhs: PendingVerticalScroll, rhs: PendingVerticalScroll) -> Bool {
+            lhs.seq == rhs.seq
+                && lhs.anchorLine == rhs.anchorLine
+                && lhs.anchorOffset == rhs.anchorOffset
+                && lhs.anchorRowID == rhs.anchorRowID
+                && lhs.bufferSequence == rhs.bufferSequence
+                && lhs.authoritativeScrollSeq == rhs.authoritativeScrollSeq
+                && lhs.foldGeneration == rhs.foldGeneration
+                && lhs.windowedFallbackBatches.count == rhs.windowedFallbackBatches.count
+                && zip(lhs.windowedFallbackBatches, rhs.windowedFallbackBatches).allSatisfy {
+                    $0.seq == $1.seq && $0.deltaRows == $1.deltaRows
+                }
+        }
+    }
+
+    /// Pending unacknowledged vertical scroll targets keyed by window ID.
+    var pendingVerticalScrolls: [UInt16: PendingVerticalScroll] = [:]
+    /// Highest vertical scroll intent sequence sent on this BEAM connection.
+    var verticalScrollSequence: UInt32 = 0
+    /// Signed wheel direction (+1 down, -1 up, 0 neutral) per window for `NoBackstep`.
+    var verticalScrollDirections: [UInt16: Int] = [:]
 
     /// Schedule a render on the next vsync. Multiple calls between vsyncs
     /// are coalesced by MTKView into a single draw() call.
@@ -765,6 +791,9 @@ package final class EditorNSView: MTKView {
         inputConnectionGeneration &+= 1
         horizontalPanSequence = 0
         pendingHorizontalPans.removeAll()
+        verticalScrollSequence = 0
+        pendingVerticalScrolls.removeAll()
+        verticalScrollDirections.removeAll()
         textGestureWindows = [:]
         lastTextHover = nil
         invalidateAccessibilityConnection()

@@ -512,16 +512,46 @@ defmodule MingaEditor.Frontend.ProtocolTest do
   end
 
   describe "decode_event/1 — scroll_batch" do
-    test "decodes scroll_batch down" do
-      payload = <<0x09, 1::16, 5::16-signed, 0>>
+    alias MingaEditor.Frontend.Protocol.ScrollBatch
 
-      assert {:ok, {:scroll_batch, 1, 5, :down}} = Protocol.decode_event(payload)
+    test "decodes anchored scroll_batch down" do
+      payload =
+        <<0x09, 1::16, 1::8, 5::16-signed, 0::8, 9::32, 40::32, 2::16, 17::64, 3::32, 4::32>>
+
+      assert {:ok,
+              {:scroll_batch,
+               %ScrollBatch{
+                 window_id: 1,
+                 anchored?: true,
+                 delta_rows: 5,
+                 direction: :down,
+                 seq: 9,
+                 anchor_line: 40,
+                 anchor_offset: 2,
+                 buffer_sequence: 17,
+                 authoritative_scroll_seq: 3,
+                 fold_generation: 4
+               }}} = Protocol.decode_event(payload)
     end
 
-    test "decodes scroll_batch up with negative delta" do
-      payload = <<0x09, 2::16, -3::16-signed, 1>>
+    test "decodes unanchored scroll_batch up with negative delta" do
+      payload =
+        <<0x09, 2::16, 0::8, -3::16-signed, 1::8, 12::32, 0::32, 0::16, 0::64, 0::32, 0::32>>
 
-      assert {:ok, {:scroll_batch, 2, -3, :up}} = Protocol.decode_event(payload)
+      assert {:ok,
+              {:scroll_batch,
+               %ScrollBatch{
+                 window_id: 2,
+                 anchored?: false,
+                 delta_rows: -3,
+                 direction: :up,
+                 seq: 12,
+                 anchor_line: 0,
+                 anchor_offset: 0,
+                 buffer_sequence: 0,
+                 authoritative_scroll_seq: 0,
+                 fold_generation: 0
+               }}} = Protocol.decode_event(payload)
     end
 
     test "truncated scroll_batch returns malformed" do
@@ -536,7 +566,11 @@ defmodule MingaEditor.Frontend.ProtocolTest do
     end
 
     assert {:error, :malformed} = Protocol.decode_event(<<0x12, 7::16, -3::16-signed, 0::32>>)
-    assert {:error, :malformed} = Protocol.decode_event(<<0x09, 7::16, 3::16-signed, 2>>)
+
+    assert {:error, :malformed} =
+             Protocol.decode_event(
+               <<0x09, 7::16, 1::8, 3::16-signed, 2::8, 1::32, 0::32, 0::16, 0::64, 0::32, 0::32>>
+             )
   end
 
   test "an input barrier carries a nonzero correlation sequence" do

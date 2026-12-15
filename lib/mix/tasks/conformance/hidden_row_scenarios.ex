@@ -657,14 +657,15 @@ defmodule Mix.Tasks.Conformance.HiddenRowScenarios do
     %{"top" => top, "left" => left}
   end
 
-  # The frontend keeps its local offset only when the new frame keeps the anchor key and the scroll authority.
+  # The frontend keeps its local offset unless reset_required, authority, wrap, or horizontal pan capability changed.
   defp discarded?(%RW{} = before, %RW{} = next) do
     prev = ScrollPresentation.from_window(before)
     next = ScrollPresentation.from_window(next)
 
     next.reset_required or next.scroll_seq > prev.scroll_seq or
-      {prev.content_epoch, prev.layout_generation, prev.anchor_top, prev.anchor_left} !=
-        {next.content_epoch, next.layout_generation, next.anchor_top, next.anchor_left}
+      next.authoritative_scroll_seq > prev.authoritative_scroll_seq or
+      next.wrapped != prev.wrapped or
+      (prev.can_pan_horizontally and not next.can_pan_horizontally)
   end
 
   # The visible rank of the committed anchor's row: its line's group start plus the offset, less the hidden rows.

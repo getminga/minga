@@ -360,18 +360,16 @@ struct FoldedResidentFixture {
 
     // MARK: - Re-basing a pending local offset
 
-    /// The rank a pending local offset shows after `next` commits, the way the view reconciles it.
+    /// The rank a pending target shows after `next` commits, measured directly in `next`'s resident store.
     private func rebasedTop(pending: Int, from previous: GUIWindowContent, to next: GUIWindowContent) throws -> Int {
-        let old = try #require(previous.scrollPresentation)
-        let new = try #require(next.scrollPresentation)
-        let delta = try #require(EditorNSView.wheelAnchorDelta(
-            from: .source(line: old.anchorTop, visualRowOffset: old.anchorVisualRowOffset),
-            to: .source(line: new.anchorTop, visualRowOffset: new.anchorVisualRowOffset), in: next
-        ))
-        let remaining = EditorNSView.reconciledUnconfirmedLines(current: pending, anchorDelta: delta)
-        // The view bounds the offset by the new store's local scroll bounds.
+        let oldRank = try #require(previous.residentAnchorRank)
+        let target = try #require(previous.scrollTarget(atVisibleRank: oldRank + pending))
+        let newCommittedRank = try #require(next.residentAnchorRank)
+        guard let resolved = next.residentClampedRank(anchorLine: target.line, visualRowOffset: Int(target.offset)) else {
+            return newCommittedRank
+        }
         let local = try bounds(next)
-        return next.presentationRowOrigin + min(max(remaining, -local.payloadBefore), local.payloadAfter)
+        return next.presentationRowOrigin + min(max(resolved.rank - newCommittedRank, -local.payloadBefore), local.payloadAfter)
     }
 
     private let foldAboveViewport = FoldedResidentFixture(
@@ -404,9 +402,10 @@ struct FoldedResidentFixture {
         let (before, after) = closing ? (plain, folded) : (folded, plain)
         // The store keeps its size: only the header row and the hidden list change.
         #expect(before.rowStore.count == after.rowStore.count)
-        #expect(EditorNSView.wheelAnchorDelta(
-            from: .source(line: 30, visualRowOffset: 0), to: .source(line: 30, visualRowOffset: 0), in: after
-        ) == 0)
+        let beforeRank = try #require(before.residentAnchorRank)
+        let afterRank = try #require(after.residentAnchorRank)
+        #expect(try rebasedTop(pending: 0, from: before, to: after) == afterRank)
+        _ = beforeRank
         // The same rows show at the same presentation rows before and after.
         for row in -2...4 {
             #expect(before.row(atPresentationRow: row)?.row.bufLine == after.row(atPresentationRow: row)?.row.bufLine)
@@ -423,46 +422,36 @@ struct FoldedResidentFixture {
         #expect(after.rowStore.row(at: after.hiddenRows.storeIndex(ofVisibleRank: top))?.bufLine == 9)
     }
 
-    @Test("an echo across a closed fold retires exactly the rows it scrolled")
+    @Test("an echo across a closed fold lands on the resolved target rank")
     func echoAcrossFoldRetiresRows() throws {
         // Five rows down from line 8 reach line 33 through the fold over lines 10 to 30.
         let before = try FoldedResidentFixture.middle.content(anchorTop: 8)
         let after = try FoldedResidentFixture.middle.content(anchorTop: 33)
-        let delta = EditorNSView.wheelAnchorDelta(
-            from: .source(line: 8, visualRowOffset: 0), to: .source(line: 33, visualRowOffset: 0), in: after
-        )
-        #expect(delta == 5)
+        let resolved = try #require(after.residentClampedRank(anchorLine: 33, visualRowOffset: 0))
+        #expect(resolved.rank == 13)
         #expect(try rebasedTop(pending: 5, from: before, to: after) == 13)
     }
 
-    @Test("an echo onto a virtual row counts the row offset inside the group")
+    @Test("a virtual row target resolves its exact rank inside the line group")
     func echoOntoVirtualRowCountsOffset() throws {
         let after = try FoldedResidentFixture.virtual.content(anchorTop: 1, anchorOffset: 1)
-        let delta = EditorNSView.wheelAnchorDelta(
-            from: .source(line: 1, visualRowOffset: 0), to: .source(line: 1, visualRowOffset: 1), in: after
-        )
-        #expect(delta == 1)
+        let resolved = try #require(after.residentClampedRank(anchorLine: 1, visualRowOffset: 1))
+        #expect(resolved.rank == 2)
     }
 
-    @Test("an echo whose movement a fold hides cannot be measured", arguments: [
-        // (old anchor line, new anchor line): the fold over lines 10 to 30 hides one of them.
-        (UInt32(20), UInt32(33)),
-        (UInt32(15), UInt32(10)),
-        (UInt32(10), UInt32(23)),
+    @Test("a target hidden inside a closed fold returns nil from residentClampedRank", arguments: [
+        UInt32(15), UInt32(20), UInt32(25)
     ])
-    func echoHiddenByFoldIsUnmeasured(old: UInt32, new: UInt32) throws {
-        let after = try FoldedResidentFixture.middle.content(anchorTop: new)
-        #expect(EditorNSView.wheelAnchorDelta(
-            from: .source(line: old, visualRowOffset: 0), to: .source(line: new, visualRowOffset: 0), in: after
-        ) == nil)
+    func echoHiddenByFoldIsUnmeasured(targetLine: UInt32) throws {
+        let after = try FoldedResidentFixture.middle.content(anchorTop: 33)
+        #expect(after.residentClampedRank(anchorLine: targetLine, visualRowOffset: 0) == nil)
     }
 
-    @Test("an echo from the line a fold starts on to a later row is measured")
+    @Test("a target past a fold header resolves after the collapsed range")
     func echoFromFoldHeaderIsMeasured() throws {
-        let after = try FoldedResidentFixture.middle.content(anchorTop: 32)
-        #expect(EditorNSView.wheelAnchorDelta(
-            from: .source(line: 10, visualRowOffset: 0), to: .source(line: 32, visualRowOffset: 0), in: after
-        ) == 2)
+        let after = try FoldedResidentFixture.middle.content(anchorTop: 10)
+        let resolved = try #require(after.residentClampedRank(anchorLine: 32, visualRowOffset: 0))
+        #expect(resolved.rank - (after.residentAnchorRank ?? 0) == 2)
     }
 
     @Test("the cursor diagnostic follows the last row of the cursor line or of the fold header that hides it")
@@ -639,13 +628,9 @@ struct FoldedResidentFixture {
             #expect(resident.residentLineScrollTarget(nearRank: Int(anchor))?.line == anchor)
         }
         let next = try FoldedResidentFixture.plain.content(anchorTop: 12)
-        #expect(EditorNSView.wheelAnchorDelta(
-            from: .source(line: 9, visualRowOffset: 0), to: .source(line: 12, visualRowOffset: 0), in: next
-        ) == 3)
-        // An old anchor that no longer resolves falls back to the line difference.
-        #expect(EditorNSView.wheelAnchorDelta(
-            from: .source(line: 70, visualRowOffset: 0), to: .source(line: 12, visualRowOffset: 0), in: next
-        ) == -58)
+        #expect(next.residentClampedRank(anchorLine: 12, visualRowOffset: 0)?.rank == 12)
+        // Out-of-bounds line clamps cleanly to the last document rank (`NoBackstep` / EOF clamp).
+        #expect(next.residentClampedRank(anchorLine: 70, visualRowOffset: 0)?.rank == 49)
     }
 
     // MARK: - Drawing, hits, semantics and accessibility past a fold

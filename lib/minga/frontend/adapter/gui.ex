@@ -497,10 +497,15 @@ defmodule Minga.Frontend.Adapter.GUI do
       window.rect,
       window.content_epoch,
       window.full_refresh,
+      window.scroll_reset_required,
       window.scroll_left,
       window.scroll_seq,
       window.horizontal_pan_ack,
       window.horizontal_pan_limit,
+      window.scroll_ack,
+      window.authoritative_scroll_seq,
+      window.fold_generation,
+      window.buffer_sequence,
       row_content_key(window),
       # The rows a closed fold hides travel only in content frames (0x80, A1, A2), so a frame whose only change
       # is this list must fail the content gate and send a row-carrying frame, never an overlay delta.
@@ -519,9 +524,15 @@ defmodule Minga.Frontend.Adapter.GUI do
       window.rect,
       window.content_epoch,
       window.full_refresh,
+      window.scroll_reset_required,
       window.scroll_left,
+      window.scroll_seq,
       window.horizontal_pan_ack,
       window.horizontal_pan_limit,
+      window.scroll_ack,
+      window.authoritative_scroll_seq,
+      window.fold_generation,
+      window.buffer_sequence,
       # On the residence path the builder maintains an incremental digest of the
       # row set, so gate on it instead of re-hashing the (full-document) rows list
       # every frame. Off residence `content_digest` is nil and we hash `rows`

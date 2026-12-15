@@ -7,33 +7,181 @@ import CoreGraphics
 import simd
 import MingaProtocol
 
-@Suite("Scroll settle unconfirmed-line reconciliation")
+@Suite("Scroll settle explicit scroll_ack reconciliation")
 struct ScrollSettleReconcileTests {
 
-    @Test("no anchor delta leaves the prediction untouched")
-    func noDelta() {
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 3, anchorDelta: 0) == 3)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -2, anchorDelta: 0) == -2)
+    @Test("resident scrollTarget resolves wrapped visual rows by visible rank")
+    func scrollTargetResolvesWrappedRows() throws {
+        let rows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a0", spans: []),
+            GUIVisualRow(kind: .wrapContinuation, rowId: 2, bufLine: 0, contentHash: 2, text: "a1", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 3, bufLine: 1, contentHash: 3, text: "b0", spans: []),
+        ]
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: true
+        )
+        let content = try GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .residentWrapped,
+            rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            scrollPresentation: scroll
+        )
+        #expect(content.scrollTarget(atVisibleRank: 0)?.line == 0)
+        #expect(content.scrollTarget(atVisibleRank: 0)?.offset == 0)
+        #expect(content.scrollTarget(atVisibleRank: 1)?.line == 0)
+        #expect(content.scrollTarget(atVisibleRank: 1)?.offset == 1)
+        #expect(content.scrollTarget(atVisibleRank: 2)?.line == 1)
+        #expect(content.scrollTarget(atVisibleRank: 2)?.offset == 0)
     }
 
-    @Test("a matching commit brings the prediction to zero")
-    func matchingCommit() {
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 3, anchorDelta: 3) == 0)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -2, anchorDelta: -2) == 0)
+    @Test("windowed scrollTarget returns nil outside the overscan window instead of clamping")
+    func windowedScrollTargetReturnsNilOutOfRange() throws {
+        let rows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 10, contentHash: 1, text: "l10", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 2, bufLine: 11, contentHash: 2, text: "l11", spans: []),
+        ]
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 10, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 10, visibleEndLine: 11, overscanStartLine: 10, overscanEndLine: 11,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
+        )
+        let content = try GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .windowed,
+            rows: rows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            scrollPresentation: scroll
+        )
+        #expect(content.scrollTarget(atVisibleRank: -1) == nil)
+        #expect(content.scrollTarget(atVisibleRank: 0)?.line == 10)
+        #expect(content.scrollTarget(atVisibleRank: 1)?.line == 11)
+        #expect(content.scrollTarget(atVisibleRank: 2) == nil)
     }
 
-    @Test("a partial commit reduces the prediction toward zero")
-    func partialCommit() {
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 3, anchorDelta: 1) == 2)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -3, anchorDelta: -1) == -2)
+    @Test("GUISourceLineShift rebases pending lines across buffer edits and EOF contraction")
+    func sourceLineShiftRebasesPendingLine() {
+        let shift = GUISourceLineShift(startLine: 6, deletedLines: 0, insertedLines: 3, previousLastTextLine: 25)
+        #expect(shift.shiftedLine(4, newLastTextLine: 28) == 4)
+        #expect(shift.shiftedLine(6, newLastTextLine: 28) == 9)
+        #expect(shift.shiftedLine(20, newLastTextLine: 28) == 23)
+
+        let shrink = GUISourceLineShift(startLine: 18, deletedLines: 8, insertedLines: 0, previousLastTextLine: 25)
+        #expect(shrink.shiftedLine(25, newLastTextLine: 17) == 17)
     }
 
-    @Test("an overshooting commit clamps to zero instead of flipping sign")
-    func overshootClamps() {
-        // A BEAM jump larger than the prediction (e.g. ctrl-d racing a settle) must not
-        // invert the prediction and animate the wrong way; it clamps to the grid.
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: 2, anchorDelta: 5) == 0)
-        #expect(EditorNSView.reconciledUnconfirmedLines(current: -2, anchorDelta: -5) == 0)
+    @Test("single-line EOF contraction via rows delta and row splices emits a shift and clamps line 1 to 0")
+    func singleLineEOFContractionEmitsShift() throws {
+        let initialRows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 2, text: "b", spans: []),
+        ]
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 1,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
+        )
+        let base = try GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .resident,
+            rows: initialRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            scrollPresentation: scroll
+        )
+        let contractedRow = GUIVisualRow(kind: .normal, rowId: 3, bufLine: 1, contentHash: 3, text: "", spans: [])
+
+        let spliceDelta = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 2, resultRowCount: 2,
+            rowSplices: [GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: [.full(contractedRow)])],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
+        )
+        let spliced = try base.applyingRowsDeltaChecked(spliceDelta).get()
+        #expect(spliced.lastTextSourceLine == 0)
+        #expect(spliced.sourceLineShifts.count == 1)
+        #expect(spliced.sourceLineShifts[0].shiftedLine(1, newLastTextLine: spliced.lastTextSourceLine) == 0)
+
+        let snapshotDelta = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            rows: [.reference(rowId: 1, contentHash: 1), .full(contractedRow)],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: nil, cursorline: nil, scrollPresentation: scroll
+        )
+        let snapshotted = try base.applyingRowsDeltaChecked(snapshotDelta).get()
+        #expect(snapshotted.lastTextSourceLine == 0)
+        #expect(snapshotted.sourceLineShifts.count == 1)
+        #expect(snapshotted.sourceLineShifts[0].shiftedLine(1, newLastTextLine: snapshotted.lastTextSourceLine) == 0)
+    }
+
+    @Test("multi-splice 0xA2 batch with FinalNewline and viewport_rows = 1 threads sequential per-splice bounds")
+    func multiSpliceWithFinalNewlineThreadsPerSpliceBounds() throws {
+        // Store `["a", "b", ""]` -> FinalNewline = TRUE, lastTextSourceLine = 1, trailing `""` at line 2.
+        let initialRows = [
+            GUIVisualRow(kind: .normal, rowId: 1, bufLine: 0, contentHash: 1, text: "a", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 2, bufLine: 1, contentHash: 2, text: "b", spans: []),
+            GUIVisualRow(kind: .normal, rowId: 3, bufLine: 2, contentHash: 3, text: "", spans: []),
+        ]
+        let pane = GUICellRect(row: 0, col: 0, width: 80, height: 1)
+        let geom = GUIPaneGeometry(
+            windowId: 1, totalRect: pane, contentRect: pane, textRect: pane,
+            gutterRect: GUICellRect(row: 0, col: 0, width: 0, height: 1), clipRect: pane,
+            viewport: GUIViewportSummary(top: 0, left: 0, rows: 1, cols: 80, totalLines: 3, visualRowOffset: 0, totalVisualRows: 3),
+            gutterMetrics: GUIGutterMetrics(lineNumberWidth: 0, signColWidth: 0), hitRegions: []
+        )
+        let scroll = GUIScrollPresentation(
+            windowId: 1, resetRequired: false, anchorTop: 0, anchorLeft: 0, anchorVisualRowOffset: 0,
+            visibleStartLine: 0, visibleEndLine: 1, overscanStartLine: 0, overscanEndLine: 2,
+            contentEpoch: 1, layoutGeneration: 1, isWrapped: false
+        )
+        let base = try GUIWindowContent(
+            windowId: 1, fullRefresh: true, contentEpoch: 1,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block,
+            rowStoreMode: .resident,
+            rows: initialRows, selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            paneGeometry: geom, scrollPresentation: scroll
+        )
+
+        // Sub-splice 0 inserts "x" at row 0 (`stepOldLast=1 -> stepNewLast=2`).
+        // Sub-splice 1 deletes "b" at pre-batch row 1 (`stepOldLast=2 -> stepNewLast=1`), yielding `["x", "a", ""]`.
+        let insX = GUIVisualRow(kind: .normal, rowId: 10, bufLine: 0, contentHash: 10, text: "x", spans: [])
+        let delta = GUIWindowRowsDelta(
+            windowId: 1, contentEpoch: 1, cursorVisible: true,
+            cursorRow: 0, cursorCol: 0, cursorShape: .block, scrollLeft: 0,
+            baseRowCount: 3, resultRowCount: 3,
+            rowSplices: [
+                GUIWindowRowSplice(startIndex: 0, deleteCount: 0, insertEntries: [.full(insX)]),
+                GUIWindowRowSplice(startIndex: 1, deleteCount: 1, insertEntries: []),
+            ],
+            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+            lineAnnotations: [], paneGeometry: geom, cursorline: nil, scrollPresentation: scroll
+        )
+        let next = try base.applyingRowsDeltaChecked(delta).get()
+        #expect(next.sourceLineShifts.count == 2)
+        #expect(next.sourceLineShifts[0].previousLastTextLine == 1)
+        #expect(next.sourceLineShifts[0].newLastTextLine == 2)
+        #expect(next.sourceLineShifts[1].previousLastTextLine == 2)
+        #expect(next.sourceLineShifts[1].newLastTextLine == 1)
+
+        // Tracked line 1 ("b", <= oldLast=1) shifts 1 -> 2 on splice 0, then clamps 2 -> 1 ("a") on splice 1
+        // because splice 1 knows stepOldLast=2 (instead of reusing batch-wide previousLastTextLine=1).
+        var line1: UInt32 = 1
+        for shift in next.sourceLineShifts {
+            line1 = shift.shiftedLine(line1, newLastTextLine: shift.newLastTextLine ?? next.lastTextSourceLine)
+        }
+        #expect(line1 == 1)
+
+        // Trailing empty row at line 2 (`oldLast + 1`, reachable with `viewport_rows == 1`) shifts 2 -> 3 -> 2
+        // without prematurely clamping onto line 1.
+        var line2: UInt32 = 2
+        for shift in next.sourceLineShifts {
+            line2 = shift.shiftedLine(line2, newLastTextLine: shift.newLastTextLine ?? next.lastTextSourceLine)
+        }
+        #expect(line2 == 2)
     }
 }
 
@@ -77,14 +225,11 @@ struct DiscreteTickEasingTests {
         }
     }
 
-    @Test("once the anchor commits, the offset rests exactly on the grid")
+    @Test("once settled, the offset rests on the grid")
     func restsOnGrid() {
         let cell: CGFloat = 20
-        // The BEAM commits the predicted line: reconcile to zero unconfirmed lines.
-        let unconfirmedAfterCommit = EditorNSView.reconciledUnconfirmedLines(current: 1, anchorDelta: 1)
-        #expect(unconfirmedAfterCommit == 0)
-        // With the residual fully decayed and the anchor committed, the presentation is on the grid.
-        let rested = renderedOffset(residualStart: -cell, unconfirmed: unconfirmedAfterCommit, cellHeight: cell, progress: 1)
+        // After explicit BEAM scroll_ack settles, pending offset is 0 and residual has decayed.
+        let rested = renderedOffset(residualStart: -cell, unconfirmed: 0, cellHeight: cell, progress: 1)
         #expect(rested == 0)
     }
 
@@ -96,8 +241,7 @@ struct DiscreteTickEasingTests {
         #expect(atStart == 0)
         let atEnd = renderedOffset(residualStart: cell, unconfirmed: -1, cellHeight: cell, progress: 1)
         #expect(atEnd == -cell)
-        let unconfirmedAfterCommit = EditorNSView.reconciledUnconfirmedLines(current: -1, anchorDelta: -1)
-        let rested = renderedOffset(residualStart: cell, unconfirmed: unconfirmedAfterCommit, cellHeight: cell, progress: 1)
+        let rested = renderedOffset(residualStart: cell, unconfirmed: 0, cellHeight: cell, progress: 1)
         #expect(rested == 0)
     }
 }

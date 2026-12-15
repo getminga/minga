@@ -1275,11 +1275,32 @@ defmodule Minga.Buffer.Process do
   def confirm_scratch_save(server, version),
     do: GenServer.call(server, {:confirm_scratch_save, version})
 
+  @doc "Atomically rebases a target scroll line to current sequence and returns a bounded snapshot, or `:stale` if scroll history reset."
+  @spec scroll_snapshot(
+          GenServer.server(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
+          {:ok, non_neg_integer(), Minga.Buffer.RenderSnapshot.t()}
+          | {:stale, Minga.Buffer.RenderSnapshot.t()}
+  def scroll_snapshot(server, target_line, from_sequence, first_line, count) do
+    GenServer.call(server, {:scroll_snapshot, target_line, from_sequence, first_line, count})
+  end
+
   @doc "Returns a non-mutating sequence-qualified change query."
   @spec changes_since(GenServer.server(), Minga.Buffer.ChangeLog.sequence()) ::
           Minga.Buffer.ChangeLog.sequence_changes()
   def changes_since(server, sequence) do
     GenServer.call(server, {:changes_since, sequence})
+  end
+
+  @doc "Returns sequence-qualified bounded changes (`{delta, old_last, new_last}`) without advancing a cursor."
+  @spec bounded_changes_since(GenServer.server(), Minga.Buffer.ChangeLog.sequence()) ::
+          Minga.Buffer.ChangeLog.sequence_bounded_changes()
+  def bounded_changes_since(server, sequence) do
+    GenServer.call(server, {:bounded_changes_since, sequence})
   end
 
   @doc "Returns the atomic content version and monotonic change sequence."
@@ -3685,7 +3706,20 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:renderer_consume, prior_affected_ranges, review_base}, _from, state) do
     state = advance_git_authorship(state)
-    {changes, change_log} = ChangeLog.take_unseen_changes(state.change_log, :renderer)
+
+    {bounded_changes, change_log} =
+      ChangeLog.take_unseen_bounded_changes(state.change_log, :renderer)
+
+    {changes, scroll_bounds} =
+      case bounded_changes do
+        {:ok, entries} ->
+          {{:ok, Enum.map(entries, &elem(&1, 0))},
+           Enum.map(entries, fn {_delta, old_last, new_last} -> {old_last, new_last} end)}
+
+        :reset_required ->
+          {:reset_required, []}
+      end
+
     lease = renderer_review_lease(state)
     {review_damage, remaining_damage} = ReviewDamage.consume(state.review_damage, lease)
     sequence = ChangeLog.sequence(change_log)
@@ -3707,6 +3741,7 @@ defmodule Minga.Buffer.Process do
       line_count: Document.line_count(state.document),
       change_sequence: sequence,
       changes: changes,
+      scroll_bounds: scroll_bounds,
       snapshot: renderer_changed_snapshot(state, changes, prior_affected_ranges),
       review_lease: lease,
       review_damage: review_damage,
@@ -3719,6 +3754,10 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:changes_since, sequence}, _from, state) do
     {:reply, ChangeLog.changes_since(state.change_log, sequence), state}
+  end
+
+  def handle_call({:bounded_changes_since, sequence}, _from, state) do
+    {:reply, ChangeLog.bounded_changes_since(state.change_log, sequence), state}
   end
 
   def handle_call(:version, _from, state) do
@@ -3847,6 +3886,7 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:append, text}, _from, state) do
     doc = state.document
+    old_last = Lines.last_text_line(doc)
     start_byte = Document.content_byte_size(doc)
     start_position = end_position(doc)
     new_doc = Document.append_text_and_follow(doc, text)
@@ -3861,7 +3901,7 @@ defmodule Minga.Buffer.Process do
       |> install_document(new_doc, &UndoHistory.record_untracked(&1, [appended]))
       |> BufState.record_clean_change()
       |> record_untracked_review_edit(state, [delta])
-      |> record_edit(delta, EditSource.unknown())
+      |> record_edit(delta, EditSource.unknown(), old_last)
 
     {:reply, :ok, new_state}
   end
@@ -3905,6 +3945,25 @@ defmodule Minga.Buffer.Process do
 
   def handle_call({:render_snapshot, first_line, count}, _from, state) do
     {:reply, bounded_render_snapshot(state, first_line, count), state}
+  end
+
+  def handle_call(
+        {:scroll_snapshot, target_line, from_sequence, first_line, count},
+        _from,
+        state
+      ) do
+    last_text = Lines.last_text_line(state.document)
+
+    reply =
+      case ChangeLog.rebase_scroll_line(state.change_log, target_line, from_sequence) do
+        {:ok, shifted} ->
+          {:ok, min(shifted, last_text), bounded_render_snapshot(state, first_line, count)}
+
+        :stale ->
+          {:stale, bounded_render_snapshot(state, first_line, count)}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:render_lines, expected_version, first_line, count}, _from, state) do
@@ -7367,9 +7426,21 @@ defmodule Minga.Buffer.Process do
           EditDelta.t() | nil,
           EditSource.t(),
           ChangeLog.sequence(),
-          CursorShift.t() | nil
+          CursorShift.t() | nil,
+          non_neg_integer() | nil,
+          non_neg_integer() | nil
         ) :: :ok
-  defp defer_buffer_changed(state, delta, source, sequence, shift \\ nil) do
+  defp defer_buffer_changed(
+         state,
+         delta,
+         source,
+         sequence,
+         shift \\ nil,
+         old_last \\ nil,
+         new_last \\ nil
+       ) do
+    new_last = new_last || Lines.last_text_line(state.document)
+
     send(
       self(),
       {:deferred_broadcast, :buffer_changed,
@@ -7379,7 +7450,9 @@ defmodule Minga.Buffer.Process do
          cursor_shift: shift,
          source: source,
          version: BufState.version(state),
-         sequence: sequence
+         sequence: sequence,
+         old_last_text_line: old_last,
+         new_last_text_line: new_last
        }}
     )
 
@@ -7768,11 +7841,13 @@ defmodule Minga.Buffer.Process do
   defp record_operation(state, :unchanged, _event_source), do: state
 
   defp record_operation(state, {:edited, doc, delta}, event_source) do
+    old_last = Lines.last_text_line(state.document)
+
     state
     |> push_undo(doc, EditSource.to_undo_source(event_source), delta)
     |> mark_dirty()
     |> record_review_edit(state, [delta], event_source)
-    |> record_edit(delta, event_source)
+    |> record_edit(delta, event_source, old_last)
   end
 
   # A line shift is one undo step, but subscribers see one delta per changed line.
@@ -7804,12 +7879,15 @@ defmodule Minga.Buffer.Process do
   @spec record_delta_batch(state(), state(), [EditDelta.t()], EditSource.t()) :: state()
   defp record_delta_batch(state, previous, deltas, source) do
     first_sequence = ChangeLog.sequence(state.change_log) + 1
-    state = publish_change_log(state, ChangeLog.record_changes(state.change_log, deltas))
+    stepped = stepped_deltas(deltas, previous.document, state.document)
 
-    deltas
+    state =
+      publish_change_log(state, ChangeLog.record_changes_with_bounds(state.change_log, stepped))
+
+    stepped
     |> Enum.with_index(first_sequence)
-    |> Enum.reduce(state, fn {delta, sequence}, acc ->
-      acc |> BufState.mark_dirty() |> track_edit(delta, source, sequence)
+    |> Enum.reduce(state, fn {{delta, old_last, new_last}, sequence}, acc ->
+      acc |> BufState.mark_dirty() |> track_edit(delta, source, sequence, old_last, new_last)
     end)
     |> record_review_edit(previous, deltas, source)
     |> schedule_swap_write()
@@ -7823,11 +7901,13 @@ defmodule Minga.Buffer.Process do
          source,
          {:force_delta, undo_source, :record_delta}
        ) do
+    old_last = Lines.last_text_line(state.document)
+
     state
     |> push_undo_force(new_buf, undo_source, delta)
     |> mark_dirty()
     |> record_review_edit(state, [delta], source)
-    |> record_edit(delta, source)
+    |> record_edit(delta, source, old_last)
   end
 
   defp apply_operation(state, {:batch, new_buf, patches}, source, {:batch, undo_source, :clear}) do
@@ -8427,16 +8507,20 @@ defmodule Minga.Buffer.Process do
     state =
       case description do
         {:ok, deltas} ->
-          record_described(state, deltas, source)
+          record_described(state, previous, deltas, source)
 
         {:cursor_only, shift} ->
-          state |> clear_edits(source, shift) |> carry_large_cursors(previous, span)
+          state
+          |> clear_edits(source, shift, Lines.last_text_line(previous.document))
+          |> carry_large_cursors(previous, span)
 
         :unchanged ->
           record_unchanged(state, previous, source)
 
         :too_large ->
-          state |> clear_edits(source) |> carry_large_cursors(previous, span)
+          state
+          |> clear_edits(source, nil, Lines.last_text_line(previous.document))
+          |> carry_large_cursors(previous, span)
       end
 
     # Diffs may widen to whole lines, but the cursor belongs at the actual changed endpoint.
@@ -8468,15 +8552,17 @@ defmodule Minga.Buffer.Process do
   defp record_unchanged(state, previous, source) do
     if BufState.version(state) == BufState.version(previous),
       do: state,
-      else: record_described(state, [EditDelta.insertion(0, {0, 0}, "", {0, 0})], source)
+      else:
+        record_described(state, previous, [EditDelta.insertion(0, {0, 0}, "", {0, 0})], source)
   end
 
   # Records deltas that describe a document already installed, each under its own change-log sequence.
   # The conflict index is read from the final document, and review state is rebuilt: the restore changed authorship
   # in ways the deltas do not describe.
-  @spec record_described(state(), [EditDelta.t(), ...], EditSource.t()) :: state()
-  defp record_described(state, deltas, source) do
+  @spec record_described(state(), state(), [EditDelta.t(), ...], EditSource.t()) :: state()
+  defp record_described(state, previous, deltas, source) do
     first_sequence = ChangeLog.sequence(state.change_log) + 1
+    stepped = stepped_deltas(deltas, previous.document, state.document)
 
     state =
       %{
@@ -8485,16 +8571,43 @@ defmodule Minga.Buffer.Process do
           review_position_index: nil,
           conflict_index: ConflictIndex.new(state.document)
       }
-      |> publish_change_log(ChangeLog.record_changes(state.change_log, deltas))
+      |> publish_change_log(ChangeLog.record_changes_with_bounds(state.change_log, stepped))
       |> adjust_local_marks(Enum.flat_map(deltas, &List.wrap(LocalMarks.geometry(&1))))
 
-    deltas
+    stepped
     |> Enum.with_index(first_sequence)
-    |> Enum.reduce(state, fn {delta, sequence}, acc ->
+    |> Enum.reduce(state, fn {{delta, old_last, new_last}, sequence}, acc ->
       acc = adjust_decorations(acc, delta)
-      defer_buffer_changed(acc, delta, source, sequence)
+      defer_buffer_changed(acc, delta, source, sequence, nil, old_last, new_last)
       adjust_minga_cursors(acc, delta)
     end)
+  end
+
+  @spec stepped_deltas([EditDelta.t()], Document.t(), Document.t()) ::
+          [{EditDelta.t(), non_neg_integer(), non_neg_integer()}]
+  defp stepped_deltas([], _old_doc, _new_doc), do: []
+
+  defp stepped_deltas(deltas, old_doc, new_doc) do
+    old_last = Lines.last_text_line(old_doc)
+    final_last = Lines.last_text_line(new_doc)
+    total = length(deltas)
+
+    {stepped, _prev_last} =
+      deltas
+      |> Enum.with_index(1)
+      |> Enum.map_reduce(old_last, fn {delta, idx}, step_old ->
+        step_new =
+          if idx == total do
+            final_last
+          else
+            net = elem(delta.new_end_position, 0) - elem(delta.old_end_position, 0)
+            max(step_old + net, 0)
+          end
+
+        {{delta, step_old, step_new}, step_new}
+      end)
+
+    stepped
   end
 
   @spec restore_candidate(state(), Restore.t(), UndoHistory.t()) :: state()
@@ -9713,16 +9826,30 @@ defmodule Minga.Buffer.Process do
     %{state | change_log: change_log}
   end
 
-  @spec record_edit(state(), EditDelta.t(), EditSource.t()) :: state()
-  defp record_edit(state, delta, source) do
-    state = publish_change_log(state, ChangeLog.record_change(state.change_log, delta))
-    track_edit(state, delta, source, ChangeLog.sequence(state.change_log))
+  @spec record_edit(state(), EditDelta.t(), EditSource.t(), non_neg_integer() | nil) :: state()
+  defp record_edit(state, delta, source, old_last) do
+    new_last = Lines.last_text_line(state.document)
+
+    state =
+      publish_change_log(
+        state,
+        ChangeLog.record_change(state.change_log, delta, old_last, new_last)
+      )
+
+    track_edit(state, delta, source, ChangeLog.sequence(state.change_log), old_last, new_last)
   end
 
   # Applies one recorded delta to the buffer's derived state and queues its
   # change event under the delta's own change-log sequence.
-  @spec track_edit(state(), EditDelta.t(), EditSource.t(), ChangeLog.sequence()) :: state()
-  defp track_edit(state, delta, source, sequence) do
+  @spec track_edit(
+          state(),
+          EditDelta.t(),
+          EditSource.t(),
+          ChangeLog.sequence(),
+          non_neg_integer() | nil,
+          non_neg_integer() | nil
+        ) :: state()
+  defp track_edit(state, delta, source, sequence, old_last, new_last) do
     state = %{
       state
       | conflict_index: ConflictIndex.apply_edit(state.conflict_index, state.document, delta)
@@ -9731,7 +9858,7 @@ defmodule Minga.Buffer.Process do
     state = adjust_local_marks(state, List.wrap(LocalMarks.geometry(delta)))
 
     state = adjust_decorations(state, delta)
-    defer_buffer_changed(state, delta, source, sequence)
+    defer_buffer_changed(state, delta, source, sequence, nil, old_last, new_last)
     record_minga_cursor(state, delta, source)
   end
 
@@ -9894,8 +10021,11 @@ defmodule Minga.Buffer.Process do
   # Clear pending edits to force HighlightSync into full content sync.
   # Used for operations that publish no description of their change (a swap takeover, a committed snapshot, a
   # review decision), and for any other change too large to describe.
-  @spec clear_edits(state(), EditSource.t(), CursorShift.t() | nil) :: state()
-  defp clear_edits(state, source, shift \\ nil) do
+  @spec clear_edits(state(), EditSource.t(), CursorShift.t() | nil, non_neg_integer() | nil) ::
+          state()
+  defp clear_edits(state, source, shift \\ nil, old_last \\ nil) do
+    new_last = Lines.last_text_line(state.document)
+
     state =
       %{
         state
@@ -9903,10 +10033,19 @@ defmodule Minga.Buffer.Process do
           review_position_index: nil,
           conflict_index: ConflictIndex.new(state.document)
       }
-      |> publish_change_log(ChangeLog.clear(state.change_log, shift))
+      |> publish_change_log(ChangeLog.clear(state.change_log, shift, new_last))
       |> adjust_local_marks([LocalMarks.shift_geometry(shift) || :unknown])
 
-    defer_buffer_changed(state, nil, source, ChangeLog.sequence(state.change_log), shift)
+    defer_buffer_changed(
+      state,
+      nil,
+      source,
+      ChangeLog.sequence(state.change_log),
+      shift,
+      old_last,
+      new_last
+    )
+
     state
   end
 

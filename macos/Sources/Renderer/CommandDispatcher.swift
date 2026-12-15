@@ -173,6 +173,83 @@ package final class CommandDispatcher {
     package private(set) var visibleEditorPresentation: VisibleEditorPresentation?
     package let textPresentationLeases = TextPresentationLeases()
 
+    private struct ScrollEditRecord: Sendable {
+        let fromBufferSequence: UInt64
+        let toBufferSequence: UInt64
+        let shifts: [GUISourceLineShift]
+        let newLastTextLine: UInt32
+        let shiftsKnown: Bool
+    }
+
+    private var scrollEditHistory: [UInt16: [ScrollEditRecord]] = [:]
+    private static let maxScrollEditHistory = 128
+
+    /// Rebases a tracked scroll line from `fromBufferSequence` to `toBufferSequence` using recorded
+    /// contiguous `0xA2` splice shifts. If history is incomplete or a non-splice snapshot occurred,
+    /// clamps cleanly without synthesizing movement from committed anchor deltas (`NoDoubleCount`).
+    package func rebaseScrollLine(
+        _ line: UInt32,
+        windowId: UInt16,
+        fromBufferSequence: UInt64,
+        toBufferSequence: UInt64,
+        maxTextLine: UInt32
+    ) -> UInt32 {
+        guard fromBufferSequence != toBufferSequence else { return line }
+        guard let records = scrollEditHistory[windowId],
+              let startIndex = records.firstIndex(where: { $0.fromBufferSequence == fromBufferSequence }),
+              records.last?.toBufferSequence == toBufferSequence else {
+            return min(line, maxTextLine)
+        }
+        var currentLine = line
+        var expectedFrom = fromBufferSequence
+        for record in records[startIndex...] {
+            guard record.fromBufferSequence == expectedFrom, record.shiftsKnown else {
+                return min(line, maxTextLine)
+            }
+            for shift in record.shifts {
+                currentLine = shift.shiftedLine(
+                    currentLine,
+                    newLastTextLine: shift.newLastTextLine ?? record.newLastTextLine
+                )
+            }
+            expectedFrom = record.toBufferSequence
+        }
+        guard expectedFrom == toBufferSequence else {
+            return min(line, maxTextLine)
+        }
+        return currentLine
+    }
+
+    private func recordScrollTransition(windowId: UInt16, previous: GUIWindowContent?, next: GUIWindowContent, reset: Bool) {
+        if reset {
+            scrollEditHistory.removeValue(forKey: windowId)
+            return
+        }
+        guard let prevSeq = previous?.scrollPresentation?.bufferSequence,
+              let nextSeq = next.scrollPresentation?.bufferSequence,
+              nextSeq != prevSeq else { return }
+        if nextSeq < prevSeq {
+            scrollEditHistory.removeValue(forKey: windowId)
+            return
+        }
+        let record = ScrollEditRecord(
+            fromBufferSequence: prevSeq,
+            toBufferSequence: nextSeq,
+            shifts: next.sourceLineShifts,
+            newLastTextLine: next.lastTextSourceLine,
+            shiftsKnown: next.rowStore.mode.isResident && next.rowsUpdate == .splices
+        )
+        var list = scrollEditHistory[windowId, default: []]
+        if let last = list.last, last.toBufferSequence != prevSeq {
+            list.removeAll(keepingCapacity: true)
+        }
+        list.append(record)
+        if list.count > Self.maxScrollEditHistory {
+            list.removeFirst(list.count - Self.maxScrollEditHistory)
+        }
+        scrollEditHistory[windowId] = list
+    }
+
     /// Backward-compatible view of the visible semantic snapshot.
     package var visibleEditorSnapshot: CommittedEditorSnapshot? { visibleEditorPresentation?.snapshot }
 
@@ -875,15 +952,19 @@ package final class CommandDispatcher {
     ) {
         for surface in snapshot.surfaces where changedWindowIds.contains(surface.windowId) {
             let previous = priorSnapshot?.content(for: surface.windowId)
-            if shouldResetScrollPresentation(previous: previous, next: surface.content) {
+            let reset = shouldResetScrollPresentation(previous: previous, next: surface.content)
+            recordScrollTransition(windowId: surface.windowId, previous: previous, next: surface.content, reset: reset)
+            if reset {
                 effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
             }
         }
         let contents = snapshot.windowContents
         if let priorSnapshot {
-            for surface in priorSnapshot.surfaces where surface.content.scrollPresentation?.canPanHorizontally == true
-                && contents[surface.windowId] == nil {
-                effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
+            for surface in priorSnapshot.surfaces where contents[surface.windowId] == nil {
+                scrollEditHistory.removeValue(forKey: surface.windowId)
+                if surface.content.scrollPresentation?.canPanHorizontally == true {
+                    effects.append(.application(.scrollPresentationReset(windowID: surface.windowId)))
+                }
             }
         }
         guiState.windowContents = contents
@@ -1415,7 +1496,9 @@ package final class CommandDispatcher {
         case .guiWindowContent(let data):
             let previous = guiState.windowContents[data.windowId]
             guiState.windowContents[data.windowId] = data
-            if shouldResetScrollPresentation(previous: previous, next: data) {
+            let reset = shouldResetScrollPresentation(previous: previous, next: data)
+            recordScrollTransition(windowId: data.windowId, previous: previous, next: data, reset: reset)
+            if reset {
                 effects.append(.application(.scrollPresentationReset(windowID: data.windowId)))
             }
 
@@ -1429,10 +1512,13 @@ package final class CommandDispatcher {
             guard current.contentEpoch == delta.contentEpoch else { break }
             guard let updated = current.applyingRowsDelta(delta) else {
                 guiState.windowContents.removeValue(forKey: delta.windowId)
+                scrollEditHistory.removeValue(forKey: delta.windowId)
                 break
             }
             guiState.windowContents[delta.windowId] = updated
-            if shouldResetScrollPresentation(previous: current, next: updated) {
+            let reset = shouldResetScrollPresentation(previous: current, next: updated)
+            recordScrollTransition(windowId: delta.windowId, previous: current, next: updated, reset: reset)
+            if reset {
                 effects.append(.application(.scrollPresentationReset(windowID: delta.windowId)))
             }
 
@@ -1557,29 +1643,14 @@ package final class CommandDispatcher {
     private func shouldResetScrollPresentation(previous: GUIWindowContent?, next: GUIWindowContent) -> Bool {
         if next.scrollPresentation?.resetRequired == true { return true }
         guard let previous, previous !== next else { return false }
-        if previous.rowStore.mode != next.rowStore.mode,
-           previous.rowStore.mode == .residentWrapped || next.rowStore.mode == .residentWrapped {
-            return true
-        }
-        // An edit or hydration may change the absolute visual coordinate basis without
-        // changing the epoch. Do not reconcile that change as a wheel acknowledgment.
-        if next.rowStore.mode == .residentWrapped,
-           next.rowStoreOperationCounters.fullResets > 0 || next.rowStoreOperationCounters.splices > 0 {
-            return true
-        }
         guard let prev = previous.scrollPresentation else { return false }
-        guard let next = next.scrollPresentation else { return true }
-        if next.isWrapped != prev.isWrapped { return true }
-        if prev.canPanHorizontally, !next.canPanHorizontally { return true }
-        // #2661: a strictly newer scroll-authority sequence means the BEAM
-        // committed a fresh authoritative anchor (a jump racing a local
-        // scroll report), even in the rare case where the jump coincidentally
-        // lands on the same anchor key as the frontend's own in-flight offset.
-        if next.scrollSeq > prev.scrollSeq { return true }
-        // Overlapping frame lineages can regress the sequence; retain anchor-key invalidation for those frames.
-        if next.scrollSeq < prev.scrollSeq { return !next.isSameAnchorKey(as: prev) }
-        // Anchor movement with unchanged authority is an acknowledgment of local scrolling.
-        return next.contentEpoch != prev.contentEpoch || next.layoutGeneration != prev.layoutGeneration
+        guard let nextPres = next.scrollPresentation else { return true }
+        if nextPres.isWrapped != prev.isWrapped { return true }
+        if prev.canPanHorizontally, !nextPres.canPanHorizontally { return true }
+        if nextPres.scrollSeq > prev.scrollSeq { return true }
+        if nextPres.scrollSeq < prev.scrollSeq { return !nextPres.isSameAnchorKey(as: prev) }
+        if nextPres.authoritativeScrollSeq > prev.authoritativeScrollSeq { return true }
+        return false
     }
 
     func discardLocalPresentation(_ kind: TransformKind, windowId: UInt16 = 0) {

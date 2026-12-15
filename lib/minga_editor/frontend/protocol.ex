@@ -89,6 +89,7 @@ defmodule MingaEditor.Frontend.Protocol do
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Frontend.TerminalReport
   alias MingaEditor.Frontend.Protocol.GUI, as: ProtocolGUI
+  alias MingaEditor.Frontend.Protocol.ScrollBatch
 
   # ── Font weight encoding (shared between set_font and draw_styled_text) ──
 
@@ -264,6 +265,7 @@ defmodule MingaEditor.Frontend.Protocol do
              frame_rejection_disposition()}
           | {:window_ref_miss, generation :: non_neg_integer(), frame_seq :: non_neg_integer(),
              last_applied_frame_seq :: non_neg_integer(), window_id :: non_neg_integer()}
+          | {:scroll_batch, ScrollBatch.t()}
           | {:scroll_batch, window_id :: non_neg_integer(), delta :: integer(),
              direction :: :down | :up}
           | {:horizontal_pan, window_id :: non_neg_integer(), delta :: integer(),
@@ -897,9 +899,26 @@ defmodule MingaEditor.Frontend.Protocol do
     end
   end
 
-  def decode_event(<<@op_scroll_batch, window_id::16, delta::16-signed, direction::8>>)
+  def decode_event(
+        <<@op_scroll_batch, window_id::16, flags::8, delta_rows::16-signed, direction::8, seq::32,
+          anchor_line::32, anchor_offset::16, buffer_sequence::64, authoritative_scroll_seq::32,
+          fold_generation::32>>
+      )
       when direction in 0..1 do
-    {:ok, {:scroll_batch, window_id, delta, elem({:down, :up}, direction)}}
+    {:ok,
+     {:scroll_batch,
+      %ScrollBatch{
+        window_id: window_id,
+        anchored?: Bitwise.band(flags, 0x01) == 0x01,
+        delta_rows: delta_rows,
+        direction: elem({:down, :up}, direction),
+        seq: seq,
+        anchor_line: anchor_line,
+        anchor_offset: anchor_offset,
+        buffer_sequence: buffer_sequence,
+        authoritative_scroll_seq: authoritative_scroll_seq,
+        fold_generation: fold_generation
+      }}}
   end
 
   def decode_event(<<@op_horizontal_pan, window_id::16, delta::16-signed, input_seq::32>>)
