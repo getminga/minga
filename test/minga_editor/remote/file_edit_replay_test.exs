@@ -29,6 +29,7 @@ defmodule MingaEditor.Remote.FileEditReplayTest do
 
     :ok = Session.subscribe(session)
     assert :ok = Session.continue(session)
+    send_provider_event(session, %Event.AgentStart{})
     %{session: session, event_log: event_log, dir: dir}
   end
 

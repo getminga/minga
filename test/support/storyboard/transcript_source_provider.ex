@@ -31,30 +31,40 @@ defmodule Minga.Test.Storyboard.TranscriptSourceProvider do
   def task_clock, do: fn _sample -> 1_700_000_000_250 end
 
   @spec respond(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) ::
-          {:ok, ReqLLM.StreamResponse.t()}
-  defp respond(model, messages, _opts) do
-    case List.last(messages) do
-      %{role: :user} ->
-        stream(
-          model,
-          [StreamChunk.tool_call("read_file", %{"path" => @path}, %{id: "read-retry"})],
-          :tool_use
-        )
+          {:ok, ReqLLM.StreamResponse.t()} | {:error, term()}
+  defp respond(model, messages, opts) do
+    case Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+      :ok ->
+        case List.last(messages) do
+          %{role: :user} ->
+            stream(
+              model,
+              [StreamChunk.tool_call("read_file", %{"path" => @path}, %{id: "read-retry"})],
+              :tool_use
+            )
 
-      %{role: :tool, tool_call_id: "read-retry", content: content} ->
-        text = for %{type: :text, text: text} <- content, into: "", do: text
-        [_, revision] = Regex.run(~r/\[expected_revision: ([^\]\s]+)\]/, text)
+          %{role: :tool, tool_call_id: "read-retry", content: content} ->
+            text = for %{type: :text, text: text} <- content, into: "", do: text
+            [_, revision] = Regex.run(~r/\[expected_revision: ([^\]\s]+)\]/, text)
 
-        args = %{
-          "path" => @path,
-          "expected_revision" => revision,
-          "edits" => [%{"old_text" => @old, "new_text" => @new}]
-        }
+            args = %{
+              "path" => @path,
+              "expected_revision" => revision,
+              "edits" => [%{"old_text" => @old, "new_text" => @new}]
+            }
 
-        stream(model, [StreamChunk.tool_call("edit_file", args, %{id: "edit-retry"})], :tool_use)
+            stream(
+              model,
+              [StreamChunk.tool_call("edit_file", args, %{id: "edit-retry"})],
+              :tool_use
+            )
 
-      %{role: :tool, tool_call_id: "edit-retry"} ->
-        stream(model, [StreamChunk.text("Usage limits are no longer retried.")], :stop)
+          %{role: :tool, tool_call_id: "edit-retry"} ->
+            stream(model, [StreamChunk.text("Usage limits are no longer retried.")], :stop)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

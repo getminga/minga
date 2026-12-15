@@ -914,9 +914,15 @@ defmodule Minga.Test.Storyboard.Session do
 
   # The session owns and cancels the pending transport when the fixture stops.
   @spec hold_task_response(LLMDB.Model.t(), [ReqLLM.Message.t()], keyword()) :: {:error, term()}
-  defp hold_task_response(_model, _messages, _opts) do
-    receive do
-      :fixture_closed -> {:error, :fixture_closed}
+  defp hold_task_response(_model, messages, opts) do
+    case Minga.Test.SessionCase.admit_mock_request!(messages, opts) do
+      :ok ->
+        receive do
+          :fixture_closed -> {:error, :fixture_closed}
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
