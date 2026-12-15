@@ -67,7 +67,7 @@ defmodule Minga.Parser.Protocol do
   @symbol_interface 3
   @symbol_test 4
 
-  # ── Encoding: incremental content sync (BEAM → Zig) ──
+  # ── Encoding: incremental content sync (BEAM → Parser) ──
 
   @typedoc "A single edit delta for incremental content sync."
   @type edit_delta :: %{
@@ -106,7 +106,7 @@ defmodule Minga.Parser.Protocol do
     <<header::binary, edit_data::binary>>
   end
 
-  # ── Encoding: highlight commands (BEAM → Zig) ──
+  # ── Encoding: highlight commands (BEAM → Parser) ──
 
   @doc "Encodes a set_language command with buffer_id."
   @spec encode_set_language(non_neg_integer(), String.t()) :: binary()
@@ -316,7 +316,7 @@ defmodule Minga.Parser.Protocol do
     <<@op_close_buffer, buffer_id::32>>
   end
 
-  # ── Decoding: parser events (Zig → BEAM) ──
+  # ── Decoding: parser events (Parser → BEAM) ──
 
   @doc """
   Decodes a parser event from a binary payload.

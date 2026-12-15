@@ -128,14 +128,14 @@ defmodule Minga.Parser.ParseSync do
   Any other work, and a parse that belongs to no current registration because the buffer was closed or registered again since it was written, holds nothing: the parser is only restarted.
   """
   @spec hold(t(), InFlight.owner()) :: hold_result()
-  def hold(work, {:parse, buffer_pid, generation, _version, _sequence}) do
-    case BufferRegistry.fetch(work.buffers, buffer_pid) do
-      {:ok, %BufferRegistration{generation: ^generation} = registration} ->
-        held = BufferRegistration.turn_syntax_off(registration)
-        work = work |> put_registration(buffer_pid, held) |> release_buffer(buffer_pid)
-        {:held, buffer_pid, held, work}
-
-      _gone_or_replaced ->
+  def hold(work, {:parse, buffer_pid, generation, version, _sequence}) do
+    with {:ok, %BufferRegistration{generation: ^generation} = registration} <-
+           BufferRegistry.fetch(work.buffers, buffer_pid),
+         {:ok, held} <- BufferRegistration.turn_syntax_off(registration, version) do
+      work = work |> put_registration(buffer_pid, held) |> release_buffer(buffer_pid)
+      {:held, buffer_pid, held, work}
+    else
+      _stale_or_missing ->
         :not_registered
     end
   end

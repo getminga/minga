@@ -93,17 +93,20 @@ defmodule MingaEditor.HighlightSyncTest do
       assert hl != nil
     end
 
-    test "is idempotent: second call reuses same buffer_id" do
+    test "re-registration allocates a fresh monotonic buffer_id" do
       state = base_state()
       {:ok, md_buf} = BufferProcess.start_link(content: "# Hello", filetype: :markdown)
 
       state2 = HighlightSync.setup_for_buffer_pid(state, md_buf)
       id1 = Manager.buffer_id(md_buf, manager())
 
-      _state3 = HighlightSync.setup_for_buffer_pid(state2, md_buf)
+      state3 = HighlightSync.request_buffer_ensure(state2, md_buf)
+      assert Manager.buffer_id(md_buf, manager()) == id1
+
+      _state4 = HighlightSync.setup_for_buffer_pid(state3, md_buf)
       id2 = Manager.buffer_id(md_buf, manager())
 
-      assert id1 == id2
+      assert id2 == id1 + 1
     end
 
     test "assigns different ids for different buffers" do

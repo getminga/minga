@@ -4,7 +4,7 @@ defmodule Minga.Parser.InFlight do
 
   Every write to the parser is one unit: the unit's command frame followed by a barrier frame of its own. The barrier is a `query_language_at` for a buffer ID that is never registered, which the parser always answers, after every earlier command, with a `language_at_response` carrying the barrier's request ID. The parser reads frames in order and handles one command at a time, so a barrier answer proves that every command written before it is finished. The unit at the head of this record is therefore exactly the work the parser is doing, or about to do, and nothing else can be.
 
-  The barrier is a separate frame because the parser drops the rest of a frame after a command it cannot decode. A malformed indent command with no complete request ID cannot answer, but its barrier still does. Commands with no answer of their own (`set_language`, query setup, `close_buffer`) are covered the same way.
+  The barrier is a separate frame because an unrecoverable decode failure (`UnknownOpcode` or truncated header) ends the rest of a frame (while known-length decode failures advance via `next_command`), and a malformed indent command with no complete request ID cannot return the 5-byte unavailable `indent_result`, though a decodable request on a missing or unparsed buffer does and the barrier still settles any stopped or truncated unit. Commands with no answer of their own (`set_language`, query setup, `close_buffer`) are covered the same way.
 
   The record is per parser process: a restart starts a new one, and answers from an old process never reach it.
 

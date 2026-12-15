@@ -231,7 +231,7 @@ defmodule Minga.Parser.RequestHandler do
         ) :: {RequestState.t(), InFlight.t()}
   defp flush_ready(port, requests, in_flight, buffer_pid, registration, budget_ms) do
     ready? = fn
-      %{fence: {sequence, _handle}} -> BufferRegistration.synchronized?(registration, sequence)
+      %{fence: {sequence, _handle}} -> BufferRegistration.settled_through?(registration, sequence)
       %{fence: nil} -> false
     end
 
@@ -240,8 +240,35 @@ defmodule Minga.Parser.RequestHandler do
     Enum.reduce(
       ready,
       {requests, in_flight},
-      &emit_request(port, registration, budget_ms, &1, &2)
+      &emit_or_reject_request(port, registration, budget_ms, &1, &2)
     )
+  end
+
+  @spec emit_or_reject_request(
+          port() | nil,
+          BufferRegistration.t(),
+          Budgets.milliseconds(),
+          {reference(), RequestState.deferred_request()},
+          {RequestState.t(), InFlight.t()}
+        ) :: {RequestState.t(), InFlight.t()}
+  defp emit_or_reject_request(
+         port,
+         registration,
+         budget_ms,
+         {token, %{fence: {sequence, _handle}} = request},
+         {requests, in_flight}
+       ) do
+    if BufferRegistration.synchronized?(registration, sequence) do
+      emit_request(port, registration, budget_ms, {token, request}, {requests, in_flight})
+    else
+      GenServer.reply(request.from, nil)
+      {requests, in_flight}
+    end
+  end
+
+  defp emit_or_reject_request(_port, _registration, _budget_ms, {_token, request}, pending) do
+    GenServer.reply(request.from, nil)
+    pending
   end
 
   @spec emit_request(

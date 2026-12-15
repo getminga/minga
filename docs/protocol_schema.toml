@@ -779,8 +779,7 @@ name = "highlight_line_spans"
 value = 0x41
 direction = "parser_to_beam"
 
-# A parse or request stopped by its time budget (#4476). It replaces parse_complete or the request's answer, and no
-# other result of that work is sent.
+# A parse or request stopped by its time budget (#4476). Replaces parse_complete or a request's answer; a parse stopped in the fold query has already sent its highlights, conceals, and injections, whereas an earlier parse stop or a stopped request sends nothing else.
 [[opcodes]]
 category = "parser_responses"
 name = "budget_exceeded"

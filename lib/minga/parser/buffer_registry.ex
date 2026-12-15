@@ -7,7 +7,7 @@ defmodule Minga.Parser.BufferRegistry do
   alias Minga.Parser.BufferRegistration
 
   @type meta :: BufferRegistration.t()
-  @type register_status :: :new | :existing | {:replaced, pos_integer()}
+  @type register_status :: :new | {:replaced, pos_integer()}
   @type t :: %__MODULE__{
           entries: %{pid() => meta()},
           pids: %{pos_integer() => pid()},
@@ -29,29 +29,14 @@ defmodule Minga.Parser.BufferRegistry do
   def new, do: %__MODULE__{}
 
   @doc """
-  Registers a buffer, preserving identity only while its inert configuration is unchanged.
+  Registers a buffer, always allocating a fresh parser ID and registration generation on re-registration.
 
-  `label` names the buffer in user-visible messages. It is not part of the identity: a new label on an unchanged configuration only renames the existing registration. A registration is a file event, so it always has syntax on: an existing registration with syntax off has it turned back on (`BufferRegistration.turn_syntax_on/1`).
+  `label` names the buffer in user-visible messages; when `nil`, re-registration keeps the previous label. Every registration starts syntax on with a fresh full parse so stale completions and in-flight requests from the previous registration are fenced out.
   """
   @spec register(t(), pid(), BufferConfig.t(), integer(), String.t() | nil) ::
           {pos_integer(), register_status(), t()}
   def register(%__MODULE__{} = registry, buffer_pid, %BufferConfig{} = config, now, label \\ nil) do
     case Map.fetch(registry.entries, buffer_pid) do
-      {:ok, %BufferRegistration{config: ^config} = existing} ->
-        updated = %{
-          registry
-          | entries: %{
-              registry.entries
-              | buffer_pid =>
-                  existing
-                  |> BufferRegistration.relabel(label)
-                  |> BufferRegistration.turn_syntax_on()
-            },
-            last_active_at: Map.put(registry.last_active_at, buffer_pid, now)
-        }
-
-        {existing.id, :existing, updated}
-
       {:ok, %BufferRegistration{id: old_id}} ->
         replace_registration(registry, buffer_pid, config, old_id, now, label)
 

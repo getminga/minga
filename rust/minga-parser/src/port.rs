@@ -13,7 +13,7 @@ use minga_parser_core::{
     decode_command_ref_at, encode_budget_exceeded_fixed, encode_event_into,
     encode_indent_result_fixed, encode_indent_unavailable_fixed, encode_match_item_result_fixed,
     encode_packet_into, encode_parse_complete_fixed, encode_request_reparse_fixed,
-    encode_textobject_result_fixed, encode_textobject_target_result_fixed,
+    encode_textobject_result_fixed, encode_textobject_target_result_fixed, next_command,
 };
 use minga_treesitter_sys::Tree;
 
@@ -264,7 +264,12 @@ impl ParserRuntime {
                     if let [OP_REQUEST_INDENT, _, _, _, _, a, b, c, d, ..] = packet[offset..] {
                         send_indent_unavailable(sink, u32::from_be_bytes([a, b, c, d]));
                     }
-                    break;
+                    match next_command(packet, offset) {
+                        Ok(span) if span.end > offset => {
+                            offset = span.end;
+                        }
+                        _ => break,
+                    }
                 }
             }
         }
@@ -276,6 +281,9 @@ impl ParserRuntime {
                 let Ok(name) = std::str::from_utf8(sl.name) else {
                     return;
                 };
+                if !self.hl.has_language(name) {
+                    return;
+                }
                 let bs = self.buffers.entry(sl.buffer_id).or_default();
                 let _ = bs.set_language(&mut self.hl, name);
             }
@@ -288,28 +296,34 @@ impl ParserRuntime {
             }
             ParserCommandRef::EditBuffer(eb) => self.handle_edit_buffer(eb, sink),
             ParserCommandRef::SetHighlightQuery(shq) => {
-                self.handle_set_query(shq.buffer_id, shq.query, |hl, src| {
+                self.handle_set_query(shq.buffer_id, shq.query, sink, |hl, src| {
                     hl.set_highlight_query(src)
                 });
             }
             ParserCommandRef::SetInjectionQuery(siq) => {
-                self.handle_set_query(siq.buffer_id, siq.query, |hl, src| {
+                self.handle_set_query(siq.buffer_id, siq.query, sink, |hl, src| {
                     hl.set_injection_query(src)
                 });
             }
             ParserCommandRef::SetFoldQuery(sfq) => {
-                self.handle_set_query(sfq.buffer_id, sfq.query, |hl, src| hl.set_fold_query(src));
+                self.handle_set_query(sfq.buffer_id, sfq.query, sink, |hl, src| {
+                    hl.set_fold_query(src)
+                });
             }
             ParserCommandRef::SetIndentQuery(siq) => {
-                self.handle_set_query(siq.buffer_id, siq.query, |hl, src| hl.set_indent_query(src));
+                self.handle_set_query(siq.buffer_id, siq.query, sink, |hl, src| {
+                    hl.set_indent_query(src)
+                });
             }
             ParserCommandRef::SetTextobjectQuery(stq) => {
-                self.handle_set_query(stq.buffer_id, stq.query, |hl, src| {
+                self.handle_set_query(stq.buffer_id, stq.query, sink, |hl, src| {
                     hl.set_textobject_query(src)
                 });
             }
             ParserCommandRef::SetTagsQuery(stq) => {
-                self.handle_set_query(stq.buffer_id, stq.query, |hl, src| hl.set_tags_query(src));
+                self.handle_set_query(stq.buffer_id, stq.query, sink, |hl, src| {
+                    hl.set_tags_query(src)
+                });
             }
             ParserCommandRef::RequestIndent(req) => self.handle_request_indent(*req, sink),
             ParserCommandRef::RequestTextobject(req) => {
@@ -535,21 +549,42 @@ impl ParserRuntime {
         }
     }
 
-    fn handle_set_query<F>(&mut self, buffer_id: u32, query_bytes: &[u8], setter: F)
-    where
+    fn handle_set_query<F, S: PortSink>(
+        &mut self,
+        buffer_id: u32,
+        query_bytes: &[u8],
+        sink: &mut S,
+        setter: F,
+    ) where
         F: FnOnce(&mut Highlighter, &str) -> Result<(), HighlightError>,
     {
         let Ok(source) = std::str::from_utf8(query_bytes) else {
+            self.emit_log(
+                sink,
+                LogLevel::Warn,
+                format!("set_query: invalid UTF-8 query for buffer {buffer_id}"),
+            );
             return;
         };
         if let Some(bs) = self.buffers.get_mut(&buffer_id) {
             if !activate_buffer(&mut self.hl, bs) {
                 return;
             }
-            let _ = setter(&mut self.hl, source);
+            let res = setter(&mut self.hl, source);
             save_tree_to_buffer(&mut self.hl, bs);
-        } else {
-            let _ = setter(&mut self.hl, source);
+            if let Err(err) = res {
+                self.emit_log(
+                    sink,
+                    LogLevel::Warn,
+                    format!("set_query: query compilation failed for buffer {buffer_id}: {err:?}"),
+                );
+            }
+        } else if let Err(err) = setter(&mut self.hl, source) {
+            self.emit_log(
+                sink,
+                LogLevel::Warn,
+                format!("set_query: query compilation failed for buffer {buffer_id}: {err:?}"),
+            );
         }
     }
 
@@ -558,6 +593,9 @@ impl ParserRuntime {
 
         if !activate_buffer(&mut self.hl, bs) {
             bs.discard_trees();
+            if bs.language_name.is_none() {
+                self.buffers.remove(&pb.buffer_id);
+            }
             self.emit_log(
                 sink,
                 LogLevel::Err,
@@ -1473,6 +1511,212 @@ mod tests {
             ]
         );
         assert_eq!(rt.buffers[&4242].source, b"#x = 1\n");
+    }
+
+    #[test]
+    fn port_edit_on_unknown_buffer_requests_reparse_without_leaking_slot() {
+        let mut rt = ParserRuntime::new();
+        let frames = run_cmds(
+            &mut rt,
+            &[ParserCommand::EditBuffer(EditBuffer {
+                buffer_id: 4242,
+                version: 1,
+                edits: vec![EditDelta {
+                    start_byte: 0,
+                    old_end_byte: 0,
+                    new_end_byte: 1,
+                    start_row: 0,
+                    start_col: 0,
+                    old_end_row: 0,
+                    old_end_col: 0,
+                    new_end_row: 0,
+                    new_end_col: 1,
+                    text: b"x".to_vec(),
+                }],
+            })],
+        );
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        let msg = std::str::from_utf8(&frames[0][4..]).unwrap();
+        assert!(
+            msg.contains("no usable base or stale deltas for buffer 4242"),
+            "got {msg}"
+        );
+        assert_eq!(frames[1][0], minga_parser_core::OP_REQUEST_REPARSE);
+        assert!(!rt.buffers.contains_key(&4242));
+    }
+
+    #[test]
+    fn port_parse_without_language_emits_no_highlight_or_parse_complete() {
+        let mut rt = ParserRuntime::new();
+        let frames = run_cmds(
+            &mut rt,
+            &[ParserCommand::ParseBuffer(ParseBuffer {
+                buffer_id: 99,
+                version: 1,
+                source: b"defmodule A do\nend\n".to_vec(),
+            })],
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_HIGHLIGHT_LINE_SPANS)
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f[0] == minga_parser_core::OP_PARSE_COMPLETE)
+        );
+        assert!(!rt.buffers.contains_key(&99));
+    }
+
+    #[test]
+    fn port_unknown_language_does_not_leak_empty_buffer_slot() {
+        let mut rt = ParserRuntime::new();
+        let frames = run_cmds(
+            &mut rt,
+            &[ParserCommand::SetLanguage(SetLanguage {
+                buffer_id: 77,
+                name: b"klingon".to_vec(),
+            })],
+        );
+        assert!(frames.is_empty());
+        assert!(!rt.buffers.contains_key(&77));
+    }
+
+    #[test]
+    fn port_request_indent_returns_unavailable_for_missing_tree_or_truncated_with_id() {
+        let mut rt = ParserRuntime::new();
+        // Missing buffer -> 5-byte unavailable indent_result.
+        let missing = run_cmds(
+            &mut rt,
+            &[ParserCommand::RequestIndent(RequestIndent {
+                buffer_id: 500,
+                request_id: 11,
+                line: 0,
+            })],
+        );
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0], encode_indent_unavailable_fixed(11).to_vec());
+
+        // Language set but not parsed yet (no tree) -> 5-byte unavailable indent_result.
+        let unparsed = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::RequestIndent(RequestIndent {
+                    buffer_id: 1,
+                    request_id: 12,
+                    line: 0,
+                }),
+            ],
+        );
+        assert_eq!(unparsed.len(), 1);
+        assert_eq!(unparsed[0], encode_indent_unavailable_fixed(12).to_vec());
+
+        // Truncated request_indent carrying its full 4-byte request_id -> 5-byte unavailable indent_result.
+        let mut sink = RecordingSink::default();
+        let truncated_with_id = [
+            OP_REQUEST_INDENT,
+            0,
+            0,
+            0,
+            1, // buffer_id
+            0x00,
+            0x00,
+            0x00,
+            0x2A, // request_id = 42
+            0x00, // truncated line byte
+        ];
+        rt.run_packet(&truncated_with_id, &mut sink);
+        assert_eq!(sink.frames.len(), 2);
+        assert_eq!(sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        assert_eq!(sink.frames[1], encode_indent_unavailable_fixed(42).to_vec());
+
+        // Truncated request_indent with incomplete request_id -> no indent_result invented.
+        let mut short_sink = RecordingSink::default();
+        let truncated_short_id = [OP_REQUEST_INDENT, 0, 0, 0, 1, 0x00, 0x2A];
+        rt.run_packet(&truncated_short_id, &mut short_sink);
+        assert_eq!(short_sink.frames.len(), 1);
+        assert_eq!(short_sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+    }
+
+    #[test]
+    fn port_mid_batch_bad_enum_skips_command_and_processes_trailing_barrier() {
+        let mut rt = ParserRuntime::new();
+        let mut sink = RecordingSink::default();
+        let mut packet = Vec::new();
+        // Invalid RequestStructuralNav (action = 9, fixed 18 bytes).
+        packet.push(minga_parser_core::OP_REQUEST_STRUCTURAL_NAV);
+        packet.extend_from_slice(&1u32.to_be_bytes());
+        packet.extend_from_slice(&8u32.to_be_bytes());
+        packet.extend_from_slice(&0u32.to_be_bytes());
+        packet.extend_from_slice(&0u32.to_be_bytes());
+        packet.push(9u8);
+        // Trailing barrier QueryLanguageAt(BARRIER_BUFFER_ID, req = 99, offset = 0).
+        packet.push(minga_parser_core::OP_QUERY_LANGUAGE_AT);
+        packet.extend_from_slice(&BARRIER_BUFFER_ID.to_be_bytes());
+        packet.extend_from_slice(&99u32.to_be_bytes());
+        packet.extend_from_slice(&0u32.to_be_bytes());
+
+        rt.run_packet(&packet, &mut sink);
+        assert_eq!(sink.frames.len(), 2);
+        assert_eq!(sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+        assert_eq!(
+            sink.frames[1][0],
+            minga_parser_core::OP_LANGUAGE_AT_RESPONSE
+        );
+        assert_eq!(&sink.frames[1][1..5], &99u32.to_be_bytes());
+    }
+
+    #[test]
+    fn port_set_tags_query_replaces_cached_tags_query() {
+        let mut rt = ParserRuntime::new();
+        let src = b"defmodule Demo do\n  def run, do: :ok\nend\n";
+        let _ = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: b"elixir".to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source: src.to_vec(),
+                }),
+            ],
+        );
+
+        let _ = activate_buffer(&mut rt.hl, rt.buffers.get_mut(&1).unwrap());
+        rt.hl.ensure_tags_query();
+        assert!(
+            rt.hl
+                .set_tags_query("(call target: (identifier) @name) @definition.function")
+                .is_ok()
+        );
+        let first_syms = rt.hl.collect_symbols(src);
+        assert!(
+            first_syms
+                .iter()
+                .any(|s| s.name == b"defmodule" || s.name == b"def"),
+            "expected call symbol before replacement, got {first_syms:?}"
+        );
+
+        assert!(
+            rt.hl
+                .set_tags_query("(alias) @name @definition.module")
+                .is_ok()
+        );
+        let second_syms = rt.hl.collect_symbols(src);
+        assert_eq!(second_syms.len(), 1);
+        assert_eq!(second_syms[0].name, b"Demo");
+        save_tree_to_buffer(&mut rt.hl, rt.buffers.get_mut(&1).unwrap());
     }
 
     #[test]

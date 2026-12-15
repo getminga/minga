@@ -59,4 +59,39 @@ defmodule Minga.Parser.BufferLifecycleTest do
     refute_receive {^deferred_tag, _reply}
     refute_receive {^in_flight_tag, _reply}
   end
+
+  test "same-config re-registration allocates a fresh identity, closes old slot, and fails pending requests" do
+    buffer = start_supervised!({Minga.Buffer, content: "value", filetype: :elixir})
+    config = %BufferConfig{language: "elixir"}
+    {first_id, work} = BufferLifecycle.register(%ParseSync{}, nil, buffer, config, "lib/a.ex")
+    {:ok, first_reg} = BufferRegistry.fetch(work.buffers, buffer)
+
+    deferred_tag = make_ref()
+
+    requests =
+      RequestState.defer(work.requests, make_ref(), %{
+        from: {self(), deferred_tag},
+        buffer: buffer,
+        command_builder: fn _buffer_id, _request_id -> <<>> end,
+        fence: nil
+      })
+
+    port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, {:packet, 4}])
+    work = ParseSync.put_requests(work, requests)
+
+    {second_id, work} = BufferLifecycle.register(work, port, buffer, config, "lib/a.ex")
+    {:ok, second_reg} = BufferRegistry.fetch(work.buffers, buffer)
+
+    assert second_id != first_id
+    assert second_reg.generation != first_reg.generation
+    assert BufferRegistry.resolve(work.buffers, first_id) == nil
+    assert BufferRegistry.resolve(work.buffers, second_id) == buffer
+    assert_receive {^deferred_tag, nil}
+
+    close_frame = Minga.Parser.Protocol.encode_close_buffer(first_id)
+    assert_receive {^port, {:data, ^close_frame}}
+    assert_receive {^port, {:data, _barrier}}
+
+    Port.close(port)
+  end
 end

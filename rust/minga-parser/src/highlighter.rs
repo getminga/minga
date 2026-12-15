@@ -808,7 +808,7 @@ impl Highlighter {
         Ok(())
     }
 
-    /// Compiles and caches a custom tags query for the active language.
+    /// Compiles and replaces the custom tags query for the active language.
     pub fn set_tags_query(&mut self, source: &str) -> Result<(), HighlightError> {
         let lang = self
             .current_language
@@ -819,11 +819,6 @@ impl Highlighter {
             .as_ref()
             .ok_or(HighlightError::NoLanguageSet)?;
 
-        if let Some(cached) = self.tags_query_cache.get(name) {
-            self.tags_query = Some(cached.clone());
-            return Ok(());
-        }
-
         let compiled = Query::new(lang, source).map_err(|_| HighlightError::QueryCompileFailed)?;
         let predicates = Rc::new(PredicateTable::from_query(&compiled));
         let entry = CachedTagsQuery {
@@ -832,6 +827,7 @@ impl Highlighter {
         };
         self.tags_query_cache.insert(name.clone(), entry.clone());
         self.tags_query = Some(entry);
+        self.tags_attempted = true;
         Ok(())
     }
 
@@ -1613,6 +1609,7 @@ impl Highlighter {
 
     /// Computes the indent delta for `line` (0-indexed), if the active tree and query can answer.
     pub fn compute_indent(&mut self, line: u32) -> Option<i32> {
+        let _ = self.tree.as_ref()?;
         self.ensure_indent_query();
         let iq = self.indent_query.as_ref()?;
         let tree = self.tree.as_ref()?;
