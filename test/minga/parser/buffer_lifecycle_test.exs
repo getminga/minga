@@ -22,17 +22,20 @@ defmodule Minga.Parser.BufferLifecycleTest do
       from: {self(), deferred_tag},
       buffer: buffer,
       command_builder: fn _buffer_id, _request_id -> <<>> end,
-      required_sequence: nil
+      fence: nil
     }
 
     requests = RequestState.defer(RequestState.new(), deferred_token, deferred)
     in_flight_tag = make_ref()
 
+    handle = Minga.Buffer.RenderRevision.new()
+
     {_request_id, requests} =
       RequestState.emit(requests, %{
         from: {self(), in_flight_tag},
         buffer: buffer,
-        token: make_ref()
+        token: make_ref(),
+        revision_handle: handle
       })
 
     work = %ParseSync{} |> ParseSync.put_buffers(buffers) |> ParseSync.put_requests(requests)
@@ -47,12 +50,12 @@ defmodule Minga.Parser.BufferLifecycleTest do
       token: deferred_token,
       version: 1,
       sequence: 1,
-      changes: :unchanged
+      changes: :unchanged,
+      revision_handle: handle
     }
 
     assert ParseSync.handle_snapshot(work, nil, late_snapshot) == work
-    assert {:noreply, requests} = RequestHandler.reply(work.requests, 1, :late)
-    assert requests == work.requests
+    assert RequestHandler.fail_request(work.requests, 1) == work.requests
     refute_receive {^deferred_tag, _reply}
     refute_receive {^in_flight_tag, _reply}
   end

@@ -5,11 +5,13 @@ defmodule Minga.Parser.ParseSyncTest do
   @moduletag timeout: 60_000
 
   alias Minga.Buffer.EditDelta
+  alias Minga.Buffer.RenderRevision
   alias Minga.Buffer.SyncSnapshot
   alias Minga.Parser.Budgets
   alias Minga.Parser.BufferConfig
   alias Minga.Parser.BufferRegistration
   alias Minga.Parser.BufferRegistry
+  alias Minga.Parser.EventRouter
   alias Minga.Parser.InFlight
   alias Minga.Parser.ParseScheduler
   alias Minga.Parser.PortLifecycle
@@ -17,6 +19,7 @@ defmodule Minga.Parser.ParseSyncTest do
   alias Minga.Parser.Protocol
   alias Minga.Parser.RequestHandler
   alias Minga.Parser.RequestState
+  alias Minga.Parser.SnippetState
 
   test "a completion flushes fenced requests before repumping a dirty registration" do
     port = open_port()
@@ -70,6 +73,104 @@ defmodule Minga.Parser.ParseSyncTest do
              BufferRegistry.fetch(work.buffers, buffer)
 
     assert ParseSync.complete_parse(work, port, buffer, 1) == :stale
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "a tree that skips a waiting request's sequence never receives that request" do
+    port = open_port()
+    buffer = self()
+    {_id, work} = register_buffer(buffer)
+    tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), tag, 1)
+
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.pump(port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token}
+
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token) | sequence: 2})
+    {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 1)
+
+    assert_received {^tag, nil}
+    assert {:ok, work} = ParseSync.complete_unit(work, port, 1)
+    refute InFlight.busy?(work.in_flight)
+    Port.close(port)
+  end
+
+  test "a same-version restore rejects the old reply and uses a new parse attempt" do
+    port = open_port()
+    buffer = self()
+    {id, work} = register_buffer(buffer)
+    old_tag = make_ref()
+    handle = RenderRevision.new()
+    :ok = RenderRevision.publish(handle, 1)
+    requests = fenced_request(work.requests, buffer, make_ref(), old_tag, 1, handle)
+
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.pump(port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token}
+
+    work = ParseSync.handle_snapshot(work, port, full_snapshot(buffer, token))
+    {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 1)
+    {:ok, work} = ParseSync.complete_unit(work, port, 1)
+
+    :ok = RenderRevision.publish(handle, 2)
+    work = ParseSync.mark_dirty(work, port, buffer, 2)
+    assert_receive {:request_sync_snapshot, 1, ^buffer, restore_token}
+
+    restored = %{
+      full_snapshot(buffer, restore_token)
+      | sequence: 2,
+        changes: {:full, "restored text"}
+    }
+
+    new_tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), new_tag, 2, handle)
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.handle_snapshot(port, restored)
+
+    snippets = SnippetState.new()
+
+    {work, ^snippets} =
+      EventRouter.route({:ok, {:indent_result, 1, 0, 4}}, port, work, snippets, %{})
+
+    assert_received {^old_tag, nil}
+
+    {:ok, work} = ParseSync.complete_unit(work, port, 2)
+
+    assert ParseSync.complete_parse(work, port, buffer, 1) == :stale
+    assert {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 2)
+    {:ok, work} = ParseSync.complete_unit(work, port, 3)
+
+    new_request =
+      Protocol.encode_set_budget(work.budgets.request_ms) <>
+        Protocol.encode_request_indent(id, 2, 0)
+
+    assert_receive {^port, {:data, ^new_request}}
+
+    {work, ^snippets} =
+      EventRouter.route({:ok, {:indent_result, 2, 0, -1}}, port, work, snippets, %{})
+
+    assert_received {^new_tag, -1}
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "a retired buffer revision cannot confirm an otherwise exact result" do
+    port = open_port()
+    buffer = self()
+    {_id, work} = register_parsed_buffer(buffer)
+    handle = RenderRevision.new()
+    tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), tag, 0, handle)
+
+    {requests, in_flight} =
+      RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
+
+    work = work |> ParseSync.put_requests(requests) |> ParseSync.put_in_flight(in_flight)
+    true = :ets.delete(handle)
+
+    {work, _snippets} =
+      EventRouter.route({:ok, {:indent_result, 1, 0, 4}}, port, work, SnippetState.new(), %{})
+
+    assert_received {^tag, nil}
     ParseSync.port_lost(work)
     Port.close(port)
   end
@@ -158,7 +259,8 @@ defmodule Minga.Parser.ParseSyncTest do
       token: request_token,
       version: 1,
       sequence: 0,
-      changes: :unchanged
+      changes: :unchanged,
+      revision_handle: RenderRevision.new()
     }
 
     work =
@@ -215,16 +317,14 @@ defmodule Minga.Parser.ParseSyncTest do
     tag = make_ref()
     requests = fenced_request(requests, buffer, make_ref(), tag)
 
-    {requests, in_flight} =
+    {_requests, in_flight} =
       RequestHandler.flush_buffer(port, requests, in_flight, work.buffers, buffer, 0)
 
     expected = Protocol.encode_request_indent(id, 1, 0)
     assert_receive {^port, {:data, ^expected}}
-    assert {_barrier, {:request, ^buffer, _generation, 0}} = InFlight.head(in_flight)
+    assert {_barrier, {:request, 1, {^buffer, ^id}, 0, _tree}} = InFlight.head(in_flight)
     PortLifecycle.reset_units(in_flight)
 
-    assert {:noreply, _} = RequestHandler.reply(requests, 1, :answer)
-    assert_receive {^tag, :answer}
     Port.close(port)
   end
 
@@ -268,7 +368,7 @@ defmodule Minga.Parser.ParseSyncTest do
     assert_receive {^port, {:data, _barrier}}
     {:ok, work, _completed} = ParseSync.complete_parse(work, port, buffer, 2)
 
-    requests = fenced_request(work.requests, buffer, make_ref(), make_ref())
+    requests = fenced_request(work.requests, buffer, make_ref(), make_ref(), 2)
 
     {_requests, in_flight} =
       RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 750)
@@ -279,16 +379,16 @@ defmodule Minga.Parser.ParseSyncTest do
     Port.close(port)
   end
 
-  defp fenced_request(requests, buffer, token, tag) do
+  defp fenced_request(requests, buffer, token, tag, sequence \\ 0, handle \\ RenderRevision.new()) do
     requests =
       RequestState.defer(requests, token, %{
         from: {buffer, tag},
         buffer: buffer,
         command_builder: &Protocol.encode_request_indent(&1, &2, 0),
-        required_sequence: nil
+        fence: nil
       })
 
-    {:ok, requests} = RequestState.satisfy_fence(requests, token, buffer, 0)
+    {:ok, requests} = RequestState.satisfy_fence(requests, token, buffer, {sequence, handle})
     requests
   end
 
@@ -332,7 +432,8 @@ defmodule Minga.Parser.ParseSyncTest do
       token: token,
       version: 1,
       sequence: 1,
-      changes: {:full, "content"}
+      changes: {:full, "content"},
+      revision_handle: RenderRevision.new()
     }
   end
 

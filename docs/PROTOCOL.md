@@ -623,7 +623,7 @@ Total size: 13 + source_len bytes.
 5. `fold_ranges`, when the language has a fold query.
 6. `parse_complete`, the last message of the parse.
 
-A parse that produces no highlight (no language, no highlight query, or a failed parse or highlight query) sends `highlight_line_spans` with every line empty and no `highlight_names`. The other messages follow as above, except that fold ranges need a tree: a buffer with no language, or a parse that failed, sends none. A parse that its time budget stopped ends with `budget_exceeded` instead; see that section.
+A usable tree with no highlight query, or a failed highlight query, still completes: the parser sends `highlight_line_spans` with every line empty and no `highlight_names`. If the grammar is unavailable or parsing produces no usable tree, the parser sends neither highlights nor `parse_complete`. When the barrier answers without a completion, the Manager retries from a full snapshot. Two abandoned parses in a row turn syntax off for that registration. A parse stopped by its time budget ends with `budget_exceeded` instead.
 
 **Staleness.** `Minga.Parser.Manager` drops a `highlight_line_spans`, `conceal_spans` or `fold_ranges` for a version that is neither in flight nor the last one completed. `highlight_names` and `injection_ranges` carry no version, so the Manager gives them the version of the parse in flight, or of the last one completed. Every other event of a buffer's parse goes to the buffer process, which accepts it only for its current registration generation, a parse version no older than the last one it accepted, and a buffer change sequence no older than the one its records were parsed from. See [Following edits before the result arrives](ARCHITECTURE.md#highlighting-and-edits).
 
@@ -1048,7 +1048,7 @@ Total size: 5 bytes.
 
 ### `0x3F` parse_complete
 
-The last message of every parse that sent `highlight_line_spans`, from `parse_buffer` and from `edit_buffer`, including a parse that failed and sent every line empty.
+The last message of a successful `parse_buffer` or `edit_buffer`. A usable tree can complete even when it had no highlights. A missing or unusable tree never completes.
 
 ```
 opcode:     u8  = 0x3F
@@ -1058,7 +1058,7 @@ version:    u32          version from the parse request
 
 Total size: 9 bytes.
 
-**Behavior:** A parse sends `highlight_names` and `highlight_line_spans` first, so highlights reach the screen as early as possible. Its conceal spans and injection ranges follow; the fold query runs only after they are written, and its fold ranges follow them. `parse_complete` comes last. Text object targets and document symbols are not part of a parse: the BEAM asks for them with `request_textobject_target` and `request_document_symbols`. The BEAM admits the buffer's next parse only after `parse_complete`, and the buffer process records the parse as complete, so it knows no more results of that version are on their way. Before this message existed, the highlights ended a parse and the fold ranges that followed could miss the frame the highlights scheduled ([#4314](https://github.com/getminga/minga/issues/4314)). A parse stopped by its time budget ends with `budget_exceeded` instead of `parse_complete`.
+**Behavior:** Highlight output precedes folds and completion. The buffer process publishes the completed parse once all its results have arrived. The Manager may use that tree as the base of the next incremental parse. If the unit ends at its barrier without a completion or a budget stop, the Manager abandons it and requires a full snapshot instead. A parse stopped by its time budget ends with `budget_exceeded`. Text object targets and document symbols are separate requests, not part of a parse.
 
 ### `0x45` budget_exceeded
 
@@ -1358,7 +1358,7 @@ Total size: 11 + (40 + text_len) per edit.
 
 **Behavior:** The parser applies each edit to its stored copy of the buffer's text, calls `ts_tree_edit()` on the buffer's tree and on each of its injected-language trees, then reparses the outer tree incrementally. Then it runs the full highlight query, and the injection query, on the new tree, exactly as `parse_buffer` does, and sends the same messages in the same order, ending with `parse_complete`. No highlight result of an earlier parse is reused: an edit costs an incremental reparse of the outer tree plus a full query, never a query of the changed lines alone. An injected region that no edit touched keeps its tree when the tree has no syntax error. Every other injected region is parsed from nothing, never from its old tree. See [Highlighting and edits](ARCHITECTURE.md#highlighting-and-edits).
 
-**When an edit cannot be applied.** The parser checks each delta against its stored text. A delta whose byte range does not fit that text is stale: the BEAM's view of the buffer and the parser's differ. For a stale delta, or an edit that fails partway, the parser drops the buffer's text, tree, injected trees and injection ranges, and sends `request_reparse` (`0x3B`) and nothing else: no highlight and no `parse_complete`. The Manager answers with the buffer's setup commands and a `parse_buffer` of a full snapshot. An `edit_buffer` that the parser cannot decode changes nothing and sends nothing. The Manager sees the unit's barrier answered with the parse still open, abandons that parse and sends a `parse_buffer` of a full snapshot; two abandoned parses in a row turn the buffer's syntax off until it is registered again (see [When the parser fails](ARCHITECTURE.md#when-the-parser-fails)). An incremental reparse that fails for another reason falls back to a parse from nothing of the patched text, which drops the injected trees. A reparse that its time budget stopped is not tried again from nothing; the parser sends `budget_exceeded`.
+**When an edit cannot be applied.** The parser needs a usable tree before applying any delta. If the base is missing or a delta does not fit the stored text, the parser discards the base and sends `request_reparse` (`0x3B`), with no highlights or `parse_complete`. The Manager sends the buffer's setup commands and a full `parse_buffer` snapshot. An undecodable edit sends no parse result; its barrier lets the Manager abandon the parse and request the same full recovery. When a valid base can be patched but incremental parsing fails, the parser tries parsing the patched text from scratch. If it still has no usable tree, it does not complete. A budget stop sends `budget_exceeded` instead of retrying.
 
 **Fallback:** `parse_buffer` (opcode `0x21`) remains available for the first parse of a buffer, a language change, and recovery.
 

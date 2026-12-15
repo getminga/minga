@@ -374,6 +374,12 @@ defmodule Minga.Parser.Protocol do
     {:ok, {:indent_result, request_id, line, indent_level}}
   end
 
+  def decode_event(<<@op_indent_result, request_id::32>>) do
+    {:ok, {:indent_unavailable, request_id}}
+  end
+
+  def decode_event(<<@op_indent_result, _rest::binary>>), do: {:error, :malformed}
+
   def decode_event(
         <<@op_textobject_result, request_id::32, 1, start_row::32, start_col::32, end_row::32,
           end_col::32>>

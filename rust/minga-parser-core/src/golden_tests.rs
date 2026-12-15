@@ -2,8 +2,9 @@ use crate::codec::{DecodeError, EncodeErrorKind, ErrorKind};
 use crate::decode::{decode_command, decode_command_ref, decode_packet, decode_packet_ref};
 use crate::encode::{
     encode_budget_exceeded_fixed, encode_event, encode_event_into, encode_indent_result_fixed,
-    encode_match_item_result_fixed, encode_parse_complete_fixed, encode_request_reparse_fixed,
-    encode_textobject_result_fixed, encode_textobject_target_result_fixed, encoded_event_len,
+    encode_indent_unavailable_fixed, encode_match_item_result_fixed, encode_parse_complete_fixed,
+    encode_request_reparse_fixed, encode_textobject_result_fixed,
+    encode_textobject_target_result_fixed, encoded_event_len,
 };
 use crate::framing::{
     MAX_PACKET_BYTES, encode_packet, encode_packet_into, next_packet, split_commands, split_packets,
@@ -795,6 +796,29 @@ fn encodes_all_52_parser_to_beam_golden_fixtures() {
     assert_eq!(seen_opcodes.len(), 17);
 }
 
+#[test]
+fn correlated_indent_failure_matches_unavailable_golden_frames() {
+    let root = parse_json(include_str!(
+        "../../../test/fixtures/protocol_golden/parser_indent_unavailable.json"
+    ))
+    .unwrap();
+    let mut state = ParserState::new();
+    for fixture in root.as_array().unwrap() {
+        let request_id = fixture.get("expected").unwrap().req_u32("RequestID");
+        let outcome = state.apply_command(&ParserCommand::RequestIndent(RequestIndent {
+            buffer_id: 1,
+            request_id,
+            line: 0,
+        }));
+        let [Effect::IndentUnavailable(id)] = outcome.effects.as_slice() else {
+            panic!("expected one unavailable indent reply for {request_id}: {outcome:?}");
+        };
+        let payload =
+            base64_decode(fixture.get("payload").and_then(Json::as_str).unwrap()).unwrap();
+        assert_eq!(encode_indent_unavailable_fixed(*id), payload.as_slice());
+    }
+}
+
 // ── Adversarial decoding, framing, and encoding bounds tests ──
 
 #[test]
@@ -1125,6 +1149,7 @@ fn open_edit_close_reopen_fences_generation_and_versions() {
     );
     assert!(!state.is_completion_fresh(7, gen1, 10));
     assert!(state.is_completion_fresh(7, gen1, 11));
+    assert!(!state.is_completion_fresh(7, gen1, 12));
 
     // Closing buffer 7 fences old work as StaleClosed.
     let close = state.apply_command(&ParserCommand::CloseBuffer(CloseBuffer { buffer_id: 7 }));
@@ -1135,7 +1160,11 @@ fn open_edit_close_reopen_fences_generation_and_versions() {
         FenceVerdict::StaleClosed
     );
 
-    // Reopening buffer 7 bumps generation so old generation fence is StaleGeneration even at same version.
+    // Reopening buffer 7 bumps generation so old generation fence is StaleGeneration even at the same attempt ID.
+    state.apply_command(&ParserCommand::SetLanguage(SetLanguage {
+        buffer_id: 7,
+        name: b"elixir".to_vec(),
+    }));
     let reopen = state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
         buffer_id: 7,
         version: 10,
@@ -1155,16 +1184,39 @@ fn open_edit_close_reopen_fences_generation_and_versions() {
 #[test]
 fn stale_edit_bounds_drop_tree_and_emit_request_reparse() {
     let mut state = ParserState::new();
-    state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+    let full = ParserCommand::ParseBuffer(ParseBuffer {
         buffer_id: 1,
         version: 1,
         source: b"abc".to_vec(),
+    });
+    let unavailable = state.apply_command(&full);
+    assert_eq!(unavailable.status, TransitionStatus::LanguageUnavailable);
+    assert!(unavailable.effects.is_empty());
+    assert_eq!(state.capture_fence(1), None);
+
+    state.register_language(b"elixir");
+    state.apply_command(&ParserCommand::SetLanguage(SetLanguage {
+        buffer_id: 1,
+        name: b"elixir".to_vec(),
     }));
+    let no_base = state.apply_command(&ParserCommand::EditBuffer(EditBuffer {
+        buffer_id: 1,
+        version: 2,
+        edits: vec![],
+    }));
+    assert_eq!(no_base.status, TransitionStatus::StaleEdit);
+
+    state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+        buffer_id: 1,
+        version: 3,
+        source: b"abc".to_vec(),
+    }));
+    let fence = state.capture_fence(1).unwrap();
 
     // Out-of-bounds edit [2, 10) on 3-byte source triggers RequestReparse and drops tree.
     let out = state.apply_command(&ParserCommand::EditBuffer(EditBuffer {
         buffer_id: 1,
-        version: 2,
+        version: 4,
         edits: vec![EditDelta {
             start_byte: 2,
             old_end_byte: 10,
@@ -1187,6 +1239,47 @@ fn stale_edit_bounds_drop_tree_and_emit_request_reparse() {
     );
     assert!(!state.buffer(1).unwrap().has_tree);
     assert_eq!(state.buffer(1).unwrap().source_len, 0);
+    assert_eq!(
+        state.check_response_fence(fence),
+        FenceVerdict::UnusableTree
+    );
+    assert_eq!(state.capture_fence(1), None);
+    let request = state.apply_command(&ParserCommand::RequestIndent(RequestIndent {
+        buffer_id: 1,
+        request_id: 17,
+        line: 0,
+    }));
+    assert_eq!(request.effects, [Effect::IndentUnavailable(17)]);
+
+    let edit = |version| {
+        ParserCommand::EditBuffer(EditBuffer {
+            buffer_id: 1,
+            version,
+            edits: vec![],
+        })
+    };
+    assert_eq!(
+        state.apply_command(&edit(5)).status,
+        TransitionStatus::StaleEdit
+    );
+    assert_eq!(
+        state
+            .apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+                buffer_id: 1,
+                version: 6,
+                source: b"restored".to_vec(),
+            }))
+            .status,
+        TransitionStatus::Applied
+    );
+    assert_eq!(
+        state.apply_command(&edit(7)).status,
+        TransitionStatus::Applied
+    );
+    assert_eq!(
+        state.check_response_fence(fence),
+        FenceVerdict::StaleVersion
+    );
 
     // Overflow-safe delta check handles u32::MAX without wrapping.
     assert_eq!(
@@ -1212,16 +1305,18 @@ fn stale_edit_bounds_drop_tree_and_emit_request_reparse() {
 #[test]
 fn budget_exceeded_isolates_offending_buffer_and_keeps_barrier_answering() {
     let mut state = ParserState::new();
-    state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
-        buffer_id: 1,
-        version: 1,
-        source: b"ok".to_vec(),
-    }));
-    state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
-        buffer_id: 2,
-        version: 1,
-        source: b"also ok".to_vec(),
-    }));
+    state.register_language(b"elixir");
+    for buffer_id in [1, 2] {
+        state.apply_command(&ParserCommand::SetLanguage(SetLanguage {
+            buffer_id,
+            name: b"elixir".to_vec(),
+        }));
+        state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+            buffer_id,
+            version: 1,
+            source: b"ok".to_vec(),
+        }));
+    }
 
     // Frame with 5 ms (5000 us) budget: buffer 1 exceeds it, buffer 2 and barrier remain healthy.
     state.begin_frame();

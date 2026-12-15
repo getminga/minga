@@ -6,15 +6,24 @@ defmodule Minga.Parser.RequestState do
   and updates the request aggregate installed by `Minga.Parser.Worker`.
   """
 
+  alias Minga.Buffer.ChangeLog
+  alias Minga.Buffer.RenderRevision
+
   @type command_builder :: (pos_integer(), non_neg_integer() -> binary())
-  @type deferred_request(sequence) :: %{
+  @type fence :: {ChangeLog.sequence(), RenderRevision.t()}
+  @type deferred_request(fence) :: %{
           from: GenServer.from(),
           buffer: pid(),
           command_builder: command_builder(),
-          required_sequence: sequence
+          fence: fence
         }
-  @type deferred_request :: deferred_request(non_neg_integer() | nil)
-  @type in_flight_request :: %{from: GenServer.from(), buffer: pid(), token: reference()}
+  @type deferred_request :: deferred_request(fence() | nil)
+  @type in_flight_request :: %{
+          from: GenServer.from(),
+          buffer: pid(),
+          token: reference(),
+          revision_handle: RenderRevision.t()
+        }
 
   defstruct next_id: 1, deferred: %{}, in_flight: %{}
 
@@ -30,18 +39,18 @@ defmodule Minga.Parser.RequestState do
 
   @doc "Defers a request until its first matching buffer snapshot."
   @spec defer(t(), reference(), deferred_request(nil)) :: t()
-  def defer(%__MODULE__{} = state, token, %{required_sequence: nil} = request)
+  def defer(%__MODULE__{} = state, token, %{fence: nil} = request)
       when is_reference(token) do
     %{state | deferred: Map.put(state.deferred, token, request)}
   end
 
-  @doc "Consumes a matching fence and records the snapshot sequence."
-  @spec satisfy_fence(t(), reference(), pid(), non_neg_integer()) :: {:ok, t()} | :stale
-  def satisfy_fence(%__MODULE__{} = state, token, buffer, sequence)
+  @doc "Consumes a matching fence and records the snapshot sequence and its live read handle."
+  @spec satisfy_fence(t(), reference(), pid(), fence()) :: {:ok, t()} | :stale
+  def satisfy_fence(%__MODULE__{} = state, token, buffer, {sequence, _handle} = fence)
       when is_reference(token) and is_pid(buffer) and is_integer(sequence) and sequence >= 0 do
     case Map.get(state.deferred, token) do
-      %{buffer: ^buffer, required_sequence: nil} = request ->
-        request = %{request | required_sequence: sequence}
+      %{buffer: ^buffer, fence: nil} = request ->
+        request = %{request | fence: fence}
         {:ok, %{state | deferred: Map.put(state.deferred, token, request)}}
 
       _ ->

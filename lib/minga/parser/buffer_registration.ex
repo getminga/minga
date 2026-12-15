@@ -156,7 +156,7 @@ defmodule Minga.Parser.BufferRegistration do
   @doc """
   Ends the parse of `version` that the parser finished without a `parse_complete`, such as an edit it could not decode.
 
-  The registration requires a fresh full parse, which always completes. The `max_abandons/0`-th abandon in a row turns syntax off instead, so a parser that keeps ending parses early cannot loop.
+  The registration requires a fresh full parse. The `max_abandons/0`-th abandon in a row turns syntax off instead, so a parser that keeps ending parses without a usable tree cannot loop.
   """
   @spec abandon_parse(t(), pos_integer()) :: abandon_outcome()
   def abandon_parse(%__MODULE__{phase: {:parsing, version, _target}} = registration, version) do
@@ -200,7 +200,7 @@ defmodule Minga.Parser.BufferRegistration do
   @doc """
   Returns whether the parser is synchronized through the required buffer sequence.
 
-  A registration that still needs its full parse is not synchronized at any sequence. A new registration, one registered again, and one restarted have no tree in the parser until that parse completes, so a request must wait for it. Without this, `synced_sequence` 0 satisfies a request on an unedited buffer, and while another buffer holds parse admission the request reaches the parser before the buffer's tree does and is answered `nil`.
+  This is a progress check, not permission to use the tree for a request: a later sequence ends the wait but cannot answer it. A registration that still needs its full parse is not synchronized at any sequence, including sequence 0.
   """
   @spec synchronized?(t(), ChangeLog.sequence()) :: boolean()
   def synchronized?(
@@ -211,6 +211,22 @@ defmodule Minga.Parser.BufferRegistration do
   end
 
   def synchronized?(%__MODULE__{}, _required_sequence), do: false
+
+  @doc "Checks that an answered request still belongs to the current registration and tree, with no newer change observed."
+  @spec current_tree?(t(), EventCorrelation.t()) :: boolean()
+  def current_tree?(
+        %__MODULE__{
+          force_full?: false,
+          generation: generation,
+          last_completed_version: version,
+          synced_sequence: sequence,
+          latest_dirty_sequence: dirty
+        },
+        %EventCorrelation{generation: generation, version: version, sequence: sequence}
+      ),
+      do: dirty <= sequence
+
+  def current_tree?(%__MODULE__{}, %EventCorrelation{}), do: false
 
   @doc "Returns the correlation to publish for an admitted parser event."
   @spec correlation_for(t(), pos_integer() | :unversioned) :: {:ok, EventCorrelation.t()} | :stale

@@ -801,11 +801,6 @@ defmodule Minga.Parser.Worker do
     {:noreply, %{state | snippets: snippets, work: work}}
   end
 
-  def handle_info({:request_timeout, request_id}, state) do
-    {:noreply, requests} = RequestHandler.reply(state.work.requests, request_id, nil)
-    {:noreply, %{state | work: ParseSync.put_requests(state.work, requests)}}
-  end
-
   def handle_info({:buffer_request_timeout, token}, state) do
     requests = RequestHandler.timeout(state.work.requests, token)
     {:noreply, %{state | work: ParseSync.put_requests(state.work, requests)}}

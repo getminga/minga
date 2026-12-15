@@ -108,6 +108,19 @@ defmodule Minga.Parser.ProtocolGoldenTest do
     end
   end
 
+  test "an unavailable indent decodes only from an exact-length 5-byte result" do
+    for %{"payload" => encoded, "expected" => %{"RequestID" => id}} <-
+          @fixtures_dir
+          |> Path.join("parser_indent_unavailable.json")
+          |> File.read!()
+          |> JSON.decode!() do
+      payload = Base.decode64!(encoded)
+      assert {:ok, {:indent_unavailable, ^id}} = Protocol.decode_event(payload)
+      assert {:error, :malformed} = Protocol.decode_event(binary_part(payload, 0, 4))
+      assert {:error, :malformed} = Protocol.decode_event(payload <> <<0>>)
+    end
+  end
+
   defp assert_event_matches_expected("highlight_names", {:highlight_names, bid, names}, exp) do
     assert bid == exp["BufferID"]
     assert names == exp["Names"]

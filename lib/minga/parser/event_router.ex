@@ -77,11 +77,20 @@ defmodule Minga.Parser.EventRouter do
           SnippetState.t(),
           %{pid() => reference()}
         ) :: route_result()
+  def route(
+        {:ok, {:indent_result, request_id, _line, indent_level}},
+        _port,
+        work,
+        snippets,
+        _subs
+      ),
+      do: {reply_request(work, request_id, indent_level), snippets}
+
+  def route({:ok, {:indent_unavailable, request_id}}, _port, work, snippets, _subs),
+    do: {reply_request(work, request_id, nil), snippets}
+
   def route(decoded, port, work, snippets, subscribers) do
     case decoded do
-      {:ok, {:indent_result, request_id, _line, indent_level}} ->
-        {reply_request(work, request_id, indent_level), snippets}
-
       {:ok, {kind, request_id, result}}
       when kind in [
              :textobject_result,
@@ -230,8 +239,8 @@ defmodule Minga.Parser.EventRouter do
 
         stop_snippet(buffer_id, port, work, snippets)
 
-      {:request, {_barrier, {:request, buffer_pid, _generation, _sequence}}} ->
-        work = work |> ParseSync.report_stop() |> reply_request(id, nil)
+      {:request, {_barrier, {:request, ^id, {buffer_pid, ^buffer_id}, _sequence, _tree}}} ->
+        work = work |> fail_request(id) |> ParseSync.report_stop()
 
         Log.warning(
           :port,
@@ -502,10 +511,38 @@ defmodule Minga.Parser.EventRouter do
   @spec event_name(tuple()) :: atom()
   defp event_name(event), do: elem(event, 0)
 
+  # An ID-only result belongs to the command at the head of this Port's FIFO.
+  # Its write recorded the exact attempted tree; a newer registration, change
+  # or parse attempt cannot use the answer.
   @spec reply_request(ParseSync.t(), non_neg_integer(), term()) :: ParseSync.t()
   defp reply_request(work, request_id, result) do
-    {:noreply, requests} = RequestHandler.reply(work.requests, request_id, result)
-    ParseSync.put_requests(work, requests)
+    case InFlight.head(work.in_flight) do
+      {_barrier, {:request, ^request_id, _buffer, _sequence, _tree}} when is_nil(result) ->
+        fail_request(work, request_id)
+
+      {_barrier,
+       {:request, ^request_id, {_buffer, buffer_id}, sequence,
+        %EventCorrelation{sequence: sequence} = tree}} ->
+        requests =
+          RequestHandler.complete_result(
+            work.requests,
+            work.buffers,
+            request_id,
+            buffer_id,
+            tree,
+            result
+          )
+
+        ParseSync.put_requests(work, requests)
+
+      _other_unit ->
+        work
+    end
+  end
+
+  @spec fail_request(ParseSync.t(), non_neg_integer()) :: ParseSync.t()
+  defp fail_request(work, request_id) do
+    ParseSync.put_requests(work, RequestHandler.fail_request(work.requests, request_id))
   end
 
   @spec broadcast(%{pid() => reference()}, term()) :: :ok

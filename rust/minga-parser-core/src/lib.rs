@@ -17,8 +17,9 @@ pub use decode::{
 };
 pub use encode::{
     encode_budget_exceeded_fixed, encode_event, encode_event_into, encode_indent_result_fixed,
-    encode_match_item_result_fixed, encode_parse_complete_fixed, encode_request_reparse_fixed,
-    encode_textobject_result_fixed, encode_textobject_target_result_fixed, encoded_event_len,
+    encode_indent_unavailable_fixed, encode_match_item_result_fixed, encode_parse_complete_fixed,
+    encode_request_reparse_fixed, encode_textobject_result_fixed,
+    encode_textobject_target_result_fixed, encoded_event_len,
 };
 pub use framing::{
     CommandSpan, MAX_PACKET_BYTES, PacketSpan, encode_packet, encode_packet_into, next_command,

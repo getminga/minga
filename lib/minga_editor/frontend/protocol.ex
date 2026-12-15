@@ -241,6 +241,7 @@ defmodule MingaEditor.Frontend.Protocol do
              [{start_line :: non_neg_integer(), end_line :: non_neg_integer()}]}
           | {:indent_result, request_id :: non_neg_integer(), line :: non_neg_integer(),
              indent_level :: integer()}
+          | {:indent_unavailable, request_id :: non_neg_integer()}
           | {:textobject_result, request_id :: non_neg_integer(),
              result ::
                {non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer()}

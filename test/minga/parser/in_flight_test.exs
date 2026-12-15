@@ -6,7 +6,8 @@ defmodule Minga.Parser.InFlightTest do
 
   test "the head is the oldest unanswered unit, and only it can be answered" do
     parse = {:parse, self(), make_ref(), 1, 4}
-    request = {:request, self(), make_ref(), 4}
+    tree = Minga.Parser.EventCorrelation.new(make_ref(), 2, 4)
+    request = {:request, 1, {self(), 7}, 4, tree}
 
     in_flight =
       InFlight.new(1_000)
