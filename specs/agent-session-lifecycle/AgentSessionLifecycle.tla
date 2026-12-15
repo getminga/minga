@@ -137,7 +137,7 @@ CONSTANTS
     EnforcePreserveNoticesOnStop,
     EnforceTurnInteractionGuard,
     EnforceUniqueJobService,
-    EnforceNonEmptyReplace,
+    DropEmptyBoundary,
     EnforceJobDecodeValidation
 
 VARIABLES
@@ -1171,15 +1171,15 @@ ContReplaceMessages(non_empty) ==
     /\ EnableContinuation
     /\ non_empty \in BOOLEAN
     /\ IF cont.active_req # 0 \/ cont.checkpoint # 0 \/ cont.dispatch # "none"
+          \/ (EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"})
        THEN /\ UNCHANGED cont
             /\ last_event' = [op |-> "cont_replace_messages", res |-> "rejected_active"]
-       ELSE IF EnforceNonEmptyReplace /\ ~non_empty
-            THEN /\ UNCHANGED cont
-                 /\ last_event' = [op |-> "cont_replace_messages", res |-> "rejected_empty"]
-            ELSE /\ cont.ops < MaxContOps
-                 /\ cont' = [cont EXCEPT !.has_boundaries = IF non_empty THEN cont.has_boundaries ELSE FALSE,
-                                         !.ops = @ + 1]
-                 /\ last_event' = [op |-> "cont_replace_messages", non_empty |-> non_empty, res |-> "ok"]
+       ELSE /\ cont.ops < MaxContOps
+            /\ cont' = [cont EXCEPT !.has_boundaries = IF non_empty
+                                                      THEN cont.has_boundaries
+                                                      ELSE IF DropEmptyBoundary THEN FALSE ELSE cont.has_boundaries,
+                                    !.ops = @ + 1]
+            /\ last_event' = [op |-> "cont_replace_messages", non_empty |-> non_empty, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ContinuationActions ==
@@ -2769,10 +2769,16 @@ BranchBlockedWhileTurnOrCheckpointActive ==
 ReplaceMessagesSafety ==
     [][ EnableContinuation =>
           /\ ((last_event'.op = "cont_replace_messages" /\ last_event'.res # "ok")
-              => cont' = cont)
+              => ( (cont.active_req # 0 \/ cont.checkpoint # 0 \/ cont.dispatch # "none"
+                    \/ (EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}))
+                   /\ cont' = cont ))
           /\ ((last_event'.op = "cont_replace_messages" /\ last_event'.res = "ok")
-              => (cont.active_req = 0 /\ cont.checkpoint = 0 /\ cont.dispatch = "none" /\ last_event'.non_empty /\ cont'.has_boundaries = cont.has_boundaries))
-          /\ ((cont.has_boundaries /\ ~cont'.has_boundaries) => FALSE) ]_vars
+              => ( cont.active_req = 0 /\ cont.checkpoint = 0 /\ cont.dispatch = "none"
+                   /\ (~EnableTurnExecution \/ turn.phase \in {"idle", "stopped", "failure"})
+                   /\ (last_event'.non_empty => cont'.has_boundaries = cont.has_boundaries)
+                   /\ (~last_event'.non_empty => ~cont'.has_boundaries) ))
+          /\ ((cont.has_boundaries /\ ~cont'.has_boundaries)
+              => (last_event'.op = "cont_replace_messages" /\ last_event'.res = "ok" /\ ~last_event'.non_empty)) ]_vars
 
 MonotonicTranscriptId ==
     [][ EnableContinuation =>
