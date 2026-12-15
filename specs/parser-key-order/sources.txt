@@ -38,6 +38,7 @@ lib/minga/parser/manager.ex
 lib/minga/parser/worker.ex
 lib/minga/parser/protocol.ex
 lib/minga/parser/parse_sync.ex
+lib/minga/parser/buffer_registry.ex
 lib/minga/parser/request_handler.ex
 lib/minga/parser/request_state.ex
 lib/minga/parser/buffer_registration.ex
