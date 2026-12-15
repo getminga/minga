@@ -18,4 +18,5 @@ lib/minga/parser/protocol.ex
 lib/minga/parser/request_handler.ex
 lib/minga/parser/request_state.ex
 lib/minga/parser/worker.ex
-zig/src/parser_main.zig
+rust/minga-parser-core/src/state.rs
+rust/minga-parser/src/port.rs
