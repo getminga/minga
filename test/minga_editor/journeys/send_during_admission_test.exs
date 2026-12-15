@@ -91,6 +91,8 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
 
     send_keys_sync(ctx, "<SPC>av")
     session = await_session(ctx)
+    # The counter is held explicitly with a message gate, so shorten the synchronous wait window.
+    Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
 
     # No provider has credentials here, so the session starts without a model; the on-device
     # model is picked the way the model picker picks it.

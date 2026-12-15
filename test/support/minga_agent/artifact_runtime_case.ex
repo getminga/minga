@@ -8,17 +8,22 @@ defmodule MingaAgent.ArtifactRuntimeCase do
   alias MingaAgent.ArtifactSupervisor
 
   @doc "Starts a supervised artifact runtime rooted at `root`, owned by the calling test."
-  @spec start_artifact_runtime(String.t()) :: MingaAgent.ArtifactStores.Runtime.t()
-  def start_artifact_runtime(root) do
+  @spec start_artifact_runtime(String.t(), keyword()) :: MingaAgent.ArtifactStores.Runtime.t()
+  def start_artifact_runtime(root, extra_opts \\ []) do
     suffix = System.unique_integer([:positive])
 
-    opts = [
-      name: Module.concat(__MODULE__, "Supervisor#{suffix}"),
-      root: root,
-      quota: Module.concat(__MODULE__, "Quota#{suffix}"),
-      registry: Module.concat(__MODULE__, "Registry#{suffix}"),
-      store_supervisor: Module.concat(__MODULE__, "Stores#{suffix}")
-    ]
+    opts =
+      Keyword.merge(
+        [
+          name: Module.concat(__MODULE__, "Supervisor#{suffix}"),
+          root: root,
+          quota: Module.concat(__MODULE__, "Quota#{suffix}"),
+          registry: Module.concat(__MODULE__, "Registry#{suffix}"),
+          store_supervisor: Module.concat(__MODULE__, "Stores#{suffix}"),
+          synchronous: :off
+        ],
+        extra_opts
+      )
 
     child =
       Supervisor.child_spec({ArtifactSupervisor, opts},

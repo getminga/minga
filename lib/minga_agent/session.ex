@@ -2126,7 +2126,7 @@ defmodule MingaAgent.Session do
       native_provider_opts: initial_native_provider_opts(provider_module, provider_opts, opts),
       prefix_preview_timeout: 5_000,
       # A synchronous prompt can refuse while a slow count keeps running for the next attempt.
-      prefix_count_wait: 3_000,
+      prefix_count_wait: Keyword.get(opts, :prefix_count_wait, 3_000),
       credentials_configured_fn: credentials_configured_fn,
       credentials_snapshot_fn: credentials_snapshot_fn,
       credential_readiness: credential_readiness,

@@ -321,7 +321,7 @@ defmodule MingaAgent.Test.NativeProviderFixture do
     quota =
       start_supervised!(
         Supervisor.child_spec(
-          {ArtifactQuota, root: artifact_root},
+          {ArtifactQuota, root: artifact_root, synchronous: :off},
           id: {:native_test_quota, identity},
           restart: :temporary
         )
@@ -330,7 +330,10 @@ defmodule MingaAgent.Test.NativeProviderFixture do
     start_supervised!(
       Supervisor.child_spec(
         {ArtifactStore,
-         root: artifact_root, quota: quota, session_id: "native-test-session-" <> identity},
+         root: artifact_root,
+         quota: quota,
+         session_id: "native-test-session-" <> identity,
+         synchronous: :off},
         id: {:native_test_store, identity},
         restart: :temporary
       )
