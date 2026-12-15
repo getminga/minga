@@ -306,34 +306,37 @@ theorem writeSection32.wrote {id : U8}
       rw [e4b, show (alloc.vec.Vec.mk s3).val = s3.val from rfl, hval]
       simp
 
-/-- A section decoder `sec` reads the bytes `bs` as one section and changes the message by `g`. -/
+/-- A section decoder `sec` reads the bytes `bs` as one section and changes a message satisfying `P` by `g`. -/
 def SecReads {M : Type} (sec : codec.Cursor → M → Result (core.result.Result Unit codec.ErrorKind × codec.Cursor × M))
-    (g : M → M) (bs : List U8) : Prop :=
-  ∀ (c : codec.Cursor) (tail : List U8) (m : M), c.Starts (bs ++ tail) →
+    (P : M → Prop) (g : M → M) (bs : List U8) : Prop :=
+  ∀ (c : codec.Cursor) (tail : List U8) (m : M), P m → c.Starts (bs ++ tail) →
     ∃ c', sec c m = ok (.Ok (), c', g m) ∧ c'.bytes = c.bytes ∧ c'.Starts tail
 
-/-- The section loop `lp`, started at the bytes `bs` with at least `k` sections still to read, gets past `bs` in `k` rounds and has changed the message by `g`. -/
+/-- The section loop `lp`, started at the bytes `bs` on a message satisfying `P` with at least `k` sections still to read, gets past `bs` in `k` rounds and has changed the message by `g`. -/
 def LoopRuns {M : Type}
     (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
-    (g : M → M) (bs : List U8) (k : Nat) : Prop :=
-  ∀ (c : codec.Cursor) (tail : List U8) (m : M) (count index : U8), c.Starts (bs ++ tail) →
+    (P : M → Prop) (g : M → M) (bs : List U8) (k : Nat) : Prop :=
+  ∀ (c : codec.Cursor) (tail : List U8) (m : M) (count index : U8), P m → c.Starts (bs ++ tail) →
     index.val + k ≤ count.val →
     ∃ (c' : codec.Cursor) (index' : U8), lp c count m index = lp c' count (g m) index' ∧
       index'.val = index.val + k ∧ c'.bytes = c.bytes ∧ c'.Starts tail
 
 theorem LoopRuns.nil {M : Type}
-    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)) :
-    LoopRuns lp id [] 0 := by
-  intro c tail m count index hc _
+    (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
+    (P : M → Prop) :
+    LoopRuns lp P id [] 0 := by
+  intro c tail m count index _ hc _
   exact ⟨c, index, rfl, rfl, rfl, by simpa using hc⟩
 
 theorem LoopRuns.append {M : Type}
     {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
-    {g1 g2 : M → M} {bs1 bs2 : List U8} {k1 k2 : Nat} (h1 : LoopRuns lp g1 bs1 k1) (h2 : LoopRuns lp g2 bs2 k2) :
-    LoopRuns lp (g2 ∘ g1) (bs1 ++ bs2) (k1 + k2) := by
-  intro c tail m count index hc hk
-  obtain ⟨c1, i1, e1, hi1, hb1, hs1⟩ := h1 c (bs2 ++ tail) m count index (by simpa [List.append_assoc] using hc) (by omega)
-  obtain ⟨c2, i2, e2, hi2, hb2, hs2⟩ := h2 c1 tail (g1 m) count i1 hs1 (by omega)
+    {P P1 P2 : M → Prop} {g1 g2 : M → M} {bs1 bs2 : List U8} {k1 k2 : Nat}
+    (hp1 : ∀ m, P m → P1 m) (hp2 : ∀ m, P m → P2 (g1 m))
+    (h1 : LoopRuns lp P1 g1 bs1 k1) (h2 : LoopRuns lp P2 g2 bs2 k2) :
+    LoopRuns lp P (g2 ∘ g1) (bs1 ++ bs2) (k1 + k2) := by
+  intro c tail m count index hm hc hk
+  obtain ⟨c1, i1, e1, hi1, hb1, hs1⟩ := h1 c (bs2 ++ tail) m count index (hp1 m hm) (by simpa [List.append_assoc] using hc) (by omega)
+  obtain ⟨c2, i2, e2, hi2, hb2, hs2⟩ := h2 c1 tail (g1 m) count i1 (hp2 m hm) hs1 (by omega)
   exact ⟨c2, i2, e1.trans e2, by omega, hb2.trans hb1, hs2⟩
 
 /-- One round of the loop reads one section. `hstep` is what the loop does when a section is still due. -/
@@ -343,9 +346,9 @@ theorem LoopRuns.of_sec {M : Type}
     (hstep : ∀ (c : codec.Cursor) (count : U8) (m : M) (index : U8) (c' : codec.Cursor) (m' : M),
       index.val < count.val → sec c m = ok (.Ok (), c', m') →
       ∃ i1 : U8, i1.val = index.val + 1 ∧ lp c count m index = lp c' count m' i1)
-    {g : M → M} {bs : List U8} (h : SecReads sec g bs) : LoopRuns lp g bs 1 := by
-  intro c tail m count index hc hk
-  obtain ⟨c', e, hb, hs⟩ := h c tail m hc
+    {P : M → Prop} {g : M → M} {bs : List U8} (h : SecReads sec P g bs) : LoopRuns lp P g bs 1 := by
+  intro c tail m count index hm hc hk
+  obtain ⟨c', e, hb, hs⟩ := h c tail m hm hc
   obtain ⟨i1, hi1, el⟩ := hstep c count m index c' (g m) (by omega) e
   exact ⟨c', i1, el, hi1, hb, hs⟩
 
@@ -356,50 +359,51 @@ theorem sectioned_reads {M : Type}
     (hdec : ∀ (c c1 : codec.Cursor) (count : U8), c.read_u8 = ok (.Ok count, c1) → dec c = lp c1 count d 0#u8)
     (hend : ∀ (c : codec.Cursor) (count : U8) (m : M) (index : U8), index.val = count.val →
       lp c count m index = ok (.Ok m, c))
-    {g : M → M} {bs : List U8} {count : U8} (hruns : LoopRuns lp g bs count.val) :
+    {g : M → M} {bs : List U8} {count : U8} (hruns : LoopRuns lp (fun m => m = d) g bs count.val) :
     Reads dec (g d) (count :: bs) := by
   intro c tail hc
   obtain ⟨c1, e1, hb1, hs1⟩ := codec.Cursor.read_u8.reads count c (bs ++ tail) (by simpa using hc)
-  obtain ⟨c2, i2, e2, hi2, hb2, hs2⟩ := hruns c1 tail d count 0#u8 hs1 (by simp)
+  obtain ⟨c2, i2, e2, hi2, hb2, hs2⟩ := hruns c1 tail d count 0#u8 rfl hs1 (by simp)
   refine ⟨c2, ?_, hb2.trans hb1, hs2⟩
   rw [hdec c c1 count e1, e2, hend c2 count (g d) i2 (by simpa using hi2)]
 
-/-- What a sectioned encoder has written so far: the placeholder count byte, then sections the loop gets through. -/
+/-- What a sectioned encoder has written so far: the placeholder count byte, then sections the loop gets through from initial message `d`. -/
 def SecAcc {M : Type}
     (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
-    (g : M → M) (out o : alloc.vec.Vec U8) (count : U8) : Prop :=
-  ∃ bs, o.val = out.val ++ 0#u8 :: bs ∧ LoopRuns lp g bs count.val
+    (d : M) (g : M → M) (out o : alloc.vec.Vec U8) (count : U8) : Prop :=
+  ∃ bs, o.val = out.val ++ 0#u8 :: bs ∧ LoopRuns lp (fun m => m = d) g bs count.val
 
-/-- What one section encoder wrote: nothing, or one section the loop reads. -/
+/-- What one section encoder wrote: nothing, or one section the loop reads from a message satisfying `P`. -/
 def SecWrote {M : Type}
     (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
-    (g : M → M) (out o : alloc.vec.Vec U8) (n : U8) : Prop :=
-  ∃ bs, o.val = out.val ++ bs ∧ LoopRuns lp g bs n.val
+    (P : M → Prop) (g : M → M) (out o : alloc.vec.Vec U8) (n : U8) : Prop :=
+  ∃ bs, o.val = out.val ++ bs ∧ LoopRuns lp P g bs n.val
 
 theorem SecAcc.start {M : Type}
     (lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor))
-    {out o : alloc.vec.Vec U8} (h : alloc.vec.Vec.push out 0#u8 = ok o) : SecAcc lp id out o 0#u8 :=
-  ⟨[], by simp [alloc.vec.Vec.push_ok h], LoopRuns.nil lp⟩
+    (d : M) {out o : alloc.vec.Vec U8} (h : alloc.vec.Vec.push out 0#u8 = ok o) : SecAcc lp d id out o 0#u8 :=
+  ⟨[], by simp [alloc.vec.Vec.push_ok h], LoopRuns.nil lp _⟩
 
 theorem SecAcc.step {M : Type}
     {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
-    {G g : M → M} {out o o' : alloc.vec.Vec U8} {count n count' : U8} (hacc : SecAcc lp G out o count)
-    (hw : SecWrote lp g o o' n) (hadd : count + n = ok count') : SecAcc lp (g ∘ G) out o' count' := by
+    {d : M} {G g : M → M} {P : M → Prop} {out o o' : alloc.vec.Vec U8} {count n count' : U8}
+    (hacc : SecAcc lp d G out o count) (hw : SecWrote lp P g o o' n) (hp : P (G d))
+    (hadd : count + n = ok count') : SecAcc lp d (g ∘ G) out o' count' := by
   obtain ⟨bs, e, hr⟩ := hacc
   obtain ⟨bs', e', hr'⟩ := hw
   have hc : count'.val = count.val + n.val := by
     have h := UScalar.add_equiv count n
     rw [hadd] at h
     simpa using h.2.1
-  exact ⟨bs ++ bs', by simp [e', e], hc ▸ hr.append hr'⟩
+  exact ⟨bs ++ bs', by simp [e', e], hc ▸ hr.append (fun _ hm => hm) (fun _ hm => hm ▸ hp) hr'⟩
 
 /-- Once the count is stored over its placeholder, the bytes are the count and the sections. -/
 theorem SecAcc.finish {M : Type}
     {lp : codec.Cursor → U8 → M → U8 → Result (core.result.Result M codec.ErrorKind × codec.Cursor)}
-    {G : M → M} {out o : alloc.vec.Vec U8} {count x : U8} {back : U8 → alloc.vec.Vec U8}
-    (hacc : SecAcc lp G out o count)
+    {d : M} {G : M → M} {out o : alloc.vec.Vec U8} {count x : U8} {back : U8 → alloc.vec.Vec U8}
+    (hacc : SecAcc lp d G out o count)
     (hidx : alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice U8) o (alloc.vec.Vec.len out) = ok (x, back)) :
-    ∃ bs, (back count).val = out.val ++ count :: bs ∧ LoopRuns lp G bs count.val := by
+    ∃ bs, (back count).val = out.val ++ count :: bs ∧ LoopRuns lp (fun m => m = d) G bs count.val := by
   obtain ⟨bs, e, hr⟩ := hacc
   refine ⟨bs, ?_, hr⟩
   rw [alloc.vec.Vec.index_mut_slice_index] at hidx
@@ -439,7 +443,7 @@ macro_rules
            simp only [uncurry_apply_pair] at $h:ident
            obtain ⟨cnt, hc, $h⟩ := bind_ok_inv $h
            sec_have hs W
-           have $A := SecAcc.step $A (W n rfl) hc
+           have $A := SecAcc.step $A (W n rfl) rfl hc
            clear W hs hc
            sec_steps $A $h $hdec $hend $value)
       | (obtain ⟨⟨x, back⟩, hi, $h⟩ := bind_ok_inv $h
@@ -505,7 +509,7 @@ elab "prove_sectioned_round_trips" : command => do
         simp [h, $(id dflt):ident, $optDflt:ident]))
     let secs := (topVal.getUsedConstants.filter fun c =>
       encNs.isPrefixOf c && c.getString!.endsWith "_section").qsort (fun a b => a.toString < b.toString)
-    let mut cond : Array (Name × Name) := #[]
+    let mut cond : Array (Name × Name × Option (Name × Name)) := #[]
     for esec in secs do
       let field := ((esec.getString!.drop ("encode_".length + msg.length + 1)).dropEnd "_section".length).toString
       let B := encNs ++ Name.mkSimple ("encode_" ++ msg ++ "_" ++ field)
@@ -521,8 +525,8 @@ elab "prove_sectioned_round_trips" : command => do
       if wide then
         elabCommand (← `(command|
           theorem $(id readsThm) (v : _) (S : List U8) (hS : Section32 $idLit (Reads $(id DB) v) S) :
-              SecReads $(id SEC) (fun m => { m with $f:ident := some v }) S := by
-            intro c tail m hc
+              SecReads $(id SEC) (fun m => m.$f = none) (fun m => { m with $f:ident := some v }) S := by
+            intro c tail m hm hc
             obtain ⟨n, x0, x1, x2, x3, bs, h0, h1, h2, h3, hn, hSe, hP⟩ := hS
             subst hSe
             obtain ⟨w, c', e, hb, hs, hw⟩ :=
@@ -531,13 +535,13 @@ elab "prove_sectioned_round_trips" : command => do
             refine ⟨c', ?_, hb, hs⟩
             unfold $(id SEC)
             have hend : w'.pos.val = w.bytes.val.length := by rw [hsw.at_end, hbw]
-            simp [e, ew, hend]
+            simp [e, hm, ew, hend]
             rfl))
       else
         elabCommand (← `(command|
           theorem $(id readsThm) (v : _) (S : List U8) (hS : Section16 $idLit (Reads $(id DB) v) S) :
-              SecReads $(id SEC) (fun m => { m with $f:ident := some v }) S := by
-            intro c tail m hc
+              SecReads $(id SEC) (fun m => m.$f = none) (fun m => { m with $f:ident := some v }) S := by
+            intro c tail m hm hc
             obtain ⟨n, hi, lo, bs, hhi, hlo, hn, hSe, hP⟩ := hS
             subst hSe
             obtain ⟨w, c', e, hb, hs, hw⟩ :=
@@ -546,21 +550,22 @@ elab "prove_sectioned_round_trips" : command => do
             refine ⟨c', ?_, hb, hs⟩
             unfold $(id SEC)
             have hend : w'.pos.val = w.bytes.val.length := by rw [hsw.at_end, hbw]
-            simp [e, ew, hend]
+            simp [e, hm, ew, hend]
             rfl))
       let ws := mkIdent (if wide then ``minga_wire.writeSection32.wrote else ``minga_wire.writeSection16.wrote)
       let secPred := mkIdent (if wide then ``minga_wire.Section32 else ``minga_wire.Section16)
-      let someCase ← `(tactic| (
+      let someCaseTac (encStep : TSyntax `tactic) := `(tactic| (
         refine Returns.mono (?_ : Returns _ (fun p => ∀ n, p.1 = .Ok n → n = 1#u8 ∧
           Wrote out p.2 ($secPred $idLit (Reads $(id DB) v)))) ?_
-        · first
-          | exact $ws:ident (id := $idLit) (enc := $(id B) (alloc.vec.Vec.deref v)) (P := Reads $(id DB) v)
-              (fun o => by wrote_lemma) out
-          | exact $ws:ident (id := $idLit) (enc := $(id B) v) (P := Reads $(id DB) v) (fun o => by wrote_lemma) out
+        · $encStep:tactic
         · rintro p hp n hn
           obtain ⟨hn1, S, e, hS⟩ := hp n hn
           subst hn1
           exact ⟨S, e, LoopRuns.of_sec $(id stepThm) ($(id readsThm) v S hS)⟩))
+      let someCase ← someCaseTac (← `(tactic| first
+        | exact $ws:ident (id := $idLit) (enc := $(id B) (alloc.vec.Vec.deref v)) (P := Reads $(id DB) v)
+            (fun o => by wrote_lemma) out
+        | exact $ws:ident (id := $idLit) (enc := $(id B) v) (P := Reads $(id DB) v) (fun o => by wrote_lemma) out))
       let noneCase ← `(tactic| (
         intro y h
         unfold $(id esec) at h
@@ -569,31 +574,64 @@ elab "prove_sectioned_round_trips" : command => do
         intro n hn
         simp only [core.result.Result.Ok.injEq] at hn
         subst hn
-        exact ⟨[], by simp, LoopRuns.nil _⟩))
+        exact ⟨[], by simp, LoopRuns.nil _ _⟩))
       let saved ← get
       elabCommand (← `(command|
         set_option Elab.async false in
         theorem $(id wroteThm) (value : Option _) (out : alloc.vec.Vec U8) :
             Returns ($(id esec) value out) (fun p => ∀ n, p.1 = .Ok n →
-              SecWrote $(id L) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
+              SecWrote $(id L) (fun m => m.$f = none) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
           cases value with
           | none => $noneCase:tactic
           | some v => $someCase:tactic))
       if ((← get).messages.toList.filter (·.severity == .error)).length > (saved.messages.toList.filter (·.severity == .error)).length then
         let firstTry := (← get).messages
         set saved
-        cond := cond.push (Name.mkSimple field, DB)
-        elabCommand (← `(command|
-          set_option Elab.async false in
-          theorem $(id wroteThm) (value : Option _) (out : alloc.vec.Vec U8)
-              (hprod : ∀ v, value = some v → Produced $(id DB) v) :
-              Returns ($(id esec) value out) (fun p => ∀ n, p.1 = .Ok n →
-                SecWrote $(id L) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
-            cases value with
-            | none => $noneCase:tactic
-            | some v =>
-              obtain ⟨c0, c0', hp0⟩ := hprod v rfl
-              $someCase:tactic))
+        let rd? := ((env.find? DB).bind (·.value?)).bind fun v =>
+          v.getUsedConstants.find? fun u => decNs.isPrefixOf u && u.getString!.startsWith "read_array_"
+        let wr? := ((env.find? B).bind (·.value?)).bind fun v =>
+          v.getUsedConstants.find? fun u => encNs.isPrefixOf u && u.getString!.startsWith "write_array_"
+        let arrInfo? : Option (Name × Name × Name) := do
+          let rd ← rd?
+          let wr ← wr?
+          let rdBody := rd.appendAfter "_loop" ++ `body
+          let rdBodyVal ← (env.find? rdBody).bind (·.value?)
+          let elemDec ← rdBodyVal.getUsedConstants.find? fun u =>
+            decNs.isPrefixOf u && u.getString!.startsWith "decode_" && !u.getString!.startsWith "decode_array"
+          guard (env.contains (wr ++ `wrote_elems))
+          return (rd, wr, elemDec)
+        if let some (rd, wr, elemDec) := arrInfo? then
+          cond := cond.push (Name.mkSimple field, DB, some (rd, elemDec))
+          let someElems ← someCaseTac (← `(tactic|
+            exact $ws:ident (id := $idLit) (enc := $(id B) (alloc.vec.Vec.deref v)) (P := Reads $(id DB) v)
+              (fun o => by
+                unfold $(id B)
+                refine Returns.mono ($(id (wr ++ `wrote_elems)) o v (hprod v rfl)) ?_
+                intro p hp h
+                obtain ⟨bs, e, R⟩ := hp h
+                exact ⟨bs, e, Reads.of_eq (by intro c; unfold $(id DB); rfl) R⟩) out))
+          elabCommand (← `(command|
+            set_option Elab.async false in
+            theorem $(id wroteThm) (value : Option _) (out : alloc.vec.Vec U8)
+                (hprod : ∀ v, value = some v → ∀ e ∈ v.val, Produced $(id elemDec) e) :
+                Returns ($(id esec) value out) (fun p => ∀ n, p.1 = .Ok n →
+                  SecWrote $(id L) (fun m => m.$f = none) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
+              cases value with
+              | none => $noneCase:tactic
+              | some v => $someElems:tactic))
+        else
+          cond := cond.push (Name.mkSimple field, DB, none)
+          elabCommand (← `(command|
+            set_option Elab.async false in
+            theorem $(id wroteThm) (value : Option _) (out : alloc.vec.Vec U8)
+                (hprod : ∀ v, value = some v → Produced $(id DB) v) :
+                Returns ($(id esec) value out) (fun p => ∀ n, p.1 = .Ok n →
+                  SecWrote $(id L) (fun m => m.$f = none) (fun m => { m with $f:ident := value.or m.$f }) out p.2 n) := by
+              cases value with
+              | none => $noneCase:tactic
+              | some v =>
+                obtain ⟨c0, c0', hp0⟩ := hprod v rfl
+                $someCase:tactic))
         if ((← get).messages.toList.filter (·.severity == .error)).length > (saved.messages.toList.filter (·.severity == .error)).length then
           for m in firstTry.toList.drop saved.messages.toList.length do logMessage m
     let saved ← get
@@ -605,22 +643,95 @@ elab "prove_sectioned_round_trips" : command => do
         intro y h
         unfold $(id top) at h
         obtain ⟨out1, h0, h⟩ := bind_ok_inv h
-        have A := SecAcc.start $(id L) h0
+        have A := SecAcc.start $(id L) ($dTerm : $(id structName)) h0
         sec_steps A h $(id decThm) $(id endThm) value))
     if ((← get).messages.toList.filter (·.severity == .error)).length > (saved.messages.toList.filter (·.severity == .error)).length then
       set saved
+      let secFnVal := (env.find? SEC).bind (·.value?)
+      let intoFns := match secFnVal with
+        | some v => (v.getUsedConstants.filter fun u =>
+            decNs.isPrefixOf u && u.getString!.endsWith "_into").qsort (fun a b => a.toString < b.toString)
+        | none => #[]
+      for intoFn in intoFns do
+        if (← getEnv).contains (intoFn ++ `produced) then continue
+        let intoLoop := intoFn.appendAfter "_loop"
+        let intoBody := intoLoop ++ `body
+        let some intoBodyVal := (env.find? intoBody).bind (·.value?) | continue
+        let some elemDec := intoBodyVal.getUsedConstants.find? fun u =>
+          decNs.isPrefixOf u && u.getString!.startsWith "decode_" && !u.getString!.startsWith "decode_array"
+          | continue
+        elabCommand (← `(command|
+          set_option Elab.async false in
+          theorem $(id (intoFn ++ `produced)) {c c' : codec.Cursor} {items items' : alloc.vec.Vec _} {r : _}
+              (hinv : ∀ e ∈ items.val, Produced $(id elemDec) e)
+              (h : $(id intoFn) c items = ok (r, c', items')) :
+              ∀ e ∈ items'.val, Produced $(id elemDec) e := by
+            have hlp : $(id intoLoop) = readArrayIntoLoop $(id elemDec) := by
+              funext c items count index
+              unfold $(id intoLoop) readArrayIntoLoop
+              congr 1
+              funext ⟨a, b, i⟩
+              show $(id intoBody) count a b i = readArrayIntoBody _ count a b i
+              unfold $(id intoBody) readArrayIntoBody
+              split
+              · congr 1
+                funext ⟨r, c1⟩
+                cases r <;> rfl
+              · rfl
+            unfold $(id intoFn) at h
+            obtain ⟨⟨r0, c1⟩, -, h⟩ := bind_ok_inv h
+            cases r0 with
+            | Err _ =>
+              simp only [uncurry_apply_pair, Result.ok.injEq, Prod.mk.injEq] at h
+              obtain ⟨-, -, hi⟩ := h
+              subst hi
+              exact hinv
+            | Ok _ =>
+              simp only [uncurry_apply_pair] at h
+              obtain ⟨count, -, h⟩ := bind_ok_inv h
+              obtain ⟨rem, -, h⟩ := bind_ok_inv h
+              obtain ⟨rem_div, -, h⟩ := bind_ok_inv h
+              split at h
+              · simp only [Result.ok.injEq, Prod.mk.injEq] at h
+                obtain ⟨-, -, hi⟩ := h
+                subst hi
+                exact hinv
+              · try (obtain ⟨i3, -, h⟩ := bind_ok_inv h)
+                split at h
+                · simp only [Result.ok.injEq, Prod.mk.injEq] at h
+                  obtain ⟨-, -, hi⟩ := h
+                  subst hi
+                  exact hinv
+                · rw [hlp] at h
+                  exact readArrayIntoLoop.produced hinv h))
       let mut haves : Array (TSyntax `tactic) := #[]
-      for (field, DB) in cond do
+      for (field, DB, arrInfo?) in cond do
         let f := mkIdent field
         let prodThm := D ++ (`produced).appendAfter ("_" ++ field.toString)
+        let invTy ← match arrInfo? with
+          | some (_, elemDec) => `(fun v => ∀ e ∈ v.val, Produced $(id elemDec) e)
+          | none => `(fun v => Produced $(id DB) v)
+        let leafTac ← match arrInfo? with
+          | some (rd, _) => `(tactic| (
+              simp only [Option.some.injEq] at hv0
+              subst hv0
+              exact $(id (rd ++ `produced))
+                (by rw [← show $(id DB) = $(id rd) from funext fun c => by unfold $(id DB); rfl]; exact ⟨_, _, hd⟩)))
+          | none => `(tactic| (
+              simp only [Option.some.injEq] at hv0
+              subst hv0
+              exact ⟨_, _, hd⟩))
+        let mut intoLeafTac ← `(tactic| exact hinv v0 hv0)
+        for intoFn in intoFns do
+          intoLeafTac ← `(tactic| first | $intoLeafTac:tactic | (simp only [Option.some.injEq] at hv0; subst hv0; exact $(id (intoFn ++ `produced)) (hinv _ (by assumption)) hd))
         elabCommand (← `(command|
           set_option Elab.async false in
           set_option maxRecDepth 8192 in
           theorem $(id prodThm) {value : _} (hp : Produced $(id D) value) :
-              ∀ v, value.$f = some v → Produced $(id DB) v := by
+              ∀ v, value.$f = some v → $invTy v := by
             have hsec : ∀ (c c' : codec.Cursor) (m m' : $(id structName)) (r : _),
-                (∀ v, m.$f = some v → Produced $(id DB) v) → $(id SEC) c m = ok (r, c', m') →
-                ∀ v, m'.$f = some v → Produced $(id DB) v := by
+                (∀ v, m.$f = some v → $invTy v) → $(id SEC) c m = ok (r, c', m') →
+                ∀ v, m'.$f = some v → $invTy v := by
               intro c c' m m' r hinv hs
               unfold $(id SEC) at hs
               obtain ⟨⟨r0, c1⟩, hn, hs⟩ := bind_ok_inv hs
@@ -640,7 +751,18 @@ elab "prove_sectioned_round_trips" : command => do
                        simp only [Result.ok.injEq, Prod.mk.injEq] at hs <;> obtain ⟨-, -, hm⟩ := hs <;> subst hm <;>
                        intro v0 hv0 <;> first
                          | exact hinv v0 hv0
-                         | (simp only [Option.some.injEq] at hv0; subst hv0; exact ⟨_, _, hd⟩))
+                         | $leafTac:tactic)
+                  | (split at hs <;> first
+                      | (obtain ⟨⟨r1, w'⟩, hd, hs⟩ := bind_ok_inv hs
+                         cases r1 <;> simp only [uncurry_apply_pair] at hs <;> (try split at hs) <;>
+                           simp only [Result.ok.injEq, Prod.mk.injEq] at hs <;> obtain ⟨-, -, hm⟩ := hs <;> subst hm <;>
+                           intro v0 hv0 <;> first
+                             | exact hinv v0 hv0
+                             | $leafTac:tactic)
+                      | (obtain ⟨⟨r1, w', ex'⟩, hd, hs⟩ := bind_ok_inv hs
+                         cases r1 <;> simp only [uncurry_apply_pair] at hs <;> (try split at hs) <;>
+                           simp only [Result.ok.injEq, Prod.mk.injEq] at hs <;> obtain ⟨-, -, hm⟩ := hs <;> subst hm <;>
+                           intro v0 hv0 <;> $intoLeafTac:tactic))
                   | ((try split at hs) <;> simp only [Result.ok.injEq, Prod.mk.injEq] at hs <;>
                        obtain ⟨-, -, hm⟩ := hs <;> subst hm <;> exact hinv)
             obtain ⟨c, c', h⟩ := hp
@@ -652,9 +774,9 @@ elab "prove_sectioned_round_trips" : command => do
               simp [$(id dflt):ident, $optDflt:ident] at h
               unfold $(id L) at h
               have key := Returns.loop (fun (p : codec.Cursor × $(id structName) × U8) => count.val - p.2.2.val)
-                (fun p => ∀ v, p.2.1.$f = some v → Produced $(id DB) v)
+                (fun p => ∀ v, p.2.1.$f = some v → $invTy v)
                 (fun (y : core.result.Result $(id structName) codec.ErrorKind × codec.Cursor) =>
-                  ∀ m, y.1 = .Ok m → ∀ v, m.$f = some v → Produced $(id DB) v)
+                  ∀ m, y.1 = .Ok m → ∀ v, m.$f = some v → $invTy v)
                 (fun x => $(id LB) count x.1 x.2.1 x.2.2) ?_ (c1, ($dTerm : $(id structName)), 0#u8)
                 (by intro v hv; cases hv) _ h
               · exact key value rfl
@@ -696,7 +818,7 @@ elab "prove_sectioned_round_trips" : command => do
           intro y h
           unfold $(id top) at h
           obtain ⟨out1, h0, h⟩ := bind_ok_inv h
-          have A := SecAcc.start $(id L) h0
+          have A := SecAcc.start $(id L) ($dTerm : $(id structName)) h0
           sec_steps A h $(id decThm) $(id endThm) value))
     if (← getEnv).contains (top ++ `wrote) then
       let extra := (← liftCoreM (collectAxioms (top ++ `wrote))).filter (!MingaProofs.standardAxioms.contains ·)
