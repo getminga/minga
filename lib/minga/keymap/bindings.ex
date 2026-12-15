@@ -583,7 +583,7 @@ defmodule Minga.Keymap.Bindings do
 
   @spec modifier_prefix(non_neg_integer()) :: String.t()
   defp modifier_prefix(modifiers) do
-    for {bit, prefix} <- [{0x02, "C-"}, {0x04, "M-"}, {0x01, "S-"}, {0x08, "D-"}],
+    for {bit, prefix} <- [{0x02, "C-"}, {0x04, "M-"}, {0x08, "D-"}],
         band(modifiers, bit) != 0,
         into: "",
         do: prefix
