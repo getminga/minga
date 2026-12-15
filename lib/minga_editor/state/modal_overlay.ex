@@ -71,7 +71,7 @@ defmodule MingaEditor.State.ModalOverlay do
   def match(modal, expected) when expected == :none or expected in @variants,
     do: tag(modal) == expected
 
-  @doc "Opens an exact modal value, preserving an active conflict against other variants."
+  @doc "Opens an exact modal value without silently overwriting incompatible overlays."
   @spec open(t(), active()) :: t()
   def open({:conflict, %ConflictPayload{}} = modal, {:picker, %PickerPayload{}}), do: modal
   def open({:conflict, %ConflictPayload{}} = modal, {:prompt, %PromptPayload{}}), do: modal
@@ -85,14 +85,51 @@ defmodule MingaEditor.State.ModalOverlay do
       ),
       do: modal
 
-  def open(_modal, {:picker, %PickerPayload{}} = next), do: next
-  def open(_modal, {:prompt, %PromptPayload{}} = next), do: next
-  def open(_modal, {:completion, %CompletionPayload{}} = next), do: next
-  def open(_modal, {:command_completion, %CommandCompletionPayload{}} = next), do: next
+  def open({:conflict, %ConflictPayload{}} = modal, {:conflict, %ConflictPayload{}}),
+    do: modal
+
   def open(_modal, {:conflict, %ConflictPayload{}} = next), do: next
 
-  @doc "Transitions to an exact modal value unconditionally, bypassing conflict stickiness."
+  def open(:none, {:picker, %PickerPayload{}} = next), do: next
+  def open(modal, {:picker, %PickerPayload{}}), do: modal
+
+  def open(:none, {:prompt, %PromptPayload{}} = next), do: next
+  def open(modal, {:prompt, %PromptPayload{}}), do: modal
+
+  def open(:none, {:completion, %CompletionPayload{}} = next), do: next
+
+  def open({:completion, %CompletionPayload{}}, {:completion, %CompletionPayload{}} = next),
+    do: next
+
+  def open(modal, {:completion, %CompletionPayload{}}), do: modal
+
+  def open(:none, {:command_completion, %CommandCompletionPayload{}} = next), do: next
+
+  def open(
+        {:command_completion, %CommandCompletionPayload{}},
+        {:command_completion, %CommandCompletionPayload{}} = next
+      ),
+      do: next
+
+  def open(modal, {:command_completion, %CommandCompletionPayload{}}), do: modal
+
+  @doc "Transitions to an exact modal value while preserving an unresolved conflict."
   @spec transition(t(), active()) :: active()
+  def transition({:conflict, %ConflictPayload{}} = modal, {:picker, %PickerPayload{}}), do: modal
+  def transition({:conflict, %ConflictPayload{}} = modal, {:prompt, %PromptPayload{}}), do: modal
+
+  def transition({:conflict, %ConflictPayload{}} = modal, {:completion, %CompletionPayload{}}),
+    do: modal
+
+  def transition(
+        {:conflict, %ConflictPayload{}} = modal,
+        {:command_completion, %CommandCompletionPayload{}}
+      ),
+      do: modal
+
+  def transition({:conflict, %ConflictPayload{}} = modal, {:conflict, %ConflictPayload{}}),
+    do: modal
+
   def transition(_modal, {:picker, %PickerPayload{}} = next), do: next
   def transition(_modal, {:prompt, %PromptPayload{}} = next), do: next
   def transition(_modal, {:completion, %CompletionPayload{}} = next), do: next

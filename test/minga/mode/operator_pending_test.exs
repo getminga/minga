@@ -211,5 +211,58 @@ defmodule Minga.Mode.OperatorPendingTest do
                  OperatorPending.handle_key({?f, 0}, state)
       end
     end
+
+    test "mode_trie takes precedence over built-ins when clean and yields when sub-pending" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?w, 0}], :custom_op_w, "Custom op w")
+
+      clean = %{op_state(:delete) | mode_trie: trie}
+      assert {:execute, :custom_op_w, ^clean} = OperatorPending.handle_key({?w, 0}, clean)
+
+      sub_pending = %{clean | pending_g: true}
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?w, 0}, sub_pending)
+    end
+
+    test "sub-pending unrelated keys transition cleanly to normal without switching sub-modes" do
+      g_state = %OperatorPendingState{operator: :delete, op_count: 1, pending_g: true}
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?i, 0}, g_state)
+
+      f_state = %OperatorPendingState{operator: :delete, op_count: 1, pending_find: :f}
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({27, 0}, f_state)
+
+      i_state = %OperatorPendingState{
+        operator: :delete,
+        op_count: 1,
+        text_object_modifier: :inner
+      }
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?g, 0}, i_state)
+    end
+
+    test "Mode.clear_pending/1 clears pending operator sub-states and count" do
+      dirty = %OperatorPendingState{
+        operator: :delete,
+        op_count: 2,
+        count: 3,
+        pending_g: true,
+        pending_find: :f,
+        text_object_modifier: :inner
+      }
+
+      cleared = Minga.Mode.clear_pending(dirty)
+      assert cleared.count == nil
+      assert cleared.pending_g == false
+      assert cleared.pending_find == nil
+      assert cleared.text_object_modifier == nil
+      assert cleared.operator == :delete
+    end
   end
 end

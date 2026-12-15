@@ -30,7 +30,11 @@ defmodule MingaEditor.TargetTest do
     item = CompletionItem.from_fields(:test, %{label: "named"})
     completion = Completion.new([item], {0, 0})
     payload = CompletionPayload.new(17, completion: completion)
-    completions = ModalWorkflow.open(state, {:completion, payload})
+
+    completions =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
+
     picker_item = %Item{id: :named, label: "Named"}
     {pickers, picker_generation, picker_id} = picker_state(state, picker_item)
 
@@ -162,7 +166,11 @@ defmodule MingaEditor.TargetTest do
     window = state.workspace.windows.map[1]
     item = CompletionItem.from_fields(:test, %{label: "named"})
     payload = CompletionPayload.new(1, completion: Completion.new([item], {0, 0}))
-    completions = ModalWorkflow.open(state, {:completion, payload})
+
+    completions =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
+
     completion_generation = CompletionPayload.presentation_generation(payload)
     {pickers, picker_generation, picker_id} = picker_state(state)
     tree = FileTree.new("/project") |> FileTree.put_entries([])

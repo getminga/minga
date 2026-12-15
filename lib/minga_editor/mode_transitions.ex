@@ -79,6 +79,15 @@ defmodule MingaEditor.ModeTransitions do
     %{mode_state | original_cursor: cursor}
   end
 
+  # Entering normal or insert mode: ensure base Mode.State.
+  def adjust(mode_state, old_mode, new_mode, _state)
+      when new_mode in [:normal, :insert] and old_mode != new_mode do
+    case mode_state do
+      %Minga.Mode.State{} -> mode_state
+      _ -> Mode.initial_state()
+    end
+  end
+
   # All other transitions: pass through.
   def adjust(mode_state, _old_mode, _new_mode, _state), do: mode_state
 end

@@ -109,13 +109,19 @@ defmodule Minga.Mode.OperatorPending do
 
   # ── Text object modifier (i / a) ─────────────────────────────────────────
 
-  # `i` enters "inner" text object mode (only when no modifier or g prefix is active).
-  def handle_key({?i, 0}, %OPState{text_object_modifier: nil, pending_g: false} = state) do
+  # `i` enters "inner" text object mode (only when no sub-pending state is active).
+  def handle_key(
+        {?i, 0},
+        %OPState{text_object_modifier: nil, pending_g: false, pending_find: nil} = state
+      ) do
     {:continue, %{state | text_object_modifier: :inner}}
   end
 
-  # `a` enters "around" text object mode (only when no modifier or g prefix is active).
-  def handle_key({?a, 0}, %OPState{text_object_modifier: nil, pending_g: false} = state) do
+  # `a` enters "around" text object mode (only when no sub-pending state is active).
+  def handle_key(
+        {?a, 0},
+        %OPState{text_object_modifier: nil, pending_g: false, pending_find: nil} = state
+      ) do
     {:continue, %{state | text_object_modifier: :around}}
   end
 
@@ -143,168 +149,182 @@ defmodule Minga.Mode.OperatorPending do
     {:transition, :normal, OPState.to_base_state(state)}
   end
 
+  # ── Mode-trie precedence before built-in motions/operators ────────────────
+
+  def handle_key(key, %OPState{} = state) do
+    case Mode.resolve_mode_binding(state, key) do
+      {:command, command} ->
+        {:execute, command, state}
+
+      :not_found ->
+        handle_builtin(key, state)
+    end
+  end
+
+  @spec handle_builtin(Mode.key(), OPState.t()) :: Mode.result()
+
   # ── Count accumulation ───────────────────────────────────────────────────
 
-  def handle_key({digit, 0}, %OPState{count: count} = state) when digit in ?1..?9 do
+  defp handle_builtin({digit, 0}, %OPState{count: count} = state) when digit in ?1..?9 do
     digit_val = digit - ?0
     new_count = if count, do: count * 10 + digit_val, else: digit_val
     {:continue, %{state | count: new_count}}
   end
 
   # `0` with an in-progress count extends it; otherwise it's the line-start motion.
-  def handle_key({?0, 0}, %OPState{count: count} = state) when is_integer(count) do
+  defp handle_builtin({?0, 0}, %OPState{count: count} = state) when is_integer(count) do
     {:continue, %{state | count: count * 10}}
   end
 
-  def handle_key({?0, 0}, %OPState{} = state) do
+  defp handle_builtin({?0, 0}, %OPState{} = state) do
     execute_with_motion(state, :line_start)
   end
 
   # ── Two-key g prefix (gg = document start) ───────────────────────────────
 
-  def handle_key({?g, 0}, %OPState{} = state) do
+  defp handle_builtin({?g, 0}, %OPState{} = state) do
     {:continue, %{state | pending_g: true}}
   end
 
   # ── Word motions ─────────────────────────────────────────────────────────
 
-  def handle_key({?w, 0}, %OPState{} = state) do
+  defp handle_builtin({?w, 0}, %OPState{} = state) do
     execute_with_motion(state, :word_forward)
   end
 
-  def handle_key({?b, 0}, %OPState{} = state) do
+  defp handle_builtin({?b, 0}, %OPState{} = state) do
     execute_with_motion(state, :word_backward)
   end
 
-  def handle_key({?e, 0}, %OPState{} = state) do
+  defp handle_builtin({?e, 0}, %OPState{} = state) do
     execute_with_motion(state, :word_end)
   end
 
   # ── Line / document motions ───────────────────────────────────────────────
 
-  def handle_key({?$, 0}, %OPState{} = state) do
+  defp handle_builtin({?$, 0}, %OPState{} = state) do
     execute_with_motion(state, :line_end)
   end
 
-  def handle_key({?^, 0}, %OPState{} = state) do
+  defp handle_builtin({?^, 0}, %OPState{} = state) do
     execute_with_motion(state, :first_non_blank)
   end
 
-  def handle_key({?G, 0}, %OPState{} = state) do
+  defp handle_builtin({?G, 0}, %OPState{} = state) do
     execute_with_motion(state, :document_end)
   end
 
   # ── WORD motions ──────────────────────────────────────────────────────────
 
-  def handle_key({?W, 0}, %OPState{} = state) do
+  defp handle_builtin({?W, 0}, %OPState{} = state) do
     execute_with_motion(state, :word_forward_big)
   end
 
-  def handle_key({?B, 0}, %OPState{} = state) do
+  defp handle_builtin({?B, 0}, %OPState{} = state) do
     execute_with_motion(state, :word_backward_big)
   end
 
-  def handle_key({?E, 0}, %OPState{} = state) do
+  defp handle_builtin({?E, 0}, %OPState{} = state) do
     execute_with_motion(state, :word_end_big)
   end
 
   # ── Paragraph motions ─────────────────────────────────────────────────────
 
-  def handle_key({?{, 0}, %OPState{} = state) do
+  defp handle_builtin({?{, 0}, %OPState{} = state) do
     execute_with_motion(state, :paragraph_backward)
   end
 
-  def handle_key({?}, 0}, %OPState{} = state) do
+  defp handle_builtin({?}, 0}, %OPState{} = state) do
     execute_with_motion(state, :paragraph_forward)
   end
 
   # ── Character searches ───────────────────────────────────────────────────
 
-  def handle_key({?f, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :f}}
-  def handle_key({?F, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :F}}
-  def handle_key({?t, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :t}}
-  def handle_key({?T, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :T}}
+  defp handle_builtin({?f, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :f}}
+  defp handle_builtin({?F, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :F}}
+  defp handle_builtin({?t, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :t}}
+  defp handle_builtin({?T, 0}, %OPState{} = state), do: {:continue, %{state | pending_find: :T}}
 
-  def handle_key({?;, 0}, %OPState{} = state),
+  defp handle_builtin({?;, 0}, %OPState{} = state),
     do: execute_single_motion(state, {:char_search_repeat, :same, OPState.total_count(state)})
 
-  def handle_key({?,, 0}, %OPState{} = state),
+  defp handle_builtin({?,, 0}, %OPState{} = state),
     do: execute_single_motion(state, {:char_search_repeat, :reverse, OPState.total_count(state)})
 
   # ── Bracket matching ──────────────────────────────────────────────────────
 
-  def handle_key({?%, 0}, %OPState{} = state) do
+  defp handle_builtin({?%, 0}, %OPState{} = state) do
     execute_with_motion(state, :match_bracket)
   end
 
   # ── Double-operator: line-wise variants (dd / cc / yy / >> / <<) ─────────
 
-  def handle_key({?d, 0}, %OPState{operator: :delete} = state) do
+  defp handle_builtin({?d, 0}, %OPState{operator: :delete} = state) do
     {:execute_then_transition, [{:delete_lines_counted, OPState.total_count(state)}], :normal,
      OPState.to_base_state(state)}
   end
 
-  def handle_key({?c, 0}, %OPState{operator: :change} = state) do
+  defp handle_builtin({?c, 0}, %OPState{operator: :change} = state) do
     {:execute_then_transition, [{:change_lines_counted, OPState.total_count(state)}], :insert,
      OPState.to_base_state(state)}
   end
 
-  def handle_key({?y, 0}, %OPState{operator: :yank} = state) do
+  defp handle_builtin({?y, 0}, %OPState{operator: :yank} = state) do
     {:execute_then_transition, [{:yank_lines_counted, OPState.total_count(state)}], :normal,
      OPState.to_base_state(state)}
   end
 
   # gcc — comment current line(s)
-  def handle_key({?c, 0}, %OPState{operator: :comment} = state) do
+  defp handle_builtin({?c, 0}, %OPState{operator: :comment} = state) do
     {:execute_then_transition, [{:comment_line, OPState.total_count(state)}], :normal,
      OPState.to_base_state(state)}
   end
 
   # >> — indent current line(s): the count before > is the number of lines
-  def handle_key({?>, 0}, %OPState{operator: :indent} = state) do
+  defp handle_builtin({?>, 0}, %OPState{operator: :indent} = state) do
     {:execute_then_transition, [{:indent_lines, OPState.total_count(state)}], :normal,
      OPState.to_base_state(state)}
   end
 
   # << — dedent current line(s)
-  def handle_key({?<, 0}, %OPState{operator: :dedent} = state) do
+  defp handle_builtin({?<, 0}, %OPState{operator: :dedent} = state) do
     {:execute_then_transition, [{:dedent_lines, OPState.total_count(state)}], :normal,
      OPState.to_base_state(state)}
   end
 
   # == — reindent current line(s)
-  def handle_key({?=, 0}, %OPState{operator: :reindent} = state) do
+  defp handle_builtin({?=, 0}, %OPState{operator: :reindent} = state) do
     {:execute_then_transition, [{:reindent_lines, OPState.total_count(state)}], :normal,
      OPState.to_base_state(state)}
   end
 
   # ── Page / half-page motions ───────────────────────────────────────────────
 
-  def handle_key({?d, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
+  defp handle_builtin({?d, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
     execute_with_motion(state, :half_page_down)
   end
 
-  def handle_key({?u, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
+  defp handle_builtin({?u, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
     execute_with_motion(state, :half_page_up)
   end
 
-  def handle_key({?f, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
+  defp handle_builtin({?f, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
     execute_with_motion(state, :page_down)
   end
 
-  def handle_key({?b, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
+  defp handle_builtin({?b, mods}, %OPState{} = state) when band(mods, @ctrl) != 0 do
     execute_with_motion(state, :page_up)
   end
 
   # ── Escape: cancel back to Normal ────────────────────────────────────────
 
-  def handle_key({@escape, _mods}, %OPState{} = state) do
+  defp handle_builtin({@escape, _mods}, %OPState{} = state) do
     {:transition, :normal, OPState.to_base_state(state)}
   end
 
   # ── Unknown key: no-op ───────────────────────────────────────────────────
 
-  def handle_key(_key, state) do
+  defp handle_builtin(_key, state) do
     {:continue, state}
   end
 

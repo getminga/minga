@@ -659,19 +659,36 @@ defmodule MingaEditor.CompletionHandling do
   @spec maybe_trigger(EditorState.t(), pid(), CursorContext.t(), non_neg_integer()) ::
           EditorState.t()
   defp maybe_trigger(state, buf, context, codepoint) do
-    case codepoint_to_char(codepoint) do
-      nil ->
-        state
+    if completion_admitted?(state) do
+      case codepoint_to_char(codepoint) do
+        nil ->
+          state
 
-      char ->
-        bridge = ModalWorkflow.completion_trigger(state)
-        {new_bridge, facts} = trigger_for_completion(state, bridge, char, buf, context)
+        char ->
+          bridge = ModalWorkflow.completion_trigger(state)
+          {new_bridge, facts} = trigger_for_completion(state, bridge, char, buf, context)
 
-        state
-        |> ModalWorkflow.put_completion_trigger(new_bridge)
-        |> install_completion_tracking(facts)
+          state
+          |> ModalWorkflow.put_completion_trigger(new_bridge)
+          |> install_completion_tracking(facts)
+      end
+    else
+      state
     end
   end
+
+  @spec completion_admitted?(EditorState.t()) :: boolean()
+  defp completion_admitted?(
+         %{
+           session: %{pending_quit: pq},
+           shell_runtime: %{state: %ShellState{modal: modal}}
+         } = state
+       ) do
+    is_nil(pq) and Minga.Editing.inserting?(state) and
+      ModalOverlay.tag(modal) in [:none, :completion]
+  end
+
+  defp completion_admitted?(_state), do: false
 
   @spec trigger_for_completion(
           EditorState.t(),
@@ -791,8 +808,8 @@ defmodule MingaEditor.CompletionHandling do
         ) ::
           EditorState.t()
   defp maybe_trigger_config_completion(state, cursor_context, context) do
-    if ModalWorkflow.completion(state) != nil do
-      # Already showing a completion; update_filter handles narrowing.
+    if not completion_admitted?(state) or ModalWorkflow.completion(state) != nil do
+      # Blocked or already showing a completion; update_filter handles narrowing.
       state
     else
       case config_items_for_context(context) do
@@ -973,6 +990,7 @@ defmodule MingaEditor.CompletionHandling do
          gen
        ) do
     ModalOverlay.match(state.shell_runtime.state.modal, :completion) and
+      completion_admitted?(state) and
       CompletionTrigger.generation(ModalWorkflow.completion_trigger(state)) == gen and
       state.workspace.buffers.active == buffer and client in SyncServer.clients_for_buffer(buffer)
   end
@@ -1133,6 +1151,7 @@ defmodule MingaEditor.CompletionHandling do
     trigger = ModalWorkflow.completion_trigger(state)
 
     if ModalOverlay.match(state.shell_runtime.state.modal, :completion) and
+         completion_admitted?(state) and
          CompletionTrigger.generation(trigger) == gen and state.workspace.buffers.active == buffer and
          buffer_value(buffer, &Buffer.file_sync_revision/1) == snapshot do
       apply_legacy_processed(state, mode, payload, trigger_pos)
@@ -1286,7 +1305,7 @@ defmodule MingaEditor.CompletionHandling do
   @spec matching_completion_attempt(EditorState.t(), CompletionTrigger.tracking_fact()) ::
           {CompletionTrigger.t(), Session.t()} | :stale
   defp matching_completion_attempt(
-         state,
+         %{shell_runtime: %{state: %ShellState{modal: {:completion, _}}}} = state,
          {ref, _role, provider_id, client, buffer, {_, version, _}, session_id, gen, _trigger_pos}
        ) do
     trigger = ModalWorkflow.completion_trigger(state)
@@ -1302,13 +1321,15 @@ defmodule MingaEditor.CompletionHandling do
     end
   end
 
+  defp matching_completion_attempt(_state, _fact), do: :stale
+
   @spec active_completion_prefix(EditorState.t(), CompletionTrigger.tracking_fact()) ::
           String.t() | :stale
   defp active_completion_prefix(
          %{workspace: %{buffers: %{active: buffer}}} = state,
          {_, _, _, _, buffer, identity, _, _, trigger_pos}
        ) do
-    if Minga.Editing.inserting?(state) do
+    if completion_admitted?(state) do
       with %CursorContext{} = context <- buffer_value(buffer, &Buffer.cursor_context/1),
            ^identity <- CursorContext.identity(context),
            prefix when is_binary(prefix) <- completion_prefix(context, trigger_pos) do

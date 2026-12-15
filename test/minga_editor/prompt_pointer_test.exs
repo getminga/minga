@@ -70,38 +70,43 @@ defmodule MingaEditor.PromptPointerTest do
     old = offer(original)
     replacement_context = %{owner: self(), private: "replacement context"}
 
-    for prior <- [original, PromptUI.close(original)] do
-      replacement =
-        PromptUI.open(prior, Handler,
-          default: "same text",
-          context: replacement_context
-        )
+    assert PromptUI.open(original, Handler,
+             default: "same text",
+             context: replacement_context
+           ) == original
 
-      current = offer(replacement)
-      refute current.generation == old.generation
-      assert current.input == old.input
-      assert current.prompt == old.prompt
+    replacement =
+      original
+      |> PromptUI.close()
+      |> PromptUI.open(Handler,
+        default: "same text",
+        context: replacement_context
+      )
 
-      for id <- ["Submit", "Cancel"] do
-        assert Target.resolve(replacement, target(old.generation, id)) ==
-                 {:error, :stale_generation}
+    current = offer(replacement)
+    refute current.generation == old.generation
+    assert current.input == old.input
+    assert current.prompt == old.prompt
 
-        assert PromptUI.activate(replacement, old.generation, id) == replacement
+    for id <- ["Submit", "Cancel"] do
+      assert Target.resolve(replacement, target(old.generation, id)) ==
+               {:error, :stale_generation}
 
-        capture_log(fn ->
-          rejected = GuiActionHandler.dispatch(replacement, target(old.generation, id))
-          assert rejected.shell_runtime.state.modal == replacement.shell_runtime.state.modal
-        end)
-      end
+      assert PromptUI.activate(replacement, old.generation, id) == replacement
 
-      refute_received {:submitted, _, _, _}
-      refute_received {:cancelled, _, _}
-
-      closed = GuiActionHandler.dispatch(replacement, target(current.generation, "Submit"))
-      assert_received {:submitted, "same text", ^replacement_context, :none}
-      refute PromptUI.open?(closed)
-      refute_received {:cancelled, _, _}
+      capture_log(fn ->
+        rejected = GuiActionHandler.dispatch(replacement, target(old.generation, id))
+        assert rejected.shell_runtime.state.modal == replacement.shell_runtime.state.modal
+      end)
     end
+
+    refute_received {:submitted, _, _, _}
+    refute_received {:cancelled, _, _}
+
+    closed = GuiActionHandler.dispatch(replacement, target(current.generation, "Submit"))
+    assert_received {:submitted, "same text", ^replacement_context, :none}
+    refute PromptUI.open?(closed)
+    refute_received {:cancelled, _, _}
   end
 
   test "pointer Cancel equals Escape, drops active input, and invokes cancel once" do

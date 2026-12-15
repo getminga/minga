@@ -28,6 +28,7 @@ defmodule MingaEditor.Commands.Search do
   alias MingaEditor.Window
   alias Minga.Mode
   alias Minga.Mode.CommandState
+  alias Minga.Mode.SearchPromptState
   alias Minga.Mode.SearchState
   alias Minga.Mode.SubstituteConfirmState
 
@@ -87,27 +88,11 @@ defmodule MingaEditor.Commands.Search do
   end
 
   def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %SearchState{} = ms}}} =
-          state,
-        :confirm_search
-      ) do
-    position =
-      Minga.Editing.search_next(Buffer.content(buf), ms.input, ms.original_cursor, ms.direction)
-
-    # Incremental input may have moved to a prefix match. A failed final
-    # search must not leave subsequent editing commands at that preview.
-    if is_nil(position), do: Buffer.move_to(buf, ms.original_cursor)
-
-    apply_search_result(position, state, buf, ms.input, ms.direction)
-  end
-
-  def execute(
-        %{workspace: %{buffers: %{active: buf}, editing: %{mode_state: %SearchState{} = ms}}} =
-          state,
-        :cancel_search
-      ) do
-    Buffer.move_to(buf, ms.original_cursor)
-    state
+        %{workspace: %{editing: %{mode_state: %SearchState{} = ms}}} = state,
+        command
+      )
+      when command in [:confirm_search, :cancel_search] do
+    execute(state, command, ms)
   end
 
   def execute(
@@ -198,6 +183,13 @@ defmodule MingaEditor.Commands.Search do
   end
 
   def execute(
+        %{workspace: %{editing: %{mode_state: %SearchPromptState{} = ms}}} = state,
+        :confirm_project_search
+      ) do
+    execute(state, :confirm_project_search, ms)
+  end
+
+  def execute(
         %{workspace: %{editing: %{mode_state: %{input: query}}}} = state,
         :confirm_project_search
       )
@@ -234,7 +226,15 @@ defmodule MingaEditor.Commands.Search do
 
   def execute(state, :substitute_confirm_advance), do: state
 
-  # Apply accepted substitutions from the leaving mode state, already in :normal.
+  # Apply accepted substitutions from an explicit finishing mode state or current mode state.
+  def execute(state, {:apply_substitute_confirm, %SubstituteConfirmState{} = ms}) do
+    if state.workspace.buffers.active == ms.buffer do
+      apply_confirmed_matches(state, ms)
+    else
+      reject_substitute_confirm(state, :inactive)
+    end
+  end
+
   def execute(
         %{
           workspace: %{
@@ -273,6 +273,43 @@ defmodule MingaEditor.Commands.Search do
     else
       state
     end
+  end
+
+  @doc "Executes a leaving search or search-prompt command with its originating mode state."
+  @spec execute(state(), Mode.command(), SearchState.t() | SearchPromptState.t()) :: state()
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        :confirm_search,
+        %SearchState{} = ms
+      )
+      when is_pid(buf) do
+    position =
+      Minga.Editing.search_next(Buffer.content(buf), ms.input, ms.original_cursor, ms.direction)
+
+    # Incremental input may have moved to a prefix match. A failed final
+    # search must not leave subsequent editing commands at that preview.
+    if is_nil(position), do: Buffer.move_to(buf, ms.original_cursor)
+
+    apply_search_result(position, state, buf, ms.input, ms.direction)
+  end
+
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        :cancel_search,
+        %SearchState{} = ms
+      )
+      when is_pid(buf) do
+    Buffer.move_to(buf, ms.original_cursor)
+    state
+  end
+
+  def execute(state, :confirm_project_search, %SearchPromptState{input: query})
+      when is_binary(query) and query != "" do
+    MingaEditor.UI.Picker.ProjectSearchSource.search(state, query)
+  end
+
+  def execute(state, :confirm_project_search, %SearchPromptState{}) do
+    MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Empty search query")
   end
 
   @doc "Starts substitute confirm mode by finding all matches and transitioning."

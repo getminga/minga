@@ -1261,11 +1261,17 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
        do: MingaEditor.Commands.Agent.scope_unfocus_input(state)
 
   defp leave_text_entry(%EditorState{workspace: %{editing: %{mode: mode}}} = state)
-       when mode in [:insert, :replace, :visual],
-       do: %{
-         state
-         | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)
-       }
+       when mode in [:insert, :replace, :visual] do
+    state =
+      if mode == :insert,
+        do: MingaEditor.CompletionHandling.dismiss(state),
+        else: state
+
+    %{
+      state
+      | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)
+    }
+  end
 
   defp leave_text_entry(state), do: state
 

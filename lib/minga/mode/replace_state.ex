@@ -13,18 +13,14 @@ defmodule Minga.Mode.ReplaceState do
   """
 
   defstruct history: nil,
-            count: nil,
-            leader_node: nil,
-            leader_keys: []
+            count: nil
 
   @type target ::
           {pid(), {non_neg_integer(), non_neg_integer(), Minga.Buffer.Document.position()}}
 
   @type t(receipt) :: %__MODULE__{
           history: {target(), nonempty_list(receipt)} | nil,
-          count: non_neg_integer() | nil,
-          leader_node: Minga.Keymap.Bindings.node_t() | nil,
-          leader_keys: [String.t()]
+          count: non_neg_integer() | nil
         }
   @type t :: t(term())
 

@@ -37,7 +37,6 @@ defmodule MingaEditor.Input.InterruptTest do
   alias MingaEditor.Window
 
   @ctrl_g 7
-  @modal_variants [:picker, :prompt, :completion, :conflict]
 
   defp base_state(opts \\ []) do
     buf_opts = Keyword.get(opts, :buffer_opts, content: "hello\nworld")
@@ -91,7 +90,9 @@ defmodule MingaEditor.Input.InterruptTest do
 
   defp open_modal_variant(state, :completion) do
     completion = %Completion{items: [], trigger_position: {0, 0}}
-    ModalWorkflow.open(state, {:completion, CompletionPayload.new(1, completion: completion)})
+
+    %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+    |> ModalWorkflow.open({:completion, CompletionPayload.new(1, completion: completion)})
   end
 
   defp open_modal_variant(state, :conflict) do
@@ -466,17 +467,21 @@ defmodule MingaEditor.Input.InterruptTest do
       assert Runtime.state(new_state.shell_runtime).whichkey.show == false
     end
 
-    test "dismisses conflict prompt" do
+    test "preserves conflict prompt instead of dismissing it" do
       state = base_state()
       buf = state.workspace.buffers.active
       state = ModalWorkflow.open(state, {:conflict, ConflictPayload.new(buf, "/tmp/test.txt")})
 
-      assert {:handled, new_state} = Interrupt.handle_key(state, @ctrl_g, 0)
-      refute ModalOverlay.match(Runtime.state(new_state.shell_runtime).modal, :conflict)
+      assert {:handled, ^state} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert ModalOverlay.match(Runtime.state(state.shell_runtime).modal, :conflict)
     end
 
     test "closes completion menu" do
-      state = base_state()
+      state = %{
+        base_state()
+        | workspace: SessionState.transition_mode(base_state().workspace, :insert)
+      }
+
       completion = %Completion{items: [], trigger_position: {0, 0}}
 
       payload =
@@ -516,7 +521,7 @@ defmodule MingaEditor.Input.InterruptTest do
   end
 
   describe "combined resets" do
-    for variant <- @modal_variants do
+    for variant <- [:picker, :prompt, :completion] do
       test "resets stale axes while dismissing #{variant} modal" do
         variant = unquote(variant)
 
@@ -529,12 +534,23 @@ defmodule MingaEditor.Input.InterruptTest do
         assert_known_good_after_interrupt(new_state, hover)
       end
     end
+
+    test "conflict modal freezes editor axes and preserves conflict on Ctrl-G" do
+      {state, _hover} =
+        base_state()
+        |> open_modal_variant(:conflict)
+        |> dirty_interrupt_axes()
+
+      assert {:handled, ^state} = Interrupt.handle_key(state, @ctrl_g, 0)
+      assert ModalOverlay.match(Runtime.state(state.shell_runtime).modal, :conflict)
+    end
   end
 
   describe "handler ordering" do
-    test "Interrupt is first in overlay_handlers" do
-      [first | _] = Input.overlay_handlers()
-      assert first == Interrupt
+    test "ConflictPrompt precedes Interrupt in overlay_handlers" do
+      [first, second | _] = Input.overlay_handlers()
+      assert first == MingaEditor.Input.ConflictPrompt
+      assert second == Interrupt
     end
   end
 end

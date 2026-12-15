@@ -314,8 +314,11 @@ defmodule MingaEditor.PickerUITest do
       assert_receive {:blocking_picker_started, first_worker}
       first_monitor = Process.monitor(first_worker)
 
-      replacement = PickerUI.open(first, BlockingAsyncSource, %{test_pid: self()})
+      assert PickerUI.open(first, BlockingAsyncSource, %{test_pid: self()}) == first
+      closed_first = PickerUI.close(first)
       assert_receive {:DOWN, ^first_monitor, :process, ^first_worker, _reason}
+
+      replacement = PickerUI.open(closed_first, BlockingAsyncSource, %{test_pid: self()})
       assert_receive {:blocking_picker_started, replacement_worker}
       replacement_monitor = Process.monitor(replacement_worker)
 
@@ -1136,6 +1139,7 @@ defmodule MingaEditor.PickerUITest do
 
     test "typing fix in git log stays in the fuzzy query" do
       {state, _original_buf, _preview_buf} = preview_promotion_state()
+      state = PickerUI.close(state)
 
       source = :"Elixir.MingaEditor.PickerUITest.GitLogSource"
       picker = Picker.new([%Item{id: "abc123", label: "abc123"}], title: "Git Log")

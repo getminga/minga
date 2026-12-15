@@ -154,7 +154,9 @@ defmodule MingaEditor.UI.Picker.FetchEffectTest do
       |> Outcome.completed({:ok, items, Candidate.from_items(items), %{}})
 
     {source_b_state, _source_b_revision} =
-      PickerUI.open_loading(source_a_state, ReplacementSource)
+      source_a_state
+      |> PickerUI.close()
+      |> PickerUI.open_loading(ReplacementSource)
 
     assert {^source_b_state, %Outcome{value: {:stale, :picker_closed_or_replaced}}} =
              FetchEffect.apply(source_b_state, source_a_outcome)

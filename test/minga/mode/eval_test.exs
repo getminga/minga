@@ -37,7 +37,8 @@ defmodule Minga.Mode.EvalTest do
     end
 
     test "backspace on single-char input transitions to normal" do
-      assert {:transition, :normal, %{input: ""}} = Eval.handle_key({127, 0}, fresh_state("x"))
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               Eval.handle_key({127, 0}, fresh_state("x"))
     end
 
     test "backspace on empty input transitions to normal" do
@@ -49,12 +50,13 @@ defmodule Minga.Mode.EvalTest do
 
   describe "Enter" do
     test "evaluates expression and transitions to normal" do
-      assert {:execute_then_transition, [{:eval_expression, "1 + 1"}], :normal, %{input: ""}} =
+      assert {:execute_then_transition, [{:eval_expression, "1 + 1"}], :normal,
+              %Minga.Mode.State{}} =
                Eval.handle_key({@enter, 0}, fresh_state("1 + 1"))
     end
 
     test "enter on empty input transitions to normal without evaluating" do
-      assert {:transition, :normal, %{input: ""}} =
+      assert {:transition, :normal, %Minga.Mode.State{}} =
                Eval.handle_key({@enter, 0}, fresh_state())
     end
   end
@@ -63,12 +65,12 @@ defmodule Minga.Mode.EvalTest do
 
   describe "Escape" do
     test "cancels eval and transitions to normal" do
-      assert {:transition, :normal, %{input: ""}} =
+      assert {:transition, :normal, %Minga.Mode.State{}} =
                Eval.handle_key({@escape, 0}, fresh_state("some code"))
     end
 
     test "escape on empty input transitions to normal" do
-      assert {:transition, :normal, %{input: ""}} =
+      assert {:transition, :normal, %Minga.Mode.State{}} =
                Eval.handle_key({@escape, 0}, fresh_state())
     end
   end

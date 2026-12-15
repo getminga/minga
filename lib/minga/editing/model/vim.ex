@@ -94,6 +94,21 @@ defmodule Minga.Editing.Model.Vim do
       when node != nil,
       do: true
 
+  def key_sequence_pending?(%__MODULE__{mode_state: %{pending: pending}})
+      when pending != nil,
+      do: true
+
+  def key_sequence_pending?(%__MODULE__{mode_state: %{pending_g: true}}),
+    do: true
+
+  def key_sequence_pending?(%__MODULE__{mode_state: %{pending_find: dir}})
+      when dir != nil,
+      do: true
+
+  def key_sequence_pending?(%__MODULE__{mode_state: %{text_object_modifier: mod}})
+      when mod != nil,
+      do: true
+
   def key_sequence_pending?(%__MODULE__{mode: mode})
       when mode in [:operator_pending, :command],
       do: true

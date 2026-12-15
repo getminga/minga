@@ -162,7 +162,14 @@ defmodule MingaEditor.VimState do
   @spec transition(t(), Mode.mode(), Mode.state() | nil) :: t()
   def transition(%__MODULE__{} = vim, mode, mode_state \\ nil) do
     ms = mode_state || default_mode_state(mode)
-    %{vim | mode: mode, mode_state: ms}
+    expected = expected_struct(mode)
+
+    if is_struct(ms, expected) do
+      %{vim | mode: mode, mode_state: ms}
+    else
+      raise ArgumentError,
+            "Mode #{inspect(mode)} requires #{inspect(expected)}, got #{inspect(ms)}"
+    end
   end
 
   @spec default_mode_state(Mode.mode()) :: Mode.state()

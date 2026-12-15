@@ -56,16 +56,16 @@ defmodule MingaEditor.State.ModalOverlayTest do
     end
   end
 
-  test "open replaces ordinary modals but preserves an active conflict" do
+  test "open avoids silent overwrite over non-none overlays and preserves an active conflict" do
     picker = ModalOverlay.open(:none, {:picker, picker_payload()})
     prompt = prompt_payload("hello")
-    assert ModalOverlay.open(picker, {:prompt, prompt}) == {:prompt, prompt}
+    assert ModalOverlay.open(picker, {:prompt, prompt}) == picker
 
     conflict = {:conflict, conflict_payload()}
     assert ModalOverlay.open(conflict, {:picker, picker_payload()}) == conflict
 
     next_conflict = conflict_payload(self())
-    assert ModalOverlay.open(conflict, {:conflict, next_conflict}) == {:conflict, next_conflict}
+    assert ModalOverlay.open(conflict, {:conflict, next_conflict}) == conflict
   end
 
   test "modal transitions reject mismatched payload and legacy split arguments" do
@@ -106,10 +106,10 @@ defmodule MingaEditor.State.ModalOverlayTest do
     end
   end
 
-  test "transition bypasses conflict stickiness and close or dismiss returns none" do
+  test "transition preserves conflict stickiness and close or dismiss returns none" do
     conflict = {:conflict, conflict_payload()}
     picker = picker_payload()
-    assert ModalOverlay.transition(conflict, {:picker, picker}) == {:picker, picker}
+    assert ModalOverlay.transition(conflict, {:picker, picker}) == conflict
     assert ModalOverlay.close({:picker, picker}) == :none
     assert ModalOverlay.dismiss(conflict) == :none
     assert ModalOverlay.close(:none) == :none
@@ -188,6 +188,16 @@ defmodule MingaEditor.State.ModalOverlayTest do
 
     picker = {:picker, picker_payload()}
     assert ModalOverlay.dismiss_if_stale(picker, 8) == picker
+  end
+
+  test "open rejects completion over non-none overlays other than completion" do
+    picker = {:picker, picker_payload()}
+    prompt = {:prompt, prompt_payload("find")}
+    comp = {:completion, completion_payload(1)}
+
+    assert ModalOverlay.open(picker, comp) == picker
+    assert ModalOverlay.open(prompt, comp) == prompt
+    assert ModalOverlay.open(:none, comp) == comp
   end
 
   # The indirection lets runtime boundary tests pass intentionally invalid typed values.

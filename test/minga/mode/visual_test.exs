@@ -79,7 +79,7 @@ defmodule Minga.Mode.VisualTest do
         assert {:execute_then_transition, ^commands, ^mode, returned_state} =
                  Visual.handle_key({key, 0}, visual_state({2, 0}, :line))
 
-        assert returned_state == visual_state({2, 0}, :line)
+        assert returned_state == Mode.initial_state()
         assert {^mode, ^commands, _state} = Mode.process(:visual, {key, 0}, visual_state())
       end
 
@@ -145,14 +145,16 @@ defmodule Minga.Mode.VisualTest do
       assert {:execute, :move_to_document_start, %VisualState{pending_g: false}} =
                Visual.handle_key({?g, 0}, pending_g)
 
-      assert {:execute_then_transition, [:comment_visual_selection], :normal,
-              %VisualState{pending_g: false}} = Visual.handle_key({?c, 0}, pending_g)
+      assert {:execute_then_transition, [:comment_visual_selection], :normal, %Mode.State{}} =
+               Visual.handle_key({?c, 0}, pending_g)
 
       assert {:execute, :act_menu, %VisualState{pending_g: false}} =
                Visual.handle_key({?., 0}, pending_g)
 
-      assert {:transition, :normal, %VisualState{pending_g: false}} =
+      assert {:continue, %VisualState{pending_g: false} = after_esc} =
                Visual.handle_key({27, 0}, pending_g)
+
+      assert {:transition, :normal, %Mode.State{}} = Visual.handle_key({27, 0}, after_esc)
 
       for key <- [{?x, 0}, {?j, 0}, {?d, 0}, {?i, 0}, {?a, 0}, {?w, 0}] do
         assert {:continue, %VisualState{pending_g: false} = cleared} =
@@ -167,8 +169,10 @@ defmodule Minga.Mode.VisualTest do
         {:continue, pending_mod} = Visual.handle_key({prefix, 0}, visual_state())
         assert pending_mod.text_object_modifier in [:inner, :around]
 
-        assert {:transition, :normal, %VisualState{text_object_modifier: nil}} =
+        assert {:continue, %VisualState{text_object_modifier: nil} = after_esc} =
                  Visual.handle_key({27, 0}, pending_mod)
+
+        assert {:transition, :normal, %Mode.State{}} = Visual.handle_key({27, 0}, after_esc)
 
         for key <- [{?x, 0}, {?j, 0}, {?d, 0}, {?y, 0}, {?g, 0}, {?i, 0}, {?z, 0}] do
           assert {:continue, %VisualState{text_object_modifier: nil} = cleared} =
@@ -177,6 +181,77 @@ defmodule Minga.Mode.VisualTest do
           assert {:execute, :move_down, _} = Visual.handle_key({?j, 0}, cleared)
         end
       end
+    end
+  end
+
+  describe "visual leader walk, digits, find-char, and mode_trie precedence" do
+    test "SPC descends visual leader_trie, Backspace pops stack preserving count, and Esc cancels" do
+      root =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?a, 0}, {?k, 0}], :keep_minga_change, "Keep")
+
+      state = %{visual_state() | leader_trie: root, count: 3}
+
+      assert {:execute, {:leader_start, ^root}, s_root, :preserve_count} =
+               Visual.handle_key({32, 0}, state)
+
+      assert {:execute, {:leader_progress, a_node}, s1, :preserve_count} =
+               Visual.handle_key({?a, 0}, s_root)
+
+      assert s1.leader_node == a_node
+      assert s1.leader_stack == [root]
+      assert s1.count == 3
+
+      assert {:execute, {:leader_progress, ^root}, back_to_root, :preserve_count} =
+               Visual.handle_key({127, 0}, s1)
+
+      assert back_to_root.leader_stack == []
+      assert back_to_root.count == 3
+
+      assert {:execute, :leader_cancel, cancelled} = Visual.handle_key({27, 0}, back_to_root)
+      assert cancelled.leader_node == nil
+      assert cancelled.leader_stack == []
+      assert cancelled.count == nil
+
+      # Miss inside leader discards count too
+      assert {:execute, :leader_cancel, missed} = Visual.handle_key({?z, 0}, s1)
+      assert missed.leader_node == nil
+      assert missed.count == nil
+    end
+
+    test "digits build counts, leading 0 moves to line start, and f/t find-char cancels on Esc" do
+      assert {:execute, :move_to_line_start, _} = Visual.handle_key({?0, 0}, visual_state())
+
+      {:continue, s2} = Visual.handle_key({?2, 0}, visual_state())
+      {:continue, s20} = Visual.handle_key({?0, 0}, s2)
+      assert s20.count == 20
+
+      {:continue, find_state} = Visual.handle_key({?f, 0}, s20)
+      assert find_state.pending_find == :f
+
+      assert {:execute, {:find_char, :f, "a", 20}, done_find} =
+               Visual.handle_key({?a, 0}, find_state)
+
+      assert done_find.pending_find == nil
+      assert done_find.count == nil
+
+      {:continue, cancelled_find} = Visual.handle_key({27, 0}, find_state)
+      assert cancelled_find.pending_find == nil
+      assert cancelled_find.count == nil
+    end
+
+    test "mutual exclusion clears sub-pending and mode_trie yields when sub-pending is active" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?i, 0}], :custom_vi, "Custom vi")
+
+      clean = %{visual_state() | mode_trie: trie}
+      assert {:execute, :custom_vi, _} = Visual.handle_key({?i, 0}, clean)
+
+      g_state = %{clean | pending_g: true}
+
+      assert {:continue, %VisualState{pending_g: false, text_object_modifier: nil}} =
+               Visual.handle_key({?i, 0}, g_state)
     end
   end
 end

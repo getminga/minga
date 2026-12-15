@@ -47,28 +47,39 @@ defmodule Minga.Mode.ExtensionConfirmTest do
     test "Y on last update finishes" do
       s = state([@git_update])
       result = ExtensionConfirm.handle_key({?Y, 0}, s)
-      assert {:execute_then_transition, [:apply_extension_updates], :normal, final_s} = result
+
+      assert {:execute_then_transition, [{:apply_extension_updates, final_s}], :normal,
+              %Minga.Mode.State{}} = result
+
       assert final_s.accepted == [0]
     end
 
     test "n on last update finishes without accepting" do
       s = state([@git_update])
       result = ExtensionConfirm.handle_key({?n, 0}, s)
-      assert {:execute_then_transition, [:apply_extension_updates], :normal, final_s} = result
+
+      assert {:execute_then_transition, [{:apply_extension_updates, final_s}], :normal,
+              %Minga.Mode.State{}} = result
+
       assert final_s.accepted == []
     end
 
     test "q finishes early with current decisions" do
       s = %{state([@git_update, @pinned_update]) | accepted: [0], current: 1}
       result = ExtensionConfirm.handle_key({?q, 0}, s)
-      assert {:execute_then_transition, [:apply_extension_updates], :normal, final_s} = result
+
+      assert {:execute_then_transition, [{:apply_extension_updates, final_s}], :normal,
+              %Minga.Mode.State{}} = result
+
       assert final_s.accepted == [0]
     end
 
     test "Escape finishes early" do
       s = state([@git_update])
       result = ExtensionConfirm.handle_key({27, 0}, s)
-      assert {:execute_then_transition, [:apply_extension_updates], :normal, _} = result
+
+      assert {:execute_then_transition, [{:apply_extension_updates, _final_s}], :normal,
+              %Minga.Mode.State{}} = result
     end
 
     test "d toggles show_details" do
@@ -125,20 +136,21 @@ defmodule Minga.Mode.ExtensionConfirmTest do
     test "Y on the last update routes through reset_count without raising" do
       s = state([@git_update])
 
-      assert {new_mode, [:apply_extension_updates], new_state} =
+      assert {new_mode, [{:apply_extension_updates, final_s}], new_state} =
                Mode.process(:extension_confirm, {?Y, 0}, s)
 
       assert new_mode == :normal
-      assert new_state.count == nil
+      assert final_s.accepted == [0]
+      assert new_state == Mode.initial_state()
     end
 
     test "Esc routes through reset_count without raising" do
       s = state([@git_update])
 
-      assert {:normal, [:apply_extension_updates], new_state} =
+      assert {:normal, [{:apply_extension_updates, _final_s}], new_state} =
                Mode.process(:extension_confirm, {27, 0}, s)
 
-      assert new_state.count == nil
+      assert new_state == Mode.initial_state()
     end
   end
 end

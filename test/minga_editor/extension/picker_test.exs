@@ -374,7 +374,7 @@ defmodule MingaEditor.Extension.PickerTest do
     empty = state |> open(args(:empty)) |> apply_result(:picker_fetch)
     assert %PickerModel{items: [], load_status: :ready} = picker_model(empty)
 
-    failed = empty |> open(args(:error)) |> apply_result(:picker_fetch)
+    failed = empty |> PickerUI.close() |> open(args(:error)) |> apply_result(:picker_fetch)
 
     assert %PickerModel{items: [], load_status: {:error, "Repository is offline"}} =
              picker_model(failed)

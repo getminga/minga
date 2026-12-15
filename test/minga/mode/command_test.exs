@@ -66,9 +66,9 @@ defmodule Minga.Mode.CommandTest do
       assert {:transition, :normal, _state} = Command.handle_key({@escape, 0}, fresh_state("wq"))
     end
 
-    test "clears the input in the returned state" do
+    test "returns clean normal state in the returned tuple" do
       {:transition, :normal, state} = Command.handle_key({@escape, 0}, fresh_state("wq"))
-      assert state.input == ""
+      assert state == Minga.Mode.initial_state()
     end
   end
 
@@ -141,11 +141,11 @@ defmodule Minga.Mode.CommandTest do
                result
     end
 
-    test "input is cleared in the state after enter" do
+    test "returns clean normal state after enter" do
       {:execute_then_transition, _, :normal, new_state} =
         Command.handle_key({@enter, 0}, fresh_state("w"))
 
-      assert new_state.input == ""
+      assert new_state == Minga.Mode.initial_state()
     end
   end
 
@@ -241,7 +241,7 @@ defmodule Minga.Mode.CommandTest do
 
       assert {:execute_then_transition,
               [{:execute_ex_command, {:substitute, :whole_buffer, "foo", "bar", [:global]}}],
-              :normal, %{input: "", cursor: 0}} = Command.handle_key({@enter, 0}, state)
+              :normal, %Minga.Mode.State{}} = Command.handle_key({@enter, 0}, state)
     end
 
     test "backspace at the start preserves nonempty input and command mode" do
@@ -335,6 +335,15 @@ defmodule Minga.Mode.CommandTest do
       {final_mode, cmds, _} = Mode.process(:command, {@enter, 0}, state2)
       assert final_mode == :normal
       assert {:execute_ex_command, {:save, []}} in cmds
+    end
+
+    test "mode_trie takes precedence over built-in prompt bindings in :command mode" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{9, 0}], :custom_cmd_tab, "Custom tab")
+
+      state = %{fresh_state("w") | mode_trie: trie}
+      assert {:execute, :custom_cmd_tab, ^state} = Command.handle_key({9, 0}, state)
     end
   end
 end

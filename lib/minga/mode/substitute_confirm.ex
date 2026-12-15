@@ -71,5 +71,8 @@ defmodule Minga.Mode.SubstituteConfirm do
   end
 
   @spec finish(SubstituteConfirmState.t()) :: Mode.result()
-  defp finish(state), do: {:execute_then_transition, [:apply_substitute_confirm], :normal, state}
+  defp finish(state),
+    do:
+      {:execute_then_transition, [{:apply_substitute_confirm, state}], :normal,
+       Mode.initial_state()}
 end

@@ -63,9 +63,14 @@ defmodule MingaEditor.Commands.Extensions do
   @spec apply_updates(state()) :: state()
   def apply_updates(state) do
     alias MingaEditor.Editing
+    apply_updates(state, Editing.mode_state(state))
+  end
+
+  @doc "Applies user-accepted extension updates from an explicit confirmation state."
+  @spec apply_updates(state(), Minga.Mode.ExtensionConfirmState.t()) :: state()
+  def apply_updates(state, %Minga.Mode.ExtensionConfirmState{} = ms) do
     alias Minga.Extension.Updater
 
-    ms = Editing.mode_state(state)
     Task.start(fn -> Updater.apply_accepted(ms) end)
 
     MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Applying extension updates...")

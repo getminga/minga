@@ -97,8 +97,14 @@ defmodule MingaEditor.Commands.FileTree do
     do: AgentCommands.scope_unfocus_input(state)
 
   defp leave_text_entry(%{workspace: %{editing: %{mode: mode}}} = state)
-       when mode in [:insert, :replace],
-       do: %{state | workspace: State.transition_mode(state.workspace, :normal)}
+       when mode in [:insert, :replace] do
+    state =
+      if mode == :insert,
+        do: MingaEditor.CompletionHandling.dismiss(state),
+        else: state
+
+    %{state | workspace: State.transition_mode(state.workspace, :normal)}
+  end
 
   defp leave_text_entry(state), do: state
 

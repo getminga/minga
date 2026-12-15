@@ -201,7 +201,7 @@ defmodule Minga.Mode.NormalTest do
       assert finished_state.leader_keys == []
     end
 
-    test "repeated space restarts leader when space is not bound at the current node" do
+    test "space miss inside leader cancels leader and discards count" do
       {:execute, {:leader_start, _node}, leader_state, :preserve_count} = handle({32, 0})
 
       {:execute, {:leader_progress, p_node}, p_state, :preserve_count} =
@@ -209,11 +209,54 @@ defmodule Minga.Mode.NormalTest do
 
       assert p_state.leader_node == p_node
 
-      {:execute, result, restarted, :discard_count} = handle({32, 0}, p_state)
-      assert is_list(result)
-      assert :leader_cancel in result
-      assert restarted.leader_keys == ["SPC"]
-      assert restarted.leader_node == leader_state.leader_node
+      {:execute, :leader_cancel, cancelled, :discard_count} = handle({32, 0}, p_state)
+      assert cancelled.leader_node == nil
+      assert cancelled.leader_keys == []
+      assert cancelled.count == nil
+    end
+
+    test "SPC after g prefix cancels prefix without entering leader and resolves prefix trie if bound" do
+      {:continue, g_state} = handle({?g, 0})
+      assert g_state.prefix_node != nil
+
+      assert {:continue, cancelled} = handle({32, 0}, g_state)
+      assert cancelled.leader_node == nil
+      assert cancelled.prefix_node == nil
+
+      custom_prefix =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{32, 0}], :custom_g_space, "Custom g SPC")
+
+      {:execute, :custom_g_space, finished, _count_policy} =
+        handle({32, 0}, %{fresh_state() | prefix_node: custom_prefix, prefix_keys: ["g"]})
+
+      assert finished.leader_node == nil
+      assert finished.prefix_node == nil
+    end
+
+    test "mark, register, and macro pending states discard count on completion and invalid key" do
+      counted = %{fresh_state() | count: 3}
+
+      for {pending_key, char} <- [{?m, ?a}, {?', ?a}, {?`, ?a}, {?@, ?a}] do
+        {:continue, pending_state} = handle({pending_key, 0}, counted)
+        assert {:execute, _cmd, done} = handle({char, 0}, pending_state)
+        assert done.count == nil
+        assert done.pending == nil
+
+        {:continue, pending_state2} = handle({pending_key, 0}, counted)
+        assert {:continue, cancelled} = handle({?!, 0}, pending_state2)
+        assert cancelled.count == nil
+        assert cancelled.pending == nil
+      end
+
+      macro_pending = %{counted | pending: :macro_register}
+      assert {:execute, {:start_macro_recording, "a"}, done} = handle({?a, 0}, macro_pending)
+      assert done.count == nil
+      assert done.pending == nil
+
+      assert {:continue, cancelled} = handle({?!, 0}, macro_pending)
+      assert cancelled.count == nil
+      assert cancelled.pending == nil
     end
 
     test "backspace goes up one leader level, and closes which-key at SPC" do

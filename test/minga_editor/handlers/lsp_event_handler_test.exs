@@ -2632,7 +2632,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
 
     test "completion debounce writes the flushed completion trigger back and sends a request" do
-      state = file_buffer_state("foo_bar\n")
+      state =
+        file_buffer_state("foo_bar\n")
+        |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
+
       client = start_fake_lsp_client()
       buffer = state.workspace.buffers.active
       identity = Minga.Buffer.file_sync_revision(buffer)
@@ -2669,7 +2672,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         revision: revision,
         documentation: documentation
       } do
-        state = file_buffer_state("hello\n")
+        state =
+          file_buffer_state("hello\n")
+          |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
+
         buffer = state.workspace.buffers.active
         register_lsp_client(buffer, start_fake_lsp_client())
 
@@ -2694,7 +2700,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
 
     test "completion resolve sends and tracks nothing when the origin buffer is stale" do
-      state = buffer_state("hello\n")
+      state =
+        buffer_state("hello\n")
+        |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
+
       client = start_fake_lsp_client()
       buffer = state.workspace.buffers.active
       register_lsp_client(buffer, client)
@@ -2747,7 +2756,13 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1}
       payload = CompletionPayload.new(1, trigger: trigger)
       buffers = Buffers.set_active_override(state.workspace.buffers, buffer)
-      state = %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
+
+      workspace =
+        state.workspace
+        |> SessionState.set_buffers(buffers)
+        |> SessionState.transition_mode(:insert)
+
+      state = %{state | workspace: workspace}
 
       state =
         state
@@ -2919,6 +2934,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       state =
         state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> ModalWorkflow.transition({:completion, payload})
         |> track_pending_request(
           ref,
@@ -2963,6 +2979,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       state =
         state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> ModalWorkflow.transition({:completion, payload})
         |> track_pending_request(
           ref,
@@ -2989,6 +3006,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       state =
         base_state()
+        |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
         |> ModalWorkflow.transition({:completion, payload})
         |> switch_to_fake_shell()
 
@@ -3017,7 +3035,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
 
     test "untracked completion response is ignored without trigger-local fallback" do
-      state = buffer_state("hello\n")
+      state =
+        buffer_state("hello\n")
+        |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
+
       ref = make_ref()
       trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1}
       payload = CompletionPayload.new(1, trigger: trigger)

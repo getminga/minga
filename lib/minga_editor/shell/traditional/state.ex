@@ -679,15 +679,22 @@ defmodule MingaEditor.Shell.Traditional.State do
   @spec modal(t()) :: ModalOverlay.t()
   def modal(%__MODULE__{modal: modal}), do: modal
 
-  @doc "Opens an exact modal value through the conflict-sticky transition."
+  @doc "Opens an exact modal value through the non-overwriting modal gate."
   @spec open_modal(t(), ModalOverlay.active(), OutputDrawer.offer() | nil) :: t()
-  def open_modal(%__MODULE__{} = state, modal, revealed_offer),
-    do: install_modal(state, ModalOverlay.open(state.modal, modal), revealed_offer)
+  def open_modal(%__MODULE__{} = state, modal, revealed_offer) do
+    next = ModalOverlay.open(state.modal, modal)
+    if next == modal, do: install_modal(state, next, revealed_offer), else: state
+  end
 
-  @doc "Transitions to an exact modal value unconditionally."
+  @doc "Transitions to an exact modal value while keeping conflict sticky."
   @spec transition_modal(t(), ModalOverlay.active(), OutputDrawer.offer() | nil) :: t()
-  def transition_modal(%__MODULE__{} = state, modal, revealed_offer),
-    do: install_modal(state, ModalOverlay.transition(state.modal, modal), revealed_offer)
+  def transition_modal(%__MODULE__{} = state, modal, revealed_offer) do
+    next = ModalOverlay.transition(state.modal, modal)
+
+    if ModalOverlay.match(state.modal, :conflict) and next == state.modal,
+      do: state,
+      else: install_modal(state, next, revealed_offer)
+  end
 
   @doc "Closes a completed modal."
   @spec close_modal(t(), OutputDrawer.offer() | nil) :: t()

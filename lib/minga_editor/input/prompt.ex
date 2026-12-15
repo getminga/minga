@@ -32,7 +32,20 @@ defmodule MingaEditor.Input.Prompt do
     {:handled, new_state}
   end
 
-  def handle_key(%{workspace: %{editing: %{mode: :delete_confirm}}} = state, cp, mods) do
+  def handle_key(%{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state, _cp, _mods) do
+    {:handled, state}
+  end
+
+  def handle_key(%{workspace: %{editing: %{mode: mode}}} = state, cp, mods)
+      when mode in [
+             :command,
+             :eval,
+             :search_prompt,
+             :delete_confirm,
+             :substitute_confirm,
+             :extension_confirm,
+             :tool_confirm
+           ] do
     {:handled, MingaEditor.do_handle_key(state, cp, mods)}
   end
 

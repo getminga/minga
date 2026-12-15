@@ -88,7 +88,7 @@ defmodule MingaEditor.Renderer.SearchHighlightTest do
     assert background(after_decorations, 0) == colors.highlight_bg
     assert background(after_decorations, 1) == colors.current_bg
 
-    editor = %{editor | workspace: SessionState.transition_mode(workspace, :normal, next)}
+    editor = %{editor | workspace: SessionState.transition_mode(workspace, :normal)}
     assert SearchHighlight.current_confirm_match(editor) == nil
   end
 

@@ -40,6 +40,24 @@ defmodule MingaEditor.Input.Interrupt do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
+  def handle_key(
+        %{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state,
+        codepoint,
+        modifiers
+      )
+      when is_interrupt_key(codepoint, modifiers) do
+    {:handled, state}
+  end
+
+  def handle_key(
+        %{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state,
+        codepoint,
+        modifiers
+      )
+      when is_interrupt_key(codepoint, modifiers) do
+    {:passthrough, state}
+  end
+
   def handle_key(state, codepoint, modifiers) when is_interrupt_key(codepoint, modifiers) do
     {:handled, interrupt(state)}
   end
@@ -48,6 +66,8 @@ defmodule MingaEditor.Input.Interrupt do
 
   @doc "Resets transient editor state to a known-good baseline."
   @spec interrupt(EditorState.t()) :: EditorState.t()
+  def interrupt(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state), do: state
+
   def interrupt(state) do
     {state, []}
     |> maybe_dismiss_modal()
@@ -171,7 +191,9 @@ defmodule MingaEditor.Input.Interrupt do
   defp mode_state_dirty?(_current, _fresh), do: true
 
   defp maybe_dismiss_modal({state, resets} = reset) do
-    if ModalOverlay.active?(state.shell_runtime.state.modal) do
+    modal = state.shell_runtime.state.modal
+
+    if ModalOverlay.active?(modal) and not ModalOverlay.match(modal, :conflict) do
       {ModalWorkflow.dismiss(state), ["modal dismissed" | resets]}
     else
       reset

@@ -11,17 +11,17 @@ defmodule Minga.Mode.DeleteConfirmTest do
     end
 
     test "y confirms trash deletion", %{state: state} do
-      assert {:execute_then_transition, [{:delete_confirm_trash, "/tmp/foo.ex"}], :normal, ^state} =
-               DeleteConfirm.handle_key({?y, 0}, state)
+      assert {:execute_then_transition, [{:delete_confirm_trash, "/tmp/foo.ex"}], :normal,
+              %Minga.Mode.State{}} = DeleteConfirm.handle_key({?y, 0}, state)
     end
 
     test "n cancels deletion", %{state: state} do
-      assert {:execute_then_transition, [:delete_confirm_cancel], :normal, ^state} =
+      assert {:execute_then_transition, [:delete_confirm_cancel], :normal, %Minga.Mode.State{}} =
                DeleteConfirm.handle_key({?n, 0}, state)
     end
 
     test "Escape cancels deletion", %{state: state} do
-      assert {:execute_then_transition, [:delete_confirm_cancel], :normal, ^state} =
+      assert {:execute_then_transition, [:delete_confirm_cancel], :normal, %Minga.Mode.State{}} =
                DeleteConfirm.handle_key({27, 0}, state)
     end
 
@@ -43,11 +43,11 @@ defmodule Minga.Mode.DeleteConfirmTest do
 
     test "y confirms permanent deletion", %{state: state} do
       assert {:execute_then_transition, [{:delete_confirm_permanent, "/tmp/bar.ex"}], :normal,
-              ^state} = DeleteConfirm.handle_key({?y, 0}, state)
+              %Minga.Mode.State{}} = DeleteConfirm.handle_key({?y, 0}, state)
     end
 
     test "n cancels", %{state: state} do
-      assert {:execute_then_transition, [:delete_confirm_cancel], :normal, ^state} =
+      assert {:execute_then_transition, [:delete_confirm_cancel], :normal, %Minga.Mode.State{}} =
                DeleteConfirm.handle_key({?n, 0}, state)
     end
   end

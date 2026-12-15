@@ -232,6 +232,71 @@ defmodule MingaEditor.Input.RouterTest do
       cursor = BufferProcess.cursor(new_state.workspace.buffers.active)
       # Cursor did not move because conflict prompt intercepted the key
       assert elem(cursor, 0) == 0
+
+      # Ctrl-G cannot dismiss conflict either (ConflictPrompt precedes Interrupt)
+      after_ctrl_g = Router.dispatch(state, 7, 0)
+
+      assert MingaEditor.State.ModalOverlay.match(
+               after_ctrl_g.shell_runtime.state.modal,
+               :conflict
+             )
+    end
+
+    test "FileTree.focus_tree dismisses active insert completion when leaving insert mode" do
+      state = base_state()
+
+      in_insert = %{
+        state
+        | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)
+      }
+
+      completion = Minga.Editing.Completion.new([completion_item("hello")], {0, 0})
+      payload = MingaEditor.State.ModalOverlay.Completion.new(1, completion: completion)
+
+      with_comp =
+        MingaEditor.Shell.Traditional.ModalWorkflow.open(in_insert, {:completion, payload})
+
+      assert MingaEditor.State.ModalOverlay.match(
+               with_comp.shell_runtime.state.modal,
+               :completion
+             )
+
+      focused = MingaEditor.Commands.FileTree.focus_tree(with_comp)
+      assert focused.workspace.editing.mode == :normal
+      assert focused.shell_runtime.state.modal == :none
+    end
+
+    test "operator_pending and command modes resolve mode_trie bindings via KeyDispatch" do
+      state = base_state()
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          state.interaction.keymap_server,
+          :operator_pending,
+          "x",
+          :delete_chars_at,
+          "Custom op x"
+        )
+
+      :ok =
+        Minga.Keymap.Active.bind(
+          state.interaction.keymap_server,
+          :command,
+          "C-l",
+          :insert_char_noop,
+          "Custom cmd"
+        )
+
+      after_d = Router.dispatch(state, ?d, 0)
+      assert after_d.workspace.editing.mode == :operator_pending
+      after_dx = Router.dispatch(after_d, ?x, 0)
+      assert BufferProcess.content(after_dx.workspace.buffers.active) == "ello\nworld\nthird"
+
+      in_cmd = Router.dispatch(state, ?:, 0)
+      assert in_cmd.workspace.editing.mode == :command
+      after_cmd_key = Router.dispatch(in_cmd, ?l, 0x02)
+      assert after_cmd_key.workspace.editing.mode == :command
+      assert after_cmd_key.workspace.editing.mode_state.mode_trie != nil
     end
 
     test "runs post-key housekeeping (render is called)" do

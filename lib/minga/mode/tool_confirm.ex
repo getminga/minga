@@ -50,7 +50,8 @@ defmodule Minga.Mode.ToolConfirm do
       |> Enum.drop(state.current)
       |> Enum.reduce(state.declined, &MapSet.put(&2, &1))
 
-    {:execute_then_transition, [{:tool_confirm_dismiss, remaining}], :normal, state}
+    {:execute_then_transition, [{:tool_confirm_dismiss, remaining}], :normal,
+     Mode.initial_state()}
   end
 
   # Ignore other keys
@@ -65,7 +66,7 @@ defmodule Minga.Mode.ToolConfirm do
     next = current + 1
 
     if next >= Enum.count(pending) do
-      {:execute_then_transition, commands, :normal, state}
+      {:execute_then_transition, commands, :normal, Mode.initial_state()}
     else
       {:execute, commands, %{state | current: next}}
     end

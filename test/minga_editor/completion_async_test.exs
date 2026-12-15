@@ -30,7 +30,6 @@ defmodule MingaEditor.CompletionAsyncTest do
   defp open_completion_modal(state, completion, gen) do
     owner = state.shell_runtime.state.tab_bar.active_id
     trigger = %CompletionTrigger{gen: gen, phase: {:pending, {0, 0}}}
-
     payload =
       CompletionPayload.new(owner,
         buffer: state.workspace.buffers.active,
@@ -38,7 +37,8 @@ defmodule MingaEditor.CompletionAsyncTest do
         trigger: trigger
       )
 
-    ModalWorkflow.open(state, {:completion, payload})
+    %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+    |> ModalWorkflow.open({:completion, payload})
   end
 
   defp labels(%Completion{filtered: filtered}), do: Enum.map(filtered, & &1.label)
@@ -48,6 +48,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
       state = editor_state(ctx)
+      state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
       buffer = state.workspace.buffers.active
       Minga.LSP.SyncServer.put_clients(buffer, [self()])
       snapshot = Minga.Buffer.file_sync_revision(buffer)
@@ -811,6 +812,7 @@ defmodule MingaEditor.CompletionAsyncTest do
 
       dismissed =
         state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> Map.put(:lsp, lsp)
         |> ModalWorkflow.open({:completion, payload})
         |> ModalWorkflow.dismiss()
@@ -956,6 +958,7 @@ defmodule MingaEditor.CompletionAsyncTest do
         payload = CompletionPayload.new(owner, trigger: trigger)
 
         state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
         |> ModalWorkflow.open({:completion, payload})
         |> Map.update!(:lsp, fn lsp ->
           LSPState.track_completion_result_request(
@@ -1030,6 +1033,7 @@ defmodule MingaEditor.CompletionAsyncTest do
     test "a malformed secondary merge keeps the primary batch pending" do
       ctx = start_editor("hello")
       state = editor_state(ctx)
+      state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
       buffer = state.workspace.buffers.active
       snapshot = Minga.Buffer.file_sync_revision(buffer)
 
@@ -1302,7 +1306,12 @@ defmodule MingaEditor.CompletionAsyncTest do
           trigger: %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
         )
 
-      state = ModalWorkflow.open(state, {:completion, payload})
+      state =
+        state
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
+        |> ModalWorkflow.open({:completion, payload})
+        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :normal))
+
       Minga.LSP.SyncServer.put_clients(buffer, [self()])
 
       fact =

@@ -54,8 +54,8 @@ defmodule Minga.Mode.ExtensionConfirm do
   # q or Escape → finish with current decisions
   def handle_key({cp, mods}, %ExtensionConfirmState{} = state)
       when cp == @escape or (cp == ?q and band(mods, @chord_mods) == 0) do
-    {:execute_then_transition, [:apply_extension_updates], :normal,
-     %{state | show_details: false}}
+    {:execute_then_transition, [{:apply_extension_updates, %{state | show_details: false}}],
+     :normal, Mode.initial_state()}
   end
 
   # Ignore all other keys
@@ -71,7 +71,8 @@ defmodule Minga.Mode.ExtensionConfirm do
 
     if next >= Enum.count(updates) do
       # Last update — finish and apply accepted
-      {:execute_then_transition, [:apply_extension_updates], :normal, state}
+      {:execute_then_transition, [{:apply_extension_updates, state}], :normal,
+       Mode.initial_state()}
     else
       {:continue, %{state | current: next}}
     end

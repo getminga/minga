@@ -49,6 +49,7 @@ defmodule MingaEditor.Commands do
   alias MingaEditor.Commands.Movement
   alias MingaEditor.Commands.Operators
   alias MingaEditor.Commands.RemoteMessages
+  alias MingaEditor.Commands.Search, as: SearchCommands
   alias MingaEditor.Commands.Tool
   alias MingaEditor.Commands.Visual
   alias MingaEditor.Effects.RemoteUpgrade
@@ -213,7 +214,10 @@ defmodule MingaEditor.Commands do
   # ── Leader / which-key (return action tuples) ─────────────────────────────
 
   def execute(state, {:leader_start, node}) do
-    node = leader_with_filetype(state, node)
+    node =
+      if Minga.Editing.mode(state) == :normal,
+        do: leader_with_filetype(state, node),
+        else: node
 
     state
     |> Editing.set_leader_node(node)
@@ -678,6 +682,14 @@ defmodule MingaEditor.Commands do
     ExtCommands.update(state)
   end
 
+  def execute(state, {:apply_substitute_confirm, %Minga.Mode.SubstituteConfirmState{}} = cmd) do
+    SearchCommands.execute(state, cmd)
+  end
+
+  def execute(state, {:apply_extension_updates, %Minga.Mode.ExtensionConfirmState{} = ms}) do
+    ExtCommands.apply_updates(state, ms)
+  end
+
   def execute(state, {:apply_extension_updates, updates}) when is_list(updates) do
     ExtCommands.apply_notified_updates(state, updates)
   end
@@ -756,44 +768,148 @@ defmodule MingaEditor.Commands do
   # Unknown / unimplemented commands are silently ignored.
   def execute(state, _cmd), do: state
 
+  @doc "Executes a command with an explicit leaving mode state when a transition already cleaned `mode_state`."
+  @spec execute(state(), Mode.command(), Mode.state() | nil) :: state() | {state(), action()}
+  def execute(state, cmd, nil), do: execute(state, cmd)
+
+  def execute(state, {:wrap_visual_selection, _, _} = cmd, %Minga.Mode.VisualState{} = ms) do
+    guard_buffer(state, fn -> Visual.execute(state, cmd, ms) end)
+  end
+
+  def execute(state, {:delete_confirm_trash, path}, %Minga.Mode.DeleteConfirmState{} = ms) do
+    state
+    |> restore_file_tree_scope()
+    |> FileTreeDelete.schedule(:trash, path, ms)
+  end
+
+  def execute(state, {:delete_confirm_permanent, path}, %Minga.Mode.DeleteConfirmState{} = ms) do
+    state
+    |> restore_file_tree_scope()
+    |> FileTreeDelete.schedule(:permanent, path, ms)
+  end
+
+  def execute(state, {:execute_command_candidate, input, candidate_index}, leaving_mode_state) do
+    execute_command_candidate(state, input, candidate_index, leaving_mode_state)
+  end
+
+  def execute(
+        %{workspace: %{buffers: %{active: nil}}} = state,
+        {:execute_ex_command, parsed},
+        _leaving_mode_state
+      )
+      when is_tuple(parsed) and tuple_size(parsed) > 0 and
+             elem(parsed, 0) in @active_buffer_ex_commands do
+    NoticeWorkflow.publish(state, "No file open")
+  end
+
+  def execute(state, {:execute_ex_command, parsed}, leaving_mode_state) do
+    case parsed do
+      {name, _args} when is_atom(name) and name in @ex_tuple_dispatch_commands ->
+        execute(state, parsed)
+
+      {:substitute, _range, _pattern, _replacement, _flags} ->
+        BufferManagement.execute_ex_command(state, parsed, leaving_mode_state)
+
+      {:sort, _range, _flags} ->
+        BufferManagement.execute_ex_command(state, parsed, leaving_mode_state)
+
+      {:minga_review, _range, _decision} ->
+        BufferManagement.execute_ex_command(state, parsed, leaving_mode_state)
+
+      {:normal, _range, _keys} ->
+        BufferManagement.execute_ex_command(state, parsed, leaving_mode_state)
+
+      _ ->
+        execute(state, {:execute_ex_command, parsed})
+    end
+  end
+
+  def execute(state, cmd, leaving_mode_state) when is_atom(cmd) do
+    case Command.Registry.lookup(state.interaction.command_registry, cmd) do
+      {:ok, %Command{} = command} ->
+        execute_checked(state, cmd, command, leaving_mode_state)
+
+      :error ->
+        state
+    end
+  end
+
+  def execute(state, cmd, _leaving_mode_state), do: execute(state, cmd)
+
   # Checks scope and buffer requirements before executing a registry command.
   # Scope is checked first: a command with `scope: :agent` is a silent
   # no-op when the current keymap scope is not `:agent`. Buffer requirement is
   # checked second.
-  @spec execute_checked(state(), atom(), Command.t()) :: state() | {state(), action()}
-  defp execute_checked(state, _cmd, %Command{scope: scope})
+  @spec execute_checked(state(), atom(), Command.t(), Mode.state() | nil) ::
+          state() | {state(), action()}
+  defp execute_checked(state, cmd, command, leaving_mode_state \\ nil)
+
+  defp execute_checked(state, _cmd, %Command{scope: scope}, _leaving_mode_state)
        when is_atom(scope) and scope != nil and scope != state.workspace.keymap_scope do
     state
   end
 
-  defp execute_checked(state, _cmd, %Command{requires_buffer: true})
+  defp execute_checked(state, _cmd, %Command{requires_buffer: true}, _leaving_mode_state)
        when is_nil(state.workspace.buffers.active) do
     state
   end
 
-  defp execute_checked(state, cmd, %Command{} = command)
+  defp execute_checked(state, cmd, %Command{} = command, leaving_mode_state)
        when cmd in [:undo, :redo, :undo_agent_session] do
-    InFileReview.sequence(state, cmd, fn next, cmd -> run_checked(next, cmd, command) end)
+    InFileReview.sequence(state, cmd, fn next, cmd ->
+      run_checked(next, cmd, command, leaving_mode_state)
+    end)
   end
 
-  defp execute_checked(state, cmd, %Command{} = command), do: run_checked(state, cmd, command)
+  defp execute_checked(state, cmd, %Command{} = command, leaving_mode_state),
+    do: run_checked(state, cmd, command, leaving_mode_state)
 
-  @spec run_checked(state(), atom(), Command.t()) :: state() | {state(), action()}
-  defp run_checked(original_state, cmd, %Command{execute: fun}) do
+  @spec run_checked(state(), atom(), Command.t(), Mode.state() | nil) ::
+          state() | {state(), action()}
+  defp run_checked(original_state, cmd, %Command{} = command, leaving_mode_state) do
     prepared_state =
       original_state
       |> MingaEditor.WindowSync.sync_active_window()
       |> maybe_mark_authoritative_scroll(cmd)
 
-    with_jump_recorded(prepared_state, cmd, fn state ->
+    with_jump_recorded(prepared_state, cmd, leaving_mode_state, fn state ->
       result =
         Minga.Telemetry.span([:minga, :command, :execute], %{command: cmd}, fn ->
-          fun.(state)
+          invoke_command(state, cmd, command, leaving_mode_state)
         end)
 
       normalize_registered_command_result(result, original_state)
     end)
   end
+
+  @spec invoke_command(state(), atom(), Command.t(), Mode.state() | nil) ::
+          state() | {state(), action()}
+  defp invoke_command(state, cmd, _command, %Minga.Mode.VisualState{} = ms)
+       when cmd in [:delete_visual_selection, :change_visual_selection, :yank_visual_selection],
+       do: Visual.execute(state, cmd, ms)
+
+  defp invoke_command(state, cmd, _command, %Minga.Mode.VisualState{} = ms)
+       when cmd in [
+              :indent_visual_selection,
+              :dedent_visual_selection,
+              :reindent_visual_selection,
+              :comment_visual_selection
+            ],
+       do: EditingCommands.execute(state, cmd, ms)
+
+  defp invoke_command(state, cmd, _command, %Minga.Mode.SearchState{} = ms)
+       when cmd in [:confirm_search, :cancel_search],
+       do: SearchCommands.execute(state, cmd, ms)
+
+  defp invoke_command(
+         state,
+         :confirm_project_search,
+         _command,
+         %Minga.Mode.SearchPromptState{} = ms
+       ),
+       do: SearchCommands.execute(state, :confirm_project_search, ms)
+
+  defp invoke_command(state, _cmd, %Command{execute: fun}, _leaving_mode_state), do: fun.(state)
 
   @spec normalize_registered_command_result(term(), state()) :: state() | {state(), action()}
   defp normalize_registered_command_result(
@@ -854,11 +970,13 @@ defmodule MingaEditor.Commands do
   # A jump is a command in @jump_commands that leaves the active buffer on another line.
   # Asynchronous and cross-buffer jumps record in their own success branch:
   # go to definition, location pickers, marks, and buffer activation.
-  @spec with_jump_recorded(state(), atom(), (state() -> result)) :: result
+  defp with_jump_recorded(state, cmd, fun), do: with_jump_recorded(state, cmd, nil, fun)
+
+  @spec with_jump_recorded(state(), atom(), Mode.state() | nil, (state() -> result)) :: result
         when result: state() | {state(), action()}
-  defp with_jump_recorded(%{workspace: %{buffers: %{active: buf}}} = state, cmd, fun)
+  defp with_jump_recorded(%{workspace: %{buffers: %{active: buf}}} = state, cmd, leaving, fun)
        when is_pid(buf) and is_map_key(@jump_commands, cmd) do
-    {from_line, _} = from = jump_origin(state, buf, cmd)
+    {from_line, _} = from = jump_origin(state, buf, cmd, leaving)
 
     case fun.(state) do
       %EditorState{} = new_state ->
@@ -869,11 +987,19 @@ defmodule MingaEditor.Commands do
     end
   end
 
-  defp with_jump_recorded(state, _cmd, fun), do: fun.(state)
+  defp with_jump_recorded(state, _cmd, _leaving, fun), do: fun.(state)
 
   # Incremental search has already moved the cursor by the time `/pattern↩` confirms,
   # so the jump starts where the search began.
-  @spec jump_origin(state(), pid(), atom()) :: Buffer.position()
+  @spec jump_origin(state(), pid(), atom(), Mode.state() | nil) :: Buffer.position()
+  defp jump_origin(
+         _state,
+         _buf,
+         :confirm_search,
+         %Minga.Mode.SearchState{original_cursor: {_, _} = pos}
+       ),
+       do: pos
+
   defp jump_origin(
          %{
            workspace: %{
@@ -881,11 +1007,12 @@ defmodule MingaEditor.Commands do
            }
          },
          _buf,
-         :confirm_search
+         :confirm_search,
+         _leaving
        ),
        do: pos
 
-  defp jump_origin(_state, buf, _cmd), do: Buffer.cursor(buf)
+  defp jump_origin(_state, buf, _cmd, _leaving), do: Buffer.cursor(buf)
 
   @spec record_jump_if_moved(state(), pid(), Buffer.position(), non_neg_integer()) :: state()
   defp record_jump_if_moved(
@@ -1013,15 +1140,15 @@ defmodule MingaEditor.Commands do
     end
   end
 
-  @spec execute_command_candidate(state(), String.t(), integer()) :: state()
-  defp execute_command_candidate(state, input, candidate_index) do
+  @spec execute_command_candidate(state(), String.t(), integer(), Mode.state() | nil) :: state()
+  defp execute_command_candidate(state, input, candidate_index, leaving_mode_state \\ nil) do
     case resolve_command_candidate(input, candidate_index) do
       nil ->
         NoticeWorkflow.publish(state, "No matching command")
 
       %{label: label} ->
         parsed = Minga.Command.Parser.parse(label)
-        BufferManagement.execute(state, {:execute_ex_command, parsed})
+        BufferManagement.execute_ex_command(state, parsed, leaving_mode_state)
     end
   end
 

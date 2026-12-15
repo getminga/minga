@@ -41,6 +41,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.Frontend, as: FrontendState
   alias MingaEditor.State.QuitPrompt
+  alias MingaEditor.State.Session, as: SessionState
   alias MingaEditor.State.Tab
   alias MingaEditor.State.Tab.Context, as: TabContext
   alias MingaEditor.State.TabBar
@@ -645,27 +646,15 @@ defmodule MingaEditor.Commands.BufferManagement do
         %{workspace: %{buffers: %{active: buf}}} = state,
         {:execute_ex_command, {:substitute, range, pattern, replacement, flags}}
       ) do
-    global? = :global in flags
-    confirm? = :confirm in flags
-
-    case ex_line_target(state.workspace.editing.mode_state, buf, range) do
-      {:ok, target} ->
-        if confirm? do
-          SearchCommands.start_substitute_confirm(
-            state,
-            buf,
-            target,
-            pattern,
-            replacement,
-            global?
-          )
-        else
-          SearchCommands.execute_substitute(state, buf, target, pattern, replacement, global?)
-        end
-
-      {:error, :stale_selection} ->
-        stale_ex_selection(state)
-    end
+    do_execute_substitute(
+      state,
+      buf,
+      range,
+      pattern,
+      replacement,
+      flags,
+      state.workspace.editing.mode_state
+    )
   end
 
   def execute(state, {:execute_ex_command, {:new_buffer, []}}) do
@@ -716,7 +705,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:execute_ex_command, {:sort, range, flags}}
       )
       when is_pid(buf) do
-    execute_sort(state, buf, range, flags)
+    execute_sort(state, buf, range, flags, state.workspace.editing.mode_state)
   end
 
   def execute(
@@ -724,7 +713,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:execute_ex_command, {:minga_review, range, decision}}
       )
       when is_pid(buf) do
-    execute_minga_review(state, buf, range, decision)
+    execute_minga_review(state, buf, range, decision, state.workspace.editing.mode_state)
   end
 
   def execute(state, {:execute_ex_command, {:task_review, []}}) do
@@ -764,7 +753,7 @@ defmodule MingaEditor.Commands.BufferManagement do
         {:execute_ex_command, {:normal, range, keys}}
       )
       when is_pid(buf) and is_binary(keys) do
-    execute_normal(state, buf, range, keys)
+    execute_normal(state, buf, range, keys, state.workspace.editing.mode_state)
   end
 
   def execute(state, {:execute_ex_command, {:terminal, []}}) do
@@ -863,6 +852,88 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, reason} ->
         Minga.Log.warning(:editor, "Failed to open config: #{inspect(reason)}")
         state
+    end
+  end
+
+  @doc "Executes a parsed Ex command with an optional leaving mode state for range resolution."
+  @spec execute_ex_command(state(), Minga.Command.Parser.command(), Mode.state() | nil) ::
+          state()
+  def execute_ex_command(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:substitute, range, pattern, replacement, flags},
+        leaving_mode_state
+      ) do
+    do_execute_substitute(state, buf, range, pattern, replacement, flags, leaving_mode_state)
+  end
+
+  def execute_ex_command(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:sort, range, flags},
+        leaving_mode_state
+      )
+      when is_pid(buf) do
+    execute_sort(state, buf, range, flags, leaving_mode_state)
+  end
+
+  def execute_ex_command(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:minga_review, range, decision},
+        leaving_mode_state
+      )
+      when is_pid(buf) do
+    execute_minga_review(state, buf, range, decision, leaving_mode_state)
+  end
+
+  def execute_ex_command(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:normal, range, keys},
+        leaving_mode_state
+      )
+      when is_pid(buf) and is_binary(keys) do
+    execute_normal(state, buf, range, keys, leaving_mode_state)
+  end
+
+  def execute_ex_command(state, parsed, _leaving_mode_state),
+    do: execute(state, {:execute_ex_command, parsed})
+
+  @spec do_execute_substitute(
+          state(),
+          pid() | nil,
+          Minga.Command.Parser.range(),
+          String.t(),
+          String.t(),
+          [atom()],
+          Mode.state() | nil
+        ) :: state()
+  defp do_execute_substitute(
+         state,
+         buf,
+         range,
+         pattern,
+         replacement,
+         flags,
+         leaving_mode_state
+       ) do
+    global? = :global in flags
+    confirm? = :confirm in flags
+
+    case ex_line_target(leaving_mode_state || state.workspace.editing.mode_state, buf, range) do
+      {:ok, target} ->
+        if confirm? do
+          SearchCommands.start_substitute_confirm(
+            state,
+            buf,
+            target,
+            pattern,
+            replacement,
+            global?
+          )
+        else
+          SearchCommands.execute_substitute(state, buf, target, pattern, replacement, global?)
+        end
+
+      {:error, :stale_selection} ->
+        stale_ex_selection(state)
     end
   end
 
@@ -1678,7 +1749,30 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec show_quit_prompt(state(), QuitPrompt.t()) :: state()
   defp show_quit_prompt(state, %QuitPrompt{} = prompt) do
-    %{state | session: MingaEditor.State.Session.request_quit(state.session, prompt)}
+    case MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal) do
+      tag when tag in [:conflict, :picker, :prompt] ->
+        state
+
+      :completion ->
+        state = MingaEditor.CompletionHandling.dismiss(state)
+        %{state | session: SessionState.request_quit(state.session, prompt)}
+
+      :command_completion ->
+        state = MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
+        %{state | session: SessionState.request_quit(state.session, prompt)}
+
+      :none ->
+        %{state | session: SessionState.request_quit(state.session, prompt)}
+    end
+  end
+
+  @spec quit_blocked_by_overlay?(state()) :: boolean()
+  defp quit_blocked_by_overlay?(state) do
+    MingaEditor.State.ModalOverlay.tag(state.shell_runtime.state.modal) in [
+      :conflict,
+      :picker,
+      :prompt
+    ]
   end
 
   @spec answer_quit_prompt(state(), QuitPrompt.choice()) :: state()
@@ -1686,7 +1780,7 @@ defmodule MingaEditor.Commands.BufferManagement do
          %MingaEditor.State{session: %{pending_quit: %QuitPrompt{origin: origin}}} = state,
          choice
        ) do
-    state = %{state | session: MingaEditor.State.Session.clear_quit_request(state.session)}
+    state = %{state | session: SessionState.clear_quit_request(state.session)}
     answer_quit(state, origin, choice)
   end
 
@@ -1704,7 +1798,7 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp answer_quit(state, {:force_quit, _abandoned}, :discard) do
     :ok = WaitRequests.cancel_all("discarded after quit confirmation")
-    shutdown_editor(state)
+    state |> transition_quit_to_normal() |> shutdown_editor()
   end
 
   defp answer_quit(state, :editor, :save),
@@ -1712,7 +1806,14 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   defp answer_quit(state, :editor, :discard) do
     if any_buffer_dirty?(state), do: WaitRequests.cancel_all("discarded after quit confirmation")
-    with_durable_drafts(state, :all, &shutdown_editor/1)
+    state |> transition_quit_to_normal() |> with_durable_drafts(:all, &shutdown_editor/1)
+  end
+
+  @spec transition_quit_to_normal(state()) :: state()
+  defp transition_quit_to_normal(%{workspace: %{editing: %{mode: :normal}}} = state), do: state
+
+  defp transition_quit_to_normal(state) do
+    %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :normal)}
   end
 
   @spec with_durable_drafts(state(), :active | :all, (state() -> state())) ::
@@ -1876,23 +1977,30 @@ defmodule MingaEditor.Commands.BufferManagement do
   # Quit counts unsaved files whatever `confirm_quit` says, because macOS expects the question.
   @spec begin_application_quit_resolution(state(), non_neg_integer()) :: state()
   defp begin_application_quit_resolution(state, request_id) do
-    case quit_prompt(state, {:application, request_id}, true) do
-      nil ->
-        proceed_application_quit(state, request_id, :inventory)
+    if quit_blocked_by_overlay?(state) do
+      case MingaEditor.State.Session.cancel_application_quit(state.session, request_id) do
+        {:ok, session} -> EditorState.accept_application_quit_transition(state, session)
+        :stale -> state
+      end
+    else
+      case quit_prompt(state, {:application, request_id}, true) do
+        nil ->
+          proceed_application_quit(state, request_id, :inventory)
 
-      %QuitPrompt{} = prompt ->
-        # Needs decision tells the frontend that Minga asks in its own prompt, so the frontend stops
-        # holding the native quit and waits for the outcome.
-        state
-        |> prepare_application_quit_response(
-          request_id,
-          :inventory,
-          :needs_decision,
-          prompt.unsaved,
-          "",
-          ""
-        )
-        |> show_application_quit_prompt(request_id, prompt)
+        %QuitPrompt{} = prompt ->
+          # Needs decision tells the frontend that Minga asks in its own prompt, so the frontend stops
+          # holding the native quit and waits for the outcome.
+          state
+          |> prepare_application_quit_response(
+            request_id,
+            :inventory,
+            :needs_decision,
+            prompt.unsaved,
+            "",
+            ""
+          )
+          |> show_application_quit_prompt(request_id, prompt)
+      end
     end
   end
 
@@ -2064,11 +2172,14 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   # Every file is saved: an editor quit shuts down, and a native quit tells the frontend it proceeds.
   @spec finish_quit_save(state(), QuitPrompt.origin()) :: state()
-  defp finish_quit_save(state, :editor), do: with_durable_drafts(state, :all, &shutdown_editor/1)
-  defp finish_quit_save(state, {:force_quit, _abandoned}), do: shutdown_editor(state)
+  defp finish_quit_save(state, :editor),
+    do: state |> transition_quit_to_normal() |> with_durable_drafts(:all, &shutdown_editor/1)
+
+  defp finish_quit_save(state, {:force_quit, _abandoned}),
+    do: state |> transition_quit_to_normal() |> shutdown_editor()
 
   defp finish_quit_save(state, {:application, request_id}),
-    do: proceed_application_quit(state, request_id, :save)
+    do: state |> transition_quit_to_normal() |> proceed_application_quit(request_id, :save)
 
   @spec prepare_application_quit_response(
           state(),
@@ -3150,10 +3261,19 @@ defmodule MingaEditor.Commands.BufferManagement do
     state
   end
 
-  @spec execute_minga_review(state(), pid(), Minga.Command.Parser.range(), :keep | :reject) ::
-          state()
-  defp execute_minga_review(state, buffer, range, decision) do
-    case ex_line_target(state.workspace.editing.mode_state, buffer, range) do
+  @spec execute_minga_review(
+          state(),
+          pid(),
+          Minga.Command.Parser.range(),
+          :keep | :reject,
+          Mode.state() | nil
+        ) :: state()
+  defp execute_minga_review(state, buffer, range, decision, leaving_mode_state) do
+    case ex_line_target(
+           leaving_mode_state || state.workspace.editing.mode_state,
+           buffer,
+           range
+         ) do
       {:ok, selection} ->
         InFileReview.decide(state, buffer, selection, decision)
 
@@ -3190,11 +3310,16 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   # ── :sort command ──────────────────────────────────────────────────────────
 
-  @spec execute_sort(state(), pid(), Minga.Command.Parser.range(), [
-          Minga.Command.Parser.sort_flag()
-        ]) :: state()
-  defp execute_sort(state, buf, range, flags) do
-    with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
+  @spec execute_sort(
+          state(),
+          pid(),
+          Minga.Command.Parser.range(),
+          [Minga.Command.Parser.sort_flag()],
+          Mode.state() | nil
+        ) :: state()
+  defp execute_sort(state, buf, range, flags, leaving_mode_state) do
+    with {:ok, target} <-
+           ex_line_target(leaving_mode_state || state.workspace.editing.mode_state, buf, range),
          %TextSnapshot{version: version, sequence: sequence, content: content} =
            snapshot = Buffer.text_snapshot(buf),
          doc = Document.new(content),
@@ -3482,16 +3607,22 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   # ── :normal command ────────────────────────────────────────────────────────
 
-  @spec execute_normal(state(), pid(), :cursor | Minga.Command.Parser.range(), String.t()) ::
-          state()
-  defp execute_normal(state, _buf, :cursor, keys) do
+  @spec execute_normal(
+          state(),
+          pid(),
+          :cursor | Minga.Command.Parser.range(),
+          String.t(),
+          Mode.state() | nil
+        ) :: state()
+  defp execute_normal(state, _buf, :cursor, keys, _leaving_mode_state) do
     feed_keys_to_fsm(state, normal_keys(keys), fn state ->
       NoticeWorkflow.publish(state, "Normal executed at cursor")
     end)
   end
 
-  defp execute_normal(state, buf, range, keys) do
-    with {:ok, target} <- ex_line_target(state.workspace.editing.mode_state, buf, range),
+  defp execute_normal(state, buf, range, keys, leaving_mode_state) do
+    with {:ok, target} <-
+           ex_line_target(leaving_mode_state || state.workspace.editing.mode_state, buf, range),
          {final, revision} = Buffer.text_row_extent(buf),
          {:ok, first, last} <- resolve_text_rows(target, final, revision) do
       feed_keys_on_range(state, buf, first, last, normal_keys(keys), fn state ->

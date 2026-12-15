@@ -46,40 +46,54 @@ defmodule Minga.Mode.Command do
   @doc """
   Handles a key event in Command mode.
 
-  The key resolves through the prompt trie in `Minga.Keymap.PromptKeys` (the `:prompt` keymap scope, with a list) first; any other key edits the input.
+  User-defined command-mode bindings (`mode_trie`) take precedence over the default `:prompt` keymap scope (`PromptKeys`). Unbound keys fall through to the prompt trie and text-editing handlers.
 
   Returns a `t:Minga.Mode.result/0` describing the FSM transition.
   """
   @spec handle_key(Mode.key(), CommandState.t()) :: Mode.result()
   def handle_key(key, %CommandState{} = state) do
-    case Bindings.lookup(PromptKeys.prompt_trie(list: true), key) do
-      {:command, command} -> run(command, state)
-      _unbound -> edit(key, state)
+    case Mode.resolve_mode_binding(state, key) do
+      {:command, command} ->
+        dispatch_command_binding(command, state)
+
+      :not_found ->
+        case Bindings.lookup(PromptKeys.prompt_trie(list: true), key) do
+          {:command, command} -> run(command, state)
+          _unbound -> edit(key, state)
+        end
     end
   end
+
+  @prompt_commands [:prompt_submit, :prompt_cancel, :prompt_complete, :prompt_next, :prompt_prev]
+
+  @spec dispatch_command_binding(atom(), CommandState.t()) :: Mode.result()
+  defp dispatch_command_binding(command, state) when command in @prompt_commands,
+    do: run(command, state)
+
+  defp dispatch_command_binding(command, state), do: {:execute, command, state}
 
   @spec run(atom(), CommandState.t()) :: Mode.result()
 
   # Enter → execute the highlighted candidate if navigated, otherwise parse raw input
-  defp run(:prompt_submit, %CommandState{input: input, candidate_index: idx} = state)
+  defp run(:prompt_submit, %CommandState{input: input, candidate_index: idx})
        when idx != 0 do
     {:execute_then_transition, [{:execute_command_candidate, input, idx}], :normal,
-     CommandState.replace_input(state, "")}
+     Mode.initial_state()}
   end
 
-  defp run(:prompt_submit, %CommandState{input: input, rename_target: target} = state) do
+  defp run(:prompt_submit, %CommandState{input: input, rename_target: target}) do
     command =
       case CommandParser.parse(input) do
         {:rename, _name} = parsed when target != nil -> {:execute_ex_command, parsed, target}
         parsed -> {:execute_ex_command, parsed}
       end
 
-    {:execute_then_transition, [command], :normal, CommandState.replace_input(state, "")}
+    {:execute_then_transition, [command], :normal, Mode.initial_state()}
   end
 
   # Escape → cancel, return to Normal without executing
-  defp run(:prompt_cancel, state),
-    do: {:transition, :normal, CommandState.replace_input(state, "")}
+  defp run(:prompt_cancel, _state),
+    do: {:transition, :normal, Mode.initial_state()}
 
   # Tab → accept selected completion candidate
   defp run(:prompt_complete, state), do: {:execute, [{:accept_command_candidate}], state}
@@ -113,7 +127,7 @@ defmodule Minga.Mode.Command do
   @spec delete_backward(CommandState.t()) :: Mode.result()
   defp delete_backward(state) do
     case CommandState.backspace(state) do
-      %CommandState{input: ""} = next -> {:transition, :normal, next}
+      %CommandState{input: ""} -> {:transition, :normal, Mode.initial_state()}
       next -> {:continue, next}
     end
   end

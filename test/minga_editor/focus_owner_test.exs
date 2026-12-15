@@ -99,7 +99,7 @@ defmodule MingaEditor.FocusOwnerTest do
   end
 
   @tag :tmp_dir
-  test "inline edit and ask own the active buffer above ordinary modals in every scope", %{
+  test "ordinary prompts own the keyboard above inline edit and ask in every scope", %{
     tmp_dir: root
   } do
     for variant <- [:inline_edit, :inline_ask], scope <- Scope.surface_scopes() do
@@ -109,8 +109,7 @@ defmodule MingaEditor.FocusOwnerTest do
       state = activate_inline(ctx, variant)
       state = PromptUI.open(state, ProjectAdd)
       state = activate_scope(state, scope, root)
-      responder = inline_responder(variant)
-      assert_owner_agrees(state, responder, variant, 27, {variant, scope})
+      assert_owner_agrees(state, :editor_view, :prompt, 27, {variant, scope})
     end
   end
 
@@ -241,15 +240,15 @@ defmodule MingaEditor.FocusOwnerTest do
     )
 
     payload = ModalWorkflow.new_completion_payload(nil)
-    with_pending_completion = ModalWorkflow.open(delete_confirm_state, {:completion, payload})
-    assert ModalOverlay.tag(with_pending_completion.shell_runtime.state.modal) == :completion
+    rejected_completion = ModalWorkflow.open(delete_confirm_state, {:completion, payload})
+    assert ModalOverlay.tag(rejected_completion.shell_runtime.state.modal) == :none
 
     assert_owner_agrees(
-      with_pending_completion,
+      rejected_completion,
       :editor_view,
       :prompt,
       ?y,
-      :delete_confirm_with_pending_completion
+      :delete_confirm_blocks_completion
     )
 
     with_prompt = PromptUI.open(delete_confirm_state, ProjectAdd)
@@ -394,6 +393,93 @@ defmodule MingaEditor.FocusOwnerTest do
     assert_owner_agrees(focused, :editor_view, :file_tree, ?j, :file_tree_focus)
   end
 
+  @tag :tmp_dir
+  test "FocusPriorityLaws: conflict supersedes pending_quit, confirm/prompt modes own prompt, and Vim search owns search",
+       %{tmp_dir: root} do
+    path = Path.join(root, "priority.txt")
+    File.write!(path, "hello\nworld")
+    ctx = start_editor("hello\nworld", file_path: path, project_root: root)
+    state = editor_state(ctx)
+
+    quit_prompt = MingaEditor.State.QuitPrompt.at_stake(:editor, 1, [])
+
+    with_quit = %{
+      state
+      | session: MingaEditor.State.Session.request_quit(state.session, quit_prompt)
+    }
+
+    assert %{responder: :editor_view, surface: :prompt} = FocusOwner.derive(with_quit)
+
+    # Conflict supersedes pending_quit per OverlayBlocksQuit / ConflictSticky
+    BufferProcess.insert_text(ctx.buffer, "local")
+    File.write!(path, "external change longer than original")
+    with_conflict = FileWatcherHelpers.handle_file_change(with_quit, path)
+    assert with_conflict.session.pending_quit == nil
+    assert %{responder: :editor_view, surface: :conflict} = FocusOwner.derive(with_conflict)
+
+    # Quit prompt is blocked while conflict holds (OverlayBlocksQuit)
+    refute MingaEditor.Commands.BufferManagement.execute(with_conflict, :quit).session.pending_quit
+
+    # PromptAndConfirmModes derive :prompt and block :completion
+    for mode <- [
+          :command,
+          :eval,
+          :search_prompt,
+          :delete_confirm,
+          :substitute_confirm,
+          :extension_confirm,
+          :tool_confirm
+        ] do
+      ms =
+        case mode do
+          :command ->
+            %Minga.Mode.CommandState{}
+
+          :eval ->
+            %Minga.Mode.EvalState{}
+
+          :search_prompt ->
+            %Minga.Mode.SearchPromptState{}
+
+          :delete_confirm ->
+            Minga.Mode.DeleteConfirmState.new(path, "priority.txt", false, {1, 0, 1, :regular})
+
+          :substitute_confirm ->
+            Minga.Mode.SubstituteConfirmState.new(
+              [Minga.Editing.Search.Match.new(0, 0, 1)],
+              "a",
+              "b",
+              "hello",
+              ctx.buffer,
+              0
+            )
+
+          :extension_confirm ->
+            %Minga.Mode.ExtensionConfirmState{updates: []}
+
+          :tool_confirm ->
+            %Minga.Mode.ToolConfirmState{pending: [], declined: MapSet.new()}
+        end
+
+      mode_state = %{state | workspace: SessionState.transition_mode(state.workspace, mode, ms)}
+      assert %{responder: :editor_view, surface: :prompt} = FocusOwner.derive(mode_state)
+    end
+
+    # Vim :search (without GUI search) derives {:editor_view, :search, 0}
+    vim_search = %{
+      state
+      | workspace:
+          SessionState.transition_mode(
+            state.workspace,
+            :search,
+            %Minga.Mode.SearchState{direction: :forward, original_cursor: {0, 0}}
+          )
+    }
+
+    assert %{responder: :editor_view, surface: :search, generation: 0} =
+             FocusOwner.derive(vim_search)
+  end
+
   defp activate_modal(ctx, :none, _path), do: editor_state(ctx)
   defp activate_modal(ctx, :prompt, _path), do: PromptUI.open(editor_state(ctx), ProjectAdd)
   defp activate_modal(ctx, :picker, _path), do: PickerUI.open(editor_state(ctx), CommandSource)
@@ -450,7 +536,7 @@ defmodule MingaEditor.FocusOwnerTest do
   end
 
   defp handler_surface(handler, %{workspace: %{editing: %{mode: :command}}})
-       when handler in [Input.ModeFSM, Input.FileTreeHandler],
+       when handler in [Input.Prompt, Input.ModeFSM, Input.FileTreeHandler],
        do: :command_completion
 
   defp handler_surface(Input.Scoped, %{workspace: %{keymap_scope: :agent}}), do: :agent
@@ -460,6 +546,4 @@ defmodule MingaEditor.FocusOwnerTest do
   defp resolve_surface(surface, _scope), do: surface
   defp probe_key(:none), do: ?j
   defp probe_key(_modal), do: 27
-  defp inline_responder(:inline_edit), do: :inline_edit
-  defp inline_responder(:inline_ask), do: :editor_view
 end

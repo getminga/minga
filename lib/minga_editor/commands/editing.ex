@@ -395,19 +395,11 @@ defmodule MingaEditor.Commands.Editing do
   end
 
   def execute(
-        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}, buffers: %{active: buf}}} =
-          state,
-        :indent_visual_selection
-      ) do
-    state |> visual_line_target(buf, ms) |> indent_range(:visual)
-  end
-
-  def execute(
-        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}, buffers: %{active: buf}}} =
-          state,
-        :dedent_visual_selection
-      ) do
-    state |> visual_line_target(buf, ms) |> dedent_range(:visual)
+        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}}} = state,
+        command
+      )
+      when command in [:indent_visual_selection, :dedent_visual_selection] do
+    execute(state, command, ms)
   end
 
   # ── Reindent (= operator) ──────────────────────────────────────────────────
@@ -448,12 +440,10 @@ defmodule MingaEditor.Commands.Editing do
   end
 
   def execute(
-        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}, buffers: %{active: buf}}} =
-          state,
+        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}}} = state,
         :reindent_visual_selection
       ) do
-    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
-    Indent.reindent(state, origin, ordered_line_range(ms.visual_anchor, cursor))
+    execute(state, :reindent_visual_selection, ms)
   end
 
   def execute(
@@ -515,11 +505,10 @@ defmodule MingaEditor.Commands.Editing do
   end
 
   def execute(
-        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}, buffers: %{active: buf}}} =
-          state,
+        %{workspace: %{editing: %{mode_state: %VisualState{} = ms}}} = state,
         :comment_visual_selection
       ) do
-    state |> visual_line_target(buf, ms) |> toggle_comment_range()
+    execute(state, :comment_visual_selection, ms)
   end
 
   # ── Menu bar copy/cut (Cmd+C / Cmd+X) ─────────────────────────────────────
@@ -564,6 +553,26 @@ defmodule MingaEditor.Commands.Editing do
 
   def execute(state, :cmd_copy), do: state
   def execute(state, :cmd_cut), do: state
+
+  @doc "Executes a visual line editing command using an explicit leaving `VisualState`."
+  @spec execute(state(), Mode.command(), VisualState.t()) :: state()
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :indent_visual_selection, ms)
+      when is_pid(buf),
+      do: state |> visual_line_target(buf, ms) |> indent_range(:visual)
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :dedent_visual_selection, ms)
+      when is_pid(buf),
+      do: state |> visual_line_target(buf, ms) |> dedent_range(:visual)
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :reindent_visual_selection, ms)
+      when is_pid(buf) do
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
+    Indent.reindent(state, origin, ordered_line_range(ms.visual_anchor, cursor))
+  end
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :comment_visual_selection, ms)
+      when is_pid(buf),
+      do: state |> visual_line_target(buf, ms) |> toggle_comment_range()
 
   # ── Private comment helpers ──────────────────────────────────────────────
 

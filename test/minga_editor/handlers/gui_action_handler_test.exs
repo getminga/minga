@@ -189,7 +189,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     payload = completion_payload(state, completion)
     generation = CompletionPayload.presentation_generation(payload)
 
-    state = ModalWorkflow.open(state, {:completion, payload})
+    state =
+      state
+      |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
+      |> ModalWorkflow.open({:completion, payload})
     original_text = Minga.Buffer.content(state.workspace.buffers.active)
 
     stale =
@@ -422,7 +425,9 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     completion =
       Completion.new([CompletionItem.from_fields(:test, %{label: "candidate"})], {0, 0})
 
-    modal = ModalWorkflow.open(state, {:completion, completion_payload(state, completion)})
+    modal =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, completion_payload(state, completion)})
 
     assert GuiActionHandler.dispatch(modal, action) == modal
 
@@ -1233,7 +1238,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     completion = Completion.new([active, target], {0, 0})
     state = base_state(table)
     payload = completion_payload(state, completion)
-    state = ModalWorkflow.open(state, {:completion, payload})
+
+    state =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
 
     result =
       GuiActionHandler.dispatch(
@@ -1342,7 +1350,10 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     item = CompletionItem.from_fields(:test, %{label: "candidate"})
     completion = Completion.new([item], {0, 0})
     payload = completion_payload(state, completion)
-    completions = ModalWorkflow.open(state, {:completion, payload})
+
+    completions =
+      %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+      |> ModalWorkflow.open({:completion, payload})
     commands = command_target_state(state)
     command_payload = ModalWorkflow.command_completion(commands)
 

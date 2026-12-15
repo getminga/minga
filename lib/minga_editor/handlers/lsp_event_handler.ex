@@ -32,6 +32,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.OperationFeedback
 
   @typedoc "Effects that the LSP event handler may return."
@@ -156,18 +157,22 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   @spec handle(EditorState.t(), term()) :: {EditorState.t(), [lsp_effect()]}
 
   def handle(%{shell_runtime: %{state: %ShellState{}}} = state, {:completion_debounce, gen}) do
-    {new_bridge, facts} =
-      CompletionTrigger.flush_debounce(
-        MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state),
-        gen
-      )
+    if completion_event_admitted?(state) do
+      {new_bridge, facts} =
+        CompletionTrigger.flush_debounce(
+          MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state),
+          gen
+        )
 
-    state =
-      state
-      |> MingaEditor.Shell.Traditional.ModalWorkflow.put_completion_trigger(new_bridge)
-      |> CompletionHandling.install_completion_tracking(facts)
+      state =
+        state
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.put_completion_trigger(new_bridge)
+        |> CompletionHandling.install_completion_tracking(facts)
 
-    {state, []}
+      {state, []}
+    else
+      {CompletionHandling.dismiss(state), []}
+    end
   end
 
   def handle(state, {:completion_debounce, _gen}), do: {state, []}
@@ -216,7 +221,12 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         %{shell_runtime: %{state: %ShellState{}}} = state,
         {:completion_resolve, session_id, gen, provider_id, item_id}
       ) do
-    {CompletionHandling.flush_resolve(state, session_id, gen, provider_id, item_id), []}
+    if completion_event_admitted?(state) and
+         ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
+      {CompletionHandling.flush_resolve(state, session_id, gen, provider_id, item_id), []}
+    else
+      {state, []}
+    end
   end
 
   def handle(state, {:completion_resolve, _session_id, _gen, _provider_id, _item_id}),
@@ -226,7 +236,12 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         %{shell_runtime: %{state: %ShellState{}}} = state,
         {:completion_resolve, gen, raw_item}
       ) do
-    {CompletionHandling.flush_resolve(state, gen, raw_item), []}
+    if completion_event_admitted?(state) and
+         ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
+      {CompletionHandling.flush_resolve(state, gen, raw_item), []}
+    else
+      {state, []}
+    end
   end
 
   def handle(state, {:completion_resolve, _gen, _raw_item}), do: {state, []}
@@ -277,6 +292,17 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   def handle(state, _msg), do: {state, []}
+
+  @spec completion_event_admitted?(EditorState.t()) :: boolean()
+  defp completion_event_admitted?(
+         %{
+           session: %{pending_quit: pq},
+           shell_runtime: %{state: %ShellState{modal: modal}}
+         } = state
+       ) do
+    is_nil(pq) and Minga.Editing.inserting?(state) and
+      ModalOverlay.tag(modal) in [:none, :completion]
+  end
 
   @spec apply_effects(EditorState.t(), [lsp_effect()]) :: EditorState.t()
   defp apply_effects(state, []), do: state
