@@ -1374,6 +1374,83 @@ defmodule MingaEditor.Renderer.ServerTest do
     end
   end
 
+  describe "frontend frame byte ceiling" do
+    test "an oversized render never reaches the port and a smaller edit applies on the last good base" do
+      {manager, manager_pid, port} = start_readiness_manager(fn _port, _batch, _opts -> true end)
+      byte_limit = 8_192
+      caps = <<1, 2, 1, 0, 2, 1, 1, 1, byte_limit::32, 0::32, 0::32, 2, 0, 0>>
+      send(manager_pid, {port, {:data, ready_packet(80, 24, caps)}})
+      assert Manager.ready?(manager)
+
+      capabilities = Manager.capabilities(manager)
+      assert capabilities.resource_policy.max_frame_bytes == byte_limit
+
+      state = build_editor_state(:gtk, nil, "last good")
+
+      state = %{
+        state
+        | frontend: %{state.frontend | port_manager: manager, capabilities: capabilities}
+      }
+
+      buffer = state.workspace.buffers.active
+      {:ok, false} = Minga.Buffer.Process.set_option(buffer, :wrap, false)
+      parent = self()
+
+      renderer =
+        start_ack_renderer(parent,
+          frontend_manager: manager,
+          ack_timeout_ms: 60_000,
+          pipeline: fn input ->
+            output = RenderPipeline.run(input)
+            send(parent, {:live_render_finished, input.frame_seq})
+            output
+          end
+        )
+
+      :ok = Manager.subscribe(manager)
+      begin_frame = Minga.Protocol.Opcodes.begin_frame()
+
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 1)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = good}
+      assert {1, 0, generation} = frame_header(good)
+      assert byte_size(good) <= byte_limit
+      assert good =~ "last good"
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 1::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 1} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 1}}
+      assert_receive {:live_render_finished, 1}
+
+      :ok =
+        Minga.Buffer.Process.replace_content(
+          buffer,
+          String.duplicate(String.duplicate("x", 80) <> "\n", 240)
+        )
+
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 2)
+      assert_receive {:live_render_finished, 2}
+      refute RendererServer.rendering?(renderer)
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 1}
+      assert Manager.ready?(manager)
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+      refute_received {:render_done, %RenderReceipt{frame_seq: 2}}
+
+      :ok = Minga.Buffer.Process.replace_content(buffer, "fits again")
+      RendererServer.cast_snapshot(renderer, Submission.full(Intent.from_editor_state(state)), 3)
+      assert_receive {:wire_batch, <<^begin_frame, _::binary>> = recovered}
+      assert {3, 1, ^generation} = frame_header(recovered)
+      assert byte_size(recovered) <= byte_limit
+      assert recovered =~ "fits again"
+      send(manager_pid, {port, {:data, <<0x0A, generation::32, 3::32>>}})
+      assert_receive {:minga_input, {:frame_applied, ^generation, 3} = applied}
+      RendererServer.frame_status(renderer, applied)
+      assert_receive {:render_done, %RenderReceipt{frame_seq: 3}}
+      assert RendererServer.acknowledgement_state(renderer) == {generation, 3}
+      refute RendererServer.rendering?(renderer)
+      refute_received {:wire_batch, <<^begin_frame, _::binary>>}
+    end
+  end
+
   describe "frontend readiness" do
     test "a frame refused before ready starts no acknowledgement lease and no recovery" do
       {manager, _manager_pid, _port} =
@@ -2441,10 +2518,16 @@ defmodule MingaEditor.Renderer.ServerTest do
        ),
        do: {frame_seq, base_frame_seq, generation}
 
-  defp ready_packet(width, height) do
-    capabilities = <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
+  defp ready_packet(
+         width,
+         height,
+         capabilities \\ <<0, 2, 1, 0, 0, 0, 1, 1, 64 * 1024 * 1024::32, 0::32, 0::32>>
+       ) do
     version = Minga.Protocol.Opcodes.protocol_version()
-    <<0x03, width::16, height::16, 2, 20, capabilities::binary, version::16>>
+    capability_version = if byte_size(capabilities) == 23, do: 3, else: 2
+
+    <<0x03, width::16, height::16, capability_version, byte_size(capabilities),
+      capabilities::binary, version::16>>
   end
 
   defp unique_process_name(prefix),

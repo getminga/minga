@@ -56,7 +56,7 @@ defmodule MingaEditor.RenderPipeline.Input do
           composed_highlights: Intent.displayed_highlights(),
           edit_histories: %{optional(pid()) => MingaEditor.Renderer.EditHistory.t()},
           prompt: MingaEditor.Agent.View.PromptFrame.t() | nil,
-          frame_admission: MingaEditor.Frontend.Adapter.frame_admission() | nil,
+          frame_admission: MingaEditor.Frontend.Emit.frame_admission() | nil,
           residence_promotion?: boolean()
         }
 
@@ -203,15 +203,15 @@ defmodule MingaEditor.RenderPipeline.Input do
     do: with_focus_tree(input, FocusTree.from_state(input))
 
   @doc """
-  Installs the emit stage's results, including the frontend's admission of the frame.
+  Installs the emit stage's results, including local refusal or frontend admission.
 
-  `admission` is `nil` when emit submitted no frame.
+  `admission` is `nil` when encoding failed.
   """
   @spec accept_emit_results(
           t(),
           Caches.t(),
           FontRegistry.t(),
-          MingaEditor.Frontend.Adapter.frame_admission() | nil
+          MingaEditor.Frontend.Emit.frame_admission() | nil
         ) :: t()
   def accept_emit_results(
         %__MODULE__{} = input,

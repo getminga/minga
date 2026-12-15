@@ -16,6 +16,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
   @type result :: {:noreply, State.t()}
 
   @max_stale_retries 3
+  @frame_byte_limit_message "Render frame exceeds the frontend's advertised byte limit"
 
   @spec enqueue(State.t(), Intent.t(), non_neg_integer(), integer()) :: result()
   def enqueue(%State{} = state, %Intent{} = intent, seq, pushed_at) do
@@ -88,7 +89,11 @@ defmodule MingaEditor.Renderer.FrameHandler do
   end
 
   @spec finish_sync(State.t(), Input.t(), FrameAttempt.t()) ::
-          {:reply, {:ok, RenderReceipt.t()}, State.t()}
+          {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
+  defp finish_sync(state, %Input{frame_admission: {:refused, :frame_byte_limit}}, _attempt) do
+    {:reply, {:error, RuntimeError.exception(@frame_byte_limit_message)}, state}
+  end
+
   defp finish_sync(%State{require_ack?: true} = state, output, attempt) do
     scheduled = State.schedule_frame(state, attempt, make_ref())
     {:noreply, awaiting} = await_or_commit(scheduled, output, attempt)
@@ -188,6 +193,13 @@ defmodule MingaEditor.Renderer.FrameHandler do
   end
 
   @spec await_or_commit(State.t(), Input.t(), FrameAttempt.t()) :: result()
+  defp await_or_commit(state, %Input{frame_admission: {:refused, :frame_byte_limit}}, attempt) do
+    # Nothing was sent, so keep the last acknowledged base and release credit
+    # without a lease or recovery. A coalesced successor can still make progress.
+    Minga.Log.warning(:render, "#{@frame_byte_limit_message}; discarded frame #{attempt.seq}")
+    advance(state)
+  end
+
   defp await_or_commit(
          %State{require_ack?: true} = state,
          %Input{frame_admission: {:refused, :not_ready}},

@@ -68,7 +68,7 @@ impl Frame<'_> {
 pub enum Status {
     /// The frame's model is published.
     Applied(FrameApplied),
-    /// The frame changed nothing, and the BEAM recovers with a keyframe.
+    /// The frame changed nothing. Its disposition tells the BEAM whether to recover.
     Rejected(FrameRejected),
     /// A delta referred to a window or row the model does not hold. The frame changed nothing, and the BEAM replaces that window on the same base.
     RefMiss(WindowRefMiss),
@@ -169,7 +169,13 @@ pub fn status(
             frame_seq,
             last_applied_frame_seq,
             reason: reason.to_wire(),
-            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+            disposition: match reason {
+                FrameRejectionReason::ResourcePolicy => {
+                    FrameRejectionDisposition::TerminalFrontendFailure
+                }
+                _ => FrameRejectionDisposition::RetryableRecovery,
+            }
+            .to_wire(),
         })),
         Decision::RefMiss { window_id } => Some(Status::RefMiss(WindowRefMiss {
             generation,
