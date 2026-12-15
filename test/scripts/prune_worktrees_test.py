@@ -245,6 +245,37 @@ exec {shlex.quote(sys.executable)} "$@"
                 self.assertIn("failed  example: integration check failed", report)
                 self.assertTrue(self.tree.exists())
 
+    def test_unreadable_pr_cache_does_not_hide_open_pr(self):
+        awk = self.root / "awk"
+        awk.write_text(f"""#!/bin/sh
+case "$*" in *'$1 == b'*) exit 2 ;; esac
+exec {shlex.quote(shutil.which("awk"))} "$@"
+""")
+        awk.chmod(0o755)
+        self.env["PRS"] = "example\tOPEN\tdeadbeef\t1\t\n"
+        self.assertIn("failed  example: gh pr list failed", self.prune("--integrated", "0", "--yes", success=False))
+        self.assertTrue(self.tree.exists())
+
+    def test_git_errors_are_not_counted_as_safe_keeps(self):
+        folder = self.output(self.tree)
+        git = self.root / "git"
+        git.write_text(f"""#!/bin/sh
+if [ "$1" = "-C" ] && [ "$3" = "$FAIL_GIT" ]; then exit "$FAIL_STATUS"; fi
+exec {shlex.quote(shutil.which("git"))} "$@"
+""")
+        git.chmod(0o755)
+        for mode, command, message in (
+                ("--artifacts", "check-ignore", "check-ignore"),
+                ("--integrated", "symbolic-ref", "could not verify checkout branch"),
+                ("--integrated", "rev-parse", "could not verify checkout HEAD")):
+            with self.subTest(command=command):
+                self.env.update(FAIL_GIT=command, FAIL_STATUS="128")
+                self.assertIn(message, self.prune(mode, "0", "--yes", success=False))
+                self.assertTrue(folder.exists())
+        self.env.update(FAIL_GIT="symbolic-ref", FAIL_STATUS="1")
+        self.assertIn("checkout detached during scan", self.prune("--integrated", "0", "--yes"))
+        self.assertTrue(folder.exists())
+
     def test_only_identical_seed_dependencies_can_be_discarded(self):
         self.output(self.main, "deps/pkg")
         self.output(self.tree, "deps/pkg")

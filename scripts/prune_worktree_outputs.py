@@ -101,8 +101,10 @@ def output_state(tree, rel, cutoff):
         return None
     if git(tree, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel):
         return None
-    if subprocess.run(["git", "-C", tree, "check-ignore", "-q", "--", rel + "/"]).returncode:
+    ignored = subprocess.run(["git", "-C", tree, "check-ignore", "-q", "--", rel + "/"])
+    if ignored.returncode == 1:
         return None
+    ignored.check_returncode()
     return snapshot(path, tree.stat().st_dev, cutoff)
 
 

@@ -159,7 +159,7 @@ prs_for_branch() {
 lookup_prs() {
   local branch=$1
   local found
-  found=$(prs_for_branch "$branch")
+  found=$(prs_for_branch "$branch") || return 1
   if [[ -z "$found" && ( $mode != integrated || $pr_count -ge 600 ) ]]; then
     found=$("${pr_list[@]}" --head "$branch" --state "$pr_state" --limit 50 \
       --json number,state,headRefOid,mergedAt \
@@ -479,8 +479,20 @@ while IFS=$'\t' read -r path branch head locked; do
   else
     if [[ $mode == integrated ]]; then
       if ! integrated_check recheck; then continue; fi
-      if [[ $(git -C "$path" rev-parse --verify HEAD) != "$head" ||
-            $(git -C "$path" symbolic-ref -q HEAD) != "refs/heads/$branch" ]]; then
+      if live_ref=$(git -C "$path" symbolic-ref -q HEAD); then
+        :
+      elif [[ $? == 1 ]]; then
+        keep "checkout detached during scan"
+        continue
+      else
+        fail_check "could not verify checkout branch"
+        continue
+      fi
+      if ! live_head=$(git -C "$path" rev-parse --verify HEAD); then
+        fail_check "could not verify checkout HEAD"
+        continue
+      fi
+      if [[ "$live_head" != "$head" || "$live_ref" != "refs/heads/$branch" ]]; then
         keep "checkout changed during scan"
         continue
       fi
