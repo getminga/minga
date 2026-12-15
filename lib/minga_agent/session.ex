@@ -7638,7 +7638,11 @@ defmodule MingaAgent.Session do
 
   @spec collapse_transcript_thinking(state()) :: state()
   defp collapse_transcript_thinking(state) do
-    %{state | transcript: Transcript.collapse_thinking(state.transcript)}
+    %{
+      state
+      | transcript:
+          Transcript.collapse_thinking(state.transcript, System.monotonic_time(:millisecond))
+    }
   end
 
   @spec collapse_failed_thinking(state()) :: state()
@@ -9482,7 +9486,10 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
     |> retain_task_delta(delta)
-    |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :assistant, [delta]))
+    |> Map.update!(
+      :transcript,
+      &Transcript.append_stream_tail(&1, :assistant, [delta], System.monotonic_time(:millisecond))
+    )
     |> broadcast({:text_delta, delta})
   end
 
@@ -9492,7 +9499,10 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.ThinkingDelta{delta: delta}, state) do
     state
-    |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :thinking, [delta]))
+    |> Map.update!(
+      :transcript,
+      &Transcript.append_stream_tail(&1, :thinking, [delta], System.monotonic_time(:millisecond))
+    )
     |> broadcast({:thinking_delta, delta})
   end
 
@@ -9978,13 +9988,21 @@ defmodule MingaAgent.Session do
   # Appends a message and assigns it a new stable ID.
   @spec append_msg(state(), Message.t()) :: state()
   defp append_msg(state, message) do
-    %{state | transcript: Transcript.append(state.transcript, message)}
+    %{
+      state
+      | transcript:
+          Transcript.append(state.transcript, message, System.monotonic_time(:millisecond))
+    }
   end
 
   # Appends multiple messages, assigning each a new stable ID.
   @spec append_msgs(state(), [Message.t()]) :: state()
   defp append_msgs(state, messages) do
-    %{state | transcript: Transcript.append_many(state.transcript, messages)}
+    %{
+      state
+      | transcript:
+          Transcript.append_many(state.transcript, messages, System.monotonic_time(:millisecond))
+    }
   end
 
   # A finished tool call in the model's history: the assistant's call, then its result.

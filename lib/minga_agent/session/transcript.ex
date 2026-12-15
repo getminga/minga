@@ -334,17 +334,17 @@ defmodule MingaAgent.Session.Transcript do
   def last_changed_at(%__MODULE__{} = transcript), do: transcript.last_changed_at
 
   @doc "Appends one newly identified message without traversing retained entries."
-  @spec append(t(), Message.t(), integer()) :: t()
-  def append(%__MODULE__{} = transcript, message, now_ms \\ System.monotonic_time(:millisecond)),
+  @spec append(t(), Message.t(), integer() | nil) :: t()
+  def append(%__MODULE__{} = transcript, message, now_ms \\ nil),
     do: append_many(transcript, [message], now_ms)
 
   @doc "Appends a batch at one revision, allocating one stable ID per message."
-  @spec append_many(t(), [Message.t()], integer()) :: t()
-  def append_many(transcript, messages, now_ms \\ System.monotonic_time(:millisecond))
+  @spec append_many(t(), [Message.t()], integer() | nil) :: t()
+  def append_many(transcript, messages, now_ms \\ nil)
   def append_many(%__MODULE__{} = transcript, [], _now_ms), do: transcript
 
   def append_many(%__MODULE__{} = transcript, [first | _] = messages, now_ms)
-      when is_integer(now_ms) do
+      when is_integer(now_ms) or is_nil(now_ms) do
     transcript = fold_live_thinking(transcript, first, now_ms)
     revision = transcript.revision + 1
 
@@ -402,14 +402,14 @@ defmodule MingaAgent.Session.Transcript do
   end
 
   @doc "Replaces or appends the indexed streaming tail from a whole batch of chunks."
-  @spec append_stream_tail(t(), stream_kind(), iodata(), integer()) :: t()
+  @spec append_stream_tail(t(), stream_kind(), iodata(), integer() | nil) :: t()
   def append_stream_tail(
         %__MODULE__{} = transcript,
         kind,
         chunks,
-        now_ms \\ System.monotonic_time(:millisecond)
+        now_ms \\ nil
       )
-      when kind in [:assistant, :thinking] and is_integer(now_ms) do
+      when kind in [:assistant, :thinking] and (is_integer(now_ms) or is_nil(now_ms)) do
     stream_tail(
       transcript,
       kind,
@@ -432,14 +432,15 @@ defmodule MingaAgent.Session.Transcript do
   defp stream_tail(transcript, kind, fragment, _tail, now_ms),
     do: append(transcript, stream_message(kind, fragment), now_ms)
 
-  @spec ensure_thinking_started_at(t(), integer()) :: t()
+  @spec ensure_thinking_started_at(t(), integer() | nil) :: t()
   defp ensure_thinking_started_at(%__MODULE__{thinking_started_at: nil} = transcript, now_ms),
     do: %{transcript | thinking_started_at: now_ms}
 
   defp ensure_thinking_started_at(%__MODULE__{} = transcript, _now_ms), do: transcript
 
-  @spec compute_duration(integer() | nil, integer()) :: pos_integer() | nil
+  @spec compute_duration(integer() | nil, integer() | nil) :: pos_integer() | nil
   defp compute_duration(nil, _now_ms), do: nil
+  defp compute_duration(_started_at, nil), do: nil
   defp compute_duration(started_at, now_ms), do: max(now_ms - started_at, 1)
 
   @doc "Transforms every message while preserving entry identity and order."
@@ -666,9 +667,9 @@ defmodule MingaAgent.Session.Transcript do
   defp append_checkpoint_tool(transcript, _update, _only_update), do: transcript
 
   @doc "Collapses every expanded thinking entry without changing identity."
-  @spec collapse_thinking(t(), integer()) :: t()
-  def collapse_thinking(%__MODULE__{} = transcript, now_ms \\ System.monotonic_time(:millisecond))
-      when is_integer(now_ms) do
+  @spec collapse_thinking(t(), integer() | nil) :: t()
+  def collapse_thinking(%__MODULE__{} = transcript, now_ms \\ nil)
+      when is_integer(now_ms) or is_nil(now_ms) do
     duration = compute_duration(transcript.thinking_started_at, now_ms)
 
     next =
