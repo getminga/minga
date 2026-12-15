@@ -21,6 +21,7 @@ defmodule MingaEditor.State.Interaction do
           file_tree_new_file_backend: MingaEditor.Commands.FileTree.NewFileBackend.t(),
           clipboard_server: GenServer.server(),
           clipboard_paste: MingaEditor.Input.ClipboardPaste.t() | nil,
+          parser_query: MingaEditor.Input.ParserQuery.t() | nil,
           ordered_input: Ordered.t(),
           native_space: MingaEditor.Input.CUA.SpaceLeader.held() | nil,
           generation: non_neg_integer(),
@@ -40,6 +41,7 @@ defmodule MingaEditor.State.Interaction do
             file_tree_new_file_backend: MingaEditor.Commands.FileTree.SystemNewFileBackend,
             clipboard_server: Minga.Clipboard,
             clipboard_paste: nil,
+            parser_query: nil,
             ordered_input: Ordered.new(),
             native_space: nil,
             generation: 0,
@@ -78,6 +80,11 @@ defmodule MingaEditor.State.Interaction do
   @spec put_clipboard_paste(t(), MingaEditor.Input.ClipboardPaste.t() | nil) :: t()
   def put_clipboard_paste(%__MODULE__{} = interaction, paste),
     do: %{interaction | clipboard_paste: paste}
+
+  @doc "Installs or clears the outstanding parser continuation."
+  @spec put_parser_query(t(), MingaEditor.Input.ParserQuery.t() | nil) :: t()
+  def put_parser_query(%__MODULE__{} = interaction, query),
+    do: %{interaction | parser_query: query}
 
   @doc "Installs the Editor's durable input stream."
   @spec put_ordered_input(t(), Ordered.t()) :: t()

@@ -1,28 +1,144 @@
 defmodule MingaEditor.Indent do
-  @moduledoc """
-  Computes indentation for new lines and reindent commands.
-
-  Tree-sitter is the source of truth when the active buffer is registered with the parser manager. The parser returns an indent level from the language's `indents.scm` query, and this module converts that level into spaces or tabs using the buffer's indentation options. Buffers without a tree-sitter grammar, unavailable parsers, and unsupported parser responses fall back to copy-indent.
-  """
+  @moduledoc "Acquires syntax indentation and commits it only at the retained editing origin."
 
   alias Minga.Buffer
-  alias Minga.Parser.Manager, as: ParserManager
+  alias Minga.Buffer.Operation
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.ParserQuery
+  alias MingaEditor.State
 
-  @typedoc "Function used to request a parser indent level."
-  @type request_indent_fun :: (pid(), non_neg_integer() -> integer() | nil)
+  @timeout 200
 
-  @typedoc "Options for tree-sitter indentation."
-  @type compute_opt :: {:fallback, String.t()} | {:request_indent, request_indent_fun()}
+  @typep line_range :: {non_neg_integer(), non_neg_integer()}
+  @typep plan :: {Operation.reindent_plan(), non_neg_integer()}
+  @typep commit :: (State.t(), String.t() -> {Ordered.outcome(), State.t()})
 
-  @doc """
-  Computes the indentation string for an existing line.
+  @doc "Resolves one indentation string, falling back only while the origin is current."
+  @spec request_line(State.t(), ParserQuery.origin(), non_neg_integer(), String.t(), commit()) ::
+          State.t()
+  def request_line(state, origin, row, fallback, commit) do
+    unit = indent_unit(origin.buffer)
 
-  Tree-sitter is queried for `line_num` using the buffer PID. Otherwise, the result falls back to either the explicit `:fallback` option or copy-indent from the previous line.
-  """
-  @spec compute_for_line(pid(), non_neg_integer(), [compute_opt()]) :: String.t()
-  def compute_for_line(buf, line_num, opts \\ []) do
-    fallback = explicit_or_default_fallback(buf, line_num, opts)
-    compute_with_tree_sitter(buf, line_num, fallback, opts)
+    ParserQuery.ask(state, origin, {:indent, row}, @timeout, fn
+      state, {:error, :stale} -> {:abort, state}
+      state, result -> commit.(state, whitespace(result, unit, fallback))
+    end)
+  end
+
+  @doc "Collects a whole reindent plan at one revision before applying any edits."
+  @spec reindent(State.t(), ParserQuery.origin(), line_range()) :: State.t()
+  def reindent(state, origin, range) do
+    {_, state} = reindent_plan(state, origin, range)
+    state
+  end
+
+  @doc "Continues an operator by resolving and applying the entire indentation plan."
+  @spec reindent_plan(State.t(), ParserQuery.origin(), line_range()) ::
+          {Ordered.outcome(), State.t()}
+  def reindent_plan(
+        state,
+        %{buffer: buffer, marker: {_, _, {cursor_row, _}}} = origin,
+        {first, last} = range
+      ) do
+    lines = Buffer.lines(buffer, first, last - first + 1)
+    fallback = copy_previous(buffer, first)
+
+    cursor_col =
+      if cursor_row in first..last, do: 0, else: byte_size(line_indent(buffer, cursor_row))
+
+    reindent_next(
+      state,
+      origin,
+      range,
+      first,
+      lines,
+      indent_unit(buffer),
+      fallback,
+      {%{}, cursor_col}
+    )
+  end
+
+  @spec reindent_next(
+          State.t(),
+          ParserQuery.origin(),
+          line_range(),
+          non_neg_integer(),
+          [String.t()],
+          String.t(),
+          String.t(),
+          plan()
+        ) :: {Ordered.outcome(), State.t()}
+  defp reindent_next(state, origin, range, _row, [], _unit, _previous, plan),
+    do: commit_reindent(state, origin, range, plan)
+
+  defp reindent_next(state, origin, range, row, [line | rest], unit, previous, plan) do
+    ParserQuery.step(state, origin, {:indent, row}, @timeout, fn
+      state, {:error, :stale} ->
+        {:abort, state}
+
+      state, {:error, reason} when reason in [:timeout, :unavailable] ->
+        {_, _, cursor} = origin.marker
+
+        plan =
+          [line | rest]
+          |> Enum.with_index(row)
+          |> Enum.reduce(plan, fn {text, row}, acc ->
+            stage_line(acc, row, cursor, text, previous)
+          end)
+
+        commit_reindent(state, origin, range, plan)
+
+      state, {:ok, _} = result ->
+        {_, _, cursor} = origin.marker
+        desired = whitespace(result, unit, previous)
+        plan = stage_line(plan, row, cursor, line, desired)
+        reindent_next(state, origin, range, row + 1, rest, unit, desired, plan)
+    end)
+  end
+
+  @spec stage_line(plan(), non_neg_integer(), Buffer.position(), String.t(), String.t()) :: plan()
+  defp stage_line({edits, cursor_col}, row, {cursor_row, _}, text, desired) do
+    current = extract_leading_ws(text)
+
+    edits =
+      if current == desired, do: edits, else: Map.put(edits, row, {byte_size(current), desired})
+
+    {edits, if(row == cursor_row, do: byte_size(desired), else: cursor_col)}
+  end
+
+  @spec commit_reindent(State.t(), ParserQuery.origin(), line_range(), plan()) ::
+          {Ordered.outcome(), State.t()}
+  defp commit_reindent(
+         state,
+         %{buffer: buffer, marker: {_, _, {row, _}} = marker},
+         range,
+         {edits, col}
+       ) do
+    case Buffer.shift_lines_at_marker(buffer, marker, range, {:reindent, edits}, {row, col}) do
+      :ok ->
+        {:resume, state}
+
+      {:error, :stale} ->
+        {:abort, state}
+
+      {:error, :read_only} ->
+        {:abort,
+         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, "Buffer is read-only")}
+    end
+  end
+
+  @doc "Copies the indentation of the preceding line, or nothing at the start of the buffer."
+  @spec copy_previous(pid(), non_neg_integer()) :: String.t()
+  def copy_previous(_buf, 0), do: ""
+  def copy_previous(buf, row), do: line_indent(buf, row - 1)
+
+  @doc "Reads the current leading whitespace of a buffer line."
+  @spec line_indent(pid(), non_neg_integer()) :: String.t()
+  def line_indent(buf, row) do
+    case Buffer.lines(buf, row, 1) do
+      [text] -> extract_leading_ws(text)
+      [] -> ""
+    end
   end
 
   @doc "Extracts leading indentation, excluding line terminators."
@@ -34,72 +150,16 @@ defmodule MingaEditor.Indent do
     end
   end
 
-  @doc "Returns the byte offset of the first non-blank character in text."
-  @spec first_non_blank_col(String.t()) :: non_neg_integer()
-  def first_non_blank_col(text) do
-    byte_size(extract_leading_ws(text))
+  @spec whitespace(ParserQuery.result(), String.t(), String.t()) :: String.t()
+  defp whitespace({:ok, level}, unit, _fallback) when is_integer(level) and level >= 0,
+    do: String.duplicate(unit, level)
+
+  defp whitespace(_miss, _unit, fallback), do: fallback
+
+  @spec indent_unit(pid()) :: String.t()
+  defp indent_unit(buf) do
+    if Buffer.get_option(buf, :indent_with) == :tabs,
+      do: "\t",
+      else: String.duplicate(" ", Buffer.get_option(buf, :tab_width))
   end
-
-  # ── Private ────────────────────────────────────────────────────────────────
-
-  @spec compute_with_tree_sitter(pid(), non_neg_integer(), String.t(), [compute_opt()]) ::
-          String.t()
-  defp compute_with_tree_sitter(buf, line_num, fallback, opts) do
-    request_indent = Keyword.get(opts, :request_indent, &ParserManager.request_indent/2)
-
-    case request_indent_level(buf, line_num, request_indent) do
-      level when is_integer(level) and level >= 0 -> whitespace_for_level(buf, level)
-      _ -> fallback
-    end
-  end
-
-  @spec request_indent_level(pid(), non_neg_integer(), request_indent_fun()) :: integer() | nil
-  defp request_indent_level(buffer_pid, line_num, request_indent) do
-    request_indent.(buffer_pid, line_num)
-  rescue
-    _ -> nil
-  catch
-    :exit, _ -> nil
-  end
-
-  @spec whitespace_for_level(pid(), non_neg_integer()) :: String.t()
-  defp whitespace_for_level(buf, level) do
-    tab_size = Buffer.get_option(buf, :tab_size) || 2
-    indent_with = Buffer.get_option(buf, :indent_with) || :spaces
-    unit = indent_unit(indent_with, tab_size)
-    String.duplicate(unit, level)
-  end
-
-  @spec fallback_for_line(pid(), non_neg_integer()) :: String.t()
-  defp fallback_for_line(_buf, 0), do: ""
-  defp fallback_for_line(buf, line_num), do: leading_whitespace(buf, line_num - 1)
-
-  @spec explicit_or_default_fallback(pid(), non_neg_integer(), [compute_opt()]) :: String.t()
-  defp explicit_or_default_fallback(buf, line_num, opts) do
-    case Keyword.fetch(opts, :fallback) do
-      {:ok, fallback} -> fallback
-      :error -> fallback_for_line(buf, line_num)
-    end
-  end
-
-  @spec leading_whitespace(pid(), non_neg_integer()) :: String.t()
-  defp leading_whitespace(buf, line_num) do
-    case get_line_text(buf, line_num) do
-      nil -> ""
-      text -> extract_leading_ws(text)
-    end
-  end
-
-  @spec get_line_text(pid(), non_neg_integer()) :: String.t() | nil
-  defp get_line_text(buf, line_num) do
-    case Buffer.lines(buf, line_num, 1) do
-      [text] -> text
-      [] -> nil
-    end
-  end
-
-  @spec indent_unit(:spaces | :tabs, pos_integer()) :: String.t()
-  defp indent_unit(:tabs, _tab_size), do: "\t"
-  defp indent_unit(:spaces, tab_size), do: String.duplicate(" ", tab_size)
-  defp indent_unit(_, tab_size), do: String.duplicate(" ", tab_size)
 end

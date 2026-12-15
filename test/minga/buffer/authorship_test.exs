@@ -1319,7 +1319,7 @@ defmodule Minga.Buffer.AuthorshipTest do
 
   defp run(buffer, {:shift, n, _text}) do
     line = rem(n, BufferProcess.line_count(buffer))
-    shift = if rem(n, 2) == 0, do: {:indent, "  "}, else: {:dedent, 2}
+    shift = if rem(n, 2) == 0, do: {:indent, "  "}, else: {:dedent, 2, 1}
     BufferProcess.shift_lines(buffer, line, line, shift)
   end
 

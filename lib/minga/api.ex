@@ -162,7 +162,8 @@ defmodule Minga.API do
   end
 
   @doc """
-  Executes an editor command by name.
+  Executes an editor command by name. Parser-backed commands join the editor's
+  ordered input stream and may finish after this call returns.
 
   Commands are the same atoms used internally (e.g. `:save`, `:undo`,
   `:move_down`, `:buffer_next`). See `Minga.Command.Registry` for

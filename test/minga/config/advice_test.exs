@@ -100,6 +100,17 @@ defmodule Minga.Config.AdviceTest do
       assert result == %{before_around: true, saved: true, after_around: true}
     end
 
+    test "completion-aware around advice remains synchronous for a synchronous core", %{
+      table: table
+    } do
+      Advice.register(table, :around, :save, fn execute, state, on_completion ->
+        on_completion.(execute.(state), &Map.put(&1, :bytes_saved, byte_size(&1.saved_text)))
+      end)
+
+      execute = fn s -> Map.put(s, :saved_text, "abc") end
+      assert Advice.wrap(table, :save, execute).(%{}) == %{saved_text: "abc", bytes_saved: 3}
+    end
+
     test "around can skip the original command", %{table: table} do
       Advice.register(table, :around, :format_buffer, fn _execute, state ->
         Map.put(state, :skipped, true)

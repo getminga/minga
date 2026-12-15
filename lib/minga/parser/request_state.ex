@@ -1,6 +1,6 @@
 defmodule Minga.Parser.RequestState do
   @moduledoc """
-  Owned state for sequence-fenced synchronous parser requests.
+  Owned state for sequence-fenced parser requests.
 
   Request handlers perform replies and Port writes; this module alone constructs
   and updates the request aggregate installed by `Minga.Parser.Worker`.
@@ -10,16 +10,17 @@ defmodule Minga.Parser.RequestState do
   alias Minga.Buffer.RenderRevision
 
   @type command_builder :: (pos_integer(), non_neg_integer() -> binary())
+  @type client :: GenServer.from() | {:exact, GenServer.from(), ChangeLog.sequence()}
   @type fence :: {ChangeLog.sequence(), RenderRevision.t()}
   @type deferred_request(fence) :: %{
-          from: GenServer.from(),
+          from: client(),
           buffer: pid(),
           command_builder: command_builder(),
           fence: fence
         }
   @type deferred_request :: deferred_request(fence() | nil)
   @type in_flight_request :: %{
-          from: GenServer.from(),
+          from: client(),
           buffer: pid(),
           token: reference(),
           revision_handle: RenderRevision.t()
@@ -45,10 +46,15 @@ defmodule Minga.Parser.RequestState do
   end
 
   @doc "Consumes a matching fence and records the snapshot sequence and its live read handle."
-  @spec satisfy_fence(t(), reference(), pid(), fence()) :: {:ok, t()} | :stale
+  @spec satisfy_fence(t(), reference(), pid(), fence()) ::
+          {:ok, t()} | {:superseded, client(), t()} | :stale
   def satisfy_fence(%__MODULE__{} = state, token, buffer, {sequence, _handle} = fence)
       when is_reference(token) and is_pid(buffer) and is_integer(sequence) and sequence >= 0 do
     case Map.get(state.deferred, token) do
+      %{buffer: ^buffer, fence: nil, from: {:exact, _, expected} = from}
+      when expected != sequence ->
+        {:superseded, from, %{state | deferred: Map.delete(state.deferred, token)}}
+
       %{buffer: ^buffer, fence: nil} = request ->
         request = %{request | fence: fence}
         {:ok, %{state | deferred: Map.put(state.deferred, token, request)}}
@@ -112,7 +118,7 @@ defmodule Minga.Parser.RequestState do
   end
 
   @doc "Removes every deferred and in-flight request for one buffer."
-  @spec take_buffer(t(), pid()) :: {[GenServer.from()], t()}
+  @spec take_buffer(t(), pid()) :: {[client()], t()}
   def take_buffer(%__MODULE__{} = state, buffer) do
     {failed_deferred, kept_deferred} =
       Enum.split_with(state.deferred, fn {_token, request} -> request.buffer == buffer end)
@@ -133,7 +139,7 @@ defmodule Minga.Parser.RequestState do
   end
 
   @doc "Removes every deferred and in-flight request."
-  @spec take_all(t()) :: {[GenServer.from()], t()}
+  @spec take_all(t()) :: {[client()], t()}
   def take_all(%__MODULE__{} = state) do
     replies =
       Enum.map(state.deferred, fn {_token, request} -> request.from end) ++

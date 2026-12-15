@@ -38,6 +38,10 @@ defmodule MingaEditor.MacroReplay do
        else: record_step(state, key)
   end
 
+  @doc "Records that a suspended operator was abandoned without recording its uncommitted key."
+  @spec record_cancel_pending(state()) :: state()
+  def record_cancel_pending(state), do: record_step(state, :cancel_pending)
+
   @spec record_step(state(), MacroRecorder.step()) :: state()
   defp record_step(state, step) do
     recorder = Editing.macro_recorder(state)

@@ -571,45 +571,38 @@ defmodule Minga.Parser.Worker do
     {:reply, :ok, %{state | subscribers: subscribers}}
   end
 
-  def handle_call({:request_indent, buffer, line, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_indent(id, request_id, line)
-    end)
+  def handle_call({:query, buffer, sequence, query, timeout}, from, state) do
+    enqueue_request(state, buffer, {:exact, from, sequence}, timeout, query)
   end
 
-  def handle_call({:request_textobject, buffer, row, col, capture, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_textobject(id, request_id, row, col, capture)
-    end)
-  end
+  def handle_call({:request_indent, buffer, line, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:indent, line})
+
+  def handle_call({:request_textobject, buffer, row, col, capture, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:textobject, {row, col}, capture})
 
   def handle_call(
         {:request_textobject_target, buffer, row, col, kind, direction, count, timeout},
         from,
         state
-      ) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_textobject_target(id, request_id, row, col, kind, direction, count)
-    end)
-  end
+      ),
+      do:
+        enqueue_request(
+          state,
+          buffer,
+          from,
+          timeout,
+          {:textobject_target, {row, col}, kind, direction, count}
+        )
 
-  def handle_call({:request_document_symbols, buffer, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_document_symbols(id, request_id)
-    end)
-  end
+  def handle_call({:request_document_symbols, buffer, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, :document_symbols)
 
-  def handle_call({:request_match_item, buffer, row, col, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_match_item(id, request_id, row, col)
-    end)
-  end
+  def handle_call({:request_match_item, buffer, row, col, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:match_item, {row, col}})
 
-  def handle_call({:request_structural_nav, buffer, row, col, action, timeout}, from, state) do
-    enqueue_request(state, buffer, from, timeout, fn id, request_id ->
-      Protocol.encode_request_structural_nav(id, request_id, row, col, action)
-    end)
-  end
+  def handle_call({:request_structural_nav, buffer, row, col, action, timeout}, from, state),
+    do: enqueue_request(state, buffer, from, timeout, {:structural_nav, {row, col}, action})
 
   def handle_call(
         {:highlight_source, _language, _source, _timeout},
@@ -827,31 +820,53 @@ defmodule Minga.Parser.Worker do
     )
   end
 
-  @spec enqueue_request(
-          t(),
-          pid(),
-          GenServer.from(),
-          pos_integer(),
-          RequestState.command_builder()
-        ) ::
-          {:noreply, t()} | {:reply, nil, t()}
-  defp enqueue_request(state, buffer, from, timeout, builder) do
+  @type query ::
+          {:indent, non_neg_integer()}
+          | {:textobject, Buffer.position(), String.t()}
+          | {:textobject_target, Buffer.position(), Protocol.textobject_kind(), :next | :prev,
+             pos_integer()}
+          | :document_symbols
+          | {:match_item, Buffer.position()}
+          | {:structural_nav, Buffer.position(), non_neg_integer()}
+
+  @spec enqueue_request(t(), pid(), RequestState.client(), pos_integer(), query()) ::
+          {:noreply, t()} | {:reply, term(), t()}
+  defp enqueue_request(state, buffer, client, timeout, query) do
     case RequestHandler.enqueue(
            state.port.handle,
            state.work.buffers,
            state.work.requests,
            buffer,
-           from,
+           client,
            timeout,
-           builder
+           &encode_query(query, &1, &2)
          ) do
       {:noreply, requests} ->
         {:noreply, %{state | work: ParseSync.put_requests(state.work, requests)}}
 
-      {:reply, nil, requests} ->
-        {:reply, nil, %{state | work: ParseSync.put_requests(state.work, requests)}}
+      {:reply, result, requests} ->
+        {:reply, result, %{state | work: ParseSync.put_requests(state.work, requests)}}
     end
   end
+
+  @spec encode_query(query(), pos_integer(), non_neg_integer()) :: binary()
+  defp encode_query({:indent, line}, id, request),
+    do: Protocol.encode_request_indent(id, request, line)
+
+  defp encode_query({:textobject, {row, col}, capture}, id, request),
+    do: Protocol.encode_request_textobject(id, request, row, col, capture)
+
+  defp encode_query({:textobject_target, {row, col}, kind, direction, count}, id, request),
+    do: Protocol.encode_request_textobject_target(id, request, row, col, kind, direction, count)
+
+  defp encode_query(:document_symbols, id, request),
+    do: Protocol.encode_request_document_symbols(id, request)
+
+  defp encode_query({:match_item, {row, col}}, id, request),
+    do: Protocol.encode_request_match_item(id, request, row, col)
+
+  defp encode_query({:structural_nav, {row, col}, action}, id, request),
+    do: Protocol.encode_request_structural_nav(id, request, row, col, action)
 
   @spec unregister_buffer_state(t(), pid()) :: t()
   defp unregister_buffer_state(state, buffer) do

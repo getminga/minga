@@ -9,7 +9,10 @@ defmodule MingaEditor.SyntaxSelection do
 
   alias Minga.Buffer
   alias Minga.Buffer.Cursor
-  alias Minga.Parser.Manager, as: ParserManager
+  alias Minga.Parser.Protocol
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.ParserQuery
+  alias MingaEditor.State
   alias Minga.Parser.StructuralNavResult
 
   @typedoc "One selection step: an inclusive range in buffer coordinates."
@@ -26,32 +29,53 @@ defmodule MingaEditor.SyntaxSelection do
   # Syntax trees nest far less deeply than this; the bound only stops a runaway walk.
   @max_depth 64
 
-  @doc """
-  Returns the syntax ranges that strictly enclose `selection`, innermost first.
+  @typep range_result(a) :: {:ok, a} | {:error, :stale | :unavailable | :timeout}
+  @typep apply_result(a) :: (State.t(), range_result(a) -> {Ordered.outcome(), State.t()})
 
-  An empty list means no named node encloses the selection, or the buffer has no syntax tree.
-  """
-  @spec ranges(pid(), selection(), GenServer.server()) :: [range()]
-  def ranges(buffer, {{row, col}, _end} = selection, parser) when is_pid(buffer) do
-    0..@max_depth
-    |> Enum.reduce_while([], fn depth, acc ->
-      case ParserManager.request_syntax_ancestor(buffer, row, col, depth, parser) do
-        %StructuralNavResult{} = node -> {:cont, [to_range(buffer, node) | acc]}
-        nil -> {:halt, acc}
-      end
-    end)
-    |> Enum.reverse()
-    |> nested()
-    |> Enum.filter(&strictly_encloses?(&1, selection))
+  @doc "Builds the enclosing selection chain without changing the caret between rounds."
+  @spec ranges(State.t(), ParserQuery.origin(), selection(), apply_result([range()])) :: State.t()
+  def ranges(state, origin, selection, apply) do
+    {_, state} = ancestors(state, origin, selection, 0, [], apply)
+    state
   end
 
-  @doc "Returns the first named child of the node at the cursor, the step shrink takes when no expansion came before it."
-  @spec first_child(pid(), Buffer.position(), GenServer.server()) :: range() | nil
-  def first_child(buffer, {row, col}, parser) when is_pid(buffer) do
-    case ParserManager.request_structural_nav(buffer, row, col, 1, parser) do
-      %StructuralNavResult{} = node -> to_range(buffer, node)
-      nil -> nil
-    end
+  @spec ancestors(
+          State.t(),
+          ParserQuery.origin(),
+          selection(),
+          non_neg_integer(),
+          [range()],
+          apply_result([range()])
+        ) :: {Ordered.outcome(), State.t()}
+  defp ancestors(state, origin, {cursor, _} = selection, depth, seen, apply) do
+    query = {:structural_nav, cursor, Protocol.ancestor_action(depth)}
+
+    ParserQuery.step(state, origin, query, fn
+      state, {:ok, %StructuralNavResult{} = node} ->
+        seen = keep_nested(to_range(origin.buffer, node), seen)
+
+        if depth == @max_depth,
+          do: apply.(state, {:ok, enclosing(seen, selection)}),
+          else: ancestors(state, origin, selection, depth + 1, seen, apply)
+
+      state, {:ok, nil} ->
+        apply.(state, {:ok, enclosing(seen, selection)})
+
+      state, {:error, _} = failure ->
+        apply.(state, failure)
+    end)
+  end
+
+  @doc "Asks for the first named child for a shrink without an existing selection chain."
+  @spec first_child(State.t(), ParserQuery.origin(), apply_result(range() | nil)) :: State.t()
+  def first_child(state, %{marker: {_, _, cursor}} = origin, apply) do
+    ParserQuery.ask(state, origin, {:structural_nav, cursor, 1}, fn
+      state, {:ok, %StructuralNavResult{} = node} ->
+        apply.(state, {:ok, to_range(origin.buffer, node)})
+
+      state, result ->
+        apply.(state, result)
+    end)
   end
 
   # Tree-sitter ends are exclusive byte columns; a Visual selection ends on the first byte of its last character.
@@ -93,19 +117,17 @@ defmodule MingaEditor.SyntaxSelection do
     Cursor.caret_column(line, max(exclusive_end - 1, 0))
   end
 
-  # Drops repeats and any range that does not contain the one before it.
-  # A reparse between two requests could produce one.
-  @spec nested([range()]) :: [range()]
-  defp nested(ranges) do
-    ranges
-    |> Enum.reduce([], fn
-      range, [] ->
-        [range]
+  @spec keep_nested(range(), [range()]) :: [range()]
+  defp keep_nested(range, []), do: [range]
 
-      range, [inner | _] = acc ->
-        if contains?(range, inner) and range != inner, do: [range | acc], else: acc
+  defp keep_nested(range, [inner | _] = seen),
+    do: if(contains?(range, inner) and range != inner, do: [range | seen], else: seen)
+
+  @spec enclosing([range()], selection()) :: [range()]
+  defp enclosing(seen, selection) do
+    Enum.reduce(seen, [], fn range, acc ->
+      if strictly_encloses?(range, selection), do: [range | acc], else: acc
     end)
-    |> Enum.reverse()
   end
 
   @spec contains?(range(), range()) :: boolean()

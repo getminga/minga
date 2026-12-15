@@ -13,7 +13,8 @@ defmodule MingaEditor.Commands.Editing do
   alias Minga.Buffer.Position
   alias Minga.Language
   alias Minga.Editing.Motion.Char
-  alias Minga.Parser.Manager, as: ParserManager
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.ParserQuery
 
   alias MingaEditor.ChangeTracking
   alias MingaEditor.Commands.Helpers
@@ -35,8 +36,9 @@ defmodule MingaEditor.Commands.Editing do
   @type state :: EditorState.t()
 
   @typep line_range :: {non_neg_integer(), non_neg_integer()}
-  @typep line_target :: {state(), pid(), line_range() | nil}
-  @typep char_line_action :: :indent_motion | :dedent_motion | :reindent_motion | :comment_motion
+  @typep line_target :: {state(), pid(), line_range()}
+  @typep char_line_action :: :indent_motion | :dedent_motion | :comment_motion
+  @typep line_operation :: :indent_motion | :dedent_motion | :comment_motion | :reindent_motion
   @typep char_search ::
            {:char_search, Char.direction(), String.t(), pos_integer(), Char.search_kind()}
 
@@ -73,6 +75,13 @@ defmodule MingaEditor.Commands.Editing do
     {:cmd_cut, "Cut to system clipboard (Cmd+X)", true}
   ]
 
+  @line_object_operations %{
+    indent_text_object: :indent_motion,
+    dedent_text_object: :dedent_motion,
+    comment_text_object: :comment_motion,
+    reindent_text_object: :reindent_motion
+  }
+
   @spec execute(state(), Mode.command()) :: state()
 
   def execute(state, :act_menu), do: ActMenuWorkflow.open(state)
@@ -106,19 +115,8 @@ defmodule MingaEditor.Commands.Editing do
 
   # ── Insertion ─────────────────────────────────────────────────────────────
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_newline) do
-    {line, col} = Buffer.cursor(buf)
-    block_closing = block_closing_for_enter(state, buf, line, col)
-    separator = Buffer.line_separator_for_insert(buf, line)
-    Buffer.insert_text(buf, separator)
-
-    indent = Indent.compute_for_line(buf, line + 1, indent_opts(state, buf))
-    indent = block_inner_indent(buf, indent, block_closing)
-    insert_indent(buf, indent)
-    insert_block_closing(buf, indent, block_closing, separator)
-
-    state
-  end
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_newline),
+    do: open_indented_line(state, buf, :split)
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:insert_char, char})
       when is_binary(char) do
@@ -138,29 +136,11 @@ defmodule MingaEditor.Commands.Editing do
 
   # ── Open lines ────────────────────────────────────────────────────────────
 
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_line_below) do
-    {line, _col} = Buffer.cursor(buf)
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_line_below),
+    do: open_indented_line(state, buf, :below)
 
-    Buffer.insert_lines_below(buf, Buffer.line_separator_for_insert(buf, line))
-
-    indent = Indent.compute_for_line(buf, line + 1, indent_opts(state, buf))
-    insert_indent(buf, indent)
-
-    state
-  end
-
-  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_line_above) do
-    {line, _col} = Buffer.cursor(buf)
-    fallback_indent = copy_indent_for_line_above(buf, line)
-
-    Buffer.insert_lines_above(buf, Buffer.line_separator_for_insert(buf, line))
-
-    opts = Keyword.put(indent_opts(state, buf), :fallback, fallback_indent)
-    indent = Indent.compute_for_line(buf, line, opts)
-    insert_indent(buf, indent)
-
-    state
-  end
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, :insert_line_above),
+    do: open_indented_line(state, buf, :above)
 
   # ── Single-key editing ────────────────────────────────────────────────────
 
@@ -386,11 +366,24 @@ defmodule MingaEditor.Commands.Editing do
         %{workspace: %{buffers: %{active: buf}}} = state,
         {name, {:char_search, _, _, _, _} = search}
       )
-      when name in [:indent_motion, :dedent_motion, :reindent_motion, :comment_motion] do
+      when name in [:indent_motion, :dedent_motion, :comment_motion] do
     case apply_char_line_operator(buf, state, search, name) do
       {:ok, state} -> state
       {:error, state} -> state
     end
+  end
+
+  def execute(state, {name, :match_bracket})
+      when name in [:indent_motion, :dedent_motion, :reindent_motion, :comment_motion],
+      do: execute(state, {name, {:match_bracket, 1}})
+
+  def execute(%{workspace: %{buffers: %{active: buf}}} = state, {name, {:match_bracket, count}})
+      when name in [:indent_motion, :dedent_motion, :reindent_motion, :comment_motion] do
+    origin = ParserQuery.origin(state, buf)
+
+    Helpers.query_match_range(state, origin, fn state, {first, last} ->
+      apply_parser_line_operator(state, origin, ordered_line_range(first, last), name, count)
+    end)
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:indent_motion, motion}) do
@@ -420,11 +413,38 @@ defmodule MingaEditor.Commands.Editing do
   # ── Reindent (= operator) ──────────────────────────────────────────────────
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:reindent_lines, n}) do
-    state |> counted_line_target(buf, n) |> reindent_range()
+    origin = ParserQuery.origin(state, buf)
+    Indent.reindent(state, origin, Buffer.counted_line_range(buf, n))
+  end
+
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:reindent_motion, {:char_search, _, _, _, _} = search}
+      ),
+      do: reindent_character_target(state, buf, search)
+
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {:reindent_motion, {:counted_motion, motion, count}}
+      ) do
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
+    doc = Buffer.snapshot(buf)
+
+    target =
+      Enum.reduce_while(1..count, cursor, fn _, point ->
+        case Helpers.resolve_motion(doc, point, motion) do
+          ^point -> {:halt, point}
+          next -> {:cont, next}
+        end
+      end)
+
+    Indent.reindent(state, origin, ordered_line_range(cursor, target))
   end
 
   def execute(%{workspace: %{buffers: %{active: buf}}} = state, {:reindent_motion, motion}) do
-    state |> motion_line_target(buf, motion) |> reindent_range()
+    origin = ParserQuery.origin(state, buf)
+    {_, _, range} = motion_line_target(state, buf, motion)
+    Indent.reindent(state, origin, range)
   end
 
   def execute(
@@ -432,36 +452,49 @@ defmodule MingaEditor.Commands.Editing do
           state,
         :reindent_visual_selection
       ) do
-    state |> visual_line_target(buf, ms) |> reindent_range()
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
+    Indent.reindent(state, origin, ordered_line_range(ms.visual_anchor, cursor))
   end
 
   def execute(
         %{workspace: %{buffers: %{active: buf}}} = state,
-        {:reindent_text_object, modifier, spec}
+        {name, modifier, {:structural, type}}
       )
-      when is_pid(buf) do
-    gb = Buffer.snapshot(buf)
-    cursor = Document.cursor(gb)
+      when is_pid(buf) and is_map_key(@line_object_operations, name) do
+    origin = ParserQuery.origin(state, buf)
+    operation = Map.fetch!(@line_object_operations, name)
 
-    range =
-      Helpers.compute_text_object_range(
-        gb,
-        cursor,
-        modifier,
-        spec,
-        buf,
-        state.parser.parser_manager
+    Helpers.query_text_object(state, origin, modifier, type, fn
+      state, {{first, _} = start, {last, _} = stop} when start <= stop ->
+        apply_parser_line_operator(state, origin, {first, last}, operation)
+
+      state, _miss ->
+        {:abort, state}
+    end)
+  end
+
+  def execute(
+        %{workspace: %{buffers: %{active: buf}}} = state,
+        {name, modifier, spec}
       )
+      when is_pid(buf) and is_map_key(@line_object_operations, name) do
+    %{marker: {_, _, cursor}} = origin = ParserQuery.origin(state, buf)
+    doc = Buffer.snapshot(buf)
 
-    case range do
-      nil ->
+    case Helpers.compute_text_object_range(doc, cursor, modifier, spec, buf) do
+      {{first, _} = start, {last, _} = stop} when start <= stop ->
+        {_, state} =
+          apply_parser_line_operator(
+            state,
+            origin,
+            {first, last},
+            Map.fetch!(@line_object_operations, name)
+          )
+
         state
 
-      {start_pos, end_pos} when start_pos > end_pos ->
+      _miss ->
         state
-
-      {{start_line, _}, {end_line, _}} ->
-        reindent_range({state, buf, {start_line, end_line}})
     end
   end
 
@@ -535,8 +568,6 @@ defmodule MingaEditor.Commands.Editing do
   # ── Private comment helpers ──────────────────────────────────────────────
 
   @spec toggle_comment_range(line_target()) :: state()
-  defp toggle_comment_range({state, _buf, nil}), do: state
-
   defp toggle_comment_range({state, buf, {start_line, end_line}}) do
     prefix = comment_prefix_for_line(buf, start_line)
 
@@ -616,8 +647,7 @@ defmodule MingaEditor.Commands.Editing do
     end
   end
 
-  @spec block_inner_indent(pid(), String.t(), block_closing() | nil) :: String.t()
-  defp block_inner_indent(_buf, indent, nil), do: indent
+  @spec block_inner_indent(pid(), String.t(), block_closing()) :: String.t()
 
   defp block_inner_indent(buf, indent, {closing_indent, _closing}) do
     if byte_size(indent) > byte_size(closing_indent) do
@@ -633,14 +663,52 @@ defmodule MingaEditor.Commands.Editing do
     unit
   end
 
-  @spec insert_block_closing(pid(), String.t(), block_closing() | nil, String.t()) :: :ok
-  defp insert_block_closing(_buf, _inner_indent, nil, _separator), do: :ok
+  @spec open_indented_line(state(), pid(), :split | :above | :below) :: state()
+  defp open_indented_line(state, buf, placement) do
+    %{marker: {_, _, {row, col}}} = origin = ParserQuery.origin(state, buf)
+    separator = Buffer.line_separator_for_insert(buf, row)
+    closing = if placement == :split, do: block_closing_for_enter(state, buf, row, col)
+    above = if placement == :above, do: Indent.line_indent(buf, max(row - 1, 0))
 
-  defp insert_block_closing(buf, inner_indent, {closing_indent, closing}, separator) do
-    Buffer.insert_text(buf, separator <> closing_indent <> closing)
-    {cursor_line, _cursor_col} = Buffer.cursor(buf)
-    Buffer.move_to(buf, {cursor_line - 1, byte_size(inner_indent)})
-    :ok
+    case Buffer.open_line_at_marker(buf, origin.marker, placement, separator) do
+      {:ok, {_, _, {row, _}} = marker} ->
+        origin = %{origin | marker: marker}
+        fallback = above || Indent.copy_previous(buf, row)
+
+        Indent.request_line(state, origin, row, fallback, fn state, indent ->
+          finish_open_line(state, origin, indent, closing, separator)
+        end)
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  @spec finish_open_line(
+          state(),
+          ParserQuery.origin(),
+          String.t(),
+          block_closing() | nil,
+          String.t()
+        ) ::
+          {Ordered.outcome(), state()}
+  defp finish_open_line(state, _origin, "", nil, _separator), do: {:resume, state}
+
+  defp finish_open_line(state, %{buffer: buf, marker: marker}, indent, nil, _separator) do
+    line_edit_outcome(state, Buffer.insert_text_at_marker(buf, marker, indent, nil), "Indent")
+  end
+
+  defp finish_open_line(
+         state,
+         %{buffer: buf, marker: {_, _, {row, _}} = marker},
+         indent,
+         {closing_indent, closer} = closing,
+         separator
+       ) do
+    inner = block_inner_indent(buf, indent, closing)
+    text = inner <> separator <> closing_indent <> closer
+    result = Buffer.insert_text_at_marker(buf, marker, text, {row, byte_size(inner)})
+    line_edit_outcome(state, result, "Indent")
   end
 
   @spec scope_at_position(state(), pid(), Document.position()) :: Highlight.scope()
@@ -783,10 +851,7 @@ defmodule MingaEditor.Commands.Editing do
     gb = Buffer.snapshot(buf)
     cursor = Document.cursor(gb)
 
-    case Helpers.resolve_motion_target(gb, cursor, motion, buf, state.parser.parser_manager) do
-      nil -> {state, buf, nil}
-      target -> {state, buf, ordered_line_range(cursor, target)}
-    end
+    {state, buf, ordered_line_range(cursor, Helpers.resolve_motion(gb, cursor, motion))}
   end
 
   @spec visual_line_target(state(), pid(), VisualState.t()) :: line_target()
@@ -830,19 +895,6 @@ defmodule MingaEditor.Commands.Editing do
     encode_line_edit(0, removed, "", 0, max(0, col - removed))
   end
 
-  defp char_line_edit(buf, state, {line, col}, text, :reindent_motion) do
-    current = Indent.extract_leading_ws(text)
-    desired = Indent.compute_for_line(buf, line, indent_opts(state, buf))
-    new_col = byte_size(desired)
-
-    if current == desired do
-      encode_line_edit(0, 0, "", col, new_col)
-    else
-      undo_col = if current == "", do: 0, else: col
-      encode_line_edit(0, byte_size(current), desired, undo_col, new_col)
-    end
-  end
-
   defp char_line_edit(buf, _state, {line, col}, text, :comment_motion) do
     prefix = comment_prefix_for_line(buf, line)
 
@@ -856,6 +908,40 @@ defmodule MingaEditor.Commands.Editing do
       [{:delete, ^line, start, length}] ->
         encode_line_edit(start, length, "", col, start)
     end
+  end
+
+  @spec reindent_character_target(state(), pid(), char_search()) :: state()
+  defp reindent_character_target(state, buf, {:char_search, dir, char, count, kind}) do
+    origin = ParserQuery.origin(state, buf)
+
+    case Buffer.capture_char_line_target(buf, dir, char, count, kind) do
+      {:ok, {^buf, _, marker} = target, {line, col}, text} when marker == origin.marker ->
+        current = Indent.extract_leading_ws(text)
+        fallback = Indent.copy_previous(buf, line)
+
+        Indent.request_line(state, origin, line, fallback, fn state, desired ->
+          edit = reindent_char_line_edit(current, desired, col)
+
+          line_edit_outcome(
+            state,
+            Buffer.commit_char_line_edit(buf, target, edit),
+            "Character line operator"
+          )
+        end)
+
+      _miss ->
+        state
+    end
+  end
+
+  @spec reindent_char_line_edit(String.t(), String.t(), non_neg_integer()) ::
+          Buffer.Process.char_line_edit()
+  defp reindent_char_line_edit(indent, indent, col),
+    do: encode_line_edit(0, 0, "", col, byte_size(indent))
+
+  defp reindent_char_line_edit(current, desired, col) do
+    undo_col = if current == "", do: 0, else: col
+    encode_line_edit(0, byte_size(current), desired, undo_col, byte_size(desired))
   end
 
   @spec encode_line_edit(
@@ -878,107 +964,88 @@ defmodule MingaEditor.Commands.Editing do
 
   # ── Private reindent helpers ──────────────────────────────────────────────
 
-  @keystroke_indent_timeout_ms 200
+  @spec apply_parser_line_operator(
+          state(),
+          ParserQuery.origin(),
+          line_range(),
+          line_operation(),
+          pos_integer()
+        ) :: {Ordered.outcome(), state()}
+  defp apply_parser_line_operator(state, origin, range, operation, count \\ 1)
 
-  @spec indent_opts(state(), pid()) :: [Indent.compute_opt()]
-  defp indent_opts(state, _buf) do
-    parser_manager = state.parser.parser_manager
-    [request_indent: &request_indent_on_keystroke(&1, &2, parser_manager)]
+  defp apply_parser_line_operator(state, origin, range, :reindent_motion, _count),
+    do: Indent.reindent_plan(state, origin, range)
+
+  defp apply_parser_line_operator(
+         state,
+         %{buffer: buf, marker: marker},
+         {first, _last} = range,
+         :comment_motion,
+         _count
+       ) do
+    prefix = comment_prefix_for_line(buf, first)
+
+    line_edit_outcome(
+      state,
+      Buffer.toggle_comment_lines_at_marker(buf, marker, range, prefix),
+      "Comment toggle"
+    )
   end
 
-  @spec copy_indent_for_line_above(pid(), non_neg_integer()) :: String.t()
-  defp copy_indent_for_line_above(buf, 0), do: copy_line_indent(buf, 0)
-  defp copy_indent_for_line_above(buf, line), do: copy_line_indent(buf, line - 1)
+  defp apply_parser_line_operator(
+         state,
+         %{buffer: buf, marker: {_, _, {row, col}} = marker},
+         {first, last} = range,
+         :indent_motion,
+         count
+       ) do
+    {unit, width} = indent_string(buf)
+    indent = if count == 1, do: unit, else: String.duplicate(unit, count)
+    col = if row in first..last, do: col + width * count, else: col
 
-  @spec copy_line_indent(pid(), non_neg_integer()) :: String.t()
-  defp copy_line_indent(buf, line) do
-    case Buffer.lines(buf, line, 1) do
-      [text] -> Indent.extract_leading_ws(text)
-      [] -> ""
-    end
+    line_edit_outcome(
+      state,
+      Buffer.shift_lines_at_marker(buf, marker, range, {:indent, indent}, {row, col}),
+      "Indent"
+    )
   end
 
-  @spec request_indent_on_keystroke(pid(), non_neg_integer(), GenServer.server()) ::
-          integer() | nil
-  defp request_indent_on_keystroke(buffer_pid, line, parser_manager) do
-    ParserManager.request_indent(buffer_pid, line, parser_manager, @keystroke_indent_timeout_ms)
+  defp apply_parser_line_operator(
+         state,
+         %{buffer: buf, marker: {_, _, {row, col}} = marker},
+         {first, last} = range,
+         :dedent_motion,
+         count
+       ) do
+    removed = cursor_line_chars_to_remove(buf, row, first, last, count)
+
+    line_edit_outcome(
+      state,
+      Buffer.shift_lines_at_marker(
+        buf,
+        marker,
+        range,
+        {:dedent, tab_width(buf), count},
+        {row, max(0, col - removed)}
+      ),
+      "Dedent"
+    )
   end
 
-  @spec insert_indent(pid(), String.t()) :: :ok | {:error, :read_only}
-  defp insert_indent(_buf, ""), do: :ok
-  defp insert_indent(buf, indent), do: Buffer.insert_text(buf, indent)
+  @spec line_edit_outcome(state(), :ok | {:error, term()}, String.t()) ::
+          {Ordered.outcome(), state()}
+  defp line_edit_outcome(state, :ok, _action), do: {:resume, state}
+  defp line_edit_outcome(state, {:error, :stale}, _action), do: {:abort, state}
 
-  @spec reindent_range(line_target()) :: state()
-  defp reindent_range({state, _buf, nil}), do: state
-
-  defp reindent_range({state, buf, {start_line, end_line}}) do
-    {cursor_line, _} = Buffer.cursor(buf)
-    opts = indent_opts(state, buf)
-
-    result =
-      Enum.reduce_while(start_line..end_line, :ok, fn line, :ok ->
-        case reindent_single_line(buf, line, opts) do
-          :ok -> {:cont, :ok}
-          {:error, _reason} = error -> {:halt, error}
-        end
-      end)
-
-    # Move cursor to first non-blank on cursor line
-    case Buffer.lines(buf, cursor_line, 1) do
-      [text] ->
-        first_non_blank = Indent.first_non_blank_col(text)
-        Buffer.move_to(buf, {cursor_line, first_non_blank})
-
-      [] ->
-        Buffer.move_to(buf, {cursor_line, 0})
-    end
-
-    case result do
-      :ok -> state
-      {:error, reason} -> edit_failed_notice(state, "Re-indent", reason)
-    end
-  end
-
-  @spec reindent_single_line(pid(), non_neg_integer(), [Indent.compute_opt()]) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
-  defp reindent_single_line(buf, line, opts) do
-    desired_indent = Indent.compute_for_line(buf, line, opts)
-
-    # Get current line text and its existing indent
-    case Buffer.lines(buf, line, 1) do
-      [text] ->
-        current_indent = Indent.extract_leading_ws(text)
-
-        if current_indent != desired_indent,
-          do: apply_indent_change(buf, line, current_indent, desired_indent),
-          else: :ok
-
-      [] ->
-        :ok
-    end
-  end
-
-  @spec apply_indent_change(pid(), non_neg_integer(), String.t(), String.t()) ::
-          :ok | {:error, :read_only | Minga.Buffer.Operation.edit_error()}
-  defp apply_indent_change(buf, line, "", desired_indent) do
-    Buffer.move_to(buf, {line, 0})
-    insert_indent(buf, desired_indent)
-  end
-
-  defp apply_indent_change(buf, line, current_indent, desired_indent) do
-    indent_end_col = byte_size(current_indent) - 1
-    Buffer.apply_edit(buf, line, 0, line, indent_end_col, desired_indent)
-  end
+  defp line_edit_outcome(state, {:error, reason}, action),
+    do: {:abort, edit_failed_notice(state, action, reason)}
 
   # ── Private indent helpers ────────────────────────────────────────────────
 
-  @spec indent_range(line_target(), :normal | :visual) :: state()
-  defp indent_range(target, repeat \\ :normal)
-  defp indent_range({state, _buf, nil}, _repeat), do: state
-
   # The cursor moves to the first shifted line before the edit so that undo
   # restores it there, as it does for every line-shift.
-  defp indent_range({state, buf, {start_line, end_line}}, repeat) do
+  @spec indent_range(line_target(), :normal | :visual) :: state()
+  defp indent_range({state, buf, {start_line, end_line}}, repeat \\ :normal) do
     {indent, indent_bytes} = indent_string(buf)
     {cursor_line, cursor_col} = Buffer.cursor(buf)
 
@@ -995,15 +1062,12 @@ defmodule MingaEditor.Commands.Editing do
   end
 
   @spec dedent_range(line_target(), :normal | :visual) :: state()
-  defp dedent_range(target, repeat \\ :normal)
-  defp dedent_range({state, _buf, nil}, _repeat), do: state
-
-  defp dedent_range({state, buf, {start_line, end_line}}, repeat) do
+  defp dedent_range({state, buf, {start_line, end_line}}, repeat \\ :normal) do
     {cursor_line, cursor_col} = Buffer.cursor(buf)
     cursor_removed = cursor_line_chars_to_remove(buf, cursor_line, start_line, end_line)
 
     Buffer.move_to(buf, {start_line, 0})
-    result = Buffer.shift_lines(buf, start_line, end_line, {:dedent, tab_width(buf)})
+    result = Buffer.shift_lines(buf, start_line, end_line, {:dedent, tab_width(buf), 1})
 
     new_col = max(0, cursor_col - cursor_removed)
     Buffer.move_to(buf, {cursor_line, new_col})
@@ -1026,12 +1090,13 @@ defmodule MingaEditor.Commands.Editing do
           pid(),
           non_neg_integer(),
           non_neg_integer(),
-          non_neg_integer()
+          non_neg_integer(),
+          pos_integer()
         ) :: non_neg_integer()
-  defp cursor_line_chars_to_remove(buf, cursor_line, start_line, end_line) do
+  defp cursor_line_chars_to_remove(buf, cursor_line, start_line, end_line, count \\ 1) do
     if cursor_line >= start_line and cursor_line <= end_line do
       case Buffer.lines(buf, cursor_line, 1) do
-        [text] -> dedent_amount(buf, text)
+        [text] -> Operation.dedent_bytes(text, tab_width(buf), count)
         _ -> 0
       end
     else

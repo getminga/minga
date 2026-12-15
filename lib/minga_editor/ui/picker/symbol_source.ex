@@ -9,22 +9,31 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
 
   alias Minga.Buffer
   alias Minga.Language.Symbol
-  alias Minga.Parser.Manager, as: ParserManager
+  alias MingaEditor.Input.Ordered
+  alias MingaEditor.Input.ParserQuery
+  alias MingaEditor.Input.Target
   alias MingaEditor.PickerUI
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.UI.Picker.Context
   alias MingaEditor.UI.Picker.Item
 
-  @doc """
-  Opens the picker on the active buffer's document symbols.
-
-  The parser request blocks the Editor until the answer arrives, at most the rest of the buffer's parse in flight, so keys typed after `SPC s i` reach the open picker.
-  """
+  @doc "Opens the document-symbol picker before allowing dependent input to run."
   @spec open(EditorState.t()) :: EditorState.t()
   def open(%{workspace: %{buffers: %{active: buffer}}} = state) when is_pid(buffer) do
-    symbols = ParserManager.request_document_symbols(buffer, state.parser.parser_manager)
-    PickerUI.open(state, __MODULE__, %{document_symbols: symbols})
+    origin = ParserQuery.origin(state, buffer)
+
+    ParserQuery.ask(state, origin, :document_symbols, fn
+      state, {:ok, [_ | _] = symbols} ->
+        {_, source} = origin.focus
+        context = %{document_symbols: symbols, symbol_origin: {source, origin.marker}}
+        {:resume, PickerUI.open(state, __MODULE__, context)}
+
+      state, _no_picker ->
+        {:abort, Ordered.picker_failed(state)}
+    end)
   end
+
+  def open(state), do: Ordered.picker_failed(state)
 
   @impl true
   @spec title() :: String.t()
@@ -32,26 +41,38 @@ defmodule MingaEditor.UI.Picker.SymbolSource do
 
   @impl true
   @spec candidates(Context.t()) :: [Item.t()]
-  def candidates(%Context{picker_ui: %{context: %{document_symbols: symbols}}})
-      when is_list(symbols),
-      do: Enum.map(symbols, &format_candidate/1)
+  def candidates(%Context{
+        picker_ui: %{context: %{document_symbols: symbols, symbol_origin: origin}}
+      }),
+      do: Enum.map(symbols, &format_candidate(&1, origin))
 
   def candidates(%Context{}), do: []
 
   @impl true
   @spec on_select(Item.t(), EditorState.t()) :: EditorState.t()
-  def on_select(%Item{id: {row, col}}, %{workspace: %{buffers: %{active: buffer}}} = state)
-      when is_integer(row) and is_integer(col) and is_pid(buffer) do
-    Buffer.move_to(buffer, {row, col})
-    MingaEditor.WindowFocus.remember_active_cursor(state)
+  def on_select(
+        %Item{id: {{source, marker}, position}},
+        %{workspace: %{buffers: %{active: buffer}}} = state
+      )
+      when is_pid(buffer) do
+    with ^source <- Target.focus(state),
+         :ok <- Buffer.move_to_at_marker(buffer, marker, position) do
+      MingaEditor.WindowFocus.remember_active_cursor(state)
+    else
+      _stale -> state
+    end
   end
 
   def on_select(_item, state), do: state
 
-  @spec format_candidate(Symbol.t()) :: Item.t()
-  defp format_candidate(%Symbol{kind: kind, name: name, range: {row, col, _end_row, _end_col}}) do
+  @spec format_candidate(Symbol.t(), {Target.focus(), Buffer.Process.overwrite_marker()}) ::
+          Item.t()
+  defp format_candidate(
+         %Symbol{kind: kind, name: name, range: {row, col, _end_row, _end_col}},
+         origin
+       ) do
     %Item{
-      id: {row, col},
+      id: {origin, {row, col}},
       label: "#{kind_icon(kind)} #{name}",
       description: "line #{row + 1}",
       annotation: kind_label(kind)

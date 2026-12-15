@@ -22,6 +22,24 @@ defmodule Minga.Parser.ManagerTest do
   alias Minga.Protocol.Opcodes
   alias Minga.Test.Call
 
+  test "an exact query refuses an earlier sequence even when undo restored the original version" do
+    server = start_parser_manager()
+    buffer = setup_buffer_ready(server, "elixir", "defmodule Original do\nend\n")
+    {version, first_sequence} = Minga.Buffer.sync_revision(buffer)
+
+    :ok = Minga.Buffer.insert_text(buffer, "# prefix\n")
+    :ok = Minga.Buffer.undo(buffer)
+    assert {^version, current_sequence} = Minga.Buffer.sync_revision(buffer)
+
+    timeout = Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+    stale = Manager.query(buffer, first_sequence, :document_symbols, timeout, server)
+    fresh = Manager.query(buffer, current_sequence, :document_symbols, timeout, server)
+
+    assert :gen_server.wait_response(stale, timeout) == {:reply, {:error, :stale}}
+    assert {:reply, {:ok, symbols}} = :gen_server.wait_response(fresh, timeout)
+    assert kinds_and_names(symbols) == [module: "Original"]
+  end
+
   describe "request_document_symbols/2" do
     test "returns no symbols without waiting when the parser port is unavailable" do
       server = start_parser_manager(parser_path: "/missing/minga-parser")

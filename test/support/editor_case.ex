@@ -225,10 +225,7 @@ defmodule Minga.Test.EditorCase do
     editor_opts =
       if shell, do: [{:shell, shell}, {:skip_persistence, true} | editor_opts], else: editor_opts
 
-    editor_opts =
-      if Keyword.has_key?(opts, :parser_manager),
-        do: [{:parser_manager, Keyword.fetch!(opts, :parser_manager)} | editor_opts],
-        else: editor_opts
+    editor_opts = Keyword.take(opts, [:parser_manager, :parser_query_timeout]) ++ editor_opts
 
     editor_opts =
       if Keyword.has_key?(opts, :home),
@@ -483,6 +480,16 @@ defmodule Minga.Test.EditorCase do
     # to reading the live (post-render) grid from HeadlessPort.
     Process.delete({:last_frame_snapshot, port})
     get_editor_state(editor)
+  end
+
+  @doc "Waits for a committed input barrier, including suspended parser commands and replay."
+  @spec await_input(editor_ctx()) :: :ok
+  def await_input(%{editor: editor, port: port}) do
+    sequence = System.unique_integer([:positive, :monotonic])
+    ref = HeadlessPort.prepare_await(port, sequence)
+    send(editor, {:minga_input, {:input_barrier, sequence}})
+    assert {:ok, %{input_seq: ^sequence}} = HeadlessPort.collect_frame(ref)
+    :ok
   end
 
   @doc """
