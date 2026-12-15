@@ -598,7 +598,7 @@ name:      [name_len]u8  language name (e.g., "elixir", "json", "markdown")
 
 Total size: 7 + name_len bytes.
 
-**Behavior:** Set the grammar that later parses of this buffer use, and create the buffer's parser state if it has none. A different language drops the buffer's injected trees and injection ranges, and drops its tree when another grammar built it. A language the grammar registry does not know leaves the buffer as it was, without a log message. A buffer that never had a language answers its parses with an empty highlight.
+**Behavior:** Set the grammar that later parses of this buffer use, and create the buffer's parser state if it has none. A different language drops the buffer's injected trees and injection ranges, and drops its tree when another grammar built it. A language the grammar registry does not know leaves the buffer as it was, without a log message. A buffer that never had a language fails activation (`LogLevel::Err`) when parsed, omitting both `highlight_line_spans` and `parse_complete` so the trailing barrier triggers BEAM abandonment.
 
 ### `0x21` parse_buffer
 
@@ -623,9 +623,9 @@ Total size: 13 + source_len bytes.
 5. `fold_ranges`, when the language has a fold query.
 6. `parse_complete`, the last message of the parse.
 
-A usable tree with no highlight query, or a failed highlight query, still completes: the parser sends `highlight_line_spans` with every line empty and no `highlight_names`. If the grammar is unavailable or parsing produces no usable tree, the parser sends neither highlights nor `parse_complete`. When the barrier answers without a completion, the Manager retries from a full snapshot. Two abandoned parses in a row turn syntax off for that registration. A parse stopped by its time budget ends with `budget_exceeded` instead.
+A usable tree with no highlight query, or a failed highlight query, still completes: the parser sends `highlight_line_spans` with every line empty and no `highlight_names` (plus `fold_ranges` if present), followed by `parse_complete`. If the grammar is unavailable or parsing fails without producing a usable tree, the parser logs `LogLevel::Err` and sends neither `highlight_line_spans` nor `parse_complete` (`send_empty_highlight` only runs when a usable tree exists without usable highlights). When the barrier answers without a completion, the Manager abandons the unit and retries from a full snapshot. Two abandoned parses in a row turn syntax off for that registration. A parse stopped by its time budget ends with `budget_exceeded` instead.
 
-**Staleness.** `Minga.Parser.Manager` drops a `highlight_line_spans`, `conceal_spans` or `fold_ranges` for a version that is neither in flight nor the last one completed. `highlight_names` and `injection_ranges` carry no version, so the Manager gives them the version of the parse in flight, or of the last one completed. Every other event of a buffer's parse goes to the buffer process, which accepts it only for its current registration generation, a parse version no older than the last one it accepted, and a buffer change sequence no older than the one its records were parsed from. See [Following edits before the result arrives](ARCHITECTURE.md#highlighting-and-edits).
+**Staleness.** `Minga.Parser.Manager` drops any `highlight_line_spans`, `conceal_spans`, `fold_ranges`, or `parse_complete` whose version does not match the registration's active parse or completed parse for its current generation. `highlight_names` and `injection_ranges` carry no wire version (`:unversioned`), so the Manager accepts them only while the registration is actively in its `:parsing` phase (`BufferRegistration.correlation_for/2` strictly returns `:stale` outside `:parsing`, with no fallback to the last completed parse). `Minga.Buffer.Syntax` also rejects `version == 0` metadata and accepts parse results only for its current registration generation, a parse version no older than the last one accepted in that generation, and a buffer change sequence compatible with what its records reflect. See [Following edits before the result arrives](ARCHITECTURE.md#highlighting-and-edits).
 
 ### `0x22` set_highlight_query
 
@@ -994,7 +994,7 @@ col:        u32           present only when found = 1
 
 Total size: 6 bytes when not found, 14 bytes when found.
 
-**Behavior:** Used by `%` in normal, visual, and operator-pending modes. The Zig parser walks the tree-sitter AST to match structural brackets, block keywords such as `def`/`end`, string delimiters, and HTML/XML tags without falling back to text scanning.
+**Behavior:** Used by `%` in normal, visual, and operator-pending modes. The parser walks the tree-sitter AST to match structural brackets, block keywords such as `def`/`end`, string delimiters, and HTML/XML tags without falling back to text scanning.
 
 ### `0x3D` node_info
 
@@ -1008,13 +1008,13 @@ start_row:  u32           present only when found = 1
 start_col:  u32           present only when found = 1
 end_row:    u32           present only when found = 1
 end_col:    u32           present only when found = 1
-type_len:   u16           present only when found = 1, capped at 255 bytes by the Zig encoder
+type_len:   u16           present only when found = 1, capped at 255 bytes by the parser encoder
 type:       [type_len]u8  UTF-8 tree-sitter node type name
 ```
 
 Total size: 6 bytes when not found, 24 + type_len bytes when found.
 
-**Behavior:** The BEAM moves the cursor to `(start_row, start_col)` and can display `type` to help users learn the file's AST structure. The Zig encoder uses a fixed 280-byte stack buffer and truncates type names to 255 bytes. Current tree-sitter node type names are far shorter than this cap, but frontend and parser implementations should treat the cap as part of the wire contract.
+**Behavior:** The BEAM moves the cursor to `(start_row, start_col)` and can display `type` to help users learn the file's AST structure. The parser encoder truncates type names to 255 bytes. Current tree-sitter node type names are far shorter than this cap, but frontend and parser implementations should treat the cap as part of the wire contract.
 
 ### `0x37` indent_result
 
@@ -1031,7 +1031,7 @@ The parser sends one packet per result. The successful payload is 13 bytes; the 
 
 For a missing buffer, failed activation, or invalid tree, return the unavailable result with the incoming ID. If a malformed `request_indent` command contains its complete ID, return unavailable for that ID. If the ID is incomplete, do not invent or recover it from another command. A request stopped by its time budget still returns `budget_exceeded`, not `indent_result`.
 
-The wire examples for the unavailable form are in [`parser_indent_unavailable.json`](../test/fixtures/protocol_golden/parser_indent_unavailable.json). The existing parser result fixtures cover successful levels. The unavailable form is the target contract for #5711.
+The wire examples for the unavailable form are in [`parser_indent_unavailable.json`](https://github.com/getminga/minga/blob/main/test/fixtures/protocol_golden/parser_indent_unavailable.json). The existing parser result fixtures cover successful levels.
 
 ### `0x3B` request_reparse
 
@@ -1103,13 +1103,13 @@ Total size: 4 + msg_len bytes.
 | `0x02` | Info |
 | `0x03` | Debug |
 
-**Behavior:** The BEAM routes these to the `*Messages*` buffer, prefixed with the log level (e.g., `[ZIG/WARN] message text`). Frontends should use this for diagnostic messages that help the user understand what the rendering layer is doing.
+**Behavior:** The BEAM routes these to `*Messages*` and logs them with the decoded level. Frontends and the parser use this for diagnostic messages that help the user understand what the rendering or parsing layer is doing.
 
 ---
 
 ## Error Handling
 
-**Unknown opcodes:** The receiver should log a warning and skip the command. For batched messages, use `commandSize()` to advance past the unknown command.
+**Unknown opcodes:** The receiver should log a warning and advance if framing permits. For batched messages, `next_command` advances past malformed commands whose frame length is known (such as invalid enum tags); unknown opcodes or truncated length headers cannot recover command boundaries and end the remainder of the packet.
 
 **Malformed payloads:** If a payload is too short for its opcode's expected format, the receiver should log a warning and discard the message.
 
@@ -1123,7 +1123,7 @@ Total size: 4 + msg_len bytes.
 
 ## Protocol Version Negotiation
 
-The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `PROTOCOL_VERSION` (Zig parser). Bump it whenever the wire contract changes incompatibly.
+The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (Rust wire). Bump it whenever the wire contract changes incompatibly.
 
 Version 99 (#5394) appends the card's key hint, `key_hint_keys` and `key_hint_action` (`string16` each), to `approval_tool_call` agent chat messages. Both are empty while the card's keys answer it; while the composer has focus they say how to leave it ("esc esc", "answer with keys"), and frontends draw the actions without their keys (see [agent chat messages](GUI_PROTOCOL.md)).
 
@@ -1167,7 +1167,7 @@ A frontend that receives `protocol_error` should display the message as a blocki
 
 ### Current design
 
-Tree-sitter parsing runs in a dedicated `minga-parser` Zig process, separate from the rendering frontend. The rendering frontend handles the surviving render-transport and lifecycle commands (`begin_frame`, `commit_frame`, `set_cursor_shape`, `set_title`, `set_window_bg`, `protocol_error`, `renderer_shutdown`, `application_quit_response`, `gui_request`) plus GUI chrome (`0x70+`). The parser process handles highlight commands (`0x20`-`0x2F`, `0x40` and `0x42`-`0x44`) and sends highlight responses (`0x31`-`0x3F`, `0x41` and `0x45`). Both use the same `{:packet, 4}` framing on their respective stdin/stdout pipes. The BEAM manages both Port processes, routing commands to the appropriate one. Zig is parser infrastructure only; the legacy Zig terminal renderer was removed in #2223.
+Tree-sitter parsing runs in a dedicated `minga-parser` Rust process, separate from the rendering frontend. The rendering frontend handles the surviving render-transport and lifecycle commands (`begin_frame`, `commit_frame`, `set_cursor_shape`, `set_title`, `set_window_bg`, `protocol_error`, `renderer_shutdown`, `application_quit_response`, `gui_request`) plus GUI chrome (`0x70+`). The parser process handles highlight commands (`0x20`-`0x2F`, `0x40` and `0x42`-`0x44`) and sends highlight responses (`0x31`-`0x3F`, `0x41` and `0x45`). Both use the same `{:packet, 4}` framing on their respective stdin/stdout pipes. The BEAM manages both Port processes, routing commands to the appropriate one. (The legacy Zig terminal renderer was removed in #2223.)
 
 This separation means rendering frontends (Swift/Metal, GTK4, Go/Bubble Tea) only need to implement render commands. Tree-sitter parsing is handled by the shared parser process regardless of which frontend is active.
 

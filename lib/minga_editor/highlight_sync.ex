@@ -34,7 +34,7 @@ defmodule MingaEditor.HighlightSync do
   def setup_for_buffer(%EditorState{workspace: %{buffers: %{active: buffer}}} = state) do
     case Grammar.language_for_filetype(Buffer.filetype(buffer)) do
       {:ok, language} ->
-        # Zig compiles embedded queries on first set_language, then reuses them.
+        # The parser compiles embedded queries on first set_language, then reuses them.
         register_presentation(state, buffer, language, nil, announce: true)
 
       :unsupported ->
@@ -393,10 +393,10 @@ defmodule MingaEditor.HighlightSync do
   end
 
   @doc """
-  Evicts inactive buffer trees from the Zig parser.
+  Evicts inactive buffer trees from the parser.
 
   Buffers whose last_active_at exceeds the TTL are evicted by sending
-  close_buffer to the parser (frees tree + source on the Zig side).
+  close_buffer to the parser (frees tree + source on the parser side).
   Parser registration is removed; activating the buffer again registers it and requests a fresh full parse.
 
   The active buffer and any PIDs in `protected_pids` are never evicted. `:now` sets the monotonic millisecond time the TTL is measured to; it defaults to each parser worker's clock.

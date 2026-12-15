@@ -62,7 +62,7 @@ pub const LINE_SPAN_CONTINUES_BELOW: u8 = 0x02;
 /// Maximum UTF-8 byte length of a `node_info` type name on the wire.
 pub const MAX_NODE_TYPE_NAME_BYTES: usize = 255;
 
-/// Wire text-object kind IDs (`TEXTOBJ_*` in `zig/src/highlighter.zig` and `Minga.Parser.Protocol`).
+/// Wire text-object kind IDs (shared between `minga-parser` and `Minga.Parser.Protocol`).
 pub const TEXTOBJ_FUNCTION: u8 = 0;
 pub const TEXTOBJ_CLASS: u8 = 1;
 pub const TEXTOBJ_PARAMETER: u8 = 2;
@@ -78,7 +78,7 @@ pub const TEXTOBJ_DIR_PREV: u8 = 1;
 /// Base wire action value for ancestor structural navigation (`16 + depth`).
 pub const STRUCTURAL_NAV_ANCESTOR_BASE: u8 = 16;
 
-/// Wire document symbol kind IDs (`SYMBOL_*` in `zig/src/protocol.zig` and `Minga.Parser.Protocol`).
+/// Wire document symbol kind IDs (shared between `minga-parser` and `Minga.Parser.Protocol`).
 pub const SYMBOL_FUNCTION: u8 = 0;
 pub const SYMBOL_MODULE: u8 = 1;
 pub const SYMBOL_METHOD: u8 = 2;

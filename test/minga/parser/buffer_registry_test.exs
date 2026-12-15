@@ -50,7 +50,14 @@ defmodule Minga.Parser.BufferRegistryTest do
       end)
 
     {:ok, registration} = BufferRegistry.fetch(registry, off)
-    registry = BufferRegistry.put(registry, off, BufferRegistration.turn_syntax_off(registration))
+
+    {:ok, off_reg} =
+      registration
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(1, 0, true)
+      |> BufferRegistration.turn_syntax_off(1)
+
+    registry = BufferRegistry.put(registry, off, off_reg)
 
     {evicted, registry} = BufferRegistry.evict_inactive(registry, [protected], 10, 1_000)
 
@@ -59,23 +66,34 @@ defmodule Minga.Parser.BufferRegistryTest do
     assert {:ok, _kept} = BufferRegistry.fetch(registry, protected)
   end
 
-  test "registering again with the same configuration turns syntax back on and keeps the identity" do
+  test "registering again with the same configuration allocates a fresh identity and turns syntax on" do
     config = %BufferConfig{language: "elixir"}
     buffer = spawn(fn -> :ok end)
     {id, :new, registry} = BufferRegistry.register(BufferRegistry.new(), buffer, config, 0)
     {:ok, registration} = BufferRegistry.fetch(registry, buffer)
 
-    registry =
-      BufferRegistry.put(registry, buffer, BufferRegistration.turn_syntax_off(registration))
+    {:ok, off_reg} =
+      registration
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(1, 0, true)
+      |> BufferRegistration.turn_syntax_off(1)
+
+    registry = BufferRegistry.put(registry, buffer, off_reg)
 
     assert [{^buffer, _off}] = BufferRegistry.syntax_off(registry)
 
-    {^id, :existing, registry} = BufferRegistry.register(registry, buffer, config, 1, "lib/a.ex")
+    {new_id, {:replaced, ^id}, registry} =
+      BufferRegistry.register(registry, buffer, config, 1, "lib/a.ex")
 
-    assert {:ok, %BufferRegistration{generation: generation, label: "lib/a.ex"} = again} =
+    assert new_id != id
+    assert BufferRegistry.resolve(registry, id) == nil
+    assert BufferRegistry.resolve(registry, new_id) == buffer
+
+    assert {:ok,
+            %BufferRegistration{id: ^new_id, generation: generation, label: "lib/a.ex"} = again} =
              BufferRegistry.fetch(registry, buffer)
 
-    assert generation == registration.generation
+    assert generation != registration.generation
     refute BufferRegistration.syntax_off?(again)
     assert BufferRegistry.syntax_off(registry) == []
   end
@@ -88,7 +106,14 @@ defmodule Minga.Parser.BufferRegistryTest do
       Enum.reduce(buffers, BufferRegistry.new(), fn pid, registry ->
         {_id, :new, registry} = BufferRegistry.register(registry, pid, config, 0)
         {:ok, registration} = BufferRegistry.fetch(registry, pid)
-        BufferRegistry.put(registry, pid, BufferRegistration.turn_syntax_off(registration))
+
+        {:ok, off_reg} =
+          registration
+          |> BufferRegistration.await_snapshot(make_ref())
+          |> BufferRegistration.begin_parse(1, 0, true)
+          |> BufferRegistration.turn_syntax_off(1)
+
+        BufferRegistry.put(registry, pid, off_reg)
       end)
 
     assert [_, _] = BufferRegistry.syntax_off(registry)

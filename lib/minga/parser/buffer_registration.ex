@@ -177,14 +177,20 @@ defmodule Minga.Parser.BufferRegistration do
   """
   @spec exceed_budget(t(), pos_integer()) :: {:ok, t()} | :stale
   def exceed_budget(%__MODULE__{phase: {:parsing, version, _target}} = registration, version),
-    do: {:ok, turn_syntax_off(registration)}
+    do: turn_syntax_off(registration, version)
 
   def exceed_budget(%__MODULE__{}, _version), do: :stale
 
-  @doc "Turns syntax off after the parser died or stalled on this buffer's parse, from any phase."
-  @spec turn_syntax_off(t()) :: t()
-  def turn_syntax_off(%__MODULE__{} = registration),
-    do: %{reset_parser_state(registration) | phase: :syntax_off}
+  @doc """
+  Turns syntax off after the parser died or stalled on this buffer's parse of `version`.
+
+  Only the active `:parsing` phase of `version` can turn syntax off; any other phase or version is `:stale`.
+  """
+  @spec turn_syntax_off(t(), pos_integer()) :: {:ok, t()} | :stale
+  def turn_syntax_off(%__MODULE__{phase: {:parsing, version, _target}} = registration, version),
+    do: {:ok, %{reset_parser_state(registration) | phase: :syntax_off}}
+
+  def turn_syntax_off(%__MODULE__{}, _version), do: :stale
 
   @doc """
   Turns syntax back on for a new registration with the same configuration, or a manual parser restart.
@@ -198,19 +204,34 @@ defmodule Minga.Parser.BufferRegistration do
   def turn_syntax_on(%__MODULE__{} = registration), do: registration
 
   @doc """
-  Returns whether the parser is synchronized through the required buffer sequence.
+  Returns whether the parser is synchronized at the exact required buffer sequence.
 
-  This is a progress check, not permission to use the tree for a request: a later sequence ends the wait but cannot answer it. A registration that still needs its full parse is not synchronized at any sequence, including sequence 0.
+  A registration that still needs its full parse is not synchronized at any sequence, including sequence 0. Once idle at a newer sequence than `required_sequence`, the request's required revision was superseded and this returns `false` (use `settled_through?/2` when checking whether waiting requests can now be drained and rejected).
   """
   @spec synchronized?(t(), ChangeLog.sequence()) :: boolean()
   def synchronized?(
+        %__MODULE__{phase: :idle, force_full?: false, synced_sequence: sequence},
+        sequence
+      ) do
+    true
+  end
+
+  def synchronized?(%__MODULE__{}, _required_sequence), do: false
+
+  @doc """
+  Returns whether the parser has settled at or past `required_sequence` (`synced_sequence >= required_sequence`).
+
+  Used when draining deferred requests so requests for superseded revisions are rejected promptly instead of waiting for timeout.
+  """
+  @spec settled_through?(t(), ChangeLog.sequence()) :: boolean()
+  def settled_through?(
         %__MODULE__{phase: :idle, force_full?: false, synced_sequence: synced},
         required_sequence
       ) do
     synced >= required_sequence
   end
 
-  def synchronized?(%__MODULE__{}, _required_sequence), do: false
+  def settled_through?(%__MODULE__{}, _required_sequence), do: false
 
   @doc "Checks that an answered request still belongs to the current registration and tree, with no newer change observed."
   @spec current_tree?(t(), EventCorrelation.t()) :: boolean()
@@ -237,9 +258,7 @@ defmodule Minga.Parser.BufferRegistration do
     {:ok, EventCorrelation.new(gen, version, target)}
   end
 
-  def correlation_for(%__MODULE__{} = registration, :unversioned) do
-    {:ok, completed_correlation(registration)}
-  end
+  def correlation_for(%__MODULE__{}, :unversioned), do: :stale
 
   def correlation_for(
         %__MODULE__{phase: {:parsing, version, target}, generation: gen},

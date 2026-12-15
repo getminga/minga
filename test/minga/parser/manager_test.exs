@@ -326,6 +326,8 @@ defmodule Minga.Parser.ManagerTest do
 
     test "a parse without a usable tree retries and turns syntax off for only that registration" do
       server = start_parser_manager()
+      :ok = Manager.subscribe(server)
+      :ok = Minga.Events.subscribe(:log_message, events_registry())
       buffer = setup_buffer(server, "defmodule Before do\nend\n")
       prior = await_syntax(buffer, &Syntax.parse_settled?/1)
       assert Syntax.has_records?(prior)
@@ -337,7 +339,15 @@ defmodule Minga.Parser.ManagerTest do
           server: server
         )
 
-      await_syntax(buffer, &(Syntax.parse_settled?(&1) and not Syntax.has_records?(&1)))
+      assert_receive {:minga_event, :log_message,
+                      %Minga.Events.LogMessageEvent{level: :warning, text: text}}
+
+      assert String.contains?(text, "Syntax highlighting is off")
+      syntax = await_syntax(buffer, &(Syntax.parse_settled?(&1) and not Syntax.has_records?(&1)))
+      assert syntax.version == 0
+      assert syntax.lines == nil
+      refute Syntax.has_records?(syntax)
+      assert Manager.request_indent(buffer, 0, server) == nil
       assert Manager.request_document_symbols(buffer, server) == []
 
       assert kinds_and_names(Manager.request_document_symbols(healthy, server)) ==
@@ -501,15 +511,18 @@ defmodule Minga.Parser.ManagerTest do
     test "a stalled snapshot drops only that buffer and continues queued work" do
       server = start_parser_manager()
       :ok = Manager.subscribe(server)
+      test = self()
 
       stalled =
         start_supervised!(
-          {Task, fn -> stalled_snapshot_provider() end},
+          {Task, fn -> stalled_snapshot_provider(test) end},
           id: {:stalled_snapshot, System.unique_integer([:positive])}
         )
 
       _stalled_id =
         Manager.register_buffer(stalled, %BufferConfig{language: "elixir"}, server: server)
+
+      assert_receive {:syntax_delivered, ^stalled, {:registered, _generation}}
 
       healthy = setup_buffer(server, "defmodule HealthyAfterTimeout do\nend\n")
       scheduler = Call.state(server).work.scheduler
@@ -518,9 +531,52 @@ defmodule Minga.Parser.ManagerTest do
 
       _healthy = await_lines(healthy)
 
+      assert_receive {:syntax_delivered, ^stalled, :unregistered}
       assert Manager.buffer_id(stalled, server) == nil
       assert Manager.available?(server)
       refute_received {:minga_highlight, {:parser_crashed, _index, _buffers}}
+    end
+
+    test "dropping an open buffer on snapshot timeout clears its existing syntax" do
+      server = start_parser_manager()
+      :ok = Manager.subscribe(server)
+      buffer = setup_buffer(server, "defmodule ClearedOnSnapshotTimeout do\nend\n")
+      before = await_syntax(buffer, &(Syntax.parse_settled?(&1) and Syntax.has_records?(&1)))
+      assert before.version > 0
+      # Ensure the Worker finished the parse barrier and is idle before suspending the buffer.
+      _ = Manager.request_indent(buffer, 0, server)
+
+      :ok = :sys.suspend(buffer)
+
+      try do
+        send(
+          server,
+          {:minga_event, :buffer_changed,
+           %Minga.Events.BufferChangedEvent{
+             buffer: buffer,
+             source: :user,
+             sequence: before.sequence + 1
+           }}
+        )
+
+        %{work: %{scheduler: %{active: ^buffer, timeout_token: {:snapshot, _} = token}}} =
+          Call.state(server)
+
+        send(server, {:parse_admission_timeout, buffer, token})
+        Call.state(server)
+      after
+        :ok = :sys.resume(buffer)
+      end
+
+      assert Manager.buffer_id(buffer, server) == nil
+
+      cleared =
+        await_syntax(
+          buffer,
+          &(not Syntax.has_records?(&1) and &1.version == 0 and &1.lines == nil)
+        )
+
+      assert cleared.lines == nil
     end
   end
 
@@ -763,9 +819,14 @@ defmodule Minga.Parser.ManagerTest do
     port
   end
 
-  defp stalled_snapshot_provider do
+  defp stalled_snapshot_provider(test) do
     receive do
-      _message -> stalled_snapshot_provider()
+      {:deliver_syntax, delivery} ->
+        send(test, {:syntax_delivered, self(), delivery})
+        stalled_snapshot_provider(test)
+
+      _message ->
+        stalled_snapshot_provider(test)
     end
   end
 

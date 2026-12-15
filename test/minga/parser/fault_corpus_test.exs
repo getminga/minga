@@ -165,17 +165,17 @@ defmodule Minga.Parser.FaultCorpusTest do
     %{
       name: "parse without set_language",
       steps: [[[{:parse, 9, 1, @elixir_source}]]],
-      expect: [{:log, "activation failed for buffer 9"}]
+      expect: [{:log, "activation failed for buffer 9"}, {:no_spans, 9}]
     },
     %{
       name: "unknown language",
       steps: [[[{:set_language, 1, "klingon"}], [{:parse, 1, 1, @elixir_source}]]],
-      expect: [{:log, "activation failed for buffer 1"}]
+      expect: [{:log, "activation failed for buffer 1"}, {:no_spans, 1}]
     },
     %{
       name: "language name of 60000 bytes",
       steps: [[[{:set_language, 1, {:repeat, "q", 60_000}}], [{:parse, 1, 1, @elixir_source}]]],
-      expect: [{:log, "activation failed for buffer 1"}]
+      expect: [{:log, "activation failed for buffer 1"}, {:no_spans, 1}]
     },
     %{
       name: "garbage highlight query",

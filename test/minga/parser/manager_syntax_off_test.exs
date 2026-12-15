@@ -143,24 +143,29 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
   end
 
   describe "registering a buffer again" do
-    # The editor installs an empty presentation on every registration (#4552), so every registration must be refilled.
-    test "with the same configuration, it keeps its identity and is parsed again from a full snapshot",
+    # The editor installs an empty presentation on every registration (#4552), so every registration must be refilled
+    # and allocates a fresh identity and generation to fence stale completions and requests.
+    test "with the same configuration, it allocates a fresh identity, closes the old slot, and reparses from a full snapshot",
          ctx do
       server = start_manager(ctx)
       a = register(server, "lib/a.ex")
       parse_round(server, a, 1)
-      {first_generation, first_version, _} = await_line_spans(a)
+      {first_generation, _first_version, _} = await_line_spans(a)
       id = Manager.buffer_id(a, server)
 
       reply = Manager.register_buffer_correlated(a, @elixir, server: server, label: "lib/a.ex")
 
-      assert Manager.buffer_id(a, server) == id
+      assert Manager.buffer_id(a, server) != id
       assert %EventCorrelation{generation: generation, version: 0} = reply
-      assert generation == first_generation
+      assert generation != first_generation
       assert_receive {:syntax_delivered, ^a, {:registered, ^generation}}
-      parse_round(server, a, 1)
-      {^generation, second_version, _} = second = await_line_spans(a)
-      assert second_version > first_version
+      {token, :full} = await_snapshot(a)
+      send_snapshot(server, a, token, 1)
+
+      # The old slot's close_buffer unit runs first; answer its barrier before the new parse settles.
+      answer_barrier(server)
+      complete_parse(server, a)
+      {^generation, _second_version, _} = second = await_line_spans(a)
 
       # The buffer's syntax, started over by the registration, accepts the new parse's results.
       assert {:accepted, _syntax} =
@@ -205,6 +210,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       refute_received {:syntax_delivered, ^a, {:unavailable, _generation}}
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
+      answer_barrier(server)
       complete_parse(server, a)
       parsed = await_line_spans(a)
 
@@ -713,6 +719,7 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       _ = Manager.register_buffer_correlated(a, @elixir, server: server, label: "lib/a.ex")
       {token, :full} = await_snapshot(a)
       send_snapshot(server, a, token, 2)
+      answer_barrier(server)
       exceed_parse_budget(server, a)
       answer_barrier(server)
       assert_unhighlighted(a)
@@ -931,6 +938,21 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
         prefix = "burst #{n} "
         assert_receive {:minga_highlight, {:log_message, _level, ^prefix <> _padding}}
       end
+    end
+  end
+
+  describe "snapshot admission timeout and unavailable indent replies" do
+    test "dropping a buffer on snapshot admission timeout notifies the buffer with :unregistered",
+         ctx do
+      server = start_manager(ctx)
+      a = register(server, "lib/a.ex")
+      {token, :full} = await_snapshot(a)
+
+      send(Process.whereis(server), {:parse_admission_timeout, a, {:snapshot, token}})
+      Call.state(server)
+
+      assert Manager.buffer_id(a, server) == nil
+      assert_receive {:syntax_delivered, ^a, :unregistered}
     end
   end
 

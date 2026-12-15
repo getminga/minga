@@ -193,7 +193,7 @@ graph TD
     SUP --> RT["Runtime.Supervisor<br/><i>renderer, parser, editor orchestration</i>"]
 
     RT -. "stdin/stdout" .-> FE["Frontend Process<br/><i>Swift/Metal, GTK4, or Go/Bubble Tea</i>"]
-    RT -. "stdin/stdout" .-> PARSER["Parser Process<br/><i>Zig + tree-sitter</i>"]
+    RT -. "stdin/stdout" .-> PARSER["Parser Process<br/><i>Rust + tree-sitter</i>"]
 
     style SUP fill:#6c3483,stroke:#4a235a,color:#fff
     style CLEANUP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -345,7 +345,7 @@ graph TD
     RENDER -. "focused RenderReceipt" .-> ED
     RENDER -. "render commands" .-> PM
     PM -. "stdin/stdout<br/>Port protocol" .-> FE["Frontend<br/><i>Swift/Metal, GTK4, or Go/Bubble Tea</i>"]
-    PWORKERS -. "stdin/stdout<br/>Port protocol" .-> ZIG_P["minga-parser × n<br/><i>Zig + tree-sitter</i>"]
+    PWORKERS -. "stdin/stdout<br/>Port protocol" .-> PARSER_P["minga-parser × n<br/><i>Rust + tree-sitter</i>"]
 
     style RT fill:#b7950b,stroke:#9a7d0a,color:#fff
     style EDSUP fill:#6c3483,stroke:#4a235a,color:#fff
@@ -359,7 +359,7 @@ graph TD
     style WD fill:#b7950b,stroke:#9a7d0a,color:#fff
     style FW fill:#b7950b,stroke:#9a7d0a,color:#fff
     style FE fill:#1e8449,stroke:#196f3d,color:#fff
-    style ZIG_P fill:#1e8449,stroke:#196f3d,color:#fff
+    style PARSER_P fill:#1e8449,stroke:#196f3d,color:#fff
 ```
 
 The parser runs as a pool of programs (`Minga.Parser.Pool`), so several files parse at once and a grammar that kills its program costs only the files on that program. The pool starts `clamp(div(System.schedulers_online(), 2), 1, 4)` workers, 4 on an 8-core Mac, or `config :minga, parser_pool_size`; tests run 1. Each `Minga.Parser.Worker` owns one `minga-parser` Port and handles its program's death or stall itself, by restarting the Port. The pool is `one_for_all` with no restarts: an Elixir crash in a worker loses every worker's registrations, so the pool stops and `rest_for_one` restarts the frontend, renderer and Editor after it, and the Editor registers and subscribes again. One idle program uses about 3 MB, each language it parses adds about 6 MB, and a tree is held only by the program that parsed it.
@@ -385,17 +385,17 @@ Minga's frontends use the best native toolkit for their rendering surface, but t
 - **macOS: Swift + Metal.** SwiftUI renders chrome (breadcrumb, file tree, status bar, popups) as native views. Metal renders the editor text surface with GPU-accelerated glyph rasterization via CoreText. This gives macOS users native scrolling, system fonts, trackpad gestures, and full accessibility support.
 - **Linux: Rust + GTK4.** GTK renders the editing controls and exposes named panes and visible document text to screen readers. Pango lays out the editor text and Cairo draws it, backed by the `minga-wire` and `minga-model` Rust crates (`rust/minga-gtk`). On Wayland or X11, `minga` opens the GTK frontend when installed; use `minga --tui` for the terminal.
 - **Terminal (retired in #5639).** The former Go/Bubble Tea terminal frontend was removed in #5639; Minga targets native GUI frontends (Swift/Metal on macOS, Rust/GTK4 on Linux) and headless BEAM sessions (`minga --headless`).
-- **Parser: Zig + tree-sitter.** Zig remains parser infrastructure (the `minga-parser` Port); it embeds the tree-sitter C grammars directly and stays in place regardless of the terminal frontend choice.
+- **Parser: Rust + tree-sitter.** `minga-parser` (`rust/minga-parser` and `rust/minga-parser-core`) owns tree-sitter parsing and query execution; it embeds the tree-sitter C grammars directly via `minga-treesitter-sys` and stays in place across all frontends.
 - **Run helper: Zig + POSIX.** `minga-run` is a native prerequisite for the future run worker. One helper owns a PTY and a session guard per command. The guard owns the command's background process group and cleans it up independently of output demand. See the [private run protocol](https://github.com/getminga/minga/blob/main/docs/RUN_PROTOCOL.md). It is packaged beside the parser, but no editor command uses it yet.
 
 Each frontend is a "dumb" renderer and input source: it reads Semantic UI and protocol commands, draws them using its own surface primitives, and writes input events back to stdout. All editor state and product policy live in the BEAM.
 
-### Why keep Zig for the parser?
+### Why Rust for the parser?
 
-Zig currently owns the tree-sitter parser process. It remains a good fit for that code while the parser is still implemented there because:
+Rust owns the tree-sitter parser process (`minga-parser`). It is a good fit for that code because:
 
-- **Compiles C natively:** tree-sitter grammars (written in C) compile as part of the Zig build with zero FFI overhead
-- **No hidden allocations:** important for the parser's memory-sensitive hot loop
+- **Compiles C natively:** tree-sitter grammars (written in C) compile as part of the Cargo build (`minga-treesitter-sys`) with zero FFI overhead to Elixir
+- **Bounded protocol core:** `minga-parser-core` shares the framing, codec, and lifecycle state machine with machine-checked Aeneas/Lean proofs and fuzz harnesses
 - **Single binary output:** no dynamic linking, no runtime dependencies
 
 ### Why not a NIF?
@@ -755,7 +755,7 @@ When the lockfile, Mix project, toolchain pins, and configuration match, the run
 
 ## Syntax Highlighting Pipeline
 
-Tree-sitter parsing runs in the Zig process to avoid sending parse trees across the protocol boundary. The BEAM controls *what* to parse and *how* to color it; Zig does the actual parsing. Each `Parser.Worker` is the only process that talks to its parser program: the Editor registers a buffer's language and queries with it, and it reads the buffer's text or edits from the buffer process itself.
+Tree-sitter parsing runs in the Rust `minga-parser` process to avoid sending parse trees across the protocol boundary. The BEAM controls *what* to parse and *how* to color it; `minga-parser` does the actual parsing. Each `Parser.Worker` is the only process that talks to its parser program: the Editor registers a buffer's language and queries with it, and it reads the buffer's text or edits from the buffer process itself.
 
 **One program per buffer.** `Minga.Parser.Manager` is a stateless facade over the workers of the pool. A call about one buffer goes to worker `:erlang.phash2(buffer_pid, n)`, so a buffer reaches the same program for its whole life, across registrations, and no assignment table exists; a snippet highlight goes to the worker its canonical grammar name hashes to. Calls about the parser as a whole (subscribing, grammar loads, the dynamic-grammar setup, `:parser-restart`, eviction, the shown set) go to every worker. Every worker hears `:buffer_changed` and ignores buffers that are not registered with it. Two shown buffers share a program about one time in n; assignment lives only in `Manager.worker_for/2`, so it can change if a measurement shows imbalance.
 
@@ -766,7 +766,7 @@ sequenceDiagram
     participant Ed as Editor
     participant Buf as Buffer
     participant Parser as Parser.Worker
-    participant Zig as minga-parser
+    participant ParserProc as minga-parser
     participant Render as Renderer.Server
     participant FE as Frontend
 
@@ -774,21 +774,21 @@ sequenceDiagram
     Ed->>Parser: register_buffer (language, user queries)
     Parser->>Buf: request_sync_snapshot(:full)
     Buf-->>Parser: the whole text
-    Parser->>Zig: 0x20 set_language, query setup, 0x21 parse_buffer
-    Note over Zig: parse from nothing, run the full highlight query
+    Parser->>ParserProc: 0x20 set_language, query setup, 0x21 parse_buffer
+    Note over ParserProc: parse from nothing, run the full highlight query
 
-    Zig->>Parser: 0x31 highlight_names
-    Zig->>Parser: 0x41 highlight_line_spans (the result's spans, by line)
+    ParserProc->>Parser: 0x31 highlight_names
+    ParserProc->>Parser: 0x41 highlight_line_spans (the result's spans, by line)
     opt the result has conceal spans
-        Zig->>Parser: 0x3A conceal_spans
+        ParserProc->>Parser: 0x3A conceal_spans
     end
     opt the result has injected regions, or has just lost them
-        Zig->>Parser: 0x34 injection_ranges
+        ParserProc->>Parser: 0x34 injection_ranges
     end
     opt the language has a fold query
-        Zig->>Parser: 0x36 fold_ranges
+        ParserProc->>Parser: 0x36 fold_ranges
     end
-    Zig->>Parser: 0x3F parse_complete
+    ParserProc->>Parser: 0x3F parse_complete
     Parser->>Buf: names, line spans, conceals, injected regions, fold ranges and completion, tagged with the parse
     Buf->>Ed: buffer_syntax_changed (records, fold ranges, edits since)
 
@@ -798,9 +798,9 @@ sequenceDiagram
     Buf->>Parser: buffer_changed (sequence)
     Parser->>Buf: request_sync_snapshot(since the last parse)
     Buf-->>Parser: the edit deltas
-    Parser->>Zig: 0x26 edit_buffer
-    Note over Zig: incremental reparse of the outer tree, then the full highlight query
-    Zig->>Parser: the same messages as for parse_buffer, ending with 0x3F parse_complete
+    Parser->>ParserProc: 0x26 edit_buffer
+    Note over ParserProc: incremental reparse of the outer tree, then the full highlight query
+    ParserProc->>Parser: the same messages as for parse_buffer, ending with 0x3F parse_complete
     Parser->>Buf: each result
     Buf->>Ed: buffer_syntax_changed
 
@@ -909,7 +909,7 @@ A change too large to describe, and opening another file in the same buffer, pub
 
 Grammars are C code running inside the parser process, so a generated or hostile file can crash it or keep it busy forever. One such file should cost that file its colors, not the session's ([#4476](https://github.com/getminga/minga/issues/4476)).
 
-**Knowing what the parser was doing.** Each `Parser.Worker` writes every unit of work (a buffer's parse, a request, a snippet highlight, a setup command, a closed buffer) as its own frame followed by a barrier frame: a `query_language_at` for a buffer ID that is never registered, which the parser always answers after everything written before it. `Minga.Parser.InFlight` keeps the units in the order they were written, and a barrier answer removes the oldest. The parser reads frames in order and handles one command at a time, so the oldest unanswered unit is exactly what it was doing when it died. The barrier is needed because some commands answer nothing, `request_indent` answers nothing for a missing buffer, and a command the parser cannot decode ends its frame.
+**Knowing what the parser was doing.** Each `Parser.Worker` writes every unit of work (a buffer's parse, a request, a snippet highlight, a setup command, a closed buffer) as its own frame followed by a barrier frame: a `query_language_at` for a buffer ID that is never registered, which the parser always answers after everything written before it. `Minga.Parser.InFlight` keeps the units in the order they were written, and a barrier answer removes the oldest. The parser reads frames in order and handles one command at a time, so the oldest unanswered unit is exactly what it was doing when it died. The barrier is needed because setup and close commands answer nothing, an indent request stopped by its budget or truncated before its `request_id` cannot return `indent_result` (whereas a decodable or full-ID `request_indent` on a missing or unparsed buffer returns the 5-byte unavailable `indent_result`), and an unrecoverable decode failure (`UnknownOpcode` or truncated header) ends the rest of its frame while known-length decode failures advance past the bad command via `next_command`.
 
 **Too slow.** Every buffer parse, request and snippet highlight is written with a time budget (`Minga.Parser.Budgets`): a `set_budget` command right before the command it covers, which lasts until the end of that frame. The parser checks the budget's deadline, on a monotonic clock that stops while the machine sleeps (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on Linux), from tree-sitter's progress callbacks, which `ts_parser_parse_with_options` calls every 100 parse actions and `ts_query_cursor_exec_with_options` every 100 steps of a query's tree walk, and every 16th injected layer. Every parse and every query that grows with the document is covered: the outer tree and each injected layer, highlights, injections, injected highlights, folds, indent, text objects and symbols. Work that runs past the deadline stops, and the parser answers `budget_exceeded` in place of `parse_complete` or the request's answer. A parse writes its highlights as soon as the highlight queries finish and runs the fold query after them, so highlights never wait for folds: a parse stopped before its highlights were complete sends nothing else, and one stopped in the fold query has sent its highlights but sends no folds. Either way the worker's syntax-off signal follows on the same path and clears what the buffer took. A stopped parse drops that buffer's trees, injected trees and injection ranges, because `edit_buffer` has already patched the source the parse would have described; the worker sends a full parse next time. The parser resets its tree-sitter parser, so the next buffer's parse does not resume the stopped one, and reads the next command: no other buffer's tree is touched. Measured on the fault corpus's deep nesting, a stop lands 0 to 45 ms after the deadline. The defaults are 2 seconds for a parse and 1 second for a request or a snippet; the slowest human-written file measured, a 7,000-line Markdown fixture, takes 129 ms cold.
 
@@ -1148,7 +1148,7 @@ These guide what we build and how:
 - **Fault tolerance over speed.** The BEAM's supervision model means crashes are recoverable events, not catastrophes.
 - **Process isolation.** Editor and renderer processes own their mutable state independently. The renderer may publish immutable interaction data through a protected ETS table with one writer and generation-scoped readers. Renderer failure invalidates those readers; it never transfers editing authority. Frontends remain separated from the BEAM by the protocol.
 - **Vim grammar, modern UX.** Modal editing with discoverable leader-key menus.
-- **Elixir for logic, platform-native rendering.** The BEAM handles everything a text editor needs to think about. Swift/Metal, Rust/GTK4, and Go/Bubble Tea handle everything a display needs to draw; Zig is parser infrastructure, not a display.
+- **Elixir for logic, platform-native rendering.** The BEAM handles everything a text editor needs to think about. Swift/Metal and Rust/GTK4 handle everything a display needs to draw, and Rust runs the `minga-parser` Port rather than a display.
 - **Test everything.** Property-based tests for data structures, snapshot tests for UI, integration tests for the full pipeline.
 - **Convention over configuration.** Minga ships working defaults for everything: theme, keybindings, tab width, formatters, LSP servers. A fresh install with no config file should feel like Doom Emacs on day one. Your `config.exs` is a diff, not a manifest; it contains only what you've changed. Defaults are inspectable (`:set` shows current values, `SPC h k` shows bindings and whether they're defaults or overrides) and never hidden so deep that users can't find them.
 - **Core vs. extension.** If a Doom Emacs user installs Minga with zero configuration, would they expect this feature to work? If yes, it ships built-in. If it's a power-user addition, a niche workflow, or a matter of taste, it's an extension. Built-in features that touch only public APIs should be architected as if they were extensions (clean boundary, no internal coupling) so extraction is possible later. See `docs/AUTHORING_EXTENSIONS.md` for the full philosophy.
@@ -1370,7 +1370,7 @@ Honest accounting of what this architecture costs:
 | Trade-off | Why we accept it |
 |-----------|-----------------|
 | **Serialization overhead** (every render frame crosses a process boundary) | Frames are semantic and delta-encoded inside a transaction, so a typical keystroke emits only the rows that changed, not a full repaint. Even a full keyframe is a few KB; steady-state editing is well under that. Trivial for a pipe, and the two-tier caches keep both sides from re-doing the work. |
-| **Multiple binaries to ship** (Elixir release + platform frontend + parser) | Standalone TUI archives ship a native Mix release with its runtime and helper binaries. The macOS GUI embeds a Mix release in its `.app` bundle. The Go terminal frontend and Zig parser run as Ports. |
+| **Multiple binaries to ship** (Elixir release + platform frontend + parser) | Standalone archives ship a native Mix release with its runtime and helper binaries. The macOS GUI embeds a Mix release in its `.app` bundle. Platform frontends and the Rust `minga-parser` binary run as Ports. |
 | **BEAM startup time** (the Erlang VM isn't instant) | ~200ms cold start. Acceptable for an editor you keep open. |
 | **Memory overhead** (the BEAM VM has a baseline footprint) | ~30MB for the VM + processes. Comparable to Neovim with plugins. |
 | **Latency floor** (message passing adds microseconds vs direct function calls) | Measured end-to-end keystroke latency is ~1.0–1.1ms p50 locally (`bench/baselines/keystroke_latency.json`), below human perception. The relative CI gate keeps it from regressing. See [Latency](#latency-measured-not-asserted). |

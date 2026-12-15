@@ -10,7 +10,8 @@ use crate::framing::{
     MAX_PACKET_BYTES, encode_packet, encode_packet_into, next_packet, split_commands, split_packets,
 };
 use crate::state::{
-    Effect, FenceVerdict, ParserState, RequestKind, TransitionStatus, validate_edit_deltas,
+    Effect, FenceVerdict, ParserState, QueryKind, RequestKind, TransitionStatus,
+    validate_edit_deltas,
 };
 use crate::types::{
     BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, CloseBuffer, ConcealSpan, ConcealSpans,
@@ -18,14 +19,15 @@ use crate::types::{
     GrammarLoaded, HighlightLineSpans, HighlightNames, IndentResult, InjectionRange,
     InjectionRanges, LanguageAtResponse, LineSpanRecord, LoadGrammar, LogLevel, LogMessage,
     MAX_NODE_TYPE_NAME_BYTES, MatchItemResult, NodeInfo, NodeInfoPayload, OP_CLOSE_BUFFER,
-    OP_EDIT_BUFFER, OP_FOLD_RANGES, OP_LOAD_GRAMMAR, OP_PARSE_BUFFER, OP_PREPARE_LANGUAGE,
-    OP_QUERY_LANGUAGE_AT, OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT, OP_REQUEST_MATCH_ITEM,
-    OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT, OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET,
-    OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY, OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY,
-    OP_SET_LANGUAGE, OP_SET_TAGS_QUERY, OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseComplete,
-    ParserCommand, ParserCommandRef, ParserEvent, Position, PrepareLanguage, QueryLanguageAt,
-    RequestDocumentSymbols, RequestIndent, RequestMatchItem, RequestReparse, SetBudget,
-    SetLanguage, SymbolKind, TextRange, TextobjectResult, TextobjectTargetResult,
+    OP_EDIT_BUFFER, OP_FOLD_RANGES, OP_INDENT_RESULT, OP_LOAD_GRAMMAR, OP_PARSE_BUFFER,
+    OP_PREPARE_LANGUAGE, OP_QUERY_LANGUAGE_AT, OP_REQUEST_DOCUMENT_SYMBOLS, OP_REQUEST_INDENT,
+    OP_REQUEST_MATCH_ITEM, OP_REQUEST_STRUCTURAL_NAV, OP_REQUEST_TEXTOBJECT,
+    OP_REQUEST_TEXTOBJECT_TARGET, OP_SET_BUDGET, OP_SET_FOLD_QUERY, OP_SET_HIGHLIGHT_QUERY,
+    OP_SET_INDENT_QUERY, OP_SET_INJECTION_QUERY, OP_SET_LANGUAGE, OP_SET_TAGS_QUERY,
+    OP_SET_TEXTOBJECT_QUERY, ParseBuffer, ParseComplete, ParserCommand, ParserCommandRef,
+    ParserEvent, Position, PrepareLanguage, QueryLanguageAt, RequestDocumentSymbols, RequestIndent,
+    RequestMatchItem, RequestReparse, SetBudget, SetHighlightQuery, SetLanguage, SetTagsQuery,
+    SymbolKind, TextRange, TextobjectResult, TextobjectTargetResult,
 };
 
 const BEAM_TO_PARSER_JSON: &str =
@@ -1113,17 +1115,23 @@ fn open_edit_close_reopen_fences_generation_and_versions() {
     let fence1 = state.capture_fence(7).unwrap();
     assert_eq!(state.check_response_fence(fence1), FenceVerdict::Valid);
 
-    // Stale parse or edit with version < 10 is dropped without mutating state.
-    let stale = state.apply_command(&ParserCommand::EditBuffer(EditBuffer {
+    // Lower-version parse or edit (e.g. after a BEAM restart/resync) is accepted and advances the monotonic sequence.
+    let lower_edit = state.apply_command(&ParserCommand::EditBuffer(EditBuffer {
         buffer_id: 7,
         version: 9,
         edits: vec![],
     }));
-    assert_eq!(stale.status, TransitionStatus::IgnoredStaleVersion);
-    assert!(stale.effects.is_empty());
-    assert_eq!(state.buffer(7).unwrap().current_version, 10);
+    assert_eq!(lower_edit.status, TransitionStatus::Applied);
+    assert_eq!(state.buffer(7).unwrap().current_version, 9);
+    assert_eq!(state.buffer(7).unwrap().sequence, 2);
+    assert_eq!(
+        state.check_response_fence(fence1),
+        FenceVerdict::StaleSequence
+    );
+    let fence2 = state.capture_fence(7).unwrap();
+    assert_eq!(state.check_response_fence(fence2), FenceVerdict::Valid);
 
-    // Valid edit advances version and updates source_len.
+    // Valid edit advances version and monotonic sequence, and updates source_len.
     let edit = state.apply_command(&ParserCommand::EditBuffer(EditBuffer {
         buffer_id: 7,
         version: 11,
@@ -1143,11 +1151,17 @@ fn open_edit_close_reopen_fences_generation_and_versions() {
     assert_eq!(edit.status, TransitionStatus::Applied);
     assert_eq!(state.buffer(7).unwrap().source_len, 21);
     assert_eq!(state.buffer(7).unwrap().current_version, 11);
+    assert_eq!(state.buffer(7).unwrap().sequence, 3);
     assert_eq!(
         state.check_response_fence(fence1),
-        FenceVerdict::StaleVersion
+        FenceVerdict::StaleSequence
+    );
+    assert_eq!(
+        state.check_response_fence(fence2),
+        FenceVerdict::StaleSequence
     );
     assert!(!state.is_completion_fresh(7, gen1, 10));
+    assert!(!state.is_completion_fresh(7, gen1, 9));
     assert!(state.is_completion_fresh(7, gen1, 11));
     assert!(!state.is_completion_fresh(7, gen1, 12));
 
@@ -1179,6 +1193,7 @@ fn open_edit_close_reopen_fences_generation_and_versions() {
     );
     assert!(!state.is_completion_fresh(7, gen1, 10));
     assert!(state.is_completion_fresh(7, gen2, 10));
+    assert!(!state.is_completion_fresh(7, gen2, 11));
 }
 
 #[test]
@@ -1278,7 +1293,7 @@ fn stale_edit_bounds_drop_tree_and_emit_request_reparse() {
     );
     assert_eq!(
         state.check_response_fence(fence),
-        FenceVerdict::StaleVersion
+        FenceVerdict::StaleSequence
     );
 
     // Overflow-safe delta check handles u32::MAX without wrapping.
@@ -1342,9 +1357,7 @@ fn budget_exceeded_isolates_offending_buffer_and_keeps_barrier_answering() {
         ))]
     );
     assert!(!state.buffer(1).unwrap().has_tree);
-    assert!(state.buffer(1).unwrap().syntax_off);
     assert!(state.buffer(2).unwrap().has_tree);
-    assert!(!state.buffer(2).unwrap().syntax_off);
 
     // Sync barrier MUST still answer even after budget exceeded in the same frame.
     let barrier = state.apply_command(&ParserCommand::QueryLanguageAt(QueryLanguageAt {
@@ -1525,4 +1538,147 @@ fn encode_packet_and_encode_packet_into_handle_empty_and_non_empty_payloads() {
     let mut into_non_empty = Vec::new();
     encode_packet_into(&payload, &mut into_non_empty).expect("non-empty payload into should frame");
     assert_eq!(into_non_empty, framed);
+}
+
+#[test]
+fn encode_indent_unavailable_fixed_matches_five_byte_wire_contract() {
+    assert_eq!(
+        encode_indent_unavailable_fixed(0),
+        [OP_INDENT_RESULT, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        encode_indent_unavailable_fixed(0x1234_5678),
+        [OP_INDENT_RESULT, 0x12, 0x34, 0x56, 0x78]
+    );
+    assert_eq!(
+        encode_indent_unavailable_fixed(u32::MAX),
+        [OP_INDENT_RESULT, 0xFF, 0xFF, 0xFF, 0xFF]
+    );
+}
+
+#[test]
+fn missing_indent_request_emits_unavailable_and_equal_version_reparse_invalidates_fence() {
+    let mut state = ParserState::new();
+    let missing = state.apply_command(&ParserCommand::RequestIndent(RequestIndent {
+        buffer_id: 99,
+        request_id: 42,
+        line: 3,
+    }));
+    assert_eq!(missing.status, TransitionStatus::BufferMissingOrClosed);
+    assert_eq!(missing.effects, vec![Effect::IndentUnavailable(42)]);
+
+    assert!(state.register_language(b"elixir"));
+    state.apply_command(&ParserCommand::SetLanguage(SetLanguage {
+        buffer_id: 1,
+        name: b"elixir".to_vec(),
+    }));
+    state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+        buffer_id: 1,
+        version: 1,
+        source: b"a = 1".to_vec(),
+    }));
+    let fence1 = state.capture_fence(1).unwrap();
+    assert_eq!(state.check_response_fence(fence1), FenceVerdict::Valid);
+
+    // Even if a subsequent parse uses the same wire version 1 (e.g. after reset), sequence fences it out.
+    let reparse = state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+        buffer_id: 1,
+        version: 1,
+        source: b"b = 2".to_vec(),
+    }));
+    assert_eq!(reparse.status, TransitionStatus::Applied);
+    assert_eq!(
+        state.check_response_fence(fence1),
+        FenceVerdict::StaleSequence
+    );
+
+    // BudgetExceeded does not prevent the parser from accepting subsequent parses on that buffer.
+    state.begin_frame();
+    state.apply_command(&ParserCommand::SetBudget(SetBudget { milliseconds: 1 }));
+    let stopped = state.apply_command_with_cost(
+        &ParserCommand::ParseBuffer(ParseBuffer {
+            buffer_id: 1,
+            version: 1,
+            source: b"c = 3".to_vec(),
+        }),
+        2_000,
+    );
+    assert_eq!(stopped.status, TransitionStatus::BudgetExceeded);
+    assert!(!state.buffer(1).unwrap().has_tree);
+
+    let after_stop = state.apply_command(&ParserCommand::RequestIndent(RequestIndent {
+        buffer_id: 1,
+        request_id: 43,
+        line: 0,
+    }));
+    assert_eq!(after_stop.effects, vec![Effect::IndentUnavailable(43)]);
+
+    state.begin_frame();
+    let recovered = state.apply_command(&ParserCommand::ParseBuffer(ParseBuffer {
+        buffer_id: 1,
+        version: 1,
+        source: b"d = 4".to_vec(),
+    }));
+    assert_eq!(recovered.status, TransitionStatus::Applied);
+    assert!(state.buffer(1).unwrap().has_tree);
+}
+
+#[test]
+fn set_highlight_query_caches_once_while_set_tags_query_always_replaces() {
+    let mut state = ParserState::new();
+    assert!(state.register_language(b"elixir"));
+    state.apply_command(&ParserCommand::SetLanguage(SetLanguage {
+        buffer_id: 1,
+        name: b"elixir".to_vec(),
+    }));
+
+    let hl1 = state.apply_command(&ParserCommand::SetHighlightQuery(SetHighlightQuery {
+        buffer_id: 1,
+        query: b"(identifier) @var".to_vec(),
+    }));
+    assert_eq!(hl1.status, TransitionStatus::Applied);
+    assert_eq!(
+        hl1.effects,
+        vec![Effect::SetQuery {
+            buffer_id: 1,
+            kind: QueryKind::Highlight,
+            query: b"(identifier) @var".to_vec(),
+        }]
+    );
+
+    let hl2 = state.apply_command(&ParserCommand::SetHighlightQuery(SetHighlightQuery {
+        buffer_id: 1,
+        query: b"(string) @str".to_vec(),
+    }));
+    assert_eq!(hl2.status, TransitionStatus::AlreadyPrepared);
+    assert!(hl2.effects.is_empty());
+
+    let tags1 = state.apply_command(&ParserCommand::SetTagsQuery(SetTagsQuery {
+        buffer_id: 999,
+        query: b"(call) @reference.call".to_vec(),
+    }));
+    assert_eq!(tags1.status, TransitionStatus::Applied);
+    assert_eq!(
+        tags1.effects,
+        vec![Effect::SetQuery {
+            buffer_id: 999,
+            kind: QueryKind::Tags,
+            query: b"(call) @reference.call".to_vec(),
+        }]
+    );
+
+    let tags2 = state.apply_command(&ParserCommand::SetTagsQuery(SetTagsQuery {
+        buffer_id: 999,
+        query: b"(call) @definition.function".to_vec(),
+    }));
+    assert_eq!(tags2.status, TransitionStatus::Applied);
+    assert_eq!(
+        tags2.effects,
+        vec![Effect::SetQuery {
+            buffer_id: 999,
+            kind: QueryKind::Tags,
+            query: b"(call) @definition.function".to_vec(),
+        }]
+    );
+    assert_eq!(state.language(b"elixir").unwrap().tags_query_revisions, 2);
 }

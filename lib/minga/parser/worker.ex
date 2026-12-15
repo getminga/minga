@@ -228,7 +228,7 @@ defmodule Minga.Parser.Worker do
   @doc """
   Requests a tree-sitter text object range synchronously.
 
-  Sends a `request_textobject` command to the Zig parser and blocks until
+  Sends a `request_textobject` command to the parser and blocks until
   the result arrives or the request times out.
 
   Returns `{start_row, start_col, end_row, end_col}` or `nil` if no match.
@@ -664,7 +664,7 @@ defmodule Minga.Parser.Worker do
   def handle_call({:resolve_buffer, buffer_id}, _from, state),
     do: {:reply, BufferRegistry.resolve(state.work.buffers, buffer_id), state}
 
-  # The buffer frees its syntax. A buffer dropped for a stalled snapshot is not told, so it keeps the colors it had.
+  # The buffer frees its syntax so it never keeps stale colors after unregistration or snapshot timeout.
   def handle_call({:unregister_buffer, buffer}, _from, state) do
     :ok = Buffer.deliver_syntax(buffer, :unregistered)
     {:reply, :ok, unregister_buffer_state(state, buffer)}
@@ -1168,6 +1168,7 @@ defmodule Minga.Parser.Worker do
   defp handle_parse_timeout(:ok, _buffer, state), do: {:noreply, state}
 
   defp handle_parse_timeout(:drop_buffer, buffer, state) do
+    :ok = Buffer.deliver_syntax(buffer, :unregistered)
     {:noreply, unregister_buffer_state(state, buffer)}
   end
 

@@ -49,8 +49,8 @@ defmodule Minga.Buffer.Syntax do
             pending_folds: nil,
             folds_guessed: false
 
-  @typedoc "The parse a result belongs to: its registration generation, its version, and the buffer change sequence it read."
-  @type parse :: {generation :: reference(), version :: non_neg_integer(), ChangeLog.sequence()}
+  @typedoc "The parse a result belongs to: its registration generation, its positive parse version, and the buffer change sequence it read."
+  @type parse :: {generation :: reference(), version :: pos_integer(), ChangeLog.sequence()}
 
   @typedoc "The buffer's edits after a publication's sequence, in edit order, or `:unavailable` when the buffer no longer has them."
   @type deltas :: [EditDelta.t()] | :unavailable
@@ -112,6 +112,10 @@ defmodule Minga.Buffer.Syntax do
   """
   @spec accept_result(t(), parse(), LineSpans.lines(), ChangeLog.sequence()) ::
           {:accepted, t()} | :stale | :ahead
+  def accept_result(%__MODULE__{}, {_generation, version, _parsed}, _lines, _current)
+      when not is_integer(version) or version <= 0,
+      do: :stale
+
   def accept_result(%__MODULE__{}, {_generation, _version, parsed}, _lines, current)
       when parsed > current,
       do: :ahead
@@ -263,7 +267,7 @@ defmodule Minga.Buffer.Syntax do
          %__MODULE__{generation: generation, version: current},
          {generation, version, _}
        )
-       when is_reference(generation),
+       when is_reference(generation) and is_integer(version) and version > 0,
        do: version >= current
 
   defp current_parse?(%__MODULE__{}, _parse), do: false

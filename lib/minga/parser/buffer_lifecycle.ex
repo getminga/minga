@@ -89,9 +89,6 @@ defmodule Minga.Parser.BufferLifecycle do
     ParseSync.put_buffers(work, buffers)
   end
 
-  defp finish_registration(work, port, buffer_pid, :existing),
-    do: ParseSync.force_parse(work, port, buffer_pid)
-
   defp finish_registration(work, port, buffer_pid, {:replaced, old_id}) do
     in_flight = PortLifecycle.close_buffer(port, work.in_flight, old_id)
 

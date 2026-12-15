@@ -759,5 +759,15 @@ defmodule Minga.Buffer.SyntaxTest do
       refute Syntax.fingerprint_term(Syntax.put_names(syntax, ["keyword"])) == term
       refute Syntax.fingerprint_term(again) == term
     end
+
+    test "version 0 metadata is rejected as stale across accept_names, accept_result, and accept_completion" do
+      generation = make_ref()
+      syntax = Syntax.for_registration(generation)
+
+      assert Syntax.accept_names(syntax, {generation, 0, 0}, ["keyword"]) == :stale
+      assert Syntax.accept_result(syntax, {generation, 0, 0}, lines([1]), 0) == :stale
+      assert Syntax.accept_result(syntax, {generation, 0, 5}, lines([1]), 1) == :stale
+      assert Syntax.accept_completion(syntax, {generation, 0, 0}) == :stale
+    end
   end
 end

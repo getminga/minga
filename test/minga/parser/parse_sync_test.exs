@@ -379,6 +379,53 @@ defmodule Minga.Parser.ParseSyncTest do
     Port.close(port)
   end
 
+  test "a deferred request whose required sequence was superseded replies nil instead of running against a newer revision" do
+    port = open_port()
+    buffer = self()
+    {_id, work} = register_parsed_buffer(buffer)
+    {:ok, registration} = BufferRegistry.fetch(work.buffers, buffer)
+
+    {:ok, newer} =
+      registration
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(2, 2, false)
+      |> BufferRegistration.complete_parse(2)
+
+    work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, buffer, newer))
+    superseded_tag = make_ref()
+    requests = fenced_request(work.requests, buffer, make_ref(), superseded_tag, 1)
+
+    {requests, in_flight} =
+      RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
+
+    assert_receive {^superseded_tag, nil}
+    refute_received {^port, {:data, _}}
+    refute InFlight.busy?(in_flight)
+    assert RequestState.take_buffer(requests, buffer) == {[], requests}
+    Port.close(port)
+  end
+
+  test "ParseSync.hold only turns syntax off when the unit matches the active :parsing phase and version" do
+    buffer = self()
+    {_id, work} = register_parsed_buffer(buffer)
+    {:ok, idle} = BufferRegistry.fetch(work.buffers, buffer)
+
+    assert ParseSync.hold(work, {:parse, buffer, idle.generation, 1, 0}) == :not_registered
+
+    parsing =
+      idle
+      |> BufferRegistration.await_snapshot(make_ref())
+      |> BufferRegistration.begin_parse(2, 1, false)
+
+    work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, buffer, parsing))
+    assert ParseSync.hold(work, {:parse, buffer, parsing.generation, 1, 0}) == :not_registered
+
+    assert {:held, ^buffer, held, _work} =
+             ParseSync.hold(work, {:parse, buffer, parsing.generation, 2, 1})
+
+    assert held.phase == :syntax_off
+  end
+
   defp fenced_request(requests, buffer, token, tag, sequence \\ 0, handle \\ RenderRevision.new()) do
     requests =
       RequestState.defer(requests, token, %{
@@ -438,7 +485,7 @@ defmodule Minga.Parser.ParseSyncTest do
   end
 
   defp open_port do
-    # The state transitions only need a writable Port; highlighting is tested against Zig.
+    # The state transitions only need a writable Port; highlighting is tested against the Rust parser binary.
     Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, {:packet, 4}])
   end
 end

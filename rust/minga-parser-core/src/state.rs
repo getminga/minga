@@ -1,7 +1,7 @@
 //! Pure, HashMap-free per-buffer parser state machine modeling `ParserLifecycle.tla` and `ParserKeyOrder.tla`.
 //!
 //! Tracks bounded buffer slots with generation fencing across close/reopen,
-//! monotonic parse-attempt fencing, incremental edit range bounds validation,
+//! monotonic document sequence fencing, incremental edit range bounds validation,
 //! `prepare_language` / grammar availability readiness, per-frame `set_budget`
 //! tracking in microseconds, and synchronous FIFO barrier responses.
 
@@ -88,7 +88,6 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionStatus {
     Applied,
-    IgnoredStaleVersion,
     StaleEdit,
     BudgetExceeded,
     LanguageUnavailable,
@@ -105,13 +104,12 @@ pub struct TransitionOutcome {
     pub effects: Vec<Effect>,
 }
 
-/// Identity of a usable tree attached to an async request (`ParserKeyOrder.tla`).
+/// Snapshot of a buffer's `(buffer_id, generation, sequence)` attached to an async request (`ParserKeyOrder.tla`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestFence {
     pub buffer_id: u32,
     pub generation: u64,
-    /// The worker's parse-attempt ID, not the editor buffer's restorable version.
-    pub version: u32,
+    pub sequence: u64,
 }
 
 /// Verdict when checking whether an async response still matches the buffer state that requested it.
@@ -120,7 +118,7 @@ pub enum FenceVerdict {
     Valid,
     StaleClosed,
     StaleGeneration,
-    StaleVersion,
+    StaleSequence,
     UnusableTree,
 }
 
@@ -184,9 +182,9 @@ pub struct BufferSlot {
     pub active: bool,
     pub generation: u64,
     pub current_version: u32,
+    pub sequence: u64,
     pub has_parsed: bool,
     pub has_tree: bool,
-    pub syntax_off: bool,
     pub source_len: usize,
     pub language: Option<Vec<u8>>,
 }
@@ -197,6 +195,12 @@ pub struct LanguageSlot {
     pub name: Vec<u8>,
     pub loaded: bool,
     pub prepared: bool,
+    pub highlight_query_set: bool,
+    pub injection_query_set: bool,
+    pub fold_query_set: bool,
+    pub indent_query_set: bool,
+    pub textobject_query_set: bool,
+    pub tags_query_revisions: u64,
 }
 
 /// Pure, bounded state machine for the `minga-parser` Port process.
@@ -204,6 +208,7 @@ pub struct LanguageSlot {
 pub struct ParserState {
     slots: Vec<BufferSlot>,
     languages: Vec<LanguageSlot>,
+    last_language: Option<Vec<u8>>,
     next_generation: u64,
     budget: BudgetState,
     max_buffers: usize,
@@ -222,6 +227,7 @@ impl ParserState {
         Self {
             slots: Vec::new(),
             languages: Vec::new(),
+            last_language: None,
             next_generation: 1,
             budget: BudgetState::unlimited(),
             max_buffers: MAX_BUFFERS,
@@ -244,6 +250,7 @@ impl ParserState {
         Self {
             slots: Vec::new(),
             languages: Vec::new(),
+            last_language: None,
             next_generation: 1,
             budget: BudgetState::unlimited(),
             max_buffers: clamped_buffers,
@@ -278,6 +285,12 @@ impl ParserState {
                     name: copy_bytes(name),
                     loaded: true,
                     prepared: false,
+                    highlight_query_set: false,
+                    injection_query_set: false,
+                    fold_query_set: false,
+                    indent_query_set: false,
+                    textobject_query_set: false,
+                    tags_query_revisions: 0,
                 });
                 true
             }
@@ -326,7 +339,7 @@ impl ParserState {
         self.languages.get(idx)
     }
 
-    /// Captures the current `(buffer_id, generation, version)` fence for a usable tree.
+    /// Captures the current `(buffer_id, generation, sequence)` fence for a usable tree.
     pub fn capture_fence(&self, buffer_id: u32) -> Option<RequestFence> {
         let slot = match self.buffer(buffer_id) {
             Some(s) => s,
@@ -338,11 +351,11 @@ impl ParserState {
         Some(RequestFence {
             buffer_id,
             generation: slot.generation,
-            version: slot.current_version,
+            sequence: slot.sequence,
         })
     }
 
-    /// Checks whether an async request answer still matches the buffer's generation and version.
+    /// Checks whether an async request answer still matches the buffer's generation and document sequence.
     pub fn check_response_fence(&self, fence: RequestFence) -> FenceVerdict {
         let slot = match self.buffer(fence.buffer_id) {
             Some(s) => s,
@@ -354,8 +367,8 @@ impl ParserState {
         if slot.generation != fence.generation {
             return FenceVerdict::StaleGeneration;
         }
-        if slot.current_version != fence.version {
-            return FenceVerdict::StaleVersion;
+        if !slot.has_parsed || slot.sequence != fence.sequence {
+            return FenceVerdict::StaleSequence;
         }
         if !slot.has_tree {
             return FenceVerdict::UnusableTree;
@@ -369,7 +382,7 @@ impl ParserState {
             Some(s) => s,
             None => return false,
         };
-        if !slot.active || slot.syntax_off {
+        if !slot.active || !slot.has_parsed {
             return false;
         }
         if slot.generation != generation {
@@ -480,6 +493,7 @@ impl ParserState {
             };
         }
         self.languages[lang_idx].prepared = true;
+        self.last_language = Some(copy_bytes(name));
         let slot_idx = match self.ensure_open_slot(buffer_id) {
             Some(i) => i,
             None => {
@@ -561,12 +575,6 @@ impl ParserState {
                 effects: Vec::new(),
             };
         }
-        if self.slots[slot_idx].has_parsed && cmd.version < self.slots[slot_idx].current_version {
-            return TransitionOutcome {
-                status: TransitionStatus::IgnoredStaleVersion,
-                effects: Vec::new(),
-            };
-        }
         if self.slots[slot_idx].language.is_none() {
             return TransitionOutcome {
                 status: TransitionStatus::LanguageUnavailable,
@@ -575,11 +583,11 @@ impl ParserState {
         }
         let exceeded = self.budget.charge(work_micros);
         self.slots[slot_idx].current_version = cmd.version;
+        self.slots[slot_idx].sequence = self.slots[slot_idx].sequence.saturating_add(1);
         self.slots[slot_idx].has_parsed = true;
         self.slots[slot_idx].source_len = cmd.source.len();
         if exceeded {
             self.slots[slot_idx].has_tree = false;
-            self.slots[slot_idx].syntax_off = true;
             return TransitionOutcome {
                 status: TransitionStatus::BudgetExceeded,
                 effects: vec![Effect::EmitEvent(ParserEvent::BudgetExceeded(
@@ -592,7 +600,6 @@ impl ParserState {
             };
         }
         self.slots[slot_idx].has_tree = true;
-        self.slots[slot_idx].syntax_off = false;
         let generation = self.slots[slot_idx].generation;
         TransitionOutcome {
             status: TransitionStatus::Applied,
@@ -613,12 +620,6 @@ impl ParserState {
         if slot_idx >= self.slots.len() || !self.slots[slot_idx].active {
             return stale_edit_outcome(cmd.buffer_id);
         }
-        if self.slots[slot_idx].has_parsed && cmd.version < self.slots[slot_idx].current_version {
-            return TransitionOutcome {
-                status: TransitionStatus::IgnoredStaleVersion,
-                effects: Vec::new(),
-            };
-        }
         if !self.slots[slot_idx].has_tree {
             return stale_edit_outcome(cmd.buffer_id);
         }
@@ -633,10 +634,10 @@ impl ParserState {
         let exceeded = self.budget.charge(work_micros);
         self.slots[slot_idx].source_len = new_len;
         self.slots[slot_idx].current_version = cmd.version;
+        self.slots[slot_idx].sequence = self.slots[slot_idx].sequence.saturating_add(1);
         self.slots[slot_idx].has_parsed = true;
         if exceeded {
             self.slots[slot_idx].has_tree = false;
-            self.slots[slot_idx].syntax_off = true;
             return TransitionOutcome {
                 status: TransitionStatus::BudgetExceeded,
                 effects: vec![Effect::EmitEvent(ParserEvent::BudgetExceeded(
@@ -649,7 +650,6 @@ impl ParserState {
             };
         }
         self.slots[slot_idx].has_tree = true;
-        self.slots[slot_idx].syntax_off = false;
         let generation = self.slots[slot_idx].generation;
         TransitionOutcome {
             status: TransitionStatus::Applied,
@@ -683,8 +683,8 @@ impl ParserState {
         self.slots[idx].active = false;
         self.slots[idx].has_tree = false;
         self.slots[idx].has_parsed = false;
-        self.slots[idx].syntax_off = false;
         self.slots[idx].current_version = 0;
+        self.slots[idx].sequence = 0;
         self.slots[idx].source_len = 0;
         self.slots[idx].language = None;
         TransitionOutcome {
@@ -696,7 +696,89 @@ impl ParserState {
         }
     }
 
-    fn handle_set_query(&self, buffer_id: u32, kind: QueryKind, query: &[u8]) -> TransitionOutcome {
+    fn handle_set_query(
+        &mut self,
+        buffer_id: u32,
+        kind: QueryKind,
+        query: &[u8],
+    ) -> TransitionOutcome {
+        let buf_lang = self
+            .buffer(buffer_id)
+            .filter(|slot| slot.active)
+            .and_then(|slot| slot.language.clone());
+        let target_lang = buf_lang.or_else(|| self.last_language.clone());
+        let Some(lang_name) = target_lang else {
+            return TransitionOutcome {
+                status: TransitionStatus::LanguageUnavailable,
+                effects: Vec::new(),
+            };
+        };
+        let Some(lang_idx) = self.find_language_index(&lang_name) else {
+            return TransitionOutcome {
+                status: TransitionStatus::LanguageUnavailable,
+                effects: Vec::new(),
+            };
+        };
+        if lang_idx >= self.languages.len() || !self.languages[lang_idx].loaded {
+            return TransitionOutcome {
+                status: TransitionStatus::LanguageUnavailable,
+                effects: Vec::new(),
+            };
+        }
+        self.last_language = Some(lang_name);
+
+        let lang = &mut self.languages[lang_idx];
+        match kind {
+            QueryKind::Tags => {
+                lang.tags_query_revisions = lang.tags_query_revisions.saturating_add(1);
+            }
+            QueryKind::Highlight => {
+                if lang.highlight_query_set {
+                    return TransitionOutcome {
+                        status: TransitionStatus::AlreadyPrepared,
+                        effects: Vec::new(),
+                    };
+                }
+                lang.highlight_query_set = true;
+            }
+            QueryKind::Injection => {
+                if lang.injection_query_set {
+                    return TransitionOutcome {
+                        status: TransitionStatus::AlreadyPrepared,
+                        effects: Vec::new(),
+                    };
+                }
+                lang.injection_query_set = true;
+            }
+            QueryKind::Fold => {
+                if lang.fold_query_set {
+                    return TransitionOutcome {
+                        status: TransitionStatus::AlreadyPrepared,
+                        effects: Vec::new(),
+                    };
+                }
+                lang.fold_query_set = true;
+            }
+            QueryKind::Indent => {
+                if lang.indent_query_set {
+                    return TransitionOutcome {
+                        status: TransitionStatus::AlreadyPrepared,
+                        effects: Vec::new(),
+                    };
+                }
+                lang.indent_query_set = true;
+            }
+            QueryKind::Textobject => {
+                if lang.textobject_query_set {
+                    return TransitionOutcome {
+                        status: TransitionStatus::AlreadyPrepared,
+                        effects: Vec::new(),
+                    };
+                }
+                lang.textobject_query_set = true;
+            }
+        }
+
         TransitionOutcome {
             status: TransitionStatus::Applied,
             effects: vec![Effect::SetQuery {
@@ -813,9 +895,9 @@ impl ParserState {
                 active: true,
                 generation: gen_id,
                 current_version: 0,
+                sequence: 0,
                 has_parsed: false,
                 has_tree: false,
-                syntax_off: false,
                 source_len: 0,
                 language: None,
             });
@@ -870,9 +952,9 @@ fn reset_slot(slot: &mut BufferSlot, buffer_id: u32, generation: u64) {
     slot.active = true;
     slot.generation = generation;
     slot.current_version = 0;
+    slot.sequence = 0;
     slot.has_parsed = false;
     slot.has_tree = false;
-    slot.syntax_off = false;
     slot.source_len = 0;
     slot.language = None;
 }
