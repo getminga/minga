@@ -708,12 +708,18 @@ defmodule MingaEditor.LspActions do
 
     case selection_range_client(buf) do
       nil -> NoticeWorkflow.publish(state, "No language server")
-      {client, encoding} -> request_selection_range(state, buf, client, encoding)
+      {client, encoding} -> request_selection_range(state, buf, client, encoding, :lsp_only)
     end
   end
 
-  @spec request_selection_range(state(), pid(), pid(), PositionEncoding.encoding()) :: state()
-  defp request_selection_range(state, buf, client, encoding) do
+  @spec request_selection_range(
+          state(),
+          pid(),
+          pid(),
+          PositionEncoding.encoding(),
+          :lsp_only | :smart
+        ) :: state()
+  defp request_selection_range(state, buf, client, encoding, source) do
     case Buffer.cursor_context(buf) do
       %CursorContext{file_path: path} = context when is_binary(path) ->
         cursor = CursorContext.position(context)
@@ -741,17 +747,45 @@ defmodule MingaEditor.LspActions do
 
             %{state | lsp: LSPState.track_selection_request(state.lsp, ref, origin)}
 
-          {:error, _reason} ->
-            NoticeWorkflow.publish(
-              state,
-              "Selection range request rejected because the document changed"
-            )
+          {:error, reason} ->
+            selection_request_rejected(state, buf, context, source, reason, client)
         end
 
       %CursorContext{file_path: nil} ->
         NoticeWorkflow.publish(state, "Buffer has no file path")
     end
   end
+
+  @spec selection_request_rejected(
+          state(),
+          pid(),
+          CursorContext.t(),
+          :lsp_only | :smart,
+          atom(),
+          pid()
+        ) :: state()
+  defp selection_request_rejected(state, buffer, context, source, reason, client) do
+    if source == :smart and
+         (reason in [:client_replaced, :client_not_ready] or
+            (reason == :client_unavailable and not Process.alive?(client))) do
+      marker = {CursorContext.identity(context), CursorContext.position(context)}
+      origin = ParserQuery.file_origin(state, buffer, marker)
+
+      if ParserQuery.current?(state, origin),
+        do: start_syntax_selection(state, origin),
+        else: selection_request_changed(state)
+    else
+      selection_request_changed(state)
+    end
+  end
+
+  @spec selection_request_changed(state()) :: state()
+  defp selection_request_changed(state),
+    do:
+      NoticeWorkflow.publish(
+        state,
+        "Selection range request rejected because the document changed"
+      )
 
   @doc "Reconciles pending and accepted smart selections against their current owner."
   @spec reconcile_selection(state()) :: state()
@@ -908,17 +942,15 @@ defmodule MingaEditor.LspActions do
   @spec start_selection_chain(state()) :: state()
   defp start_selection_chain(%{workspace: %{buffers: %{active: buf}}} = state) when is_pid(buf) do
     case selection_range_client(buf) do
-      nil -> start_syntax_selection(state, buf)
-      {client, encoding} -> request_selection_range(state, buf, client, encoding)
+      nil -> start_syntax_selection(state, ParserQuery.file_origin(state, buf))
+      {client, encoding} -> request_selection_range(state, buf, client, encoding, :smart)
     end
   end
 
   defp start_selection_chain(state), do: selection_range(state)
 
-  @spec start_syntax_selection(state(), pid()) :: state()
-  defp start_syntax_selection(state, buf) do
-    %{marker: {_, _, cursor}} = origin = ParserQuery.file_origin(state, buf)
-
+  @spec start_syntax_selection(state(), ParserQuery.file_origin()) :: state()
+  defp start_syntax_selection(state, %{marker: {_, _, cursor}} = origin) do
     SyntaxSelection.ranges(state, origin, current_selection(state, cursor), fn
       state, {:ok, [first | _] = ranges} ->
         case apply_syntax_range(state, origin, first) do
@@ -2579,11 +2611,14 @@ defmodule MingaEditor.LspActions do
 
   # ── Private ────────────────────────────────────────────────────────────────
 
-  @spec supports_capability?(GenServer.server(), String.t()) :: boolean()
+  @spec supports_capability?(pid(), String.t()) :: boolean()
   defp supports_capability?(client, key) do
     caps = Client.capabilities(client)
     provider = caps[key]
     provider == true or is_map(provider)
+  catch
+    :exit, {_reason, {GenServer, :call, _args}} = failure ->
+      if Process.alive?(client), do: exit(failure), else: false
   end
 
   @spec lsp_client_for(state(), pid()) :: pid() | nil

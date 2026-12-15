@@ -5,12 +5,13 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 use minga_parser_core::{
-    BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, ConcealSpan as CoreConcealSpan, ConcealSpans,
-    DocumentSymbolsResult, EditBufferRef, EditDeltaRef, FoldRanges, GrammarLoaded, HighlightNames,
-    IndentResult, InjectionRanges, LanguageAtResponse, LogLevel, LogMessage, MAX_PACKET_BYTES,
-    MatchItemResult, NodeInfo, OP_REQUEST_INDENT, ParseBufferRef, ParseComplete, ParserCommandRef,
-    ParserEvent, RequestIndent, RequestReparse, TextobjectResult, TextobjectTargetResult,
-    decode_command_ref_at, encode_budget_exceeded_fixed, encode_event_into,
+    AncestorChainResult, BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject,
+    ConcealSpan as CoreConcealSpan, ConcealSpans, DocumentSymbolsResult, EditBufferRef,
+    EditDeltaRef, FoldRanges, GrammarLoaded, HighlightNames, IndentResult, InjectionRanges,
+    LanguageAtResponse, LogLevel, LogMessage, MAX_PACKET_BYTES, MatchItemResult, NodeInfo,
+    OP_REQUEST_ANCESTOR_CHAIN, OP_REQUEST_INDENT, ParseBufferRef, ParseComplete, ParserCommandRef,
+    ParserEvent, RequestAncestorChain, RequestIndent, RequestReparse, TextobjectResult,
+    TextobjectTargetResult, decode_command_ref_at, encode_budget_exceeded_fixed, encode_event_into,
     encode_indent_result_fixed, encode_indent_unavailable_fixed, encode_match_item_result_fixed,
     encode_packet_into, encode_parse_complete_fixed, encode_request_reparse_fixed,
     encode_textobject_result_fixed, encode_textobject_target_result_fixed, next_command,
@@ -259,10 +260,20 @@ impl ParserRuntime {
                         LogLevel::Err,
                         format!("parser command decode failed: {err:?}"),
                     );
-                    // The failed command starts at `offset`. Only an indent
-                    // command with all four ID bytes can receive a reply.
-                    if let [OP_REQUEST_INDENT, _, _, _, _, a, b, c, d, ..] = packet[offset..] {
-                        send_indent_unavailable(sink, u32::from_be_bytes([a, b, c, d]));
+                    // Correlate only from a complete request ID at the failed command's offset.
+                    if let [opcode, _, _, _, _, a, b, c, d, ..] = packet[offset..] {
+                        let request_id = u32::from_be_bytes([a, b, c, d]);
+                        match opcode {
+                            OP_REQUEST_INDENT => send_indent_unavailable(sink, request_id),
+                            OP_REQUEST_ANCESTOR_CHAIN => self.send_event(
+                                sink,
+                                &ParserEvent::AncestorChainResult(AncestorChainResult {
+                                    request_id,
+                                    ranges: None,
+                                }),
+                            ),
+                            _ => {}
+                        }
                     }
                     match next_command(packet, offset) {
                         Ok(span) if span.end > offset => {
@@ -479,6 +490,7 @@ impl ParserRuntime {
                     }),
                 );
             }
+            ParserCommandRef::RequestAncestorChain(req) => self.handle_ancestor_chain(*req, sink),
             ParserCommandRef::LoadGrammar(lg) => {
                 let loaded = (|| -> Result<(), ()> {
                     let name = std::str::from_utf8(lg.name).map_err(|_| ())?;
@@ -521,6 +533,34 @@ impl ParserRuntime {
                 self.buffers.remove(&cb.buffer_id);
             }
         }
+    }
+
+    fn handle_ancestor_chain<S: PortSink>(&mut self, req: RequestAncestorChain, sink: &mut S) {
+        let ranges = if let Some(bs) = self.buffers.get_mut(&req.buffer_id)
+            && activate_tree(&mut self.hl, bs)
+        {
+            let ranges = self.hl.ancestor_chain(req.row, req.col);
+            save_tree_to_buffer(&mut self.hl, bs);
+            if self.hl.budget.is_exceeded() {
+                self.send_budget_exceeded(
+                    sink,
+                    BudgetSubject::Request,
+                    req.buffer_id,
+                    req.request_id,
+                );
+                return;
+            }
+            ranges
+        } else {
+            None
+        };
+        self.send_event(
+            sink,
+            &ParserEvent::AncestorChainResult(AncestorChainResult {
+                request_id: req.request_id,
+                ranges,
+            }),
+        );
     }
 
     fn handle_request_indent<S: PortSink>(&mut self, req: RequestIndent, sink: &mut S) {
@@ -1128,6 +1168,13 @@ mod tests {
                 out.extend_from_slice(&c.row.to_be_bytes());
                 out.extend_from_slice(&c.col.to_be_bytes());
             }
+            ParserCommand::RequestAncestorChain(c) => {
+                out.push(OP_REQUEST_ANCESTOR_CHAIN);
+                out.extend_from_slice(&c.buffer_id.to_be_bytes());
+                out.extend_from_slice(&c.request_id.to_be_bytes());
+                out.extend_from_slice(&c.row.to_be_bytes());
+                out.extend_from_slice(&c.col.to_be_bytes());
+            }
             ParserCommand::RequestStructuralNav(c) => {
                 out.push(minga_parser_core::OP_REQUEST_STRUCTURAL_NAV);
                 out.extend_from_slice(&c.buffer_id.to_be_bytes());
@@ -1644,6 +1691,180 @@ mod tests {
         rt.run_packet(&truncated_short_id, &mut short_sink);
         assert_eq!(short_sink.frames.len(), 1);
         assert_eq!(short_sink.frames[0][0], minga_parser_core::OP_LOG_MESSAGE);
+    }
+
+    fn parse_ancestor_fixture(rt: &mut ParserRuntime, language: &[u8], source: Vec<u8>) {
+        let frames = run_cmds(
+            rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 1,
+                    name: language.to_vec(),
+                }),
+                ParserCommand::ParseBuffer(ParseBuffer {
+                    buffer_id: 1,
+                    version: 1,
+                    source,
+                }),
+            ],
+        );
+        assert_eq!(
+            frames.last().unwrap()[0],
+            minga_parser_core::OP_PARSE_COMPLETE
+        );
+    }
+
+    fn ancestor_request(buffer_id: u32, request_id: u32, row: u32, col: u32) -> ParserCommand {
+        ParserCommand::RequestAncestorChain(RequestAncestorChain {
+            buffer_id,
+            request_id,
+            row,
+            col,
+        })
+    }
+
+    fn assert_ancestor_chain(frame: &[u8], request_id: u32, expected: &[[u32; 4]]) {
+        assert_eq!(frame.len(), 9 + 16 * expected.len());
+        assert_eq!(frame[0], 0x48);
+        assert_eq!(frame[1..5], request_id.to_be_bytes());
+        assert_eq!(
+            frame[5..9],
+            u32::try_from(expected.len()).unwrap().to_be_bytes()
+        );
+        for (record, range) in frame[9..].as_chunks::<16>().0.iter().zip(expected) {
+            for (field, coordinate) in record.as_chunks::<4>().0.iter().zip(range) {
+                assert_eq!(*field, coordinate.to_be_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn port_ancestor_chain_emits_every_named_range_beyond_64_levels() {
+        let mut rt = ParserRuntime::new();
+        let depth = 96u32;
+        let n = depth as usize;
+        let source = format!("{}0{}", "[".repeat(n), "]".repeat(n)).into_bytes();
+        parse_ancestor_fixture(&mut rt, b"json", source);
+
+        // Run a real Packet4 input through the stream entry point.
+        let payload = encode_command_bytes(&ancestor_request(1, 42, 0, depth));
+        let mut stream = Vec::new();
+        encode_packet_into(&payload, &mut stream).unwrap();
+        let mut sink = RecordingSink::default();
+        rt.run_stream(Cursor::new(stream), &mut sink).unwrap();
+
+        let expected: Vec<_> = (0..=depth)
+            .rev()
+            .map(|start| [0, start, 0, 2 * depth + 1 - start])
+            .collect();
+        assert_eq!(sink.frames.len(), 1);
+        assert_ancestor_chain(&sink.frames[0], 42, &expected);
+    }
+
+    #[test]
+    fn port_ancestor_chain_orders_multiline_byte_ranges_and_keeps_equal_ranges() {
+        let mut rt = ParserRuntime::new();
+        parse_ancestor_fixture(
+            &mut rt,
+            b"javascript",
+            "[\n  {\"é\": [\n    123\n  ]}\n]\n".as_bytes().to_vec(),
+        );
+        let frames = run_cmds(&mut rt, &[ancestor_request(1, 43, 2, 5)]);
+
+        assert_eq!(frames.len(), 1);
+        assert_ancestor_chain(
+            &frames[0],
+            43,
+            &[
+                [2, 4, 2, 7], // number
+                [1, 9, 3, 3], // inner array; the key contains a two-byte character
+                [1, 3, 3, 3], // pair
+                [1, 2, 3, 4], // object
+                [0, 0, 4, 1], // outer array
+                [0, 0, 4, 1], // expression statement, not the program root
+            ],
+        );
+    }
+
+    #[test]
+    fn port_ancestor_chain_distinguishes_root_only_from_missing_tree_and_buffer() {
+        let mut rt = ParserRuntime::new();
+        parse_ancestor_fixture(&mut rt, b"json", Vec::new());
+        let frames = run_cmds(
+            &mut rt,
+            &[
+                ParserCommand::SetLanguage(SetLanguage {
+                    buffer_id: 2,
+                    name: b"json".to_vec(),
+                }),
+                ancestor_request(1, 44, 0, 0),
+                ancestor_request(2, 45, 0, 0),
+                ancestor_request(3, 46, 0, 0),
+            ],
+        );
+
+        assert_eq!(frames.len(), 3);
+        assert_ancestor_chain(&frames[0], 44, &[]);
+        assert_eq!(frames[1], [0x48, 0, 0, 0, 45]);
+        assert_eq!(frames[2], [0x48, 0, 0, 0, 46]);
+    }
+
+    #[test]
+    fn port_ancestor_chain_budget_emits_no_prefix_and_preserves_tree_for_next_packet() {
+        let mut rt = ParserRuntime::new();
+        parse_ancestor_fixture(&mut rt, b"json", b"[[0]]".to_vec());
+
+        let mut sink = RecordingSink::default();
+        let request = encode_command_bytes(&ancestor_request(1, 47, 0, 2));
+        let (command, _) = decode_command_ref_at(&request, 0).unwrap();
+        // Stop after one range has been collected, without relying on wall time.
+        rt.hl.budget.set_checks_left(2);
+        rt.dispatch_command(&command, &mut sink);
+        assert_eq!(sink.frames, [[0x45, 1, 0, 0, 0, 1, 0, 0, 0, 47]]);
+
+        let frames = run_cmds(
+            &mut rt,
+            &[
+                ancestor_request(1, 48, 0, 2),
+                ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                    buffer_id: BARRIER_BUFFER_ID,
+                    request_id: 49,
+                    byte_offset: 0,
+                }),
+            ],
+        );
+
+        assert_eq!(frames.len(), 2);
+        assert_ancestor_chain(&frames[0], 48, &[[0, 2, 0, 3], [0, 1, 0, 4], [0, 0, 0, 5]]);
+        assert_eq!(frames[1], [0x33, 0, 0, 0, 49, 0, 0]);
+    }
+
+    #[test]
+    fn port_truncated_ancestor_chain_correlates_at_failed_command_offset_only() {
+        let mut rt = ParserRuntime::new();
+        let request_id = 0x0102_0304;
+        let request = encode_command_bytes(&ancestor_request(1, request_id, 5, 6));
+        let earlier = encode_command_bytes(&ParserCommand::QueryLanguageAt(QueryLanguageAt {
+            buffer_id: BARRIER_BUFFER_ID,
+            request_id: 50,
+            byte_offset: 0,
+        }));
+
+        for length in 1..request.len() {
+            let mut packet = earlier.clone();
+            packet.extend_from_slice(&request[..length]);
+            let mut sink = RecordingSink::default();
+            rt.run_packet(&packet, &mut sink);
+
+            assert_eq!(sink.frames[0], [0x33, 0, 0, 0, 50, 0, 0]);
+            assert_eq!(sink.frames[1][0], minga_parser_core::OP_LOG_MESSAGE);
+            if length >= 9 {
+                assert_eq!(sink.frames.len(), 3, "{length} request bytes");
+                assert_eq!(sink.frames[2], [0x48, 1, 2, 3, 4]);
+            } else {
+                assert_eq!(sink.frames.len(), 2, "{length} request bytes");
+            }
+        }
     }
 
     #[test]

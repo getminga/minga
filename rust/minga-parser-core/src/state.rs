@@ -6,10 +6,10 @@
 //! tracking in microseconds, and synchronous FIFO barrier responses.
 
 use crate::types::{
-    BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, DocumentSymbolsResult, EditBuffer, EditDelta,
-    GrammarLoaded, LanguageAtResponse, MAX_BUFFERS, MAX_LANGUAGES, MatchItemResult, NodeInfo,
-    ParseBuffer, ParserCommand, ParserEvent, QueryLanguageAt, RequestReparse, TextobjectResult,
-    TextobjectTargetResult,
+    AncestorChainResult, BARRIER_BUFFER_ID, BudgetExceeded, BudgetSubject, DocumentSymbolsResult,
+    EditBuffer, EditDelta, GrammarLoaded, LanguageAtResponse, MAX_BUFFERS, MAX_LANGUAGES,
+    MatchItemResult, NodeInfo, ParseBuffer, ParserCommand, ParserEvent, QueryLanguageAt,
+    RequestReparse, TextobjectResult, TextobjectTargetResult,
 };
 
 /// Which query table a `set_*_query` command updates.
@@ -31,6 +31,7 @@ pub enum RequestKind {
     Textobject,
     MatchItem,
     StructuralNav,
+    AncestorChain,
     TextobjectTarget,
     DocumentSymbols,
 }
@@ -472,6 +473,12 @@ impl ParserState {
                 c.buffer_id,
                 c.request_id,
                 RequestKind::StructuralNav,
+            ),
+            ParserCommand::RequestAncestorChain(c) => self.handle_budgeted_request(
+                c.buffer_id,
+                c.request_id,
+                RequestKind::AncestorChain,
+                work_micros,
             ),
         }
     }
@@ -1025,6 +1032,12 @@ fn missing_request_outcome(kind: RequestKind, request_id: u32) -> TransitionOutc
             request_id,
             info: None,
         }))],
+        RequestKind::AncestorChain => vec![Effect::EmitEvent(ParserEvent::AncestorChainResult(
+            AncestorChainResult {
+                request_id,
+                ranges: None,
+            },
+        ))],
         RequestKind::TextobjectTarget => {
             vec![Effect::EmitEvent(ParserEvent::TextobjectTargetResult(
                 TextobjectTargetResult {

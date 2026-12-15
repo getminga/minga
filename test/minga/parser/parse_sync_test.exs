@@ -379,7 +379,7 @@ defmodule Minga.Parser.ParseSyncTest do
     Port.close(port)
   end
 
-  test "a deferred request whose required sequence was superseded replies nil instead of running against a newer revision" do
+  test "a deferred exact request is rejected as stale instead of running against a newer revision" do
     port = open_port()
     buffer = self()
     {_id, work} = register_parsed_buffer(buffer)
@@ -392,16 +392,70 @@ defmodule Minga.Parser.ParseSyncTest do
       |> BufferRegistration.complete_parse(2)
 
     work = ParseSync.put_buffers(work, BufferRegistry.put(work.buffers, buffer, newer))
-    superseded_tag = make_ref()
-    requests = fenced_request(work.requests, buffer, make_ref(), superseded_tag, 1)
+    response = make_ref()
+    token = make_ref()
+    requests = defer_exact(work.requests, token, response, 1, &ancestor_command/2)
 
     {requests, in_flight} =
       RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
 
-    assert_receive {^superseded_tag, nil}
+    assert_received {^response, {:error, :stale}}
     refute_received {^port, {:data, _}}
     refute InFlight.busy?(in_flight)
     assert RequestState.take_buffer(requests, buffer) == {[], requests}
+    Port.close(port)
+  end
+
+  test "a malformed chain reply can only settle the matching ancestor request at the FIFO head" do
+    port = open_port()
+    {id, work} = register_parsed_buffer(self())
+    indent = make_ref()
+    chain = make_ref()
+
+    work = write_exact(work, port, indent, &Protocol.encode_request_indent(&1, &2, 0))
+    work = write_exact(work, port, chain, &ancestor_command/2)
+    assert_receive {^port, {:data, <<0x47, ^id::32, 2::32, 0::32, 1::32>>}}
+
+    # Neither the unrelated head's ID nor an ancestor request behind it can settle.
+    work = route_payload(work, port, <<0x48, 1::32, 0>>)
+    work = route_payload(work, port, <<0x48, 2::32, 0>>)
+    refute_received {^indent, _}
+    refute_received {^chain, _}
+
+    work = route_payload(work, port, <<0x37, 1::32, 0::32, 4::signed-32>>)
+    assert_received {^indent, {:ok, 4}}
+    {:ok, work} = ParseSync.complete_unit(work, port, 1)
+
+    work = route_payload(work, port, <<0x48, 0::24>>)
+    refute_received {^chain, _}
+    work = route_payload(work, port, <<0x48, 2::32, 0>>)
+    assert_received {^chain, {:error, :unavailable}}
+
+    work = route_payload(work, port, <<0x48, 2::32, 0::32>>)
+    refute_received {^chain, _}
+    ParseSync.port_lost(work)
+    Port.close(port)
+  end
+
+  test "an exact empty ancestor chain is a success, unlike the short reply" do
+    port = open_port()
+    {_id, work} = register_parsed_buffer(self())
+    empty = make_ref()
+    unavailable = make_ref()
+
+    work = write_exact(work, port, empty, &ancestor_command/2)
+    work = route_payload(work, port, <<0x3D, 1::32, 0>>)
+    work = route_payload(work, port, <<0x37, 1::32>>)
+    refute_received {^empty, _}
+
+    work = route_payload(work, port, <<0x48, 1::32, 0::32>>)
+    assert_received {^empty, {:ok, []}}
+    {:ok, work} = ParseSync.complete_unit(work, port, 1)
+
+    work = write_exact(work, port, unavailable, &ancestor_command/2)
+    work = route_payload(work, port, <<0x48, 2::32>>)
+    assert_received {^unavailable, {:error, :unavailable}}
+    ParseSync.port_lost(work)
     Port.close(port)
   end
 
@@ -424,6 +478,43 @@ defmodule Minga.Parser.ParseSyncTest do
              ParseSync.hold(work, {:parse, buffer, parsing.generation, 2, 1})
 
     assert held.phase == :syntax_off
+  end
+
+  defp ancestor_command(id, request_id),
+    do: Protocol.encode_request_ancestor_chain(id, request_id, 0, 1)
+
+  defp defer_exact(requests, token, tag, sequence, builder) do
+    buffer = self()
+    handle = RenderRevision.new()
+    :ok = RenderRevision.publish(handle, sequence)
+
+    requests =
+      RequestState.defer(requests, token, %{
+        from: {:exact, {buffer, tag}, sequence},
+        buffer: buffer,
+        command_builder: builder,
+        fence: nil
+      })
+
+    {:ok, requests} = RequestState.satisfy_fence(requests, token, buffer, {sequence, handle})
+    requests
+  end
+
+  defp write_exact(work, port, tag, builder) do
+    buffer = self()
+    requests = defer_exact(work.requests, make_ref(), tag, 0, builder)
+
+    {requests, in_flight} =
+      RequestHandler.flush_buffer(port, requests, work.in_flight, work.buffers, buffer, 0)
+
+    work |> ParseSync.put_requests(requests) |> ParseSync.put_in_flight(in_flight)
+  end
+
+  defp route_payload(work, port, payload) do
+    {work, _snippets} =
+      EventRouter.route(Protocol.decode_event(payload), port, work, SnippetState.new(), %{})
+
+    work
   end
 
   defp fenced_request(requests, buffer, token, tag, sequence \\ 0, handle \\ RenderRevision.new()) do

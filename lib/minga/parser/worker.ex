@@ -337,7 +337,7 @@ defmodule Minga.Parser.Worker do
   @doc """
   Requests structural AST navigation synchronously.
 
-  Action values are `0` for parent, `1` for first child, `2` for next sibling, and `3` for previous sibling. `16 + n` names the n-th meaningful named ancestor of the deepest named node at the point; see `request_syntax_ancestor/5`.
+  Action values are `0` for parent, `1` for first child, `2` for next sibling, and `3` for previous sibling.
 
   Returns `%Minga.Parser.StructuralNavResult{}` for the target node, or `nil` if no target exists or the parser is unavailable.
   """
@@ -349,8 +349,7 @@ defmodule Minga.Parser.Worker do
           GenServer.server()
         ) :: structural_nav_result() | nil
   def request_structural_nav(buffer_pid, row, col, action, server \\ __MODULE__)
-      when is_pid(buffer_pid) and is_integer(row) and is_integer(col) and is_integer(action) and
-             (action in 0..3 or action in 16..255) do
+      when is_pid(buffer_pid) and is_integer(row) and is_integer(col) and action in 0..3 do
     GenServer.call(
       server,
       {:request_structural_nav, buffer_pid, row, col, action,
@@ -360,22 +359,6 @@ defmodule Minga.Parser.Worker do
   catch
     :exit, _ -> nil
   end
-
-  @doc """
-  Returns the syntax node `depth` levels out from the deepest named node at a point.
-
-  Depth `0` is the node itself and depth `n` its n-th meaningful named parent. Returns `nil` past the outermost node below the root, or when the parser is unavailable. Smart selection walks the depths outward when no language server serves the buffer.
-  """
-  @spec request_syntax_ancestor(
-          pid(),
-          non_neg_integer(),
-          non_neg_integer(),
-          0..239,
-          GenServer.server()
-        ) :: structural_nav_result() | nil
-  def request_syntax_ancestor(buffer_pid, row, col, depth, server \\ __MODULE__)
-      when is_integer(depth) and depth >= 0 and depth <= 239,
-      do: request_structural_nav(buffer_pid, row, col, Protocol.ancestor_action(depth), server)
 
   @doc "Configures the parser's default dynamic-grammar language and queries; restarted parsers are configured again."
   @spec configure_dynamic_grammar(
@@ -827,7 +810,8 @@ defmodule Minga.Parser.Worker do
              pos_integer()}
           | :document_symbols
           | {:match_item, Buffer.position()}
-          | {:structural_nav, Buffer.position(), non_neg_integer()}
+          | {:structural_nav, Buffer.position(), Protocol.structural_nav_action()}
+          | {:ancestor_chain, Buffer.position()}
 
   @spec enqueue_request(t(), pid(), RequestState.client(), pos_integer(), query()) ::
           {:noreply, t()} | {:reply, term(), t()}
@@ -867,6 +851,9 @@ defmodule Minga.Parser.Worker do
 
   defp encode_query({:structural_nav, {row, col}, action}, id, request),
     do: Protocol.encode_request_structural_nav(id, request, row, col, action)
+
+  defp encode_query({:ancestor_chain, {row, col}}, id, request),
+    do: Protocol.encode_request_ancestor_chain(id, request, row, col)
 
   @spec unregister_buffer_state(t(), pid()) :: t()
   defp unregister_buffer_state(state, buffer) do
@@ -1213,7 +1200,7 @@ defmodule Minga.Parser.Worker do
   # pool compile it now, while idle, so the first file of theirs that embeds it does not wait for its queries: a
   # Markdown file's fenced Elixir costs a program about 100 ms the first time. Each language is shared once, and a
   # peer that has it already sends nothing (`prepare_language/2`).
-  @spec share_injected_languages(t(), {:ok, term()} | :unknown | {:error, :malformed}) :: t()
+  @spec share_injected_languages(t(), Protocol.decoded_event()) :: t()
   defp share_injected_languages(state, {:ok, {:injection_ranges, _buffer_id, ranges}}) do
     new = injected_languages(ranges, state.prepared)
 

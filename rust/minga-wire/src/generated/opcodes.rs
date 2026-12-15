@@ -125,6 +125,8 @@ pub const REQUEST_DOCUMENT_SYMBOLS: u8 = 0x43;
 pub const SET_BUDGET: u8 = 0x44;
 /// `prepare_language`, beam_to_parser.
 pub const PREPARE_LANGUAGE: u8 = 0x46;
+/// `request_ancestor_chain`, beam_to_parser.
+pub const REQUEST_ANCESTOR_CHAIN: u8 = 0x47;
 /// `highlight_names`, parser_to_beam.
 pub const HIGHLIGHT_NAMES: u8 = 0x31;
 /// `grammar_loaded`, parser_to_beam.
@@ -159,6 +161,8 @@ pub const PARSE_COMPLETE: u8 = 0x3F;
 pub const HIGHLIGHT_LINE_SPANS: u8 = 0x41;
 /// `budget_exceeded`, parser_to_beam.
 pub const BUDGET_EXCEEDED: u8 = 0x45;
+/// `ancestor_chain_result`, parser_to_beam.
+pub const ANCESTOR_CHAIN_RESULT: u8 = 0x48;
 /// `gui_which_key`, beam_to_frontend.
 pub const GUI_WHICH_KEY: u8 = 0x72;
 /// `gui_completion`, beam_to_frontend.

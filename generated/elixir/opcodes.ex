@@ -134,6 +134,8 @@ defmodule Minga.Protocol.Opcodes do
   def set_budget, do: 0x44
   @spec prepare_language() :: non_neg_integer()
   def prepare_language, do: 0x46
+  @spec request_ancestor_chain() :: non_neg_integer()
+  def request_ancestor_chain, do: 0x47
 
   # Parser Responses
   @spec highlight_names() :: non_neg_integer()
@@ -170,6 +172,8 @@ defmodule Minga.Protocol.Opcodes do
   def highlight_line_spans, do: 0x41
   @spec budget_exceeded() :: non_neg_integer()
   def budget_exceeded, do: 0x45
+  @spec ancestor_chain_result() :: non_neg_integer()
+  def ancestor_chain_result, do: 0x48
 
   # Gui Chrome
   @spec gui_which_key() :: non_neg_integer()

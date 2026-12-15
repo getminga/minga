@@ -21,6 +21,7 @@ pub const OP_REQUEST_TEXTOBJECT_TARGET: u8 = 0x42;
 pub const OP_REQUEST_DOCUMENT_SYMBOLS: u8 = 0x43;
 pub const OP_SET_BUDGET: u8 = 0x44;
 pub const OP_PREPARE_LANGUAGE: u8 = 0x46;
+pub const OP_REQUEST_ANCESTOR_CHAIN: u8 = 0x47;
 
 /// Protocol opcode constants for `parser_to_beam` events.
 pub const OP_HIGHLIGHT_NAMES: u8 = 0x31;
@@ -39,6 +40,7 @@ pub const OP_DOCUMENT_SYMBOLS_RESULT: u8 = 0x3E;
 pub const OP_PARSE_COMPLETE: u8 = 0x3F;
 pub const OP_HIGHLIGHT_LINE_SPANS: u8 = 0x41;
 pub const OP_BUDGET_EXCEEDED: u8 = 0x45;
+pub const OP_ANCESTOR_CHAIN_RESULT: u8 = 0x48;
 pub const OP_LOG_MESSAGE: u8 = 0x60;
 
 /// Synthetic buffer ID used by the BEAM worker as a synchronous FIFO barrier (`0xFFFF_FFFF`).
@@ -74,9 +76,6 @@ pub const TEXTOBJ_TYPE_COUNT: u8 = 6;
 /// Wire text-object direction IDs.
 pub const TEXTOBJ_DIR_NEXT: u8 = 0;
 pub const TEXTOBJ_DIR_PREV: u8 = 1;
-
-/// Base wire action value for ancestor structural navigation (`16 + depth`).
-pub const STRUCTURAL_NAV_ANCESTOR_BASE: u8 = 16;
 
 /// Wire document symbol kind IDs (shared between `minga-parser` and `Minga.Parser.Protocol`).
 pub const SYMBOL_FUNCTION: u8 = 0;
@@ -167,27 +166,24 @@ impl TextobjectDirection {
 
 /// Structural AST navigation action for `request_structural_nav` (`0x2F`).
 ///
-/// Values `4..=15` are invalid on the wire and rejected as `UnknownEnumValue`.
+/// Values `4..=255` are invalid on the wire and rejected as `UnknownEnumValue`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StructuralNavAction {
     Parent,
     FirstChild,
     NextSibling,
     PrevSibling,
-    /// `depth` where wire value is `16 + depth` (`0..=239`).
-    Ancestor(u8),
 }
 
 impl StructuralNavAction {
-    /// Decodes a structural navigation action byte, rejecting reserved values `4..=15`.
+    /// Decodes a closed structural navigation action byte.
     pub fn from_wire(raw: u8) -> Option<Self> {
         match raw {
             0 => Some(Self::Parent),
             1 => Some(Self::FirstChild),
             2 => Some(Self::NextSibling),
             3 => Some(Self::PrevSibling),
-            4..=15 => None,
-            _ => Some(Self::Ancestor(raw - STRUCTURAL_NAV_ANCESTOR_BASE)),
+            _ => None,
         }
     }
 
@@ -198,13 +194,6 @@ impl StructuralNavAction {
             Self::FirstChild => 1,
             Self::NextSibling => 2,
             Self::PrevSibling => 3,
-            Self::Ancestor(depth) => {
-                if depth > u8::MAX - STRUCTURAL_NAV_ANCESTOR_BASE {
-                    u8::MAX
-                } else {
-                    STRUCTURAL_NAV_ANCESTOR_BASE + depth
-                }
-            }
         }
     }
 }
@@ -435,6 +424,15 @@ pub struct RequestStructuralNav {
     pub action: StructuralNavAction,
 }
 
+/// `request_ancestor_chain` (`0x47`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestAncestorChain {
+    pub buffer_id: u32,
+    pub request_id: u32,
+    pub row: u32,
+    pub col: u32,
+}
+
 /// `set_tags_query` (`0x40`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetTagsQuery {
@@ -496,6 +494,7 @@ pub enum ParserCommand {
     RequestDocumentSymbols(RequestDocumentSymbols),
     SetBudget(SetBudget),
     PrepareLanguage(PrepareLanguage),
+    RequestAncestorChain(RequestAncestorChain),
 }
 
 impl ParserCommand {
@@ -522,6 +521,7 @@ impl ParserCommand {
             Self::RequestDocumentSymbols(_) => OP_REQUEST_DOCUMENT_SYMBOLS,
             Self::SetBudget(_) => OP_SET_BUDGET,
             Self::PrepareLanguage(_) => OP_PREPARE_LANGUAGE,
+            Self::RequestAncestorChain(_) => OP_REQUEST_ANCESTOR_CHAIN,
         }
     }
 }
@@ -694,6 +694,7 @@ pub enum ParserCommandRef<'a> {
     RequestDocumentSymbols(RequestDocumentSymbols),
     SetBudget(SetBudget),
     PrepareLanguage(PrepareLanguageRef<'a>),
+    RequestAncestorChain(RequestAncestorChain),
 }
 
 impl ParserCommandRef<'_> {
@@ -721,6 +722,7 @@ impl ParserCommandRef<'_> {
             Self::RequestDocumentSymbols(_) => OP_REQUEST_DOCUMENT_SYMBOLS,
             Self::SetBudget(_) => OP_SET_BUDGET,
             Self::PrepareLanguage(_) => OP_PREPARE_LANGUAGE,
+            Self::RequestAncestorChain(_) => OP_REQUEST_ANCESTOR_CHAIN,
         }
     }
 
@@ -787,11 +789,12 @@ impl ParserCommandRef<'_> {
             Self::PrepareLanguage(c) => ParserCommand::PrepareLanguage(PrepareLanguage {
                 name: c.name.to_vec(),
             }),
+            Self::RequestAncestorChain(c) => ParserCommand::RequestAncestorChain(*c),
         }
     }
 }
 
-// ── Parser → BEAM events (17 opcodes) ──
+// ── Parser → BEAM events (18 opcodes) ──
 
 /// `highlight_names` (`0x31`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -852,7 +855,7 @@ pub struct IndentResult {
     pub indent_level: i32,
 }
 
-/// A 2D point range for `textobject_result` (`0x38`).
+/// A half-open range of zero-based rows and byte columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextRange {
     pub start_row: u32,
@@ -981,6 +984,14 @@ pub struct BudgetExceeded {
     pub id: u32,
 }
 
+/// `ancestor_chain_result` (`0x48`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AncestorChainResult {
+    pub request_id: u32,
+    /// Tightest range first; `None` means no complete chain was available.
+    pub ranges: Option<Vec<TextRange>>,
+}
+
 /// `log_message` (`0x60`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogMessage {
@@ -1008,6 +1019,7 @@ pub enum ParserEvent {
     DocumentSymbolsResult(DocumentSymbolsResult),
     ParseComplete(ParseComplete),
     BudgetExceeded(BudgetExceeded),
+    AncestorChainResult(AncestorChainResult),
 }
 
 impl ParserEvent {
@@ -1031,6 +1043,7 @@ impl ParserEvent {
             Self::DocumentSymbolsResult(_) => OP_DOCUMENT_SYMBOLS_RESULT,
             Self::ParseComplete(_) => OP_PARSE_COMPLETE,
             Self::BudgetExceeded(_) => OP_BUDGET_EXCEEDED,
+            Self::AncestorChainResult(_) => OP_ANCESTOR_CHAIN_RESULT,
         }
     }
 }

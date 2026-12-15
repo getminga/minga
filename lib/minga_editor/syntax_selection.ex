@@ -26,40 +26,16 @@ defmodule MingaEditor.SyntaxSelection do
   @typedoc "The current selection as inclusive start and end positions, or the cursor when nothing is selected."
   @type selection :: {Buffer.position(), Buffer.position()}
 
-  # Syntax trees nest far less deeply than this; the bound only stops a runaway walk.
-  @max_depth 64
-
   @typep range_result(a) :: {:ok, a} | {:error, :stale | :unavailable | :timeout}
   @typep apply_result(a) :: (State.t(), range_result(a) -> {Ordered.outcome(), State.t()})
+  @typep end_position :: {non_neg_integer(), non_neg_integer() | :line_end} | :at_start
 
-  @doc "Builds the enclosing selection chain without changing the caret between rounds."
+  @doc "Builds the enclosing selection chain from one parser reply."
   @spec ranges(State.t(), ParserQuery.origin(), selection(), apply_result([range()])) :: State.t()
-  def ranges(state, origin, selection, apply) do
-    {_, state} = ancestors(state, origin, selection, 0, [], apply)
-    state
-  end
-
-  @spec ancestors(
-          State.t(),
-          ParserQuery.origin(),
-          selection(),
-          non_neg_integer(),
-          [range()],
-          apply_result([range()])
-        ) :: {Ordered.outcome(), State.t()}
-  defp ancestors(state, origin, {cursor, _} = selection, depth, seen, apply) do
-    query = {:structural_nav, cursor, Protocol.ancestor_action(depth)}
-
-    ParserQuery.step(state, origin, query, fn
-      state, {:ok, %StructuralNavResult{} = node} ->
-        seen = keep_nested(to_range(origin.buffer, node), seen)
-
-        if depth == @max_depth,
-          do: apply.(state, {:ok, enclosing(seen, selection)}),
-          else: ancestors(state, origin, selection, depth + 1, seen, apply)
-
-      state, {:ok, nil} ->
-        apply.(state, {:ok, enclosing(seen, selection)})
+  def ranges(state, origin, {start, _} = selection, apply) do
+    ParserQuery.ask(state, origin, {:ancestor_chain, start}, fn
+      state, {:ok, ranges} ->
+        apply.(state, {:ok, enclosing(origin.buffer, ranges, selection)})
 
       state, {:error, _} = failure ->
         apply.(state, failure)
@@ -71,48 +47,53 @@ defmodule MingaEditor.SyntaxSelection do
   def first_child(state, %{marker: {_, _, cursor}} = origin, apply) do
     ParserQuery.ask(state, origin, {:structural_nav, cursor, 1}, fn
       state, {:ok, %StructuralNavResult{} = node} ->
-        apply.(state, {:ok, to_range(origin.buffer, node)})
+        range = {node.start_row, node.start_col, node.end_row, node.end_col}
+        lines = end_lines(origin.buffer, [range])
+        apply.(state, {:ok, to_range(range, lines)})
 
       state, result ->
         apply.(state, result)
     end)
   end
 
-  # Tree-sitter ends are exclusive byte columns; a Visual selection ends on the first byte of its last character.
-  @spec to_range(pid(), StructuralNavResult.t()) :: range()
-  defp to_range(buffer, %StructuralNavResult{} = node) do
-    {end_line, end_col} = inclusive_end(buffer, node)
+  @spec end_lines(pid(), [Protocol.ancestor_range()]) :: %{non_neg_integer() => String.t()}
+  defp end_lines(buffer, ranges) do
+    rows =
+      Enum.reduce(ranges, MapSet.new(), fn range, rows ->
+        case end_position(range) do
+          {row, _} -> MapSet.put(rows, row)
+          :at_start -> rows
+        end
+      end)
 
-    %{
-      start_line: node.start_row,
-      start_col: node.start_col,
-      end_line: end_line,
-      end_col: end_col
-    }
+    case MapSet.to_list(rows) do
+      [] -> %{}
+      rows -> Buffer.lines_at(buffer, rows)
+    end
   end
 
-  @spec inclusive_end(pid(), StructuralNavResult.t()) :: Buffer.position()
-  defp inclusive_end(buffer, %StructuralNavResult{end_row: row, end_col: col}) when col > 0,
-    do: {row, last_character_start(buffer, row, col)}
+  # Tree-sitter ends are exclusive byte columns; Visual ends at the start of the last grapheme.
+  @spec to_range(Protocol.ancestor_range(), %{non_neg_integer() => String.t()}) :: range()
+  defp to_range({sr, sc, _, _} = range, lines) do
+    {er, ec} =
+      case end_position(range) do
+        :at_start ->
+          {sr, sc}
 
-  defp inclusive_end(buffer, %StructuralNavResult{start_row: start_row, end_row: row})
-       when row > start_row do
-    {row - 1, last_character_start(buffer, row - 1, :line_end)}
-  end
-
-  defp inclusive_end(_buffer, %StructuralNavResult{start_row: row, start_col: col}),
-    do: {row, col}
-
-  # The byte column where the character before `exclusive_end` starts, so a multibyte last character is not split.
-  @spec last_character_start(pid(), non_neg_integer(), non_neg_integer() | :line_end) ::
-          non_neg_integer()
-  defp last_character_start(buffer, row, exclusive_end) do
-    line =
-      case Buffer.lines(buffer, row, 1) do
-        [text | _] -> text
-        _ -> ""
+        {row, exclusive_end} ->
+          {row, last_character_start(Map.get(lines, row, ""), exclusive_end)}
       end
 
+    %{start_line: sr, start_col: sc, end_line: er, end_col: ec}
+  end
+
+  @spec end_position(Protocol.ancestor_range()) :: end_position()
+  defp end_position({_, _, row, col}) when col > 0, do: {row, col}
+  defp end_position({start_row, _, row, 0}) when row > start_row, do: {row - 1, :line_end}
+  defp end_position(_), do: :at_start
+
+  @spec last_character_start(String.t(), non_neg_integer() | :line_end) :: non_neg_integer()
+  defp last_character_start(line, exclusive_end) do
     exclusive_end = if exclusive_end == :line_end, do: byte_size(line), else: exclusive_end
     Cursor.caret_column(line, max(exclusive_end - 1, 0))
   end
@@ -123,11 +104,16 @@ defmodule MingaEditor.SyntaxSelection do
   defp keep_nested(range, [inner | _] = seen),
     do: if(contains?(range, inner) and range != inner, do: [range | seen], else: seen)
 
-  @spec enclosing([range()], selection()) :: [range()]
-  defp enclosing(seen, selection) do
-    Enum.reduce(seen, [], fn range, acc ->
-      if strictly_encloses?(range, selection), do: [range | acc], else: acc
+  @spec enclosing(pid(), [Protocol.ancestor_range()], selection()) :: [range()]
+  defp enclosing(buffer, ranges, selection) do
+    lines = end_lines(buffer, ranges)
+
+    ranges
+    |> Enum.reduce([], fn raw_range, seen ->
+      range = to_range(raw_range, lines)
+      if strictly_encloses?(range, selection), do: keep_nested(range, seen), else: seen
     end)
+    |> Enum.reverse()
   end
 
   @spec contains?(range(), range()) :: boolean()

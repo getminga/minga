@@ -1,7 +1,14 @@
-//! Match-item (`%` navigation) and structural AST navigation (`node_info`) helpers.
+//! Match-item (`%` navigation), structural navigation, and syntax selection helpers.
 
-use minga_parser_core::{MAX_NODE_TYPE_NAME_BYTES, NodeInfoPayload, Position, StructuralNavAction};
+use minga_parser_core::{
+    MAX_NODE_TYPE_NAME_BYTES, MAX_PACKET_BYTES, NodeInfoPayload, Position, StructuralNavAction,
+    TextRange,
+};
 use minga_treesitter_sys::{Node, Point, Tree};
+
+use crate::budget::{Budget, BudgetStage};
+
+const MAX_ANCESTOR_RANGES: usize = (MAX_PACKET_BYTES - 9) / 16;
 
 /// Finds the structurally matching delimiter, keyword, quote, or HTML tag for `(row, col)`.
 #[must_use]
@@ -62,6 +69,46 @@ pub fn structural_nav(
     })
 }
 
+/// Collects named, non-root ranges tightest first, or no chain if stopped by a limit.
+pub(crate) fn ancestor_chain(
+    tree: &Tree,
+    row: u32,
+    col: u32,
+    budget: &Budget,
+) -> Option<Vec<TextRange>> {
+    budget.set_stage(BudgetStage::AncestorChain);
+    if budget.check() {
+        return None;
+    }
+    let root = tree.root_node();
+    let mut ranges = Vec::new();
+    if let Some(target) = named_node_at_point(root, row, col) {
+        // `Node::parent` searches from the root on each call. Descend once instead.
+        let mut node = root;
+        while node != target {
+            if budget.check() {
+                return None;
+            }
+            node = node.child_with_descendant(target)?;
+            if node.is_named() {
+                if ranges.len() == MAX_ANCESTOR_RANGES {
+                    return None;
+                }
+                let start = node.start_position();
+                let end = node.end_position();
+                ranges.push(TextRange {
+                    start_row: start.row,
+                    start_col: start.column,
+                    end_row: end.row,
+                    end_col: end.column,
+                });
+            }
+        }
+    }
+    ranges.reverse();
+    if budget.check() { None } else { Some(ranges) }
+}
+
 fn node_at_point(root: Node<'_>, row: u32, col: u32) -> Option<Node<'_>> {
     let start = Point::new(row, col);
     let end = Point::new(row, col.saturating_add(1));
@@ -80,15 +127,7 @@ fn structural_nav_target(node: Node<'_>, action: StructuralNavAction) -> Option<
         StructuralNavAction::FirstChild => node.named_child(0),
         StructuralNavAction::NextSibling => node.next_named_sibling(),
         StructuralNavAction::PrevSibling => node.prev_named_sibling(),
-        StructuralNavAction::Ancestor(depth) => named_ancestor(node, depth),
     }
-}
-
-fn named_ancestor(mut current: Node<'_>, depth: u8) -> Option<Node<'_>> {
-    for _ in 0..depth {
-        current = first_meaningful_named_parent(current)?;
-    }
-    Some(current)
 }
 
 fn first_meaningful_named_parent(node: Node<'_>) -> Option<Node<'_>> {

@@ -38,8 +38,13 @@ defmodule MingaEditor.Input.ParserQuery do
 
   @doc "Captures an exact file snapshot and caret together for a selection query."
   @spec file_origin(State.t(), pid()) :: file_origin()
-  def file_origin(state, buffer) do
-    {{_, version, sequence} = snapshot, cursor} = Buffer.file_cursor_marker(buffer)
+  def file_origin(state, buffer),
+    do: file_origin(state, buffer, Buffer.file_cursor_marker(buffer))
+
+  @doc "Captures the editor origin for an already sampled file revision and caret."
+  @spec file_origin(State.t(), pid(), {TextSnapshot.identity(), Buffer.position()}) ::
+          file_origin()
+  def file_origin(state, buffer, {{_, version, sequence} = snapshot, cursor}) do
     capture(state, buffer, {version, sequence, cursor}, snapshot)
   end
 

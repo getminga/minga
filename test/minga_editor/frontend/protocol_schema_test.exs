@@ -118,7 +118,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       request_textobject_target: 0x42,
       request_document_symbols: 0x43,
       set_budget: 0x44,
-      prepare_language: 0x46
+      prepare_language: 0x46,
+      request_ancestor_chain: 0x47
     )
   end
 
@@ -140,7 +141,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       document_symbols_result: 0x3E,
       parse_complete: 0x3F,
       highlight_line_spans: 0x41,
-      budget_exceeded: 0x45
+      budget_exceeded: 0x45,
+      ancestor_chain_result: 0x48
     )
   end
 
