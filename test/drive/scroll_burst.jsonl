@@ -1,5 +1,5 @@
 # #4666: a 1,000-event trackpad scroll sent with no pacing must leave the window running, at the end of the file and back at the top.
-# A frontend that falls behind reading output is back-pressure; the editor must not restart the window (frontend_output_transport_failure).
+# A frontend that falls behind reading output is back-pressure; the editor must not restart the window.
 {"action": "launch", "copy": {"lib/ledger/search/project_search.ex": "test/drive/fixtures/project_search.ex.fixture"}, "open": "lib/ledger/search/project_search.ex", "config": ["set :lsp_auto_start, false"], "width": 1000, "height": 700}
 {"action": "key", "keys": "gg"}
 {"action": "waitFrame"}

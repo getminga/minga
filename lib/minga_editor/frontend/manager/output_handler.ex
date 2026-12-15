@@ -20,12 +20,8 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @queued_file_location_actions 16
   @queued_drop_results 16
 
-  @typedoc "Internal output admission or terminal transport-failure disposition."
-  @type output_result ::
-          {:continue, Manager.frame_admission(), State.t()} | {:transport_failure, State.t()}
-
-  @typedoc "Internal retry disposition."
-  @type retry_result :: {:continue, State.t()} | {:transport_failure, State.t()}
+  @typedoc "Output admission and the resulting Manager state."
+  @type output_result :: {Manager.frame_admission(), State.t()}
 
   @doc """
   Attempts one command batch without suspending the Port owner.
@@ -35,8 +31,8 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @spec admit_commands(State.t(), [binary()]) :: output_result()
   def admit_commands(%{port: nil} = state, commands) do
     case PendingFrame.from_commands(commands) do
-      {:ok, _frame} -> {:continue, {:refused, :not_ready}, state}
-      {:error, _reason} -> {:continue, :unwritable, state}
+      {:ok, _frame} -> {{:refused, :not_ready}, state}
+      {:error, _reason} -> {:unwritable, state}
     end
   end
 
@@ -44,7 +40,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
     log_frame_transaction_violation(commands)
 
     case PendingFrame.from_commands(commands) do
-      {:ok, _frame} when not state.ready -> {:continue, {:refused, :not_ready}, state}
+      {:ok, _frame} when not state.ready -> {{:refused, :not_ready}, state}
       {:ok, frame} -> admit_frame(state, frame)
       {:error, _reason} -> admit_control(state, commands)
     end
@@ -72,15 +68,16 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   def admit_final_command(%{port: nil}, _command), do: :unwritable
   def admit_final_command(state, command) when is_binary(command), do: write_batch(state, command)
 
-  @doc "Retries the retained current frame for the matching timer token."
-  @spec retry(State.t(), reference()) :: retry_result()
+  @doc "Retries retained output for the matching timer token."
+  @spec retry(State.t(), reference()) :: State.t()
   def retry(state, token) do
     case OutputPressure.consume_retry(state.output_pressure, token) do
       {:ok, output_pressure} ->
-        retry_result(attempt_output(%{state | output_pressure: output_pressure}))
+        {_admission, state} = attempt_output(%{state | output_pressure: output_pressure})
+        state
 
       :stale ->
-        {:continue, state}
+        state
     end
   end
 
@@ -116,47 +113,26 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
 
   @doc "Attempts and, if needed, retains one out-of-band control write."
   @spec write_control(State.t(), binary()) :: output_result()
-  def write_control(%{port: nil} = state, _batch), do: {:continue, :unwritable, state}
+  def write_control(%{port: nil} = state, _batch), do: {:unwritable, state}
   def write_control(state, batch), do: admit_control_batch(state, first_opcode(batch), batch)
 
   @spec admit_frame(State.t(), PendingFrame.t()) :: output_result()
   defp admit_frame(state, frame) do
     if OutputPressure.obsolete_frame?(state.output_pressure, frame) do
-      {:continue, :unwritable, state}
+      {:unwritable, state}
     else
       case OutputPressure.enqueue(state.output_pressure, frame) do
         {:attempt, output_pressure} ->
           attempt_output(%{state | output_pressure: output_pressure})
 
         {:coalesced, output_pressure} ->
-          {:continue, :unwritable, %{state | output_pressure: output_pressure}}
+          {:unwritable, %{state | output_pressure: output_pressure}}
       end
     end
   end
 
   @spec attempt_output(State.t()) :: output_result()
   defp attempt_output(state) do
-    now = System.monotonic_time(:millisecond)
-
-    case OutputPressure.classify_timeout(
-           state.output_pressure,
-           now,
-           state.output_failure_ms,
-           state.output_unresponsive_ms
-         ) do
-      :continue ->
-        attempt_next_output(state)
-
-      {:recover_frame, failed} ->
-        {:continue, :unwritable, require_keyframe_recovery(state, failed)}
-
-      :transport_failure ->
-        {:transport_failure, fail_transport(state)}
-    end
-  end
-
-  @spec attempt_next_output(State.t()) :: output_result()
-  defp attempt_next_output(state) do
     case OutputPressure.next_control(state.output_pressure) do
       nil -> attempt_current(state)
       {key, batch} -> attempt_control(state, key, batch)
@@ -166,13 +142,19 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @spec attempt_current(State.t()) :: output_result()
   defp attempt_current(%{output_pressure: %{current: nil}} = state) do
     output_pressure = OutputPressure.settled(state.output_pressure)
-    {:continue, :accepted, %{state | output_pressure: output_pressure}}
+    {:accepted, %{state | output_pressure: output_pressure}}
   end
 
   defp attempt_current(%{output_pressure: %{current: current}} = state) do
-    case write_batch(state, current.batch) do
-      :accepted -> current_admitted(state)
-      :unwritable -> current_unwritable(state, current)
+    case expired_frame(state, System.monotonic_time(:millisecond)) do
+      nil ->
+        case write_batch(state, current.batch) do
+          :accepted -> current_admitted(state)
+          :unwritable -> retry_or_recover_frame(state)
+        end
+
+      failed ->
+        {:unwritable, require_keyframe_recovery(state, failed)}
     end
   end
 
@@ -193,36 +175,26 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   @spec admit_successor(State.t(), PendingFrame.t(), PendingFrame.t()) :: output_result()
   defp admit_successor(state, successor, admitted) do
     if PendingFrame.follows?(successor, admitted) do
-      preserve_initial_admission(attempt_output(state))
+      {_successor_admission, state} = attempt_output(state)
+      {:accepted, state}
     else
-      {:continue, :accepted, require_keyframe_recovery(state, successor)}
+      {:accepted, require_keyframe_recovery(state, successor)}
     end
   end
 
-  @spec current_unwritable(State.t(), PendingFrame.t()) :: output_result()
-  defp current_unwritable(state, _current) do
+  @spec retry_or_recover_frame(State.t()) :: output_result()
+  defp retry_or_recover_frame(state) do
     now = System.monotonic_time(:millisecond)
-    retry_or_recover_current(state, now)
-  end
 
-  @spec retry_or_recover_current(State.t(), integer()) :: output_result()
-  defp retry_or_recover_current(state, now) do
-    case OutputPressure.classify_timeout(
-           state.output_pressure,
-           now,
-           state.output_failure_ms,
-           state.output_unresponsive_ms
-         ) do
-      :continue ->
-        {:continue, :unwritable, ensure_retry(state, now)}
-
-      {:recover_frame, failed} ->
-        {:continue, :unwritable, require_keyframe_recovery(state, failed)}
-
-      :transport_failure ->
-        {:transport_failure, fail_transport(state)}
+    case expired_frame(state, now) do
+      nil -> {:unwritable, ensure_retry(state, now)}
+      failed -> {:unwritable, require_keyframe_recovery(state, failed)}
     end
   end
+
+  @spec expired_frame(State.t(), integer()) :: PendingFrame.t() | nil
+  defp expired_frame(state, now),
+    do: OutputPressure.expired_frame(state.output_pressure, now, state.output_failure_ms)
 
   @spec ensure_retry(State.t(), integer()) :: State.t()
   defp ensure_retry(state, now) do
@@ -255,7 +227,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   end
 
   @spec admit_control(State.t(), [binary()]) :: output_result()
-  defp admit_control(state, []), do: {:continue, write_batch(state, <<>>), state}
+  defp admit_control(state, []), do: {write_batch(state, <<>>), state}
 
   defp admit_control(state, [first | _commands] = commands),
     do: admit_control_batch(state, first_opcode(first), IO.iodata_to_binary(commands))
@@ -267,11 +239,11 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   # ahead of output that is already waiting.
   defp admit_control_batch(state, @presentation_operation, batch) do
     if output_pending?(state.output_pressure) do
-      {:continue, :unwritable, state}
+      {:unwritable, state}
     else
       case write_batch(state, batch) do
-        :accepted -> {:continue, :accepted, settle_output(state)}
-        :unwritable -> {:continue, :unwritable, state}
+        :accepted -> {:accepted, settle_output(state)}
+        :unwritable -> {:unwritable, state}
       end
     end
   end
@@ -281,7 +253,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
       retain_control(state, opcode, batch)
     else
       case write_batch(state, batch) do
-        :accepted -> {:continue, :accepted, settle_output(state)}
+        :accepted -> {:accepted, settle_output(state)}
         :unwritable -> retain_control(state, opcode, batch)
       end
     end
@@ -296,7 +268,7 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
         attempt_output(%{state | output_pressure: output_pressure})
 
       :unwritable ->
-        retry_or_recover_current(state, System.monotonic_time(:millisecond))
+        retry_control(state)
     end
   end
 
@@ -305,31 +277,18 @@ defmodule MingaEditor.Frontend.Manager.OutputHandler do
   defp retain_control(state, opcode, batch) do
     output_pressure = retain(state.output_pressure, opcode, batch)
     state = %{state | output_pressure: output_pressure}
-    retry_or_recover_current(state, System.monotonic_time(:millisecond))
+    retry_control(state)
   end
 
-  @spec fail_transport(State.t()) :: State.t()
-  defp fail_transport(state) do
-    output_pressure = OutputPressure.fail_transport(state.output_pressure)
-    %{state | output_pressure: output_pressure}
-  end
+  @spec retry_control(State.t()) :: output_result()
+  defp retry_control(state),
+    do: {:unwritable, ensure_retry(state, System.monotonic_time(:millisecond))}
 
   @spec settle_output(State.t()) :: State.t()
   defp settle_output(state) do
     output_pressure = OutputPressure.settled(state.output_pressure)
     %{state | output_pressure: output_pressure}
   end
-
-  @spec retry_result(output_result()) :: retry_result()
-  defp retry_result({:continue, _admission, state}), do: {:continue, state}
-  defp retry_result({:transport_failure, state}), do: {:transport_failure, state}
-
-  @spec preserve_initial_admission(output_result()) :: output_result()
-  defp preserve_initial_admission({:continue, _successor_admission, state}),
-    do: {:continue, :accepted, state}
-
-  defp preserve_initial_admission({:transport_failure, state}),
-    do: {:transport_failure, state}
 
   @spec output_pending?(OutputPressure.t()) :: boolean()
   defp output_pending?(%OutputPressure{current: current} = pressure),

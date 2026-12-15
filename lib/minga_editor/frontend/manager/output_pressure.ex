@@ -15,7 +15,6 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
             last_applied_frame_seq: 0
 
   @type control_key :: non_neg_integer() | {non_neg_integer(), non_neg_integer()}
-  @type timeout_disposition :: :continue | {:recover_frame, PendingFrame.t()} | :transport_failure
   @type recovery_context ::
           {generation :: pos_integer(), next_frame_seq :: pos_integer()}
 
@@ -167,41 +166,25 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
 
   def consume_retry(%__MODULE__{}, _token), do: :stale
 
-  @doc "Returns whether the current unwritable interval reached its failure budget."
-  @spec expired?(t(), integer(), non_neg_integer()) :: boolean()
-  def expired?(%__MODULE__{unwritable_since: since}, now, failure_ms)
-      when is_integer(since) and is_integer(now) and is_integer(failure_ms) and failure_ms >= 0,
-      do: now - since >= failure_ms
-
-  def expired?(%__MODULE__{}, _now, _failure_ms), do: false
-
   @doc """
-  Classifies the shared unwritable interval against its two budgets.
+  Returns the frame to recover once the unwritable interval reaches the frame budget and no controls remain.
 
-  A full pipe is back-pressure from a frontend that is busy, not a failure. Retained frames can be replaced, so a frame-only interval longer than `frame_recovery_ms` drops them and asks for a keyframe. Retained controls carry effects a later frame does not repeat (a title, a clipboard write, a file action), so they wait, with frames coalescing behind them, and only an interval longer than `unresponsive_ms` ends the transport.
+  Retained controls keep waiting for admission regardless of elapsed time.
   """
-  @spec classify_timeout(t(), integer(), non_neg_integer(), non_neg_integer()) ::
-          timeout_disposition()
-  def classify_timeout(
-        %__MODULE__{controls: controls} = pressure,
+  @spec expired_frame(t(), integer(), non_neg_integer()) :: PendingFrame.t() | nil
+  def expired_frame(
+        %__MODULE__{
+          current: %PendingFrame{} = frame,
+          unwritable_since: since,
+          controls: controls
+        },
         now,
-        _frame_recovery_ms,
-        unresponsive_ms
+        recovery_ms
       )
-      when map_size(controls) > 0 do
-    if expired?(pressure, now, unresponsive_ms), do: :transport_failure, else: :continue
-  end
+      when map_size(controls) == 0 and is_integer(since) and now - since >= recovery_ms,
+      do: frame
 
-  def classify_timeout(
-        %__MODULE__{current: %PendingFrame{} = current} = pressure,
-        now,
-        frame_recovery_ms,
-        _unresponsive_ms
-      ) do
-    if expired?(pressure, now, frame_recovery_ms), do: {:recover_frame, current}, else: :continue
-  end
-
-  def classify_timeout(%__MODULE__{}, _now, _frame_recovery_ms, _unresponsive_ms), do: :continue
+  def expired_frame(%__MODULE__{}, _now, _recovery_ms), do: nil
 
   @doc "Advances after the current frame is admitted and returns the admitted frame."
   @spec admitted(t()) :: {PendingFrame.t(), t()}
@@ -232,19 +215,6 @@ defmodule MingaEditor.Frontend.Manager.OutputPressure do
         unwritable_since: nil,
         retry_token: nil,
         minimum_ack_generation: max(pressure.minimum_ack_generation, failed.generation + 1)
-    }
-  end
-
-  @doc "Drops retained output and invalidates retry correlation after terminal transport failure."
-  @spec fail_transport(t()) :: t()
-  def fail_transport(%__MODULE__{} = pressure) do
-    %{
-      pressure
-      | current: nil,
-        replacement: nil,
-        controls: %{},
-        unwritable_since: nil,
-        retry_token: nil
     }
   end
 
