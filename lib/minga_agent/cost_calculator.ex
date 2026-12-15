@@ -27,10 +27,20 @@ defmodule MingaAgent.CostCalculator do
           MingaAgent.TurnUsage.t()
   def ensure_cost(%MingaAgent.TurnUsage{} = usage, model_id, provider)
       when is_binary(provider) do
+    ensure_cost(usage, model_id, provider, LLMDB.snapshot())
+  end
+
+  @doc """
+  Ensures the usage struct has an accurate cost value using the provided catalog snapshot.
+  """
+  @spec ensure_cost(MingaAgent.TurnUsage.t(), String.t(), String.t(), map() | nil) ::
+          MingaAgent.TurnUsage.t()
+  def ensure_cost(%MingaAgent.TurnUsage{} = usage, model_id, provider, snapshot)
+      when is_binary(provider) do
     if usage.cost != 0.0 do
       usage
     else
-      calculated = calculate_cost(usage, model_id, provider)
+      calculated = calculate_cost(usage, model_id, provider, snapshot)
       %{usage | cost: calculated}
     end
   end
@@ -44,7 +54,16 @@ defmodule MingaAgent.CostCalculator do
   @spec calculate_cost(MingaAgent.TurnUsage.t(), String.t(), String.t()) :: float()
   def calculate_cost(%MingaAgent.TurnUsage{} = usage, model_id, provider)
       when is_binary(provider) do
-    case find_model_pricing(model_id, provider) do
+    calculate_cost(usage, model_id, provider, LLMDB.snapshot())
+  end
+
+  @doc """
+  Calculates cost from token counts using the provided catalog snapshot.
+  """
+  @spec calculate_cost(MingaAgent.TurnUsage.t(), String.t(), String.t(), map() | nil) :: float()
+  def calculate_cost(%MingaAgent.TurnUsage{} = usage, model_id, provider, snapshot)
+      when is_binary(provider) do
+    case find_model_pricing(model_id, provider, snapshot) do
       nil ->
         0.0
 
@@ -60,9 +79,9 @@ defmodule MingaAgent.CostCalculator do
 
   # ── Private ─────────────────────────────────────────────────────────────────
 
-  @spec find_model_pricing(String.t(), String.t()) :: map() | nil
-  defp find_model_pricing(model_id, provider) do
-    case LLMDB.snapshot() do
+  @spec find_model_pricing(String.t(), String.t(), map() | nil) :: map() | nil
+  defp find_model_pricing(model_id, provider, snapshot) do
+    case snapshot do
       %{models_by_key: models} ->
         case Map.get(models, {String.to_existing_atom(provider), model_id}) do
           %{cost: cost} when is_map(cost) -> cost

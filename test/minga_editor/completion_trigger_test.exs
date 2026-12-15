@@ -1,8 +1,7 @@
 defmodule MingaEditor.CompletionTriggerTest do
   @moduledoc "Tests for CompletionTrigger: debounce fan-out to multiple LSP clients."
 
-  # The fake providers are registered in the application's SyncServer.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
 
