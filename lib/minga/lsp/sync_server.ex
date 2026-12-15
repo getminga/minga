@@ -156,25 +156,26 @@ defmodule Minga.LSP.SyncServer do
     do: GenServer.cast(server, {:reconcile_recovery, key, ref})
 
   @doc """
-  Flushes one document's pending synchronization and asks its producing Client to admit an asynchronous request against `expected_revision`.
+  Admits a document request only for the exact file and text identity used to build its params.
 
-  The buffer's text is read together with its change sequence. Change events the buffer published before that read can still be queued here; they are flushed to the client after the request, and the client skips them because the text it was sent already contains them.
+  Flushes pending synchronization and gives the matching Buffer snapshot to the Client, which sends any missing text before writing the request. The return acknowledges local admission, not a language server reply. Change events still queued here are flushed later; the Client skips them if the admitted text already contained them.
+
+  If SyncServer exits or times out before acknowledging admission, no request reference is returned, even if the Client already sent the request.
   """
   @spec request_document(
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           String.t(),
           map(),
           GenServer.server()
         ) :: {:ok, reference(), Minga.LSP.DocumentContext.t()} | {:error, atom()}
-  def request_document(buffer, client, expected_revision, method, params, server \\ __MODULE__)
-      when is_pid(buffer) and is_pid(client) and is_integer(expected_revision) and
-             expected_revision >= 0 and is_binary(method) and is_map(params) do
-    GenServer.call(
-      server,
-      {:request_document, buffer, client, expected_revision, method, params}
-    )
+  def request_document(buffer, client, {_, _, _} = identity, method, params, server \\ __MODULE__)
+      when is_pid(buffer) and is_pid(client) and is_binary(method) and is_map(params) do
+    GenServer.call(server, {:request_document, buffer, client, identity, method, params})
+  catch
+    :exit, {:timeout, {GenServer, :call, _args}} -> {:error, :sync_timeout}
+    :exit, {_reason, {GenServer, :call, _args}} -> {:error, :sync_unavailable}
   end
 
   @doc """
@@ -269,7 +270,7 @@ defmodule Minga.LSP.SyncServer do
   end
 
   def handle_call(
-        {:request_document, buffer, client, expected_revision, method, params},
+        {:request_document, buffer, client, identity, method, params},
         {response_to, _tag},
         state
       ) do
@@ -277,28 +278,26 @@ defmodule Minga.LSP.SyncServer do
 
     reply =
       with :ok <- require_attached_client(state, buffer, client),
-           %TextSnapshot{file_path: path, version: ^expected_revision} = snapshot
-           when is_binary(path) <- safe_text_snapshot(buffer) do
-        Client.request_document(
-          client,
-          path_to_uri(path),
-          buffer,
-          snapshot,
-          method,
-          params,
-          response_to
-        )
+           %TextSnapshot{file_path: path} = snapshot when is_binary(path) <-
+             safe_text_snapshot(buffer),
+           ^identity <- TextSnapshot.identity(snapshot),
+           uri = path_to_uri(path),
+           :ok <- require_request_uri(params, uri) do
+        Client.request_document(client, uri, buffer, snapshot, method, params, response_to)
       else
-        {:error, :client_replaced} = error -> error
+        {:error, _reason} = error -> error
         %TextSnapshot{file_path: nil} -> {:error, :unknown_document}
-        :stale -> {:error, :stale_document}
-        %TextSnapshot{} -> {:error, :stale_document}
+        _stale -> {:error, :stale_document}
       end
 
     {:reply, reply, state}
   catch
     :exit, _ -> {:reply, {:error, :client_unavailable}, state}
   end
+
+  @spec require_request_uri(map(), String.t()) :: :ok | {:error, :stale_document}
+  defp require_request_uri(%{"textDocument" => %{"uri" => uri}}, uri), do: :ok
+  defp require_request_uri(_params, _uri), do: {:error, :stale_document}
 
   @spec require_attached_client(state(), pid(), pid()) :: :ok | {:error, :client_replaced}
   defp require_attached_client(state, buffer, client) do

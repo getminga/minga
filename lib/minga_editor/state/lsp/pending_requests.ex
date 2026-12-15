@@ -7,6 +7,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
   Workspace admissions keep the current generation after delivery for preview freshness. Only a pending admission has a reference to remove on supersession or retirement.
   """
 
+  alias Minga.LSP.DocumentContext
   alias MingaEditor.State.LSP.FormatOperation
 
   defstruct by_ref: %{},
@@ -34,6 +35,8 @@ defmodule MingaEditor.State.LSP.PendingRequests do
   @type request ::
           {:response, MingaEditor.State.LSP.current_origin_response_kind(), pid(), pid(),
            non_neg_integer(), MingaEditor.State.Tab.id() | nil, position() | nil}
+          | {:navigation, MingaEditor.State.LSP.navigation_kind(), DocumentContext.t(),
+             MingaEditor.State.Tab.id() | nil, position()}
           | {:selection_range, selection_origin()}
           | {:inlay_hint, pid(), pid(), non_neg_integer(), MingaEditor.State.Tab.id() | nil,
              non_neg_integer(), pos_integer()}
@@ -68,20 +71,10 @@ defmodule MingaEditor.State.LSP.PendingRequests do
             when is_tuple(cursor) and tuple_size(cursor) == 2 and is_integer(elem(cursor, 0)) and
                    elem(cursor, 0) >= 0 and is_integer(elem(cursor, 1)) and elem(cursor, 1) >= 0
 
-  defguardp navigation_response_guard(kind)
-            when is_tuple(kind) and tuple_size(kind) == 2 and
-                   elem(kind, 0) in [
-                     :definition,
-                     :peek_definition,
-                     :type_definition,
-                     :implementation
-                   ] and
-                   elem(kind, 1) in [:utf8, :utf16, :utf32]
-
-  defguardp reference_response_guard(kind)
-            when is_tuple(kind) and tuple_size(kind) == 3 and elem(kind, 0) == :references and
-                   is_integer(elem(kind, 1)) and elem(kind, 1) > 0 and
-                   elem(kind, 2) in [:utf8, :utf16, :utf32]
+  defguardp navigation_kind_guard(kind)
+            when kind in [:definition, :peek_definition, :type_definition, :implementation] or
+                   (is_tuple(kind) and tuple_size(kind) == 2 and elem(kind, 0) == :references and
+                      is_integer(elem(kind, 1)) and elem(kind, 1) > 0)
 
   @doc "Tracks one provider-owned completion result request by its full session identity."
   @spec track_completion_result(t(), MingaEditor.CompletionTrigger.tracking_fact()) ::
@@ -176,18 +169,39 @@ defmodule MingaEditor.State.LSP.PendingRequests do
 
   def track_response(%__MODULE__{} = pending, ref, kind, client, buffer, version, tab_id, cursor)
       when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             (navigation_response_guard(kind) or reference_response_guard(kind) or
-                kind in [
-                  :hover,
-                  :document_highlight,
-                  :code_action,
-                  :prepare_rename,
-                  :prepare_call_hierarchy,
-                  :prepare_outgoing_hierarchy
-                ]) and
+             kind in [
+               :hover,
+               :document_highlight,
+               :code_action,
+               :prepare_rename,
+               :prepare_call_hierarchy,
+               :prepare_outgoing_hierarchy
+             ] and
              version >= 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
              valid_cursor_guard(cursor) do
     track_request(pending, ref, {:response, kind, client, buffer, version, tab_id, cursor})
+  end
+
+  @spec track_navigation(
+          t(),
+          reference(),
+          MingaEditor.State.LSP.navigation_kind(),
+          DocumentContext.t(),
+          MingaEditor.State.Tab.id() | nil,
+          position()
+        ) :: {:ok, t()} | {:error, :duplicate_ref}
+  def track_navigation(
+        %__MODULE__{} = pending,
+        ref,
+        kind,
+        %DocumentContext{} = context,
+        tab_id,
+        cursor
+      )
+      when is_reference(ref) and navigation_kind_guard(kind) and
+             (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
+             valid_cursor_guard(cursor) do
+    track_request(pending, ref, {:navigation, kind, context, tab_id, cursor})
   end
 
   @doc "Tracks only the newest smart-selection request."
@@ -346,8 +360,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
       when is_integer(tab_id) and tab_id > 0 do
     {requests, by_ref} =
       Enum.reduce(pending.by_ref, {[], pending.by_ref}, fn
-        {ref, {:response, {:references, _, _}, _, _, _, ^tab_id, _} = request},
-        {requests, by_ref} ->
+        {ref, {:navigation, {:references, _}, _, ^tab_id, _} = request}, {requests, by_ref} ->
           {[request | requests], Map.delete(by_ref, ref)}
 
         {ref, {:workspace_operation, _kind, _operation_id, ^tab_id, _context} = request},

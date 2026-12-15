@@ -2,9 +2,9 @@ defmodule MingaEditor.LspActions do
   @moduledoc """
   LSP request/response handlers for navigation, refactoring, and code intelligence.
 
-  Follows the same async pattern as completion: sends a request via
-  `Client.request/3`, tracks the reference in `state.lsp`, and processes the
-  response when it arrives in `MingaEditor.handle_info`.
+  Tracks request references in `state.lsp` and processes responses when they
+  arrive in `MingaEditor.handle_info`. Navigation admits each request against
+  the exact buffer snapshot used to encode its cursor.
 
   Supported LSP methods:
   - textDocument/definition (go to definition)
@@ -197,33 +197,13 @@ defmodule MingaEditor.LspActions do
         references_without_server(state)
 
       client ->
-        file_path = Buffer.file_path(buf)
-
-        case file_path do
-          nil ->
-            NoticeWorkflow.publish(state, "Buffer has no file path")
-
-          path ->
-            uri = SyncServer.path_to_uri(path)
-
-            %CursorContext{version: version, line_text: line_text} =
-              context =
-              Buffer.cursor_context(buf)
-
-            cursor = CursorContext.position(context)
-            encoding = Client.encoding(client)
-
-            params = %{
-              "textDocument" => %{"uri" => uri},
-              "position" => PositionEncoding.to_lsp(cursor, line_text, encoding),
-              "context" => %{"includeDeclaration" => true}
-            }
-
+        case admit_navigation(buf, client, "textDocument/references") do
+          {:ok, ref, document, cursor} ->
             {operation_feedback, operation} =
               OperationFeedback.start(
                 state.feedback.operation_feedback,
                 :lsp_references,
-                "lsp:references:" <> path,
+                "lsp:references:" <> document.buffer_file_path,
                 "Finding references…",
                 cancelable?: false
               )
@@ -233,19 +213,12 @@ defmodule MingaEditor.LspActions do
               | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)
             }
 
-            ref = Client.request(client, "textDocument/references", params)
-
             state
-            |> track_response_request(
-              ref,
-              {:references, operation.id, encoding},
-              client,
-              buf,
-              version,
-              active_tab_id(state),
-              cursor
-            )
+            |> track_navigation(ref, {:references, operation.id}, document, cursor)
             |> mark_operation_running(operation.id, "Finding references…")
+
+          {:error, reason} ->
+            navigation_request_rejected(state, reason)
         end
     end
   end
@@ -342,20 +315,19 @@ defmodule MingaEditor.LspActions do
   def code_action(%{workspace: %{buffers: %{active: buf}}} = state) do
     case lsp_client_for(state, buf) do
       nil -> no_code_actions(state, " (no language server)", NoticeWorkflow.current_source(state))
-      client -> code_action_for_client(state, buf, client, Buffer.file_path(buf))
+      client -> code_action_for_client(state, buf, client, Buffer.text_snapshot(buf))
     end
   end
 
-  @spec code_action_for_client(state(), pid(), pid(), String.t() | nil) :: state()
-  defp code_action_for_client(state, _buf, _client, nil),
+  @spec code_action_for_client(state(), pid(), pid(), TextSnapshot.t()) :: state()
+  defp code_action_for_client(state, _buf, _client, %TextSnapshot{file_path: nil}),
     do: NoticeWorkflow.publish(state, "Buffer has no file path")
 
-  defp code_action_for_client(state, buf, client, path) do
+  defp code_action_for_client(state, buf, client, %TextSnapshot{file_path: path} = snapshot) do
     uri = SyncServer.path_to_uri(path)
     {line, col} = Buffer.cursor(buf)
-    {content, revision} = Buffer.content_with_version(buf)
     encoding = Client.encoding(client)
-    range = build_action_range(state, content, line, col, encoding)
+    range = build_action_range(state, snapshot.content, line, col, encoding)
 
     params = %{
       "textDocument" => %{"uri" => uri},
@@ -363,27 +335,28 @@ defmodule MingaEditor.LspActions do
       "context" => %{"diagnostics" => diagnostics_at_range(uri, range), "only" => nil}
     }
 
-    admit_code_action_request(state, buf, client, revision, params, {line, col})
+    admit_code_action_request(
+      state,
+      buf,
+      client,
+      TextSnapshot.identity(snapshot),
+      params,
+      {line, col}
+    )
   end
 
   @spec admit_code_action_request(
           state(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           map(),
           {non_neg_integer(), non_neg_integer()}
         ) :: state()
-  defp admit_code_action_request(state, buf, client, revision, params, cursor) do
+  defp admit_code_action_request(state, buf, client, identity, params, cursor) do
     open_targets = capture_open_targets(state)
 
-    case SyncServer.request_document(
-           buf,
-           client,
-           revision,
-           "textDocument/codeAction",
-           params
-         ) do
+    case SyncServer.request_document(buf, client, identity, "textDocument/codeAction", params) do
       {:ok, ref, context} ->
         context = DocumentContext.with_open_targets(context, open_targets)
 
@@ -433,23 +406,22 @@ defmodule MingaEditor.LspActions do
 
     case lsp_client_for(state, buf) do
       nil -> NoticeWorkflow.publish(state, "No language server")
-      client -> rename_for_client(state, buf, client, Buffer.file_path(buf), new_name)
+      client -> rename_for_client(state, buf, client, Buffer.text_snapshot(buf), new_name)
     end
   end
 
-  @spec rename_for_client(state(), pid(), pid(), String.t() | nil, String.t()) :: state()
-  defp rename_for_client(state, _buf, _client, nil, _new_name),
+  @spec rename_for_client(state(), pid(), pid(), TextSnapshot.t(), String.t()) :: state()
+  defp rename_for_client(state, _buf, _client, %TextSnapshot{file_path: nil}, _new_name),
     do: NoticeWorkflow.publish(state, "Buffer has no file path")
 
-  defp rename_for_client(state, buf, client, path, new_name) do
+  defp rename_for_client(state, buf, client, %TextSnapshot{file_path: path} = snapshot, new_name) do
     uri = SyncServer.path_to_uri(path)
-    {line, col} = Buffer.cursor(buf)
-    {content, revision} = Buffer.content_with_version(buf)
+    cursor = Buffer.cursor(buf)
     encoding = Client.encoding(client)
 
     params = %{
       "textDocument" => %{"uri" => uri},
-      "position" => encoded_position(content, {line, col}, encoding),
+      "position" => encoded_position(snapshot.content, cursor, encoding),
       "newName" => new_name
     }
 
@@ -467,15 +439,15 @@ defmodule MingaEditor.LspActions do
       | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)
     }
 
-    admit_rename_request(state, buf, client, revision, params, operation)
+    admit_rename_request(state, buf, client, TextSnapshot.identity(snapshot), params, operation)
   end
 
-  @spec admit_rename_request(state(), pid(), pid(), non_neg_integer(), map(), Operation.t()) ::
+  @spec admit_rename_request(state(), pid(), pid(), TextSnapshot.identity(), map(), Operation.t()) ::
           state()
-  defp admit_rename_request(state, buf, client, revision, params, operation) do
+  defp admit_rename_request(state, buf, client, identity, params, operation) do
     open_targets = capture_open_targets(state)
 
-    case SyncServer.request_document(buf, client, revision, "textDocument/rename", params) do
+    case SyncServer.request_document(buf, client, identity, "textDocument/rename", params) do
       {:ok, ref, context} ->
         context = DocumentContext.with_open_targets(context, open_targets)
 
@@ -631,7 +603,7 @@ defmodule MingaEditor.LspActions do
       case SyncServer.request_document(
              buf,
              client,
-             context.version,
+             CursorContext.identity(context),
              "textDocument/selectionRange",
              params
            ) do
@@ -2535,6 +2507,18 @@ defmodule MingaEditor.LspActions do
   @spec send_navigation_request(state(), pid(), pid(), String.t(), LSPState.navigation_kind()) ::
           state()
   defp send_navigation_request(state, client, buffer, method, kind) do
+    case admit_navigation(buffer, client, method) do
+      {:ok, ref, document, cursor} ->
+        track_navigation(state, ref, kind, document, cursor)
+
+      {:error, reason} ->
+        navigation_request_rejected(state, reason)
+    end
+  end
+
+  @spec admit_navigation(pid(), pid(), String.t()) ::
+          {:ok, reference(), DocumentContext.t(), Buffer.Document.position()} | {:error, atom()}
+  defp admit_navigation(buffer, client, method) do
     with %CursorContext{file_path: path} = context when is_binary(path) <-
            Buffer.cursor_context(buffer),
          {:ok, encoding} <- Client.ready_encoding(client) do
@@ -2545,30 +2529,70 @@ defmodule MingaEditor.LspActions do
         "position" => PositionEncoding.to_lsp(cursor, context.line_text, encoding)
       }
 
-      ref = Client.request(client, method, params)
-      tab_id = active_tab_id(state)
+      params =
+        if method == "textDocument/references",
+          do: Map.put(params, "context", %{"includeDeclaration" => true}),
+          else: params
 
-      track_response_request(
-        state,
-        ref,
-        {kind, encoding},
-        client,
-        buffer,
-        context.version,
-        tab_id,
-        cursor
-      )
+      case SyncServer.request_document(
+             buffer,
+             client,
+             CursorContext.identity(context),
+             method,
+             params
+           ) do
+        {:ok, ref, document} -> {:ok, ref, document, cursor}
+        {:error, _reason} = error -> error
+      end
     else
-      %CursorContext{file_path: nil} ->
-        NoticeWorkflow.publish(state, "Buffer has no file path")
-
-      {:error, :client_not_ready} ->
-        NoticeWorkflow.publish(state, "Language server is not ready")
-
-      {:error, :client_unavailable} ->
-        NoticeWorkflow.publish(state, "Language server is unavailable")
+      %CursorContext{file_path: nil} -> {:error, :no_file_path}
+      {:error, _reason} = error -> error
     end
   end
+
+  @spec track_navigation(
+          state(),
+          reference(),
+          LSPState.navigation_kind(),
+          DocumentContext.t(),
+          Buffer.Document.position()
+        ) :: state()
+  defp track_navigation(state, ref, kind, document, cursor) do
+    lsp =
+      LSPState.track_navigation_request(
+        state.lsp,
+        ref,
+        kind,
+        document,
+        active_tab_id(state),
+        cursor
+      )
+
+    %{state | lsp: lsp}
+  end
+
+  @spec navigation_request_rejected(state(), atom()) :: state()
+  defp navigation_request_rejected(state, :no_file_path),
+    do: NoticeWorkflow.publish(state, "Buffer has no file path")
+
+  defp navigation_request_rejected(state, :client_not_ready),
+    do: NoticeWorkflow.publish(state, "Language server is not ready")
+
+  defp navigation_request_rejected(state, reason)
+       when reason in [:client_unavailable, :client_replaced],
+       do: NoticeWorkflow.publish(state, "Language server is unavailable")
+
+  defp navigation_request_rejected(state, :stale_document),
+    do: NoticeWorkflow.publish(state, "Navigation request rejected because the document changed")
+
+  defp navigation_request_rejected(state, :sync_unavailable),
+    do: NoticeWorkflow.publish(state, "Language server synchronization is unavailable")
+
+  defp navigation_request_rejected(state, :sync_timeout),
+    do: NoticeWorkflow.publish(state, "Navigation request admission timed out")
+
+  defp navigation_request_rejected(state, _reason),
+    do: NoticeWorkflow.publish(state, "Language server is not synchronized with this buffer")
 
   @spec send_lsp_request(
           state(),

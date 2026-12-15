@@ -3582,8 +3582,7 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call(:cursor_context, _from, state) do
-    context =
-      CursorContext.new(state.document, BufState.version(state), state.file_path, state.filetype)
+    context = CursorContext.new(state.document, file_snapshot_identity(state), state.filetype)
 
     {:reply, context, state}
   end

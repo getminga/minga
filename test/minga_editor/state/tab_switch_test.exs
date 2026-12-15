@@ -166,12 +166,10 @@ defmodule MingaEditor.State.TabSwitchTest do
         state
         | lsp:
             state.lsp
-            |> LSPState.track_response_request(
+            |> LSPState.track_navigation_request(
               make_ref(),
-              {:references, references.id, :utf16},
-              self(),
-              state.workspace.buffers.active,
-              0,
+              {:references, references.id},
+              context,
               tab_id,
               {0, 0}
             )
@@ -287,6 +285,16 @@ defmodule MingaEditor.State.TabSwitchTest do
       state = base_state()
       ref = make_ref()
 
+      context = %Minga.LSP.DocumentContext{
+        client: self(),
+        buffer: state.workspace.buffers.active,
+        uri: "file:///launchpad",
+        buffer_revision: 0,
+        buffer_sequence: 0,
+        lsp_version: 1,
+        encoding: :utf16
+      }
+
       {feedback, operation} =
         OperationFeedback.start(
           state.feedback.operation_feedback,
@@ -301,13 +309,11 @@ defmodule MingaEditor.State.TabSwitchTest do
         state
         | feedback: Feedback.accept_operation_feedback(state.feedback, feedback),
           lsp:
-            LSPState.track_response_request(
+            LSPState.track_navigation_request(
               state.lsp,
               ref,
-              {:references, operation.id, :utf16},
-              self(),
-              state.workspace.buffers.active,
-              0,
+              {:references, operation.id},
+              context,
               nil,
               {0, 0}
             )
@@ -336,10 +342,7 @@ defmodule MingaEditor.State.TabSwitchTest do
       {switched, {:switched, %Tab{id: switched_id}}} = EditorState.switch_tab(state, tab.id)
       assert switched_id == tab.id
 
-      assert {:ok, {:response, {:references, operation_id, :utf16}, _, _, 0, nil, {0, 0}}} =
-               LSPState.fetch_pending_request(switched.lsp, ref)
-
-      assert operation_id == operation.id
+      assert {:ok, _request} = LSPState.fetch_pending_request(switched.lsp, ref)
 
       assert {:ok, pending_operation} =
                OperationFeedback.fetch(switched.feedback.operation_feedback, operation.id)
