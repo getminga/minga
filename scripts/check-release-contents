@@ -184,10 +184,8 @@ def check(release, target, app=None, *, rolling_version=None, source_tree=None):
     if (source_tree / "rust/minga-mcp/Cargo.toml").is_file():
         helpers.append("minga-mcp")
     has_rust_helpers = (source_tree / "rust/minga-helpers/Cargo.toml").is_file()
-    if has_rust_helpers or (source_tree / "zig/src/lsp_guard.c").is_file():
-        helpers.append("minga-lsp-guard")
-    if has_rust_helpers or (source_tree / "zig/src/run_main.zig").is_file():
-        helpers.append("minga-run")
+    if has_rust_helpers:
+        helpers.extend(["minga-lsp-guard", "minga-run"])
     for name in helpers:
         path = priv / name
         require_file(path, executable=True)

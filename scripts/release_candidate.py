@@ -40,7 +40,7 @@ LEGACY_PAYLOADS = {
     "minga_linux_x86_64": {"os": "linux", "arch": "x86_64"},
     "minga_linux_aarch64": {"os": "linux", "arch": "aarch64"},
 }
-TOOLCHAIN_KEYS = {"elixir": "elixir", "erlang": "otp", "zig": "native_zig"}
+TOOLCHAIN_KEYS = {"elixir": "elixir", "erlang": "otp"}
 MANIFEST_PAYLOADS = {1: LEGACY_PAYLOADS, INTEL_MANIFEST_VERSION: INTEL_PAYLOADS, MANIFEST_VERSION: PAYLOADS}
 # Rolling manifests: version 3 carried only Apple Silicon; version 4 adds both Linux tarballs.
 HOMEBREW_MANIFEST_VERSION = 3
@@ -288,8 +288,11 @@ def validate_build(build, context, filename, target, schema, pins):
     require(build["filename"] == filename and build["target"] == target, "wrong build target")
     tools = build["toolchains"]
     require(isinstance(tools, dict), "missing toolchains")
-    pins = LEGACY_PINS if schema == 1 else pins
-    require(all(tools.get(key) == pins[key] for key in TOOLCHAIN_KEYS.values()), "wrong pinned toolchain")
+    if schema == 1:
+        pins = LEGACY_PINS
+        require(all(tools.get(key) == pins[key] for key in ("elixir", "otp", "native_zig")), "wrong pinned toolchain")
+    else:
+        require(all(tools.get(key) == pins[key] for key in TOOLCHAIN_KEYS.values()), "wrong pinned toolchain")
     if filename == "Minga.dmg":
         require(isinstance(tools.get("xcode"), str) and bool(tools["xcode"].strip()), "missing actual xcode version")
         if schema == QUALIFIED_ROLLING_MANIFEST_VERSION:

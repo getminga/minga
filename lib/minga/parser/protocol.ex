@@ -56,11 +56,11 @@ defmodule Minga.Parser.Protocol do
   @op_prepare_language Opcodes.prepare_language()
   @op_budget_exceeded Opcodes.budget_exceeded()
 
-  # Text-object kind ids: the TEXTOBJ_* constants in zig/src/highlighter.zig.
+  # Text-object kind ids matching minga_parser_core::TextobjectKind.
   @textobject_kind_ids %{function: 0, class: 1, parameter: 2, block: 3, comment: 4, test: 5}
   @textobject_direction_ids %{next: 0, prev: 1}
 
-  # Well-known document symbol kind IDs (match Zig constants)
+  # Well-known document symbol kind IDs matching minga_parser_core::SymbolKind.
   @symbol_function 0
   @symbol_module 1
   @symbol_method 2

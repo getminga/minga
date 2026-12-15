@@ -4,7 +4,7 @@ defmodule Minga.Mix.ProtocolGenerator do
   @moduledoc """
   Generates protocol opcode artifacts from `docs/protocol_schema.toml`.
 
-  The schema is the source of truth. Elixir, Zig and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand. The generator also refreshes the public export block in `zig/src/protocol.zig`.
+  The schema is the source of truth. Elixir and Rust consume checked-in outputs. Swift generates its ignored build inputs on demand.
   """
 
   @schema_path "docs/protocol_schema.toml"
@@ -14,12 +14,8 @@ defmodule Minga.Mix.ProtocolGenerator do
   @generated_encode_path Path.join(@generated_root, "encode.ex")
   @generated_swift_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift"
   @generated_swift_consumers_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift"
-  @generated_zig_opcodes_path "zig/src/generated/protocol_opcodes.zig"
-  @generated_zig_schema_test_path "zig/src/generated/protocol_schema_test.zig"
-  @generated_zig_command_size_path "zig/src/generated/protocol_command_size.zig"
   @generated_swift_command_size_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift"
   @generated_swift_semantic_decode_path "macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift"
-  @protocol_zig_path "zig/src/protocol.zig"
   @allowed_opcode_categories [
     "input",
     "render",
@@ -51,14 +47,12 @@ defmodule Minga.Mix.ProtocolGenerator do
 
     if Keyword.get(opts, :check, false) do
       check_files!(files)
-      check_zig_protocol_exports!(schema)
     else
       write_files!(files)
-      sync_zig_protocol_exports!(schema)
     end
   end
 
-  @doc "Every artifact written by `run/1`, excluding the in-place `protocol.zig` export block."
+  @doc "Every artifact written by `run/1`."
   @spec generated_paths() :: [Path.t()]
   def generated_paths, do: Enum.map(renderers(), &elem(&1, 0))
 
@@ -211,9 +205,6 @@ defmodule Minga.Mix.ProtocolGenerator do
       {@generated_encode_path, &encode_elixir_file/1},
       {@generated_swift_path, &swift_file/1},
       {@generated_swift_consumers_path, &swift_consumers_file/1},
-      {@generated_zig_opcodes_path, &zig_opcodes_file/1},
-      {@generated_zig_schema_test_path, &zig_schema_test_file/1},
-      {@generated_zig_command_size_path, &zig_command_size_file/1},
       {@generated_swift_command_size_path, &swift_command_size_file/1},
       {@generated_swift_semantic_decode_path, &swift_semantic_decode_file/1}
     ] ++
@@ -252,53 +243,6 @@ defmodule Minga.Mix.ProtocolGenerator do
       [] -> :ok
       _ -> Mix.raise(outdated_message(stale))
     end
-  end
-
-  @spec sync_zig_protocol_exports!(schema()) :: :ok
-  defp sync_zig_protocol_exports!(schema) do
-    expected = zig_protocol_export_block(schema)
-    current = read_protocol_zig!()
-    updated = replace_zig_protocol_export_block!(current, expected)
-    write_if_changed!(@protocol_zig_path, updated)
-  end
-
-  @spec check_zig_protocol_exports!(schema()) :: :ok
-  defp check_zig_protocol_exports!(schema) do
-    expected = zig_protocol_export_block(schema)
-    current = read_protocol_zig!()
-
-    if current == replace_zig_protocol_export_block!(current, expected) do
-      :ok
-    else
-      Mix.raise(outdated_zig_protocol_exports_message())
-    end
-  end
-
-  @spec read_protocol_zig!() :: String.t()
-  defp read_protocol_zig! do
-    case File.read(@protocol_zig_path) do
-      {:ok, content} -> content
-      {:error, reason} -> Mix.raise("Failed to read #{@protocol_zig_path}: #{inspect(reason)}")
-    end
-  end
-
-  @spec replace_zig_protocol_export_block!(String.t(), String.t()) :: String.t()
-  defp replace_zig_protocol_export_block!(content, replacement) do
-    start_marker =
-      "// BEGIN GENERATED OPCODE EXPORTS. Regenerate with `mix protocol.gen`. Do not edit by hand."
-
-    end_marker = "// END GENERATED OPCODE EXPORTS."
-    pattern = ~r/#{Regex.escape(start_marker)}.*?#{Regex.escape(end_marker)}\n?/s
-
-    case Regex.run(pattern, content) do
-      nil -> Mix.raise("Missing generated opcode export markers in #{@protocol_zig_path}")
-      _match -> Regex.replace(pattern, content, replacement, global: false)
-    end
-  end
-
-  @spec outdated_zig_protocol_exports_message() :: String.t()
-  defp outdated_zig_protocol_exports_message do
-    "Generated Zig protocol opcode exports are out of date. Run `mix protocol.gen` to regenerate the public protocol boundary.\n  - #{@protocol_zig_path}"
   end
 
   @spec outdated_message([generated_file()]) :: String.t()
@@ -462,151 +406,6 @@ defmodule Minga.Mix.ProtocolGenerator do
   @spec swift_gui_action_line(gui_action()) :: String.t()
   defp swift_gui_action_line(%{"name" => name, "value" => value}) do
     "public let GUI_ACTION_#{constant_name(name)}: UInt8 = #{hex(value)}\n"
-  end
-
-  @spec zig_opcodes_file(schema()) :: String.t()
-  defp zig_opcodes_file(schema) do
-    opcodes = Map.fetch!(schema, "opcodes")
-    actions = Map.fetch!(schema, "gui_actions")
-
-    [
-      "//! Generated protocol opcode constants.\n",
-      "//!\n",
-      "//! Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n\n",
-      "// Protocol version.\n\n",
-      "pub const PROTOCOL_VERSION: u16 = #{protocol_version(schema)};\n\n",
-      zig_opcodes(opcodes),
-      "// GUI action sub-opcodes.\n\n",
-      Enum.map(actions, &zig_gui_action_line/1)
-    ]
-    |> IO.iodata_to_binary()
-  end
-
-  @spec zig_protocol_export_block(schema()) :: String.t()
-  defp zig_protocol_export_block(schema) do
-    opcodes = Map.fetch!(schema, "opcodes")
-    actions = Map.fetch!(schema, "gui_actions")
-
-    [
-      "// BEGIN GENERATED OPCODE EXPORTS. Regenerate with `mix protocol.gen`. Do not edit by hand.\n",
-      zig_protocol_exports(opcodes),
-      Enum.map(actions, &zig_protocol_gui_action_export_line/1),
-      "// END GENERATED OPCODE EXPORTS.\n"
-    ]
-    |> IO.iodata_to_binary()
-  end
-
-  @spec zig_protocol_exports([opcode()]) :: iodata()
-  defp zig_protocol_exports(opcodes) do
-    opcodes
-    |> group_by_category()
-    |> Enum.map(fn {category, entries} ->
-      [
-        "// ",
-        category_title(category),
-        "\n",
-        Enum.map(entries, &zig_protocol_opcode_export_line/1),
-        "\n"
-      ]
-    end)
-  end
-
-  @spec zig_protocol_opcode_export_line(opcode()) :: String.t()
-  defp zig_protocol_opcode_export_line(%{"name" => name}) do
-    constant = "OP_#{constant_name(name)}"
-    "pub const #{constant} = opcodes.#{constant};\n"
-  end
-
-  @spec zig_protocol_gui_action_export_line(gui_action()) :: String.t()
-  defp zig_protocol_gui_action_export_line(%{"name" => name}) do
-    constant = "GUI_ACTION_#{constant_name(name)}"
-    "pub const #{constant} = opcodes.#{constant};\n"
-  end
-
-  @spec zig_opcodes([opcode()]) :: iodata()
-  defp zig_opcodes(opcodes) do
-    opcodes
-    |> group_by_category()
-    |> Enum.map(fn {category, entries} ->
-      ["// ", category_title(category), "\n\n", Enum.map(entries, &zig_opcode_line/1), "\n"]
-    end)
-  end
-
-  @spec zig_opcode_line(opcode()) :: String.t()
-  defp zig_opcode_line(%{"name" => name, "value" => value}) do
-    "pub const OP_#{constant_name(name)}: u8 = #{hex(value)};\n"
-  end
-
-  @spec zig_gui_action_line(gui_action()) :: String.t()
-  defp zig_gui_action_line(%{"name" => name, "value" => value}) do
-    "pub const GUI_ACTION_#{constant_name(name)}: u8 = #{hex(value)};\n"
-  end
-
-  @spec zig_schema_test_file(schema()) :: String.t()
-  defp zig_schema_test_file(schema) do
-    opcodes = Map.fetch!(schema, "opcodes")
-    actions = Map.fetch!(schema, "gui_actions")
-
-    [
-      "//! Generated protocol schema assertions.\n",
-      "//!\n",
-      "//! Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n\n",
-      "const std = @import(\"std\");\n",
-      "const protocol = @import(\"../protocol.zig\");\n",
-      "const opcodes = @import(\"protocol_opcodes.zig\");\n\n",
-      "test \"generated opcode constants match schema\" {\n",
-      Enum.map(opcodes, &zig_opcode_expect_line/1),
-      Enum.map(actions, &zig_gui_action_expect_line/1),
-      "}\n\n",
-      "test \"protocol re-exports generated opcode constants\" {\n",
-      Enum.map(opcodes, &zig_opcode_reexport_expect_line/1),
-      Enum.map(actions, &zig_gui_action_reexport_expect_line/1),
-      "}\n\n",
-      "test \"protocol exposes generated opcode declarations\" {\n",
-      "    comptime {\n",
-      Enum.map(opcodes, &zig_opcode_has_decl_line/1),
-      Enum.map(actions, &zig_gui_action_has_decl_line/1),
-      "    }\n",
-      "}\n"
-    ]
-    |> IO.iodata_to_binary()
-  end
-
-  @spec zig_opcode_expect_line(opcode()) :: String.t()
-  defp zig_opcode_expect_line(%{"name" => name, "value" => value}) do
-    constant = constant_name(name)
-    "    try std.testing.expectEqual(@as(u8, #{hex(value)}), opcodes.OP_#{constant});\n"
-  end
-
-  @spec zig_gui_action_expect_line(gui_action()) :: String.t()
-  defp zig_gui_action_expect_line(%{"name" => name, "value" => value}) do
-    constant = constant_name(name)
-    "    try std.testing.expectEqual(@as(u8, #{hex(value)}), opcodes.GUI_ACTION_#{constant});\n"
-  end
-
-  @spec zig_opcode_reexport_expect_line(opcode()) :: String.t()
-  defp zig_opcode_reexport_expect_line(%{"name" => name}) do
-    constant = constant_name(name)
-    "    try std.testing.expectEqual(opcodes.OP_#{constant}, protocol.OP_#{constant});\n"
-  end
-
-  @spec zig_gui_action_reexport_expect_line(gui_action()) :: String.t()
-  defp zig_gui_action_reexport_expect_line(%{"name" => name}) do
-    constant = constant_name(name)
-
-    "    try std.testing.expectEqual(opcodes.GUI_ACTION_#{constant}, protocol.GUI_ACTION_#{constant});\n"
-  end
-
-  @spec zig_opcode_has_decl_line(opcode()) :: String.t()
-  defp zig_opcode_has_decl_line(%{"name" => name}) do
-    constant = "OP_#{constant_name(name)}"
-    "        if (!@hasDecl(protocol, \"#{constant}\")) @compileError(\"missing #{constant}\");\n"
-  end
-
-  @spec zig_gui_action_has_decl_line(gui_action()) :: String.t()
-  defp zig_gui_action_has_decl_line(%{"name" => name}) do
-    constant = "GUI_ACTION_#{constant_name(name)}"
-    "        if (!@hasDecl(protocol, \"#{constant}\")) @compileError(\"missing #{constant}\");\n"
   end
 
   @spec validate_opcode_categories!(schema()) :: :ok
@@ -961,99 +760,8 @@ defmodule Minga.Mix.ProtocolGenerator do
     |> Enum.sort()
   end
 
-  @spec swift_zig_const_name(opcode()) :: String.t()
-  defp swift_zig_const_name(%{"name" => name}), do: "OP_#{constant_name(name)}"
-
-  # ── Zig: protocol_command_size.zig ────────────────────────────────────────
-
-  @spec zig_command_size_file(schema()) :: String.t()
-  defp zig_command_size_file(schema) do
-    ops = framing_opcodes(schema)
-    cn = &swift_zig_const_name/1
-
-    fixed_arms =
-      Enum.map(fixed_sizes(ops), fn n ->
-        names = ops |> opcodes_of_kind({:fixed, n}) |> Enum.map_join(", ", &"opcodes.#{cn.(&1)}")
-        "        #{names} => fixed(payload, #{n}),\n"
-      end)
-
-    zig_arm = fn kind, call ->
-      names = ops |> opcodes_of_kind(kind) |> Enum.map_join(", ", &"opcodes.#{cn.(&1)}")
-      "        #{names} => #{call},\n"
-    end
-
-    "//! Generated protocol command sizing.\n" <>
-      "//!\n" <>
-      "//! Generated from `docs/protocol_schema.toml` by `mix protocol.gen`. Do not edit by hand.\n\n" <>
-      "const opcodes = @import(\"protocol_opcodes.zig\");\n\n" <>
-      "pub const Status = enum { sized, custom, incomplete, unknown };\n\n" <>
-      "pub const Result = struct { status: Status, size: usize = 0 };\n\n" <>
-      "/// Returns the on-wire byte length of the first command in `payload`,\n" <>
-      "/// derived from each opcode's schema framing.\n" <>
-      "pub fn commandSize(payload: []const u8) Result {\n" <>
-      "    if (payload.len == 0) return .{ .status = .incomplete };\n" <>
-      "    return switch (payload[0]) {\n" <>
-      IO.iodata_to_binary(fixed_arms) <>
-      zig_arm.(:len16, "len16(payload)") <>
-      zig_arm.(:len32, "len32(payload)") <>
-      zig_arm.(:sectioned, "sectioned(payload)") <>
-      zig_arm.(:sectioned32, "sectioned32(payload)") <>
-      zig_arm.(:custom, ".{ .status = .custom }") <>
-      "        // Forward-compatibility: opcodes >= 0x90 carry a u16 length prefix.\n" <>
-      "        else => if (payload[0] >= 0x90) len16(payload) else .{ .status = .unknown },\n" <>
-      "    };\n}\n\n" <>
-      zig_command_size_helpers()
-  end
-
-  @spec zig_command_size_helpers() :: String.t()
-  defp zig_command_size_helpers do
-    """
-    fn fixed(payload: []const u8, size: usize) Result {
-        if (payload.len < size) return .{ .status = .incomplete };
-        return .{ .status = .sized, .size = size };
-    }
-
-    fn len16(payload: []const u8) Result {
-        if (payload.len < 3) return .{ .status = .incomplete };
-        const size: usize = 3 + (@as(usize, payload[1]) << 8 | @as(usize, payload[2]));
-        if (payload.len < size) return .{ .status = .incomplete };
-        return .{ .status = .sized, .size = size };
-    }
-
-    fn len32(payload: []const u8) Result {
-        if (payload.len < 5) return .{ .status = .incomplete };
-        const size: usize = 5 + (@as(usize, payload[1]) << 24 | @as(usize, payload[2]) << 16 | @as(usize, payload[3]) << 8 | @as(usize, payload[4]));
-        if (payload.len < size) return .{ .status = .incomplete };
-        return .{ .status = .sized, .size = size };
-    }
-
-    fn sectioned32(payload: []const u8) Result {
-        if (payload.len < 2) return .{ .status = .incomplete };
-        var offset: usize = 2;
-        const count: usize = payload[1];
-        var i: usize = 0;
-        while (i < count) : (i += 1) {
-            if (payload.len < offset + 5) return .{ .status = .incomplete };
-            offset += 5 + (@as(usize, payload[offset + 1]) << 24 | @as(usize, payload[offset + 2]) << 16 | @as(usize, payload[offset + 3]) << 8 | @as(usize, payload[offset + 4]));
-            if (payload.len < offset) return .{ .status = .incomplete };
-        }
-        return .{ .status = .sized, .size = offset };
-    }
-
-    fn sectioned(payload: []const u8) Result {
-        if (payload.len < 2) return .{ .status = .incomplete };
-        var offset: usize = 2;
-        const count: usize = payload[1];
-        var i: usize = 0;
-        while (i < count) : (i += 1) {
-            if (payload.len < offset + 3) return .{ .status = .incomplete };
-            offset += 3 + (@as(usize, payload[offset + 1]) << 8 | @as(usize, payload[offset + 2]));
-            if (payload.len < offset) return .{ .status = .incomplete };
-        }
-        return .{ .status = .sized, .size = offset };
-    }
-    """
-  end
+  @spec swift_const_name(opcode()) :: String.t()
+  defp swift_const_name(%{"name" => name}), do: "OP_#{constant_name(name)}"
 
   # ── Swift: ProtocolCommandSize.generated.swift ────────────────────────────
 
@@ -1061,7 +769,7 @@ defmodule Minga.Mix.ProtocolGenerator do
   defp swift_command_size_file(schema) do
     ops = framing_opcodes(schema)
     swift_custom_ops = opcodes_of_kind(ops, :custom) ++ parser_command_opcodes(schema)
-    cn = &swift_zig_const_name/1
+    cn = &swift_const_name/1
 
     fixed_cases =
       Enum.map(fixed_sizes(ops), fn n ->

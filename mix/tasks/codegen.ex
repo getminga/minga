@@ -8,7 +8,7 @@ defmodule Mix.Tasks.Codegen do
   alias Minga.Mix.LanguageAliasGenerator
   alias Minga.Mix.ProtocolGenerator
 
-  @checked_output_dirs ~w(generated/elixir zig/src/generated)
+  @checked_output_dirs ~w(generated/elixir)
 
   @impl Mix.Task
   @spec run([String.t()]) :: :ok

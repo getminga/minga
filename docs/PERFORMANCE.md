@@ -134,8 +134,7 @@ mix test test/conformance/production_render_corpus_test.exs \
   test/perf/production_gate_test.exs
 mix test
 scripts/test_macos_unit
-(cd go/tui && go test ./...)
-mix zig.lint
+(cd rust && cargo test --locked --workspace)
 scripts/check_render_performance
 make lint
 ```

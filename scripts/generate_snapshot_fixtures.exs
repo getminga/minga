@@ -34,7 +34,7 @@ defmodule FixtureWriter do
 
   @spec write_fixture(String.t(), [binary()]) :: :ok
   def write_fixture(name, commands) do
-    dir = Path.join([File.cwd!(), "zig", "tests", "fixtures"])
+    dir = Path.join([File.cwd!(), "test", "fixtures"])
     File.mkdir_p!(dir)
     path = Path.join(dir, "#{name}.bin")
 

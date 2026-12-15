@@ -14,7 +14,7 @@ Each frontend has its own AGENTS.md with architecture, coding standards, and con
 
 - **macOS (Swift/Metal):** `macos/AGENTS.md` — CoreText rendering pipeline, State+View pattern, Metal shader conventions, protocol sync rules
 - **Linux (Rust/GTK4):** `rust/AGENTS.md` — the standing rules, spec rule and pre-PR checks for the Rust GTK frontend
-- **Parser (Zig + tree-sitter):** `zig/AGENTS.md` — the `minga-parser` Port, tree-sitter grammar registration, queries, highlighter
+- **Parser (Rust + tree-sitter):** `rust/AGENTS.md`, `rust/minga-parser`, and `rust/minga-treesitter-sys`: the `minga-parser` Port, tree-sitter grammar registration, queries, and highlighter
 
 ## Agent skills
 
@@ -30,8 +30,7 @@ Minga-specific agent skills live in `.agents/skills/`, one folder per skill with
 
 - **Elixir 1.20 / OTP 29**: editor core (buffers, modes, commands, orchestration)
 - **Swift 6 / Metal 3.1** — macOS native GUI frontend (primary)
-- **Rust:** Linux native GUI frontend (`rust/minga-gtk`) and MCP stdio bridge (`rust/minga-mcp`)
-- **Zig 0.17**: tree-sitter parser infrastructure (`minga-parser`)
+- **Rust:** Linux native GUI frontend (`rust/minga-gtk`), tree-sitter parser (`rust/minga-parser`, `rust/minga-treesitter-sys`, `rust/minga-parser-core`), POSIX process helpers (`rust/minga-helpers`), and MCP stdio bridge (`rust/minga-mcp`)
 - **ExUnit** + **StreamData** — testing
 - Pinned versions in `.tool-versions`
 
@@ -117,15 +116,6 @@ Verify all required hosted checks on the current PR head before merging. Read th
 
 Read the [testing guide](docs/agents/testing.md) before adding or restructuring tests. Test the public promise at the cheapest layer that proves it. Start with `mix test.debug path/to/test.exs` for a focused test and use `mix test.quick` when the change affects a broader area.
 
-### Zig
-
-See `zig/AGENTS.md` for the full Zig developer guide. Quick reference:
-
-- `zig fmt` for all formatting, `mix zig.lint` must pass
-- Doc comments (`///`) on all public functions
-- Explicit error handling, no `catch unreachable` outside tests
-- `std.log` for debug output, never write to stdout (that's the Port channel)
-
 ### Logging, telemetry, and benchmarks
 
 Use subsystem-aware `Minga.Log`, not direct `Logger` calls. Use `Minga.API.message/1` for user-visible lifecycle events that must always appear in `*Messages*`. Instrument timing with `Minga.Telemetry.span/3`, never ad-hoc `System.monotonic_time` timing. Commit benchmark scripts under `bench/`, never their run output. Read `docs/agents/logging-telemetry.md` before you add logging, a log subsystem, a telemetry span, or a benchmark.
@@ -138,12 +128,12 @@ type(scope): short description
 Longer body if needed.
 ```
 
-Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore` Scopes: `buffer`, `editing`, `ui`, `port`, `editor`, `mode`, `keymap`, `config`, `lsp`, `command`, `git`, `agent`, `input`, `language`, `session`, `project`, `zig`, `macos`, `gtk`, `cli`
+Types: `feat`, `fix`, `refactor`, `test`, `docs`, `chore` Scopes: `buffer`, `editing`, `ui`, `port`, `editor`, `mode`, `keymap`, `config`, `lsp`, `command`, `git`, `agent`, `input`, `language`, `session`, `project`, `rust`, `macos`, `gtk`, `cli`
 
 Examples:
 - `feat(buffer): implement gap buffer with cursor movement`
 - `feat(macos): add native hover tooltips for LSP content`
-- `feat(zig): add parser highlight query validation`
+- `feat(rust): add parser highlight query validation`
 - `test(buffer): add property-based tests for insert/delete`
 
 ## Port Protocol

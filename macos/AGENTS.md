@@ -231,7 +231,7 @@ Opcode constants are generated from `docs/protocol_schema.toml`.
 - Regenerate with `mix protocol.gen`
 - Generated Swift opcodes are written to `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolOpcodes.generated.swift`
 - `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConstants.swift` keeps the non-opcode constants
-- `lib/minga_editor/frontend/protocol.ex` and `zig/src/protocol.zig` re-export the generated opcode values
+- `lib/minga_editor/frontend/protocol.ex` re-exports the generated opcode values
 - Generated opcode files are ignored build artifacts, not committed source
 
 When adding or changing opcodes, edit the schema and regenerate instead of hand-editing the generated files.

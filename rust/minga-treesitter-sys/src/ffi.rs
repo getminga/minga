@@ -1,4 +1,4 @@
-//! Raw C FFI declarations matching `zig/vendor/tree-sitter/include/tree_sitter/api.h`.
+//! Raw C FFI declarations matching `vendor/tree-sitter/include/tree_sitter/api.h`.
 
 use std::ffi::{c_char, c_int, c_void};
 

@@ -152,37 +152,33 @@ jobs:
         if: inputs.lane == 'highlight'
         id: highlight-inputs
         run: |
-          zig_tree=$(git rev-parse HEAD:zig)
-          # zig/src/queries links to priv/queries, whose contents are embedded in the executables.
           queries_tree=$(git rev-parse HEAD:priv/queries)
-          printf 'zig-tree=%s\nqueries-tree=%s\n' "$zig_tree" "$queries_tree" >> "$GITHUB_OUTPUT"
+          printf 'queries-tree=%s\n' "$queries_tree" >> "$GITHUB_OUTPUT"
 
-      - name: Restore ReleaseSafe parser and highlight benchmark
+      - name: Restore Release parser and highlight benchmark
         if: inputs.lane == 'highlight'
         id: highlight-binaries
         uses: actions/cache/restore@v6
         with: &highlight-binary-cache
           path: |
-            _build/highlight_bench/ReleaseSafe/bin/minga-parser
-            _build/highlight_bench/ReleaseSafe/bin/highlight-bench
-          key: elixir-highlight-binaries-v1-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ steps.highlight-inputs.outputs.zig-tree }}-${{ steps.highlight-inputs.outputs.queries-tree }}-${{ hashFiles('.tool-versions', '.github/workflows/elixir-suite.yml') }}
+            _build/highlight_bench/release/bin/minga-parser
+            _build/highlight_bench/release/bin/highlight-bench
+          key: elixir-highlight-binaries-v2-${{ steps.linux-deps-platform.outputs.image }}-${{ runner.arch }}-${{ steps.highlight-inputs.outputs.queries-tree }}-${{ hashFiles('rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/minga-parser/**', 'rust/minga-parser-core/**', 'rust/minga-treesitter-sys/**', 'config/language_aliases.json', '.github/workflows/elixir-suite.yml') }}
 
-      - uses: mlugg/setup-zig@v2
+      - name: Install the pinned Rust toolchain
         if: inputs.lane == 'highlight' && steps.highlight-binaries.outputs.cache-hit != 'true'
-        with:
-          version: 0.17.1
-          cache-key: elixir-highlight
+        working-directory: rust
+        run: rustup toolchain install
 
-      - name: Build ReleaseSafe parser and highlight benchmark
+      - name: Build Release parser and highlight benchmark
         if: inputs.lane == 'highlight' && steps.highlight-binaries.outputs.cache-hit != 'true'
-        working-directory: zig
-        env:
-          ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
+        working-directory: rust
         run: |
-          zig build parser-install highlight-bench-install -Doptimize=ReleaseSafe -Dcpu=baseline \
-            --prefix "$GITHUB_WORKSPACE/_build/highlight_bench/ReleaseSafe" --summary all
+          cargo build --locked --release -p minga-parser --features work-counters
+          mkdir -p "$GITHUB_WORKSPACE/_build/highlight_bench/release/bin"
+          cp target/release/minga-parser target/release/highlight-bench "$GITHUB_WORKSPACE/_build/highlight_bench/release/bin/"
 
-      - name: Save ReleaseSafe parser and highlight benchmark
+      - name: Save Release parser and highlight benchmark
         if: inputs.lane == 'highlight' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && steps.highlight-binaries.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with: *highlight-binary-cache
@@ -193,8 +189,8 @@ jobs:
         shell: bash
         run: |
           mix run --no-compile bench/highlight_pipeline.exs --profile ci \
-            --parser _build/highlight_bench/ReleaseSafe/bin/minga-parser \
-            --bench-binary _build/highlight_bench/ReleaseSafe/bin/highlight-bench \
+            --parser _build/highlight_bench/release/bin/minga-parser \
+            --bench-binary _build/highlight_bench/release/bin/highlight-bench \
             --output highlight_pipeline.json | tee highlight_pipeline_metrics.txt
 
       - name: Check highlight pipeline counts

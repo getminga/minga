@@ -48,7 +48,7 @@ defmodule MingaEditor.FullEditorFixtureTest do
   end
 
   defp fixture_path do
-    Path.expand("../../zig/tests/fixtures/full_editor.bin", __DIR__)
+    Path.expand("../fixtures/full_editor.bin", __DIR__)
   end
 
   defp split_packets(<<>>), do: []
