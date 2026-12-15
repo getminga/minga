@@ -131,6 +131,20 @@ meta def loopShape (xs : Array Expr) : MetaM LoopShape := do
 meta def vecBound (v i : Expr) : MetaM Expr := do
   mkAppM ``LE.le #[← mkAppM ``Aeneas.Std.alloc.vec.Vec.length #[v], ← mkAppM ``Aeneas.Std.UScalar.val #[i]]
 
+/-- `i.val ≤ count.val → v.length + (count.val - i.val) ≤ Usize.max`: an append-into loop that checked `count ≤ Usize.max - v.length` upfront stays inside the vector's capacity. -/
+meta def capBound (v count i : Expr) : MetaM Expr := do
+  let iv ← mkAppM ``Aeneas.Std.UScalar.val #[i]
+  let cv ← mkAppM ``Aeneas.Std.UScalar.val #[count]
+  let vl ← mkAppM ``Aeneas.Std.alloc.vec.Vec.length #[v]
+  let rem ← mkAppM ``HSub.hSub #[cv, iv]
+  let sum ← mkAppM ``HAdd.hAdd #[vl, rem]
+  mkArrow (← mkAppM ``LE.le #[iv, cv]) (← mkAppM ``LE.le #[sum, mkConst ``Aeneas.Std.Usize.max])
+
+/-- Whether `fn` is an append-into array reader or its loop, whose `Vec` starts non-empty and is guarded by `Usize.max - items.len()`. -/
+meta def isIntoArrayFn (fn : Name) : Bool :=
+  (`minga_wire.generated.decode).isPrefixOf fn &&
+    (fn.getString!.endsWith "_into" || fn.getString!.endsWith "_into_loop")
+
 /-- How many bytes each byte reader in `codec.rs` takes at the least when it returns `Ok`. -/
 meta def readerWidths : List (Name × Nat) :=
   [(`minga_wire.codec.Cursor.read_u8, 1), (`minga_wire.codec.Cursor.read_u16, 2), (`minga_wire.codec.Cursor.read_u24, 3),
@@ -193,8 +207,8 @@ where
     | none, b => b
 
 /-- The postcondition every translated function is proved against. A function that takes one cursor and returns `(Result _ _, Cursor)` or `(Result _ _, Cursor, …)` promises, on every path, that the cursor is over the same bytes and is not past their end unless it started there (`withinParts`); and, when it returns `Ok`, that the cursor is at least `least` bytes on (`OkForward`) and that each vector it hands back is no longer than the cursor is far in. Without `forward` it does not promise how far on the cursor is: a section decoder that skips an unknown section by putting the cursor at the end of its bytes moves it back when it was given a cursor past that end. Any other function promises only that it returns. -/
-meta def forwardPost (cursor? : Option Expr) (resTy : Expr) (least : Nat := 0) (forward : Bool := true) :
-    MetaM Expr := do
+meta def forwardPost (cursor? : Option Expr) (resTy : Expr) (least : Nat := 0) (forward : Bool := true)
+    (accPost : Bool := true) : MetaM Expr := do
   let trivial := mkLambda `r .default resTy (mkConst ``True)
   let some cursor := cursor? | return trivial
   unless resTy.isAppOfArity ``Prod 2 do return trivial
@@ -214,11 +228,12 @@ meta def forwardPost (cursor? : Option Expr) (resTy : Expr) (least : Nat := 0) (
       let restTys := (prodTypes b.appArg!).toArray
       let mut parts ← withinParts cursor c'
       if forward then parts := parts.push (← mkAppM ``OkForward #[r, start, ← posOf c'])
-      for h : k in [0:restTys.size] do
-        if ← isVec restTys[k] then
-          let v ← tupleProj x k restTys.size
-          parts := parts.push (← mkAppM ``OkForward
-            #[r, ← mkAppM ``Aeneas.Std.alloc.vec.Vec.length #[v], ← posOf c'])
+      if accPost then
+        for h : k in [0:restTys.size] do
+          if ← isVec restTys[k] then
+            let v ← tupleProj x k restTys.size
+            parts := parts.push (← mkAppM ``OkForward
+              #[r, ← mkAppM ``Aeneas.Std.alloc.vec.Vec.length #[v], ← posOf c'])
       let inner ← mkAppM ``Aeneas.Std.WP.uncurry' #[← mkLambdaFVars #[c', x] (mkConj parts)]
       mkAppM ``Aeneas.Std.WP.uncurry' #[← mkLambdaFVars #[r] inner]
   else return trivial
@@ -239,8 +254,9 @@ meta def totalStatement (declName : Name) (least? : Option Nat := none) (forward
     let least ← match least? with
       | some n => pure n
       | none => pure ((← minAdvance declName).getD 0)
-    let post ← forwardPost cursor? body.appArg! least forward
-    let accs ← if cursor?.isSome then accumulatorTypes body.appArg! else pure #[]
+    let isInto := isIntoArrayFn declName
+    let post ← forwardPost cursor? body.appArg! least forward (!isInto)
+    let accs ← if cursor?.isSome && !isInto then accumulatorTypes body.appArg! else pure #[]
     let mut stmt ← mkAppM ``Aeneas.Std.WP.spec #[call, post]
     let index? ← match state? with
       | some state => pure ((← loopShape (state.map (xs[·]!))).index.map (xs[state[·]!]!))
@@ -248,9 +264,17 @@ meta def totalStatement (declName : Name) (least? : Option Nat := none) (forward
     let grown : Array Expr := match state? with
       | some state => state.map (xs[·]!)
       | none => #[]
+    let count? ← if isInto && state?.isSome then
+        xs.findM? fun x => do
+          return !grown.contains x && (← isScalar (← inferType x))
+      else pure none
     for x in xs.reverse do
       unless ← isVec (← inferType x) do continue
-      if ← isAccumulator accs x then
+      if isInto then
+        if declName.getString!.endsWith "_into_loop" then
+          if let some count := count? then
+            if let some i := index? then stmt ← mkArrow (← capBound x count i) stmt
+      else if ← isAccumulator accs x then
         if let some c := cursor? then stmt ← mkArrow (← accBound x c) stmt
       else if grown.contains x then
         if let some i := index? then stmt ← mkArrow (← vecBound x i) stmt
@@ -310,9 +334,11 @@ macro "total_leaf" : tactic =>
 /-- Closes one fact about positions, lengths and counters. -/
 macro "total_atom" : tactic =>
   `(tactic| first
+    | assumption
     | trivial
     | scalar_tac
     | omega
+    | (intro _; total_leaf)
     | (refine OkForward.mono ?_ ‹OkForward _ _ _›; scalar_tac)
     | (unfold OkForward; split <;> total_leaf)
     | (simp only [OkForward] at *; split <;> total_leaf))
@@ -449,8 +475,17 @@ elab "loop_total" : tactic => Tactic.withMainContext do
       | none, some c => pure (mkConst ``Aeneas.Std.Usize.max, ← posOf (← tupleProj p c n))
       | none, none => throwError "loop_total: the loop has neither a counter nor a cursor"
     mkLambdaFVars #[p] (← mkAppM ``HSub.hSub #[limit, at_])
+  let fnBody := program.appFn!.appArg!
+  let isIntoBody := fnBody.getUsedConstants.any fun fn =>
+    (`minga_wire.generated.decode).isPrefixOf fn && fn.getPrefix.getString!.endsWith "_into_loop"
+  let intoCount? ← if isIntoBody then do
+      let fvars := (Lean.collectFVars {} fnBody).fvarIds
+      fvars.findSomeM? fun fv => do
+        let decl ← fv.getDecl
+        if ← isScalar decl.type then return some (mkFVar fv) else return none
+    else pure none
   let programTy ← whnfR (← inferType program)
-  let accs ← accumulatorTypes programTy.appArg!
+  let accs ← if intoCount?.isSome then pure #[] else accumulatorTypes programTy.appArg!
   let inv ← withLocalDeclD `p stateTy fun p => do
     let mut parts : Array Expr := #[]
     if let some c := shape.cursor then
@@ -458,7 +493,10 @@ elab "loop_total" : tactic => Tactic.withMainContext do
       parts := parts.push (← mkAppM ``LE.le #[← posOf comps[c]!, ← posOf now])
       parts := parts ++ (← withinParts comps[c]! now)
     for v in shape.vecs do
-      if ← isAccumulator accs comps[v]! then
+      if let some count := intoCount? then
+        if let some i := shape.index then
+          parts := parts.push (← capBound (← tupleProj p v n) count (← tupleProj p i n))
+      else if ← isAccumulator accs comps[v]! then
         if let some c := shape.cursor then
           parts := parts.push (← accBound (← tupleProj p v n) (← tupleProj p c n))
       else if let some i := shape.index then

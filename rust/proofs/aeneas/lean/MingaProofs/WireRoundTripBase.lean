@@ -1021,6 +1021,78 @@ theorem readArray.produced {T : Type} {ty : UScalarTy}
           intro v hv
           cases hv
           exact hinv
+def readArrayIntoBody {T : Type}
+    (dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor))
+    (count : Usize) (cursor : codec.Cursor) (items : alloc.vec.Vec T) (index : Usize) :
+    Result (ControlFlow (codec.Cursor × alloc.vec.Vec T × Usize)
+      (core.result.Result Unit codec.ErrorKind × codec.Cursor × alloc.vec.Vec T)) := do
+  if index < count then
+    let (r, cursor1) ← dec cursor
+    match r with
+    | .Ok v =>
+      let items1 ← alloc.vec.Vec.push items v
+      let index1 ← index + 1#usize
+      ok (ControlFlow.cont (cursor1, items1, index1))
+    | .Err e => ok (ControlFlow.done (.Err e, cursor1, items))
+  else ok (ControlFlow.done (.Ok (), cursor, items))
+
+def readArrayIntoLoop {T : Type}
+    (dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor))
+    (cursor : codec.Cursor) (items : alloc.vec.Vec T) (count index : Usize) :
+    Result (core.result.Result Unit codec.ErrorKind × codec.Cursor × alloc.vec.Vec T) :=
+  loop (fun x => readArrayIntoBody dec count x.1 x.2.1 x.2.2)
+    (cursor, items, index)
+
+/-- Every element of a vector extended by `readArrayIntoLoop` satisfies `Produced dec` when the initial vector did. -/
+theorem readArrayIntoLoop.produced {T : Type}
+    {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)}
+    {c : codec.Cursor} {items : alloc.vec.Vec T} {count index : Usize}
+    (hinv : ∀ e ∈ items.val, Produced dec e)
+    {r : core.result.Result Unit codec.ErrorKind} {c' : codec.Cursor} {items' : alloc.vec.Vec T}
+    (h : readArrayIntoLoop dec c items count index = ok (r, c', items')) :
+    ∀ e ∈ items'.val, Produced dec e := by
+  unfold readArrayIntoLoop at h
+  have key := Returns.loop (fun (p : codec.Cursor × alloc.vec.Vec T × Usize) => count.val - p.2.2.val)
+    (fun p => ∀ e ∈ p.2.1.val, Produced dec e)
+    (fun (y : core.result.Result Unit codec.ErrorKind × codec.Cursor × alloc.vec.Vec T) =>
+      ∀ e ∈ y.2.2.val, Produced dec e)
+    (fun x => readArrayIntoBody dec count x.1 x.2.1 x.2.2) ?_ (c, items, index) hinv _ h
+  · exact key
+  · rintro ⟨c, items, i⟩ hinv r' hr
+    simp only at hr hinv
+    unfold readArrayIntoBody at hr
+    split at hr
+    · rename_i hlt
+      obtain ⟨⟨r1, c2⟩, hd, hr⟩ := bind_ok_inv hr
+      simp only [uncurry_apply_pair] at hr
+      cases r1 with
+      | Ok x =>
+        simp only at hr
+        obtain ⟨items1, hp, hr⟩ := bind_ok_inv hr
+        obtain ⟨i1, hi, hr⟩ := bind_ok_inv hr
+        rw [Result.ok.injEq] at hr
+        subst hr
+        have hi' := UScalar.add_equiv i 1#usize
+        rw [hi] at hi'
+        simp at hi'
+        simp only
+        refine ⟨?_, by scalar_tac⟩
+        intro e he
+        rw [alloc.vec.Vec.push_ok' hp] at he
+        rcases List.mem_append.mp he with he | he
+        · exact hinv e he
+        · simp at he
+          subst he
+          exact ⟨c, c2, hd⟩
+      | Err e =>
+        simp only at hr
+        rw [Result.ok.injEq] at hr
+        subst hr
+        exact hinv
+    · rw [Result.ok.injEq] at hr
+      subst hr
+      exact hinv
+
 theorem ReadsAll.min_len {T : Type} {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)}
     {K : Nat} (hmin : ∀ v bs, Reads dec v bs → K ≤ bs.length) {l : List T} {parts : List (List U8)}
     (h : List.Forall₂ (Reads dec) l parts) : K * l.length ≤ parts.flatten.length := by
@@ -1207,6 +1279,78 @@ macro_rules
       case hwc =>
         first | exact codec.write_count_u8.wrote | exact codec.write_count_u16.wrote | exact codec.write_count_u32.wrote))
 
+theorem readArray.produced_of {T : Type} {ty : UScalarTy}
+    {rc : codec.Cursor → Result (core.result.Result (UScalar ty) codec.ErrorKind × codec.Cursor)}
+    {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)}
+    {rd : codec.Cursor → Result (core.result.Result (alloc.vec.Vec T) codec.ErrorKind × codec.Cursor)}
+    {lp : codec.Cursor → Usize → alloc.vec.Vec T → Usize →
+      Result (core.result.Result (alloc.vec.Vec T) codec.ErrorKind × codec.Cursor)}
+    {K : Usize} (hlp : lp = readArrayLoop dec) (hrd : rd = readArray rc lp K)
+    {v : alloc.vec.Vec T} (h : Produced rd v) : ∀ e ∈ v.val, Produced dec e := by
+  subst hlp hrd
+  exact readArray.produced h
+
+theorem writeArray.wrote_elems_of {T : Type} {ty : UScalarTy}
+    {wc : alloc.vec.Vec U8 → Usize → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8)}
+    {rc : codec.Cursor → Result (core.result.Result (UScalar ty) codec.ErrorKind × codec.Cursor)}
+    {enc : T → alloc.vec.Vec U8 → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8)}
+    {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)} {K : Usize} {L : Nat}
+    {wr : alloc.vec.Vec U8 → Slice T → Result (core.result.Result Unit codec.TooLarge × alloc.vec.Vec U8)}
+    {rd : codec.Cursor → Result (core.result.Result (alloc.vec.Vec T) codec.ErrorKind × codec.Cursor)}
+    {lp : codec.Cursor → Usize → alloc.vec.Vec T → Usize →
+      Result (core.result.Result (alloc.vec.Vec T) codec.ErrorKind × codec.Cursor)}
+    (hlp : lp = readArrayLoop dec) (hrd : rd = readArray rc lp K) (hwr : wr = writeArray wc enc)
+    (hK : 0 < K.val) (hKL : K.val ≤ L)
+    (htotal : ∀ c : codec.Cursor, dec c ⦃ r after => after.bytes = c.bytes ∧
+      after.pos.val ≤ max c.pos.val c.bytes.length ∧ MingaProofs.OkForward r (c.pos.val + L) after.pos.val ⦄)
+    (hcast : ∀ n : UScalar ty, (UScalar.cast .Usize n).val = n.val)
+    (hwc : ∀ out len, Returns (wc out len) (fun p => p.1 = .Ok () →
+      ∃ n : UScalar ty, n.val = len.val ∧ Wrote out p.2 (Reads rc n)))
+    {Q : T → Prop}
+    (henc : ∀ v, Q v → ∀ out, Returns (enc v out) (fun p => p.1 = .Ok () → Wrote out p.2 (Reads dec v)))
+    (out : alloc.vec.Vec U8) (v : alloc.vec.Vec T) (hQ : ∀ e ∈ v.val, Produced dec e → Q e)
+    (hp : ∀ e ∈ v.val, Produced dec e) :
+    Returns (wr out (alloc.vec.Vec.deref v)) (fun p => p.1 = .Ok () → Wrote out p.2 (Reads rd v)) := by
+  subst hlp hrd hwr
+  exact writeArray.wrote hK (Reads.min_len K hKL htotal) hcast hwc henc out v (fun e he => hQ e he (hp e he))
+
+open Lean in
+/-- Proves a translated array writer and reader are the general ones, then applies `writeArray.wrote_elems_of`. -/
+syntax "array_round_trip_elems " ident ident ident ident ident ident ident ident ident ident : tactic
+open Lean in
+macro_rules
+  | `(tactic| array_round_trip_elems $wr $wrLoop $wrBody $rd $rdLoop $rdBody $enc $dec $rc $wc) =>
+    `(tactic| (
+      apply writeArray.wrote_elems_of (htotal := $(mkIdent (dec.getId ++ `total))) (rc := $rc) (wc := $wc) (lp := $rdLoop)
+        (enc := $enc) (dec := $dec)
+      case hlp =>
+        funext c count items index
+        unfold $rdLoop readArrayLoop
+        congr 1
+        funext ⟨a, b, i⟩
+        show $rdBody count a b i = readArrayBody _ count a b i
+        unfold $rdBody readArrayBody
+        split
+        · congr 1
+          funext ⟨r, c1⟩
+          cases r <;> rfl
+        · rfl
+      case hrd =>
+        funext c
+        unfold $rd readArray
+        congr 1
+        funext ⟨r, c1⟩
+        cases r <;> rfl
+      case hwr =>
+        funext out items
+        unfold $wr $wrLoop $wrBody writeArray writeArrayBody
+        rfl
+      case hK => decide
+      case hKL => decide
+      case hcast => first | exact cast_u8_usize | exact cast_u16_usize | exact cast_u32_usize
+      case hwc =>
+        first | exact codec.write_count_u8.wrote | exact codec.write_count_u16.wrote | exact codec.write_count_u32.wrote))
+
 /-! ## The one array of plain integers
 
 `write_array_u8_u16` writes `u16`s with `write_u16`, which cannot fail, so its loop is not the general one. Its reader is. -/
@@ -1351,6 +1495,7 @@ meta def proveRoundTrips (filter? : Option (Name → Bool)) (shard? : Option (Na
     let thm := mkIdent (`_root_ ++ fn ++ `wrote)
     let f := mkIdent (`_root_ ++ fn)
     let mut cmds : Array Syntax := #[]
+    let mut elemsCmds : Array Syntax := #[]
     if last.startsWith "write_array_" && !last.endsWith "_loop" then
       let rd := `minga_wire.generated.decode ++ Name.mkSimple ("read" ++ (last.drop 5).toString)
       unless env.contains rd do continue
@@ -1397,6 +1542,53 @@ meta def proveRoundTrips (filter? : Option (Name → Bool)) (shard? : Option (Na
             case henc => exact fun v hv out => $encW v out hv
             case hQ => exact fun _ _ _ h => h
             case hp => exact Or.inr hp)]
+      let rdLoopId := mkIdent (`_root_ ++ rd.appendAfter "_loop")
+      let rdBodyId := mkIdent (`_root_ ++ rdBody)
+      let rdId := mkIdent (`_root_ ++ rd)
+      let decId := mkIdent (`_root_ ++ dec)
+      let rcId := mkIdent rc
+      let artElems ← `(tactic|
+          array_round_trip_elems $f $(mkIdent (`_root_ ++ fn.appendAfter "_loop")) $(mkIdent (`_root_ ++ wrBody))
+            $rdId $rdLoopId $rdBodyId
+            $(mkIdent (`_root_ ++ enc)) $decId $rcId $(mkIdent wc))
+      elemsCmds := #[
+        ← `(command|
+          set_option Elab.async false in
+          set_option maxRecDepth 8192 in
+          theorem $(mkIdent (`_root_ ++ fn ++ `wrote_elems)) (out : alloc.vec.Vec U8) (v : alloc.vec.Vec _)
+              (hp : ∀ e ∈ v.val, Produced $decId e) :
+              Returns ($f out (alloc.vec.Vec.deref v))
+                (fun p => p.1 = .Ok () → Wrote out p.2 (Reads $rdId v)) := by
+            $artElems:tactic
+            case Q => exact Produced $decId
+            case henc => exact fun v hv out => $encW v out hv
+            case hQ => exact fun _ _ h => h
+            case hp => exact hp),
+        ← `(command|
+          set_option Elab.async false in
+          set_option maxRecDepth 8192 in
+          theorem $(mkIdent (`_root_ ++ rd ++ `produced)) {v : alloc.vec.Vec _}
+              (h : Produced $rdId v) : ∀ e ∈ v.val, Produced $decId e := by
+            apply readArray.produced_of (rc := $rcId) (dec := $decId) (rd := $rdId) (lp := $rdLoopId)
+            case hlp =>
+              funext c count items index
+              unfold $rdLoopId readArrayLoop
+              congr 1
+              funext ⟨a, b, i⟩
+              show $rdBodyId count a b i = readArrayBody _ count a b i
+              unfold $rdBodyId readArrayBody
+              split
+              · congr 1
+                funext ⟨r, c1⟩
+                cases r <;> rfl
+              · rfl
+            case hrd =>
+              funext c
+              unfold $rdId readArray
+              congr 1
+              funext ⟨r, c1⟩
+              cases r <;> rfl
+            exact h)]
     else if last.startsWith "encode_" then
       let dec := `minga_wire.generated.decode ++ Name.mkSimple ("decode_" ++ (last.drop 7).toString)
       unless env.contains dec do continue
@@ -1469,6 +1661,8 @@ meta def proveRoundTrips (filter? : Option (Name → Bool)) (shard? : Option (Na
       unless extra.isEmpty do logError m!"{thm} depends on {extra}"
       if ((← getEnv).find? thm).any (·.type.getUsedConstants.contains ``minga_wire.Produced) then
         conditional := conditional.push fn
+        for elemsCmd in elemsCmds do
+          elabCommand elemsCmd
     else
       set saved
       failed := failed.push fn
