@@ -2217,6 +2217,8 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
+  @default_synchronous Application.compile_env(:minga, :storage_default_synchronous, :full)
+
   @spec synchronous_mode(keyword()) :: :full | :off
   defp synchronous_mode(opts) do
     case Keyword.fetch(opts, :synchronous) do
@@ -2229,7 +2231,8 @@ defmodule MingaAgent.SessionStore do
       _other ->
         case Keyword.get(opts, :artifact_runtime) do
           %MingaAgent.ArtifactStores.Runtime{synchronous: :off} -> :off
-          _other -> :full
+          %MingaAgent.ArtifactStores.Runtime{synchronous: :full} -> :full
+          _other -> @default_synchronous
         end
     end
   end

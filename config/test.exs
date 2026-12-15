@@ -105,3 +105,8 @@ config :minga, whichkey_timeout_ms: :infinity
 # Show message times in UTC so drawer rows, `*Messages*` stamps and Storyboard renders do not depend on the host's zone.
 # Production shows the host's local time, as `minga.log` does.
 config :minga, message_utc_offset: 0
+
+# Skip fsync in test SQLite/file writes by default so tests do not wait on disk barriers.
+# Production compiles with `:full` (`:normal` for EventLog); durability tests pass `synchronous: :full`.
+config :minga, storage_default_synchronous: :off
+config :minga, event_log_default_synchronous: :off

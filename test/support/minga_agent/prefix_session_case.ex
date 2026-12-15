@@ -12,6 +12,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
   alias MingaAgent.Test.ModelSelectionFixture
+  alias MingaAgent.Test.NullEventLogBackend
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec
   alias ReqLLM.StreamChunk
@@ -28,15 +29,57 @@ defmodule MingaAgent.Test.PrefixSessionCase do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
     assert [_ | _] = LLMDB.models()
-    :ok
+
+    # The fixture OAuth file and resolver catalog are read-only across tests in a module.
+    shared_dir = Minga.Test.TempDir.create!()
+    {:ok, shared_dir} = Minga.Project.Root.canonical_path(shared_dir)
+    credentials_dir = Path.join(shared_dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
+
+    oauth_payload =
+      OAuth.oauth_file_payload(%{
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        expires: System.system_time(:millisecond) + 3_600_000,
+        account_id: "fixture-account"
+      })
+
+    File.mkdir_p!(credentials_dir)
+    File.write!(oauth_path, JSON.encode!(oauth_payload))
+    File.chmod!(oauth_path, 0o600)
+
+    env =
+      Map.new(Credentials.known_providers(), fn provider ->
+        {Credentials.env_var_for(provider), nil}
+      end)
+
+    credential_opts = [
+      config_dir: credentials_dir,
+      env: env,
+      oauth_path: oauth_path
+    ]
+
+    resolver_opts = ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
+    other = ModelSelectionFixture.resolver_opts(model_id: "other-model")[:models]
+
+    resolver_opts =
+      resolver_opts
+      |> Keyword.delete(:credential_snapshot)
+      |> Keyword.update!(:models, &(&1 ++ other))
+
+    %{credential_opts: credential_opts, resolver_opts: resolver_opts}
   end
 
-  setup do
+  setup %{credential_opts: shared_credential_opts, resolver_opts: resolver_opts} = context do
     dir = Minga.Test.TempDir.create!()
 
     # The session retains the supplied project spelling, but reload canonicalizes plain folders.
     # Use the real fixture path even when TMPDIR is a symlink (as on macOS).
     {:ok, dir} = Minga.Project.Root.canonical_path(dir)
+
+    credential_opts =
+      maybe_private_credentials(dir, shared_credential_opts, context[:private_oauth])
+
     suffix = System.unique_integer([:positive])
     events = unique_name("Events", suffix)
     start_supervised!({Registry, name: events, keys: :duplicate})
@@ -53,7 +96,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       {EventLog,
        name: journal,
        db_dir: Path.join(dir, "events"),
-       backend_opts: [synchronous: :off],
+       backend: NullEventLogBackend,
        retention_sweep?: false,
        health_check: :none},
       id: {:journal, suffix}
@@ -70,39 +113,6 @@ defmodule MingaAgent.Test.PrefixSessionCase do
 
     start_supervised!({ArtifactSupervisor, artifact_opts}, id: {:artifacts, suffix})
     {:ok, runtime} = ArtifactSupervisor.runtime(artifact_opts)
-    oauth_path = Path.join(dir, "credentials/oauth.json")
-
-    oauth_payload =
-      OAuth.oauth_file_payload(%{
-        access: "fixture-access",
-        refresh: "fixture-refresh",
-        expires: System.system_time(:millisecond) + 3_600_000,
-        account_id: "fixture-account"
-      })
-
-    File.mkdir_p!(Path.dirname(oauth_path))
-    File.write!(oauth_path, JSON.encode!(oauth_payload))
-    File.chmod!(oauth_path, 0o600)
-
-    env =
-      Map.new(Credentials.known_providers(), fn provider ->
-        {Credentials.env_var_for(provider), nil}
-      end)
-
-    credential_opts = [
-      config_dir: Path.join(dir, "credentials"),
-      env: env,
-      oauth_path: oauth_path
-    ]
-
-    resolver_opts = ModelSelectionFixture.resolver_opts(model_id: "gpt-6.1-sol")
-    other = ModelSelectionFixture.resolver_opts(model_id: "other-model")[:models]
-
-    resolver_opts =
-      resolver_opts
-      |> Keyword.delete(:credential_snapshot)
-      |> Keyword.update!(:models, &(&1 ++ other))
-
     File.mkdir_p!(Path.join(dir, "project"))
 
     %{
@@ -121,6 +131,20 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       suffix: suffix
     }
   end
+
+  defp maybe_private_credentials(dir, shared_credential_opts, true) do
+    credentials_dir = Path.join(dir, "credentials")
+    oauth_path = Path.join(credentials_dir, "oauth.json")
+    File.mkdir_p!(credentials_dir)
+    File.cp!(Keyword.fetch!(shared_credential_opts, :oauth_path), oauth_path)
+    File.chmod!(oauth_path, 0o600)
+
+    shared_credential_opts
+    |> Keyword.put(:config_dir, credentials_dir)
+    |> Keyword.put(:oauth_path, oauth_path)
+  end
+
+  defp maybe_private_credentials(_dir, shared_credential_opts, _other), do: shared_credential_opts
 
   @spec install_write_tool(map(), binary(), (-> term()), String.t()) :: :ok
   def install_write_tool(

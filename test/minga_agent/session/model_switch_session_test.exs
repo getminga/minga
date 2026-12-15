@@ -510,6 +510,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     assert Session.model_selection(session).policy.reasoning.effort == "high"
   end
 
+  @tag :private_oauth
   test "a model without usable credentials is refused and the current model stays", context do
     session = start_session(context, tool_call?: false)
     before = Session.model_selection(session)

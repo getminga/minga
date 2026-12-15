@@ -459,8 +459,9 @@ defmodule Minga.Extension.HexIsolatedInstall do
   defp within?(path, install_dir),
     do: String.starts_with?(Path.expand(to_string(path)), install_dir <> "/")
 
+  @doc "Redacts userinfo credentials from URLs in installer output."
   @spec redact_url_credentials(String.t()) :: String.t()
-  defp redact_url_credentials(text),
+  def redact_url_credentials(text) when is_binary(text),
     do: Regex.replace(~r{([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/]*@}, text, "\\1[REDACTED]@")
 
   @spec existing_atom(String.t()) :: atom() | nil

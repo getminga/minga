@@ -12,6 +12,7 @@ defmodule MingaAgent.EventLog.Store do
   @type db :: Sqlite3.db()
 
   @schema_version 2
+  @default_synchronous Application.compile_env(:minga, :event_log_default_synchronous, :normal)
 
   @doc "Opens or creates the agent event database."
   @spec open(String.t(), :normal | :full | :off) :: {:ok, db()} | {:error, term()}
@@ -29,7 +30,7 @@ defmodule MingaAgent.EventLog.Store do
   @impl MingaAgent.EventLog.StoreBackend
   @spec open_writer(String.t(), keyword()) :: {:ok, db()} | {:error, term()}
   def open_writer(db_path, opts) do
-    synchronous = Keyword.get(opts, :synchronous, :normal)
+    synchronous = Keyword.get(opts, :synchronous, @default_synchronous)
 
     case open(db_path, synchronous) do
       {:ok, db} ->

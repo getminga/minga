@@ -22,8 +22,32 @@ defmodule Minga.Parser.ManagerTest do
   alias Minga.Protocol.Opcodes
   alias Minga.Test.Call
 
-  test "an exact query refuses an earlier sequence even when undo restored the original version" do
-    server = start_parser_manager()
+  setup_all do
+    events = :"parser_test_shared_events_#{System.unique_integer([:positive])}"
+    {:ok, events_pid} = Registry.start_link(keys: :duplicate, name: events)
+    Process.unlink(events_pid)
+    server = Module.concat(__MODULE__, "SharedServer#{System.unique_integer([:positive])}")
+
+    {:ok, worker_pid} =
+      Minga.Parser.Worker.start_link(
+        name: server,
+        parser_path: packaged_parser_path!(),
+        events_registry: events
+      )
+
+    Process.unlink(worker_pid)
+
+    on_exit(fn ->
+      stop_if_alive(worker_pid, &GenServer.stop/1)
+      stop_if_alive(events_pid, &Supervisor.stop/1)
+    end)
+
+    %{shared_server: server, shared_events: events}
+  end
+
+  test "an exact query refuses an earlier sequence even when undo restored the original version",
+       ctx do
+    server = use_shared_server(ctx)
     buffer = setup_buffer_ready(server, "elixir", "defmodule Original do\nend\n")
     {version, first_sequence} = Minga.Buffer.sync_revision(buffer)
 
@@ -48,8 +72,9 @@ defmodule Minga.Parser.ManagerTest do
       assert Manager.request_document_symbols(buffer, server) == []
     end
 
-    test "answers the exact definitions immediately after an edit, undo, redo and snapshot restore" do
-      server = start_parser_manager()
+    test "answers the exact definitions immediately after an edit, undo, redo and snapshot restore",
+         ctx do
+      server = use_shared_server(ctx)
 
       buffer =
         setup_buffer_ready(
@@ -99,8 +124,9 @@ defmodule Minga.Parser.ManagerTest do
       assert Manager.request_textobject_target(buffer, 0, 0, :function, :next, 1, server) == nil
     end
 
-    test "returns counted next and previous targets, including a target added immediately before the request" do
-      server = start_parser_manager()
+    test "returns counted next and previous targets, including a target added immediately before the request",
+         ctx do
+      server = use_shared_server(ctx)
       buffer = setup_buffer_ready(server, "elixir", @targets)
 
       assert Manager.request_textobject_target(buffer, 0, 0, :function, :next, 1, server) ==
@@ -128,8 +154,9 @@ defmodule Minga.Parser.ManagerTest do
   # has the parse's fold ranges and conceals when it learns the parse is done and publishes them (#4314). Subscribers
   # hear nothing of a buffer's parse.
   describe "parse completion" do
-    test "a full parse gives the buffer its line spans and fold ranges, and its completion publishes them" do
-      server = start_parser_manager()
+    test "a full parse gives the buffer its line spans and fold ranges, and its completion publishes them",
+         ctx do
+      server = use_shared_server(ctx)
       :ok = Manager.subscribe(server)
       buffer = setup_buffer(server, "defmodule Foo do\n  def bar do\n    :ok\n  end\nend\n")
 
@@ -141,8 +168,8 @@ defmodule Minga.Parser.ManagerTest do
       refute_received {:minga_highlight, {:buffer_event, _buffer, _correlation, _payload}}
     end
 
-    test "an edit's parse publishes its fold ranges with its completion" do
-      server = start_parser_manager()
+    test "an edit's parse publishes its fold ranges with its completion", ctx do
+      server = use_shared_server(ctx)
       buffer = setup_buffer(server, "defmodule Foo do\n  def foo do\n    :ok\n  end\nend\n")
       first = await_syntax(buffer, &Syntax.parse_settled?/1)
 
@@ -158,13 +185,15 @@ defmodule Minga.Parser.ManagerTest do
                Enum.map(Syntax.folds(first), & &1.start_line)
     end
 
-    test "a parse's line spans reach the buffer with the parse's correlation, one per line of its text" do
-      server = start_parser_manager()
+    test "a parse's line spans reach the buffer with the parse's correlation, one per line of its text",
+         ctx do
+      server = use_shared_server(ctx)
       content = "defmodule Foo do\n  @doc \"\"\"\n  Docs\n  \"\"\"\n  def bar, do: :ok\nend\n"
       buffer = setup_buffer(server, content)
 
       syntax = await_lines(buffer)
-      assert {_generation, 1, _sequence} = Syntax.parse(syntax)
+      assert {_generation, buffer_id, _sequence} = Syntax.parse(syntax)
+      assert is_integer(buffer_id) and buffer_id > 0
       lines = LineSpans.lines(Syntax.line_store(syntax))
       assert tuple_size(lines) == 7
       assert {:ok, spans} = Minga.Language.Highlight.LineSpans.expand(lines, content)
@@ -180,8 +209,8 @@ defmodule Minga.Parser.ManagerTest do
       assert Manager.request_indent(buffer, 0, server) == nil
     end
 
-    test "returns tree-sitter indent levels from the parser" do
-      server = start_parser_manager()
+    test "returns tree-sitter indent levels from the parser", ctx do
+      server = use_shared_server(ctx)
       content = "def foo do\nif bar do\nbaz\nend\nend"
       buffer = setup_buffer_ready(server, "elixir", content)
 
@@ -189,8 +218,9 @@ defmodule Minga.Parser.ManagerTest do
       assert Manager.request_indent(buffer, 3, server) == 1
     end
 
-    test "returns first-enter indentation after the newline is present in a complete block" do
-      server = start_parser_manager()
+    test "returns first-enter indentation after the newline is present in a complete block",
+         ctx do
+      server = use_shared_server(ctx)
       content = "def foo do\n\nend"
       buffer = setup_buffer_ready(server, "elixir", content)
 
@@ -199,8 +229,8 @@ defmodule Minga.Parser.ManagerTest do
   end
 
   describe "sequence-fenced requests" do
-    test "an immediate query observes the buffer edit that completed before the call" do
-      server = start_parser_manager()
+    test "an immediate query observes the buffer edit that completed before the call", ctx do
+      server = use_shared_server(ctx)
       buffer = setup_buffer_ready(server, "elixir", "def foo do\nvalue\nend\n")
 
       :ok = Minga.Buffer.apply_edit(buffer, 1, 0, 1, 0, "if true do\n")
@@ -217,8 +247,8 @@ defmodule Minga.Parser.ManagerTest do
       assert Manager.request_structural_nav(buffer, 0, 0, 0, server) == nil
     end
 
-    test "returns target node ranges and type names from the parser" do
-      server = start_parser_manager()
+    test "returns target node ranges and type names from the parser", ctx do
+      server = use_shared_server(ctx)
       content = "function add(a, b) {\n  return a + b;\n}\n"
       buffer = setup_buffer_ready(server, "javascript", content)
 
@@ -507,8 +537,8 @@ defmodule Minga.Parser.ManagerTest do
   end
 
   describe "frame and admission isolation" do
-    test "a source snapshot above 64 KiB parses and leaves another buffer usable" do
-      server = start_parser_manager()
+    test "a source snapshot above 64 KiB parses and leaves another buffer usable", ctx do
+      server = use_shared_server(ctx)
       :ok = Manager.subscribe(server)
 
       # Exercise Port framing rather than highlighter throughput: one JSON string
@@ -603,8 +633,8 @@ defmodule Minga.Parser.ManagerTest do
     # cold-start request can exceed the 50ms default. These tests verify alias
     # resolution, not latency.
 
-    test "a short alias label like \"js\" highlights via the real parser" do
-      server = start_parser_manager()
+    test "a short alias label like \"js\" highlights via the real parser", ctx do
+      server = use_shared_server(ctx)
       source = "const answer = 42;\n"
 
       # "js" is not a registered grammar name; it must resolve to "javascript".
@@ -615,8 +645,8 @@ defmodule Minga.Parser.ManagerTest do
       assert records?(lines)
     end
 
-    test ~S("sh" and "c++" aliases highlight via the real parser) do
-      server = start_parser_manager()
+    test ~S("sh" and "c++" aliases highlight via the real parser), ctx do
+      server = use_shared_server(ctx)
 
       assert {:ok, _names, sh_lines} =
                Manager.highlight_source("sh", "echo hello\n",
@@ -635,8 +665,8 @@ defmodule Minga.Parser.ManagerTest do
       assert records?(cpp_lines)
     end
 
-    test "canonical labels still highlight" do
-      server = start_parser_manager()
+    test "canonical labels still highlight", ctx do
+      server = use_shared_server(ctx)
 
       assert {:ok, _names, lines} =
                Manager.highlight_source("javascript", "const x = 1;\n",
@@ -649,8 +679,8 @@ defmodule Minga.Parser.ManagerTest do
   end
 
   describe "config-document key highlighting" do
-    test "captures YAML mapping keys as @property" do
-      server = start_parser_manager()
+    test "captures YAML mapping keys as @property", ctx do
+      server = use_shared_server(ctx)
       # A mapping key, a quoted value, and a comment.
       content = "name: \"minga\" # editor\n"
 
@@ -668,8 +698,8 @@ defmodule Minga.Parser.ManagerTest do
       assert {"string", "\"minga\""} in captures
     end
 
-    test "captures Rust struct field access as @variable.member, not @property" do
-      server = start_parser_manager()
+    test "captures Rust struct field access as @variable.member, not @property", ctx do
+      server = use_shared_server(ctx)
       # `cfg.name` is code field access; it should not collide with config keys.
       content = "fn f(cfg: Config) { let _ = cfg.name; }\n"
 
@@ -846,6 +876,17 @@ defmodule Minga.Parser.ManagerTest do
       _message ->
         stalled_snapshot_provider(test)
     end
+  end
+
+  defp stop_if_alive(pid, stop_fun) do
+    if Process.alive?(pid), do: stop_fun.(pid)
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp use_shared_server(%{shared_server: server, shared_events: events}) do
+    Process.put(:parser_test_events, events)
+    server
   end
 
   defp start_parser_manager(opts \\ []) do

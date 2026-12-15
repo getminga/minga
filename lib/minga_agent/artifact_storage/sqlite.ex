@@ -21,10 +21,16 @@ defmodule MingaAgent.ArtifactStorage.SQLite do
           | {:error, term()}
           | {:error, {:checkpoint_failed, term()}, {:committed, value}}
 
+  @default_synchronous Application.compile_env(:minga, :storage_default_synchronous, :full)
+
+  @doc "Returns the compile-time default `:synchronous` mode (`:full` in production)."
+  @spec default_synchronous() :: synchronous()
+  def default_synchronous, do: @default_synchronous
+
   @doc "Reads the `:synchronous` durability option, defaulting to production `:full`."
   @spec synchronous_option(keyword()) :: {:ok, synchronous()} | {:error, :invalid_synchronous}
   def synchronous_option(opts) when is_list(opts) do
-    case Keyword.get(opts, :synchronous, :full) do
+    case Keyword.get(opts, :synchronous, @default_synchronous) do
       synchronous when synchronous in [:full, :off] -> {:ok, synchronous}
       _other -> {:error, :invalid_synchronous}
     end
