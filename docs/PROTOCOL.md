@@ -146,7 +146,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x34` | injection_ranges | 9 + variable | Injection language regions |
 | `0x35` | text_width | 7 | Display width of measured text |
 | `0x36` | fold_ranges | 13 + count × 8 | Fold range results from tree-sitter |
-| `0x37` | indent_result | 13 | Indent level result for a line |
+| `0x37` | indent_result | 5 or 13 | Indent level result for a line, or a correlated unavailable result |
 | `0x38` | textobject_result | variable | Text object range result (or nil) |
 | `0x39` | textobject_target_result | 6 or 14 | Text object target position result (or nil) |
 | `0x3A` | conceal_spans | 13 + variable | Conceal byte ranges and replacement text |
@@ -1015,6 +1015,23 @@ type:       [type_len]u8  UTF-8 tree-sitter node type name
 Total size: 6 bytes when not found, 24 + type_len bytes when found.
 
 **Behavior:** The BEAM moves the cursor to `(start_row, start_col)` and can display `type` to help users learn the file's AST structure. The Zig encoder uses a fixed 280-byte stack buffer and truncates type names to 255 bytes. Current tree-sitter node type names are far shorter than this cap, but frontend and parser implementations should treat the cap as part of the wire contract.
+
+### `0x37` indent_result
+
+Response to `request_indent`. The parser sends a signed indent level when it can answer. A request that cannot read a usable tree must still settle, but none of the signed values can stand for failure.
+
+```
+opcode:       u8  = 0x37
+request_id:   u32          correlation ID from the request
+line:         u32          present only for a successful result
+indent_level: i32          present only for a successful result
+```
+
+The parser sends one packet per result. The successful payload is 13 bytes; the 5-byte unavailable payload ends after `request_id`. All integers use big-endian byte order. Any other payload length is malformed. Zero and negative indent levels are results, not unavailable sentinels.
+
+For a missing buffer, failed activation, or invalid tree, return the unavailable result with the incoming ID. If a malformed `request_indent` command contains its complete ID, return unavailable for that ID. If the ID is incomplete, do not invent or recover it from another command. A request stopped by its time budget still returns `budget_exceeded`, not `indent_result`.
+
+The wire examples for the unavailable form are in [`parser_indent_unavailable.json`](../test/fixtures/protocol_golden/parser_indent_unavailable.json). The existing parser result fixtures cover successful levels. The unavailable form is the target contract for #5711.
 
 ### `0x3B` request_reparse
 
