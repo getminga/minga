@@ -1,6 +1,7 @@
 defmodule MingaAgent.ArtifactStores.Runtime do
   @moduledoc "Explicit process names and policy for one retained-artifact runtime."
 
+  alias MingaAgent.ArtifactStorage.SQLite
   alias MingaAgent.ArtifactStore.Limits
 
   @type t :: %__MODULE__{
@@ -8,11 +9,12 @@ defmodule MingaAgent.ArtifactStores.Runtime do
           quota: GenServer.server(),
           registry: atom(),
           store_supervisor: GenServer.server(),
-          limits: map()
+          limits: map(),
+          synchronous: SQLite.synchronous()
         }
 
   @enforce_keys [:root, :quota, :registry, :store_supervisor, :limits]
-  defstruct @enforce_keys
+  defstruct [:root, :quota, :registry, :store_supervisor, :limits, synchronous: :full]
 
   @doc "Builds a validated artifact runtime for production or an isolated test subtree."
   @spec new(keyword()) :: {:ok, t()} | {:error, :invalid_artifact_runtime}
@@ -27,6 +29,7 @@ defmodule MingaAgent.ArtifactStores.Runtime do
          true <- valid_server?(quota),
          true <- is_atom(registry) and not is_nil(registry),
          true <- valid_server?(store_supervisor),
+         {:ok, synchronous} <- SQLite.synchronous_option(opts),
          {:ok, limits} <- Limits.new(requested_limits, MingaAgent.Config.artifact_limits()) do
       {:ok,
        %__MODULE__{
@@ -34,7 +37,8 @@ defmodule MingaAgent.ArtifactStores.Runtime do
          quota: quota,
          registry: registry,
          store_supervisor: store_supervisor,
-         limits: Map.from_struct(limits)
+         limits: Map.from_struct(limits),
+         synchronous: synchronous
        }}
     else
       _ -> {:error, :invalid_artifact_runtime}

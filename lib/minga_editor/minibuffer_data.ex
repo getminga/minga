@@ -486,9 +486,15 @@ defmodule MingaEditor.MinibufferData do
   def complete_ex_command(""), do: popular_commands()
 
   def complete_ex_command(input) do
-    input_lower = String.downcase(input)
-    keybind_map = build_keybind_map()
+    if String.contains?(input, " ") do
+      {[], 0}
+    else
+      complete_command_name(String.downcase(input))
+    end
+  end
 
+  @spec complete_command_name(String.t()) :: {[candidate()], non_neg_integer()}
+  defp complete_command_name(input_lower) do
     matched =
       Command.all_commands()
       |> Enum.map(fn %Command{} = cmd ->
@@ -499,22 +505,36 @@ defmodule MingaEditor.MinibufferData do
       |> Enum.filter(fn {_cmd, _name, score} -> score > 0 end)
       |> Enum.sort_by(fn {_cmd, _name, score} -> score end, :desc)
 
-    total = Enum.count(matched)
+    case matched do
+      [] ->
+        {[], 0}
 
-    candidates =
-      matched
-      |> Enum.take(@max_candidates)
-      |> Enum.map(fn {cmd, name, score} ->
-        %{
-          label: name,
-          description: cmd.description || "",
-          match_score: min(score, 255),
-          match_positions: find_match_positions(name, input_lower),
-          annotation: Map.get(keybind_map, cmd.name, "")
-        }
-      end)
+      _non_empty ->
+        keybind_map = build_keybind_map()
+        total = Enum.count(matched)
 
-    {candidates, total}
+        candidates =
+          matched
+          |> Enum.take(@max_candidates)
+          |> Enum.map(&command_candidate(&1, input_lower, keybind_map))
+
+        {candidates, total}
+    end
+  end
+
+  @spec command_candidate(
+          {Command.t(), String.t(), integer()},
+          String.t(),
+          %{atom() => String.t()}
+        ) :: candidate()
+  defp command_candidate({cmd, name, score}, input_lower, keybind_map) do
+    %{
+      label: name,
+      description: cmd.description || "",
+      match_score: min(score, 255),
+      match_positions: find_match_positions(name, input_lower),
+      annotation: Map.get(keybind_map, cmd.name, "")
+    }
   end
 
   # The :command_completion overlay payload, refreshed by the key dispatcher on

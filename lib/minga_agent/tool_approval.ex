@@ -294,6 +294,16 @@ defmodule MingaAgent.ToolApproval do
 
   # A removed line keeps the number it had, an added line takes the number it will have; both start at `first`.
   @spec numbered_changes([String.t()], [String.t()], non_neg_integer()) :: [numbered()]
+  defp numbered_changes([], after_lines, first) do
+    number = fn line -> if first > 0, do: line, else: 0 end
+    after_lines |> Enum.with_index(first) |> Enum.map(fn {l, n} -> {number.(n), "+" <> l} end)
+  end
+
+  defp numbered_changes(before_lines, [], first) do
+    number = fn line -> if first > 0, do: line, else: 0 end
+    before_lines |> Enum.with_index(first) |> Enum.map(fn {l, n} -> {number.(n), "-" <> l} end)
+  end
+
   defp numbered_changes(before_lines, after_lines, first) do
     number = fn line -> if first > 0, do: line, else: 0 end
 

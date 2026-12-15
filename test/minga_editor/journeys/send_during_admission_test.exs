@@ -96,6 +96,9 @@ defmodule MingaEditor.Journeys.SendDuringAdmissionTest do
     # model is picked the way the model picker picks it.
     assert :ok = Session.set_model(session, "apple:system", Call.timeout())
     await_model(ctx)
+    # Now that the initial model selection has finished, shorten the synchronous count wait for
+    # the explicitly gated cold counts below.
+    Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
     Minga.Test.AgentWorkflowDriver.focus_prompt(ctx)
 
     %{editor_ctx: ctx, session: session, root: root}

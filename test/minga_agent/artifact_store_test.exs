@@ -1024,7 +1024,7 @@ defmodule MingaAgent.ArtifactStoreTest do
   defp start_quota(root, id, opts \\ []) do
     child =
       Supervisor.child_spec(
-        {ArtifactQuota, Keyword.merge([root: root], opts)},
+        {ArtifactQuota, Keyword.merge([root: root, synchronous: :off], opts)},
         id: id,
         restart: :temporary
       )
@@ -1035,7 +1035,11 @@ defmodule MingaAgent.ArtifactStoreTest do
   defp start_store(root, quota, session_id, id, opts \\ []) do
     child =
       Supervisor.child_spec(
-        {ArtifactStore, Keyword.merge([root: root, quota: quota, session_id: session_id], opts)},
+        {ArtifactStore,
+         Keyword.merge(
+           [root: root, quota: quota, session_id: session_id, synchronous: :off],
+           opts
+         )},
         id: id,
         restart: :temporary
       )

@@ -268,7 +268,14 @@ defmodule MingaAgent.SessionStore do
   @spec write_metadata_record(String.t(), map(), :rename | :archive, keyword()) ::
           :ok | {:error, term()}
   defp write_metadata_record(path, record, action, opts) do
-    case atomic_write_private_result(path, JSON.encode!(record), fault_injector(opts)) do
+    synchronous = synchronous_mode(opts)
+
+    case atomic_write_private_result(
+           path,
+           JSON.encode!(record),
+           fault_injector(opts),
+           synchronous
+         ) do
       {:ok, :durable} ->
         :ok
 
@@ -276,13 +283,14 @@ defmodule MingaAgent.SessionStore do
         {:error, reason}
 
       {:error, reason, :after_rename} ->
-        confirm_metadata_commit(Path.dirname(path), action, reason)
+        confirm_metadata_commit(Path.dirname(path), action, reason, synchronous)
     end
   end
 
-  @spec confirm_metadata_commit(String.t(), :rename | :archive, term()) :: :ok | {:error, term()}
-  defp confirm_metadata_commit(directory, action, reason) do
-    case sync_directory(directory) do
+  @spec confirm_metadata_commit(String.t(), :rename | :archive, term(), :full | :off) ::
+          :ok | {:error, term()}
+  defp confirm_metadata_commit(directory, action, reason, synchronous) do
+    case sync_directory(directory, synchronous) do
       :ok -> :ok
       {:error, sync_reason} -> {:error, {uncertain_metadata_change(action), reason, sync_reason}}
     end
@@ -1165,9 +1173,11 @@ defmodule MingaAgent.SessionStore do
          opts,
          mode
        ) do
+    synchronous = synchronous_mode(opts)
+
     with :ok <- ensure_private_dir(Path.dirname(path)),
          {:ok, store} <- pin_candidate(id, generation, references, opts) do
-      case atomic_write_private_result(path, json, fault_injector(opts)) do
+      case atomic_write_private_result(path, json, fault_injector(opts), synchronous) do
         {:ok, :durable} ->
           finish_committed_snapshot(id, store, generation, references)
 
@@ -1180,7 +1190,8 @@ defmodule MingaAgent.SessionStore do
             Path.dirname(path),
             {id, store, generation, references},
             mode,
-            reason
+            reason,
+            synchronous
           )
 
         {:error, reason, :after_rename} ->
@@ -1193,10 +1204,17 @@ defmodule MingaAgent.SessionStore do
           String.t(),
           {String.t(), GenServer.server() | nil, String.t(), [Reference.t()]},
           :attach_draft | :admit_draft | :queue_transition,
-          term()
+          term(),
+          :full | :off
         ) :: :ok | {:error, term()}
-  defp confirm_record_commit(directory, {id, store, generation, references}, mode, reason) do
-    case sync_directory(directory) do
+  defp confirm_record_commit(
+         directory,
+         {id, store, generation, references},
+         mode,
+         reason,
+         synchronous
+       ) do
+    case sync_directory(directory, synchronous) do
       :ok ->
         finish_committed_snapshot(id, store, generation, references)
 
@@ -1557,7 +1575,7 @@ defmodule MingaAgent.SessionStore do
   @spec read_durable_record(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   defp read_durable_record(path, opts) do
     with :ok <- FaultInjector.run(fault_injector(opts), :before_session_snapshot_recovery_sync),
-         :ok <- sync_existing_directory(Path.dirname(path)),
+         :ok <- sync_existing_directory(Path.dirname(path), synchronous_mode(opts)),
          {:ok, json} <- File.read(path),
          {:ok, data} when is_map(data) <- decode_json(json) do
       {:ok, data}
@@ -2199,14 +2217,35 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec write_private_file(String.t(), String.t()) :: :ok | {:error, term()}
-  defp write_private_file(path, contents) do
+  @spec synchronous_mode(keyword()) :: :full | :off
+  defp synchronous_mode(opts) do
+    case Keyword.fetch(opts, :synchronous) do
+      {:ok, :off} ->
+        :off
+
+      {:ok, :full} ->
+        :full
+
+      _other ->
+        case Keyword.get(opts, :artifact_runtime) do
+          %MingaAgent.ArtifactStores.Runtime{synchronous: :off} -> :off
+          _other -> :full
+        end
+    end
+  end
+
+  @spec sync_file(:file.io_device(), :full | :off) :: :ok | {:error, term()}
+  defp sync_file(_io, :off), do: :ok
+  defp sync_file(io, :full), do: :file.sync(io)
+
+  @spec write_private_file(String.t(), String.t(), :full | :off) :: :ok | {:error, term()}
+  defp write_private_file(path, contents, synchronous) do
     case :file.open(String.to_charlist(path), [:write, :binary, :raw]) do
       {:ok, io} ->
         result =
           with :ok <- :file.write(io, contents),
                :ok <- File.chmod(path, 0o600) do
-            :file.sync(io)
+            sync_file(io, synchronous)
           end
 
         _closed = :file.close(io)
@@ -2227,21 +2266,21 @@ defmodule MingaAgent.SessionStore do
 
   @spec atomic_write_private(String.t(), String.t()) :: :ok | {:error, term()}
   defp atomic_write_private(path, contents) do
-    case atomic_write_private_result(path, contents, nil) do
+    case atomic_write_private_result(path, contents, nil, :full) do
       {:ok, :durable} -> :ok
       {:error, reason, _phase} -> {:error, reason}
     end
   end
 
-  @spec atomic_write_private_result(String.t(), String.t(), FaultInjector.t()) ::
+  @spec atomic_write_private_result(String.t(), String.t(), FaultInjector.t(), :full | :off) ::
           {:ok, :durable} | {:error, term(), :before_rename | :after_rename}
-  defp atomic_write_private_result(path, contents, fault_injector) do
+  defp atomic_write_private_result(path, contents, fault_injector, synchronous) do
     tmp_path = path <> ".tmp"
     directory = Path.dirname(path)
 
     before_rename =
       with :ok <- ensure_private_dir(directory),
-           :ok <- write_private_file(tmp_path, contents),
+           :ok <- write_private_file(tmp_path, contents, synchronous),
            :ok <- FaultInjector.run(fault_injector, :before_session_snapshot_rename),
            :ok <- File.rename(tmp_path, path) do
         :renamed
@@ -2250,7 +2289,7 @@ defmodule MingaAgent.SessionStore do
     case before_rename do
       :renamed ->
         with :ok <- FaultInjector.run(fault_injector, :after_session_snapshot_rename),
-             :ok <- sync_directory(directory) do
+             :ok <- sync_directory(directory, synchronous) do
           {:ok, :durable}
         else
           {:error, reason} -> {:error, reason, :after_rename}
@@ -2262,8 +2301,10 @@ defmodule MingaAgent.SessionStore do
     end
   end
 
-  @spec sync_directory(String.t()) :: :ok | {:error, term()}
-  defp sync_directory(path) do
+  @spec sync_directory(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp sync_directory(_path, :off), do: :ok
+
+  defp sync_directory(path, :full) do
     case :file.open(String.to_charlist(path), [:read, :raw, :directory]) do
       {:ok, io} ->
         result = :file.sync(io)
@@ -2288,23 +2329,23 @@ defmodule MingaAgent.SessionStore do
 
   @spec delete_record(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   defp delete_record(path, id, opts) do
-    with :ok <- remove_session_record(path) do
+    with :ok <- remove_session_record(path, synchronous_mode(opts)) do
       delete_artifact_record(id, opts)
     end
   end
 
-  @spec remove_session_record(String.t()) :: :ok | {:error, term()}
-  defp remove_session_record(path) do
+  @spec remove_session_record(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp remove_session_record(path, synchronous) do
     case File.rm(path) do
-      :ok -> sync_directory(Path.dirname(path))
-      {:error, :enoent} -> sync_existing_directory(Path.dirname(path))
+      :ok -> sync_directory(Path.dirname(path), synchronous)
+      {:error, :enoent} -> sync_existing_directory(Path.dirname(path), synchronous)
       {:error, _reason} = error -> error
     end
   end
 
-  @spec sync_existing_directory(String.t()) :: :ok | {:error, term()}
-  defp sync_existing_directory(path) do
-    case sync_directory(path) do
+  @spec sync_existing_directory(String.t(), :full | :off) :: :ok | {:error, term()}
+  defp sync_existing_directory(path, synchronous) do
+    case sync_directory(path, synchronous) do
       {:error, :enoent} -> :ok
       result -> result
     end

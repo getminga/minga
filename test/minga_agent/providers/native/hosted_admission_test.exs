@@ -15,6 +15,11 @@ defmodule MingaAgent.Providers.Native.HostedAdmissionTest do
     openai_codex: "openai_codex:gpt-5.1-codex"
   }
 
+  setup_all do
+    assert [_ | _] = LLMDB.models()
+    :ok
+  end
+
   # Port 9 (discard) is never contacted: every test either stops the build or refuses it.
   @base_opts [
     api_key: "sk-test",

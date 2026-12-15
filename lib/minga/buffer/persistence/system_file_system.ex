@@ -49,7 +49,12 @@ defmodule Minga.Buffer.Persistence.SystemFileSystem do
 
   @impl Minga.Buffer.Persistence.FileSystem
   @spec flush(:file.io_device(), keyword()) :: :ok | {:error, term()}
-  def flush(device, _opts), do: :file.sync(device)
+  def flush(device, opts) do
+    case Keyword.get(opts, :synchronous, :full) do
+      :off -> :ok
+      :full -> :file.sync(device)
+    end
+  end
 
   @impl Minga.Buffer.Persistence.FileSystem
   @spec close(:file.io_device(), keyword()) :: :ok | {:error, term()}
