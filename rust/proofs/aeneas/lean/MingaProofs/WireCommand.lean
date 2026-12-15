@@ -86,7 +86,7 @@ theorem generated.command.decode_command.spec (packet : Slice U8) (offset : Usiz
   rw [Aeneas.Std.uncurry_apply_pair]
   split
   · have h : offset.val < packet.length := by simp_all
-    byte_cases <;> (reduce_match; total_steps)
+    byte_cases <;> total_steps
   · total_steps
 
 /-- **`next_command` returns a value on every packet and every offset**, and a command it returns starts at `offset`, is at least its opcode byte long, and ends inside the packet. -/

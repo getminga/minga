@@ -334,30 +334,69 @@ macro "total_close" : tactic =>
     | (simp_all [global_simps]; simp only [OkForward] at *; total_cases)
     | (simp only [OkForward] at *; total_cases))
 
-/-- Every byte is one of the 256 byte values. -/
-theorem U8.exists_ofNat (v : Aeneas.Std.U8) :
-    ∃ n, ∃ hn : n < 256, v = Aeneas.Std.U8.ofNat n (by scalar_tac) :=
-  ⟨v.val, by scalar_tac, by simp⟩
+/-- Splits a `dite` whose `else` branch ignores its `¬P` proof, without adding `¬P` to the local context. -/
+theorem spec_dite_ignore {β : Type _} {P : Prop} [d : Decidable P]
+    {a : P → Aeneas.Std.Result β} {b : Aeneas.Std.Result β} {Q : β → Prop}
+    (ht : ∀ h : P, Aeneas.Std.WP.spec (a h) Q)
+    (hf : Aeneas.Std.WP.spec b Q) :
+    Aeneas.Std.WP.spec (dite P a (fun _ => b)) Q := by
+  cases d with
+  | isTrue h => exact ht h
+  | isFalse _ => exact hf
 
-/-- Takes the 256 values of the byte a large `match` is on, one goal each. Lean cannot split a `match` with many literal patterns in reasonable time, because it first proves an equation per pattern that rules out all the earlier ones; a known byte needs none of that. -/
+/-- Splits a `match` on a `U8` variable directly along its `dite` chain into one subgoal per explicit arm plus one wildcard subgoal, without expanding all 256 byte values or accumulating negated equalities in the context. Fails when the match does not unfold to a linear `dite` chain whose wildcard ignores those negations, letting `total_steps` fall back to `split`. -/
 elab "byte_cases" : tactic => Tactic.withMainContext do
   let goal ← Tactic.getMainGoal
   let target := (← instantiateMVars (← goal.getType)).consumeMData
   unless target.isAppOfArity ``Aeneas.Std.WP.spec 3 do throwError "byte_cases: not a specification"
-  let some app ← matchMatcherApp? target.appFn!.appArg! | throwError "byte_cases: not a match"
+  let some app ← matchMatcherApp? target.appFn!.appArg!.consumeMData | throwError "byte_cases: not a match"
   unless app.alts.size ≥ 24 && app.discrs.size == 1 && app.discrs[0]!.isFVar do
-    throwError "byte_cases: not a large match on a variable"
-  let v ← Term.exprToSyntax app.discrs[0]!
-  Tactic.evalTactic (← `(tactic| (obtain ⟨n, hn, h⟩ := MingaProofs.U8.exists_ofNat $v; subst h; interval_cases n)))
-
-/-- Reduces a `match` on a known value at the head of the program being specified, by evaluating it. -/
-elab "reduce_match" : tactic => Tactic.withMainContext do
-  let goal ← Tactic.getMainGoal
-  let target := (← instantiateMVars (← goal.getType)).consumeMData
-  unless target.isAppOfArity ``Aeneas.Std.WP.spec 3 do throwError "reduce_match: not a specification"
-  let .reduced program ← withTransparency .default (Meta.reduceMatcher? target.appFn!.appArg!)
-    | throwError "reduce_match: the match does not reduce"
-  Tactic.replaceMainGoal [← goal.replaceTargetDefEq (mkApp (target.appFn!.appFn!.app program) target.appArg!)]
+    throwError "byte_cases: not a match on a variable"
+  let vExpr := app.discrs[0]!
+  let vTy ← whnfR (← inferType vExpr)
+  unless vTy.isAppOfArity ``Aeneas.Std.UScalar 1 do
+    throwError "byte_cases: discriminant is not U8"
+  unless (← whnfR vTy.appArg!).isConstOf ``Aeneas.Std.UScalarTy.U8 do
+    throwError "byte_cases: discriminant is not U8"
+  let nArms := app.alts.size - 1
+  let subgoals ← goal.cases vExpr.fvarId!
+  let #[sg] := subgoals | throwError "byte_cases: unexpected cases result"
+  let mut cur := sg.mvarId
+  cur ← cur.withContext do
+    let tgt := (← instantiateMVars (← cur.getType)).consumeMData
+    unless tgt.isAppOfArity ``Aeneas.Std.WP.spec 3 do
+      throwError "byte_cases: target after cases is not a specification"
+    let prog := tgt.appFn!.appArg!.consumeMData
+    let some unfolded ← delta? prog (· == app.matcherName) | throwError "byte_cases: failed to unfold matcher"
+    let reduced ← whnfI unfolded
+    cur.replaceTargetDefEq (mkApp (tgt.appFn!.appFn!.app reduced) tgt.appArg!)
+  let mut outGoals : Array MVarId := #[]
+  for _ in [0:nArms] do
+    let (armGoal, restGoal) ← cur.withContext do
+      let tgt := (← instantiateMVars (← cur.getType)).consumeMData
+      unless tgt.isAppOfArity ``Aeneas.Std.WP.spec 3 do
+        throwError "byte_cases: remaining target is not a specification"
+      let prog := tgt.appFn!.appArg!.consumeMData
+      unless prog.isAppOfArity ``dite 5 do
+        throwError "byte_cases: expected dite, got {prog.getAppFn}"
+      let elseFn := prog.appArg!
+      unless elseFn.isLambda && !elseFn.bindingBody!.hasLooseBVars do
+        throwError "byte_cases: wildcard depends on negated equality"
+      let gs ← cur.applyConst ``spec_dite_ignore
+      let #[g1, g2] := gs.toArray | throwError "byte_cases: expected 2 subgoals"
+      let (hFVar, g1') ← g1.intro1
+      let g1'' ← subst g1' hFVar
+      let g1''' ← g1''.withContext do
+        let t := (← instantiateMVars (← g1''.getType)).consumeMData
+        unless t.isAppOfArity ``Aeneas.Std.WP.spec 3 do
+          throwError "byte_cases: branch target is not a specification"
+        let p ← whnfI t.appFn!.appArg!.consumeMData
+        g1''.replaceTargetDefEq (mkApp (t.appFn!.appFn!.app p) t.appArg!)
+      pure (g1''', g2)
+    outGoals := outGoals.push armGoal
+    cur := restGoal
+  outGoals := outGoals.push cur
+  Tactic.replaceMainGoal outGoals.toList
 
 /-- Takes apart every pair among the hypotheses, so a `let (a, b) := p` in the goal reduces. Fails when there is none. -/
 elab "split_pairs" : tactic => do
@@ -378,12 +417,12 @@ elab "split_pairs" : tactic => do
   unless found do throwError "split_pairs: no pair among the hypotheses"
   Tactic.evalTactic (← `(tactic| try simp only [Aeneas.Std.uncurry_apply_pair]))
 
-/-- Steps through a function body with the theorems of the functions it calls, then closes what is left. It takes one step at a time, and takes the cases of a `match` or an `if` itself: by its 256 byte values when the `match` is a large one on a byte, and by `split` otherwise. When a `let` is in the way of either, it reduces the `let`, and when the first computation of a bind is itself a block, it flattens the two. -/
+/-- Steps through a function body with the theorems of the functions it calls, then closes what is left. It takes one step at a time, and takes the cases of a `match` or an `if` itself: by `byte_cases` when the `match` is a `U8` dispatch, and by `split` otherwise. When a `let` is in the way of either, it reduces the `let`, and when the first computation of a bind is itself a block, it flattens the two. -/
 syntax "total_steps" : tactic
 macro_rules
   | `(tactic| total_steps) =>
     `(tactic| first
-      | (byte_cases <;> (reduce_match; total_steps))
+      | (byte_cases <;> total_steps)
       | (step; all_goals total_steps)
       | (split_pairs; total_steps)
       | (split <;> total_steps)
