@@ -94,6 +94,7 @@ defmodule Minga.Editing.Model.Vim do
       when node != nil,
       do: true
 
+  # Single-key target waits (e.g. f/F/t/T/r/m/'/"/q/@ in normal or pending in replace) own the next keystroke.
   def key_sequence_pending?(%__MODULE__{mode_state: %{pending: pending}})
       when pending != nil,
       do: true
@@ -116,11 +117,6 @@ defmodule Minga.Editing.Model.Vim do
   # The describe-key prompt (`SPC h k`) waits for the key it will describe.
   def key_sequence_pending?(%__MODULE__{mode_state: %{describe_key: %Mode.DescribeKey{}}}),
     do: true
-
-  # Normal single-key target waits (`f`/`F`/`t`/`T`/`r`/`m`/`'`/`"`/`q`/`@`) own the next keystroke.
-  def key_sequence_pending?(%__MODULE__{mode: :normal, mode_state: %{pending: pending}})
-      when pending != nil,
-      do: true
 
   def key_sequence_pending?(%__MODULE__{}), do: false
 

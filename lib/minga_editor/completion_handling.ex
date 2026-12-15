@@ -1206,15 +1206,19 @@ defmodule MingaEditor.CompletionHandling do
           boolean()
         ) :: EditorState.t()
   defp retire_completion_attempt(state, trigger, session, provider, ref, active?) do
-    {:ok, session} = Session.fail_request(session, provider, ref)
+    if completion_admitted?(state) do
+      {:ok, session} = Session.fail_request(session, provider, ref)
 
-    trigger =
-      trigger
-      |> CompletionTrigger.finish_attempt(ref)
-      |> CompletionTrigger.put_session(session)
+      trigger =
+        trigger
+        |> CompletionTrigger.finish_attempt(ref)
+        |> CompletionTrigger.put_session(session)
 
-    state = ModalWorkflow.put_completion_trigger(state, trigger)
-    if active?, do: maybe_finish_failed(state), else: state
+      state = ModalWorkflow.put_completion_trigger(state, trigger)
+      if active?, do: maybe_finish_failed(state), else: state
+    else
+      dismiss(state)
+    end
   end
 
   @spec apply_legacy_processed(

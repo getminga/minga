@@ -857,7 +857,7 @@ defmodule MingaEditor.Commands.BufferManagement do
   end
 
   @doc "Executes a parsed Ex command with an optional leaving mode state for range resolution."
-  @spec execute_ex_command(state(), Minga.Command.Parser.command(), Mode.state() | nil) ::
+  @spec execute_ex_command(state(), Minga.Command.Parser.parsed(), Mode.state() | nil) ::
           state()
   def execute_ex_command(
         %{workspace: %{buffers: %{active: buf}}} = state,
