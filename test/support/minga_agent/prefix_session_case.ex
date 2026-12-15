@@ -53,6 +53,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       {EventLog,
        name: journal,
        db_dir: Path.join(dir, "events"),
+       backend_opts: [synchronous: :off],
        retention_sweep?: false,
        health_check: :none},
       id: {:journal, suffix}
@@ -63,23 +64,25 @@ defmodule MingaAgent.Test.PrefixSessionCase do
       root: Path.join(dir, "artifacts"),
       quota: unique_name("Quota", suffix),
       registry: unique_name("ArtifactRegistry", suffix),
-      store_supervisor: unique_name("ArtifactStores", suffix)
+      store_supervisor: unique_name("ArtifactStores", suffix),
+      synchronous: :off
     ]
 
     start_supervised!({ArtifactSupervisor, artifact_opts}, id: {:artifacts, suffix})
     {:ok, runtime} = ArtifactSupervisor.runtime(artifact_opts)
     oauth_path = Path.join(dir, "credentials/oauth.json")
 
-    assert :ok =
-             OAuth.write_oauth_file(
-               %{
-                 access: "fixture-access",
-                 refresh: "fixture-refresh",
-                 expires: System.system_time(:millisecond) + 3_600_000,
-                 account_id: "fixture-account"
-               },
-               oauth_path
-             )
+    oauth_payload =
+      OAuth.oauth_file_payload(%{
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        expires: System.system_time(:millisecond) + 3_600_000,
+        account_id: "fixture-account"
+      })
+
+    File.mkdir_p!(Path.dirname(oauth_path))
+    File.write!(oauth_path, JSON.encode!(oauth_payload))
+    File.chmod!(oauth_path, 0o600)
 
     env =
       Map.new(Credentials.known_providers(), fn provider ->

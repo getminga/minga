@@ -848,7 +848,8 @@ defmodule Minga.Test.Storyboard.Session do
       root: artifact_root,
       quota: :"storyboard_agent_quota_#{suffix}",
       registry: :"storyboard_agent_artifact_registry_#{suffix}",
-      store_supervisor: :"storyboard_agent_artifact_stores_#{suffix}"
+      store_supervisor: :"storyboard_agent_artifact_stores_#{suffix}",
+      synchronous: :off
     ]
 
     ExUnit.Callbacks.start_supervised!(

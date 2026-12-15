@@ -42,11 +42,22 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   defp titles(%TasksDrawer{rows: rows}), do: Enum.map(rows, & &1.title)
   defp selected_title(model), do: TasksDrawer.selected(model).title
 
-  setup do
-    ctx = start_editor("hello world")
-    {:ok, ctx: ctx}
+  setup_all do
+    # The storyboard background-task scenario uses the Native provider, which loads the catalog once.
+    {:ok, :ready} = MingaAgent.ModelCatalog.load()
+    :ok
   end
 
+  setup context do
+    if context[:own_editor] do
+      :ok
+    else
+      ctx = start_editor("hello world")
+      {:ok, ctx: ctx}
+    end
+  end
+
+  @tag :own_editor
   test "a real background task hands approval to its own edit without taking the remembered conversation" do
     entry = Minga.Test.Storyboard.Registry.fetch!("minga.tasks.working")
     fixture = StoryboardSession.start(entry.start)
@@ -182,11 +193,12 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert drawer(ctx).view_title =~ "Target approval"
     drawer_key(ctx, "y")
     assert_receive {:fake_task_answered, ^match, _, :approve}
-    refute_receive {:fake_task_answered, ^other, _, _}
+    refute_received {:fake_task_answered, ^other, _, _}
   end
 
   for selection <- [:implicit, :remembered] do
     @tag :tmp_dir
+    @tag :own_editor
     test "a background task that sorts first preserves the #{selection} row", %{tmp_dir: dir} do
       %{ctx: ctx, launch: launch, manager: manager} = task_editor(dir)
       FakeTaskSession.start(ctx.editor, "First finished task", :done)
@@ -213,6 +225,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   @tag :tmp_dir
+  @tag :own_editor
   test "a queued submit past its deadline creates no row or provider request", %{tmp_dir: dir} do
     %{ctx: ctx, launch: launch} = task_editor(dir)
     deadline = System.monotonic_time(:millisecond) - 1
@@ -235,6 +248,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   @tag :tmp_dir
+  @tag :own_editor
   test "settling does not release capacity, but removing the live conversation does",
        %{tmp_dir: dir} do
     %{ctx: ctx, launch: launch, manager: manager} = task_editor(dir)
@@ -274,6 +288,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   @tag :tmp_dir
+  @tag :own_editor
   @tag capture_log: true
   test "repeated real startup refusals retire untouched conversations before reusing capacity",
        %{tmp_dir: dir} do
@@ -303,6 +318,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   @tag :tmp_dir
+  @tag :own_editor
   @tag capture_log: true
   test "a real startup refusal keeps the user's draft charged and its retry available",
        %{tmp_dir: dir} do
@@ -349,6 +365,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   @tag :tmp_dir
+  @tag :own_editor
   @tag capture_log: true
   test "an untouched timed-out start only reuses capacity after its late session is removed",
        %{tmp_dir: dir} do
@@ -400,10 +417,29 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
   end
 
   defp task_editor(dir, max_children \\ :infinity) do
+    suffix = System.unique_integer([:positive])
+
+    artifact_opts = [
+      name: nil,
+      root: Path.join(dir, "artifacts"),
+      quota: :"tasks_drawer_quota_#{suffix}",
+      registry: :"tasks_drawer_artifact_registry_#{suffix}",
+      store_supervisor: :"tasks_drawer_artifact_stores_#{suffix}",
+      synchronous: :off
+    ]
+
+    start_supervised!({MingaAgent.ArtifactSupervisor, artifact_opts}, id: {:artifacts, suffix})
+    {:ok, artifact_runtime} = MingaAgent.ArtifactSupervisor.runtime(artifact_opts)
+
     children =
       start_supervised!({DynamicSupervisor, strategy: :one_for_one, max_children: max_children})
 
-    manager = start_supervised!({SessionManager, name: nil, session_supervisor: children})
+    manager =
+      start_supervised!(
+        {SessionManager,
+         name: nil, session_supervisor: children, artifact_runtime: artifact_runtime}
+      )
+
     {:ok, root} = Minga.Project.Root.canonical_path(dir)
     File.write!(Path.join(root, "mix.exs"), "")
     path = Path.join(root, "note.txt")
@@ -503,12 +539,13 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
            )
   end
 
-  for {key, decision} <- [{"a", :approve_session}, {"t", :approve_turn}, {"n", :reject}] do
-    test "#{key} answers with #{decision}", %{ctx: ctx} do
-      asking = FakeTaskSession.start(ctx.editor, "Add tests", :needs_you, observer: self())
-      send_keys_sync(ctx, "<Space>al")
-      drawer_key(ctx, unquote(key))
-      assert_receive {:fake_task_answered, ^asking, _target, unquote(decision)}
+  test "a, t, and n answer with approve_session, approve_turn, and reject", %{ctx: ctx} do
+    for {key, decision} <- [{"a", :approve_session}, {"t", :approve_turn}, {"n", :reject}] do
+      asking = FakeTaskSession.start(ctx.editor, "Add tests #{key}", :needs_you, observer: self())
+      unless drawer(ctx).visible?, do: send_keys_sync(ctx, "<Space>al")
+      drawer_key(ctx, key)
+      assert_receive {:fake_task_answered, ^asking, _target, ^decision}
+      send_keys_sync(ctx, "q")
     end
   end
 

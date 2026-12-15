@@ -126,6 +126,7 @@ defmodule MingaAgent.ArtifactStores do
          quota: runtime.quota,
          session_id: record_id,
          limits: runtime.limits,
+         synchronous: runtime.synchronous,
          name: name},
         restart: :transient
       )
