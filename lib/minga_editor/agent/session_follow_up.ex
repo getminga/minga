@@ -322,6 +322,23 @@ defmodule MingaEditor.Agent.SessionFollowUp do
     end
   end
 
+  @doc "Identifies definitely refused attached starts still bound to their original session."
+  @spec retryable_attached_tasks(EditorState.t()) :: MapSet.t({pid(), String.t()})
+  def retryable_attached_tasks(state) do
+    Enum.reduce(state.agent_connection.session_follow_ups, MapSet.new(), fn
+      {_, %{phase: :refused, session: session, conversation: record, work: work} = follow_up},
+      retries
+      when node(session) == node() and
+             (work == :first_task or (is_tuple(work) and elem(work, 0) == :attached_task)) ->
+        if current_session?(state, follow_up),
+          do: MapSet.put(retries, {session, record}),
+          else: retries
+
+      _, retries ->
+        retries
+    end)
+  end
+
   @doc "Retries only a definitely refused first attached turn, on its original session."
   @spec retry_attached_task(EditorState.t(), pid(), String.t() | nil) ::
           {:handled, EditorState.t()} | :unrelated

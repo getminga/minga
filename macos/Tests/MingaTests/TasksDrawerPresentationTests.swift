@@ -35,7 +35,7 @@ struct TasksDrawerPresentationTests {
                   age: "9m", detail: [], actions: [.init(key: "r", label: "Retry now")]),
             .init(id: "failed", depth: 0, isLastChild: false, isSelected: false, state: .failed,
                   title: "Run the session test suite", words: "Failed · test run crashed",
-                  age: "11m", detail: [], actions: [.init(key: "o", label: "Output"), .init(key: "r", label: "Retry")]),
+                  age: "11m", detail: [], actions: [.init(key: "o", label: "Output")]),
             .init(id: "done", depth: 0, isLastChild: false, isSelected: false, state: .done,
                   title: "Update the docs for the Spine", words: "Done",
                   age: "12m", detail: [], actions: [.init(key: "↩", label: "Review")])
@@ -185,7 +185,7 @@ struct TasksDrawerPresentationTests {
         var tasks = rows
         tasks[3] = .init(id: "failed", depth: 0, isLastChild: false, isSelected: false, state: .failed,
                          title: "Run the session test suite", words: "Failed · " + String(repeating: "provider error ", count: 40),
-                         age: "11m", detail: [], actions: [.init(key: "o", label: "Output"), .init(key: "r", label: "Retry")])
+                         age: "11m", detail: [], actions: [.init(key: "o", label: "Output")])
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }

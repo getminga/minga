@@ -534,7 +534,7 @@ You are here after `SPC a l`, or after clicking the modeline's needs-you segment
 | `n` | Deny the request |
 | `=` | Show what the request would change; `]h` and `[h` step between changes |
 | `c` | New background agent: type its goal, use `@` to add, inspect or remove captured context, then Enter to start or Escape to cancel |
-| `r` | Retry a waiting, failed or stopped agent |
+| `r` | Retry a waiting agent or a failed start, or continue a stopped agent, when offered |
 | `o` | Show the agent's recent tool results in `*minga-output*` |
 | `i` | Inspect the agent: open its view. On a subagent, open the subagent peek beside its parent's view |
 | `x` | Stop the agent's turn, after asking; `y` stops it, `n` keeps it running. On a shell job or service row, stop that job at once and leave the agent working |
@@ -547,7 +547,7 @@ Click a row to select it and give the drawer the keyboard, or click an action on
 
 The filter keeps matching subagents beneath their parent agent. Press `esc` or click Clear filter to restore the full tree, or open Filter again to edit the query. While the prompt is open, letters type into it, not into the drawer's actions.
 
-Read the retained results of a failed agent with `o`, then scroll with `j` and `k`. When the record names a local source location, press `↩` or click Open file:line to visit it. Use `]]` and `[[` to move between local failure references. Press `f` to put the exact retained result and failure in that agent's unsent draft, `r` to retry, or `q` to return to the agent list. Minga retains at most the last five tool results (up to 16 KiB each), rather than the complete command stream; the record tells you when some earlier output was omitted.
+Read the retained results of a failed agent with `o`, then scroll with `j` and `k`. When the record names a local source location, press `↩` or click Open file:line to visit it. Use `]]` and `[[` to move between local failure references. Press `f` to put the exact retained result and failure in that agent's unsent draft, or `q` to return to the agent list. If the agent failed after its turn started, the drawer does not offer Retry. Minga retains at most the last five tool results (up to 16 KiB each), rather than the complete command stream; the record tells you when some earlier output was omitted.
 
 One drawer shows at a time. Opening Agents while Messages is open covers Messages. Press `q` in Agents to return to Messages.
 

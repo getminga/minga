@@ -1243,7 +1243,9 @@ defmodule MingaAgent.Session.PrefixReplayTest do
 
   test "drawer retry preserves frozen input until adoption, then admits the exact saved first draft once",
        context do
+    alias Minga.RenderModel.UI.TasksDrawer
     alias MingaEditor.Agent.{SessionFollowUp, TaskWorkflow}
+    alias MingaEditor.RenderModel.UI.TasksDrawerBuilder
     alias MingaEditor.RenderPipeline.TestHelpers
     alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow, as: Drawer
 
@@ -1281,7 +1283,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     if moved == :ok, do: File.rename!(record <> ".held", record)
     assert {:ok, 0, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
 
-    retrying = failed |> Drawer.open() |> Drawer.run(:tasks_retry)
+    failed = Drawer.open(failed)
+    row = failed |> TasksDrawerBuilder.build_for_editor(true) |> TasksDrawer.selected()
+    assert {"r", "Retry"} in row.actions
+    retrying = Drawer.run(failed, :tasks_retry)
 
     assert [pending = %{phase: {:awaiting, _}}] =
              Map.values(retrying.agent_connection.session_follow_ups)
@@ -1322,7 +1327,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     refused = Conversations.open(refused, Conversation.attach(Conversation.new(id, ui), session))
 
     assert :ok = Session.set_model(session, "openai:gpt-6.1-sol", Call.timeout())
-    final = refused |> Drawer.run(:tasks_retry) |> first_task_reply()
+    output = Drawer.run(refused, :tasks_output)
+    model = TasksDrawerBuilder.build_for_editor(output, true)
+    assert {"r", "Retry"} in model.hints
+    final = output |> Drawer.click("", "r", {model.key_offer, false}) |> first_task_reply()
     assert final.agent_connection.session_follow_ups == %{}
     assert {:ok, %{ui: settled}} = Conversations.fetch(final, id)
     assert PromptBuffer.input_empty?(settled)
@@ -1467,8 +1475,6 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert [%{token: ^token, work: :first_task}] =
              Map.values(sending.agent_connection.session_follow_ups)
 
-    assert sending.shell_runtime.state.notice.message =~ "Do not send again"
-
     # The same claim stays fenced when overdue, lost, or bound to a replaced session.
     sending = SessionFollowUp.timeout(sending, token)
     overdue_retry = TasksDrawerWorkflow.run(sending, :tasks_retry)
@@ -1533,11 +1539,13 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert :ok = Session.stop_turn(session, stop_target)
     assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
     assert_receive {:agent_event, ^session, {:resumable_boundary, _}}
+    assert_receive {:agent_event, ^session, {:continue_target_changed, ^stop_target}}
 
     stopped =
       settled
       |> TaskWorkflow.observe(session, {:status_changed, :thinking})
       |> TaskWorkflow.observe(session, {:status_changed, :stopped})
+      |> TaskWorkflow.observe(session, {:continue_target_changed, stop_target})
 
     retried = TasksDrawerWorkflow.run(stopped, :tasks_retry)
     assert retried.agent_connection.session_follow_ups == %{}

@@ -984,10 +984,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               model
             end
           ),
-          Check.new(
-            "all applicable recovery actions are taught",
-            &assert_keys_hinted(&1, ["r", "f", "↩", "q"])
-          )
+          Check.new("the failed run offers a fix and a source jump, not Retry", fn model ->
+            refute List.keymember?(model.ui.tasks_drawer.hints, "r", 0)
+            assert_keys_hinted(model, ["f", "↩", "q"])
+          end)
         ]
       ),
       Entry.built("minga.question",

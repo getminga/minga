@@ -611,6 +611,54 @@ defmodule MingaEditor.MCP.SessionsTest do
   end
 
   describe "idempotency, concurrency, cancel_turn, list_sessions, and non-blocking waiters" do
+    test "cancel reports a blocked tool reconciliation as a failed turn", ctx do
+      %{editor: editor} = start_mcp_generation!(ctx, mode: :sessions)
+      session_id = "blocked-session"
+      turn = "blocked-turn"
+      target = {session_id, "blocked-request"}
+
+      {session, monitor} =
+        spawn_monitor(fn ->
+          receive do
+            {:"$gen_call", from, {:stop_turn, ^target}} ->
+              GenServer.reply(from, {:error, :effect_reconciliation_failed})
+          end
+        end)
+
+      on_exit(fn -> Process.exit(session, :kill) end)
+      state = Call.state(editor)
+      waiter = %{ref: make_ref(), session_id: session_id, pid: self(), monitor: make_ref()}
+
+      starting =
+        MCPSessions.register_starting(
+          state.agent_connection.mcp_sessions,
+          session_id,
+          [now_ms: 0],
+          waiter
+        )
+
+      {bound, ^waiter, entry} =
+        MCPSessions.bind_session(starting, session_id, session, monitor, nil, nil)
+
+      {working, _turn} = MCPSessions.start_turn(bound, entry, turn, "run tool", uuid(1), 0)
+      accepted = MCPSessions.accept_turn(working, session, turn, elem(target, 1))
+      ready = MingaEditor.State.put_mcp_sessions(state, accepted)
+
+      assert {{:wait, ref}, requested} =
+               MingaEditor.Control.Sessions.cancel_turn(ready, self(), session_id)
+
+      assert_receive {[:alias | _], {:error, :effect_reconciliation_failed}} = reply
+      assert {:handled, updated} = MingaEditor.Control.Sessions.response(requested, reply)
+
+      assert_receive {:mcp_cancel_ready, ^ref,
+                      {:ok, %{"state" => "failed", "cancelled" => false, "message" => message}}}
+
+      assert message =~ "Reload the conversation"
+
+      assert {:ok, %{state: :failed}} =
+               MCPSessions.fetch_turn(updated.agent_connection.mcp_sessions, turn)
+    end
+
     test "enforces submission_id idempotency, session_busy, cancel_turn, non-blocking editor mailbox, and waiter cap",
          ctx do
       script1 = [

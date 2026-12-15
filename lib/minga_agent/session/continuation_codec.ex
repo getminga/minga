@@ -224,7 +224,10 @@ defmodule MingaAgent.Session.ContinuationCodec do
          {:ok, active_request} <- decode_request(active_request, prefixes),
          {:ok, tool_checkpoint} <- decode_checkpoint(tool_checkpoint),
          {:ok, boundaries} <- decode_boundaries(boundaries),
-         {:ok, branches} <- decode_branches(branches) do
+         legacy_boundaries? = legacy_boundary_writer?(encoded, version),
+         {:ok, branches} <- decode_branches(branches, legacy_boundaries?) do
+      boundaries = migrate_legacy_boundaries(boundaries, messages, revision, legacy_boundaries?)
+
       tool_checkpoint =
         fill_legacy_checkpoint_tail(tool_checkpoint, boundaries, branches, active_request)
 
@@ -245,6 +248,66 @@ defmodule MingaAgent.Session.ContinuationCodec do
   end
 
   def decode(_encoded), do: {:error, :invalid_continuation}
+
+  # The pre-allocator v4 writer emitted none of these fields. A partial current
+  # record is not eligible for boundary migration.
+  @spec legacy_boundary_writer?(map(), pos_integer()) :: boolean()
+  defp legacy_boundary_writer?(
+         %{"branches" => branches, "tool_checkpoint" => checkpoint} = record,
+         @version
+       )
+       when is_map(branches) and not is_map_key(record, "next_boundary_id") and
+              (is_nil(checkpoint) or not is_map_key(checkpoint, "tail")) do
+    Enum.all?(branches, fn
+      {_name, %{} = snapshot} -> not Map.has_key?(snapshot, "revision")
+      _invalid -> false
+    end)
+  end
+
+  defp legacy_boundary_writer?(_record, _version), do: false
+
+  @spec migrate_legacy_boundaries([Continuation.boundary()], [term()], term(), boolean()) ::
+          [Continuation.boundary()]
+  defp migrate_legacy_boundaries(boundaries, messages, revision, true) do
+    if repeated_boundary_id?(boundaries) and
+         valid_legacy_boundaries?(boundaries, length(messages), revision, nil) do
+      # The old branch_at lookup used Enum.find on this ordered list, so the
+      # first boundary was the established target. Only the later target was
+      # unreachable; its canonical messages are still part of the snapshot.
+      Enum.dedup_by(boundaries, & &1.transcript_id)
+    else
+      boundaries
+    end
+  end
+
+  defp migrate_legacy_boundaries(boundaries, _messages, _revision, false), do: boundaries
+
+  @spec repeated_boundary_id?([Continuation.boundary()]) :: boolean()
+  defp repeated_boundary_id?([%{transcript_id: id}, %{transcript_id: id} | _rest]), do: true
+  defp repeated_boundary_id?([_boundary | rest]), do: repeated_boundary_id?(rest)
+  defp repeated_boundary_id?([]), do: false
+
+  # Do not erase evidence of invalid counts, revisions, ordering or epoch
+  # references. The early-Stop pair refers to two prefixes under the same epoch.
+  @spec valid_legacy_boundaries?(
+          [Continuation.boundary()],
+          non_neg_integer(),
+          term(),
+          Continuation.boundary() | nil
+        ) :: boolean()
+  defp valid_legacy_boundaries?([], _message_count, _revision, _previous), do: true
+
+  defp valid_legacy_boundaries?([boundary | rest], message_count, revision, previous) do
+    boundary.message_count > 0 and boundary.message_count <= message_count and
+      boundary.revision > 0 and boundary.revision <= revision and
+      (is_nil(previous) or
+         (boundary.message_count >= previous.message_count and
+            boundary.revision > previous.revision and
+            (boundary.transcript_id > previous.transcript_id or
+               (boundary.transcript_id == previous.transcript_id and
+                  boundary.epoch_id == previous.epoch_id)))) and
+      valid_legacy_boundaries?(rest, message_count, revision, boundary)
+  end
 
   @spec decode_next_boundary_id(map()) ::
           {:ok, [{:next_boundary_id, pos_integer()}]} | {:error, :invalid_next_boundary_id}
@@ -269,11 +332,9 @@ defmodule MingaAgent.Session.ContinuationCodec do
     do: checkpoint
 
   defp fill_legacy_checkpoint_tail(checkpoint, boundaries, branches, active_request) do
-    active_max = last_boundary_id(boundaries)
-
     branch_max =
-      Enum.reduce(branches, active_max, fn {_name, snapshot}, acc ->
-        max(acc, last_boundary_id(snapshot.boundaries))
+      Enum.reduce(branches, max_boundary_id(boundaries, 0), fn {_name, snapshot}, acc ->
+        max_boundary_id(snapshot.boundaries, acc)
       end)
 
     request_turn_id =
@@ -285,13 +346,9 @@ defmodule MingaAgent.Session.ContinuationCodec do
     Map.put(checkpoint, :tail, max(branch_max, request_turn_id) + 1)
   end
 
-  @spec last_boundary_id([Continuation.boundary()]) :: non_neg_integer()
-  defp last_boundary_id(boundaries) do
-    case List.last(boundaries) do
-      %{transcript_id: id} when is_integer(id) and id > 0 -> id
-      _other -> 0
-    end
-  end
+  @spec max_boundary_id([Continuation.boundary()], non_neg_integer()) :: non_neg_integer()
+  defp max_boundary_id(boundaries, floor),
+    do: Enum.reduce(boundaries, floor, fn %{transcript_id: id}, acc -> max(acc, id) end)
 
   @spec validate_version_tags(map(), pos_integer()) :: :ok | {:error, :invalid_continuation}
   defp validate_version_tags(encoded, @legacy_version) do
@@ -641,9 +698,9 @@ defmodule MingaAgent.Session.ContinuationCodec do
 
   defp decode_boundary(_boundary), do: {:error, :invalid_continuation_boundary}
 
-  @spec decode_branches(term()) ::
+  @spec decode_branches(term(), boolean()) ::
           {:ok, %{String.t() => Continuation.branch_snapshot()}} | {:error, term()}
-  defp decode_branches(branches) when is_map(branches) do
+  defp decode_branches(branches, legacy_boundaries?) when is_map(branches) do
     Enum.reduce_while(branches, {:ok, %{}}, fn
       {name, %{"messages" => encoded_messages, "boundaries" => encoded_boundaries} = encoded},
       {:ok, acc}
@@ -652,6 +709,9 @@ defmodule MingaAgent.Session.ContinuationCodec do
              {:ok, boundaries} <- decode_boundaries(encoded_boundaries),
              {:ok, branch_revision} <- decode_branch_revision(encoded, boundaries),
              {:ok, epoch_id} <- decode_epoch(encoded) do
+          boundaries =
+            migrate_legacy_boundaries(boundaries, messages, branch_revision, legacy_boundaries?)
+
           snapshot = %{
             messages: messages,
             boundaries: boundaries,
@@ -669,7 +729,8 @@ defmodule MingaAgent.Session.ContinuationCodec do
     end)
   end
 
-  defp decode_branches(_branches), do: {:error, :invalid_continuation_branches}
+  defp decode_branches(_branches, _legacy_boundaries?),
+    do: {:error, :invalid_continuation_branches}
 
   @spec decode_branch_revision(map(), [Continuation.boundary()]) ::
           {:ok, pos_integer()} | {:error, :invalid_continuation_branches}

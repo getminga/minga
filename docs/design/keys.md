@@ -212,7 +212,9 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `y` `a` `t` `n` | Allow once, always for this session, this turn, deny | needs-you |
 | `l` | Trust the shell command's rule for this session, when the card offers one (`a` then saves the rule for the project) | needs-you |
 | `=` | Show the diff of the request | needs-you |
-| `r` | Retry | waiting, failed |
+| `r` | Retry now | a local waiting agent with a turn to stop |
+| `r` | Retry | a failed start that can be retried |
+| `r` | Continue | a local stopped agent |
 | `o` | Output and log | all |
 | `i` | Inspect in a split | all |
 | `x` | Stop the agent, after confirming | working |
@@ -227,7 +229,7 @@ Each row shows two keys: the letter that works inside the menu, and on the right
 | `]]` / `[[` | Next / previous failure |
 | `j` / `k` | Scroll the retained result |
 | `↩` on a `file:line` | Open the file at that line |
-| `r` | Retry the agent |
+| `r` | Retry or continue the agent when offered |
 | `f` | Ask Minga to fix it, with the output attached |
 | `q` | Close |
 

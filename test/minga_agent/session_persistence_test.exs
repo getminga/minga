@@ -1203,6 +1203,73 @@ defmodule MingaAgent.SessionPersistenceTest do
     refute assistant_id == usage_id
   end
 
+  test "a completed tool round without a display event still has a selectable durable boundary",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "read before answering")
+    assert_receive {:continuation_request, request}
+    :ok = admit_stub_dispatch!(session, request.request_id)
+    send_provider_event(session, %Event.AgentStart{})
+
+    args = %{"path" => "example.txt"}
+    calls = [%{tool_call_id: "silent", name: "read_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("silent", "read_file", JSON.encode!(args))]
+      )
+
+    checkpoint_messages = request.messages ++ [assistant]
+
+    assert {:ok, checkpoint_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, request.request_id, checkpoint_messages, calls}
+             )
+
+    assert {:ok, _store} =
+             Call.call(
+               session,
+               {:admit_tool_effect, request.request_id, checkpoint_id, "silent", "read_file",
+                args}
+             )
+
+    result =
+      Context.tool_result_message("read_file", "silent", "available", %{
+        tool_outcome: :complete,
+        is_error: false
+      })
+
+    assert :ok =
+             Call.call(
+               session,
+               {:complete_tool_effect, request.request_id, checkpoint_id, "silent", result, nil}
+             )
+
+    messages =
+      checkpoint_messages ++ [result, Context.assistant("Answer retained by the provider.")]
+
+    outcome = MingaAgent.Session.Outcome.new(request, messages)
+    send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    assert {:ok, saved} = SessionStore.load(Session.session_id(session), dir)
+    assert saved.continuation.messages == messages
+    assert [%{transcript_id: boundary_id}] = saved.continuation.boundaries
+    index = Enum.find_index(Session.messages_with_ids(session), &(elem(&1, 0) == boundary_id))
+    assert is_integer(index)
+    assert Enum.at(saved.message_ids, index) == boundary_id
+    assert {:ok, _notice} = Session.branch_at(session, index)
+  end
+
   test "a late outcome from an aborted request cannot replace the next request" do
     session =
       start_test_session(
@@ -2587,20 +2654,33 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Task.await(waiter, wait_timeout())
   end
 
-  test "abort and provider completion after effect failure retain active request, preserve disk without save-retry loops, and reconcile on reload",
+  test "Stop that cannot save reconciliation reports a failed task and waits for reload without retrying",
        %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "mix.exs"), "")
+    {:ok, root} = Minga.Project.Root.canonical_path(dir)
+    folder = MingaAgent.WorkingFolder.at(root)
+    launch = MingaAgent.WorkingFolder.pin_launch(folder)
+    {:ok, view} = MingaAgent.ProjectView.direct(root, launch_folder: launch)
+
+    provider_opts =
+      [project_view: view, project_root: root, working_folder: folder] ++
+        Minga.Test.ScriptedProvider.script([:wait_for_abort])
+
     session =
       start_test_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
+        provider: Minga.Test.ScriptedProvider,
+        provider_opts: provider_opts,
         session_store_dir: dir,
         persist?: true
       )
 
     session_id = Session.session_id(session)
     assert :ok = Session.subscribe(session)
-    assert :ok = Session.send_prompt(session, "run effectful tool")
-    assert_receive {:continuation_request, request}
+    task = Session.request_task_prompt(session, "run effectful tool", "effect-task", launch)
+    assert {:reply, :ok} = :gen_server.receive_response(task, wait_timeout())
+    assert_receive {:task_turn_accepted, ^session, "effect-task", request_id}
+    assert_receive {:scripted_provider_prompt, _provider, "run effectful tool"}
+    assert %{request_id: ^request_id} = request = Call.state(session).continuation.active_request
     :ok = admit_stub_dispatch!(session, request.request_id)
 
     args = %{"path" => "effect.txt"}
@@ -2639,44 +2719,42 @@ defmodule MingaAgent.SessionPersistenceTest do
     refute is_nil(durable_before_failure.continuation.active_request)
     refute is_nil(durable_before_failure.continuation.tool_checkpoint)
 
-    result =
-      ReqLLM.Context.tool_result_message("write_file", "c1", "done", %{
-        tool_outcome: :complete,
-        is_error: false
-      })
-
-    change = %FileChange{
-      identity: identity,
-      path: Path.join(dir, "effect.txt"),
-      before: :absent,
-      after: "written\n"
-    }
-
     sessions_dir = SessionStore.sessions_dir(dir)
     backup = sessions_dir <> ".blocked"
     File.rename!(sessions_dir, backup)
     File.write!(sessions_dir, "blocked")
 
-    try do
-      assert {:error, {:tool_outcome_persistence_failed, _reason}} =
-               Call.call(
-                 session,
-                 {:complete_tool_effect, request.request_id, checkpoint_id, "c1", result, change}
-               )
+    trace = :trace.session_create(__MODULE__, self(), [])
+    1 = :trace.function(trace, {SessionStore, :save, 3}, true, [:global])
+    1 = :trace.process(trace, session, true, [:call])
 
-      assert :ok = Session.abort(session)
-      send_provider_event(session, %Event.AgentEnd{usage: nil})
+    try do
+      try do
+        assert {:error, :effect_reconciliation_failed} =
+                 Session.stop_turn(session, {session_id, request_id})
+
+        assert_receive {:trace, ^session, :call, {SessionStore, :save, _args}}
+        assert Session.editor_snapshot(session).continue_target == nil
+
+        assert_receive {:task_turn_completed, ^session, "effect-task", ^request_id,
+                        {:failed, message, false}}
+
+        assert message =~ "reload"
+        assert Session.status(session) == :error
+        refute {:system, "Stopped", :info} in Session.messages(session)
+      after
+        File.rm!(sessions_dir)
+        File.rename!(backup, sessions_dir)
+      end
+
+      refute_receive {:trace, ^session, :call, {SessionStore, :save, _args}}, 1_100
     after
-      File.rm!(sessions_dir)
-      File.rename!(backup, sessions_dir)
+      :trace.session_destroy(trace)
     end
 
     blocked_state = Call.state(session)
     refute is_nil(blocked_state.continuation.active_request)
     refute is_nil(blocked_state.continuation.tool_checkpoint)
-    assert blocked_state.stopped_request_id == nil
-    assert blocked_state.persistence.timer == nil
-    assert blocked_state.persistence.retry_count == 0
 
     assert {:ok, preserved_disk} = SessionStore.load(session_id, dir)
 
@@ -2698,16 +2776,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Call.state(session).continuation.revision == rev_before
     assert Session.messages(session) == msgs_before
 
-    restarted =
-      start_test_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true
-      )
-
-    assert :ok = Session.load_session(restarted, session_id)
-    reconciled_state = Call.state(restarted)
+    assert :ok = Session.load_session(session, session_id)
+    reconciled_state = Call.state(session)
     assert reconciled_state.continuation.active_request == nil
     assert reconciled_state.continuation.tool_checkpoint == nil
     assert [_] = reconciled_state.continuation.boundaries
@@ -3044,6 +3114,72 @@ defmodule MingaAgent.SessionPersistenceTest do
            )
   end
 
+  test "early Stop with a reused tool ID preserves the earlier unkeyed transcript row" do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()]
+      )
+
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "read the old file")
+    assert_receive {:continuation_request, first}
+    :ok = admit_stub_dispatch!(session, first.request_id)
+    send_provider_event(session, %Event.AgentStart{})
+
+    args = %{"path" => "example.txt"}
+
+    send_provider_event(session, %Event.ToolStart{
+      tool_call_id: "reused",
+      name: "read_file",
+      args: args
+    })
+
+    send_provider_event(session, %Event.ToolEnd{
+      tool_call_id: "reused",
+      name: "read_file",
+      result: "Original contents",
+      outcome: :complete
+    })
+
+    outcome =
+      MingaAgent.Session.Outcome.new(first, first.messages ++ [Context.assistant("Read it.")])
+
+    send_provider_event(session, %Event.AgentEnd{outcome: outcome})
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    [{old_id, {:tool_call, %ToolCall{invocation_key: nil, result: "Original contents"} = old}}] =
+      Enum.filter(Session.messages_with_ids(session), &match?({_, {:tool_call, _}}, &1))
+
+    assert :ok = Session.send_prompt(session, "read it again")
+    assert_receive {:continuation_request, second}
+    :ok = admit_stub_dispatch!(session, second.request_id)
+
+    calls = [%{tool_call_id: "reused", name: "read_file", arguments: args}]
+
+    assistant =
+      Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("reused", "read_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, checkpoint_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, second.request_id, second.messages ++ [assistant], calls}
+             )
+
+    assert :ok = Session.stop_turn(session, Session.editor_snapshot(session).stop_target)
+    identity = {second.request_id, checkpoint_id, "reused"}
+
+    assert [
+             {^old_id, {:tool_call, ^old}},
+             {new_id, {:tool_call, %ToolCall{invocation_key: ^identity, status: :error}}}
+           ] = Enum.filter(Session.messages_with_ids(session), &match?({_, {:tool_call, _}}, &1))
+
+    index = Enum.find_index(Session.messages_with_ids(session), &(elem(&1, 0) == new_id))
+    assert {:ok, _notice} = Session.branch_at(session, index)
+  end
+
   test "Reload winning the race before ToolStart creates a strictly fresh boundary attached to a selectable transcript entry",
        %{tmp_dir: dir} do
     session =
@@ -3170,7 +3306,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         tool_calls: [ReqLLM.ToolCall.new("existing-call", "read_file", JSON.encode!(args))]
       )
 
-    {:ok, _cp_id, checkpointed} =
+    {:ok, checkpoint_id, checkpointed} =
       Continuation.checkpoint_tool_group(
         admit_continuation_dispatch(c3, r3.request_id),
         r3.request_id,
@@ -3179,6 +3315,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         min_tail_id: 7
       )
 
+    invocation = {r3.request_id, checkpoint_id, "existing-call"}
     record_id = "existing-calls-before-branch-floor"
 
     assert :ok =
@@ -3190,7 +3327,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                  provider_name: "test",
                  messages: [
                    {:user, "turn 1"},
-                   {:tool_call, ToolCall.new("existing-call", "read_file", args)}
+                   {:tool_call, ToolCall.new("existing-call", "read_file", args, invocation)}
                  ],
                  continuation: checkpointed,
                  usage: %MingaAgent.TurnUsage{}
@@ -3438,22 +3575,14 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:error, :effect_reconciliation_required} =
              Session.send_prompt(blocked_session, "still blocked")
 
-    recovered =
-      start_test_session(
-        provider: Minga.Test.SessionContinuationProvider,
-        provider_opts: [test_pid: self()],
-        session_store_dir: dir,
-        persist?: true
-      )
-
-    assert :ok = Session.load_session(recovered, blocked_id)
-    assert Session.status(recovered) == :idle
-    assert Call.state(recovered).continuation.active_request == nil
-    assert Call.state(recovered).continuation.tool_checkpoint == nil
-    assert :ok = Session.send_prompt(recovered, "after reload progress")
+    assert :ok = Session.load_session(blocked_session, blocked_id)
+    assert Session.status(blocked_session) == :idle
+    assert Call.state(blocked_session).continuation.active_request == nil
+    assert Call.state(blocked_session).continuation.tool_checkpoint == nil
+    refute_received {:continuation_request, _}
+    assert :ok = Session.send_prompt(blocked_session, "after reload progress")
     assert_receive {:continuation_request, _recovered_req}
     GenServer.stop(blocked_session, :normal)
-    GenServer.stop(recovered, :normal)
 
     # Trace 2: Normal provider Error + AgentEnd with an unfailed active checkpoint resets without Stop or reload.
     session =

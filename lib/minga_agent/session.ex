@@ -438,9 +438,10 @@ defmodule MingaAgent.Session do
   @doc """
   Stops the matching turn and keeps every queued input queued.
 
-  The Session reports the status `:stopped` until the next turn starts; the queue is sent after that turn, as it would have been after the stopped one.
+  The Session reports `:stopped` until the next turn starts; the queue is sent after that turn. If effect reconciliation cannot be saved, the turn ends but the Session returns `{:error, :effect_reconciliation_failed}` and blocks further execution until reload.
   """
-  @spec stop_turn(GenServer.server(), {String.t(), String.t()}) :: :ok | {:error, :stale_turn}
+  @spec stop_turn(GenServer.server(), {String.t(), String.t()}) ::
+          :ok | {:error, :stale_turn | :effect_reconciliation_failed}
   def stop_turn(session, target) do
     CancellationGate.cancel_turn(session, target)
     GenServer.call(session, {:stop_turn, target}, :infinity)
@@ -4106,7 +4107,7 @@ defmodule MingaAgent.Session do
       end
 
     transcript =
-      Transcript.update_checkpoint_tool_call(state.transcript, key, fn tool ->
+      revise_checkpoint_tool(state, key, fn tool ->
         output = Map.get(result.metadata, :output) || tool.output
         explanation = uncertain_tool_result_text(tool.result, result_message_text(result))
         ToolCall.result_persistence_failed(tool, explanation, output)
@@ -4132,7 +4133,7 @@ defmodule MingaAgent.Session do
           state()
   defp install_saved_tool_result(state, identity, result_message, source \\ nil) do
     transcript =
-      Transcript.update_checkpoint_tool_call(state.transcript, identity, fn tool ->
+      revise_checkpoint_tool(state, identity, fn tool ->
         {:tool_call, reconciled} =
           reconcile_transcript_tool_call(
             tool,
@@ -4144,6 +4145,21 @@ defmodule MingaAgent.Session do
       end)
 
     %{state | transcript: transcript}
+  end
+
+  @spec revise_checkpoint_tool(state(), Invocation.key(), (ToolCall.t() -> ToolCall.t())) ::
+          Transcript.t()
+  defp revise_checkpoint_tool(
+         %{continuation: %Continuation{tool_checkpoint: %{tail: floor, calls: calls}}} = state,
+         {_, _, id} = key,
+         update
+       ) do
+    build = fn ->
+      call = Enum.find(calls, &(&1.tool_call_id == id))
+      ToolCall.new(id, call.name, call.arguments, key)
+    end
+
+    Transcript.update_checkpoint_tool_call(state.transcript, key, update, {floor, build})
   end
 
   @spec retire_completed_approval(
@@ -6603,8 +6619,16 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec stop_active_turn(state()) :: {:reply, :ok, state()}
-  defp stop_active_turn(state), do: {:reply, :ok, abort_turn(state, :stopped)}
+  @spec stop_active_turn(state()) ::
+          {:reply, :ok | {:error, :effect_reconciliation_failed}, state()}
+  defp stop_active_turn(state) do
+    state = abort_turn(state, :stopped)
+
+    case state.continuation.tool_checkpoint do
+      nil -> {:reply, :ok, state}
+      _retained -> {:reply, {:error, :effect_reconciliation_failed}, state}
+    end
+  end
 
   # A stop is the user's choice: the turn ends as stopped, its running tools as
   # cancelled, and the transcript says only "Stopped". An abort ends the turn idle
@@ -6628,13 +6652,13 @@ defmodule MingaAgent.Session do
     CancellationGate.cancel_session(self())
     CancellationGate.cancel_turn(self(), active_turn_target(state))
     source_execution = state.turn_execution
+    source_request = state.continuation.active_request
     execution = interrupted_execution(source_execution, cause)
 
     state =
       state
       |> cancel_compaction()
       |> interrupt_live_effects(cause)
-      |> settle_active_task_turn(:stopped, "The task was #{cause}.")
       |> remember_stopped_request(cause)
       |> cancel_admission(interrupted_admission(state.admission, cause))
       |> cancel_waiting_tool(source_execution)
@@ -6648,6 +6672,13 @@ defmodule MingaAgent.Session do
       |> notify_messages_changed()
 
     final_execution = blocked_checkpoint_execution(state, execution)
+
+    state =
+      case TurnExecution.error(final_execution) do
+        nil -> settle_task_turn(state, source_request, :stopped, "The task was #{cause}.")
+        message -> settle_task_turn(state, source_request, :failed, message)
+      end
+
     state = announce_turn_status(state, final_execution)
     %{state | turn_execution: final_execution}
   end
@@ -6921,10 +6952,10 @@ defmodule MingaAgent.Session do
         {:error, :effect_reconciliation_required, state}
 
       is_nil(latest) or (not is_nil(candidate_id) and candidate_id > latest) ->
-        {transcript_id, state} = allocate_boundary_id(state)
+        {transcript_id, candidate} = completion_boundary_entry(state)
 
         case Continuation.complete_external(state.continuation, transcript_id, idle_execution) do
-          {:ok, continuation} -> {:ok, %{state | continuation: continuation}, transcript_id}
+          {:ok, continuation} -> {:ok, %{candidate | continuation: continuation}, transcript_id}
           {:error, reason} -> {:error, reason, state}
         end
 
@@ -7094,11 +7125,11 @@ defmodule MingaAgent.Session do
   end
 
   defp apply_provider_outcome(state, %Outcome{} = outcome) do
-    {transcript_id, state} = allocate_boundary_id(state)
+    {transcript_id, candidate} = completion_boundary_entry(state)
 
     case Continuation.complete(state.continuation, outcome, transcript_id) do
       {:ok, continuation} ->
-        {%{state | continuation: continuation} |> freeze_checklist(transcript_id), :accepted}
+        {%{candidate | continuation: continuation} |> freeze_checklist(transcript_id), :accepted}
 
       {:error, reason} ->
         state = reconcile_rejected_outcome(state)
@@ -7134,13 +7165,25 @@ defmodule MingaAgent.Session do
     %{state | checklist_archive: archive}
   end
 
-  @spec allocate_boundary_id(state()) :: {pos_integer(), state()}
-  defp allocate_boundary_id(state) do
+  @spec completion_boundary_entry(state()) :: {pos_integer(), state()}
+  defp completion_boundary_entry(state) do
     floor_id = Continuation.next_boundary_floor(state.continuation)
-    candidate_id = last_non_usage_transcript_id(state.transcript)
-    boundary_id = max(candidate_id || 1, floor_id)
-    transcript = Transcript.advance_next_id(state.transcript, boundary_id + 1)
-    {boundary_id, %{state | transcript: transcript}}
+
+    case last_non_usage_transcript_id(state.transcript) do
+      id when is_integer(id) and id >= floor_id ->
+        {id, state}
+
+      _no_fresh_entry ->
+        transcript = Transcript.advance_next_id(state.transcript, floor_id)
+
+        candidate =
+          append_msg(
+            %{state | transcript: transcript},
+            Message.system("Model response recorded.", :info)
+          )
+
+        {transcript.next_id, candidate}
+    end
   end
 
   @spec last_non_usage_transcript_id(Transcript.t()) :: pos_integer() | nil
@@ -7165,7 +7208,7 @@ defmodule MingaAgent.Session do
 
     state = clear_blocked_stopped_request(state)
 
-    if appended_stop_notice?,
+    if appended_stop_notice? or not is_nil(state.continuation.tool_checkpoint),
       do: state,
       else: append_system_message(state, interruption_notice(cause), :info)
   end
@@ -7331,6 +7374,7 @@ defmodule MingaAgent.Session do
         Transcript.upsert_checkpoint_tool_call(
           transcript,
           identity,
+          checkpoint.tail,
           fn tool_call ->
             {:tool_call, reconciled} = reconcile_transcript_tool_call(tool_call, result)
             keep_stopped(reconciled, tool_call, cause)
@@ -10513,14 +10557,17 @@ defmodule MingaAgent.Session do
     if target = active_turn_target(state),
       do: send(pid, {:agent_event, self(), {:stop_target_changed, target}})
 
-    # It also learns what the turn is doing: the status was broadcast before it subscribed, so without this a
-    # subagent the editor follows just after it starts stays idle in the editor while it works.
-    if TurnExecution.active?(state.turn_execution),
-      do:
-        send(
-          pid,
-          {:agent_event, self(), {:status_changed, TurnExecution.status(state.turn_execution)}}
-        )
+    if target = continue_target(state),
+      do: send(pid, {:agent_event, self(), {:continue_target_changed, target}})
+
+    # A late subscriber needs the status of an active or stopped turn too.
+    if TurnExecution.active?(state.turn_execution) or
+         TurnExecution.status(state.turn_execution) == :stopped,
+       do:
+         send(
+           pid,
+           {:agent_event, self(), {:status_changed, TurnExecution.status(state.turn_execution)}}
+         )
 
     notify_retained_event_log_failure(pid, state.event_log_failure)
   end

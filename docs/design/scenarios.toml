@@ -2189,14 +2189,13 @@ frontends = ["macos", "tui"]
 status = "designed"
 boards = { macos = "Batch2_minga_task_output.dc.html", tui = "Batch2_minga_task_output.dc.html" }
 exits = [
-  { key = "r", click = "Retry", to = "minga.tasks.working" },
   { key = "f", click = "Ask Minga to fix", to = "minga.conversation" },
   { key = "↩", click = "Open file:line", to = "edit.plain", note = "opens the exact named local reference from the retained record" },
   { key = "j / k", click = "", to = "minga.task.output", keyboard_only = "scrolls the retained result and advances the offered source location" },
   { key = "]] / [[", click = "", to = "minga.task.output", keyboard_only = "moves to the next or previous local reference" },
   { key = "q", click = "Back", to = "minga.tasks.list" },
 ]
-notes = "Opened with o on a task row. The read-only *minga-output* record names the actual retained tool result, settlement and any omitted earlier output. Enter and its pointer control open the named local file:line; f places the exact retained record in the originating task's unsent draft. Only applicable actions are offered. Complete command-stream retention belongs to Runs S1 (#4389)."
+notes = "Opened with o on a task row. The read-only *minga-output* record names the actual retained tool result, settlement and any omitted earlier output. Enter and its pointer control open the named local file:line; f places the exact retained record in the originating task's unsent draft. A task that failed after starting has no Retry action. Complete command-stream retention belongs to Runs S1 (#4389)."
 
 [[scenario]]
 id = "minga.review.keep_all.confirm"

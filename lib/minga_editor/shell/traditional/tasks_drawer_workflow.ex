@@ -12,6 +12,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   alias MingaAgent.Session
   alias MingaEditor.Agent.Arrival
   alias MingaEditor.Agent.PendingApproval
+  alias MingaEditor.Agent.SessionFollowUp
   alias MingaEditor.Agent.ErrorWords
   alias MingaEditor.Agent.SubagentPeekWorkflow
   alias MingaEditor.Agent.TaskWorkflow
@@ -465,16 +466,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     drawer = drawers(state)
 
     if Drawers.showing?(drawer, :tasks) and drawer.view == :list and is_nil(drawer.pending) do
-      shell = Runtime.state(state.shell_runtime)
-
-      model =
-        TasksDrawerBuilder.build(
-          MingaEditor.Agent.WorkspaceStatus.tasks_for_drawer(state),
-          drawer,
-          now(),
-          false,
-          TraditionalState.tasks_cover_title(shell)
-        )
+      model = TasksDrawerBuilder.build_for_editor(state, false)
 
       case Enum.find(model.rows, &(&1.id == id)) do
         %{approval_offer: ^offer} = row -> open_row_offer(state, row, entry(state, id))
@@ -767,17 +759,23 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           non_neg_integer()
         ) :: EditorState.t()
   defp output_action(state, row, position, command, identity) do
-    with %Entry{} = entry <- entry(state, row),
-         %{identity: ^identity} = offer <-
-           TaskOutput.offer(
-             entry,
-             position,
-             Map.get(state.conversations, entry.task_id),
-             output_rows(state, entry)
-           ) do
-      perform_output_action(state, entry, row, command, offer)
-    else
-      _stale -> state
+    case entry(state, row) do
+      %Entry{} = entry ->
+        offer =
+          TaskOutput.offer(
+            entry,
+            position,
+            Map.get(state.conversations, entry.task_id),
+            output_rows(state, entry),
+            retry_action(state, entry)
+          )
+
+        if offer.identity == identity,
+          do: perform_output_action(state, entry, row, command, offer),
+          else: state
+
+      nil ->
+        state
     end
   end
 
@@ -788,8 +786,10 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
           command(),
           TaskOutput.offer()
         ) :: EditorState.t()
-  defp perform_output_action(state, _entry, row, :tasks_retry, %{retry?: true}),
-    do: state |> show(:list) |> select(row) |> retry(row)
+  defp perform_output_action(state, _entry, _row, :tasks_retry, %{retry: nil}), do: state
+
+  defp perform_output_action(state, entry, row, :tasks_retry, %{retry: action}),
+    do: state |> show(:list) |> select(row) |> retry_entry(entry, action)
 
   defp perform_output_action(state, entry, _row, :tasks_open, %{
          location: {_, path, line, source} = location
@@ -900,56 +900,50 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     update(state, &TraditionalState.filter_tasks(&1, query, row))
   end
 
-  # Retry asks the session again: a waiting retry stops cleanly first, and a stopped turn continues.
   @spec retry(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp retry(state, row) do
     case entry(state, row) do
-      %Entry{pid: pid} = entry when node(pid) == node() ->
-        retry_entry(state, entry)
-
-      %Entry{} ->
+      %Entry{pid: pid} when node(pid) != node() ->
         NoticeWorkflow.publish(state, "Retry a remote agent from its own view")
+
+      %Entry{} = entry ->
+        retry_entry(state, entry, retry_action(state, entry))
 
       nil ->
         state
     end
   end
 
-  @spec retry_entry(EditorState.t(), Entry.t()) :: EditorState.t()
-  defp retry_entry(state, %Entry{pid: pid, task_id: task} = entry) do
-    case MingaEditor.Agent.SessionFollowUp.retry_attached_task(state, pid, task) do
-      {:handled, state} ->
-        state
+  @spec retry_action(EditorState.t(), Entry.t()) :: Entry.retry_action() | nil
+  defp retry_action(state, entry),
+    do: Entry.retry_action(entry, SessionFollowUp.retryable_attached_tasks(state))
 
-      :unrelated ->
-        case Entry.state(entry) do
-          :waiting ->
-            retry_waiting_entry(state, entry)
-
-          :stopped ->
-            continued(state, Session.continue(pid))
-
-          _other ->
-            NoticeWorkflow.publish(
-              state,
-              "Only a waiting or stopped agent can be retried"
-            )
-        end
+  @spec retry_entry(EditorState.t(), Entry.t(), Entry.retry_action() | nil) :: EditorState.t()
+  defp retry_entry(state, %Entry{pid: pid, task_id: task}, :retry_start) do
+    case SessionFollowUp.retry_attached_task(state, pid, task) do
+      {:handled, retried} -> retried
+      :unrelated -> state
     end
+  end
+
+  defp retry_entry(state, %Entry{pid: pid}, {:retry_waiting, target}) do
+    result =
+      with :ok <- Session.stop_turn(pid, target) do
+        Session.continue_stopped(pid, target)
+      end
+
+    continued(state, result)
   catch
     :exit, _reason -> NoticeWorkflow.publish(state, "That agent's session is not running")
   end
 
-  @spec retry_waiting_entry(EditorState.t(), Entry.t()) :: EditorState.t()
-  defp retry_waiting_entry(state, %Entry{pid: pid, stop_target: {_, _} = target}) do
-    case Session.stop_turn(pid, target) do
-      :ok -> continued(state, Session.continue(pid))
-      {:error, reason} -> continued(state, {:error, reason})
-    end
+  defp retry_entry(state, %Entry{pid: pid}, {:continue, target}) do
+    continued(state, Session.continue_stopped(pid, target))
+  catch
+    :exit, _reason -> NoticeWorkflow.publish(state, "That agent's session is not running")
   end
 
-  defp retry_waiting_entry(state, %Entry{pid: pid}),
-    do: continued(state, Session.continue(pid))
+  defp retry_entry(state, _entry, nil), do: state
 
   @spec continued(EditorState.t(), :ok | {:error, term()}) :: EditorState.t()
   defp continued(state, :ok), do: state
@@ -1030,12 +1024,16 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
   end
 
   # The session keeps queued input across a stop and sends it after the next turn.
-  @spec stopped(EditorState.t(), :ok | {:error, :stale_turn}) :: EditorState.t()
+  @spec stopped(EditorState.t(), :ok | {:error, :stale_turn | :effect_reconciliation_failed}) ::
+          EditorState.t()
   defp stopped(state, :ok),
     do: NoticeWorkflow.publish(state, "Stopped. Queued messages stay queued.")
 
   defp stopped(state, {:error, :stale_turn}),
     do: NoticeWorkflow.publish(state, "That agent is no longer running")
+
+  defp stopped(state, {:error, :effect_reconciliation_failed}),
+    do: NoticeWorkflow.publish(state, ErrorWords.describe(:effect_reconciliation_failed))
 
   @spec open_row(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp open_row(state, "failed-conversation:" <> id = row) do

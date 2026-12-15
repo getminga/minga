@@ -14,7 +14,7 @@ defmodule MingaEditor.Agent.TaskOutput do
   @type offer :: %{
           identity: pos_integer(),
           location: location() | nil,
-          retry?: boolean(),
+          retry: Entry.retry_action() | nil,
           ask?: boolean()
         }
   @offer_bit 1 <<< 63
@@ -115,14 +115,14 @@ defmodule MingaEditor.Agent.TaskOutput do
   end
 
   @doc "A recovery offer names the exact record and selected location, not the active project or list row."
-  @spec offer(Entry.t(), position(), Conversation.t() | nil, [row()]) :: offer()
-  def offer(entry, {offset, ordinal}, conversation, rows) do
+  @spec offer(Entry.t(), position(), Conversation.t() | nil, [row()], Entry.retry_action() | nil) ::
+          offer()
+  def offer(entry, {offset, ordinal}, conversation, rows, retry) do
     offset = min(offset, max(length(rows) - 1, 0))
     scope = local_scope(entry, conversation)
     selected = Enum.find(references(rows), fn {position, _} -> position >= {offset, ordinal} end)
     location = if selected, do: elem(selected, 1)
     status = Entry.state(entry)
-    retry? = node(entry.pid) == node() and status in [:failed, :waiting, :stopped]
     ask? = status == :failed and not is_nil(scope)
 
     digest =
@@ -130,12 +130,12 @@ defmodule MingaEditor.Agent.TaskOutput do
         :sha256,
         :erlang.term_to_binary(
           {entry.pid, entry.seq, entry.task_id, entry.changed_at, entry.outputs, entry.failure,
-           scope, offset, ordinal, location, status}
+           scope, offset, ordinal, location, status, retry}
         )
       )
 
     <<identity::63, _::bitstring>> = digest
-    %{identity: identity ||| @offer_bit, location: location, retry?: retry?, ask?: ask?}
+    %{identity: identity ||| @offer_bit, location: location, retry: retry, ask?: ask?}
   end
 
   @doc "Distinguishes output keys from list and approval keys even after a view is replaced."

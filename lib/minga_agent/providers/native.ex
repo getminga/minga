@@ -1775,7 +1775,7 @@ defmodule MingaAgent.Providers.Native do
   @spec check_safety_limits(loop_ctx()) ::
           :ok | {:turn_limit, String.t()} | {:cost_limit, String.t()}
   defp check_safety_limits(%LoopCtx{turn_count: tc, max_turns: mt}) when tc >= mt do
-    {:turn_limit, "Turn limit reached (#{tc}/#{mt}). Use /continue to resume."}
+    {:turn_limit, "Turn limit reached (#{tc}/#{mt}). Send a follow-up to keep going."}
   end
 
   defp check_safety_limits(%LoopCtx{} = lctx) do
@@ -2173,7 +2173,7 @@ defmodule MingaAgent.Providers.Native do
     emit(lctx, %Event.TextDelta{
       delta:
         "\n\nProvider response incomplete (#{inspect(finish_reason)}). " <>
-          "No assistant turn was added. Use /continue to resume."
+          "No assistant turn was added. Send a follow-up to try again."
     })
 
     emit(lctx, %Event.AgentEnd{usage: nil})
@@ -2192,7 +2192,7 @@ defmodule MingaAgent.Providers.Native do
       emit(lctx, %Event.TextDelta{
         delta:
           "\n\n⚠️ Stream interrupted: #{format_error(reason)}. " <>
-            "Partial response preserved. Use /continue to resume."
+            "Partial response preserved. Send a follow-up to try again."
       })
 
       emit(lctx, %Event.AgentEnd{usage: nil})
