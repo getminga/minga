@@ -170,7 +170,8 @@ defmodule MingaAgent.Session.PrefixTest do
 
     assert {:error, :request_active} = Continuation.change_prefix(checkpointed, changed)
     assert {:error, :request_active} = Continuation.change_model_prefix(checkpointed, changed)
-    unsettled = Continuation.cancel(checkpointed)
+    assert {:error, :effect_reconciliation_required} = Continuation.cancel(checkpointed)
+    unsettled = Continuation.interrupt_request(checkpointed)
 
     assert {:error, :effect_reconciliation_required} =
              Continuation.change_prefix(unsettled, changed)
@@ -488,6 +489,7 @@ defmodule MingaAgent.Session.PrefixTest do
       "saved" => %{
         messages: [Context.system(first.instructions), Context.user("saved")],
         boundaries: [],
+        revision: 1,
         epoch_id: first.epoch_id
       }
     }
@@ -495,8 +497,8 @@ defmodule MingaAgent.Session.PrefixTest do
     {:ok, initial} =
       Continuation.restore(
         [Context.system(first.instructions)],
-        0,
-        0,
+        1,
+        1,
         [],
         branches,
         :lossless,
@@ -589,6 +591,7 @@ defmodule MingaAgent.Session.PrefixTest do
       "wrong" => %{
         messages: history.messages,
         boundaries: history.boundaries,
+        revision: history.revision,
         epoch_id: second.epoch_id
       }
     }

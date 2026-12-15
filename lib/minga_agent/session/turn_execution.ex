@@ -307,6 +307,17 @@ defmodule MingaAgent.Session.TurnExecution do
   def begin_turn(%__MODULE__{phase: {:active, _activity, _approval, _error}}),
     do: {:error, :turn_active}
 
+  @doc "Continues a stopped turn; rejects idle, failed, and active phases."
+  @spec continue_turn(t()) :: {:ok, t()} | {:error, :turn_active | :turn_not_stopped}
+  def continue_turn(%__MODULE__{phase: :stopped} = execution),
+    do: {:ok, activate(execution, :starting)}
+
+  def continue_turn(%__MODULE__{phase: {:active, _activity, _approval, _error}}),
+    do: {:error, :turn_active}
+
+  def continue_turn(%__MODULE__{}),
+    do: {:error, :turn_not_stopped}
+
   @doc "Accepts the provider's turn-start event."
   @spec provider_started(t()) :: {:ok, t()} | {:error, :invalid_phase}
   def provider_started(%__MODULE__{phase: {:active, :starting, nil, _error}} = execution),

@@ -78,7 +78,6 @@ lib/minga_agent/session.ex	bed429763fbd719cb604f3e86db63bf2dd13ca19e70101e059055
 lib/minga_agent/session.ex	d35353876ce025f6b9d2df72b9a42e4e5e04452ad840bc377066901cc3c38fc7	"entry.revision == policy_revision"
 lib/minga_agent/session/checklist_archive.ex	b733bfebfc3b10f30684c5735aa44bbd86fa150b2d01b56ddf9ae3e36590b15a	"is_binary(key)"
 lib/minga_agent/session/continuation.ex	092d98937df8a176fa0e4a310b3882a77bbc84fa5f9d22ca229aed94215e5aa8	"durable_revision <= revision or {:error, :invalid_durable_revision}"
-lib/minga_agent/session/continuation.ex	27dd499e21cfbca2544d9f0b28ef070908768cb4dc4aaadd15cb7a3d054674b2	"valid_branch_boundaries?(boundaries, length(messages))"
 lib/minga_agent/session/continuation.ex	3e37a4c79caafeeefa2d06f7029f4f00f4e33a3215b77587ab7c2eedab6cd7b7	"checkpoint.request_id == request_id or {:error, :stale_request}"
 lib/minga_agent/session/continuation.ex	4c614a91e4a05a8cec19d67cd28838a0f7f9d039e6915790c3a62e1e4f7b32c4	"checkpoint.checkpoint_id == checkpoint_id or {:error, :stale_checkpoint}"
 lib/minga_agent/session/continuation.ex	549e075702c856041d0e556956b7db26224cc5c46b3d67f93259afc54ce59a2d	"(call.name == name and call.arguments == arguments) or {:error, :tool_call_identity_mismatch}"

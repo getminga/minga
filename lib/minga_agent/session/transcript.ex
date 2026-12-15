@@ -649,6 +649,15 @@ defmodule MingaAgent.Session.Transcript do
     }
   end
 
+  @doc "Advances `next_id` so subsequent entries never collide with recorded boundary IDs."
+  @spec advance_next_id(t(), pos_integer()) :: t()
+  def advance_next_id(%__MODULE__{next_id: current} = transcript, min_next_id)
+      when is_integer(min_next_id) and min_next_id > 0 do
+    if min_next_id > current,
+      do: %{transcript | next_id: min_next_id},
+      else: transcript
+  end
+
   @doc "Records the timestamp at which Session published transcript changes."
   @spec touch(t(), DateTime.t()) :: t()
   def touch(%__MODULE__{} = transcript, %DateTime{} = changed_at) do

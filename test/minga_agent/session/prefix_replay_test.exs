@@ -592,7 +592,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
            end)
   end
 
-  test "a fork before a same-user continuation restores its own checklist through restart",
+  test "a fork before a follow-up prompt restores its own checklist through restart",
        context do
     requests = :atomics.new(1, [])
     task = %{"id" => "verify", "description" => "Verify the build"}
@@ -624,10 +624,10 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     first_answer =
       Enum.find_index(Session.messages(session), &match?({:assistant, "finished"}, &1))
 
-    assert :ok = Session.continue(session)
+    assert :ok = Session.send_prompt(session, "Update the checklist")
     await_done(session, "todo_write")
 
-    assert [{:user, "Finish the task"}] =
+    assert [{:user, "Finish the task"}, {:user, "Update the checklist"}] =
              Enum.filter(Session.messages(session), &match?({:user, _}, &1))
 
     assert {2, [%{id: "verify", status: :blocked}]} =
@@ -1367,7 +1367,7 @@ defmodule MingaAgent.Session.PrefixReplayTest do
         provider?: false,
         tool_call?: false,
         wire?: true,
-        fail_transport: 1
+        hold_transport: 1
       )
 
     id = Session.session_id(session)
@@ -1515,8 +1515,8 @@ defmodule MingaAgent.Session.PrefixReplayTest do
     assert settled.last_conversation == "other"
     assert {:ok, consumed, nil} = SessionStore.read_presentation(id, context.store_dir, opts)
     assert consumed == revision + 1
-    assert_receive {:transport_request, 1, _messages, _}
-    assert_receive {:wire_request, 1, first_wire}
+    assert_receive {:transport_request, 1, first_messages, _}
+    assert_receive {:transport_held, 1, _transport}
 
     expected = [
       revised_goal,
@@ -1524,23 +1524,30 @@ defmodule MingaAgent.Session.PrefixReplayTest do
       "\n\nFile snapshot: b\noriginal file"
     ]
 
-    assert [user] = Enum.filter(first_wire["input"], &(&1["role"] == "user"))
-    assert Enum.map(user["content"], & &1["text"]) == expected
+    assert Enum.map(List.last(first_messages).content, & &1.text) == expected
     refute_received {:transport_request, _, _, _}
 
-    # The first actual transport failed after admission. Retry must continue that history,
-    # not adopt or submit the now-consumed saved draft as another user message.
-    assert_receive {:agent_event, ^session, {:error, message}}
+    # Stopping the first actual transport leaves a resumable stopped turn. Retry must
+    # continue that history, not adopt or submit the now-consumed saved draft as another user message.
+    %{stop_target: {^id, _} = stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
     assert_receive {:agent_event, ^session, {:resumable_boundary, _}}
-    failed = TaskWorkflow.observe(settled, session, {:error, message})
-    retried = TasksDrawerWorkflow.run(failed, :tasks_retry)
+
+    stopped =
+      settled
+      |> TaskWorkflow.observe(session, {:status_changed, :thinking})
+      |> TaskWorkflow.observe(session, {:status_changed, :stopped})
+
+    retried = TasksDrawerWorkflow.run(stopped, :tasks_retry)
     assert retried.agent_connection.session_follow_ups == %{}
     assert_receive {:transport_request, 2, _messages, _}
     assert_receive {:wire_request, 2, retry_wire}
 
-    assert [^user, %{"content" => [%{"text" => continuation}]}] =
+    assert [user, %{"content" => [%{"text" => continuation}]}] =
              Enum.filter(retry_wire["input"], &(&1["role"] == "user"))
 
+    assert Enum.map(user["content"], & &1["text"]) == expected
     assert continuation =~ "continue from where you left off"
     await_idle(session)
     admitted_text = Enum.join(expected)

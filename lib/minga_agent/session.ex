@@ -2613,7 +2613,9 @@ defmodule MingaAgent.Session do
   end
 
   defp session_call({:abort_for_id, _expected_session_id}, _from, state) do
-    {:reply, :ok, abort_turn(state)}
+    if abortable_turn?(state),
+      do: {:reply, :ok, abort_turn(state)},
+      else: {:reply, :ok, state}
   end
 
   defp session_call(
@@ -2712,11 +2714,15 @@ defmodule MingaAgent.Session do
 
   defp session_call(:abort, _from, %{provider: provider} = state)
        when ProviderLifecycle.is_detached(provider) do
-    {:reply, :ok, state}
+    if is_nil(state.compaction),
+      do: {:reply, :ok, state},
+      else: {:reply, :ok, abort_turn(state)}
   end
 
   defp session_call(:abort, _from, state) do
-    {:reply, :ok, abort_turn(state)}
+    if abortable_turn?(state),
+      do: {:reply, :ok, abort_turn(state)},
+      else: {:reply, :ok, state}
   end
 
   defp session_call(:new_session, _from, state) do
@@ -3649,16 +3655,19 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:branch_at, _turn_index, _opts},
          _from,
-         %{continuation: %Continuation{active_request: %Request{}}} = state
-       ),
-       do: {:reply, {:error, :request_active}, state}
+         %{continuation: %Continuation{tool_checkpoint: %{}} = continuation} = state
+       ) do
+    if Continuation.interrupted_checkpoint?(continuation) or is_nil(continuation.active_request),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: {:reply, {:error, :request_active}, state}
+  end
 
   defp session_call(
          {:branch_at, _turn_index, _opts},
          _from,
-         %{continuation: %Continuation{tool_checkpoint: %{}}} = state
+         %{continuation: %Continuation{active_request: %Request{}}} = state
        ),
-       do: {:reply, {:error, :effect_reconciliation_required}, state}
+       do: {:reply, {:error, :request_active}, state}
 
   defp session_call({:branch_at, turn_index, opts}, _from, state),
     do: navigate_branch(state, {:turn, turn_index}, opts)
@@ -3682,16 +3691,19 @@ defmodule MingaAgent.Session do
   defp session_call(
          {:switch_branch, _branch_index, _opts},
          _from,
-         %{continuation: %Continuation{active_request: %Request{}}} = state
-       ),
-       do: {:reply, {:error, :request_active}, state}
+         %{continuation: %Continuation{tool_checkpoint: %{}} = continuation} = state
+       ) do
+    if Continuation.interrupted_checkpoint?(continuation) or is_nil(continuation.active_request),
+      do: {:reply, {:error, :effect_reconciliation_required}, state},
+      else: {:reply, {:error, :request_active}, state}
+  end
 
   defp session_call(
          {:switch_branch, _branch_index, _opts},
          _from,
-         %{continuation: %Continuation{tool_checkpoint: %{}}} = state
+         %{continuation: %Continuation{active_request: %Request{}}} = state
        ),
-       do: {:reply, {:error, :effect_reconciliation_required}, state}
+       do: {:reply, {:error, :request_active}, state}
 
   defp session_call({:switch_branch, branch_index, opts}, _from, state),
     do: navigate_branch(state, {:branch, branch_index}, opts)
@@ -3712,9 +3724,20 @@ defmodule MingaAgent.Session do
   defp session_call({:checkpoint_tool_group, request_id, messages, calls}, _from, state)
        when is_binary(request_id) and is_list(messages) and is_list(calls) do
     with {:ok, checkpoint_id, continuation} <-
-           Continuation.checkpoint_tool_group(state.continuation, request_id, messages, calls),
+           Continuation.checkpoint_tool_group(
+             state.continuation,
+             request_id,
+             messages,
+             calls,
+             min_tail_id: state.transcript.next_id
+           ),
+         transcript = Transcript.advance_next_id(state.transcript, continuation.next_boundary_id),
          {:ok, committed} <-
-           commit_effect_snapshot(state, %{state | continuation: continuation}) do
+           commit_effect_snapshot(state, %{
+             state
+             | continuation: continuation,
+               transcript: transcript
+           }) do
       {:reply, {:ok, checkpoint_id}, broadcast_context_usage(committed, messages)}
     else
       {:error, reason} ->
@@ -5575,7 +5598,7 @@ defmodule MingaAgent.Session do
 
         candidate = %{
           state
-          | transcript: transcript,
+          | transcript: Transcript.advance_next_id(transcript, continuation.next_boundary_id),
             continuation: continuation,
             checklist: checklist,
             checklist_archive: archive
@@ -5669,7 +5692,13 @@ defmodule MingaAgent.Session do
 
     case Continuation.switch_branch(state.continuation, branch_name) do
       {:ok, continuation} ->
-        commit_branch_switch(state, %{candidate | continuation: continuation}, decorate)
+        transcript = Transcript.advance_next_id(transcript, continuation.next_boundary_id)
+
+        commit_branch_switch(
+          state,
+          %{candidate | transcript: transcript, continuation: continuation},
+          decorate
+        )
 
       {:error, :branch_not_resumable}
       when state.continuation.provenance == :legacy_reconstructed ->
@@ -6149,7 +6178,12 @@ defmodule MingaAgent.Session do
   # the transcript, but only a request event can change an in-flight turn.
   def handle_info(
         {:agent_provider_lifecycle_event, %Event.Error{} = event},
-        %{continuation: %Continuation{active_request: %Request{}}} = state
+        %{
+          continuation: %Continuation{
+            active_request: %Request{conversation_revision: conv_rev},
+            revision: conv_rev
+          }
+        } = state
       ) do
     state =
       state
@@ -6405,27 +6439,32 @@ defmodule MingaAgent.Session do
   @spec save_session(state(), Persistence.t()) :: {:noreply, state()}
   defp save_session(state, persistence) do
     state = %{state | persistence: persistence}
-    previous_durable_revision = state.continuation.durable_revision
-    {candidate, recovered_turn?} = recover_durable_retry(state)
-    candidate = durable_save_candidate(candidate)
 
-    case save_to_disk(candidate) do
-      :ok ->
-        finish_successful_save(
-          candidate,
-          persistence,
-          recovered_turn?,
-          previous_durable_revision,
-          TurnExecution.display_status(state.turn_execution)
-        )
+    if save_blocked_checkpoint?(state) do
+      {:noreply, cancel_save_timer(state)}
+    else
+      previous_durable_revision = state.continuation.durable_revision
+      {candidate, recovered_turn?} = recover_durable_retry(state)
+      candidate = durable_save_candidate(candidate)
 
-      {:error, reason} ->
-        Minga.Log.error(
-          :agent,
-          "[Agent.Session] failed to save session #{state.session_id} to disk: #{inspect(reason)}"
-        )
+      case save_to_disk(candidate) do
+        :ok ->
+          finish_successful_save(
+            candidate,
+            persistence,
+            recovered_turn?,
+            previous_durable_revision,
+            TurnExecution.display_status(state.turn_execution)
+          )
 
-        {:noreply, schedule_save_retry(state)}
+        {:error, reason} ->
+          Minga.Log.error(
+            :agent,
+            "[Agent.Session] failed to save session #{state.session_id} to disk: #{inspect(reason)}"
+          )
+
+          {:noreply, schedule_save_retry(state)}
+      end
     end
   end
 
@@ -6554,6 +6593,15 @@ defmodule MingaAgent.Session do
   # and reports what the interruption left uncertain.
   @typep interruption :: :stopped | :aborted
 
+  @spec abortable_turn?(state()) :: boolean()
+  defp abortable_turn?(state) do
+    TurnExecution.active?(state.turn_execution) or
+      not is_nil(state.admission) or
+      not is_nil(state.compaction) or
+      (not is_nil(state.continuation.active_request) and
+         not Continuation.interrupted_checkpoint?(state.continuation))
+  end
+
   @spec abort_turn(state()) :: state()
   defp abort_turn(state), do: abort_turn(state, :aborted)
 
@@ -6579,12 +6627,36 @@ defmodule MingaAgent.Session do
       |> abort_active_tools(source_execution, false, cause)
       |> cancel_provider_request()
       |> reconcile_interrupted_checkpoint(cause)
+      |> clear_blocked_stopped_request()
       |> append_system_message(interruption_notice(cause), :info)
       |> notify_messages_changed()
-      |> announce_turn_status(execution)
 
-    %{state | turn_execution: execution}
+    final_execution = blocked_checkpoint_execution(state, execution)
+    state = announce_turn_status(state, final_execution)
+    %{state | turn_execution: final_execution}
   end
+
+  @spec clear_blocked_stopped_request(state()) :: state()
+  defp clear_blocked_stopped_request(
+         %{continuation: %Continuation{tool_checkpoint: %{}}} = state
+       ),
+       do: %{state | stopped_request_id: nil}
+
+  defp clear_blocked_stopped_request(state), do: state
+
+  @spec blocked_checkpoint_execution(state(), TurnExecution.t()) :: TurnExecution.t()
+  defp blocked_checkpoint_execution(
+         %{continuation: %Continuation{tool_checkpoint: %{}}} = state,
+         execution
+       ) do
+    message =
+      TurnExecution.error(state.turn_execution) ||
+        "Effect reconciliation failed; reload the session to retry safely."
+
+    TurnExecution.fail(execution, message)
+  end
+
+  defp blocked_checkpoint_execution(_state, execution), do: execution
 
   @spec interrupted_admission(admission() | nil, interruption()) :: {:error, term()}
   defp interrupted_admission(%{task_target: {_, _, _}}, :stopped),
@@ -6611,6 +6683,7 @@ defmodule MingaAgent.Session do
   defp continue_target(%{stopped_request_id: id, provider: provider} = state)
        when is_binary(id) and not ProviderLifecycle.is_detached(provider) do
     if TurnExecution.phase(state.turn_execution) == :stopped and
+         is_nil(state.continuation.tool_checkpoint) and
          function_exported?(provider.module, :continue, 2) and
          not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
       {state.session_id, id}
@@ -6824,16 +6897,23 @@ defmodule MingaAgent.Session do
       %{state | continuation: Continuation.interrupt_request(state.continuation)}
       |> reconcile_interrupted_checkpoint()
 
-    transcript_id = boundary_transcript_id(state.transcript)
+    candidate_id = last_non_usage_transcript_id(state.transcript)
     latest = Continuation.latest_boundary_transcript_id(state.continuation)
 
-    if is_nil(latest) or transcript_id > latest do
-      case Continuation.complete_external(state.continuation, transcript_id, idle_execution) do
-        {:ok, continuation} -> {:ok, %{state | continuation: continuation}, transcript_id}
-        {:error, reason} -> {:error, reason, state}
-      end
-    else
-      {:ok, state, transcript_id}
+    cond do
+      not is_nil(state.continuation.tool_checkpoint) ->
+        {:error, :effect_reconciliation_required, state}
+
+      is_nil(latest) or (not is_nil(candidate_id) and candidate_id > latest) ->
+        {transcript_id, state} = allocate_boundary_id(state)
+
+        case Continuation.complete_external(state.continuation, transcript_id, idle_execution) do
+          {:ok, continuation} -> {:ok, %{state | continuation: continuation}, transcript_id}
+          {:error, reason} -> {:error, reason, state}
+        end
+
+      true ->
+        {:ok, state, latest}
     end
   end
 
@@ -6994,7 +7074,7 @@ defmodule MingaAgent.Session do
   end
 
   defp apply_provider_outcome(state, %Outcome{} = outcome) do
-    transcript_id = boundary_transcript_id(state.transcript)
+    {transcript_id, state} = allocate_boundary_id(state)
 
     case Continuation.complete(state.continuation, outcome, transcript_id) do
       {:ok, continuation} ->
@@ -7036,15 +7116,29 @@ defmodule MingaAgent.Session do
     %{state | checklist_archive: archive}
   end
 
-  @spec boundary_transcript_id(Transcript.t()) :: pos_integer()
-  defp boundary_transcript_id(transcript) do
-    entries = Enum.reverse(Transcript.messages_with_ids(transcript))
-    [{fallback_id, _message} | _rest] = entries
+  @spec allocate_boundary_id(state()) :: {pos_integer(), state()}
+  defp allocate_boundary_id(state) do
+    floor_id = Continuation.next_boundary_floor(state.continuation)
+    candidate_id = last_non_usage_transcript_id(state.transcript)
+    boundary_id = max(candidate_id || 1, floor_id)
+    transcript = Transcript.advance_next_id(state.transcript, boundary_id + 1)
+    {boundary_id, %{state | transcript: transcript}}
+  end
 
-    Enum.find_value(entries, fallback_id, fn
-      {_id, {:usage, _usage}} -> nil
-      {id, _message} -> id
-    end)
+  @spec last_non_usage_transcript_id(Transcript.t()) :: pos_integer() | nil
+  defp last_non_usage_transcript_id(transcript) do
+    entries = Enum.reverse(Transcript.messages_with_ids(transcript))
+
+    case entries do
+      [] ->
+        nil
+
+      [{fallback_id, _message} | _rest] ->
+        Enum.find_value(entries, fallback_id, fn
+          {_id, {:usage, _usage}} -> nil
+          {id, _message} -> id
+        end)
+    end
   end
 
   @spec reconcile_interrupted_checkpoint(state(), interruption()) :: state()
@@ -7084,7 +7178,7 @@ defmodule MingaAgent.Session do
           interruption()
         ) :: state()
   defp finish_interrupted_checkpoint_reconciliation(state, outputs, cause) do
-    transcript_id = boundary_transcript_id(state.transcript)
+    {transcript_id, state} = allocate_boundary_id(state)
 
     {continuation, reconciliation} =
       Continuation.reconcile_interrupted(
@@ -7100,6 +7194,7 @@ defmodule MingaAgent.Session do
       state
       |> reconcile_transcript_tool_calls(reconciliation, cause)
       |> Map.put(:continuation, continuation)
+      |> Map.update!(:transcript, &Transcript.advance_next_id(&1, continuation.next_boundary_id))
       |> freeze_checklist(transcript_id)
       |> report_reconciliation(cause, indeterminate_count, not_executed_count)
 
@@ -7283,10 +7378,16 @@ defmodule MingaAgent.Session do
   end
 
   @spec persist_completed_boundary(state()) :: {state(), :ok | {:error, term()}}
+  defp persist_completed_boundary(%{continuation: %Continuation{tool_checkpoint: %{}}} = state),
+    do: {state, {:error, :effect_reconciliation_required}}
+
+  defp persist_completed_boundary(
+         %{continuation: %Continuation{active_request: %Request{}}} = state
+       ),
+       do: {state, {:error, :request_active}}
+
   defp persist_completed_boundary(state) do
-    if Persistence.enabled?(state.persistence) and
-         (not Continuation.durable?(state.continuation) or
-            not is_nil(state.continuation.active_request)) do
+    if Persistence.enabled?(state.persistence) and not Continuation.durable?(state.continuation) do
       candidate = %{state | continuation: Continuation.mark_durable(state.continuation)}
       persist_boundary_candidate(state, candidate)
     else
@@ -8291,13 +8392,25 @@ defmodule MingaAgent.Session do
   end
 
   @spec continue_turn(state()) :: {:reply, term(), state()}
-  defp continue_turn(state) do
-    case TurnExecution.begin_turn(state.turn_execution) do
-      {:ok, execution} ->
-        reply_to_continue(state, execution)
+  defp continue_turn(%{continuation: %Continuation{tool_checkpoint: %{}}} = state),
+    do: {:reply, {:error, :effect_reconciliation_required}, state}
 
-      {:error, :turn_active} ->
-        reply_to_continue(state, nil)
+  defp continue_turn(%{continuation: %Continuation{active_request: %Request{}}} = state),
+    do: {:reply, {:error, :request_active}, state}
+
+  defp continue_turn(%{stopped_request_id: nil} = state) do
+    case TurnExecution.continue_turn(state.turn_execution) do
+      {:error, :turn_active} -> {:reply, {:error, :turn_active}, state}
+      _not_stopped -> {:reply, {:error, :turn_not_stopped}, state}
+    end
+  end
+
+  defp continue_turn(state) do
+    with {:ok, execution} <- TurnExecution.continue_turn(state.turn_execution),
+         {:ok, _turn_id} <- request_turn_id(state) do
+      reply_to_continue(state, execution)
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -10045,9 +10158,11 @@ defmodule MingaAgent.Session do
   # the agent again at once.
   @spec retract_job_notice_request(state(), state(), term()) :: state()
   defp retract_job_notice_request(prepared, admitted, reason) do
+    {:ok, cancelled} = Continuation.cancel(admitted.continuation)
+
     retracted = %{
       admitted
-      | continuation: Continuation.cancel(admitted.continuation),
+      | continuation: cancelled,
         job_ledger: prepared.job_ledger,
         children: prepared.children,
         transcript: prepared.transcript
@@ -12486,7 +12601,7 @@ defmodule MingaAgent.Session do
     end
   end
 
-  @spec request_turn_id(state()) :: {:ok, pos_integer()}
+  @spec request_turn_id(state()) :: {:ok, pos_integer()} | {:error, :no_user_prompt}
   defp request_turn_id(state) do
     id =
       state.transcript
@@ -12495,12 +12610,13 @@ defmodule MingaAgent.Session do
       |> Enum.find_value(fn
         {message_id, {:user, _text}} -> message_id
         {message_id, {:user, _text, _attachments}} -> message_id
+        {message_id, {:user, _text, _attachments, :sent_now}} -> message_id
         _other -> nil
       end)
 
     case id do
       message_id when is_integer(message_id) -> {:ok, message_id}
-      nil -> {:ok, state.transcript.next_id}
+      nil -> {:error, :no_user_prompt}
     end
   end
 
@@ -14044,20 +14160,23 @@ defmodule MingaAgent.Session do
   defp refresh_continuation_prefix(state, operation, wait \\ :wait, admission \\ :not_required)
 
   defp refresh_continuation_prefix(
+         %{continuation: %Continuation{tool_checkpoint: %{}} = continuation},
+         _operation,
+         _wait,
+         _admission
+       ) do
+    if Continuation.interrupted_checkpoint?(continuation) or is_nil(continuation.active_request),
+      do: {:error, :effect_reconciliation_required},
+      else: {:error, :request_active}
+  end
+
+  defp refresh_continuation_prefix(
          %{continuation: %Continuation{active_request: %Request{}}},
          _operation,
          _wait,
          _admission
        ),
        do: {:error, :request_active}
-
-  defp refresh_continuation_prefix(
-         %{continuation: %Continuation{tool_checkpoint: %{}}},
-         _operation,
-         _wait,
-         _admission
-       ),
-       do: {:error, :effect_reconciliation_required}
 
   defp refresh_continuation_prefix(%{admission: %{}}, _operation, _wait, _admission),
     do: {:error, :request_active}
@@ -14342,12 +14461,29 @@ defmodule MingaAgent.Session do
 
   @spec schedule_save(state()) :: state()
   defp schedule_save(state) do
-    {persistence, timer_to_cancel} = Persistence.changed(state.persistence)
+    if save_blocked_checkpoint?(state) do
+      cancel_save_timer(state)
+    else
+      {persistence, timer_to_cancel} = Persistence.changed(state.persistence)
 
-    cancel_runtime_timer(timer_to_cancel)
+      cancel_runtime_timer(timer_to_cancel)
 
-    persistence = schedule_debounce_timer(persistence)
-    %{state | persistence: persistence}
+      persistence = schedule_debounce_timer(persistence)
+      %{state | persistence: persistence}
+    end
+  end
+
+  @spec save_blocked_checkpoint?(state()) :: boolean()
+  defp save_blocked_checkpoint?(%{continuation: continuation} = state) do
+    Continuation.interrupted_checkpoint?(continuation) or
+      (not is_nil(continuation.tool_checkpoint) and
+         (is_nil(continuation.active_request) or not TurnExecution.active?(state.turn_execution) or
+            any_invocation_failure?(state)))
+  end
+
+  @spec any_invocation_failure?(state()) :: boolean()
+  defp any_invocation_failure?(%{tool_authority: %{invocations: invocations}}) do
+    Enum.any?(invocations, fn {_key, entry} -> not is_nil(entry.failure) end)
   end
 
   @spec maybe_reschedule_dirty_save(state()) :: state()
@@ -14599,84 +14735,89 @@ defmodule MingaAgent.Session do
     # A session that can only show a conversation does not write its record.
     # What it adds to the transcript, the line that says where the conversation belongs and a refused prompt,
     # is said here and not kept.
-    if Persistence.enabled?(state.persistence) and
-         not MingaAgent.WorkingFolder.read_only?(state.working_folder) do
-      now = DateTime.to_iso8601(DateTime.utc_now())
-      last_message_at = DateTime.to_iso8601(Transcript.last_changed_at(state.transcript))
-      {messages, message_ids} = Transcript.messages_and_ids(state.transcript)
+    cond do
+      Continuation.interrupted_checkpoint?(state.continuation) ->
+        {:error, :effect_reconciliation_required}
 
-      data = %{
-        id: state.session_id,
-        timestamp: now,
-        last_message_at: last_message_at,
-        title:
-          readable_title(first_assistant_text(messages)) ||
-            readable_title(first_user_prompt(messages)),
-        custom_title: state.custom_title,
-        model_name: state.provider.model_name,
-        provider_name: state.provider.provider_name,
-        provider_id: saved_provider_id(state),
-        provider_thinking_level: saved_provider_thinking_level(state),
-        model_selection: saved_model_selection(state),
-        selection_intent: saved_selection_intent(state),
-        messages: messages,
-        message_ids: message_ids,
-        pinned_ids: Transcript.pinned_ids(state.transcript),
-        usage: Transcript.usage(state.transcript),
-        branches: Transcript.branches(state.transcript),
-        memory: Memory.read(state.session_store_dir),
-        checklist: state.checklist,
-        checklist_archive: state.checklist_archive,
-        file_changes: state.file_changes,
-        job_ledger: state.job_ledger,
-        pending_inputs: TurnExecution.pending_inputs(state.turn_execution),
-        continuation: state.continuation,
-        # The conversation's folder, never the place of the session that happens to show it.
-        working_folder: state.working_folder,
-        # A session whose provider declares no folder writes back the entry its record had.
-        stored_working_folder: state.stored_working_folder,
-        tool_worktree: state.tool_worktree
-      }
+      Persistence.enabled?(state.persistence) and
+          not MingaAgent.WorkingFolder.read_only?(state.working_folder) ->
+        now = DateTime.to_iso8601(DateTime.utc_now())
+        last_message_at = DateTime.to_iso8601(Transcript.last_changed_at(state.transcript))
+        {messages, message_ids} = Transcript.messages_and_ids(state.transcript)
 
-      case draft_revision do
-        :preserve ->
-          SessionStore.save(data, state.session_store_dir, artifact_store_opts(state))
+        data = %{
+          id: state.session_id,
+          timestamp: now,
+          last_message_at: last_message_at,
+          title:
+            readable_title(first_assistant_text(messages)) ||
+              readable_title(first_user_prompt(messages)),
+          custom_title: state.custom_title,
+          model_name: state.provider.model_name,
+          provider_name: state.provider.provider_name,
+          provider_id: saved_provider_id(state),
+          provider_thinking_level: saved_provider_thinking_level(state),
+          model_selection: saved_model_selection(state),
+          selection_intent: saved_selection_intent(state),
+          messages: messages,
+          message_ids: message_ids,
+          pinned_ids: Transcript.pinned_ids(state.transcript),
+          usage: Transcript.usage(state.transcript),
+          branches: Transcript.branches(state.transcript),
+          memory: Memory.read(state.session_store_dir),
+          checklist: state.checklist,
+          checklist_archive: state.checklist_archive,
+          file_changes: state.file_changes,
+          job_ledger: state.job_ledger,
+          pending_inputs: TurnExecution.pending_inputs(state.turn_execution),
+          continuation: state.continuation,
+          # The conversation's folder, never the place of the session that happens to show it.
+          working_folder: state.working_folder,
+          # A session whose provider declares no folder writes back the entry its record had.
+          stored_working_folder: state.stored_working_folder,
+          tool_worktree: state.tool_worktree
+        }
 
-        :queue_transition ->
-          opts = [{:confirm_queue_commit, true} | artifact_store_opts(state)]
-          confirm_queue_snapshot(SessionStore.save(data, state.session_store_dir, opts))
+        case draft_revision do
+          :preserve ->
+            SessionStore.save(data, state.session_store_dir, artifact_store_opts(state))
 
-        {:queued_draft, revision} ->
-          confirm_queue_snapshot(
-            SessionStore.save_queued_draft(
+          :queue_transition ->
+            opts = [{:confirm_queue_commit, true} | artifact_store_opts(state)]
+            confirm_queue_snapshot(SessionStore.save(data, state.session_store_dir, opts))
+
+          {:queued_draft, revision} ->
+            confirm_queue_snapshot(
+              SessionStore.save_queued_draft(
+                data,
+                revision,
+                state.session_store_dir,
+                artifact_store_opts(state)
+              )
+            )
+
+          {:recalled_draft, revision, draft} ->
+            confirm_queue_snapshot(
+              SessionStore.save_recalled_draft(
+                data,
+                revision,
+                draft,
+                state.session_store_dir,
+                artifact_store_opts(state)
+              )
+            )
+
+          revision ->
+            SessionStore.save_submitted_draft(
               data,
               revision,
               state.session_store_dir,
               artifact_store_opts(state)
             )
-          )
+        end
 
-        {:recalled_draft, revision, draft} ->
-          confirm_queue_snapshot(
-            SessionStore.save_recalled_draft(
-              data,
-              revision,
-              draft,
-              state.session_store_dir,
-              artifact_store_opts(state)
-            )
-          )
-
-        revision ->
-          SessionStore.save_submitted_draft(
-            data,
-            revision,
-            state.session_store_dir,
-            artifact_store_opts(state)
-          )
-      end
-    else
-      :ok
+      true ->
+        :ok
     end
   end
 
@@ -15239,6 +15380,13 @@ defmodule MingaAgent.Session do
         created_at: loaded_at
     }
 
+    candidate =
+      Map.update!(
+        candidate,
+        :transcript,
+        &Transcript.advance_next_id(&1, candidate.continuation.next_boundary_id)
+      )
+
     with {:ok, staged, reconciled?} <- reconcile_loaded_checkpoint(candidate),
          {:ok, staged} <- prepare_reconciliation_warning(staged, reconciled?),
          {:ok, staged} <- restore_loaded_route_provider(staged, state.model_selection, route) do
@@ -15636,6 +15784,7 @@ defmodule MingaAgent.Session do
         unresolved_route: staged.unresolved_route,
         turn_execution: execution,
         tool_authority: %{current.tool_authority | revision: make_ref(), invocations: %{}},
+        stopped_request_id: nil,
         queued_model_selection: nil,
         created_at: loaded_at
     }
@@ -15699,9 +15848,12 @@ defmodule MingaAgent.Session do
        do: {:ok, state, false}
 
   defp reconcile_loaded_checkpoint(%{continuation: %Continuation{tool_checkpoint: nil}} = state) do
+    interrupted = Continuation.interrupt_request(state.continuation)
+
     candidate =
       state
-      |> Map.put(:continuation, Continuation.interrupt_request(state.continuation))
+      |> Map.put(:continuation, interrupted)
+      |> Map.update!(:transcript, &Transcript.advance_next_id(&1, interrupted.next_boundary_id))
       |> append_system_message(
         "Recovered an interrupted provider request. Its exact user prompt is preserved for the next continuation.",
         :error
@@ -15716,7 +15868,7 @@ defmodule MingaAgent.Session do
   defp reconcile_loaded_checkpoint(state) do
     case reconciliation_outputs(state) do
       {:ok, outputs} ->
-        transcript_id = boundary_transcript_id(state.transcript)
+        {transcript_id, state} = allocate_boundary_id(state)
 
         {continuation, reconciliation} =
           Continuation.reconcile_interrupted(
@@ -15738,6 +15890,10 @@ defmodule MingaAgent.Session do
           state
           |> reconcile_transcript_tool_calls(reconciliation, :aborted)
           |> Map.put(:continuation, continuation)
+          |> Map.update!(
+            :transcript,
+            &Transcript.advance_next_id(&1, continuation.next_boundary_id)
+          )
           |> freeze_checklist(transcript_id)
           |> append_system_message(message, if(indeterminate_count == 0, do: :info, else: :error))
 
@@ -15943,8 +16099,11 @@ defmodule MingaAgent.Session do
   @spec persist_current_before_replacement(state(), String.t()) :: :ok | {:error, term()}
   defp persist_current_before_replacement(%{session_id: target_id}, target_id), do: :ok
 
-  defp persist_current_before_replacement(state, _target_id),
-    do: state |> durable_save_candidate() |> save_to_disk()
+  defp persist_current_before_replacement(state, _target_id) do
+    if save_blocked_checkpoint?(state),
+      do: :ok,
+      else: state |> durable_save_candidate() |> save_to_disk()
+  end
 
   @spec restore_memory_snapshot_if_recorded(state(), SessionStore.session_data()) ::
           :ok | {:error, term()}

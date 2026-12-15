@@ -8,10 +8,10 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
   alias MingaAgent.TurnUsage
 
   test "real Session atomically returns coalesced entries, IDs and pins at one cursor" do
-    session = start_subscribed_session()
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "run tool")
     assert {:snapshot, %Snapshot{} = initial} = Session.transcript_since(session, :snapshot)
     assert {:unchanged, cursor} = Session.transcript_since(session, initial.cursor)
-    assert :ok = Session.continue(session)
     send_provider_event(session, %Event.AgentStart{})
 
     send_provider_event(session, %Event.ToolStart{
@@ -55,9 +55,9 @@ defmodule MingaAgent.SessionTranscriptCursorTest do
   end
 
   test "arrival forwards the current runtime and changed transcript after preceding Session events" do
-    session = start_subscribed_session()
+    session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+    assert :ok = Session.send_prompt(session, "probe")
     assert {:snapshot, %Snapshot{cursor: cursor}} = Session.transcript_since(session, :snapshot)
-    assert :ok = Session.continue(session)
     assert %{active_tools: []} = Session.editor_snapshot(session)
     send_provider_event(session, %Event.AgentStart{})
 

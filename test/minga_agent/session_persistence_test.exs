@@ -377,7 +377,9 @@ defmodule MingaAgent.SessionPersistenceTest do
                 ReqLLM.Context.user("branched prompt"),
                 ReqLLM.Context.assistant("branched reply")
               ],
-              boundaries: [%{transcript_id: 12, message_count: 3, revision: 1}]
+              boundaries: [%{transcript_id: 12, message_count: 3, revision: 1}],
+              revision: 1,
+              epoch_id: :unknown
             }
           },
           :lossless
@@ -1106,7 +1108,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.abort(restarted)
   end
 
-  test "continue includes the original prompt after an interrupted response" do
+  test "continue requires stopped status and includes the original prompt after a stopped turn" do
     session =
       start_test_session(
         provider: Minga.Test.SessionContinuationProvider,
@@ -1117,9 +1119,9 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok = Session.send_prompt(session, "original task")
     assert_receive {:continuation_request, request}
 
-    send_provider_event(session, %MingaAgent.Event.AgentStart{})
-    send_provider_event(session, %MingaAgent.Event.AgentEnd{})
-    assert Session.status(session) == :error
+    target = Session.editor_snapshot(session).stop_target
+    assert :ok = Session.stop_turn(session, target)
+    assert Session.status(session) == :stopped
 
     assert :ok = Session.continue(session)
     assert_receive {:continuation_request, resumed_request}
@@ -1140,6 +1142,14 @@ defmodule MingaAgent.SessionPersistenceTest do
     send_provider_event(session, %MingaAgent.Event.AgentStart{})
     send_provider_event(session, %MingaAgent.Event.AgentEnd{outcome: outcome})
     await_turn_complete()
+
+    assert {:error, :turn_not_stopped} = Session.continue(session)
+
+    assert :ok = Session.send_prompt(session, "incomplete turn")
+    assert_receive {:continuation_request, _incomplete_request}
+    send_provider_event(session, %MingaAgent.Event.AgentEnd{})
+    assert Session.status(session) == :error
+    assert {:error, :turn_not_stopped} = Session.continue(session)
   end
 
   test "completed boundaries point to the assistant entry before usage" do
@@ -1732,8 +1742,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:ok, checkpoint_id} =
              Call.call(
                session,
-               {:checkpoint_tool_group, request.request_id, request.messages ++ [assistant],
-                calls}
+               {:checkpoint_tool_group, request.request_id,
+                Enum.concat(request.messages, [assistant]), calls}
              )
 
     send_provider_event(session, %Event.AgentStart{})
@@ -2271,7 +2281,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     record_id = "interrupted-checkpoint"
 
     {:ok, request, continuation} =
-      Continuation.begin_request(Continuation.new(), "request-#{record_id}", 11, [
+      Continuation.begin_request(Continuation.new(), "request-#{record_id}", 1, [
         ReqLLM.Message.ContentPart.text("inspect"),
         ReqLLM.Message.ContentPart.image(<<0, 255, 10>>, "image/png")
       ])
@@ -2573,6 +2583,266 @@ defmodule MingaAgent.SessionPersistenceTest do
 
     send(waiter.pid, :expire)
     assert :ok = Task.await(waiter, wait_timeout())
+  end
+
+  test "abort and provider completion after effect failure retain active request, preserve disk without save-retry loops, and reconcile on reload",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+    assert :ok = Session.send_prompt(session, "run effectful tool")
+    assert_receive {:continuation_request, request}
+
+    args = %{"path" => "effect.txt"}
+    calls = [%{tool_call_id: "c1", name: "write_file", arguments: args}]
+
+    assistant =
+      ReqLLM.Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("c1", "write_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, checkpoint_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, request.request_id,
+                Enum.concat(request.messages, [assistant]), calls}
+             )
+
+    identity = {request.request_id, checkpoint_id, "c1"}
+
+    send_provider_event(session, %Event.ToolStart{
+      tool_call_id: "c1",
+      name: "write_file",
+      args: args,
+      invocation_key: identity
+    })
+
+    assert {:ok, _store} =
+             Call.call(
+               session,
+               {:admit_tool_effect, request.request_id, checkpoint_id, "c1", "write_file", args}
+             )
+
+    assert {:ok, durable_before_failure} = SessionStore.load(session_id, dir)
+    refute is_nil(durable_before_failure.continuation.active_request)
+    refute is_nil(durable_before_failure.continuation.tool_checkpoint)
+
+    result =
+      ReqLLM.Context.tool_result_message("write_file", "c1", "done", %{
+        tool_outcome: :complete,
+        is_error: false
+      })
+
+    change = %FileChange{
+      identity: identity,
+      path: Path.join(dir, "effect.txt"),
+      before: :absent,
+      after: "written\n"
+    }
+
+    sessions_dir = SessionStore.sessions_dir(dir)
+    backup = sessions_dir <> ".blocked"
+    File.rename!(sessions_dir, backup)
+    File.write!(sessions_dir, "blocked")
+
+    try do
+      assert {:error, {:tool_outcome_persistence_failed, _reason}} =
+               Call.call(
+                 session,
+                 {:complete_tool_effect, request.request_id, checkpoint_id, "c1", result, change}
+               )
+
+      assert :ok = Session.abort(session)
+      send_provider_event(session, %Event.AgentEnd{usage: nil})
+    after
+      File.rm!(sessions_dir)
+      File.rename!(backup, sessions_dir)
+    end
+
+    blocked_state = Call.state(session)
+    refute is_nil(blocked_state.continuation.active_request)
+    refute is_nil(blocked_state.continuation.tool_checkpoint)
+    assert blocked_state.stopped_request_id == nil
+    assert blocked_state.persistence.timer == nil
+    assert blocked_state.persistence.retry_count == 0
+
+    assert {:ok, preserved_disk} = SessionStore.load(session_id, dir)
+
+    assert preserved_disk.continuation.active_request ==
+             durable_before_failure.continuation.active_request
+
+    assert preserved_disk.continuation.tool_checkpoint ==
+             durable_before_failure.continuation.tool_checkpoint
+
+    assert {:error, :effect_reconciliation_required} = Session.send_prompt(session, "blocked")
+    assert {:error, :effect_reconciliation_required} = Session.continue(session)
+    assert {:error, :effect_reconciliation_required} = Session.branch_at(session, 1)
+    assert {:error, :effect_reconciliation_required} = Session.switch_branch(session, 0)
+
+    rev_before = blocked_state.continuation.revision
+    msgs_before = Session.messages(session)
+    assert :ok = Session.abort(session)
+    assert :ok = Session.abort_for_id(session, session_id)
+    assert Call.state(session).continuation.revision == rev_before
+    assert Session.messages(session) == msgs_before
+
+    restarted =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    assert :ok = Session.load_session(restarted, session_id)
+    reconciled_state = Call.state(restarted)
+    assert reconciled_state.continuation.active_request == nil
+    assert reconciled_state.continuation.tool_checkpoint == nil
+    assert [_] = reconciled_state.continuation.boundaries
+
+    assert {:ok, reloaded_disk} = SessionStore.load(session_id, dir)
+    assert reloaded_disk.continuation.active_request == nil
+    assert reloaded_disk.continuation.tool_checkpoint == nil
+  end
+
+  test "Session allocates strictly monotone boundary IDs across branching, switching, continuing, stopping, and completion",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    provider = Session.get_provider(session)
+    assert :ok = Session.subscribe(session)
+
+    for {prompt, reply} <- [{"turn one", "answer one"}, {"turn two", "answer two"}] do
+      assert :ok = Session.send_prompt(session, prompt)
+      assert_receive {:continuation_request, req}
+
+      assert :ok =
+               Minga.Test.SessionContinuationProvider.complete(
+                 provider,
+                 req,
+                 Enum.concat(req.messages, [ReqLLM.Context.assistant(reply)])
+               )
+
+      assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+    end
+
+    turn_one_end = Enum.find_index(Session.messages(session), &match?({:tool_call, _}, &1))
+    assert {:ok, _notice} = Session.branch_at(session, turn_one_end)
+    assert :ok = Session.switch_branch(session, 0)
+
+    assert :ok = Session.send_prompt(session, "turn three")
+    assert_receive {:continuation_request, req3}
+
+    args = %{"path" => "mono.txt"}
+    calls = [%{tool_call_id: "m1", name: "write_file", arguments: args}]
+
+    assistant =
+      ReqLLM.Context.assistant("",
+        tool_calls: [ReqLLM.ToolCall.new("m1", "write_file", JSON.encode!(args))]
+      )
+
+    assert {:ok, _cp_id} =
+             Call.call(
+               session,
+               {:checkpoint_tool_group, req3.request_id, Enum.concat(req3.messages, [assistant]),
+                calls}
+             )
+
+    %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+    assert_receive {:agent_event, ^session, {:status_changed, :stopped}}
+
+    assert :ok = Session.continue(session)
+    assert_receive {:continuation_request, req4}
+
+    assert :ok =
+             Minga.Test.SessionContinuationProvider.complete(
+               provider,
+               req4,
+               Enum.concat(req4.messages, [ReqLLM.Context.assistant("answer continued")])
+             )
+
+    assert_receive {:agent_event, ^session, {:status_changed, :idle}}
+
+    state = Call.state(session)
+    boundary_ids = Enum.map(state.continuation.boundaries, & &1.transcript_id)
+    assert [_, _, _, _ | _] = boundary_ids
+    assert boundary_ids == Enum.sort(boundary_ids)
+    assert boundary_ids == Enum.uniq(boundary_ids)
+    assert Enum.max(boundary_ids) < state.continuation.next_boundary_id
+    assert state.transcript.next_id >= state.continuation.next_boundary_id
+
+    for branch <- Map.values(state.continuation.branch_messages) do
+      assert branch.revision > 0 and branch.revision <= state.continuation.revision
+
+      for boundary <- branch.boundaries do
+        assert boundary.transcript_id < state.continuation.next_boundary_id
+      end
+    end
+
+    assert {:ok, saved} = SessionStore.load(Session.session_id(session), dir)
+    assert saved.continuation.next_boundary_id == state.continuation.next_boundary_id
+  end
+
+  test "Session.continue and Session.abort enforce AgentTurn preconditions across idle, failure, active, and blocked states",
+       %{tmp_dir: dir} do
+    session =
+      start_test_session(
+        provider: Minga.Test.SessionContinuationProvider,
+        provider_opts: [test_pid: self()],
+        session_store_dir: dir,
+        persist?: true
+      )
+
+    session_id = Session.session_id(session)
+    assert :ok = Session.subscribe(session)
+
+    # Idle session rejects continue and treats abort as a clean no-op.
+    assert {:error, :turn_not_stopped} = Session.continue(session)
+    idle_rev = Call.state(session).continuation.revision
+    idle_msgs = Session.messages(session)
+    assert :ok = Session.abort(session)
+    assert :ok = Session.abort_for_id(session, session_id)
+    assert Call.state(session).continuation.revision == idle_rev
+    assert Session.messages(session) == idle_msgs
+
+    # Failed state rejects continue and treats abort as a clean no-op.
+    send_provider_event(session, %Event.Error{message: "provider down"})
+    assert Session.status(session) == :error
+    assert {:error, :turn_not_stopped} = Session.continue(session)
+    err_rev = Call.state(session).continuation.revision
+    err_msgs = Session.messages(session)
+    assert :ok = Session.abort(session)
+    assert :ok = Session.abort_for_id(session, session_id)
+    assert Call.state(session).continuation.revision == err_rev
+    assert Session.messages(session) == err_msgs
+
+    # Active turn rejects continue with :turn_active.
+    assert :ok = Session.send_prompt(session, "work")
+    assert_receive {:continuation_request, _req}
+    assert {:error, :request_active} = Session.continue(session)
+    %{stop_target: {_, _} = stop_target} = Session.editor_snapshot(session)
+    assert :ok = Session.stop_turn(session, stop_target)
+
+    # Stopped state treats abort as a clean no-op.
+    stopped_rev = Call.state(session).continuation.revision
+    stopped_msgs = Session.messages(session)
+    assert :ok = Session.abort(session)
+    assert Call.state(session).continuation.revision == stopped_rev
+    assert Session.messages(session) == stopped_msgs
   end
 
   defp start_live_expiry(dir) do

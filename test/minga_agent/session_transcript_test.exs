@@ -5,8 +5,8 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "toggle_tool_collapse/2" do
     test "toggles collapsed state of tool call messages" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tool")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
@@ -42,8 +42,8 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "stable ID targets later tool without toggling earlier full-transcript entry" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tools")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
@@ -96,8 +96,8 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "tool execution timing" do
     test "tool auto-expands on first ToolUpdate" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run bash")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
@@ -123,8 +123,8 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "tool re-collapses on ToolEnd with duration" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run bash")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
@@ -148,8 +148,8 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "ToolFileChanged event" do
     test "broadcasts file_changed with before/after content" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "edit file")
 
       event = %Event.ToolFileChanged{
         tool_call_id: "tc1",
@@ -166,8 +166,8 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "captures file diff preview on the matching tool call" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "write file")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
@@ -222,8 +222,8 @@ defmodule MingaAgent.SessionTranscriptTest do
 
   describe "thinking block collapse" do
     test "live thinking stays open while it streams and folds when the answer starts" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "Let me think..."})
 
@@ -266,8 +266,8 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "toggle_all_tool_collapses also toggles thinking blocks" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think and run")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "hmm"})
       send_provider_event(session, %Event.TextDelta{delta: "answer"})
@@ -377,27 +377,27 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "thinking deltas get one stable ID, then assistant gets the next" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "think")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "hmm"})
       send_provider_event(session, %Event.ThinkingDelta{delta: " ok"})
 
       pairs_thinking = Session.messages_with_ids(session)
-      assert Enum.map(pairs_thinking, &elem(&1, 0)) == [1, 2]
-      assert {2, {:thinking, "hmm ok", _collapsed}} = Enum.at(pairs_thinking, -1)
+      assert Enum.map(pairs_thinking, &elem(&1, 0)) == [1, 2, 3]
+      assert {3, {:thinking, "hmm ok", _collapsed}} = Enum.at(pairs_thinking, -1)
 
       send_provider_event(session, %Event.TextDelta{delta: "answer"})
       pairs_with_assistant = Session.messages_with_ids(session)
 
-      assert Enum.map(pairs_with_assistant, &elem(&1, 0)) == [1, 2, 3]
-      assert {3, {:assistant, "answer"}} = Enum.at(pairs_with_assistant, -1)
+      assert Enum.map(pairs_with_assistant, &elem(&1, 0)) == [1, 2, 3, 4]
+      assert {4, {:assistant, "answer"}} = Enum.at(pairs_with_assistant, -1)
       assert length(pairs_with_assistant) == length(Session.messages(session))
     end
 
     test "tool updates keep a stable tool message ID" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "run tool")
       send_provider_event(session, %Event.AgentStart{})
 
       send_provider_event(
@@ -428,8 +428,8 @@ defmodule MingaAgent.SessionTranscriptTest do
     end
 
     test "message mutations preserve existing IDs" do
-      session = start_subscribed_session()
-      assert :ok = Session.continue(session)
+      session = start_subscribed_session(Minga.Test.SessionContinuationProvider, test_pid: self())
+      assert :ok = Session.send_prompt(session, "mutate")
       send_provider_event(session, %Event.AgentStart{})
       send_provider_event(session, %Event.ThinkingDelta{delta: "thinking..."})
 

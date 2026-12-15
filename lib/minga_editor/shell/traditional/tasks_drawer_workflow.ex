@@ -900,7 +900,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
     update(state, &TraditionalState.filter_tasks(&1, query, row))
   end
 
-  # Retry asks the session again: a waiting retry runs now, and a failed or stopped turn continues.
+  # Retry asks the session again: a waiting retry stops cleanly first, and a stopped turn continues.
   @spec retry(EditorState.t(), String.t() | nil) :: EditorState.t()
   defp retry(state, row) do
     case entry(state, row) do
@@ -924,22 +924,32 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerWorkflow do
       :unrelated ->
         case Entry.state(entry) do
           :waiting ->
-            :ok = Session.abort(pid)
-            continued(state, Session.continue(pid))
+            retry_waiting_entry(state, entry)
 
-          retryable when retryable in [:failed, :stopped] ->
+          :stopped ->
             continued(state, Session.continue(pid))
 
           _other ->
             NoticeWorkflow.publish(
               state,
-              "Only a waiting, failed or stopped agent can be retried"
+              "Only a waiting or stopped agent can be retried"
             )
         end
     end
   catch
     :exit, _reason -> NoticeWorkflow.publish(state, "That agent's session is not running")
   end
+
+  @spec retry_waiting_entry(EditorState.t(), Entry.t()) :: EditorState.t()
+  defp retry_waiting_entry(state, %Entry{pid: pid, stop_target: {_, _} = target}) do
+    case Session.stop_turn(pid, target) do
+      :ok -> continued(state, Session.continue(pid))
+      {:error, reason} -> continued(state, {:error, reason})
+    end
+  end
+
+  defp retry_waiting_entry(state, %Entry{pid: pid}),
+    do: continued(state, Session.continue(pid))
 
   @spec continued(EditorState.t(), :ok | {:error, term()}) :: EditorState.t()
   defp continued(state, :ok), do: state

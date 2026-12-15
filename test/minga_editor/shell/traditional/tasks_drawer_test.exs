@@ -823,7 +823,8 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
       assert drawer(ctx).view == :list
     end
 
-    test "o shows a failed task's output and r retries it from there", %{ctx: ctx} do
+    test "o shows a failed task's output and refuses continue when it failed after starting",
+         %{ctx: ctx} do
       failed =
         FakeTaskSession.start(ctx.editor, "Run the session tests", :failed, observer: self())
 
@@ -839,7 +840,44 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
                "*minga-output*"
 
       drawer_key(ctx, "r")
-      assert_receive {:fake_task_continued, ^failed}
+      refute_received {:fake_task_continued, ^failed}
+      assert drawer(ctx).view == :list
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(editor_state(ctx)) =~
+               "Only a waiting or stopped agent can be retried"
+    end
+
+    test "o shows a stopped task's output and r continues it from there", %{ctx: ctx} do
+      stopped = FakeTaskSession.start(ctx.editor, "Stopped check", :stopped, observer: self())
+
+      send(
+        ctx.editor,
+        {:agent_event, stopped,
+         {:tool_started, %Event.ToolStart{tool_call_id: "test-1", name: "shell"}}}
+      )
+
+      send(
+        ctx.editor,
+        {:agent_event, stopped,
+         {:tool_ended,
+          %Event.ToolEnd{
+            tool_call_id: "test-1",
+            name: "shell",
+            outcome: :complete,
+            result: "Stopped output line"
+          }}}
+      )
+
+      send_keys_sync(ctx, "<Space>al")
+      send_keys_sync(ctx, "o")
+
+      model = drawer(ctx)
+      assert model.view == :output
+      assert "$ shell" in model.view_lines
+      assert "Stopped output line" in model.view_lines
+
+      drawer_key(ctx, "r")
+      assert_receive {:fake_task_continued, ^stopped}
       assert drawer(ctx).view == :list
     end
 

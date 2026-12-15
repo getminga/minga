@@ -1328,6 +1328,23 @@ defmodule MingaAgent.Session.TurnExecutionTest do
     end
   end
 
+  test "continue_turn requires stopped phase and rejects idle, failure, and active phases" do
+    for mode <- @modes do
+      stopped = state(mode, :stopped)
+      assert {:ok, starting} = TurnExecution.continue_turn(stopped)
+      assert TurnExecution.phase(starting) == :starting
+      assert TurnExecution.error(starting) == nil
+
+      for phase <- [:idle, :failure] do
+        assert {:error, :turn_not_stopped} = mode |> state(phase) |> TurnExecution.continue_turn()
+      end
+
+      for phase <- active_phases() do
+        assert {:error, :turn_active} = mode |> state(phase) |> TurnExecution.continue_turn()
+      end
+    end
+  end
+
   defp queue(kind, texts) do
     Enum.reduce(texts, state(:exec, :thinking), fn text, execution ->
       {:queued, next} = TurnExecution.admit_prompt(execution, kind, text)
