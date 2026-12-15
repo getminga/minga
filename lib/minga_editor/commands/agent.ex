@@ -1448,8 +1448,7 @@ defmodule MingaEditor.Commands.Agent do
             reject_indented_credential_command(state)
 
           {false, true} ->
-            state = clear_submitted_slash_input(state, text)
-            execute_slash_command(state, text)
+            submit_slash_command(state, text)
 
           {false, false} ->
             send_follow_up_to_llm(state, text)

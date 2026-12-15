@@ -269,8 +269,24 @@ defmodule MingaEditor.Commands.AgentSubStates do
     text = "/model "
 
     state
+    |> enter_model_completion_input()
     |> sync_mention_to_buffer(text, 0, String.length(text))
     |> refresh_slash_completion("model ", 0, 0)
+  end
+
+  # Bare `/model` can run outside Insert; switch Vim to Insert so typing, Enter, and refreshes work.
+  @spec enter_model_completion_input(state()) :: state()
+  defp enter_model_completion_input(state) do
+    state =
+      state
+      |> MingaEditor.Commands.FileTree.leave_focus()
+      |> update_agent_ui(&MingaEditor.Agent.PromptBuffer.set_input_focused(&1, true))
+
+    if state.workspace.editing.mode in [:insert, :cua] do
+      state
+    else
+      %{state | workspace: MingaEditor.Session.State.transition_mode(state.workspace, :insert)}
+    end
   end
 
   @doc "Triggers /slash command completion from the current slash command token."
@@ -736,38 +752,31 @@ defmodule MingaEditor.Commands.AgentSubStates do
     completion =
       input
       |> SlashCommand.model_completion_candidates(entries, session, remembered, active_provider)
-      |> slash_completion_state(input, line, col, previous)
+      |> slash_completion_state(input, line, col, previous_model_list(previous))
       |> Map.merge(%{model_session: session, model_lookup: lookup, model_revision: revision})
       |> preserve_model_levels(previous)
 
     update_slash_completion(completion, state)
   end
 
+  @spec previous_model_list(map() | nil) :: map() | nil
+  defp previous_model_list(%{model_level_choice: _, model_list_state: list_state}),
+    do: list_state
+
+  defp previous_model_list(previous), do: previous
+
   @spec preserve_model_levels(map(), map() | nil) :: map()
   defp preserve_model_levels(completion, %{model_level_choice: %ModelChoices{id: id}} = previous) do
     case Enum.find(completion.model_choices, &match?(%ModelChoices{id: ^id}, &1)) do
-      %ModelChoices{} ->
-        saved =
-          Map.take(completion, [
-            :candidates,
-            :selected,
-            :slash_candidates,
-            :slash_presentation,
-            :model_choices
-          ])
+      %ModelChoices{} = updated_choice ->
+        if ModelChoices.choose_level?(updated_choice) do
+          selected_level =
+            Enum.at(Map.get(previous, :candidates, []), Map.get(previous, :selected, 0))
 
-        previous
-        |> Map.merge(
-          Map.take(completion, [
-            :prefix,
-            :anchor_line,
-            :anchor_col,
-            :model_session,
-            :model_lookup,
-            :model_revision
-          ])
-        )
-        |> Map.put(:model_list_state, saved)
+          build_model_level_completion(completion, updated_choice, selected_level)
+        else
+          completion
+        end
 
       nil ->
         completion
@@ -930,40 +939,48 @@ defmodule MingaEditor.Commands.AgentSubStates do
     choice = Enum.at(Map.get(comp, :model_choices, []), comp.selected)
 
     if match?(%ModelChoices{}, choice) and ModelChoices.choose_level?(choice) do
-      heading = ModelChoices.levels_title(choice)
-
-      saved =
-        Map.take(comp, [
-          :candidates,
-          :selected,
-          :slash_candidates,
-          :slash_presentation,
-          :model_choices
-        ])
-
-      level_comp = %{
-        comp
-        | candidates: Enum.map(choice.levels, & &1.level),
-          selected: Enum.find_index(choice.levels, & &1.chosen?) || 0,
-          slash_candidates: Enum.map(choice.levels, &{&1.label, ""}),
-          slash_presentation:
-            Enum.map(choice.levels, fn lvl ->
-              %{
-                tag: if(lvl.chosen?, do: "current", else: ""),
-                group: heading,
-                matches: []
-              }
-            end),
-          model_choices: Enum.map(choice.levels, fn _ -> nil end)
-      }
-
-      level_comp =
-        Map.merge(level_comp, %{model_level_choice: choice, model_list_state: saved})
-
-      update_slash_completion(level_comp, state)
+      comp
+      |> build_model_level_completion(choice, nil)
+      |> update_slash_completion(state)
     else
       state
     end
+  end
+
+  @spec build_model_level_completion(map(), ModelChoices.choice(), String.t() | nil) :: map()
+  defp build_model_level_completion(list_comp, %ModelChoices{} = choice, selected_level) do
+    heading = ModelChoices.levels_title(choice)
+
+    saved =
+      Map.take(list_comp, [
+        :candidates,
+        :selected,
+        :slash_candidates,
+        :slash_presentation,
+        :model_choices
+      ])
+
+    selected =
+      (is_binary(selected_level) &&
+         Enum.find_index(choice.levels, &(&1.level == selected_level))) ||
+        Enum.find_index(choice.levels, & &1.chosen?) || 0
+
+    %{
+      list_comp
+      | candidates: Enum.map(choice.levels, & &1.level),
+        selected: selected,
+        slash_candidates: Enum.map(choice.levels, &{&1.label, ""}),
+        slash_presentation:
+          Enum.map(choice.levels, fn lvl ->
+            %{
+              tag: if(lvl.chosen?, do: "current", else: ""),
+              group: heading,
+              matches: []
+            }
+          end),
+        model_choices: Enum.map(choice.levels, fn _ -> nil end)
+    }
+    |> Map.merge(%{model_level_choice: choice, model_list_state: saved})
   end
 
   @spec close_model_levels(state(), map()) :: state()

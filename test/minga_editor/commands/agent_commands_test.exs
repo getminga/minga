@@ -1096,6 +1096,43 @@ defmodule MingaEditor.Commands.AgentCommandsTest do
       assert new_state.workspace.agent_ui.panel.prompt_history == []
       assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) == ""
     end
+
+    test "bare /model while agent is thinking opens /model completion instead of the modal picker" do
+      session = start_supervised!({MingaAgent.Test.ModelPickerSession, []})
+      state = base_state(session: session, input_focused: true)
+
+      state =
+        state
+        |> then(fn state ->
+          Workflow.install_agent_state(
+            state,
+            AgentState.set_status(
+              MingaEditor.Shell.Traditional.State.agent(state.shell_runtime.state),
+              :thinking
+            )
+          )
+        end)
+        |> then(fn state ->
+          Workflow.install_agent_ui(
+            state,
+            state.workspace.agent_ui
+            |> MingaEditor.Agent.PromptBuffer.set_prompt_text("/model")
+          )
+        end)
+
+      state = %{state | workspace: WorkspaceState.transition_mode(state.workspace, :normal)}
+      state = Minga.Test.ScopedInputHelpers.mount_conversation(state, session)
+
+      new_state = AgentCommands.scope_queue_follow_up(state)
+
+      refute match?({:picker, _}, new_state.shell_runtime.state.modal)
+      assert new_state.workspace.editing.mode == :insert
+
+      assert MingaEditor.Agent.PromptBuffer.prompt_text(new_state.workspace.agent_ui.panel) ==
+               "/model "
+
+      assert %{prefix: "model "} = new_state.workspace.agent_ui.panel.mention_completion
+    end
   end
 
   # ── scroll_chat ──────────────────────────────────────────────────────────
