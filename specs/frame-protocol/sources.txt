@@ -12,19 +12,40 @@ lib/minga_editor/renderer/frame_attempt.ex
 lib/minga_editor/renderer/frame_handler.ex
 lib/minga_editor/renderer/recovery_handler.ex
 lib/minga_editor/renderer/recovery_decision.ex
+lib/minga_editor/renderer/rejection_state.ex
+lib/minga_editor/renderer/buffer_changes.ex
 lib/minga_editor/frontend/emit.ex
+lib/minga_editor/frontend/frame_transaction.ex
+lib/minga_editor/frontend/resource_policy.ex
+lib/minga_editor/frontend/resolve.ex
 lib/minga_editor/frontend/manager.ex
+lib/minga_editor/frontend/manager/state.ex
 lib/minga_editor/frontend/manager/output_handler.ex
 lib/minga_editor/frontend/manager/output_pressure.ex
 lib/minga_editor/frontend/manager/pending_frame.ex
+lib/minga/frontend/adapter/gui.ex
+lib/minga/frontend/adapter/gui/caches.ex
+lib/minga/frontend/adapter/gui/window_encoder.ex
+lib/minga/frontend/adapter/gui/task_review_encoder.ex
 macos/Sources/Renderer/CommandDispatcher.swift
 macos/Sources/Renderer/PreparedFrameTransaction.swift
+macos/Sources/Protocol/ProtocolConnection.swift
+macos/Sources/Protocol/ProtocolReader.swift
+macos/Sources/Protocol/ProtocolEventHandoff.swift
+macos/Sources/Protocol/ProtocolEncoder.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift
+macos/Sources/Recovery/RecoveryManager.swift
+macos/Sources/Views/Overlays/ResyncState.swift
+macos/Sources/Views/Overlays/ResyncOverlay.swift
+macos/Sources/BEAMProcessManager.swift
+macos/Sources/EditorCoreLifecycle.swift
 macos/Sources/MingaApp.swift
 macos/Sources/ContentView.swift
 macos/Sources/Views/Editor/EditorNSView.swift
-# The Rust client: the connection (reader thread, one-slot handoff, writer thread) and the state crate's apply path. Every file under the state crate's src/ is listed through one glob, because frame.rs validate stages each command through window.rs, store.rs, semantics.rs, conversation.rs and pure/, and a file added later joins that path without anyone remembering to list it. Test-only files under src/ (tests/, neutral.rs, loom_tests.rs) are covered too; a change there only costs a TLC run. The minga-wire crate is left out on purpose: the model treats decoding as an abstract fault, and the golden fixtures and the proofs guard the wire crate.
+# The Rust client: the connection (reader thread, one-slot handoff, writer thread) and the state crate's apply path. Every file under the state crate's src/ is listed through one glob, because frame.rs validate stages each command through window.rs, store.rs, semantics.rs, conversation.rs and pure/, and a file added later joins that path without anyone remembering to list it.
 rust/minga-model/src/**
-# The GTK app's part of applying and acknowledging a frame: its handler (app.rs Shell::handle) calls Model::handle_checked with the caller's check, installs the chrome the check returns and hands the status to Connection::deliver, and the check (shell/chrome.rs Chrome::stage) can refuse a frame validate would publish, through its own gutter checks and editor/authorship.rs Authorship::resolve. Each glob ends in "*" after the file's stem, so it covers the file and a module directory of the same name ("app*" matches app.rs and anything under app/), and a file split out of one of these keeps the model watching it. A new file outside them that the handler or the check calls to refuse a frame, order the publish or build the status must be added here. The rest of the app (surfaces, keys, pointer, presentation) draws or sends intents after the status is queued and is left out.
+# The GTK app's part of applying and acknowledging a frame: its handler calls Model::handle_checked, installs chrome, and resolves authorship. Each glob ends in "*" after the file's stem, so it covers the file and a module directory of the same name.
 rust/minga-gtk/src/app*
 rust/minga-gtk/src/shell/chrome*
 rust/minga-gtk/src/editor/authorship*

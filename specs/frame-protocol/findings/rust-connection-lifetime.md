@@ -11,11 +11,11 @@ Status: settled. Each connection owns its reader, slot and writer queue, and the
 
 ## What the model shows
 
-**Keeping the pipes stalls rendering.** `bugs/rust-keeps-pipes-across-manager-restart.cfg` restarts the manager, renderer and Editor while the Rust client keeps its pipes and sends no new ready. It violates `Progress`: the new manager waits for a ready that never comes. This is the same failure `findings/macos-manager-restart.cfg` records for the macOS app, where it is still open.
+**Keeping the pipes stalls rendering without re-handshake.** `bugs/rust-keeps-pipes-across-manager-restart.cfg` restarts the manager, renderer and Editor while the Rust client keeps its pipes without re-handshaking and sends no new ready. It violates `Progress`: the new manager waits for a ready that never comes. `bugs/macos-manager-restart-stalls.cfg` reproduces the current macOS bug when `ConnectedRehandshake = FALSE`, whereas `FrameProtocol.cfg` requires `ConnectedRehandshake = TRUE` (`ResetProbe` plus epoch-tagged `Ready`) for connected-mode macOS restarts.
 
 **Sharing anything across connections breaks the acknowledgement contract.** `bugs/rust-reconnect-shares-old-connection.cfg` lets the old connection's slot and writer queue deliver into the new connection. It violates `AppliedMeansPublished`: the new connection carries a `frame_applied` for a frame its client never published. Both connections start at generation 1 and frame_seq 1, so the BEAM cannot tell the old status from a new one, and it can take a frame it has only just sent as applied.
 
-**A reconnect that drops everything passes.** In `checks/rust-client.cfg` a reconnect starts a new connection generation with empty retained state, an empty slot, a new writer queue whose first message is ready, and nothing left from the old reader. Every rule holds.
+**A reconnect that drops everything passes.** In `FrameProtocol.cfg` (covering both macOS and Rust) a reconnect starts a new connection generation with empty retained state, an empty slot, a new writer queue whose first message is ready, and nothing left from the old reader. Every rule holds.
 
 ## What the model does not show
 
@@ -33,7 +33,7 @@ Decided on 2026-12-09 by a design review from an agent that did not write the mo
 
 **Option 1.** Each connection owns its reader, slot and writer queue, and they are dropped together. The Rust process never keeps its pipes across a BEAM-side restart.
 
-Why: the GTK frontend runs in spawn mode, so a manager restart closes the Port and pipes cannot outlive the manager. In-process connection replacement is speculative for the first version, so the Rust process does what the Go TUI does: it exits when its transport ends and the manager starts a new one from zero. Option 3 needs a protocol change, which the epic forbids. Option 2 adds a check at every step to protect state that should not be shared at all, where Rust can enforce ownership by type.
+Why: the GTK frontend runs in spawn mode, so a manager restart closes the Port and pipes cannot outlive the manager. In-process connection replacement is speculative for the first version, so the Rust process exits when its transport ends and the manager starts a new one from zero. Option 3 requires `ResetProbe` and epoch-tagged `Ready` re-handshake (which `FrameProtocol.tla` specifies for macOS connected mode, not Rust spawn mode). Option 2 adds a check at every step to protect state that should not be shared at all, where Rust can enforce ownership by type.
 
 The model's behavior already matched this; only its wording changed. `bugs/rust-reconnect-shares-old-connection.cfg` and `bugs/rust-keeps-pipes-across-manager-restart.cfg` stay as the tests of it.
 
