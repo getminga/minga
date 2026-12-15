@@ -4,9 +4,10 @@ Swift 6 package wrapping `rust/minga-macos-core` (`libminga_macos_core.a`) via `
 
 ## Building and Testing
 
-Build the Rust static library before running `swift test`:
+Generate the Swift protocol sources and build the Rust static library before running `swift test` (the differential test suite imports `MingaProtocol`, which requires generated files from `mix protocol.gen`):
 
 ```bash
+mix protocol.gen
 (cd rust && cargo build --locked --release -p minga-macos-core)
 swift test --package-path macos/Packages/MingaRustCore
 ```
