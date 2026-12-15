@@ -75,8 +75,26 @@ All feature branches use git worktrees. This keeps the main checkout clean and l
 **After the PR is merged:**
 
 1. `scripts/create_worktree` runs `scripts/prune_worktrees --yes --quiet` before it creates a worktree, so finished worktrees are removed automatically. A pruning failure prints a warning and does not stop the new worktree. Set `MINGA_SKIP_PRUNE=1` to skip it.
-2. To clean up by hand, run `scripts/prune_worktrees` for a dry run, then `scripts/prune_worktrees --yes` to remove clean eligible worktrees. Dirty worktrees stay unless you explicitly opt in with `scripts/prune_worktrees --stale-days` (default 3 days), review the candidates, then pass `--yes`. A dirty candidate must match a merged PR head, and its files (plus containing directories for untracked files) must have stopped changing within one hour after merge and remained unchanged for the stale period. Dirty removal moves the checkout and its worktree Git metadata into a recovery directory under the common Git directory; inspect the recovered checkout and delete the recovery directory manually to reclaim its disk space. Gitignored files may be deleted during clean removal. The script always keeps the primary checkout, current worktree, locked and detached worktrees, and branches with open PRs. Without an authenticated `gh` it removes nothing. Local branches are kept.
+2. To clean up by hand, run `scripts/prune_worktrees` for a dry run, then `scripts/prune_worktrees --yes` to remove clean eligible worktrees. Dirty worktrees stay unless you explicitly opt in with `scripts/prune_worktrees --stale-days` (default 3 days), review the candidates, then pass `--yes`. A dirty candidate must match a merged PR head, and its files (plus containing directories for untracked files) must have stopped changing within one hour after merge and remained unchanged for the stale period. Dirty removal moves the checkout and its worktree Git metadata into a recovery directory under the common Git directory; inspect the recovered checkout and delete the recovery directory manually to reclaim its disk space. Gitignored files may be deleted during clean removal. The script always keeps the primary checkout, current worktree, locked and detached worktrees, and branches with open PRs. Removing a checkout requires an authenticated `gh`. Local branches are kept.
 3. Pull main in the primary checkout: `cd <your-main-checkout> && git pull origin main`
+
+### Reclaiming space from old builds
+
+`git worktree prune` clears metadata for missing checkouts. When the directories still exist, run these previews from the primary checkout. Both modes use Python 3 and only consider registered branches under the primary checkout's sibling `minga-worktrees/`. Neither runs during worktree creation.
+
+```sh
+git fetch origin
+scripts/prune_worktrees --integrated
+scripts/prune_worktrees --artifacts
+```
+
+Review the paths, stop builds and agents, then repeat the chosen command with `--yes`. Lock any checkout you want to keep with `git worktree lock <path>`. Both modes skip locked, detached, primary and current worktrees. The default minimum age is three days. Pass a number after the mode to change it. Zero disables the age check, so even a fresh build can qualify.
+
+Use `--integrated` first to retire clean, idle branches even when a PR is missing or the PR head changed. It keeps local branches and checks for open PRs in `getminga/minga`, so a local GitHub CLI override can't hide an open PR. The commit must be an ancestor of your local `origin/main` or merge into it without changing its tree (Git 2.38+ for the merge simulation). Newer files or a recent checkout block removal. Ignored files outside the build outputs also block removal, except for identical copies of files in the primary checkout's `deps/`.
+
+Use `--artifacts` offline to reclaim space even in a dirty checkout or one with an open PR. It leaves the checkout in place and checks each ignored build directory and its contents for recent writes. It targets Mix dev and test builds, Expert builds, Rust target, Zig output and cache, and selected Xcode DerivedData build and index directories. It keeps dependency checkouts, global caches and unregistered directories. The preview counts allocated blocks. APFS clones can share those blocks, so check the free space change after cleanup.
+
+Both modes skip a candidate if removing it would delete a nested Git repository or cross into a mounted directory, including a Linux bind mount. With `--artifacts`, that only skips the affected build directory, so other eligible output in the same checkout can still be removed.
 
 ## Worktree build caches
 
