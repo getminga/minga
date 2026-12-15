@@ -25,7 +25,8 @@
 (*                                                                         *)
 (* Action-to-code mapping (BEAM / macOS Swift / Rust GTK4):                *)
 (*   SubmitIntent                                                          *)
-(*     BEAM: MingaEditor.render/1, MingaEditor.Renderer.Server.request/2   *)
+(*     BEAM: MingaEditor.render/1, MingaEditor.Renderer.Server.{cast_snapshot/3, *)
+(*           cast_recovery/4, render_sync/3, request_recovery/3}           *)
 (*   RendererRender                                                        *)
 (*     BEAM: MingaEditor.Renderer.FrameHandler.{enqueue/4, render_sync/4,  *)
 (*           run/3}, MingaEditor.Renderer.State.schedule_frame/3,          *)
@@ -41,19 +42,19 @@
 (*           send_render_commands/2},                                      *)
 (*           MingaEditor.Frontend.Manager.State,                           *)
 (*           MingaEditor.Frontend.Manager.OutputPressure.admitted/1,       *)
-(*           MingaEditor.Frontend.Emit.flush/2                             *)
+(*           MingaEditor.Frontend.Emit.{emit/4, emit/5, frame_base/4}      *)
 (*   OutputBudgetExpires                                                   *)
 (*     BEAM: MingaEditor.Frontend.Manager.OutputPressure.classify_timeout/4*)
 (*           (ideal retained control stays pure back-pressure; current     *)
 (*           output_pressure.ex kills transport at output_unresponsive_ms) *)
 (*   PipeDrains                                                            *)
-(*     BEAM: MingaEditor.Frontend.Manager.handle_info(:retry_write)        *)
+(*     BEAM: MingaEditor.Frontend.Manager.handle_info({:retry_frontend_output, token}, state) *)
 (*   ClientRead                                                            *)
 (*     macOS: macos/Sources/Protocol/ProtocolReader.swift (admission sem   *)
 (*            acquire + readLoop),                                         *)
 (*            macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift (decodeFrame, decodeCommands) *)
 (*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::acquire     *)
-(*            + rust/minga-model/src/connection/reader.rs read_frame       *)
+(*            + rust/minga-model/src/connection/reader.rs {read_transaction, read_packet} *)
 (*   ClientHandoff                                                         *)
 (*     macOS: macos/Sources/Protocol/ProtocolEventHandoff.swift            *)
 (*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::offer       *)
@@ -129,7 +130,8 @@ CONSTANTS
     DeltaRefMissUsesWindowRefMiss,         \* TRUE: delta missing window ref emits window_ref_miss
     BEAMTargetsWindowRefMiss,              \* TRUE: BEAM recovers active-window ref miss via same-gen replacement
     ResourcePolicyUsesTerminalDisposition, \* TRUE: resource_policy uses terminal/adapted disposition (never retryable)
-    BEAMHaltsTerminalRejection             \* TRUE: BEAM stops retrying terminally rejected intent
+    BEAMHaltsTerminalRejection,            \* TRUE: BEAM stops retrying terminally rejected intent
+    AdaptedIsIntentScoped                  \* TRUE: adapted variant never carries across SubmitIntent boundaries
 
 VARIABLES
     frontend,
@@ -960,6 +962,13 @@ ManagerReceive ==
                  fHas, fGen, fSeq, fIid, fShape, fWindows, fResync, fFailedGen,
                  faults, spuriousTimeouts, adaptations>>
 
+SameIntentRetryVariant ==
+    IF rLease = NoFrame
+    THEN rPendingVariant
+    ELSE IF ~AdaptedIsIntentScoped \/ rLease.iid = latestIid
+         THEN rLease.variant
+         ELSE "full"
+
 HandleRejection(msg) ==
     IF ~RendererMatchesBase(msg)
     THEN UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
@@ -970,18 +979,19 @@ HandleRejection(msg) ==
               /\ rTerminal' = rTerminal
     ELSE IF msg.disp = "adapted"
     THEN IF rAdapt # NoAdapt /\ rAdapt.g = msg.g /\ rAdapt.s = msg.s
+            /\ rAdapt.iid = latestIid /\ rLease.iid = latestIid
             /\ rLease.variant = "full" /\ BEAMHaltsTerminalRejection
          THEN \* Consume one-shot adaptation evidence and emit one fresh adapted keyframe
               /\ ScheduleRetryKeyframe("adapted")
               /\ rTerminal' = NoTerminal
          ELSE IF BEAMHaltsTerminalRejection
          THEN HaltRendererTerminal
-         ELSE /\ ScheduleRetryKeyframe(rLease.variant)
+         ELSE /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
               /\ rTerminal' = rTerminal
     ELSE \* msg.disp = "retryable"
          IF msg.reason = "resource_policy" /\ BEAMHaltsTerminalRejection
          THEN HaltRendererTerminal
-         ELSE /\ ScheduleRetryKeyframe(rLease.variant)
+         ELSE /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
               /\ rTerminal' = rTerminal
 
 HandleRefMiss(msg) ==
@@ -996,7 +1006,7 @@ HandleRefMiss(msg) ==
          /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rTerminal, rPendingVariant,
                         mMinAckGen, mCur, mRepl>>
     ELSE \* Window retired, keyframe needed, or targeted replacement disabled -> fall back to keyframe
-         /\ ScheduleRetryKeyframe(rLease.variant)
+         /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
          /\ rTerminal' = rTerminal
 
 HandleRequestKf(msg) ==
@@ -1004,9 +1014,8 @@ HandleRequestKf(msg) ==
                    THEN RendererMatchesReqKf(msg)
                    ELSE TRUE
     IN IF matches
-       THEN LET retryVariant == IF rLease = NoFrame THEN rPendingVariant ELSE rLease.variant
-            IN /\ ScheduleRetryKeyframe(retryVariant)
-               /\ rTerminal' = rTerminal
+       THEN /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
+            /\ rTerminal' = rTerminal
        ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
 
 RendererReceive ==
@@ -1033,7 +1042,7 @@ RendererReceive ==
                 HandleRequestKf(msg)
              [] msg.kind = "recover_frame" ->
                 IF RendererMatchesLease(msg)
-                THEN /\ ScheduleRetryKeyframe(rLease.variant)
+                THEN /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
                      /\ rTerminal' = rTerminal
                 ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
@@ -1057,7 +1066,7 @@ Timeout(kind) ==
        ELSE /\ kind = "spurious"
             /\ spuriousTimeouts < MaxSpuriousTimeouts
             /\ spuriousTimeouts' = spuriousTimeouts + 1
-    /\ ScheduleRetryKeyframe(rLease.variant)
+    /\ ScheduleRetryKeyframe(SameIntentRetryVariant)
     /\ rTerminal' = rTerminal
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mPendingProbe, mAdmG, mAdmS, mAppG, mAppS, mCtl,
@@ -1070,6 +1079,7 @@ RecordAdaptation ==
     /\ adaptations < MaxAdaptations
     /\ faults < MaxFaults
     /\ rCredit = "awaiting"
+    /\ rLease.iid = latestIid
     /\ rLease.variant = "full"
     /\ rAdapt = NoAdapt
     /\ rAdapt' = [kind |-> "adapt", g |-> rGen, s |-> rLease.s, iid |-> rLease.iid]
@@ -1307,6 +1317,7 @@ AdaptedEvidenceValid ==
           /\ rAdapt.g = rGen
           /\ rAdapt.s = rLease.s
           /\ rAdapt.iid = rLease.iid
+          /\ rAdapt.iid = latestIid
           /\ rLease.variant = "full")
     /\ (rPendingVariant = "adapted" => (rAdapt = NoAdapt /\ rNeedKf /\ rCredit = "idle"))
 
@@ -1404,11 +1415,29 @@ AdaptedRetryBounded ==
              => \/ ( mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
                      /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
                      /\ Head(mToR).kind = "rejected" /\ Head(mToR).disp = "adapted"
+                     /\ RendererMatchesBase(Head(mToR))
                      /\ rAdapt # NoAdapt /\ rAdapt.g = Head(mToR).g /\ rAdapt.s = Head(mToR).s
+                     /\ rAdapt.iid = latestIid /\ rLease.iid = latestIid
                      /\ rLease.variant = "full" /\ rAdapt' = NoAdapt /\ rGen' > rAdapt.g )
-                \/ ( rCredit = "awaiting" /\ rLease.variant = "adapted" /\ rAdapt = NoAdapt ) )
+                \/ ( rLease.iid = latestIid /\ rCredit = "awaiting"
+                     /\ rLease.variant = "adapted" /\ rAdapt = NoAdapt
+                     /\ rCredit' = "idle" /\ rGen' > rGen
+                     /\ faults' = faults /\ mConnEpoch' = mConnEpoch
+                     /\ \/ ( mReady /\ mToR' = mToR
+                             /\ ( (spuriousTimeouts' = spuriousTimeouts /\ ~LeaseInPipeline(rLease))
+                                  \/ spuriousTimeouts' = spuriousTimeouts + 1 ) )
+                        \/ ( mToR # <<>> /\ mToR' = Tail(mToR)
+                             /\ spuriousTimeouts' = spuriousTimeouts
+                             /\ \/ (Head(mToR).kind = "recover_frame" /\ RendererMatchesLease(Head(mToR)))
+                                \/ (Head(mToR).kind = "req_kf" /\ RendererMatchesReqKf(Head(mToR)))
+                                \/ (Head(mToR).kind = "ref_miss" /\ RendererMatchesBase(Head(mToR)))
+                                \/ (Head(mToR).kind = "rejected" /\ RendererMatchesBase(Head(mToR))
+                                    /\ Head(mToR).disp = "retryable"
+                                    /\ Head(mToR).reason # "resource_policy") ) ) )
         /\ ( (rCredit = "idle" /\ rCredit' = "awaiting" /\ rLease'.variant = "adapted")
-             => (rPendingVariant = "adapted" /\ rPendingVariant' = "full" /\ rLease'.kf) )
+             => (rPendingVariant = "adapted" /\ rPendingVariant' = "full" /\ rLease'.kf /\ rLease'.iid = latestIid) )
+        /\ ( (latestIid' > latestIid)
+             => (rPendingVariant' = "full" /\ rAdapt' = NoAdapt) )
         /\ ( (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
               /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
               /\ Head(mToR).kind = "rejected" /\ RendererMatchesBase(Head(mToR))
