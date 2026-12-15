@@ -3269,7 +3269,8 @@ defmodule Minga.Test.Storyboard.Session do
       {:ok, _configured} = Minga.Config.Options.set(options, key, value)
     end)
 
-    {[events_registry: events, options_server: options], [options_id, events]}
+    # Keep `events` under ExUnit supervision until test exit because `Registry.register/3` links subscribed test processes.
+    {[events_registry: events, options_server: options], [options_id]}
   end
 
   # A review creation writes a new file to disk, so it must not use the fixed render root a later theme or another
