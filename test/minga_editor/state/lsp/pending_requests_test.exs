@@ -249,13 +249,20 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                make_ref(),
                client,
                buffer,
-               1,
+               {"/test", 1, 3},
                2,
                raw_item
              )
 
     assert {:ok, pending} =
-             PendingRequests.track_signature_help(pending, make_ref(), client, buffer, 1, {3, 4})
+             PendingRequests.track_signature_help(
+               pending,
+               make_ref(),
+               client,
+               buffer,
+               {"/test", 1, 3},
+               {3, 4}
+             )
 
     inlay_ref = make_ref()
 
@@ -318,7 +325,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                resolve_ref,
                client,
                buffer,
-               1,
+               {"/test", 1, 3},
                2,
                %{"label" => "a"}
              )
@@ -329,7 +336,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
                signature_ref,
                client,
                buffer,
-               1,
+               {"/test", 1, 3},
                {3, 4}
              )
 
@@ -341,7 +348,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.fetch(pending, resolve_ref) == :error
 
     assert PendingRequests.fetch(pending, signature_ref) ==
-             {:ok, {:signature_help, client, buffer, 1, {3, 4}}}
+             {:ok, {:signature_help, client, buffer, {"/test", 1, 3}, {3, 4}}}
 
     assert PendingRequests.fetch_format(pending, format.ref) == {:ok, format}
     assert PendingRequests.format_for_buffer(pending, buffer) == format

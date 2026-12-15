@@ -11,6 +11,7 @@ defmodule MingaEditor.State.LSP do
   read fields directly but never do `%{lsp | field: value}`.
   """
 
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Events.LspStatusEvent
   alias MingaEditor.State.LSP.FormatOperation
   alias MingaEditor.State.LSP.PendingRequests
@@ -43,7 +44,7 @@ defmodule MingaEditor.State.LSP do
   @type selection_source :: PendingRequests.selection_source()
   @type selection_chain :: %{
           source: selection_source(),
-          revision: {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          snapshot: TextSnapshot.identity(),
           ranges: [MingaEditor.SyntaxSelection.range()],
           index: non_neg_integer()
         }
@@ -198,10 +199,10 @@ defmodule MingaEditor.State.LSP do
           t(),
           [MingaEditor.SyntaxSelection.range()],
           selection_source(),
-          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}
+          TextSnapshot.identity()
         ) :: t()
-  def set_selection_ranges(%__MODULE__{} = lsp, ranges, source, revision) do
-    %{lsp | selection_chain: %{ranges: ranges, index: 0, source: source, revision: revision}}
+  def set_selection_ranges(%__MODULE__{} = lsp, ranges, source, snapshot) do
+    %{lsp | selection_chain: %{ranges: ranges, index: 0, source: source, snapshot: snapshot}}
   end
 
   @doc "Clears the stored selection ranges and resets the index."
@@ -339,7 +340,7 @@ defmodule MingaEditor.State.LSP do
 
   @typedoc "Lazy resolve request identity tracked until its LSP response arrives."
   @type resolve_tracking_fact ::
-          {reference(), pid(), pid(), non_neg_integer(), reference(), non_neg_integer(),
+          {reference(), pid(), pid(), TextSnapshot.identity(), reference(), non_neg_integer(),
            Minga.Editing.Completion.Item.provider_id(), Minga.Editing.Completion.Item.id(), map()}
 
   @doc "Tracks one provider-owned completion result request."
@@ -393,11 +394,11 @@ defmodule MingaEditor.State.LSP do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           map()
         ) :: t()
-  def track_completion_resolve_request(lsp, ref, client, buffer, version, gen, raw_item) do
+  def track_completion_resolve_request(lsp, ref, client, buffer, snapshot, gen, raw_item) do
     accept_pending(
       lsp,
       PendingRequests.track_completion_resolve(
@@ -405,7 +406,7 @@ defmodule MingaEditor.State.LSP do
         ref,
         client,
         buffer,
-        version,
+        snapshot,
         gen,
         raw_item
       )
@@ -417,10 +418,10 @@ defmodule MingaEditor.State.LSP do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
-          {non_neg_integer(), non_neg_integer()}
+          TextSnapshot.identity(),
+          PendingRequests.position()
         ) :: t()
-  def track_signature_help_request(%__MODULE__{} = lsp, ref, client, buffer, version, cursor) do
+  def track_signature_help_request(%__MODULE__{} = lsp, ref, client, buffer, snapshot, cursor) do
     accept_pending(
       lsp,
       PendingRequests.track_signature_help(
@@ -428,7 +429,7 @@ defmodule MingaEditor.State.LSP do
         ref,
         client,
         buffer,
-        version,
+        snapshot,
         cursor
       )
     )

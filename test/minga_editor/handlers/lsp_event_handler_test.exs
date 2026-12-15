@@ -7,6 +7,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   # and exercise shell switching through the global shell registry.
   use ExUnit.Case, async: false
 
+  alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Editing.Completion
   alias Minga.Test.Call
@@ -2059,36 +2060,34 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert is_reference(session_id)
     end
 
-    test "completion resolve routes the request and records the pending ref" do
-      state = buffer_state("hello\n")
-      client = start_fake_lsp_client()
-      buffer = state.workspace.buffers.active
-      register_lsp_client(buffer, client)
+    for {revision, documentation} <- [current: "Full docs", restored: ""] do
+      @tag revision: revision, documentation: documentation
+      test "legacy completion resolve publishes only on its exact revision (#{revision})", %{
+        revision: revision,
+        documentation: documentation
+      } do
+        state = file_buffer_state("hello\n")
+        buffer = state.workspace.buffers.active
+        register_lsp_client(buffer, start_fake_lsp_client())
 
-      item = %{
-        "label" => "resolve-me",
-        "kind" => 3,
-        "documentation" => "",
-        "sortText" => "resolve-me"
-      }
+        item = %{"label" => "resolve-me", "kind" => 3, "sortText" => "resolve-me"}
+        completion = Completion.new(Completion.parse_response(%{"items" => [item]}), {0, 0})
+        trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 2}
+        payload = CompletionPayload.new(1, completion: completion, trigger: trigger)
+        state = ModalWorkflow.transition(state, {:completion, payload})
 
-      completion = Completion.new(Completion.parse_response(%{"items" => [item]}), {0, 0})
-      trigger = %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 2}
-      payload = CompletionPayload.new(1, completion: completion, trigger: trigger)
-      state = ModalWorkflow.transition(state, {:completion, payload})
-      version = Minga.Buffer.version(buffer)
+        {state, []} = LspEventHandler.handle(state, {:completion_resolve, 2, item})
+        assert_receive {:lsp_request, "completionItem/resolve", ^item, caller, ref}
+        assert caller == self()
 
-      {new_state, effects} = LspEventHandler.handle(state, {:completion_resolve, 2, item})
+        if revision == :restored, do: restore_same_version(buffer)
 
-      assert effects == []
+        response = {:ok, Map.put(item, "documentation", "Full docs")}
+        {resolved, [:render_now]} = LspEventHandler.handle(state, {:lsp_response, ref, response})
 
-      assert_receive {:lsp_request, "completionItem/resolve", %{"label" => "resolve-me"}, caller,
-                      ref}
-
-      assert caller == self()
-
-      assert LSPState.fetch_pending_request(new_state.lsp, ref) ==
-               {:ok, {:completion_resolve, client, buffer, version, 2, item}}
+        assert Completion.selected_item(ModalWorkflow.completion(resolved)).documentation ==
+                 documentation
+      end
     end
 
     test "completion resolve sends and tracks nothing when the origin buffer is stale" do
@@ -2113,10 +2112,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_receive {:lsp_request, "completionItem/resolve", _, _, _}, 50
     end
 
-    test "signature help sends and tracks nothing when version capture is stale" do
+    test "signature help sends and tracks nothing when cursor context capture fails" do
       state = file_buffer_state("call(")
       client = start_fake_lsp_client()
-      buffer = buffer_that_dies_on_version(tmp_lsp_path("signature-stale"))
+      buffer = buffer_that_dies_on_cursor_context()
       register_lsp_client(buffer, client)
 
       buffers = Buffers.set_active_override(state.workspace.buffers, buffer)
@@ -2131,7 +2130,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       new_state = CompletionHandling.maybe_handle(state, true, ?(, 0)
 
       assert new_state == state
-      refute_receive {:lsp_request, "textDocument/signatureHelp", _, _, _}, 50
+      assert_receive {:buffer_cursor_context_requested, ^buffer}
+      assert {:ok, :utf16} = Minga.LSP.Client.ready_encoding(client)
+      refute_received {:lsp_request, "textDocument/signatureHelp", _, _, _}
     end
 
     test "completion result that dies during cursor-context capture is taken without processing" do
@@ -2162,36 +2163,41 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_receive {:completion_processed, _, _, _, _, _, _}, 50
     end
 
-    test "tracked signature help response updates state and returns render_now" do
-      state = base_state()
-      ref = make_ref()
-      buffer = state.workspace.buffers.active
-      client = start_fake_lsp_client()
-      register_lsp_client(buffer, client)
+    for revision <- [:current, :restored] do
+      @tag revision: revision
+      test "signature help publishes only on its exact revision (#{revision})", %{
+        revision: revision
+      } do
+        state = file_buffer_state("foo(")
+        buffer = state.workspace.buffers.active
+        register_lsp_client(buffer, start_fake_lsp_client())
+        :ok = Minga.Buffer.move_to(buffer, {0, 4})
+        state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
 
-      state =
-        track_pending_request(
-          state,
-          ref,
-          {:signature_help, client, buffer, Minga.Buffer.version(buffer),
-           Minga.Buffer.cursor(buffer)}
-        )
+        state = CompletionHandling.maybe_handle(state, true, ?(, 0)
 
-      response = %{
-        "signatures" => [
-          %{"label" => "foo(arg)", "parameters" => [%{"label" => "arg"}]}
-        ],
-        "activeSignature" => 0,
-        "activeParameter" => 0
-      }
+        assert_receive {:lsp_request, "textDocument/signatureHelp",
+                        %{"position" => %{"line" => 0, "character" => 4}}, _caller, ref}
 
-      {new_state, effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, response}})
+        if revision == :restored, do: restore_same_version(buffer)
 
-      assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
-      assert effects == [:render_now]
+        response = %{
+          "signatures" => [%{"label" => "foo(arg)", "parameters" => [%{"label" => "arg"}]}],
+          "activeSignature" => 0,
+          "activeParameter" => 0
+        }
 
-      assert %SignatureHelp{signatures: [%{label: "foo(arg)"}]} =
-               Runtime.state(new_state.shell_runtime).signature_help
+        {new_state, [:render_now]} =
+          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, response}})
+
+        assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
+        help = Runtime.state(new_state.shell_runtime).signature_help
+
+        case revision do
+          :current -> assert %SignatureHelp{signatures: [%{label: "foo(arg)"}]} = help
+          :restored -> assert help == nil
+        end
+      end
     end
 
     test "delayed hover response clears pending without touching or replaying a foreign shell" do
@@ -2227,7 +2233,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         state
         |> track_pending_request(
           ref,
-          {:signature_help, self(), buffer, Minga.Buffer.version(buffer),
+          {:signature_help, self(), buffer, Minga.Buffer.file_sync_revision(buffer),
            Minga.Buffer.cursor(buffer)}
         )
         |> switch_to_fake_shell()
@@ -2311,7 +2317,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         |> ModalWorkflow.transition({:completion, payload})
         |> track_pending_request(
           ref,
-          {:completion_resolve, self(), buffer, Minga.Buffer.version(buffer), 1, item}
+          {:completion_resolve, self(), buffer, Minga.Buffer.file_sync_revision(buffer), 1, item}
         )
         |> switch_to_fake_shell()
 
@@ -2636,16 +2642,79 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_received {:lsp_request, "textDocument/selectionRange", _, _, _}
     end
 
-    test "a reply for an older buffer revision does not initiate Visual mode" do
+    test "a held reply cannot initiate Visual mode after a same-version restore" do
       {state, buffer} = selection_state("hello world\n")
       state = smart_expand(state)
       assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
-      Minga.Buffer.insert_text(buffer, "!")
-      Minga.Buffer.move_to(buffer, {0, 0})
+
+      restore_same_version(buffer)
 
       state = selection_reply(state, ref, [selection_result(0, 5)])
       assert Minga.Editing.mode(state) == :normal
-      assert Minga.Buffer.content(buffer) == "!hello world\n"
+      assert Minga.Buffer.cursor(buffer) == {0, 0}
+    end
+
+    test "a restore during server context validation cannot install the range" do
+      {state, buffer} =
+        selection_state("hello world\n", :utf16, fn buffer, 1 ->
+          restore_same_version(buffer)
+          :ok
+        end)
+
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      {path, version, sequence} = Buffer.file_sync_revision(buffer)
+
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+
+      assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(buffer)
+      assert restored_sequence > sequence
+      assert Minga.Editing.mode(state) == :normal
+      assert Buffer.cursor(buffer) == {0, 0}
+    end
+
+    test "expanding after a same-version restore waits for a fresh range before moving" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      leaf = Map.put(selection_result(0, 5), "parent", selection_result(0, 11))
+      state = selection_reply(state, ref, [leaf])
+      assert Minga.Buffer.cursor(buffer) == {0, 4}
+
+      restore_same_version(buffer)
+
+      state = MingaEditor.LspActions.selection_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, fresh_ref}
+      assert fresh_ref != ref
+
+      assert {:ok, {:selection_range, _origin}} =
+               LSPState.fetch_pending_request(state.lsp, fresh_ref)
+
+      assert Minga.Editing.mode(state) == :visual
+      assert MingaEditor.Editing.visual_anchor(state) == {0, 0}
+      assert Minga.Buffer.cursor(buffer) == {0, 4}
+
+      state = selection_reply(state, fresh_ref, [selection_result(0, 11)])
+      assert Minga.Editing.mode(state) == :visual
+      assert MingaEditor.Editing.visual_anchor(state) == {0, 0}
+      assert Minga.Buffer.cursor(buffer) == {0, 10}
+    end
+
+    test "shrinking after a same-version restore cannot replay the narrower range" do
+      {state, buffer} = selection_state("hello world\n")
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      leaf = Map.put(selection_result(0, 5), "parent", selection_result(0, 11))
+      state = selection_reply(state, ref, [leaf])
+      state = MingaEditor.LspActions.selection_expand(state)
+      assert Minga.Buffer.cursor(buffer) == {0, 10}
+
+      restore_same_version(buffer)
+
+      state = MingaEditor.LspActions.selection_shrink(state)
+      assert Minga.Editing.mode(state) == :visual
+      assert MingaEditor.Editing.visual_anchor(state) == {0, 0}
+      assert Minga.Buffer.cursor(buffer) == {0, 10}
     end
 
     test "a current half-open range ending after an emoji deletes the whole emoji, not the next character" do
@@ -2778,7 +2847,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
   end
 
-  defp selection_state(content, encoding \\ :utf16) do
+  defp selection_state(content, encoding \\ :utf16, version_check \\ 1) do
     state = file_buffer_state(content)
 
     frontend =
@@ -2789,8 +2858,24 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
     state = %{state | frontend: %MingaEditor.State.Frontend{port_manager: frontend}}
     buffer = state.workspace.buffers.active
-    register_lsp_client(buffer, start_fake_lsp_client(1, %{}, encoding))
+    register_lsp_client(buffer, start_fake_lsp_client(version_check, %{}, encoding))
     {state, buffer}
+  end
+
+  # Reproduce version_only_misses_undo: edit and restore without changing editor-owned context.
+  defp restore_same_version(buffer) do
+    {path, version, sequence} = Buffer.file_sync_revision(buffer)
+    cursor = Buffer.cursor(buffer)
+    content = Buffer.content(buffer)
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    :ok = Buffer.move_to(buffer, cursor)
+
+    assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(buffer)
+    assert restored_sequence > sequence
+    assert Buffer.content(buffer) == content
+    assert Buffer.cursor(buffer) == cursor
   end
 
   defp smart_expand(state) do
@@ -3264,7 +3349,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   defp track_pending_request(
          state,
          ref,
-         {:completion_resolve, client, buffer, version, gen, raw_item}
+         {:completion_resolve, client, buffer, snapshot, gen, raw_item}
        ) do
     %{
       state
@@ -3274,18 +3359,18 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
             ref,
             client,
             buffer,
-            version,
+            snapshot,
             gen,
             raw_item
           )
     }
   end
 
-  defp track_pending_request(state, ref, {:signature_help, client, buffer, version, cursor}) do
+  defp track_pending_request(state, ref, {:signature_help, client, buffer, snapshot, cursor}) do
     %{
       state
       | lsp:
-          LSPState.track_signature_help_request(state.lsp, ref, client, buffer, version, cursor)
+          LSPState.track_signature_help_request(state.lsp, ref, client, buffer, snapshot, cursor)
     }
   end
 
@@ -3685,6 +3770,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         GenServer.reply(from, {:ok, encoding})
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
+      {:"$gen_call", from, :sync_kind} ->
+        GenServer.reply(from, :full)
+        fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
+
       {:"$gen_call", from,
        {:request_document, uri, buffer, snapshot, method, params, caller, ref}} ->
         workspace_baselines =
@@ -3711,9 +3800,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_call", from,
-       {:validate_document_version, _uri, wire_version, _buffer, _revision, _sequence}} ->
-        result = if wire_version == valid_wire_version, do: :ok, else: {:error, :version_mismatch}
-        GenServer.reply(from, result)
+       {:validate_document_version, _uri, wire_version, buffer, _revision, _sequence}} ->
+        GenServer.reply(from, validate_wire_version(valid_wire_version, buffer, wire_version))
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_cast", {:cancel_request, ref}} ->
@@ -3733,6 +3821,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
     end
   end
+
+  defp validate_wire_version(check, buffer, version) when is_function(check, 2),
+    do: check.(buffer, version)
+
+  defp validate_wire_version(version, _buffer, version), do: :ok
+  defp validate_wire_version(_expected, _buffer, _version), do: {:error, :version_mismatch}
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 end

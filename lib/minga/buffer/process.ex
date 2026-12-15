@@ -712,6 +712,17 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:move_to_if_version, version, position})
   end
 
+  @doc "Moves to an exact byte position only if the exact file snapshot is still current."
+  @spec move_to_if_snapshot(
+          GenServer.server(),
+          Minga.Buffer.TextSnapshot.identity(),
+          Document.position()
+        ) :: {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
+  def move_to_if_snapshot(server, {_, _, _} = identity, {line, col} = position)
+      when is_integer(line) and line >= 0 and is_integer(col) and col >= 0 do
+    GenServer.call(server, {:move_to_if_snapshot, identity, position})
+  end
+
   @doc "Validates an exact byte position without moving the cursor."
   @spec resolve_position_if_version(GenServer.server(), non_neg_integer(), Document.position()) ::
           {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
@@ -2991,14 +3002,13 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call({:move_to_if_version, expected_version, position}, _from, state) do
-    case resolve_byte_position(state, expected_version, position) do
-      {:ok, resolved} ->
-        new_buf = Cursor.place(state.document, resolved)
-        {:reply, {:ok, resolved}, %{state | document: new_buf}}
+    move_to_byte_reply(state, resolve_byte_position(state, expected_version, position))
+  end
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
+  def handle_call({:move_to_if_snapshot, identity, position}, _from, state) do
+    if file_snapshot_identity(state) == identity,
+      do: move_to_byte_reply(state, validate_byte_position(state, position)),
+      else: {:reply, {:error, :stale}, state}
   end
 
   def handle_call({:resolve_position_if_version, expected_version, position}, _from, state) do
@@ -4458,28 +4468,33 @@ defmodule Minga.Buffer.Process do
     saved || Persistence.content_fingerprint(Document.content(state.document))
   end
 
-  @spec resolve_byte_position(state(), non_neg_integer(), Document.position()) ::
+  @spec move_to_byte_reply(
+          state(),
           {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
-  defp resolve_byte_position(state, expected_version, {line, column}) do
-    resolve_byte_position_for(state, BufState.version(state), expected_version, line, column)
+        ) ::
+          {:reply, {:ok, Document.position()} | {:error, :stale | :position_out_of_range},
+           state()}
+  defp move_to_byte_reply(state, {:ok, position}) do
+    {:reply, {:ok, position}, %{state | document: Cursor.place(state.document, position)}}
   end
 
-  @spec resolve_byte_position_for(
-          state(),
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer()
-        ) :: {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
-  defp resolve_byte_position_for(_state, actual_version, expected_version, _line, _column)
-       when actual_version != expected_version,
-       do: {:error, :stale}
+  defp move_to_byte_reply(state, {:error, _} = error), do: {:reply, error, state}
 
-  defp resolve_byte_position_for(state, _actual_version, _expected_version, line, column) do
+  @spec resolve_byte_position(state(), non_neg_integer(), Document.position()) ::
+          {:ok, Document.position()} | {:error, :stale | :position_out_of_range}
+  defp resolve_byte_position(state, expected_version, position) do
+    if BufState.version(state) == expected_version,
+      do: validate_byte_position(state, position),
+      else: {:error, :stale}
+  end
+
+  @spec validate_byte_position(state(), Document.position()) ::
+          {:ok, Document.position()} | {:error, :position_out_of_range}
+  defp validate_byte_position(state, {line, column} = position) do
     case Document.line_at(state.document, line) do
       text when is_binary(text) ->
         if column <= byte_size(text) and Cursor.caret_boundary?(text, column),
-          do: {:ok, {line, column}},
+          do: {:ok, position},
           else: {:error, :position_out_of_range}
 
       nil ->

@@ -506,7 +506,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      {_, version, _} = snapshot = Minga.Buffer.file_sync_revision(buffer)
       completion = completion_from([%{"label" => "hello", "filterText" => "hello"}], {0, 0}, "")
       state = open_completion_modal(state, completion, 1)
       primary_ref = make_ref()
@@ -533,7 +533,7 @@ defmodule MingaEditor.CompletionAsyncTest do
           1,
           {0, 0}
         )
-        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, version, {0, 0})
+        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, snapshot, {0, 0})
 
       result = CompletionHandling.dismiss(%{state | lsp: lsp})
 
@@ -542,14 +542,14 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert LSPState.fetch_pending_request(result.lsp, secondary_ref) == :error
 
       assert LSPState.fetch_pending_request(result.lsp, signature_ref) ==
-               {:ok, {:signature_help, self(), buffer, version, {0, 0}}}
+               {:ok, {:signature_help, self(), buffer, snapshot, {0, 0}}}
     end
 
     test "direct modal dismissal drops session result and resolve refs" do
       ctx = start_editor("hello")
       state = editor_state(ctx)
       buffer = state.workspace.buffers.active
-      version = Minga.Buffer.version(buffer)
+      {_, version, _} = snapshot = Minga.Buffer.file_sync_revision(buffer)
       session_id = make_ref()
       result_ref = make_ref()
       accepted_ref = make_ref()
@@ -591,13 +591,12 @@ defmodule MingaEditor.CompletionAsyncTest do
       lsp =
         state.lsp
         |> LSPState.track_completion_result_request(
-          {result_ref, :primary, :pending, self(), buffer,
-           Minga.Buffer.file_sync_revision(buffer), session_id, 1, {0, 0}}
+          {result_ref, :primary, :pending, self(), buffer, snapshot, session_id, 1, {0, 0}}
         )
         |> LSPState.track_completion_resolve_request(
-          {resolve_ref, self(), buffer, version, session_id, 1, :accepted, item.id, item.raw}
+          {resolve_ref, self(), buffer, snapshot, session_id, 1, :accepted, item.id, item.raw}
         )
-        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, version, {0, 0})
+        |> LSPState.track_signature_help_request(signature_ref, self(), buffer, snapshot, {0, 0})
 
       dismissed =
         state
@@ -610,7 +609,7 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert LSPState.fetch_pending_request(dismissed.lsp, resolve_ref) == :error
 
       assert LSPState.fetch_pending_request(dismissed.lsp, signature_ref) ==
-               {:ok, {:signature_help, self(), buffer, version, {0, 0}}}
+               {:ok, {:signature_help, self(), buffer, snapshot, {0, 0}}}
 
       assert_receive {:"$gen_cast", {:cancel_request, ^resolve_ref}}
     end
@@ -966,91 +965,111 @@ defmodule MingaEditor.CompletionAsyncTest do
       assert ModalWorkflow.completion(failed_then_empty) == nil
     end
 
-    test "complete results remain resolvable after additional prefix input" do
-      ctx = start_editor("he")
-      on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
-      state = editor_state(ctx)
-      buffer = state.workspace.buffers.active
-      :ok = BufferProcess.move_to(buffer, {0, 2})
-      version = Minga.Buffer.version(buffer)
-      provider_id = {:lsp_client, self()}
-      request_ref = make_ref()
-      session_id = make_ref()
+    for {revision, documentation} <- [current: "Full docs", restored: ""] do
+      @tag revision: revision, documentation: documentation
+      test "resolve after additional prefix input on a #{revision} revision", %{
+        revision: revision,
+        documentation: documentation
+      } do
+        ctx = start_editor("he")
+        on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(ctx.buffer) end)
+        state = editor_state(ctx)
+        buffer = state.workspace.buffers.active
+        :ok = BufferProcess.move_to(buffer, {0, 2})
+        version = Minga.Buffer.version(buffer)
+        provider_id = {:lsp_client, self()}
+        request_ref = make_ref()
+        session_id = make_ref()
 
-      session =
-        CompletionSession.new(session_id, 1, buffer, version, {0, 0})
-        |> CompletionSession.register_requests([{provider_id, self(), request_ref}])
+        session =
+          CompletionSession.new(session_id, 1, buffer, version, {0, 0})
+          |> CompletionSession.register_requests([{provider_id, self(), request_ref}])
 
-      batch =
-        ProviderBatch.from_response(
-          session_id,
-          1,
-          provider_id,
-          self(),
-          request_ref,
-          %{"items" => [%{"label" => "hello", "filterText" => "hello"}]}
-        )
+        batch =
+          ProviderBatch.from_response(
+            session_id,
+            1,
+            provider_id,
+            self(),
+            request_ref,
+            %{"items" => [%{"label" => "hello", "filterText" => "hello"}]}
+          )
 
-      assert {:ok, session} = CompletionSession.accept_batch(session, batch)
+        assert {:ok, session} = CompletionSession.accept_batch(session, batch)
 
-      completion =
-        Completion.new(CompletionSession.items(session), {0, 0}) |> Completion.filter("he")
+        completion =
+          Completion.new(CompletionSession.items(session), {0, 0}) |> Completion.filter("he")
 
-      payload =
-        CompletionPayload.new(state.shell_runtime.state.tab_bar.active_id,
-          completion: completion,
-          trigger: %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
-        )
+        payload =
+          CompletionPayload.new(state.shell_runtime.state.tab_bar.active_id,
+            completion: completion,
+            trigger: %CompletionTrigger{phase: {:pending, {0, 0}}, gen: 1, session: session}
+          )
 
-      state =
-        state
-        |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
-        |> ModalWorkflow.open({:completion, payload})
+        state =
+          state
+          |> Map.put(:workspace, SessionState.transition_mode(state.workspace, :insert))
+          |> ModalWorkflow.open({:completion, payload})
 
-      Minga.LSP.SyncServer.put_clients(buffer, [self()])
-      :ok = BufferProcess.insert_char(buffer, "l")
+        Minga.LSP.SyncServer.put_clients(buffer, [self()])
+        :ok = BufferProcess.insert_char(buffer, "l")
 
-      continued = CompletionHandling.maybe_handle(state, true, ?l, 0)
-      assert labels(ModalWorkflow.completion(continued)) == ["hello"]
+        continued = CompletionHandling.maybe_handle(state, true, ?l, 0)
+        assert labels(ModalWorkflow.completion(continued)) == ["hello"]
 
-      continued_session =
-        continued |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
+        continued_session =
+          continued |> ModalWorkflow.completion_trigger() |> CompletionTrigger.session()
 
-      assert continued_session.id == session_id
-      assert continued_session.generation == 1
-      assert continued_session.buffer_version == Minga.Buffer.version(buffer)
-      refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}, 50
+        assert continued_session.id == session_id
+        assert continued_session.generation == 1
+        assert continued_session.buffer_version == Minga.Buffer.version(buffer)
+        refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}, 50
 
-      resolving = CompletionHandling.maybe_resolve_selected(continued)
+        resolving = CompletionHandling.maybe_resolve_selected(continued)
 
-      selected =
-        CompletionSession.find_item(continued_session, continued_session.selected_item_id)
+        selected =
+          CompletionSession.find_item(continued_session, continued_session.selected_item_id)
 
-      resolving =
-        CompletionHandling.flush_resolve(
-          resolving,
-          session_id,
-          1,
-          provider_id,
-          selected.id
-        )
+        resolving =
+          CompletionHandling.flush_resolve(
+            resolving,
+            session_id,
+            1,
+            provider_id,
+            selected.id
+          )
 
-      assert_receive {:"$gen_cast",
-                      {:async_request, "completionItem/resolve", raw_item, caller, resolve_ref}}
+        assert_receive {:"$gen_cast",
+                        {:async_request, "completionItem/resolve", raw_item, caller, resolve_ref}}
 
-      assert raw_item == selected.raw
-      assert caller == self()
+        assert raw_item == selected.raw
+        assert caller == self()
 
-      {resolved, effects} =
-        MingaEditor.Handlers.LspEventHandler.handle(
-          resolving,
-          {:lsp_response, resolve_ref, {:ok, %{"documentation" => "Full docs"}}}
-        )
+        if revision == :restored do
+          {path, version, sequence} = Minga.Buffer.file_sync_revision(buffer)
+          cursor = Minga.Buffer.cursor(buffer)
+          :ok = Minga.Buffer.break_undo_coalescing(buffer)
+          :ok = Minga.Buffer.insert_text(buffer, "!")
+          :ok = Minga.Buffer.undo(buffer)
+          :ok = Minga.Buffer.move_to(buffer, cursor)
 
-      assert effects == [:render_now]
+          assert {^path, ^version, restored_sequence} = Minga.Buffer.file_sync_revision(buffer)
+          assert restored_sequence > sequence
+          assert Minga.Buffer.content(buffer) == "hel"
+          assert Minga.Buffer.cursor(buffer) == cursor
+        end
 
-      assert Completion.selected_item(ModalWorkflow.completion(resolved)).documentation ==
-               "Full docs"
+        {resolved, effects} =
+          MingaEditor.Handlers.LspEventHandler.handle(
+            resolving,
+            {:lsp_response, resolve_ref, {:ok, %{"documentation" => "Full docs"}}}
+          )
+
+        assert effects == [:render_now]
+
+        assert Completion.selected_item(ModalWorkflow.completion(resolved)).documentation ==
+                 documentation
+      end
     end
 
     test "mode switch rejects a late provider response before background processing" do
