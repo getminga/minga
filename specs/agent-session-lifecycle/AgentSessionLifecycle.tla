@@ -117,11 +117,13 @@ CONSTANTS
 
     \* SubscriberLifecycle bounds
     MaxSubscribers,
+    MaxSubAttaches,
     MaxSubOps,
 
     \* TurnExecution bounds
     MaxTurnTools,
     MaxQueuedMsgs,
+    MaxTurnStarts,
     MaxTurnOps,
 
     \* Session lifecycle bounds
@@ -327,6 +329,7 @@ InitSub ==
       reclaim_timer |-> 0,
       cleanup_bag |-> {},
       live_resources |-> {},
+      attaches |-> 0,
       ops |-> 0 ]
 
 InitTurn ==
@@ -335,6 +338,7 @@ InitTurn ==
       interaction |-> "none",
       auto_approve |-> FALSE,
       queued |-> 0,
+      starts |-> 0,
       ops |-> 0 ]
 
 NoEvent == [op |-> "none", res |-> "ok"]
@@ -739,6 +743,10 @@ ConnAuthorize(expected, ref, cred_ok) ==
     /\ cred_ok \in BOOLEAN
     /\ LET stale == ConnIsStaleTargetOrEpoch(expected)
            valid_ref == (ref > 0 /\ ref < conn.next_ref)
+           m == (conn.op # "none" /\ ref = conn.op_ref)
+           eff_vr == IF stale THEN FALSE ELSE valid_ref
+           eff_m == IF ~stale /\ valid_ref THEN m ELSE FALSE
+           eff_cred == IF ~stale /\ valid_ref /\ m /\ conn.op = "pending" THEN cred_ok ELSE FALSE
            outcome ==
                IF EnforceConnStaleTargetFirst THEN
                    IF stale THEN "stale_target"
@@ -760,9 +768,9 @@ ConnAuthorize(expected, ref, cred_ok) ==
                    ELSE "ok"
        IN last_event' = [op |-> "conn_authorize",
                          stale |-> stale,
-                         match |-> (conn.op # "none" /\ ref = conn.op_ref),
-                         valid_ref |-> valid_ref,
-                         cred |-> cred_ok,
+                         match |-> eff_m,
+                         valid_ref |-> eff_vr,
+                         cred |-> eff_cred,
                          res |-> outcome]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -816,19 +824,16 @@ ConnFailed(ref) ==
 
 ConnDependencyDown(dep) ==
     /\ EnableConnection
-    /\ dep \in conn.live_handles
-    /\ IF conn.op = "pending" /\ dep \in conn.handles
-       THEN /\ conn' = [conn EXCEPT !.op = "cancelled",
-                                    !.cleanup_bag = @ \cup (conn.handles \ {dep}),
-                                    !.live_handles = @ \ {dep},
-                                    !.admission = 0,
-                                    !.worker = 0,
-                                    !.owner = 0,
-                                    !.handles = {}]
-            /\ last_event' = NoEvent
-       ELSE /\ conn' = [conn EXCEPT !.cleanup_bag = @ \ {dep},
-                                    !.live_handles = @ \ {dep}]
-            /\ last_event' = NoEvent
+    /\ conn.op = "pending"
+    /\ dep \in conn.handles
+    /\ conn' = [conn EXCEPT !.op = "cancelled",
+                                 !.cleanup_bag = @ \cup (conn.handles \ {dep}),
+                                 !.live_handles = @ \ {dep},
+                                 !.admission = 0,
+                                 !.worker = 0,
+                                 !.owner = 0,
+                                 !.handles = {}]
+    /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ConnSelectionChanged(new_target) ==
@@ -890,7 +895,7 @@ ConnectionActions ==
           \/ \E ref \in ConnRefs : ConnCancel(ref)
           \/ \E ref \in ConnRefs : ConnCommitted(ref)
           \/ \E ref \in ConnRefs : ConnFailed(ref)
-          \/ \E dep \in conn.live_handles : ConnDependencyDown(dep)
+          \/ \E dep \in conn.handles : ConnDependencyDown(dep)
           \/ \E t \in Targets : ConnSelectionChanged(t)
           \/ ConnInvalidate
           \/ ConnDrainCleanup )
@@ -1008,15 +1013,14 @@ ContCheckpointToolGroup ==
     /\ ~session_stopped
     /\ cont.active_req # 0
     /\ cont.dispatch = "admitted"
-    /\ cont.checkpoint = 0 \/ (cont.tool_status = "completed" /\ cont.ops < MaxContOps)
+    /\ cont.checkpoint = 0 \/ cont.tool_status = "completed"
     /\ cont' = [cont EXCEPT !.checkpoint = @ + 1,
                             !.tool_status = "pending",
                             !.tool_was_admitted = FALSE,
                             !.tool_completed_by = "none",
                             !.dispatch = "none",
                             !.cleanup_bag = @ \cup HeldContinuationHandles,
-                            !.dispatch_handle = 0,
-                            !.ops = IF cont.checkpoint # 0 THEN @ + 1 ELSE @]
+                            !.dispatch_handle = 0]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -1307,7 +1311,7 @@ CanWakeTurn ==
     /\ EnableTurnExecution
     /\ turn.phase \in {"idle", "stopped", "failure"}
     /\ turn.queued < MaxQueuedMsgs
-    /\ turn.ops < MaxTurnOps
+    /\ turn.starts < MaxTurnStarts
     /\ (~EnableContinuation \/ (cont.active_req = 0 /\ cont.checkpoint = 0 /\ cont.reqs + turn.queued < MaxContReqs /\ cont.transcript_id < MaxTranscriptId))
 
 JobDeliverNotice(j) ==
@@ -1318,7 +1322,7 @@ JobDeliverNotice(j) ==
     /\ IF \A k \in JobHasPendingNotice : jobs.seq[j] <= jobs.seq[k]
        THEN /\ jobs' = [jobs EXCEPT !.notice[j] = "delivered"]
             /\ IF CanWakeTurn
-               THEN /\ turn' = [turn EXCEPT !.queued = @ + 1, !.ops = @ + 1]
+               THEN /\ turn' = [turn EXCEPT !.queued = @ + 1, !.starts = @ + 1]
                     /\ IF EnableSubscriberLifecycle /\ sub.reclaim_timer # 0
                        THEN sub' = [sub EXCEPT !.cleanup_bag = @ \cup {sub.reclaim_timer}, !.reclaim_timer = 0]
                        ELSE UNCHANGED sub
@@ -1508,7 +1512,7 @@ ChildDeliverNotice(c) ==
     /\ child.pending_notices[c] > 0
     /\ child' = [child EXCEPT !.pending_notices[c] = @ - 1]
     /\ IF CanWakeTurn
-       THEN /\ turn' = [turn EXCEPT !.queued = @ + 1, !.ops = @ + 1]
+       THEN /\ turn' = [turn EXCEPT !.queued = @ + 1, !.starts = @ + 1]
             /\ IF EnableSubscriberLifecycle /\ sub.reclaim_timer # 0
                THEN sub' = [sub EXCEPT !.cleanup_bag = @ \cup {sub.reclaim_timer}, !.reclaim_timer = 0]
                ELSE UNCHANGED sub
@@ -1650,13 +1654,14 @@ SubReserveEditor(c) ==
     /\ EnableSubscriberLifecycle
     /\ ~session_stopped
     /\ c \in Clients
+    /\ (sub.role[c] # "none" \/ \A k \in 1..(c - 1) : sub.role[k] # "none")
     /\ IF sub.role[c] = "editor_reserved"
        THEN /\ UNCHANGED sub
             /\ last_event' = [op |-> "sub_reserve_editor", res |-> "double_reservation_rejected"]
        ELSE IF sub.role[c] \in {"observer", "driver"}
             THEN /\ UNCHANGED sub
                  /\ last_event' = [op |-> "sub_reserve_editor", res |-> "already_attached_rejected"]
-            ELSE /\ sub.ops < MaxSubOps
+            ELSE /\ sub.attaches < MaxSubAttaches
                  /\ LET m == FreshNatId(sub.live_resources)
                         cancel_reclaim == IF sub.reclaim_timer # 0 THEN {sub.reclaim_timer} ELSE {}
                     IN /\ sub' = [sub EXCEPT !.role[c] = "editor_reserved",
@@ -1665,7 +1670,7 @@ SubReserveEditor(c) ==
                                             !.reclaim_timer = 0,
                                             !.cleanup_bag = @ \cup cancel_reclaim,
                                             !.live_resources = @ \cup {m},
-                                            !.ops = @ + 1]
+                                            !.attaches = @ + 1]
                        /\ last_event' = [op |-> "sub_reserve_editor", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
@@ -1690,13 +1695,14 @@ SubAttach(c, sq) ==
     /\ ~session_stopped
     /\ c \in Clients
     /\ sq \in BOOLEAN
+    /\ (sub.role[c] # "none" \/ \A k \in 1..(c - 1) : sub.role[k] # "none")
     /\ IF sub.role[c] \in {"observer", "driver"}
        THEN /\ UNCHANGED sub
             /\ last_event' = [op |-> "sub_attach", res |-> "already_attached"]
        ELSE IF sub.role[c] = "editor_reserved"
             THEN /\ UNCHANGED sub
                  /\ last_event' = [op |-> "sub_attach", res |-> "already_reserved"]
-            ELSE /\ sub.ops < MaxSubOps
+            ELSE /\ sub.attaches < MaxSubAttaches
                  /\ LET m == FreshNatId(sub.live_resources)
                         cancel_reclaim == IF sub.reclaim_timer # 0 THEN {sub.reclaim_timer} ELSE {}
                     IN /\ sub' = [sub EXCEPT !.role[c] = "observer",
@@ -1705,7 +1711,7 @@ SubAttach(c, sq) ==
                                             !.reclaim_timer = 0,
                                             !.cleanup_bag = @ \cup cancel_reclaim,
                                             !.live_resources = @ \cup {m},
-                                            !.ops = @ + 1]
+                                            !.attaches = @ + 1]
                        /\ last_event' = [op |-> "sub_attach", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
@@ -1890,9 +1896,9 @@ TurnBegin ==
                  ELSE IF EnableContinuation /\ cont.active_req # 0
                       THEN /\ UNCHANGED <<turn, cont, sub>>
                            /\ last_event' = [op |-> "turn_begin", res |-> "rejected_busy"]
-                      ELSE /\ turn.ops < MaxTurnOps
+                      ELSE /\ turn.starts < MaxTurnStarts
                            /\ (~EnableContinuation \/ cont.reqs + turn.queued < MaxContReqs)
-                           /\ turn' = [turn EXCEPT !.phase = "admitting", !.ops = @ + 1]
+                           /\ turn' = [turn EXCEPT !.phase = "admitting", !.starts = @ + 1]
                            /\ IF EnableContinuation
                               THEN LET req == cont.reqs + 1
                                        h == FreshNatId(cont.live_handles)
@@ -1981,7 +1987,6 @@ TurnToolStarted ==
                       /\ last_event' = [op |-> "turn_tool_started", res |-> "rejected_continuation"]
                  ELSE /\ turn.active_tools < MaxTurnTools
                       /\ turn.ops < MaxTurnOps
-                      /\ (~EnableContinuation \/ cont.checkpoint = 0 \/ cont.ops < MaxContOps)
                       /\ turn' = [turn EXCEPT !.phase = "tool_execution", !.active_tools = @ + 1, !.ops = @ + 1]
                       /\ IF EnableContinuation /\ (cont.checkpoint = 0 \/ cont.tool_status = "completed")
                          THEN cont' = [cont EXCEPT !.checkpoint = @ + 1,
@@ -1990,8 +1995,7 @@ TurnToolStarted ==
                                                    !.tool_completed_by = "none",
                                                    !.dispatch = "none",
                                                    !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                                   !.dispatch_handle = 0,
-                                                   !.ops = IF cont.checkpoint # 0 THEN @ + 1 ELSE @]
+                                                   !.dispatch_handle = 0]
                          ELSE UNCHANGED cont
                       /\ last_event' = [op |-> "turn_tool_started", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -2074,9 +2078,9 @@ TurnQueueMessage ==
     /\ EnableTurnExecution
     /\ ~session_stopped
     /\ turn.queued < MaxQueuedMsgs
-    /\ turn.ops < MaxTurnOps
+    /\ turn.starts < MaxTurnStarts
     /\ (~EnableContinuation \/ cont.reqs + turn.queued < MaxContReqs)
-    /\ turn' = [turn EXCEPT !.queued = @ + 1, !.ops = @ + 1]
+    /\ turn' = [turn EXCEPT !.queued = @ + 1, !.starts = @ + 1]
     /\ ClearReclaimTimerEffect
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, session_stopped, session_stops>>
@@ -2568,13 +2572,17 @@ TypeOK ==
                  /\ sub.support_questions[c] \in BOOLEAN
                  /\ sub.monitors[c] \in Nat
           /\ sub.reclaim_timer \in Nat
-          /\ sub.cleanup_bag \subseteq sub.live_resources)
+          /\ sub.cleanup_bag \subseteq sub.live_resources
+          /\ sub.attaches \in 0..MaxSubAttaches
+          /\ sub.ops \in 0..MaxSubOps)
     /\ (EnableTurnExecution =>
           /\ turn.phase \in {"idle", "admitting", "starting", "thinking", "tool_execution", "completing", "stopped", "failure"}
           /\ turn.active_tools \in 0..MaxTurnTools
           /\ turn.interaction \in {"none", "pending"}
           /\ turn.auto_approve \in BOOLEAN
-          /\ turn.queued \in 0..MaxQueuedMsgs)
+          /\ turn.queued \in 0..MaxQueuedMsgs
+          /\ turn.starts \in 0..MaxTurnStarts
+          /\ turn.ops \in 0..MaxTurnOps)
     /\ session_stopped \in BOOLEAN
     /\ session_stops \in 0..MaxSessionStops
     /\ last_event.res \in {"ok", "stale", "rejected", "disabled", "ignored", "not_dirty",
@@ -2986,8 +2994,8 @@ SessionStoppedBlocksNewWork ==
           /\ (~EnableContinuation \/ cont'.reqs = cont.reqs)
           /\ (~EnableJobLedger \/ jobs'.ops = jobs.ops)
           /\ (~EnableChildLedger \/ child'.admits = child.admits)
-          /\ (~EnableSubscriberLifecycle \/ sub'.ops = sub.ops)
-          /\ (~EnableTurnExecution \/ turn'.ops = turn.ops) ]_vars
+          /\ (~EnableSubscriberLifecycle \/ (sub'.attaches = sub.attaches /\ sub'.ops = sub.ops))
+          /\ (~EnableTurnExecution \/ (turn'.starts = turn.starts /\ turn'.ops = turn.ops)) ]_vars
 
 \* --- 6. Liveness ---
 
