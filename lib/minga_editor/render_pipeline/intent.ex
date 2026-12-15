@@ -28,6 +28,16 @@ defmodule MingaEditor.RenderPipeline.Intent do
           revision: non_neg_integer()
         }
 
+  @doc "Compares complete render inputs without the Editor receipt correlation revision."
+  @spec same_material?(t(), t()) :: boolean()
+  def same_material?(%__MODULE__{} = left, %__MODULE__{} = right) do
+    left.buffer_versions === right.buffer_versions and
+      left.window_layout === right.window_layout and
+      FrameIntent.same_material?(left.frame, right.frame) and
+      left.windows === right.windows and
+      left.workspace === right.workspace
+  end
+
   @spec from_editor_state(EditorState.t(), non_neg_integer()) :: t()
   def from_editor_state(%EditorState{} = state, revision \\ 0) do
     windows = state.workspace.windows

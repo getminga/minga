@@ -422,16 +422,17 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     {expected_version, changed_snapshot, base_snapshot} = render_observation!(state, window)
     window = Window.sync_line_identity(window, base_snapshot)
 
-    # Cursor: active window reads live from buffer; inactive uses stored
-    {cursor_line, cursor_byte_col} = window_cursor(window, is_active)
+    # Use the cursor and display options from the same buffer observation as
+    # the viewport revision. Inactive windows keep their own cursor.
+    {cursor_line, cursor_byte_col} = if is_active, do: base_snapshot.cursor, else: window.cursor
 
     # Use the window's persistent viewport, updating dimensions from Layout.
     # This preserves the scroll position (viewport.top) across frames so that
     # Ctrl-e/y, zz/zt/zb, and mouse wheel scroll actually persist.
     # scroll_to_cursor only adjusts top when the cursor moves off-screen.
-    wrap_on = wrap_enabled?(buffer_pid(window))
+    wrap_on = Map.get(base_snapshot.options, :wrap, false)
     width_oracle = Capabilities.width_oracle(state.intent.frame.capabilities)
-    scroll_margin = scroll_margin(buffer_pid(window))
+    scroll_margin = Map.get(base_snapshot.options, :scroll_margin, 5)
     fold_map = window.fold_map
     label_visible? = MingaEditor.Layout.pane_header_visible?(win_layout)
 
@@ -485,7 +486,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
     # Compute final gutter dimensions before building the DisplayMap.
     # Dynamic block decorations must see the same text width in scroll, content, and GUI gutter paths.
-    line_number_style = Buffer.get_option(buffer_pid(window), :line_numbers)
+    line_number_style = Map.get(base_snapshot.options, :line_numbers)
 
     {has_sign_column, gutter_w} =
       if Map.get(win_layout, :review_text),
@@ -1648,7 +1649,6 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
          %{
            viewport: viewport,
            snapshot: %RenderSnapshot{first_line: first_line, lines: lines} = snapshot,
-           buf: buf,
            cursor_line: cursor_line,
            cursor_byte_col: cursor_byte_col,
            content_w: content_w,
@@ -1657,7 +1657,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
            oracle: oracle
          } = params
        ) do
-    wrap_map = compute_wrap_map(buf, lines, content_w, oracle)
+    wrap_map = compute_wrap_map(lines, content_w, oracle, snapshot.options)
     cursor_idx = cursor_line - first_line
 
     cursor_visual_row =
@@ -1773,7 +1773,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
          oracle: oracle
        }) do
     snapshot = fetch_at_version!(buf, prior_snapshot.version, top, fetch_count)
-    wrap_map = compute_wrap_map(buf, snapshot.lines, content_w, oracle)
+    wrap_map = compute_wrap_map(snapshot.lines, content_w, oracle, prior_snapshot.options)
 
     top_count =
       wrap_map
@@ -1808,30 +1808,9 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
   defp desired_visual_start(current_start, _cursor_abs, _visible_rows, _margin), do: current_start
 
-  @spec compute_wrap_map(pid(), [String.t()], pos_integer(), Minga.Core.WidthOracle.t()) ::
-          WrapMap.t()
-  defp compute_wrap_map(buf, lines, content_w, oracle) do
-    WrapMap.compute(lines, content_w,
-      breakindent: wrap_option(buf, :breakindent),
-      linebreak: wrap_option(buf, :linebreak),
-      oracle: oracle,
-      tab_width: tab_width(buf)
-    )
-  end
-
-  @spec wrap_option(pid(), atom()) :: boolean()
-  defp wrap_option(buf, name) do
-    Buffer.get_option(buf, name)
-  catch
-    :exit, _ -> true
-  end
-
-  @spec tab_width(pid()) :: pos_integer()
-  defp tab_width(buf) do
-    Buffer.get_option(buf, :tab_width)
-  catch
-    :exit, _ -> 2
-  end
+  @spec compute_wrap_map([String.t()], pos_integer(), WidthOracle.t(), map()) :: WrapMap.t()
+  defp compute_wrap_map(lines, content_w, oracle, options),
+    do: WrapMap.compute(lines, content_w, WrapLayout.options(content_w, oracle, options))
 
   @spec maybe_scroll_active_window_to_cursor(
           Viewport.t(),
@@ -1934,24 +1913,6 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
   @spec buffer_pid(Window.t()) :: pid()
   defp buffer_pid(%Window{content: {:buffer, buffer}}), do: buffer
-
-  @spec window_cursor(Window.t(), boolean()) :: {non_neg_integer(), non_neg_integer()}
-  defp window_cursor(window, true), do: Buffer.cursor(buffer_pid(window))
-  defp window_cursor(window, false), do: window.cursor
-
-  @spec scroll_margin(pid()) :: non_neg_integer()
-  defp scroll_margin(buf) do
-    Buffer.get_option(buf, :scroll_margin)
-  catch
-    :exit, _ -> 5
-  end
-
-  @spec wrap_enabled?(pid()) :: boolean()
-  defp wrap_enabled?(buf) do
-    Buffer.get_option(buf, :wrap)
-  catch
-    :exit, _ -> false
-  end
 
   @spec gutter_dimensions(state(), pid(), atom(), non_neg_integer()) ::
           {boolean(), non_neg_integer()}

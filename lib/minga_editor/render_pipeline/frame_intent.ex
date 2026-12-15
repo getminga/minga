@@ -14,6 +14,7 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.StatusBar.Data, as: StatusBarData
+  alias MingaEditor.UI.Highlight.SemanticLayer
 
   @fields [
     :port_manager,
@@ -49,26 +50,35 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
     :presentation_target
   ]
 
-  @enforce_keys @fields
   # Drawer and project home models are derived from editor-owned state at capture time.
   # The quit prompt rides beside them so the minibuffer can show it.
-  defstruct @fields ++
-              [
-                home_tasks: [],
-                conversation_title: nil,
-                minga_tasks: %{},
-                task_titles: %{},
-                transcript_source_scope: nil,
-                tasks_drawer: nil,
-                diagnostics_drawer: nil,
-                quickfix_drawer: nil,
-                output_drawer: nil,
-                quit_prompt: nil,
-                git_clean_tree: nil,
-                chat_enter_sends: true,
-                ctrl_enter: false,
-                text_inset: 0
-              ]
+  @defaults [
+    home_tasks: [],
+    conversation_title: nil,
+    minga_tasks: %{},
+    task_titles: %{},
+    transcript_source_scope: nil,
+    tasks_drawer: nil,
+    diagnostics_drawer: nil,
+    quickfix_drawer: nil,
+    output_drawer: nil,
+    quit_prompt: nil,
+    git_clean_tree: nil,
+    chat_enter_sends: true,
+    ctrl_enter: false,
+    text_inset: 0
+  ]
+
+  @enforce_keys @fields
+  defstruct @fields ++ @defaults
+
+  @material_fields (@fields --
+                      [
+                        :last_input_seq,
+                        :force_keyframe?,
+                        :semantic_token_revisions,
+                        :semantic_tokens
+                      ]) ++ Keyword.keys(@defaults)
 
   @type t :: %__MODULE__{
           port_manager: GenServer.server() | nil,
@@ -117,6 +127,26 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
           output_drawer: OutputDrawer.t() | nil,
           quit_prompt: MingaEditor.State.QuitPrompt.t() | nil
         }
+
+  @doc "Compares render inputs exactly, ignoring input echo, base selection and token refresh bookkeeping."
+  @spec same_material?(t(), t()) :: boolean()
+  def same_material?(%__MODULE__{} = left, %__MODULE__{} = right) do
+    left === right or
+      (Enum.all?(@material_fields, &(Map.fetch!(left, &1) === Map.fetch!(right, &1))) and
+         same_semantic_tokens?(left.semantic_tokens, right.semantic_tokens))
+  end
+
+  @spec same_semantic_tokens?(map(), map()) :: boolean()
+  defp same_semantic_tokens?(left, right) do
+    left === right or
+      (map_size(left) == map_size(right) and
+         Enum.all?(left, fn {buffer, layer} ->
+           case right do
+             %{^buffer => other} -> SemanticLayer.same_display?(layer, other)
+             %{} -> false
+           end
+         end))
+  end
 
   @spec from_editor_state(EditorState.t()) :: t()
   @spec from_editor_state(EditorState.t(), WorkspaceIntent.file_identities() | nil) :: t()

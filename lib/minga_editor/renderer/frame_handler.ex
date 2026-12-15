@@ -119,16 +119,20 @@ defmodule MingaEditor.Renderer.FrameHandler do
 
   @doc "Advances to the latest coalesced intent or returns the renderer to idle."
   @spec advance(State.t()) :: result()
-  def advance(%State{} = state) do
-    case State.advance_credit(state) do
-      {:idle, idle} ->
-        {:noreply, idle}
+  def advance(%State{} = state), do: schedule_successor(State.advance_credit(state))
 
-      {:schedule, advanced, %FrameAttempt{} = attempt} ->
-        token = schedule_render()
-        {:noreply, State.schedule_frame(advanced, attempt, token)}
-    end
+  @doc "Cancels the terminally rejected lease and schedules any eligible queued successor."
+  @spec terminal_failure(State.t(), non_neg_integer(), atom()) :: result()
+  def terminal_failure(%State{} = state, last_good, reason) do
+    state |> State.awaiting_lease() |> AckLease.cancel_timer()
+    schedule_successor(State.terminal_failure(state, last_good, reason))
   end
+
+  @spec schedule_successor(State.credit_advance()) :: result()
+  defp schedule_successor({:idle, state}), do: {:noreply, state}
+
+  defp schedule_successor({:schedule, state, %FrameAttempt{} = attempt}),
+    do: {:noreply, State.schedule_frame(state, attempt, schedule_render())}
 
   @doc "Commits a locally completed or frontend-acknowledged frame."
   @spec commit_output(State.t(), Input.t()) :: State.t()
@@ -137,6 +141,7 @@ defmodule MingaEditor.Renderer.FrameHandler do
       state
       |> State.commit_local_scroll_geometry(output)
       |> BufferChanges.commit(output, output.intent)
+      |> State.clear_rejection()
 
     %{
       state

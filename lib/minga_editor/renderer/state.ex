@@ -41,6 +41,8 @@ defmodule MingaEditor.Renderer.State do
              frame_successor() | nil}
           | {:awaiting_ack, AckLease.t(), frame_successor() | nil}
 
+  @type credit_advance :: {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
+
   @type t :: %__MODULE__{
           editor_pid: editor_ref(),
           highlights: Submission.highlights(),
@@ -242,7 +244,7 @@ defmodule MingaEditor.Renderer.State do
     if RejectionState.blocks?(state.rejection_state, intent) do
       {:blocked, state}
     else
-      {:accepted, %{state | rejection_state: RejectionState.clear(state.rejection_state)}}
+      {:accepted, clear_adaptation(state)}
     end
   end
 
@@ -302,7 +304,7 @@ defmodule MingaEditor.Renderer.State do
     %{state | frame_credit: {:awaiting_ack, lease, successor}}
   end
 
-  @spec advance_credit(t()) :: {:idle, t()} | {:schedule, t(), FrameAttempt.t()}
+  @spec advance_credit(t()) :: credit_advance()
   def advance_credit(%__MODULE__{frame_credit: :idle} = state), do: {:idle, state}
 
   def advance_credit(%__MODULE__{frame_credit: {:scheduled, _, _, _, successor}} = state),
@@ -370,23 +372,17 @@ defmodule MingaEditor.Renderer.State do
   def record_adaptation(%__MODULE__{} = state, _generation, _frame_seq, _descriptor, %Intent{}),
     do: {:error, state}
 
-  @spec terminal_failure(t(), non_neg_integer(), atom()) :: t()
+  @doc "Retires the rejected lease and advances only to a materially different successor."
+  @spec terminal_failure(t(), non_neg_integer(), atom()) :: credit_advance()
   def terminal_failure(
         %__MODULE__{frame_credit: {:awaiting_ack, %AckLease{} = lease, _successor}} = state,
         last_good_frame_seq,
         reason
       ) do
     rejection_state =
-      RejectionState.terminal(
-        state.rejection_state,
-        lease.generation,
-        lease.attempt.seq,
-        last_good_frame_seq,
-        reason,
-        lease.attempt.intent
-      )
+      RejectionState.terminal(state.rejection_state, lease, last_good_frame_seq, reason)
 
-    %{state | frame_credit: :idle, rejection_state: rejection_state}
+    advance_credit(%{state | rejection_state: rejection_state})
   end
 
   @spec terminal_failure(t()) :: RejectionState.terminal() | nil
@@ -414,8 +410,7 @@ defmodule MingaEditor.Renderer.State do
     rejected = lease.attempt.intent
 
     if advertised_dimension?(rejected, dimension) do
-      cleared = %{state | rejection_state: RejectionState.clear(state.rejection_state)}
-      {:ok, cleared, adapted}
+      {:ok, clear_adaptation(state), adapted}
     else
       :error
     end
@@ -423,7 +418,17 @@ defmodule MingaEditor.Renderer.State do
 
   def consume_adaptation(%__MODULE__{}, %AckLease{}), do: :error
 
+  @spec clear_adaptation(t()) :: t()
+  def clear_adaptation(%__MODULE__{rejection_state: %{adaptation: nil}} = state), do: state
+
+  def clear_adaptation(%__MODULE__{} = state) do
+    %{state | rejection_state: RejectionState.clear_adaptation(state.rejection_state)}
+  end
+
   @spec clear_rejection(t()) :: t()
+  def clear_rejection(%__MODULE__{rejection_state: %{terminal: nil, adaptation: nil}} = state),
+    do: state
+
   def clear_rejection(%__MODULE__{} = state) do
     %{state | rejection_state: RejectionState.clear(state.rejection_state)}
   end
@@ -574,7 +579,19 @@ defmodule MingaEditor.Renderer.State do
   end
 
   defp advance_successor(state, nil), do: {:idle, state}
-  defp advance_successor(state, %FrameAttempt{} = successor), do: {:schedule, state, successor}
+
+  defp advance_successor(
+         %__MODULE__{rejection_state: %{terminal: nil}} = state,
+         %FrameAttempt{} = successor
+       ),
+       do: {:schedule, state, successor}
+
+  defp advance_successor(state, %FrameAttempt{intent: intent} = successor) do
+    case accept_intent(state, intent) do
+      {:accepted, accepted} -> {:schedule, accepted, successor}
+      {:blocked, blocked} -> {:idle, blocked}
+    end
+  end
 
   defp advertised_dimension?(
          %Intent{frame: %{capabilities: %Capabilities{resource_policy: policy}}},

@@ -102,6 +102,13 @@ defmodule MingaEditor.UI.Highlight.SemanticLayer do
 
   def following(%__MODULE__{}, _sequence, _edits), do: nil
 
+  @doc "Compares the records, capture names and source sequence read by the painters."
+  @spec same_display?(t(), t()) :: boolean()
+  def same_display?(%__MODULE__{} = left, %__MODULE__{} = right) do
+    left.sequence === right.sequence and left.names === right.names and
+      LineSpans.lines(left.store) === LineSpans.lines(right.store)
+  end
+
   @doc "Returns whether the layer describes the text at buffer change `sequence`."
   @spec matches?(t(), ChangeLog.sequence()) :: boolean()
   def matches?(%__MODULE__{sequence: sequence}, sequence), do: true

@@ -56,6 +56,30 @@ defmodule MingaEditor.RenderModel.UI.FileTreeBuilder do
     build_hidden(nil)
   end
 
+  @type diagnostic_badges :: {String.t(), [{String.t(), FileTreeDiagnostics.counts()}]} | nil
+
+  @doc "Retains the badge counts and paths actually present in a visible tree model."
+  @spec diagnostic_badges(FileTreeModel.t() | nil) :: diagnostic_badges()
+  def diagnostic_badges(%FileTreeModel{status: :ready, root_path: root, rows: [_ | _] = rows}),
+    do: {root, Enum.map(rows, &{&1.path, &1.diagnostics})}
+
+  def diagnostic_badges(_tree), do: nil
+
+  @doc "Checks the current diagnostic counts for only the rows the rendered tree showed."
+  @spec diagnostic_badges_unchanged?(diagnostic_badges()) :: boolean()
+  def diagnostic_badges_unchanged?(nil), do: true
+
+  def diagnostic_badges_unchanged?({root, badges}) do
+    counts = root |> file_tree_diagnostics() |> Rows.roll_up_diagnostics(root)
+
+    Enum.all?(badges, fn {path, shown} ->
+      case counts do
+        %{^path => diagnostics} -> FileTreeDiagnostics.to_tuple(diagnostics) === shown
+        %{} -> shown === {0, 0, 0, 0}
+      end
+    end)
+  end
+
   @spec build_full(FileTree.t(), FileTreeState.t(), Context.t(), FileTreeModel.status()) ::
           FileTreeModel.t()
   defp build_full(tree, file_tree, ctx, status) do

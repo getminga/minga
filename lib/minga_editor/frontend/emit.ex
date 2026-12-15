@@ -7,6 +7,7 @@ defmodule MingaEditor.Frontend.Emit do
 
   alias Minga.Frontend.Adapter.GUI.Caches, as: AdapterCaches
   alias MingaEditor.RenderModel.Builder, as: RenderModelBuilder
+  alias MingaEditor.RenderModel.UI.FileTreeBuilder
   alias MingaEditor.RenderPipeline.Chrome
   alias MingaEditor.RenderPipeline.ComposedFrame
   alias MingaEditor.Frontend.Emit.Context
@@ -152,6 +153,8 @@ defmodule MingaEditor.Frontend.Emit do
           port_manager = ctx.intent.frame.port_manager
           admission = MingaEditor.Frontend.send_render_commands(port_manager, commands)
           caches = record_emitted_frame(caches, encoded_frame.caches, ctx, frame_seq, keyframe?)
+          badges = FileTreeBuilder.diagnostic_badges(render_model.ui.file_tree)
+          caches = Caches.record_file_tree_diagnostic_badges(caches, badges)
           caches = send_title(render_model, port_manager, caches)
           caches = send_window_bg(render_model, port_manager, caches)
           font_registry = FontRegistry.mark_registered(ctx.font_registry)

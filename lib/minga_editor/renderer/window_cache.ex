@@ -89,7 +89,7 @@ defmodule MingaEditor.Renderer.WindowCache do
           applied_change_sequence: non_neg_integer(),
           viewport_revision:
             {Minga.Buffer.RenderRevision.t(), Minga.Buffer.ChangeLog.sequence(),
-             non_neg_integer()}
+             non_neg_integer(), RenderSnapshot.display_inputs()}
             | nil,
           row_slot_allocator: RowSlotAllocator.t(),
           resident_build: MingaEditor.RenderModel.Window.ResidentBuild.t() | nil,
@@ -337,7 +337,9 @@ defmodule MingaEditor.Renderer.WindowCache do
 
     %{
       cache
-      | viewport_revision: {snapshot.revision_handle, snapshot.change_sequence, snapshot.version}
+      | viewport_revision:
+          {snapshot.revision_handle, snapshot.change_sequence, snapshot.version,
+           RenderSnapshot.display_inputs(snapshot)}
     }
   end
 
