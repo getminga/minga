@@ -3347,13 +3347,13 @@ struct CommandDispatcherStagingTests {
             observationCount.withLock { $0 += 1 }
         }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 2))
+        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.setCursorShape(.beam))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(observationCount.withLock { $0 } == 0)
         #expect(resetCount == 1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 3))
+        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
         dispatcher.dispatch(.guiWindowContent(data: try windowContent(windowId: 8)))
         dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
         #expect(observationCount.withLock { $0 } == 1)
@@ -3822,6 +3822,68 @@ struct CommandDispatcherStagingTests {
         #expect(requested == [10])
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 10)
+    }
+
+    @Test("only a keyframe can start a new generation")
+    @MainActor func onlyKeyframeStartsNewGeneration() throws {
+        let (dispatcher, gui) = makeDispatcher()
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 10, baseFrameSeq: 0, generation: 4))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.shellWitness(["last-good.ex"]))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent(epoch: 42)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 10, seq: 0))
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 11, baseFrameSeq: 10, generation: 5))
+        dispatcher.dispatch(.shellWitness(["wrong-generation.ex"]))
+        dispatcher.dispatch(.guiWindowContent(data: try windowContent(epoch: 43)))
+        dispatcher.dispatch(.commitFrame(frameSeq: 11, seq: 1))
+
+        #expect(results == [
+            .applied(generation: 4, frameSeq: 10),
+            .rejected(
+                generation: 5, frameSeq: 11, lastAppliedFrameSeq: 10,
+                reason: .baseSequenceMismatch(
+                    expectedGeneration: 4, expectedFrameSeq: 10, actualGeneration: 5, actualBaseFrameSeq: 10
+                )
+            ),
+        ])
+        #expect(dispatcher.publicationCount == 1)
+        #expect(dispatcher.lastCommittedGeneration == 4)
+        #expect(dispatcher.lastCommittedFrameSeq == 10)
+        #expect(dispatcher.lastCommittedInputSeq == 0)
+        #expect(dispatcher.committedEditorSnapshot?.windowContents[7]?.contentEpoch == 42)
+        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
+
+        // A malformed commit must still fail before checking the delta's base.
+        dispatcher.dispatch(.beginFrame(frameSeq: 12, baseFrameSeq: 10, generation: 5))
+        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        #expect(results.last == .rejected(
+            generation: 5, frameSeq: 12, lastAppliedFrameSeq: 10,
+            reason: .commitSequenceMismatch(openFrameSeq: 12, commitFrameSeq: 99)
+        ))
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 13, baseFrameSeq: 10, generation: 4))
+        dispatcher.dispatch(.shellWitness(["same-generation.ex"]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 13, seq: 0))
+        #expect(results.last == .applied(generation: 4, frameSeq: 13))
+        #expect(gui.menuBarState.shellWitnessLabels == ["same-generation.ex"])
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 14, baseFrameSeq: 0, generation: 5))
+        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        dispatcher.dispatch(.shellWitness(["recovered.ex"]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 14, seq: 0))
+        #expect(results.last == .applied(generation: 5, frameSeq: 14))
+        #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
+        #expect(!gui.resyncState.pending)
+
+        dispatcher.dispatch(.beginFrame(frameSeq: 15, baseFrameSeq: 14, generation: 4))
+        dispatcher.dispatch(.shellWitness(["stale.ex"]))
+        dispatcher.dispatch(.commitFrame(frameSeq: 15, seq: 0))
+        #expect(results.last == .applied(generation: 5, frameSeq: 14))
+        #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
     }
 
     @Test("commit with no open begin invalidates and requests keyframe")

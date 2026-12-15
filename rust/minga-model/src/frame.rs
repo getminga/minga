@@ -98,12 +98,12 @@ pub enum Decision {
     Publish(Committed),
 }
 
-/// Decides one frame against `committed`, without changing it. The checks run in this order, and the first that fails decides the frame. Checks 1 to 4 are the admission rule, `crate::pure::admission::admit`, which nothing else decides, apart from the refused conversation value of check 2: `validate` checks that once `admit` has not dropped the frame, and it outranks any rejection `admit` gives.
+/// Decides one frame against `committed`, without changing it. The checks run in this order, and the first that fails decides the frame. `crate::pure::admission::admit` checks the transaction envelope. `validate` checks refused conversation values after stale frames are dropped but before any rejection from `admit`, and checks the generation of a delta after its envelope passes.
 ///
 /// 1. **Generation.** A frame from a generation lower than the committed frame's is dropped with no status.
 /// 2. **The transaction is whole.** A frame with an agent conversation value the macOS decoder refuses (`crate::pure::refusal`) did not decode, and is `decode_failure` however it ends. A truncated frame is `truncation`, a frame that did not decode is `decode_failure`, and a `commit_frame` for another `frame_seq` is `commit_sequence_mismatch`.
 /// 3. **The frame is new.** A `frame_seq` not greater than the committed one is `frame_sequence_not_increasing`.
-/// 4. **The base is the committed frame.** A delta on another base, or before any frame is committed, is `base_sequence_mismatch`.
+/// 4. **The base is the committed frame in this generation.** A delta whose base sequence or generation differs from the committed frame, or that arrives before any frame is committed, is `base_sequence_mismatch`.
 /// 5. **Every command stages** onto the frame's own model. A keyframe's starts with no windows and no subagent peek; the theme, the fonts, the chat and the main transcript are kept. The first fault stops the frame.
 /// 6. **The finished model is valid** (`finish`).
 /// 7. **A hidden chat drops the main transcript** the frame publishes (`crate::conversation::Staged::finish`).
@@ -126,7 +126,15 @@ pub fn validate(committed: &Committed, incoming: &Frame<'_>) -> Decision {
         Admission::Drop => return Decision::Drop,
         Admission::Reject(reason) => return Decision::Reject(reason),
         Admission::Keyframe => true,
-        Admission::Delta => false,
+        Admission::Delta => {
+            // Admission already matched the base sequence. Only a keyframe can move generations.
+            if let Some(identity) = committed.identity
+                && identity.generation != begin.generation
+            {
+                return Decision::Reject(FrameRejectionReason::BaseSequenceMismatch);
+            }
+            false
+        }
     };
     let mut candidate = Candidate::new(committed, keyframe);
     match candidate.build(incoming.commands, keyframe) {
