@@ -496,7 +496,7 @@ jobs:
             if file -b "$file" | grep -q 'Mach-O'; then
               printf '%s\0' "$file" >> "$macho_list"
             fi
-          done < <(find "$app/Contents" -type f -print0)
+          done < <(find "$app/Contents" -type f -not -path "$app/Contents/MacOS/Minga" -print0)
           if [ -s "$macho_list" ]; then
             xargs -0 -P 6 -n 1 bash -euo pipefail -c '
               keychain=$1; entitlements=$2; identity=$3; app=$4; file=$5
