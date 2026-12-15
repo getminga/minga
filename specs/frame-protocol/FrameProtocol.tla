@@ -27,16 +27,19 @@
 (*   SubmitIntent                                                          *)
 (*     BEAM: MingaEditor.render/1, MingaEditor.Renderer.Server.request/2   *)
 (*   RendererRender                                                        *)
-(*     BEAM: MingaEditor.Renderer.FrameHandler.render/3,                   *)
-(*           MingaEditor.Renderer.State.schedule_frame/3,                  *)
-(*           MingaEditor.Renderer.BufferChanges.render/3,                  *)
-(*           Minga.Frontend.Adapter.GUI.encode_frame/2                     *)
+(*     BEAM: MingaEditor.Renderer.FrameHandler.{enqueue/4, render_sync/4,  *)
+(*           run/3}, MingaEditor.Renderer.State.schedule_frame/3,          *)
+(*           MingaEditor.Renderer.BufferChanges.{prepare/2, commit/3,      *)
+(*           invalidate_window/2},                                         *)
+(*           Minga.Frontend.Adapter.GUI.{encode/2, encode_checked/2}       *)
 (*   ManagerWriteProbe                                                     *)
 (*     BEAM: Ideal connected-mode ResetProbe emission on Manager init      *)
 (*           (diverges from current lib/minga_editor/frontend/manager.ex   *)
 (*           and macos/Sources/Views/Editor/EditorNSView.swift)            *)
 (*   ManagerWrite                                                          *)
-(*     BEAM: MingaEditor.Frontend.Manager.send_frame_commands/2,           *)
+(*     BEAM: MingaEditor.Frontend.Manager.{send_commands/2,                *)
+(*           send_render_commands/2},                                      *)
+(*           MingaEditor.Frontend.Manager.State,                           *)
 (*           MingaEditor.Frontend.Manager.OutputPressure.admitted/1,       *)
 (*           MingaEditor.Frontend.Emit.flush/2                             *)
 (*   OutputBudgetExpires                                                   *)
@@ -47,22 +50,26 @@
 (*     BEAM: MingaEditor.Frontend.Manager.handle_info(:retry_write)        *)
 (*   ClientRead                                                            *)
 (*     macOS: macos/Sources/Protocol/ProtocolReader.swift (admission sem   *)
-(*            acquire + readLoop frame read)                               *)
-(*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::acquire_read*)
+(*            acquire + readLoop),                                         *)
+(*            macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift (decodeFrame, decodeCommands) *)
+(*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::acquire     *)
 (*            + rust/minga-model/src/connection/reader.rs read_frame       *)
 (*   ClientHandoff                                                         *)
 (*     macOS: macos/Sources/Protocol/ProtocolEventHandoff.swift            *)
-(*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::publish     *)
+(*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::offer       *)
 (*   ClientApply                                                           *)
 (*     macOS: macos/Sources/Renderer/CommandDispatcher.swift,              *)
-(*            macos/Sources/Renderer/PreparedFrameTransaction.swift        *)
-(*     Rust:  rust/minga-gtk/src/app.rs (Model::handle_checked),           *)
-(*            rust/minga-model/src/frame.rs Frame::validate_and_apply,     *)
-(*            rust/minga-model/src/model.rs, window.rs,                    *)
+(*            macos/Sources/Renderer/PreparedFrameTransaction.swift,       *)
+(*            macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift *)
+(*     Rust:  rust/minga-gtk/src/app.rs,                                   *)
+(*            rust/minga-model/src/model.rs Model::{apply_checked, publish}, *)
+(*            rust/minga-model/src/connection/handoff.rs Slot::take,       *)
+(*            rust/minga-model/src/frame.rs frame::validate, window.rs,    *)
 (*            rust/minga-gtk/src/shell/chrome.rs, editor/authorship.rs     *)
 (*   ClientAcknowledge                                                     *)
 (*     macOS: CommandDispatcher defer releaseAdmission + queue status      *)
-(*     Rust:  rust/minga-gtk/src/app.rs + connection/handoff.rs Drop       *)
+(*     Rust:  rust/minga-gtk/src/app.rs +                                  *)
+(*            rust/minga-model/src/connection/handoff.rs Slot::release     *)
 (*   ClientWrite                                                           *)
 (*     macOS: macos/Sources/Protocol/ProtocolConnection.swift +            *)
 (*            ProtocolEncoder.swift                                        *)
@@ -80,7 +87,8 @@
 (*     BEAM: MingaEditor.Renderer.State.record_adaptation/5                *)
 (*   FrontendManualRetry                                                   *)
 (*     macOS: macos/Sources/Recovery/RecoveryManager.swift,                *)
-(*            macos/Sources/Views/Overlays/ResyncState.swift               *)
+(*            macos/Sources/Views/Overlays/ResyncState.swift,              *)
+(*            macos/Sources/Views/Overlays/ResyncOverlay.swift             *)
 (*     Rust:  Ideal manual keyframe request UI on resync (missing in GTK)  *)
 (*   ClientApply("decode_fail" / "kf_ref_miss" / "ref_miss_*" /            *)
 (*               "resource_policy_terminal" / "resource_policy_adapted")   *)
@@ -968,12 +976,12 @@ HandleRejection(msg) ==
               /\ rTerminal' = NoTerminal
          ELSE IF BEAMHaltsTerminalRejection
          THEN HaltRendererTerminal
-         ELSE /\ ScheduleRetryKeyframe("full")
+         ELSE /\ ScheduleRetryKeyframe(rLease.variant)
               /\ rTerminal' = rTerminal
     ELSE \* msg.disp = "retryable"
          IF msg.reason = "resource_policy" /\ BEAMHaltsTerminalRejection
          THEN HaltRendererTerminal
-         ELSE /\ ScheduleRetryKeyframe("full")
+         ELSE /\ ScheduleRetryKeyframe(rLease.variant)
               /\ rTerminal' = rTerminal
 
 HandleRefMiss(msg) ==
@@ -988,7 +996,7 @@ HandleRefMiss(msg) ==
          /\ UNCHANGED <<rGen, rBase, rBaseIid, rNextSeq, rNeedKf, rTerminal, rPendingVariant,
                         mMinAckGen, mCur, mRepl>>
     ELSE \* Window retired, keyframe needed, or targeted replacement disabled -> fall back to keyframe
-         /\ ScheduleRetryKeyframe("full")
+         /\ ScheduleRetryKeyframe(rLease.variant)
          /\ rTerminal' = rTerminal
 
 HandleRequestKf(msg) ==
@@ -996,8 +1004,9 @@ HandleRequestKf(msg) ==
                    THEN RendererMatchesReqKf(msg)
                    ELSE TRUE
     IN IF matches
-       THEN /\ ScheduleRetryKeyframe("full")
-            /\ rTerminal' = rTerminal
+       THEN LET retryVariant == IF rLease = NoFrame THEN rPendingVariant ELSE rLease.variant
+            IN /\ ScheduleRetryKeyframe(retryVariant)
+               /\ rTerminal' = rTerminal
        ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
 
 RendererReceive ==
@@ -1024,7 +1033,7 @@ RendererReceive ==
                 HandleRequestKf(msg)
              [] msg.kind = "recover_frame" ->
                 IF RendererMatchesLease(msg)
-                THEN /\ ScheduleRetryKeyframe("full")
+                THEN /\ ScheduleRetryKeyframe(rLease.variant)
                      /\ rTerminal' = rTerminal
                 ELSE UNCHANGED <<rendererVars, mMinAckGen, mCur, mRepl>>
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
@@ -1048,7 +1057,7 @@ Timeout(kind) ==
        ELSE /\ kind = "spurious"
             /\ spuriousTimeouts < MaxSpuriousTimeouts
             /\ spuriousTimeouts' = spuriousTimeouts + 1
-    /\ ScheduleRetryKeyframe("full")
+    /\ ScheduleRetryKeyframe(rLease.variant)
     /\ rTerminal' = rTerminal
     /\ UNCHANGED <<frontend, connEpochCounter, mConnEpoch, fConnEpoch, latestIid,
                  mReady, mPendingProbe, mAdmG, mAdmS, mAppG, mAppS, mCtl,
@@ -1392,11 +1401,12 @@ DeltaRefMissIsTargeted ==
 
 AdaptedRetryBounded ==
     [][ /\ ( (rPendingVariant = "full" /\ rPendingVariant' = "adapted")
-             => ( mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
-                  /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
-                  /\ Head(mToR).kind = "rejected" /\ Head(mToR).disp = "adapted"
-                  /\ rAdapt # NoAdapt /\ rAdapt.g = Head(mToR).g /\ rAdapt.s = Head(mToR).s
-                  /\ rLease.variant = "full" /\ rAdapt' = NoAdapt /\ rGen' > rAdapt.g ) )
+             => \/ ( mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
+                     /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
+                     /\ Head(mToR).kind = "rejected" /\ Head(mToR).disp = "adapted"
+                     /\ rAdapt # NoAdapt /\ rAdapt.g = Head(mToR).g /\ rAdapt.s = Head(mToR).s
+                     /\ rLease.variant = "full" /\ rAdapt' = NoAdapt /\ rGen' > rAdapt.g )
+                \/ ( rCredit = "awaiting" /\ rLease.variant = "adapted" /\ rAdapt = NoAdapt ) )
         /\ ( (rCredit = "idle" /\ rCredit' = "awaiting" /\ rLease'.variant = "adapted")
              => (rPendingVariant = "adapted" /\ rPendingVariant' = "full" /\ rLease'.kf) )
         /\ ( (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
@@ -1410,8 +1420,10 @@ TerminalFailureStopsUnchangedRetry ==
     [][ /\ ( (mToR # <<>> /\ mToR' = Tail(mToR) /\ faults' = faults
               /\ spuriousTimeouts' = spuriousTimeouts /\ mConnEpoch' = mConnEpoch
               /\ Head(mToR).kind = "rejected"
-              /\ Head(mToR).disp = "terminal"
-              /\ RendererMatchesBase(Head(mToR)))
+              /\ RendererMatchesBase(Head(mToR))
+              /\ ( Head(mToR).disp = "terminal"
+                   \/ (Head(mToR).disp = "adapted"
+                       /\ (rAdapt = NoAdapt \/ rAdapt.g # Head(mToR).g \/ rAdapt.s # Head(mToR).s \/ rLease.variant # "full")) ))
              => (rCredit' = "idle" /\ rTerminal' = MakeTerminal(rLease.iid, rLease.variant)) )
         /\ ( (rTerminal # NoTerminal /\ latestIid = rTerminal.iid)
              => ~(rCredit = "idle" /\ rCredit' = "awaiting"

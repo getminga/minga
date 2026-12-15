@@ -19,6 +19,7 @@ lib/minga_editor/frontend/frame_transaction.ex
 lib/minga_editor/frontend/resource_policy.ex
 lib/minga_editor/frontend/resolve.ex
 lib/minga_editor/frontend/manager.ex
+lib/minga_editor/frontend/manager/state.ex
 lib/minga_editor/frontend/manager/output_handler.ex
 lib/minga_editor/frontend/manager/output_pressure.ex
 lib/minga_editor/frontend/manager/pending_frame.ex
@@ -32,8 +33,11 @@ macos/Sources/Protocol/ProtocolConnection.swift
 macos/Sources/Protocol/ProtocolReader.swift
 macos/Sources/Protocol/ProtocolEventHandoff.swift
 macos/Sources/Protocol/ProtocolEncoder.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift
+macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift
 macos/Sources/Recovery/RecoveryManager.swift
 macos/Sources/Views/Overlays/ResyncState.swift
+macos/Sources/Views/Overlays/ResyncOverlay.swift
 macos/Sources/BEAMProcessManager.swift
 macos/Sources/EditorCoreLifecycle.swift
 macos/Sources/MingaApp.swift

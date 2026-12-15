@@ -63,12 +63,12 @@ Then check the trace against the code. Either the code really can do this, which
 
 ## The frame protocol model
 
-`specs/frame-protocol/FrameProtocol.tla` models the first-principles contract of the frame transaction protocol across BEAM (`Renderer.Server`, `Renderer.State`, `Frontend.Manager`, `OutputPressure`) and both live native frontends (`"macos"` Swift/Metal and `"rust"` GTK4), with zero frontend exemptions. Its bounds are three material intents across two windows (`Window2Intents = {1, 2}`, shape change at intent 3) plus crashes, connected-mode restarts, full pipes, decode failures, missing window references, resource-policy rejections, one-shot local adaptations, spurious timeouts and manual retries. Four configs check both `"macos"` and `"rust"` together:
+`specs/frame-protocol/FrameProtocol.tla` models the first-principles contract of the frame transaction protocol across BEAM (`Renderer.Server`, `Renderer.State`, `Frontend.Manager`, `OutputPressure`) and both live native frontends (`"macos"` Swift/Metal and `"rust"` GTK4), with zero frontend exemptions. Its bounds are three material intents across two windows (`Window2Intents = {1, 2}`, shape change at intent 3) plus crashes, connected-mode restarts, full pipes, decode failures, missing window references, resource-policy rejections, one-shot local adaptations, spurious timeouts and manual retries. `FrameProtocol.cfg` checks both `"macos"` and `"rust"` together, and six per-frontend slice configs under `checks/` keep every CI check comfortably under 180 seconds on macOS (4 to 14 seconds on Linux with `TLC_WORKERS=4`):
 
-- `FrameProtocol.cfg`: one fault and one spurious timeout (`34,657` distinct states, `128 s`).
-- `checks/adapted-retry.cfg`: two faults and one producer-local adaptation record, testing adaptation alongside repeated `resource_policy` or secondary faults (`117,444` distinct states, `236 s`).
-- `checks/adapted-spurious.cfg`: one fault, one spurious timeout and one adaptation record (`83,585` distinct states, `204 s`).
-- `checks/multi-fault.cfg`: two concurrent or sequential faults (`46,509` distinct states, `213 s`).
+- `FrameProtocol.cfg`: one fault and one spurious timeout across both `"macos"` and `"rust"` (`34,657` distinct states; `4 s` on Linux `TLC_WORKERS=4`, `86 s` on macOS).
+- `checks/adapted-retry-macos.cfg` and `checks/adapted-retry-rust.cfg`: two faults and one producer-local adaptation record (`62,256` distinct states in `9 s` Linux / `176 s` macOS for macOS slice; `55,276` distinct states in `14 s` Linux / `81 s` macOS for Rust slice).
+- `checks/adapted-spurious-macos.cfg` and `checks/adapted-spurious-rust.cfg`: one producer-local adaptation record, one spurious timeout and up to two faults on one material intent so a spurious timeout hitting an already-adapted frame followed by a second `resource_policy` fault is explored cleanly (`34,204` distinct states in `9 s` Linux / `80 s` macOS for macOS slice; `30,180` distinct states in `8 s` Linux / `75 s` macOS for Rust slice).
+- `checks/multi-fault-macos.cfg` and `checks/multi-fault-rust.cfg`: two concurrent or sequential faults (`25,050` distinct states in `6 s` Linux / `71 s` macOS for macOS slice; `21,459` distinct states in `7 s` Linux / `36 s` macOS for Rust slice).
 
 It checks:
 
