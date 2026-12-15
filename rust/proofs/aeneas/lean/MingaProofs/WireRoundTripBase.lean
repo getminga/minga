@@ -1093,6 +1093,106 @@ theorem readArrayIntoLoop.produced {T : Type}
       subst hr
       exact hinv
 
+/-- The append reader has the same count and window check as the fresh reader,
+    and additionally checks that the existing vector can hold the new elements. -/
+def readArrayInto {T : Type} {ty : UScalarTy}
+    (rc : codec.Cursor → Result (core.result.Result (UScalar ty) codec.ErrorKind × codec.Cursor))
+    (dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor))
+    (K : Usize) (c : codec.Cursor) (items : alloc.vec.Vec T) :
+    Result (core.result.Result Unit codec.ErrorKind × codec.Cursor × alloc.vec.Vec T) := do
+  let (r, c1) ← rc c
+  match r with
+  | .Err e => ok (.Err e, c1, items)
+  | .Ok n =>
+    let count ← lift (UScalar.cast .Usize n)
+    let rem ← codec.Cursor.remaining c1
+    let cap ← rem / K
+    if count > cap then
+      ok (.Err .CountExceedsWindow, c1, items)
+    else
+      let space ← core.num.Usize.MAX - alloc.vec.Vec.len items
+      if count > space then ok (.Err .CountExceedsWindow, c1, items)
+      else readArrayIntoLoop dec c1 items count 0#usize
+
+/-- A successful fresh array loop identifies the new entries, independently of
+    the destination. The append loop reads the same entries up to the same cursor. -/
+theorem readArrayLoop.appends {T : Type}
+    {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)}
+    {count index : Usize} {c c' : codec.Cursor} {items v : alloc.vec.Vec T}
+    (h : readArrayLoop dec c count items index = ok (.Ok v, c')) :
+    ∃ xs : List T, xs.length = count.val - index.val ∧ v.val = items.val ++ xs ∧
+      ∀ dst : alloc.vec.Vec T, dst.length + xs.length ≤ Usize.max →
+        ∃ dst', readArrayIntoLoop dec c dst count index = ok (.Ok (), c', dst') ∧
+          dst'.val = dst.val ++ xs := by
+  induction hn : count.val - index.val using Nat.strong_induction_on generalizing c items index with
+  | _ n ih =>
+    rw [readArrayLoop, Aeneas.Std.loop] at h
+    by_cases hlt : index < count
+    · simp only [readArrayBody, hlt, ↓reduceIte, Aeneas.Std.bind_assoc] at h
+      obtain ⟨⟨r, c1⟩, hd, h⟩ := bind_ok_inv h
+      simp only [uncurry_apply_pair] at h
+      cases r with
+      | Err _ => simp at h
+      | Ok x =>
+        simp only [Aeneas.Std.bind_assoc] at h
+        obtain ⟨items1, hp, h⟩ := bind_ok_inv h
+        obtain ⟨i1, hi, h⟩ := bind_ok_inv h
+        simp only [bind_ok] at h
+        have hi' := UScalar.add_equiv index 1#usize
+        rw [hi] at hi'
+        have hlt' : index.val < count.val := by scalar_tac
+        have hnext : i1.val = index.val + 1 := by simpa using hi'.2.1
+        obtain ⟨xs, hxs, hv, ha⟩ := ih _ (by omega) (c := c1) (items := items1) (index := i1) h rfl
+        refine ⟨x :: xs, by simp; omega, by simp [hv, alloc.vec.Vec.push_ok' hp], ?_⟩
+        intro dst hfit
+        rw [List.length_cons] at hfit
+        have hpush : dst.length + 1 ≤ Usize.max := by omega
+        obtain ⟨dst1, hpd, hvd⟩ := spec_eq_ok (alloc.vec.Vec.push_spec dst x hpush)
+        have hlen : dst1.length = dst.length + 1 := by
+          simp [alloc.vec.Vec.length, hvd]
+        obtain ⟨dst', hrun, hval⟩ := ha dst1 (by omega)
+        refine ⟨dst', ?_, by simp [hval, hvd]⟩
+        rw [readArrayIntoLoop, Aeneas.Std.loop]
+        simp only [readArrayIntoBody, hlt, hd, bind_ok, uncurry_apply_pair, hpd, hi, ↓reduceIte]
+        exact hrun
+    · have hle : count.val ≤ index.val := by scalar_tac
+      simp only [readArrayBody, hlt, ↓reduceIte, bind_ok, Result.ok.injEq, Prod.mk.injEq,
+        core.result.Result.Ok.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      refine ⟨[], by simp; omega, by simp, ?_⟩
+      intro dst _
+      exact ⟨dst, by rw [readArrayIntoLoop, Aeneas.Std.loop]; simp [readArrayIntoBody, hlt], by simp⟩
+
+theorem readArrayInto.appends {T : Type} {ty : UScalarTy}
+    {rc : codec.Cursor → Result (core.result.Result (UScalar ty) codec.ErrorKind × codec.Cursor)}
+    {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)} {K : Usize}
+    {c c' : codec.Cursor} {v dst : alloc.vec.Vec T}
+    (h : readArray rc (readArrayLoop dec) K c = ok (.Ok v, c'))
+    (hfit : dst.length + v.length ≤ Usize.max) :
+    ∃ dst', readArrayInto rc dec K c dst = ok (.Ok (), c', dst') ∧
+      dst'.val = dst.val ++ v.val := by
+  unfold readArray at h
+  obtain ⟨⟨r, c1⟩, hr, h⟩ := bind_ok_inv h
+  cases r with
+  | Err _ => simp at h
+  | Ok n =>
+    simp only [uncurry_apply_pair] at h
+    obtain ⟨count, hc, h⟩ := bind_ok_inv h
+    obtain ⟨rem, hm, h⟩ := bind_ok_inv h
+    obtain ⟨cap, hd, h⟩ := bind_ok_inv h
+    split at h
+    · simp at h
+    · rename_i hcap
+      obtain ⟨xs, hxs, hv, happ⟩ := readArrayLoop.appends h
+      simp [alloc.vec.Vec.new] at hv
+      have hcount : v.length = count.val := by simpa [alloc.vec.Vec.length, hv] using hxs
+      obtain ⟨space, hs, hspace⟩ := spec_eq_ok (Usize.sub_spec
+        (x := core.num.Usize.MAX) (y := alloc.vec.Vec.len dst) (by scalar_tac))
+      have hspace' : ¬ count > space := by scalar_tac
+      obtain ⟨dst', hrun, hval⟩ := happ dst (by simpa [alloc.vec.Vec.length, hv] using hfit)
+      refine ⟨dst', ?_, by simpa [hv] using hval⟩
+      simp only [readArrayInto, hr, hc, hm, hd, hcap, hs, hspace', hrun, bind_ok, uncurry_apply_pair, ↓reduceIte]
+
 theorem ReadsAll.min_len {T : Type} {dec : codec.Cursor → Result (core.result.Result T codec.ErrorKind × codec.Cursor)}
     {K : Nat} (hmin : ∀ v bs, Reads dec v bs → K ≤ bs.length) {l : List T} {parts : List (List U8)}
     (h : List.Forall₂ (Reads dec) l parts) : K * l.length ≤ parts.flatten.length := by
