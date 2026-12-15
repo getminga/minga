@@ -50,6 +50,8 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
                install_dir: install_dir
              )
 
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
+
     assert Enum.any?(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
     assert Enum.all?(ebins, &String.starts_with?(&1, install_dir <> "/"))
 
@@ -135,10 +137,12 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
       end
       """)
 
-    assert {:ok, _ebins} =
+    assert {:ok, ebins} =
              HexIsolatedInstall.install([{app, ">= 0.0.0", path: package}], [app],
                install_dir: install_dir
              )
+
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
 
     assert module.seen() == %{
              "ANTHROPIC_PLANTED_TOKEN" => nil,
@@ -162,8 +166,9 @@ defmodule Minga.Extension.HexIsolatedInstallTest do
                install_dir: install_dir
              )
 
+    on_exit(fn -> Enum.each(ebins, &Code.delete_path/1) end)
+
     assert first = Enum.find(ebins, &String.ends_with?(&1, "/#{app}/ebin"))
-    on_exit(fn -> Code.delete_path(first) end)
 
     # Version selection happens on the host after Mix reports build paths. Use the real installed
     # artifacts in two distinct build directories without booting Mix again for the comparison.
