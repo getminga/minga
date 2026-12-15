@@ -574,10 +574,20 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
   end
 
   defp fake_formatting_client(parent) do
-    start_supervised!(
-      {Task, fn -> fake_formatting_loop(parent) end},
-      id: {:fake_formatting_client, make_ref()}
-    )
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{"documentFormattingProvider" => true}, :utf16)
+           send(parent, {:fake_formatting_client_ready, self()})
+           fake_formatting_loop(parent)
+         end},
+        id: {:fake_formatting_client, make_ref()}
+      )
+
+    receive do
+      {:fake_formatting_client_ready, ^client} -> client
+    end
   end
 
   defp fake_formatting_loop(parent) do
@@ -596,6 +606,12 @@ defmodule MingaEditor.Shell.Traditional.RejectWorkflowTest do
 
       {:"$gen_cast", {:cancel_request, ref}} ->
         send(parent, {:cancel_request, ref})
+        fake_formatting_loop(parent)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, "textDocument/formatting", _params,
+        caller, ref}} ->
+        send(parent, {:format_request, ref, caller})
         fake_formatting_loop(parent)
 
       {:"$gen_call", from,
