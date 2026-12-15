@@ -1243,6 +1243,52 @@ defmodule MingaEditor.Shell.RegistryTest do
     assert updated.frontend.last_input_seq == 42
   end
 
+  test "PickerUI.open, WhichKeyWorkflow, Input.Hover, and Input.Picker are safe under a non-Traditional shell" do
+    Registry.seed_builtin()
+
+    assert :ok =
+             Registry.register({:extension, :fake}, %{
+               id: :fake,
+               module: FakeShell,
+               display_name: "Fake",
+               description: "Fake shell",
+               capabilities: [:tui]
+             })
+
+    state = TestHelpers.base_state() |> Workflow.switch(:fake)
+
+    assert MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.CommandSource) == state
+    assert WhichKeyWorkflow.begin(state, %{}, ["SPC"], :leader) == state
+    assert WhichKeyWorkflow.progress(state, %{}, ["SPC", "f"], "file") == state
+    assert WhichKeyWorkflow.reveal_now(state) == state
+    assert WhichKeyWorkflow.open_scope(state, %{}, "Scope") == state
+    assert WhichKeyWorkflow.dismiss(state) == state
+    assert {:passthrough, ^state} = MingaEditor.Input.Picker.handle_key(state, ?j, 0)
+    assert {:passthrough, ^state} = MingaEditor.Input.Picker.handle_paste(state, "hello")
+    assert {:passthrough, ^state} = MingaEditor.Input.Hover.handle_key(state, ?q, 0)
+  end
+
+  test "Ctrl-G interrupt is safe under a non-Traditional shell" do
+    Registry.seed_builtin()
+
+    assert :ok =
+             Registry.register({:extension, :fake}, %{
+               id: :fake,
+               module: FakeShell,
+               display_name: "Fake",
+               description: "Fake shell",
+               capabilities: [:tui]
+             })
+
+    state = TestHelpers.base_state(port_manager: nil) |> Workflow.switch(:fake)
+
+    interrupted = MingaEditor.Input.Interrupt.interrupt(state)
+    assert Runtime.id(interrupted.shell_runtime) == :fake
+
+    routed = Router.dispatch(state, ?g, 0x02)
+    assert Runtime.id(routed.shell_runtime) == :fake
+  end
+
   test "input dispatch falls back when the active shell has been unregistered" do
     Registry.seed_builtin()
 

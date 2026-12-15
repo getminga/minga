@@ -754,6 +754,78 @@ defmodule MingaEditor.Input.RouterTest do
 
       assert labels == ["print", "put"]
     end
+
+    test "handles navigation, Tab, Enter, Escape, and mouse events on completion in CUA mode" do
+      state =
+        MingaEditor.RenderPipeline.TestHelpers.base_state(
+          content: "pr\n",
+          port_manager: nil,
+          rendering: :disabled
+        )
+
+      state = %{
+        state
+        | interaction: MingaEditor.State.Interaction.new(editing_model: :cua)
+      }
+
+      BufferProcess.move_to(state.workspace.buffers.active, {0, 2})
+
+      completion =
+        Minga.Editing.Completion.new(
+          [completion_item("print"), completion_item("printf")],
+          {0, 0}
+        )
+
+      payload = MingaEditor.State.ModalOverlay.Completion.new(1, completion: completion)
+      state = MingaEditor.Shell.Traditional.ModalWorkflow.open(state, {:completion, payload})
+
+      # C-n and C-p navigate the popup instead of reaching CUA dispatch
+      navigated_down = Router.route_key(state, ?n, 0x02)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(navigated_down).selected == 1
+      assert BufferProcess.content(navigated_down.workspace.buffers.active) == "pr\n"
+
+      navigated_up = Router.route_key(navigated_down, ?p, 0x02)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(navigated_up).selected == 0
+      assert BufferProcess.content(navigated_up.workspace.buffers.active) == "pr\n"
+
+      # Escape dismisses completion without editing the buffer
+      escaped = Router.route_key(navigated_down, 27, 0)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(escaped) == nil
+      assert BufferProcess.content(escaped.workspace.buffers.active) == "pr\n"
+
+      # Tab accepts the selected completion instead of inserting a tab
+      tab_accepted = Router.route_key(navigated_down, 9, 0)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(tab_accepted) == nil
+      assert BufferProcess.content(tab_accepted.workspace.buffers.active) == "printf\n"
+
+      # Re-seed buffer and verify Enter accepts the selected completion instead of inserting newline
+      BufferProcess.replace_content(state.workspace.buffers.active, "pr\n")
+      BufferProcess.move_to(state.workspace.buffers.active, {0, 2})
+      enter_accepted = Router.route_key(state, 13, 0)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(enter_accepted) == nil
+      assert BufferProcess.content(enter_accepted.workspace.buffers.active) == "print\n"
+
+      # Re-seed for mouse interactions in CUA mode
+      BufferProcess.replace_content(state.workspace.buffers.active, "pr\n")
+      BufferProcess.move_to(state.workspace.buffers.active, {0, 2})
+      tree = FocusTree.from_state(state)
+      backdrop = Enum.find(tree.children, &(&1.content_type == :completion_backdrop))
+      [menu] = backdrop.children
+      {row, col, _width, _height} = menu.rect
+
+      wheeled = Router.dispatch_mouse(state, row + 1, col, :wheel_down, 0, :press, 1)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(wheeled).selected == 1
+
+      menu_clicked = Router.dispatch_mouse(wheeled, row + 1, col, :left, 0, :press, 1)
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(menu_clicked).selected == 1
+      assert BufferProcess.content(menu_clicked.workspace.buffers.active) == "pr\n"
+
+      backdrop_clicked =
+        Router.dispatch_mouse(menu_clicked, row, col - 1, :left, 0, :press, 1)
+
+      assert MingaEditor.Shell.Traditional.ModalWorkflow.completion(backdrop_clicked) == nil
+      assert BufferProcess.content(backdrop_clicked.workspace.buffers.active) == "pr\n"
+    end
   end
 
   describe "keystroke recording" do

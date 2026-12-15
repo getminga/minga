@@ -45,6 +45,8 @@ defmodule MingaEditor.Input.Hover do
     popup_key(popup, codepoint, mods, state)
   end
 
+  def handle_key(state, _codepoint, _mods), do: {:passthrough, state}
+
   @spec popup_key(HoverPopup.t(), non_neg_integer(), non_neg_integer(), state()) ::
           MingaEditor.Input.Handler.result()
   # The normal-state trie owns g. and all other g commands. Keep the offer alive only for g.

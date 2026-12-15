@@ -904,6 +904,50 @@ defmodule MingaEditor.Input.ActMenuTest do
     assert buffer_cursor(ctx) == {1, 0}
   end
 
+  test "ActMenu owns Escape ahead of an open :scope WhichKey and Ctrl-. dismisses :scope WhichKey" do
+    state =
+      TestHelpers.base_state(content: "before")
+      |> PromptUI.open(MingaEditor.UI.Prompt.AgentSessionRename,
+        kind: :text,
+        label: "Rename session:"
+      )
+
+    scope_wk = MingaEditor.Input.WhichKey.open(state)
+    assert scope_wk.shell_runtime.state.whichkey.owner == :scope
+    assert scope_wk.shell_runtime.state.whichkey.node != nil
+
+    # Even if :scope WhichKey and ActMenu coexist in state, Escape goes to ActMenu first
+    both =
+      ActMenuWorkflow.replace(
+        scope_wk,
+        ActMenu.new(
+          "Prompt act",
+          :neutral,
+          nil,
+          {:prompt, 1},
+          [{"This prompt", "y", "Yes", "y", "", false, {:prompt, :yes}}],
+          []
+        )
+      )
+
+    assert both.shell_runtime.state.whichkey.owner == :scope
+    assert ActMenuWorkflow.current(both) != nil
+
+    after_esc = Router.route_key(both, 27, 0)
+    assert ActMenuWorkflow.current(after_esc) == nil
+    assert PromptUI.open?(after_esc)
+    assert after_esc.shell_runtime.state.whichkey.owner == :scope
+
+    # Opening ActMenu for typing via Ctrl-. dismisses :scope WhichKey and Escape closes ActMenu
+    after_ctrl_dot = Router.route_key(scope_wk, ?., 0x02)
+    assert after_ctrl_dot.shell_runtime.state.whichkey.node == nil
+    assert ActMenuWorkflow.current(after_ctrl_dot) != nil
+
+    closed = Router.route_key(after_ctrl_dot, 27, 0)
+    assert ActMenuWorkflow.current(closed) == nil
+    assert PromptUI.open?(closed)
+  end
+
   defp change(buffer, row, text, task),
     do: replace(buffer, {row, 0}, byte_size(text), text, task)
 

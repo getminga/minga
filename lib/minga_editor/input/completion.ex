@@ -35,21 +35,17 @@ defmodule MingaEditor.Input.Completion do
   @impl true
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
-  def handle_key(%{workspace: %{editing: %{mode: :insert}}} = state, cp, mods) do
-    case MingaEditor.Shell.Traditional.ModalWorkflow.completion(state) do
+  def handle_key(state, cp, mods) do
+    case active_completion(state) do
       %Completion{} = completion ->
         case do_handle(state, completion, cp, mods) do
           {:handled, new_state} -> {:handled, new_state}
           :passthrough -> {:passthrough, state}
         end
 
-      _ ->
+      nil ->
         {:passthrough, state}
     end
-  end
-
-  def handle_key(state, _cp, _mods) do
-    {:passthrough, state}
   end
 
   @impl true
@@ -66,7 +62,7 @@ defmodule MingaEditor.Input.Completion do
 
   # Completion popup active: intercept scroll and clicks routed by the focus tree.
   def handle_mouse_at_node(
-        %{workspace: %{editing: %{mode: :insert}}} = state,
+        state,
         %FocusNode{} = node,
         _row,
         _col,
@@ -75,12 +71,9 @@ defmodule MingaEditor.Input.Completion do
         :press,
         _cc
       ) do
-    case MingaEditor.Shell.Traditional.ModalWorkflow.completion(state) do
-      %Completion{} ->
-        do_handle_mouse(state, node, button)
-
-      _ ->
-        {:passthrough, state}
+    case active_completion(state) do
+      %Completion{} -> do_handle_mouse(state, node, button)
+      nil -> {:passthrough, state}
     end
   end
 
@@ -112,6 +105,12 @@ defmodule MingaEditor.Input.Completion do
   end
 
   defp do_handle_mouse(state, _node, _button), do: {:passthrough, state}
+
+  @spec active_completion(EditorState.t()) :: Completion.t() | nil
+  defp active_completion(state) do
+    if Minga.Editing.inserting?(state),
+      do: MingaEditor.Shell.Traditional.ModalWorkflow.completion(state)
+  end
 
   # ── Key handling ─────────────────────────────────────────────────────────
 

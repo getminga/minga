@@ -46,6 +46,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.TasksDrawerWorkflow
+  alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
   alias MingaEditor.State
   alias MingaEditor.State.Agent, as: AgentState
   alias MingaEditor.State.FileTree, as: FileTreeState
@@ -152,7 +153,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
         do: {:review_confirmation, prompt.generation},
         else: {:prompt, prompt.generation}
 
-    {:handled, replace(state, ActMenu.new(prompt.label, role, nil, source, lead, rows))}
+    next =
+      state
+      |> WhichKeyWorkflow.dismiss_scope()
+      |> replace(ActMenu.new(prompt.label, role, nil, source, lead, rows))
+
+    {:handled, next}
   end
 
   def open_for_typing(%State{shell_runtime: %Runtime{state: %ShellState{modal: {:picker, _}}}}),
@@ -167,7 +173,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenuWorkflow do
     lead = [{"This prompt", "↩", "Submit", "↩", "", false, {:input, 13}}]
     rows = [{"This prompt", "c", "Cancel", "esc", "", false, {:input, 27}}]
     source = {:input, mode, input, state.workspace.windows.active}
-    {:handled, replace(state, ActMenu.new(title, :neutral, nil, source, lead, rows))}
+
+    next =
+      state
+      |> WhichKeyWorkflow.dismiss_scope()
+      |> replace(ActMenu.new(title, :neutral, nil, source, lead, rows))
+
+    {:handled, next}
   end
 
   def open_for_typing(

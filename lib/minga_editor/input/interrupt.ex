@@ -244,9 +244,11 @@ defmodule MingaEditor.Input.Interrupt do
        ),
        do: reset
 
-  defp maybe_clear_whichkey({state, resets}) do
+  defp maybe_clear_whichkey({%{shell_runtime: %{state: %TraditionalState{}}} = state, resets}) do
     {WhichKeyWorkflow.dismiss(state), ["which-key dismissed" | resets]}
   end
+
+  defp maybe_clear_whichkey(reset), do: reset
 
   defp maybe_clear_agent_prefix({state, resets} = reset) do
     case Workflow.clear_agent_prefix(state) do
@@ -264,9 +266,11 @@ defmodule MingaEditor.Input.Interrupt do
        ),
        do: reset
 
-  defp maybe_clear_status({state, resets}) do
+  defp maybe_clear_status({%{shell_runtime: %{state: %TraditionalState{}}} = state, resets}) do
     {NoticeWorkflow.dismiss(state), ["notice dismissed" | resets]}
   end
+
+  defp maybe_clear_status(reset), do: reset
 
   # ── Logging ──────────────────────────────────────────────────────────────
 

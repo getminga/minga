@@ -113,7 +113,7 @@ defmodule MingaEditor.Input.WhichKey do
   defp whichkey_blocked?(
          %{
            session: %{pending_quit: pending_quit},
-           shell_runtime: %{state: %{modal: modal}}
+           shell_runtime: %{state: %{modal: modal, act_menu: act_menu}}
          } = state,
          %MingaEditor.State.WhichKey{owner: owner}
        ) do
@@ -121,7 +121,7 @@ defmodule MingaEditor.Input.WhichKey do
     mode = Minga.Editing.mode(state)
 
     cond do
-      tag == :conflict or pending_quit != nil ->
+      tag == :conflict or pending_quit != nil or act_menu != nil ->
         true
 
       mode == :search or active_completion?(state, modal) ->
@@ -162,6 +162,9 @@ defmodule MingaEditor.Input.WhichKey do
   def open(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state), do: state
 
   def open(%{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state), do: state
+
+  def open(%{shell_runtime: %{state: %{act_menu: act_menu}}} = state) when act_menu != nil,
+    do: state
 
   def open(%{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker}}}}} = state) do
     node = MingaEditor.State.Picker.keymap_node(picker, state.interaction.keymap_server)

@@ -525,7 +525,8 @@ defmodule MingaEditor.PickerUI do
   @spec can_open_picker?(state(), map() | nil) :: boolean()
   defp can_open_picker?(state, context) do
     task_return_prompt(state, context) != nil or
-      (is_nil(state.session.pending_quit) and state.shell_runtime.state.modal == :none)
+      (is_nil(state.session.pending_quit) and
+         match?(%{shell_runtime: %{state: %{modal: :none}}}, state))
   end
 
   @spec task_return_prompt(state(), map() | nil) ::
