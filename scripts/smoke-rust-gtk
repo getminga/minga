@@ -87,7 +87,33 @@ if ! timeout 120 xvfb-run -a dbus-run-session -- bash -euo pipefail -c '
     echo "smoke-rust-gtk: :w in the command line did not update file on disk" >&2
     exit 1
   fi
-  xdotool key Escape colon q Return
+  # Open the file picker via `SPC f f`, type a query for `CHANGELOG.md`, confirm with Return, and verify the BEAM opened it.
+  xdotool key --clearmodifiers space
+  sleep 0.2
+  xdotool key --clearmodifiers f
+  sleep 0.2
+  xdotool key --clearmodifiers f
+  sleep 0.5
+  xdotool type "CHANGELOG.md"
+  sleep 0.35
+  xdotool key Return
+  opened_target=0
+  title=""
+  for _ in $(seq 1 100); do
+    title=$(xdotool getwindowname "$window" 2>/dev/null || true)
+    case "$title" in
+      *CHANGELOG.md*)
+        opened_target=1
+        break
+        ;;
+    esac
+    sleep 0.05
+  done
+  if [ "$opened_target" -ne 1 ]; then
+    echo "smoke-rust-gtk: file picker did not open CHANGELOG.md (window title: $title)" >&2
+    exit 1
+  fi
+  xdotool key Escape colon q a Return
   wait "$editor"
 ' bash "$profile_launcher" "$renderer"; then
   if [[ -f editor.log ]]; then cat editor.log >&2; fi
@@ -107,4 +133,4 @@ while IFS= read -r -d '' log; do
   fi
 done < <(find "$profile" -name 'minga.log' -print0)
 printf '猫 GTK smoke original :w\n' | cmp - 'review draft.txt'
-echo 'The Rust GTK app opened a file, took typed and composed text, completed a which-key leader sequence, saved via :w, rejected zero frames, and quit.'
+echo 'The Rust GTK app opened a file, took typed and composed text, completed a which-key leader sequence, saved via :w, opened a second file via the picker, rejected zero frames, and quit.'

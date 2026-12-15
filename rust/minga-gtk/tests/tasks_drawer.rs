@@ -41,8 +41,8 @@ use minga_reference::generate::full_window;
 use minga_reference::state::StoreMode;
 use minga_wire::Command;
 use minga_wire::generated::messages::{
-    EmptyList, EmptyListAction, GuiPicker, GuiTasksDrawer, TasksDrawerCount, TasksDrawerHint,
-    TasksDrawerLine, TasksDrawerRow,
+    EmptyList, EmptyListAction, GuiPicker, GuiPickerHeader, GuiTasksDrawer, TasksDrawerCount,
+    TasksDrawerHint, TasksDrawerLine, TasksDrawerRow,
 };
 use minga_wire::hand::gui_theme::GuiTheme;
 use minga_wire::outbound::{ActMenuTarget, GuiAction, Outbound, TasksDrawerInput};
@@ -948,7 +948,10 @@ fn child() {
             theme_command_for(&frappe.roles),
             Command::GuiTasksDrawer(v41_populated_drawer(true)),
             Command::GuiPicker(GuiPicker {
-                header: Some(Default::default()),
+                header: Some(GuiPickerHeader {
+                    visible: 1,
+                    ..Default::default()
+                }),
                 ..GuiPicker::default()
             }),
         ],

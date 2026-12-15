@@ -144,6 +144,8 @@ pub(crate) struct Shell {
     task_review: Rc<task_review::TaskReviewSurface>,
     tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
     act_menu: Rc<act_menu::ActMenu>,
+    picker: picker::Picker,
+    drawers_box: gtk::Box,
     surfaces: Vec<Box<dyn Surface>>,
     stylesheet: Option<Stylesheet>,
     default_roles: RoleColors,
@@ -253,13 +255,15 @@ impl Shell {
         }
         let act_menu = act_menu::ActMenu::new(sink.clone());
         surfaces.push(Box::new(Rc::clone(&act_menu)));
-        surfaces.push(Box::new(picker::Picker::new(sink.clone())));
+        let picker = picker::Picker::new(sink.clone());
+        surfaces.push(Box::new(picker.clone()));
         surfaces.push(Box::new(which_key::WhichKey::new(sink.clone())));
         surfaces.push(Box::new(minibuffer::Minibuffer::new(sink.clone())));
 
         let error = ErrorOverlay::new();
         let notice = Notice::new();
-        window.set_content(&layout(&surfaces, &tasks_drawer, &error, &notice));
+        let (content, drawers_box) = layout(&surfaces, &tasks_drawer, &error, &notice);
+        window.set_content(&content);
 
         let shell = Rc::new(Shell {
             app: app.clone(),
@@ -274,6 +278,8 @@ impl Shell {
             task_review,
             tasks_drawer,
             act_menu,
+            picker,
+            drawers_box,
             surfaces,
             stylesheet,
             default_roles,
@@ -602,7 +608,8 @@ impl Shell {
         }
         self.task_review
             .set_pane_metrics(self.editor.cell_metrics(), self.editor.grid());
-        {
+        let picker_had_focus = self.picker.query_has_focus();
+        let (switcher_open, picker_owns_focus, focus_surface) = {
             let model = self.model.borrow();
             let chrome = self.chrome.borrow();
             let presented = Presented {
@@ -612,6 +619,41 @@ impl Shell {
             for surface in &self.surfaces {
                 surface.present(presented);
             }
+            (
+                chrome.is_switcher_open(),
+                chrome.picker_query_owns_focus(),
+                chrome.focus().map(|f| f.surface),
+            )
+        };
+        // Bottom Switcher docks in the TasksDrawer slot when open; hiding drawers_box preserves drawer state across Switcher toggles without showing two bottom drawers at once.
+        self.drawers_box.set_visible(!switcher_open);
+        match picker_focus_transition(
+            picker_owns_focus,
+            picker_had_focus,
+            self.composer_focused(),
+            focus_surface,
+        ) {
+            PickerFocusTransition::GrabQuery => {
+                self.picker.grab_query_focus();
+            }
+            PickerFocusTransition::RestoreComposer => {
+                if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                    chat.composer().editor_view().grab_focus();
+                }
+            }
+            PickerFocusTransition::RestoreEditor => {
+                if let Some(view) = self.editor.active_view() {
+                    view.grab_focus();
+                }
+            }
+            PickerFocusTransition::ReleaseQuery => {
+                if self.picker.query_has_focus()
+                    && let Some(root) = self.picker.widget().root()
+                {
+                    root.set_focus(None::<&gtk::Widget>);
+                }
+            }
+            PickerFocusTransition::Unchanged => {}
         }
         self.update_primary();
         // A composition whose target the frame moved away from is cancelled, as macOS's `cancelIMECompositionIfTargetChanged` does after each applied frame, and the preedit follows the active pane.
@@ -870,6 +912,9 @@ impl Shell {
             if shell.halted.get() {
                 return glib::Propagation::Stop;
             }
+            if shell.picker_owns_query_input() {
+                return glib::Propagation::Proceed;
+            }
             if let Some(event) = controller.current_event()
                 && shell.ime().key_pressed(&event)
             {
@@ -915,12 +960,17 @@ impl Shell {
         let weak = Rc::downgrade(self);
         keys.connect_key_released(move |controller, _, _, _| {
             if let Some(shell) = weak.upgrade()
+                && !shell.picker_owns_query_input()
                 && let Some(event) = controller.current_event()
             {
                 shell.ime().key_released(&event);
             }
         });
         self.window.widget().add_controller(keys);
+    }
+
+    fn picker_owns_query_input(&self) -> bool {
+        self.chrome.borrow().picker_query_owns_focus() && self.picker.query_has_focus()
     }
 
     fn composer_focused(&self) -> bool {
@@ -1190,7 +1240,7 @@ fn layout(
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
     error: &ErrorOverlay,
     notice: &Notice,
-) -> gtk::Widget {
+) -> (gtk::Widget, gtk::Box) {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
@@ -1220,9 +1270,14 @@ fn layout(
         }
     }
     split_box.append(&panes);
+    let drawers_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .build();
     for widget in drawers {
-        split_box.append(&widget);
+        drawers_box.append(&widget);
     }
+    split_box.append(&drawers_box);
     let split_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
     split_overlay.set_child(Some(&split_box));
     let split_sizer = gtk::DrawingArea::builder()
@@ -1251,7 +1306,35 @@ fn layout(
     }
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
-    root.upcast()
+    (root.upcast(), drawers_box)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerFocusTransition {
+    GrabQuery,
+    RestoreComposer,
+    RestoreEditor,
+    ReleaseQuery,
+    Unchanged,
+}
+
+fn picker_focus_transition(
+    picker_owns_focus: bool,
+    picker_had_focus: bool,
+    composer_focused: bool,
+    focus_surface: Option<u8>,
+) -> PickerFocusTransition {
+    if picker_owns_focus {
+        PickerFocusTransition::GrabQuery
+    } else if !picker_had_focus {
+        PickerFocusTransition::Unchanged
+    } else if composer_focused {
+        PickerFocusTransition::RestoreComposer
+    } else if focus_surface.is_none_or(|s| s == 0) {
+        PickerFocusTransition::RestoreEditor
+    } else {
+        PickerFocusTransition::ReleaseQuery
+    }
 }
 
 #[cfg(test)]
@@ -1331,5 +1414,33 @@ mod tests {
             },
         );
         assert!(recorded.borrow().is_empty());
+    }
+
+    #[test]
+    fn picker_focus_transition_restores_underlying_surface_when_picker_loses_ownership() {
+        assert_eq!(
+            picker_focus_transition(true, false, false, Some(8)),
+            PickerFocusTransition::GrabQuery
+        );
+        assert_eq!(
+            picker_focus_transition(false, false, false, Some(0)),
+            PickerFocusTransition::Unchanged
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, true, Some(2)),
+            PickerFocusTransition::RestoreComposer
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, Some(0)),
+            PickerFocusTransition::RestoreEditor
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, None),
+            PickerFocusTransition::RestoreEditor
+        );
+        assert_eq!(
+            picker_focus_transition(false, true, false, Some(16)),
+            PickerFocusTransition::ReleaseQuery
+        );
     }
 }

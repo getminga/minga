@@ -209,13 +209,15 @@ impl SurfaceKind {
             Command::GuiActMenu(m) => (K::ActMenu, open(m.visible)),
             Command::GuiPicker(p) => (
                 K::Picker,
-                Some(
-                    p.header.is_some()
-                        || p.query.is_some()
-                        || p.items.is_some()
-                        || p.empty.is_some()
-                        || p.load_status.is_some(),
-                ),
+                Some(p.header.as_ref().map_or_else(
+                    || {
+                        p.query.is_some()
+                            || p.items.is_some()
+                            || p.empty.is_some()
+                            || p.load_status.is_some()
+                    },
+                    |h| h.visible != 0,
+                )),
             ),
             Command::GuiPickerPreview(_) | Command::GuiPickerSelection(_) => (K::Picker, None),
             Command::GuiWhichKey(w) => (K::WhichKey, Some(!matches!(w, GuiWhichKey::Hidden))),
@@ -267,7 +269,8 @@ impl SurfaceKind {
         match self {
             K::Editor => Placement::Editor,
             K::Modeline => Placement::Bottom,
-            K::EmptyState | K::Settings | K::Picker | K::EditTimeline => over(A::Center, A::Center),
+            K::EmptyState | K::Settings | K::EditTimeline => over(A::Center, A::Center),
+            K::Picker | K::WhichKey => over(A::Fill, A::Fill),
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue | K::Extension => over(A::End, A::Fill),
@@ -275,7 +278,6 @@ impl SurfaceKind {
                 over(A::Fill, A::End)
             }
             K::TasksDrawer => Placement::Drawer,
-            K::WhichKey => over(A::Fill, A::Fill),
             K::Notifications => over(A::End, A::Start),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
                 over(A::Center, A::Start)

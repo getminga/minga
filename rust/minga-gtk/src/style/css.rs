@@ -50,6 +50,7 @@ pub fn rules() -> String {
     css.push_str(&shell());
     css.push_str(&which_key());
     css.push_str(&minibuffer());
+    css.push_str(&picker());
     css.push_str(&agent_conversation());
     css.push_str(&agent_composer());
     css.push_str(&agent_approvals_questions());
@@ -2747,6 +2748,315 @@ button.minga-act-row:disabled label {{ color: inherit; }}
     )
 }
 
+fn picker() -> String {
+    let (hairline, xs, sm, md, lg, xl, xxl, panel) = (
+        spacing::HAIRLINE,
+        spacing::XS,
+        spacing::SM,
+        spacing::MD,
+        spacing::LG,
+        spacing::XL,
+        spacing::XXL,
+        spacing::PANEL,
+    );
+    let card_r = conversation::CARD_RADIUS_PX;
+    let (radius_accent, radius_sm, radius_xl) = (radius::ACCENT, radius::SM, radius::XL);
+    let pad10 = md + hairline;
+    let row_h = metrics::ROW_PITCH + xs;
+    let stacked_h = row_h + xxl;
+    let drawer_header_h = metrics::list_drawer::HEADER_HEIGHT_PX;
+    let drawer_row_h = metrics::list_drawer::ROW_HEIGHT_PX;
+    let pill_h = metrics::list_drawer::PILL_HEIGHT_PX;
+    let pill_side = metrics::list_drawer::PILL_SIDE_PX;
+    let edge_w = metrics::list_drawer::SELECTION_EDGE_WIDTH_PX;
+    let keycap_min_w = metrics::task_review::KEYCAP_MIN_WIDTH_PX;
+    let keycap_h = metrics::task_review::KEYCAP_HEIGHT_PX;
+    let sub_drawer_pad = xl + lg;
+    let emphasis = TypeStep::Emphasis.px();
+    let body = TypeStep::Body.px();
+    let small = TypeStep::Small.px();
+    let caption = TypeStep::Caption.px();
+    format!(
+        "
+.minga-picker-surface {{
+  opacity: 0;
+  transition: opacity 100ms ease-in-out;
+}}
+.minga-picker-surface.minga-picker-open {{ opacity: 1; }}
+.minga-picker-surface.minga-picker-instant {{ transition: none; }}
+
+.minga-picker-popup {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border: 1px solid alpha(@minga_border, 0.4);
+  border-radius: {card_r}px;
+  box-shadow: 0 {xs}px {lg}px alpha(shade(@minga_surface_bar, 0.2), 0.35);
+}}
+.minga-picker-popup.minga-picker-empty-panel {{ box-shadow: none; }}
+.minga-picker-popup:backdrop {{
+  background-color: @minga_surface;
+  border-color: alpha(@minga_border, 0.25);
+}}
+
+.minga-picker-switcher {{
+  background-color: @minga_surface_raised;
+  color: @minga_text;
+  border-top: 1px solid @minga_border;
+}}
+.minga-picker-switcher:backdrop {{
+  background-color: @minga_surface;
+  border-top-color: alpha(@minga_border, 0.45);
+}}
+.minga-picker-switcher-header {{
+  min-height: {drawer_header_h}px;
+  padding: 0 {xl}px;
+  background-color: alpha(@minga_text, 0.045);
+}}
+.minga-picker-switcher-title {{
+  font-size: {emphasis}px;
+  font-weight: 600;
+  color: @minga_focus;
+}}
+.minga-picker-switcher:backdrop .minga-picker-switcher-title {{ color: @minga_text_muted; }}
+.minga-picker-switcher-count {{ font-size: {body}px; color: @minga_text_muted; }}
+
+.minga-picker-hint-pill {{
+  min-height: {pill_h}px;
+  padding: 0 {pill_side}px 0 {sm}px;
+  border-radius: {radius_xl}px;
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text;
+}}
+.minga-picker-switcher:backdrop .minga-picker-hint-pill {{
+  background-color: alpha(@minga_text, 0.05);
+  color: @minga_text_muted;
+}}
+.minga-picker-hint-keycap {{
+  min-width: {keycap_min_w}px;
+  min-height: {keycap_h}px;
+  padding: 0 {xs}px;
+  border-radius: {radius_sm}px;
+  background-color: @minga_surface_bar;
+  border: 1px solid alpha(@minga_border, 0.45);
+  color: @minga_text_muted;
+  font-size: {caption}px;
+  font-weight: 600;
+}}
+.minga-picker-hint-label {{ font-size: {body}px; color: @minga_text; }}
+.minga-picker-switcher:backdrop .minga-picker-hint-label {{ color: @minga_text_muted; }}
+
+.minga-picker-search-bar {{ padding: {pad10}px {lg}px; }}
+.minga-picker-search-icon {{ color: alpha(@minga_text, 0.4); }}
+.minga-picker-surface:backdrop .minga-picker-search-icon {{ color: alpha(@minga_text_muted, 0.5); }}
+
+entry.minga-picker-query {{
+  min-height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_text;
+  caret-color: @minga_focus;
+  font-family: monospace;
+  font-size: {emphasis}px;
+}}
+entry.minga-picker-query:focus-within {{
+  border-color: transparent;
+  outline: none;
+}}
+entry.minga-picker-query:backdrop {{ color: @minga_text_muted; }}
+entry.minga-picker-query text {{ color: inherit; min-height: 22px; }}
+entry.minga-picker-query text placeholder {{ color: @minga_text_muted; }}
+entry.minga-picker-query text selection {{
+  background-color: alpha(@minga_focus, 0.35);
+  color: @minga_text;
+}}
+
+.minga-picker-list-title {{
+  min-height: 22px;
+  font-size: {emphasis}px;
+  font-weight: 600;
+  color: @minga_text;
+}}
+.minga-picker-surface:backdrop .minga-picker-list-title {{ color: @minga_text_muted; }}
+
+.minga-picker-mode-prefix {{
+  padding: {hairline}px {sm}px;
+  border-radius: 999px;
+  background-color: alpha(@minga_focus, 0.14);
+  color: @minga_focus;
+  font-size: {body}px;
+}}
+.minga-picker-surface:backdrop .minga-picker-mode-prefix {{
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text_muted;
+}}
+.minga-picker-count {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-picker-hints {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-picker-divider {{ background-color: alpha(@minga_border, 0.3); min-height: 1px; }}
+
+.minga-picker-switcher .minga-picker-list-wrap {{ padding-top: {sm}px; }}
+.minga-picker-list {{ background-color: transparent; }}
+
+.minga-picker-list row.minga-picker-section {{
+  min-height: {row_h}px;
+  padding: {sm}px {lg}px {xs}px {lg}px;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 600;
+}}
+.minga-picker-switcher .minga-picker-list row.minga-picker-section {{
+  padding: {sm}px {xl}px {xs}px {xl}px;
+}}
+.minga-picker-list row.minga-picker-subgroup {{
+  min-height: {row_h}px;
+  padding: {xs}px {lg}px {xs}px {panel}px;
+  border-radius: 0;
+  background-color: transparent;
+  color: @minga_text_muted;
+  font-size: {small}px;
+  font-weight: 400;
+}}
+.minga-picker-switcher .minga-picker-list row.minga-picker-subgroup {{
+  padding: {xs}px {xl}px {xs}px {sub_drawer_pad}px;
+}}
+.minga-picker-list row.minga-picker-section:hover,
+.minga-picker-list row.minga-picker-subgroup:hover {{
+  background-color: transparent;
+}}
+
+.minga-picker-list row.minga-picker-row {{
+  min-height: {row_h}px;
+  margin: 0 {xs}px;
+  padding: 0 {md}px;
+  border-radius: {radius_sm}px;
+  color: @minga_text;
+}}
+.minga-picker-list row.minga-picker-row.minga-picker-row-stacked {{
+  min-height: {stacked_h}px;
+  padding: {xs}px {md}px;
+}}
+.minga-picker-list row.minga-picker-row:hover {{ background-color: alpha(@minga_text, 0.06); }}
+.minga-picker-list row.minga-picker-row.minga-picker-row-selected {{
+  background-color: alpha(@minga_focus, 0.28);
+  color: @minga_text;
+}}
+.minga-picker-list row.minga-picker-row.minga-picker-row-next-step.minga-picker-row-selected {{
+  background-color: alpha(@minga_focus, 0.16);
+  color: @minga_text;
+}}
+
+.minga-picker-switcher .minga-picker-list row.minga-picker-row {{
+  min-height: {drawer_row_h}px;
+  margin: 0 0 {hairline}px 0;
+  padding: 0 {xl}px 0 0;
+  border-radius: 0;
+  background-color: alpha(@minga_text, 0.035);
+}}
+.minga-picker-switcher .minga-picker-list row.minga-picker-row:hover {{
+  background-color: alpha(@minga_text, 0.07);
+}}
+.minga-picker-switcher .minga-picker-list row.minga-picker-row.minga-picker-row-selected {{
+  background-color: alpha(@minga_focus, 0.25);
+  color: @minga_text;
+}}
+.minga-picker-surface:backdrop .minga-picker-list row.minga-picker-row {{
+  color: @minga_text_muted;
+}}
+.minga-picker-surface:backdrop .minga-picker-list row.minga-picker-row:hover {{
+  background-color: alpha(@minga_text, 0.04);
+}}
+.minga-picker-surface:backdrop .minga-picker-list row.minga-picker-row.minga-picker-row-selected {{
+  background-color: alpha(@minga_text, 0.12);
+  color: @minga_text_muted;
+}}
+
+.minga-picker-edge {{
+  min-width: {edge_w}px;
+  background-color: transparent;
+}}
+.minga-picker-edge.minga-picker-edge-active {{
+  background-color: @minga_focus;
+  border-radius: {radius_accent}px;
+}}
+.minga-picker-surface:backdrop .minga-picker-edge.minga-picker-edge-active {{
+  background-color: @minga_text_muted;
+}}
+
+.minga-picker-active-dot {{ color: @minga_focus; }}
+.minga-picker-surface:backdrop .minga-picker-active-dot {{ color: @minga_text_muted; }}
+
+.minga-picker-desc {{ color: @minga_text_muted; }}
+.minga-picker-list row.minga-picker-row.minga-picker-row-selected .minga-picker-desc {{
+  color: alpha(@minga_text, 0.80);
+}}
+.minga-picker-surface:backdrop .minga-picker-list row.minga-picker-row.minga-picker-row-selected .minga-picker-desc {{
+  color: alpha(@minga_text_muted, 0.78);
+}}
+
+.minga-picker-annotation {{
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_text, 0.08);
+  color: @minga_text_muted;
+}}
+.minga-picker-annotation.minga-picker-annotation-step {{
+  background-color: transparent;
+  color: @minga_text;
+}}
+.minga-picker-list row.minga-picker-row.minga-picker-row-selected .minga-picker-annotation {{
+  background-color: alpha(@minga_text, 0.10);
+  color: alpha(@minga_text, 0.78);
+}}
+.minga-picker-surface:backdrop .minga-picker-list row.minga-picker-row .minga-picker-annotation {{
+  color: @minga_text_muted;
+}}
+
+.minga-picker-chip {{
+  padding: {hairline}px {sm}px;
+  border-radius: {radius_sm}px;
+  font-size: {body}px;
+  font-feature-settings: \"tnum\";
+}}
+.minga-picker-chip.minga-picker-tone-ready {{
+  color: @minga_done;
+  background-color: alpha(@minga_done, 0.12);
+}}
+.minga-picker-chip.minga-picker-tone-warn {{
+  color: @minga_warning;
+  background-color: alpha(@minga_warning, 0.12);
+}}
+.minga-picker-chip.minga-picker-tone-error {{
+  color: @minga_failure;
+  background-color: alpha(@minga_failure, 0.12);
+}}
+.minga-picker-chip.minga-picker-tone-checking,
+.minga-picker-chip.minga-picker-tone-neutral {{
+  color: @minga_text_muted;
+  background-color: alpha(@minga_text_muted, 0.12);
+}}
+.minga-picker-surface:backdrop .minga-picker-chip {{ opacity: 0.78; }}
+
+.minga-picker-status-box {{ min-height: 48px; padding: {md}px {lg}px; }}
+.minga-picker-status-loading {{ font-size: {emphasis}px; color: alpha(@minga_text, 0.8); }}
+.minga-picker-status-error {{ font-size: {emphasis}px; color: @minga_failure; }}
+.minga-picker-status-empty {{ font-size: {emphasis}px; color: @minga_text_muted; }}
+
+.minga-picker-empty-header {{ padding: {panel}px {lg}px {xxl}px {lg}px; }}
+.minga-picker-switcher .minga-picker-empty-header {{ padding: {panel}px {xl}px {xxl}px {xl}px; }}
+.minga-picker-empty-title {{ font-size: {emphasis}px; font-weight: 600; color: @minga_text; }}
+.minga-picker-empty-why {{ font-size: {body}px; color: @minga_text_muted; }}
+.minga-picker-surface:backdrop .minga-picker-empty-title {{ color: @minga_text_muted; }}
+
+.minga-picker-preview {{ padding: {md}px; }}
+.minga-picker-preview-line {{ font-size: {small}px; color: @minga_text; }}
+.minga-picker-surface:backdrop .minga-picker-preview-line {{ color: @minga_text_muted; }}
+"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3030,5 +3340,34 @@ mod tests {
         ] {
             assert!(rules.contains(selector), "missing CSS rule `{selector}`");
         }
+    }
+
+    #[test]
+    fn picker_rules_cover_popup_switcher_tones_and_backdrop_without_literal_colours() {
+        let rules = rules();
+        for selector in [
+            ".minga-picker-surface {",
+            ".minga-picker-surface.minga-picker-open {",
+            ".minga-picker-surface.minga-picker-instant {",
+            ".minga-picker-popup {",
+            ".minga-picker-popup.minga-picker-empty-panel {",
+            ".minga-picker-switcher {",
+            ".minga-picker-switcher-header {",
+            "entry.minga-picker-query {",
+            ".minga-picker-list row.minga-picker-section {",
+            ".minga-picker-list row.minga-picker-row {",
+            ".minga-picker-list row.minga-picker-row.minga-picker-row-selected {",
+            ".minga-picker-chip.minga-picker-tone-ready {",
+            ".minga-picker-chip.minga-picker-tone-warn {",
+            ".minga-picker-chip.minga-picker-tone-error {",
+            ".minga-picker-chip.minga-picker-tone-checking,",
+            ".minga-picker-surface:backdrop .minga-picker-list row.minga-picker-row.minga-picker-row-selected {",
+        ] {
+            assert!(rules.contains(selector), "missing CSS rule `{selector}`");
+        }
+        assert!(!rules.contains('#'));
+        assert!(!rules.contains("rgb("));
+        assert!(!rules.contains("rgba("));
+        assert!(!rules.contains("hsl("));
     }
 }

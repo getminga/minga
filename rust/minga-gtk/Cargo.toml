@@ -65,5 +65,9 @@ harness = false
 name = "act_menu"
 harness = false
 
+[[test]]
+name = "picker"
+harness = false
+
 [lints]
 workspace = true
