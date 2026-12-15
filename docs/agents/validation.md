@@ -90,9 +90,11 @@ scripts/prune_worktrees --artifacts
 
 Review the paths, stop builds and agents, then repeat the chosen command with `--yes`. Lock any checkout you want to keep with `git worktree lock <path>`. Both modes skip locked, detached, primary and current worktrees. The default minimum age is three days. Pass a number after the mode to change it. Zero disables the age check, so even a fresh build can qualify.
 
-Use `--integrated` first to retire clean, idle branches even when a PR is missing or the PR head changed. It keeps local branches and checks for open PRs. The commit must be an ancestor of your local `origin/main` or merge into it without changing its tree (Git 2.38+ for the merge simulation). Newer files or a recent checkout block removal. Ignored files outside the build outputs also block removal, except for identical copies of files in the primary checkout's `deps/`.
+Use `--integrated` first to retire clean, idle branches even when a PR is missing or the PR head changed. It keeps local branches and checks for open PRs in `getminga/minga`, so a local GitHub CLI override can't hide an open PR. The commit must be an ancestor of your local `origin/main` or merge into it without changing its tree (Git 2.38+ for the merge simulation). Newer files or a recent checkout block removal. Ignored files outside the build outputs also block removal, except for identical copies of files in the primary checkout's `deps/`.
 
 Use `--artifacts` offline to reclaim space even in a dirty checkout or one with an open PR. It leaves the checkout in place and checks each ignored build directory and its contents for recent writes. It targets Mix dev and test builds, Expert builds, Rust target, Zig output and cache, and selected Xcode DerivedData build and index directories. It keeps dependency checkouts, global caches and unregistered directories. The preview counts allocated blocks. APFS clones can share those blocks, so check the free space change after cleanup.
+
+Both modes skip a candidate if removing it would delete a nested Git repository or cross into a mounted directory, including a Linux bind mount. With `--artifacts`, that only skips the affected build directory, so other eligible output in the same checkout can still be removed.
 
 ## Worktree build caches
 

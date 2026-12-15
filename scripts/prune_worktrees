@@ -76,6 +76,10 @@ say() {
   fi
 }
 
+if [[ $mode == artifacts || $mode == integrated ]] && ! command -v python3 >/dev/null 2>&1; then
+  echo "prune_worktrees: --$mode requires Python 3; removing nothing." >&2
+  exit 1
+fi
 if [[ $mode == artifacts ]]; then
   set -- artifacts "$stale_days"
   if [[ $dry_run == 0 ]]; then set -- "$@" --yes; fi
@@ -88,14 +92,20 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! gh auth status >/dev/null 2>&1; then
+gh_auth=(gh auth status)
+pr_list=(gh pr list)
+if [[ $mode == integrated ]]; then
+  gh_auth+=(--hostname github.com)
+  pr_list+=(--repo github.com/getminga/minga)
+fi
+if ! "${gh_auth[@]}" >/dev/null 2>&1; then
   echo "prune_worktrees: gh is not authenticated; removing nothing." >&2
   exit 1
 fi
 
 repo_root=$(git rev-parse --show-toplevel)
 current_dir=$(pwd -P)
-# gh resolves the GitHub repository from the working directory.
+# Default and stale cleanup retain gh's existing repository selection.
 cd "$repo_root"
 if [[ $stale_enabled -eq 1 && $dry_run -eq 0 ]]; then
   common_dir=$(git rev-parse --git-common-dir)
@@ -132,7 +142,7 @@ primary=$(head -n 1 "$worktrees_file" | cut -f 1)
 # per-branch query if the repository reaches the batch limit.
 pr_state=all
 if [[ $mode == integrated ]]; then pr_state=open; fi
-if ! gh pr list --state "$pr_state" --limit 600 \
+if ! "${pr_list[@]}" --state "$pr_state" --limit 600 \
   --json number,state,headRefName,headRefOid,mergedAt \
   --jq '.[] | [.headRefName, .state, .headRefOid, (.number | tostring), (.mergedAt // "")] | @tsv' >"$prs_file"; then
   echo "prune_worktrees: gh pr list failed; removing nothing." >&2
@@ -151,7 +161,7 @@ lookup_prs() {
   local found
   found=$(prs_for_branch "$branch")
   if [[ -z "$found" && ( $mode != integrated || $pr_count -ge 600 ) ]]; then
-    found=$(gh pr list --head "$branch" --state "$pr_state" --limit 50 \
+    found=$("${pr_list[@]}" --head "$branch" --state "$pr_state" --limit 50 \
       --json number,state,headRefOid,mergedAt \
       --jq '.[] | [.state, .headRefOid, (.number | tostring), (.mergedAt // "")] | @tsv') || return 1
   fi
@@ -335,6 +345,26 @@ keep() {
   say "keep    $name: $1"
 }
 
+fail_check() {
+  failed=$((failed + 1))
+  printf 'failed  %s: %s\n' "$name" "$1" >&2
+}
+
+integrated_check() {
+  local explanation result
+  if explanation=$(python3 "$helper" "$1" "$stale_days" "$path" "$branch" "$head" "$current_dir"); then
+    return 0
+  else
+    result=$?
+  fi
+  if [[ $result == 3 ]]; then
+    keep "$explanation"
+  else
+    fail_check "integration check failed (exit $result)"
+  fi
+  return 1
+}
+
 removable=0
 removed=0
 kept=0
@@ -353,7 +383,8 @@ while IFS=$'\t' read -r path branch head locked; do
   if [[ ! -d "$path" ]]; then keep "directory is missing (git worktree prune clears it)"; continue; fi
 
   if ! snapshot_status "$path" "$status_file"; then
-    keep "git status failed: $(head -n 1 "$work_dir/status.err")"
+    explanation="git status failed: $(head -n 1 "$work_dir/status.err")"
+    if [[ $mode == integrated ]]; then fail_check "$explanation"; else keep "$explanation"; fi
     continue
   fi
   stale=0
@@ -362,16 +393,16 @@ while IFS=$'\t' read -r path branch head locked; do
     continue
   fi
 
-  if ! prs=$(lookup_prs "$branch"); then keep "gh pr list failed for branch $branch"; continue; fi
+  if ! prs=$(lookup_prs "$branch"); then
+    if [[ $mode == integrated ]]; then fail_check "gh pr list failed"; else keep "gh pr list failed for branch $branch"; fi
+    continue
+  fi
   if [[ -z "$prs" && $mode != integrated ]]; then keep "no pull request for branch $branch"; continue; fi
   open_pr=$(awk -F '\t' '$1 == "OPEN" { print $3; exit }' <<<"$prs")
   if [[ -n "$open_pr" ]]; then keep "PR #$open_pr is open"; continue; fi
 
   if [[ $mode == integrated ]]; then
-    if ! explanation=$(python3 "$helper" integrated "$stale_days" "$path" "$branch" "$head" "$current_dir"); then
-      keep "${explanation:-integration check failed}"
-      continue
-    fi
+    if ! integrated_check integrated; then continue; fi
     reason="integrated into origin/main and idle for at least $stale_days days"
   elif [[ -s "$status_file" ]]; then
     merged_pr=$(awk -F '\t' -v h="$head" '
@@ -445,16 +476,20 @@ while IFS=$'\t' read -r path branch head locked; do
       printf 'removed %s: %s; recovery at %q\n' "$name" "$reason" "$recovery"
       continue
     fi
-  elif [[ $mode == integrated ]] && {
-    ! python3 "$helper" recheck "$stale_days" "$path" "$branch" "$head" "$current_dir" > /dev/null ||
-    [[ $(git -C "$path" rev-parse --verify HEAD) != "$head" ]] ||
-    [[ $(git -C "$path" symbolic-ref -q HEAD) != "refs/heads/$branch" ]]; }; then
-    keep "checkout changed during scan"
-    continue
-  elif git -C "$repo_root" worktree remove -- "$path" >"$work_dir/remove.log" 2>&1; then
-    removed=$((removed + 1))
-    printf 'removed %s: %s\n' "$name" "$reason"
-    continue
+  else
+    if [[ $mode == integrated ]]; then
+      if ! integrated_check recheck; then continue; fi
+      if [[ $(git -C "$path" rev-parse --verify HEAD) != "$head" ||
+            $(git -C "$path" symbolic-ref -q HEAD) != "refs/heads/$branch" ]]; then
+        keep "checkout changed during scan"
+        continue
+      fi
+    fi
+    if git -C "$repo_root" worktree remove -- "$path" >"$work_dir/remove.log" 2>&1; then
+      removed=$((removed + 1))
+      printf 'removed %s: %s\n' "$name" "$reason"
+      continue
+    fi
   fi
   failed=$((failed + 1))
   printf 'failed  %s: %s\n' "$name" "$(head -n 1 "$work_dir/remove.log")" >&2
@@ -464,6 +499,7 @@ done <"$worktrees_file"
 if [[ $dry_run -eq 1 ]]; then
   [[ $mode == integrated ]] || git -C "$repo_root" worktree prune --dry-run --verbose | sed 's/^/prune   /' | while IFS= read -r line; do say "$line"; done
   say "Dry run: $removable removable, $stale_candidates stale candidates, $kept kept. Run with --yes to remove."
+  if [[ $failed -gt 0 ]]; then exit 1; fi
   exit 0
 fi
 

@@ -1,9 +1,15 @@
 """Exercise the public script against disposable repositories, with no network."""
 import os
 from pathlib import Path
+import runpy
+import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 
 PRUNE = Path(__file__).resolve().parents[2] / "scripts/prune_worktrees"
@@ -17,17 +23,24 @@ class PruneWorktreesTest(unittest.TestCase):
         self.main = self.root / "minga"
         self.main.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        self.env.update(HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1",
+        self.env.update(HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1", GH_REPO="",
                         PATH=f"{self.root}:{os.environ['PATH']}")
         self.gh = self.root / "gh"
         self.gh.write_text("""#!/bin/sh
 case "$1 $2" in
   "auth status") exit 0 ;;
   "pr list")
-    if [ "$3" = "--head" ]; then
-      printf '%s' "$PRS" | awk -v b="$4" 'BEGIN { FS = OFS = "\t" } $1 == b { print $2,$3,$4,$5 }'
-    elif [ "$4" = "open" ]; then
-      printf '%s' "$PRS" | awk 'BEGIN { FS = "\t" } $2 == "OPEN"'
+    shift 2
+    repo=$GH_REPO
+    if [ "$1" = "--repo" ]; then
+      repo=$2
+      shift 2
+    fi
+    if [ "$repo" != "github.com/getminga/minga" ] && [ "$GH_REPO" ]; then exit 0; fi
+    if [ "$1" = "--head" ]; then
+      printf '%s' "$PRS" | awk -v b="$2" 'BEGIN { FS = OFS = "\t" } $1 == b { print $2,$3,$4,$5 }'
+    elif [ "$2" = "open" ]; then
+      printf '%s' "$PRS" | awk -v limit="$4" 'BEGIN { FS = "\t" } $2 == "OPEN" { print; if (++n == limit) exit }'
     else
       printf '%s' "$PRS"
     fi ;;
@@ -134,6 +147,38 @@ esac
             for directory in (locked, tracked):
                 self.assertTrue((directory / "object").exists())
 
+    def test_nested_bare_repository_does_not_block_unrelated_build_output(self):
+        repo = self.output(self.tree) / "local history"
+        self.git(self.main, "clone", "--bare", str(self.main), str(repo))
+        head = self.git(repo, "rev-parse", "HEAD")
+        ordinary = self.output(self.tree, "_build/dev")
+        clean = self.add_tree("clean")
+        self.prune("--artifacts", "0", "--yes")
+        self.assertFalse(ordinary.exists())
+        self.assertEqual(self.git(repo, "rev-parse", "HEAD"), head)
+        self.prune("--integrated", "0", "--yes")
+        self.assertFalse(clean.exists())
+        self.assertEqual(self.git(repo, "rev-parse", "HEAD"), head)
+
+    def test_same_device_mounts_protect_only_overlapping_build_output(self):
+        helper = runpy.run_path(str(PRUNE.with_name("prune_worktree_outputs.py")))
+        target = self.output(self.tree)
+        mounted = target / "bind mount"
+        mounted.mkdir()
+        sibling = self.output(self.tree, "_build/dev")
+        cutoff = time.time_ns()
+        for mount in (self.tree, target.parent, target, mounted):
+            with self.subTest(mount=mount):
+                path = os.fsencode(mount).replace(b" ", rb"\040")
+                mountinfo = b"42 19 8:1 /source " + path + b" rw - ext4 /dev/sda1 rw\n"
+                with mock.patch.object(Path, "read_bytes", return_value=mountinfo), mock.patch.object(sys, "platform", "linux"):
+                    self.assertIsNone(helper["output_state"](self.tree, "rust/target", cutoff))
+                    other_state = helper["output_state"](self.tree, "_build/dev", cutoff)
+                    if mount == self.tree:
+                        self.assertIsNone(other_state)
+                    else:
+                        self.assertEqual(other_state[0], sibling.stat().st_ino)
+
     def test_no_pr_kept_by_default_and_new_tree_protected_by_age(self):
         self.prune("--yes", "--quiet")
         self.prune("--integrated", "--yes")
@@ -164,10 +209,41 @@ esac
         private = self.add_tree("private")
         (private / ".env").touch()
         active = self.add_tree("active")
+        self.env["GH_REPO"] = "other/repo"
         self.env["PRS"] = "active\tOPEN\tdeadbeef\t1\t\n"
         self.prune("--integrated", "0", "--yes")
         for tree in (self.tree, dirty, private, active):
             self.assertTrue(tree.exists())
+
+    def test_open_pr_outside_the_batch_limit_is_also_protected(self):
+        self.env["GH_REPO"] = "other/repo"
+        self.env["PRS"] = "".join(f"other-{n}\tOPEN\tdeadbeef\t{n}\t\n" for n in range(1, 601))
+        self.env["PRS"] += "example\tOPEN\tdeadbeef\t601\t\n"
+        clean = self.add_tree("clean")
+        self.assertIn("PR #601 is open", self.prune("--integrated", "0", "--yes"))
+        self.assertTrue(self.tree.exists())
+        self.assertFalse(clean.exists())
+
+    def test_integrated_reports_missing_python_before_scanning(self):
+        for program in ("bash", "dirname"):
+            (self.root / program).symlink_to(shutil.which(program))
+        self.env["PATH"] = str(self.root)
+        self.assertIn("requires Python 3", self.prune("--integrated", "0", "--yes", success=False))
+        self.assertTrue(self.tree.exists())
+
+    def test_integrated_reports_failed_scan_or_final_recheck(self):
+        python = self.root / "python3"
+        python.write_text(f"""#!/bin/sh
+if [ "$2" = "$FAIL_PHASE" ]; then exit 2; fi
+exec {shlex.quote(sys.executable)} "$@"
+""")
+        python.chmod(0o755)
+        for phase, flags in (("integrated", ()), ("recheck", ("--yes",))):
+            with self.subTest(phase=phase):
+                self.env["FAIL_PHASE"] = phase
+                report = self.prune("--integrated", "0", *flags, success=False)
+                self.assertIn("failed  example: integration check failed", report)
+                self.assertTrue(self.tree.exists())
 
     def test_only_identical_seed_dependencies_can_be_discarded(self):
         self.output(self.main, "deps/pkg")
