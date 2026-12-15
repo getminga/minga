@@ -1,7 +1,7 @@
 module
 public import MingaParserProofs.ParserFraming
 @[expose] public section
-open Aeneas Aeneas.Std Result
+open Aeneas Aeneas.Std Result MingaProofs
 
 set_option linter.unusedTactic false
 set_option linter.unnecessarySeqFocus false
@@ -10,7 +10,7 @@ namespace minga_parser_core
 
 /-! # Event encoding proofs for `minga-parser-core/src/encode.rs`
 
-Every length calculator, event encoder, and fixed stack-buffer encoder in `encode.rs` is proved against an exact byte-count formula `eventBodyLen`. When `encoded_event_len` succeeds and fits within `MAX_PACKET_BYTES` (64 MiB), `encode_event` and `encode_event_into` are proved to return a packet whose length is `1 + eventBodyLen event` without panicking, indexing out of bounds, or overflowing. -/
+The length calculators and event encoders are proved against the exact byte-count formula `eventBodyLen`. When `encoded_event_len` succeeds and fits within `MAX_PACKET_BYTES` (64 MiB), `encode_event` and `encode_event_into` are proved to return a packet whose length is `1 + eventBodyLen event` without panicking, indexing out of bounds, or overflowing. The fixed stack-buffer encoders are proved to return on every input. -/
 
 /-! ## Pure byte-length specification for `ParserEvent` -/
 
@@ -840,46 +840,7 @@ theorem encode.encode_event_into.spec (event : types.ParserEvent) (out : alloc.v
   unfold encode.encode_event_into
   step*
 
-@[step]
-theorem encode.encode_parse_complete_fixed.spec (ev : types.ParseComplete) :
-    encode.encode_parse_complete_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_parse_complete_fixed
-  step*
-
-@[step]
-theorem encode.encode_request_reparse_fixed.spec (ev : types.RequestReparse) :
-    encode.encode_request_reparse_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_request_reparse_fixed
-  step*
-
-@[step]
-theorem encode.encode_budget_exceeded_fixed.spec (ev : types.BudgetExceeded) :
-    encode.encode_budget_exceeded_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_budget_exceeded_fixed
-  step*
-
-@[step]
-theorem encode.encode_indent_result_fixed.spec (ev : types.IndentResult) :
-    encode.encode_indent_result_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_indent_result_fixed
-  step*
-
-@[step]
-theorem encode.encode_match_item_result_fixed.spec (ev : types.MatchItemResult) :
-    encode.encode_match_item_result_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_match_item_result_fixed
-  step*
-
-@[step]
-theorem encode.encode_textobject_result_fixed.spec (ev : types.TextobjectResult) :
-    encode.encode_textobject_result_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_textobject_result_fixed
-  step*
-
-@[step]
-theorem encode.encode_textobject_target_result_fixed.spec (ev : types.TextobjectTargetResult) :
-    encode.encode_textobject_target_result_fixed ev ⦃ _ => True ⦄ := by
-  unfold encode.encode_textobject_target_result_fixed
-  step*
+-- Prove fixed replies from the translation so new replies are covered when they land.
+prove_total minga_parser_core.encode "_fixed"
 
 end minga_parser_core
