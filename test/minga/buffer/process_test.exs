@@ -34,6 +34,24 @@ defmodule Minga.Buffer.ProcessTest do
     assert {:error, :too_large} = Buffer.bounded_content_with_path(buffer, limit)
   end
 
+  test "snapshot-conditional moves reject a restored version and still enforce caret boundaries" do
+    buffer = start_supervised!({BufferProcess, content: "a😀b"})
+    {path, version, sequence} = snapshot = Buffer.file_sync_revision(buffer)
+
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    assert :ok = Buffer.move_to(buffer, {0, 0})
+    assert {^path, ^version, restored_sequence} = restored = Buffer.file_sync_revision(buffer)
+    assert restored_sequence > sequence
+
+    assert {:error, :stale} = Buffer.move_to_if_snapshot(buffer, snapshot, {0, 5})
+    assert {:error, :position_out_of_range} = Buffer.move_to_if_snapshot(buffer, restored, {0, 2})
+    assert Buffer.cursor(buffer) == {0, 0}
+
+    assert {:ok, {0, 5}} = Buffer.move_to_if_snapshot(buffer, restored, {0, 5})
+    assert Buffer.cursor(buffer) == {0, 5}
+  end
+
   test "scratch save confirmation clears only the confirmed revision and preserves undo" do
     buffer = start_supervised!({BufferProcess, buffer_type: :nofile, read_only: false})
     :ok = Buffer.insert_text(buffer, "first")

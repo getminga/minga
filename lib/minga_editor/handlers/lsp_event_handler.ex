@@ -13,6 +13,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   alias Minga.Buffer
   alias Minga.Buffer.CursorContext
+  alias Minga.Buffer.TextSnapshot
   alias Minga.LSP.Client
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
@@ -262,8 +263,8 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
-         {:completion_resolve, client, request_ref, buffer, version, session_id, gen, provider_id,
-          item_id, _raw_item},
+         {:completion_resolve, client, request_ref, buffer, snapshot, session_id, gen,
+          provider_id, item_id, _raw_item},
          state,
          result
        ) do
@@ -274,7 +275,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
          client,
          request_ref,
          buffer,
-         version,
+         snapshot,
          session_id,
          gen,
          identity
@@ -284,21 +285,21 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
-         {:completion_resolve, client, buffer, version, gen, raw_item},
+         {:completion_resolve, client, buffer, snapshot, gen, raw_item},
          state,
          result
        ) do
-    if legacy_completion_resolve_current?(state, client, buffer, version, gen, raw_item),
+    if legacy_completion_resolve_current?(state, client, buffer, snapshot, gen, raw_item),
       do: CompletionHandling.handle_resolve_response(state, raw_item, result),
       else: state
   end
 
   defp dispatch_pending_response(
-         {:signature_help, client, buffer, version, cursor},
+         {:signature_help, client, buffer, snapshot, cursor},
          state,
          result
        ) do
-    if signature_help_current?(state, client, buffer, version, cursor),
+    if signature_help_current?(state, client, buffer, snapshot, cursor),
       do: apply_signature_help_response(state, result),
       else: state
   end
@@ -515,7 +516,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
           pid(),
           reference(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           reference(),
           non_neg_integer(),
           Minga.Editing.Completion.Session.resolve_identity()
@@ -525,7 +526,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
          client,
          request_ref,
          buffer,
-         version,
+         {_, version, _} = snapshot,
          session_id,
          gen,
          identity
@@ -535,28 +536,28 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
     Minga.Editing.inserting?(state) and
       state.workspace.buffers.active == buffer and
-      buffer_value(buffer, &Minga.Buffer.version/1) == version and
-      client in Minga.LSP.SyncServer.clients_for_buffer(buffer) and
+      client in SyncServer.clients_for_buffer(buffer) and
       match?(%Minga.Editing.Completion.Session{}, session) and
       Minga.Editing.Completion.Session.current?(session, session_id, gen, buffer, version) and
-      Minga.Editing.Completion.Session.resolve_current?(session, identity, request_ref)
+      Minga.Editing.Completion.Session.resolve_current?(session, identity, request_ref) and
+      buffer_value(buffer, &Buffer.file_sync_revision/1) == snapshot
   end
 
   @spec legacy_completion_resolve_current?(
           EditorState.t(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           map()
         ) :: boolean()
-  defp legacy_completion_resolve_current?(state, client, buffer, version, gen, raw_item) do
+  defp legacy_completion_resolve_current?(state, client, buffer, snapshot, gen, raw_item) do
     state.workspace.buffers.active == buffer and
-      buffer_value(buffer, &Minga.Buffer.version/1) == version and
-      client in Minga.LSP.SyncServer.clients_for_buffer(buffer) and
+      client in SyncServer.clients_for_buffer(buffer) and
       CompletionTrigger.generation(
         MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state)
-      ) == gen and legacy_completion_selected_raw?(state, raw_item)
+      ) == gen and legacy_completion_selected_raw?(state, raw_item) and
+      buffer_value(buffer, &Buffer.file_sync_revision/1) == snapshot
   end
 
   @spec legacy_completion_selected_raw?(EditorState.t(), map()) :: boolean()
@@ -576,14 +577,20 @@ defmodule MingaEditor.Handlers.LspEventHandler do
           EditorState.t(),
           pid(),
           pid(),
-          non_neg_integer(),
-          {non_neg_integer(), non_neg_integer()}
+          TextSnapshot.identity(),
+          Buffer.position()
         ) :: boolean()
-  defp signature_help_current?(state, client, buffer, version, cursor) do
+  defp signature_help_current?(state, client, buffer, snapshot, cursor) do
     state.workspace.buffers.active == buffer and
-      buffer_value(buffer, &Minga.Buffer.version/1) == version and
-      match?([^client | _], Minga.LSP.SyncServer.clients_for_buffer(buffer)) and
-      buffer_value(buffer, &Minga.Buffer.cursor/1) == cursor
+      match?([^client | _], SyncServer.clients_for_buffer(buffer)) and
+      case buffer_value(buffer, &Buffer.cursor_context/1) do
+        %CursorContext{} = current ->
+          CursorContext.identity(current) == snapshot and
+            CursorContext.position(current) == cursor
+
+        :stale ->
+          false
+      end
   end
 
   defp response_current?(state, client, buffer, version, tab_id, cursor) do

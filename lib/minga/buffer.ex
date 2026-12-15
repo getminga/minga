@@ -571,6 +571,11 @@ defmodule Minga.Buffer do
           {:ok, position()} | {:error, :stale | :position_out_of_range}
   defdelegate move_to_if_version(server, version, position), to: BufferProcess
 
+  @doc "Moves to an exact byte position only if the exact file snapshot is still current."
+  @spec move_to_if_snapshot(t(), TextSnapshot.identity(), position()) ::
+          {:ok, position()} | {:error, :stale | :position_out_of_range}
+  defdelegate move_to_if_snapshot(server, identity, position), to: BufferProcess
+
   @doc "Validates an exact byte position without moving the cursor."
   @spec resolve_position_if_version(t(), non_neg_integer(), position()) ::
           {:ok, position()} | {:error, :stale | :position_out_of_range}

@@ -7,6 +7,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
   Workspace admissions keep the current generation after delivery for preview freshness. Only a pending admission has a reference to remove on supersession or retirement.
   """
 
+  alias Minga.Buffer.TextSnapshot
   alias Minga.LSP.DocumentContext
   alias MingaEditor.State.LSP.FormatOperation
 
@@ -42,13 +43,13 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           | {:inlay_hint, pid(), pid(), non_neg_integer(), MingaEditor.State.Tab.id() | nil,
              non_neg_integer(), pos_integer()}
           | {:completion_result, MingaEditor.CompletionTrigger.tracking_fact()}
-          | {:completion_resolve, pid(), reference(), pid(), non_neg_integer(), reference(),
+          | {:completion_resolve, pid(), reference(), pid(), TextSnapshot.identity(), reference(),
              non_neg_integer(), Minga.Editing.Completion.Item.provider_id(),
              Minga.Editing.Completion.Item.id(), map()}
           | {:completion_result, MingaEditor.CompletionTrigger.response_role(), pid(), pid(),
              non_neg_integer(), non_neg_integer(), position()}
-          | {:completion_resolve, pid(), pid(), non_neg_integer(), non_neg_integer(), map()}
-          | {:signature_help, pid(), pid(), non_neg_integer(), position()}
+          | {:completion_resolve, pid(), pid(), TextSnapshot.identity(), non_neg_integer(), map()}
+          | {:signature_help, pid(), pid(), TextSnapshot.identity(), position()}
           | {:hover, pid()}
           | {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
              MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
@@ -115,14 +116,16 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           {:ok, t()} | {:error, :duplicate_ref}
   def track_completion_resolve(
         %__MODULE__{} = pending,
-        {ref, client, buffer, version, session_id, gen, provider_id, item_id, raw_item}
+        {ref, client, buffer, {path, version, sequence} = snapshot, session_id, gen, provider_id,
+         item_id, raw_item}
       )
-      when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             version >= 0 and is_integer(gen) and gen >= 0 and is_map(raw_item) do
+      when is_reference(ref) and is_pid(client) and is_pid(buffer) and
+             valid_text_identity_guard(path, version, sequence) and is_integer(gen) and gen >= 0 and
+             is_map(raw_item) do
     track_request(
       pending,
       ref,
-      {:completion_resolve, client, ref, buffer, version, session_id, gen, provider_id, item_id,
+      {:completion_resolve, client, ref, buffer, snapshot, session_id, gen, provider_id, item_id,
        raw_item}
     )
   end
@@ -133,20 +136,27 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           map()
         ) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_completion_resolve(pending, ref, client, buffer, version, gen, raw_item) do
-    track_request(pending, ref, {:completion_resolve, client, buffer, version, gen, raw_item})
+  def track_completion_resolve(pending, ref, client, buffer, snapshot, gen, raw_item) do
+    track_request(pending, ref, {:completion_resolve, client, buffer, snapshot, gen, raw_item})
   end
 
-  @spec track_signature_help(t(), reference(), pid(), pid(), non_neg_integer(), position()) ::
+  @spec track_signature_help(t(), reference(), pid(), pid(), TextSnapshot.identity(), position()) ::
           {:ok, t()} | {:error, :duplicate_ref}
-  def track_signature_help(%__MODULE__{} = pending, ref, client, buffer, version, cursor)
-      when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             version >= 0 and valid_cursor_guard(cursor) do
-    track_request(pending, ref, {:signature_help, client, buffer, version, cursor})
+  def track_signature_help(
+        %__MODULE__{} = pending,
+        ref,
+        client,
+        buffer,
+        {path, version, sequence} = snapshot,
+        cursor
+      )
+      when is_reference(ref) and is_pid(client) and is_pid(buffer) and
+             valid_text_identity_guard(path, version, sequence) and valid_cursor_guard(cursor) do
+    track_request(pending, ref, {:signature_help, client, buffer, snapshot, cursor})
   end
 
   @spec track_response(

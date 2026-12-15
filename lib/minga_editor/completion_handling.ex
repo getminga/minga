@@ -10,6 +10,7 @@ defmodule MingaEditor.CompletionHandling do
 
   alias Minga.Buffer
   alias Minga.Buffer.CursorContext
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Config
   alias Minga.Editing.Completion
   alias Minga.Editing.Completion.Item
@@ -150,10 +151,19 @@ defmodule MingaEditor.CompletionHandling do
 
     if match?(%Completion{}, completion) and CompletionTrigger.generation(trigger) == gen and
          Completion.selected_raw?(completion, raw_item) do
-      case {lsp_client_for(state, buf), buffer_value(buf, &Buffer.version/1)} do
-        {client, version} when is_pid(client) and is_integer(version) and version >= 0 ->
+      case {lsp_client_for(state, buf), buffer_value(buf, &Buffer.file_sync_revision/1)} do
+        {client, {_, _, _} = snapshot} when is_pid(client) ->
           ref = Client.request(client, "completionItem/resolve", raw_item)
-          track_legacy_completion_resolve_request(state, ref, client, buf, version, gen, raw_item)
+
+          track_legacy_completion_resolve_request(
+            state,
+            ref,
+            client,
+            buf,
+            snapshot,
+            gen,
+            raw_item
+          )
 
         _ ->
           state
@@ -207,9 +217,9 @@ defmodule MingaEditor.CompletionHandling do
     item = Session.find_item(session, item_id)
     client = Session.accepted_client(session, provider_id)
 
-    case {client, item, buffer_value(buf, &Buffer.version/1)} do
-      {client, %Item{raw: raw_item}, version}
-      when is_pid(client) and is_map(raw_item) and is_integer(version) and version >= 0 ->
+    case {client, item, buffer_value(buf, &Buffer.file_sync_revision/1)} do
+      {client, %Item{raw: raw_item}, {_, _, _} = snapshot}
+      when is_pid(client) and is_map(raw_item) ->
         ref = Client.request(client, "completionItem/resolve", raw_item)
 
         case CompletionTrigger.track_resolve(trigger, identity, ref) do
@@ -217,7 +227,7 @@ defmodule MingaEditor.CompletionHandling do
             state
             |> ModalWorkflow.put_completion_trigger(trigger)
             |> track_completion_resolve_request(
-              {ref, client, buf, version, session.id, session.generation, provider_id, item_id,
+              {ref, client, buf, snapshot, session.id, session.generation, provider_id, item_id,
                raw_item}
             )
 
@@ -416,7 +426,7 @@ defmodule MingaEditor.CompletionHandling do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           map()
         ) :: EditorState.t()
@@ -425,7 +435,7 @@ defmodule MingaEditor.CompletionHandling do
          ref,
          client,
          buffer,
-         version,
+         snapshot,
          gen,
          raw_item
        ) do
@@ -437,7 +447,7 @@ defmodule MingaEditor.CompletionHandling do
             ref,
             client,
             buffer,
-            version,
+            snapshot,
             gen,
             raw_item
           )
@@ -449,14 +459,14 @@ defmodule MingaEditor.CompletionHandling do
           reference(),
           pid(),
           pid(),
-          non_neg_integer(),
-          {non_neg_integer(), non_neg_integer()}
+          TextSnapshot.identity(),
+          Buffer.position()
         ) :: EditorState.t()
-  defp track_signature_help_request(state, ref, client, buffer, version, cursor) do
+  defp track_signature_help_request(state, ref, client, buffer, snapshot, cursor) do
     %{
       state
       | lsp:
-          LSPState.track_signature_help_request(state.lsp, ref, client, buffer, version, cursor)
+          LSPState.track_signature_help_request(state.lsp, ref, client, buffer, snapshot, cursor)
     }
   end
 
@@ -1381,31 +1391,33 @@ defmodule MingaEditor.CompletionHandling do
   end
 
   @spec send_signature_help_request(EditorState.t(), pid(), CursorContext.t()) :: EditorState.t()
-  defp send_signature_help_request(state, buf, context) do
+  defp send_signature_help_request(state, buf, %CursorContext{file_path: path} = context)
+       when is_binary(path) do
     with client when is_pid(client) <- lsp_client_for(state, buf),
-         %Metadata{encoding: encoding} <- Metadata.get(client),
-         {:ok, uri, {line, col}, version} <- signature_help_origin(context) do
-      position = PositionEncoding.to_lsp({line, col}, context.line_text, encoding)
+         %Metadata{encoding: encoding} <- Metadata.get(client) do
+      cursor = CursorContext.position(context)
 
       params = %{
-        "textDocument" => %{"uri" => uri},
-        "position" => position
+        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
+        "position" => PositionEncoding.to_lsp(cursor, context.line_text, encoding)
       }
 
       ref = Client.request(client, "textDocument/signatureHelp", params)
-      track_signature_help_request(state, ref, client, buf, version, {line, col})
+
+      track_signature_help_request(
+        state,
+        ref,
+        client,
+        buf,
+        CursorContext.identity(context),
+        cursor
+      )
     else
       _ -> state
     end
   end
 
-  @spec signature_help_origin(CursorContext.t()) ::
-          {:ok, String.t(), {non_neg_integer(), non_neg_integer()}, non_neg_integer()} | :stale
-  defp signature_help_origin(%CursorContext{file_path: path} = context) when is_binary(path) do
-    {:ok, SyncServer.path_to_uri(path), CursorContext.position(context), context.version}
-  end
-
-  defp signature_help_origin(%CursorContext{}), do: :stale
+  defp send_signature_help_request(state, _buf, %CursorContext{}), do: state
 
   @spec approximate_cursor_screen_pos(EditorState.t()) ::
           {non_neg_integer(), non_neg_integer()}
