@@ -35,7 +35,7 @@ ContReconcileSettle, ContReconcileCommit,|
 ContCompleteExternal, ContBranchOp,     |
 ContReplaceMessages                     |
 JobAdmit, JobBackground, JobReadiness,  | session/job_ledger.ex (admit/4, mark_background/2, mark_ready/4,
-JobSettle, JobEpochBump,                |   time_out_readiness/3, settle/7, deliver_notice/2, restore/2, decode/1);
+JobSettle, JobEpochBump,                |   time_out_readiness/3, settle/7, mark_notices_delivered/2, restore/2, decode/1);
 JobDeliverNotice, JobRestore,           | session/job_ledger/record.ex (record validation & readiness rules);
 JobDecodeCandidate, JobDrainCleanup     | session.ex (job admission caller monitor cleanup & wake-turn scheduling)
 ChildAdmit, ChildBindRunner,            | session/child_ledger.ex (admit/3, bind_runner/3, start_ready/1,
@@ -208,7 +208,8 @@ HeldChildResources == HeldChildMonitors \cup HeldChildWaiterTimers
 SubAttachments == {c \in Clients : sub.role[c] \in {"observer", "driver"}}
 SubReservations == {c \in Clients : sub.role[c] = "editor_reserved"}
 SubDrivers == {c \in Clients : sub.role[c] = "driver"}
-HasQuestionOwner == \E c \in Clients : sub.role[c] = "driver" \/ (sub.role[c] = "observer" /\ sub.support_questions[c])
+HasQuestionOwnerState(s) == \E c \in Clients : s.role[c] = "driver" /\ s.support_questions[c]
+HasQuestionOwner == HasQuestionOwnerState(sub)
 
 HeldSubResources ==
     { sub.monitors[c] : c \in {x \in Clients : sub.monitors[x] # 0} }
@@ -359,6 +360,7 @@ ProviderStart ==
     /\ EnableProvider
     /\ ~session_stopped
     /\ prov.phase = "stopped"
+    /\ ~prov.failed
     /\ prov.starts < MaxProviderStarts
     /\ prov' = [prov EXCEPT !.phase = "starting", !.starts = @ + 1]
     /\ last_event' = NoEvent
@@ -589,9 +591,7 @@ PersistSaved ==
     /\ pers.saving
     /\ pers' = [pers EXCEPT !.saving = FALSE,
                             !.dirty = pers.dirty_during_save,
-                            !.dirty_during_save = FALSE,
-                            !.timer = 0,
-                            !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
+                            !.dirty_during_save = FALSE]
     /\ last_event' = [op |-> "persist_saved", res |-> "ok"]
     /\ UNCHANGED <<prov, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -607,8 +607,6 @@ PersistFailed ==
                  /\ pers' = [pers EXCEPT !.saving = FALSE,
                                          !.dirty = TRUE,
                                          !.dirty_during_save = FALSE,
-                                         !.timer = 0,
-                                         !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {}),
                                          !.failures = @ + 1]
                  /\ last_event' = [op |-> "persist_failed", res |-> "ok"]
     /\ UNCHANGED <<prov, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
@@ -623,7 +621,7 @@ ContCancelRequestEffect ==
                          !.cleanup_bag = @ \cup HeldContinuationHandles,
                          !.dispatch_handle = 0]
 
-JobRestoreEffect(bump_epoch) ==
+JobRestoreEffect(bump_epoch, count_op) ==
     jobs' = [jobs EXCEPT
            !.status = [j \in JobSlots |-> IF jobs.status[j] = "running" THEN "interrupted" ELSE jobs.status[j]],
            !.readiness = [j \in JobSlots |-> IF jobs.status[j] = "running" /\ jobs.readiness[j] = "waiting" THEN "timed_out" ELSE jobs.readiness[j]],
@@ -631,7 +629,7 @@ JobRestoreEffect(bump_epoch) ==
            !.cleanup_bag = @ \cup HeldJobMonitors,
            !.admissions = [j \in JobSlots |-> 0],
            !.cur_epoch = IF bump_epoch /\ jobs.cur_epoch < MaxJobEpochs THEN @ + 1 ELSE @,
-           !.ops = @ + 1]
+           !.ops = IF count_op THEN @ + 1 ELSE @]
 
 PersistRestored ==
     /\ EnablePersistence
@@ -651,14 +649,14 @@ PersistRestored ==
                                     !.saving = FALSE,
                                     !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {}),
                                     !.restores = @ + 1]
-            /\ IF EnableJobLedger /\ (job_running # {} \/ jobs.cur_epoch < MaxJobEpochs) /\ jobs.ops < MaxJobOps
-               THEN JobRestoreEffect(TRUE)
+            /\ IF EnableJobLedger
+               THEN JobRestoreEffect(TRUE, FALSE)
                ELSE UNCHANGED jobs
             /\ IF EnableContinuation /\ cont.active_req # 0
                THEN ContCancelRequestEffect
                ELSE UNCHANGED cont
             /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-               THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none"]
+               THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.auto_approve = FALSE]
                ELSE UNCHANGED turn
             /\ last_event' = [op |-> "persist_restored", res |-> "ok"]
     /\ UNCHANGED <<prov, conn, child, sub, session_stopped, session_stops>>
@@ -714,17 +712,20 @@ ConnBegin(target, caller) ==
 
 ConnRegisterWorker ==
     /\ EnableConnection
-    /\ IF conn.op = "pending" /\ conn.worker = 0 /\ ~session_stopped
-       THEN LET w == FreshNatId(conn.live_handles)
-            IN /\ conn' = [conn EXCEPT !.worker = w,
-                                       !.handles = @ \cup {w},
-                                       !.live_handles = @ \cup {w}]
-               /\ last_event' = [op |-> "conn_register_worker", res |-> "ok"]
+    /\ IF session_stopped
+       THEN /\ UNCHANGED conn
+            /\ last_event' = [op |-> "conn_register_worker", res |-> "session_stopped"]
        ELSE IF conn.op # "pending"
             THEN /\ UNCHANGED conn
                  /\ last_event' = [op |-> "conn_register_worker", res |-> "not_pending"]
-            ELSE /\ UNCHANGED conn
-                 /\ last_event' = [op |-> "conn_register_worker", res |-> "worker_already_registered"]
+            ELSE IF conn.worker # 0
+                 THEN /\ UNCHANGED conn
+                      /\ last_event' = [op |-> "conn_register_worker", res |-> "worker_already_registered"]
+                 ELSE LET w == FreshNatId(conn.live_handles)
+                      IN /\ conn' = [conn EXCEPT !.worker = w,
+                                                 !.handles = @ \cup {w},
+                                                 !.live_handles = @ \cup {w}]
+                         /\ last_event' = [op |-> "conn_register_worker", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ConnIsStaleTargetOrEpoch(expected) ==
@@ -737,12 +738,12 @@ ConnAuthorize(expected, ref, cred_ok) ==
     /\ ref \in ConnRefs
     /\ cred_ok \in BOOLEAN
     /\ LET stale == ConnIsStaleTargetOrEpoch(expected)
+           valid_ref == (ref > 0 /\ ref < conn.next_ref)
            outcome ==
                IF EnforceConnStaleTargetFirst THEN
                    IF stale THEN "stale_target"
-                   ELSE IF conn.op = "none" THEN
-                       IF ref > 0 /\ ref < conn.next_ref THEN "superseded" ELSE "cancelled"
-                   ELSE IF ref # conn.op_ref THEN "superseded"
+                   ELSE IF ~valid_ref THEN "invalid_ref"
+                   ELSE IF conn.op = "none" \/ ref # conn.op_ref THEN "superseded"
                    ELSE IF conn.op = "committed" THEN "already_committed"
                    ELSE IF conn.op = "cancelled" THEN "cancelled"
                    ELSE IF conn.op = "failed" THEN "credential_store_failed"
@@ -752,16 +753,15 @@ ConnAuthorize(expected, ref, cred_ok) ==
                    \* Historical implementation bug: returns already_committed before stale-target check
                    IF conn.op = "committed" /\ ref = conn.op_ref THEN "already_committed"
                    ELSE IF stale THEN "stale_target"
-                   ELSE IF conn.op = "none" THEN
-                       IF ref > 0 /\ ref < conn.next_ref THEN "superseded" ELSE "cancelled"
-                   ELSE IF ref # conn.op_ref THEN "superseded"
+                   ELSE IF ~valid_ref THEN "invalid_ref"
+                   ELSE IF conn.op = "none" \/ ref # conn.op_ref THEN "superseded"
                    ELSE IF conn.op \in {"cancelled", "failed"} THEN "cancelled"
                    ELSE IF ~cred_ok THEN "credential_store_failed"
                    ELSE "ok"
        IN last_event' = [op |-> "conn_authorize",
                          stale |-> stale,
                          match |-> (conn.op # "none" /\ ref = conn.op_ref),
-                         prior |-> (ref > 0 /\ ref < conn.next_ref),
+                         valid_ref |-> valid_ref,
                          cred |-> cred_ok,
                          res |-> outcome]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
@@ -947,7 +947,7 @@ ContAssessDispatch(outcome) ==
                                     !.cleanup_bag = @ \cup HeldContinuationHandles,
                                     !.dispatch_handle = 0]
             /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-               THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none"]
+               THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.auto_approve = FALSE]
                ELSE UNCHANGED turn
             /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -956,7 +956,7 @@ ContFinishRefused ==
     /\ EnableContinuation
     /\ cont.active_req # 0
     /\ cont.dispatch = "refused"
-    /\ cont.checkpoint = 0 \/ cont.tool_status = "completed"
+    /\ cont.checkpoint = 0 \/ (cont.tool_status = "completed" /\ cont.transcript_id < MaxTranscriptId)
     /\ cont' = [cont EXCEPT !.active_req = 0,
                             !.checkpoint = 0,
                             !.tool_status = "none",
@@ -964,9 +964,11 @@ ContFinishRefused ==
                             !.tool_completed_by = "none",
                             !.dispatch = "none",
                             !.cleanup_bag = @ \cup HeldContinuationHandles,
-                            !.dispatch_handle = 0]
+                            !.dispatch_handle = 0,
+                            !.transcript_id = IF cont.checkpoint # 0 THEN @ + 1 ELSE @,
+                            !.has_boundaries = IF cont.checkpoint # 0 THEN TRUE ELSE @]
     /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-       THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none"]
+       THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.auto_approve = FALSE]
        ELSE UNCHANGED turn
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -980,7 +982,7 @@ ContDispatchWorkerDown(h) ==
                                     !.dispatch_handle = 0,
                                     !.live_handles = @ \ {h}]
             /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-               THEN turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none"]
+               THEN turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.auto_approve = FALSE]
                ELSE UNCHANGED turn
             /\ last_event' = NoEvent
        ELSE IF h \in cont.cleanup_bag
@@ -1135,24 +1137,20 @@ ContCompleteExternal(tid) ==
     /\ tid \in ContTidProbes
     /\ tid <= MaxTranscriptId
     /\ IF cont.checkpoint # 0
-       THEN /\ UNCHANGED <<cont, turn>>
+       THEN /\ UNCHANGED cont
             /\ last_event' = [op |-> "cont_complete_external", res |-> "rejected_checkpoint"]
-       ELSE IF tid <= cont.transcript_id
-            THEN /\ UNCHANGED <<cont, turn>>
-                 /\ last_event' = [op |-> "cont_complete_external", res |-> "rejected_non_monotonic"]
-            ELSE /\ cont.ops < MaxContOps
-                 /\ cont' = [cont EXCEPT !.active_req = 0,
-                                         !.transcript_id = tid,
-                                         !.has_boundaries = TRUE,
-                                         !.dispatch = "none",
-                                         !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                         !.dispatch_handle = 0,
-                                         !.ops = @ + 1]
-                 /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-                    THEN turn' = [turn EXCEPT !.phase = "idle", !.active_tools = 0, !.interaction = "none"]
-                    ELSE UNCHANGED turn
-                 /\ last_event' = [op |-> "cont_complete_external", tid |-> tid, res |-> "ok"]
-    /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
+       ELSE IF cont.active_req # 0 \/ cont.dispatch # "none" \/ (EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"})
+            THEN /\ UNCHANGED cont
+                 /\ last_event' = [op |-> "cont_complete_external", res |-> "rejected_active"]
+            ELSE IF tid <= cont.transcript_id
+                 THEN /\ UNCHANGED cont
+                      /\ last_event' = [op |-> "cont_complete_external", res |-> "rejected_non_monotonic"]
+                 ELSE /\ cont.ops < MaxContOps
+                      /\ cont' = [cont EXCEPT !.transcript_id = tid,
+                                              !.has_boundaries = TRUE,
+                                              !.ops = @ + 1]
+                      /\ last_event' = [op |-> "cont_complete_external", tid |-> tid, res |-> "ok"]
+    /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ContBranchOp ==
     /\ EnableContinuation
@@ -1335,7 +1333,7 @@ JobRestore ==
     /\ ~session_stopped
     /\ job_running # {}
     /\ jobs.ops < MaxJobOps
-    /\ JobRestoreEffect(FALSE)
+    /\ JobRestoreEffect(FALSE, TRUE)
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, child, sub, turn, session_stopped, session_stops>>
 
@@ -1671,13 +1669,15 @@ SubReserveEditor(c) ==
                        /\ last_event' = [op |-> "sub_reserve_editor", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
-SubTakeEditorReservation(c) ==
+SubTakeEditorReservation(c, sq) ==
     /\ EnableSubscriberLifecycle
     /\ ~session_stopped
     /\ c \in Clients
+    /\ sq \in BOOLEAN
     /\ IF sub.role[c] = "editor_reserved"
        THEN LET cancel_reclaim == IF sub.reclaim_timer # 0 THEN {sub.reclaim_timer} ELSE {}
             IN /\ sub' = [sub EXCEPT !.role[c] = IF SubDrivers = {} THEN "driver" ELSE "observer",
+                                    !.support_questions[c] = sq,
                                     !.reclaim_timer = 0,
                                     !.cleanup_bag = @ \cup cancel_reclaim]
                /\ last_event' = [op |-> "sub_take_reservation", res |-> "ok"]
@@ -1726,6 +1726,11 @@ SubClaimDriver(c) ==
                       /\ last_event' = [op |-> "sub_claim_driver", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
+CancelOrphanInteractionEffect(nextSub) ==
+    IF EnableTurnExecution /\ turn.interaction = "pending" /\ ~HasQuestionOwnerState(nextSub)
+    THEN turn' = [turn EXCEPT !.interaction = "none"]
+    ELSE UNCHANGED turn
+
 SubSetQuestionAccess(c, sq) ==
     /\ EnableSubscriberLifecycle
     /\ ~session_stopped
@@ -1733,17 +1738,21 @@ SubSetQuestionAccess(c, sq) ==
     /\ sq \in BOOLEAN
     /\ sub.support_questions[c] # sq
     /\ sub.ops < MaxSubOps
-    /\ sub' = [sub EXCEPT !.support_questions[c] = sq, !.ops = @ + 1]
+    /\ LET nextSub == [sub EXCEPT !.support_questions[c] = sq, !.ops = @ + 1]
+       IN /\ sub' = nextSub
+          /\ CancelOrphanInteractionEffect(nextSub)
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, session_stopped, session_stops>>
 
 SubDetach(c) ==
     /\ EnableSubscriberLifecycle
     /\ c \in (SubAttachments \cup SubReservations)
-    /\ sub' = [sub EXCEPT !.role[c] = "none",
-                          !.support_questions[c] = FALSE,
-                          !.cleanup_bag = @ \cup {sub.monitors[c]},
-                          !.monitors[c] = 0]
+    /\ LET nextSub == [sub EXCEPT !.role[c] = "none",
+                                  !.support_questions[c] = FALSE,
+                                  !.cleanup_bag = @ \cup {sub.monitors[c]},
+                                  !.monitors[c] = 0]
+       IN /\ sub' = nextSub
+          /\ CancelOrphanInteractionEffect(nextSub)
     /\ IF EnableConnection /\ conn.op = "pending" /\ conn.owner = c
        THEN conn' = [conn EXCEPT !.op = "cancelled",
                                   !.cleanup_bag = @ \cup conn.handles,
@@ -1753,15 +1762,17 @@ SubDetach(c) ==
                                   !.handles = {}]
        ELSE UNCHANGED conn
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, turn, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, session_stopped, session_stops>>
 
 SubMonitorDown(c) ==
     /\ EnableSubscriberLifecycle
     /\ c \in (SubAttachments \cup SubReservations)
-    /\ sub' = [sub EXCEPT !.role[c] = "none",
-                          !.support_questions[c] = FALSE,
-                          !.live_resources = @ \ {sub.monitors[c]},
-                          !.monitors[c] = 0]
+    /\ LET nextSub == [sub EXCEPT !.role[c] = "none",
+                                  !.support_questions[c] = FALSE,
+                                  !.live_resources = @ \ {sub.monitors[c]},
+                                  !.monitors[c] = 0]
+       IN /\ sub' = nextSub
+          /\ CancelOrphanInteractionEffect(nextSub)
     /\ IF EnableConnection /\ conn.op = "pending" /\ conn.owner = c
        THEN conn' = [conn EXCEPT !.op = "cancelled",
                                   !.cleanup_bag = @ \cup conn.handles,
@@ -1771,7 +1782,7 @@ SubMonitorDown(c) ==
                                   !.handles = {}]
        ELSE UNCHANGED conn
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, turn, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, session_stopped, session_stops>>
 
 SubScheduleReclaim ==
     /\ EnableSubscriberLifecycle
@@ -1815,12 +1826,14 @@ SubStop ==
     /\ ~session_stopped
     /\ sub.ops < MaxSubOps
     /\ (SubAttachments # {} \/ SubReservations # {} \/ sub.reclaim_timer # 0)
-    /\ sub' = [sub EXCEPT !.role = [c \in Clients |-> "none"],
-                          !.support_questions = [c \in Clients |-> FALSE],
-                          !.monitors = [c \in Clients |-> 0],
-                          !.reclaim_timer = 0,
-                          !.cleanup_bag = @ \cup HeldSubResources,
-                          !.ops = @ + 1]
+    /\ LET nextSub == [sub EXCEPT !.role = [c \in Clients |-> "none"],
+                                  !.support_questions = [c \in Clients |-> FALSE],
+                                  !.monitors = [c \in Clients |-> 0],
+                                  !.reclaim_timer = 0,
+                                  !.cleanup_bag = @ \cup HeldSubResources,
+                                  !.ops = @ + 1]
+       IN /\ sub' = nextSub
+          /\ CancelOrphanInteractionEffect(nextSub)
     /\ IF EnableConnection /\ conn.op = "pending"
        THEN conn' = [conn EXCEPT !.op = "cancelled",
                                   !.cleanup_bag = @ \cup conn.handles,
@@ -1830,7 +1843,7 @@ SubStop ==
                                   !.handles = {}]
        ELSE UNCHANGED conn
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, turn, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, session_stopped, session_stops>>
 
 SubDrainCleanup ==
     /\ EnableSubscriberLifecycle
@@ -1843,7 +1856,7 @@ SubDrainCleanup ==
 SubscriberActions ==
     EnableSubscriberLifecycle /\
         ( \/ \E c \in Clients : SubReserveEditor(c)
-          \/ \E c \in Clients : SubTakeEditorReservation(c)
+          \/ \E c \in Clients, sq \in BOOLEAN : SubTakeEditorReservation(c, sq)
           \/ \E c \in Clients, sq \in BOOLEAN : SubAttach(c, sq)
           \/ \E c \in Clients : SubClaimDriver(c)
           \/ \E c \in SubAttachments, sq \in BOOLEAN : SubSetQuestionAccess(c, sq)
@@ -1898,7 +1911,8 @@ TurnDispatchResolve(outcome) ==
     /\ ~EnableContinuation
     /\ turn.phase = "admitting"
     /\ outcome \in {"admitted", "refused"}
-    /\ turn' = [turn EXCEPT !.phase = IF outcome = "admitted" THEN "starting" ELSE "stopped"]
+    /\ turn' = [turn EXCEPT !.phase = IF outcome = "admitted" THEN "starting" ELSE "stopped",
+                            !.auto_approve = IF outcome = "refused" THEN FALSE ELSE @]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
@@ -1919,7 +1933,7 @@ TurnSetAutoApprove(b) ==
        ELSE IF turn.interaction = "pending"
             THEN /\ UNCHANGED <<turn, sub>>
                  /\ last_event' = [op |-> "turn_auto_approve", res |-> "rejected_pending_interaction"]
-            ELSE IF turn.phase \notin {"idle", "thinking", "tool_execution"}
+            ELSE IF turn.phase \notin {"starting", "thinking", "tool_execution"}
                  THEN /\ UNCHANGED <<turn, sub>>
                       /\ last_event' = [op |-> "turn_auto_approve", res |-> "rejected_phase"]
                  ELSE /\ turn.auto_approve # b
@@ -1962,7 +1976,7 @@ TurnToolStarted ==
        ELSE IF turn.phase \notin {"thinking", "tool_execution", "completing"}
             THEN /\ UNCHANGED <<turn, cont>>
                  /\ last_event' = [op |-> "turn_tool_started", res |-> "rejected_phase"]
-            ELSE IF EnableContinuation /\ (cont.active_req = 0 \/ (cont.checkpoint = 0 /\ cont.dispatch # "admitted") \/ (cont.checkpoint # 0 /\ cont.tool_status \in {"pending", "admitted"}))
+            ELSE IF EnableContinuation /\ (cont.active_req = 0 \/ cont.dispatch # "admitted" \/ (cont.checkpoint # 0 /\ cont.tool_status \in {"pending", "admitted"}))
                  THEN /\ UNCHANGED <<turn, cont>>
                       /\ last_event' = [op |-> "turn_tool_started", res |-> "rejected_continuation"]
                  ELSE /\ turn.active_tools < MaxTurnTools
@@ -2005,15 +2019,18 @@ TurnBeginCompletion ==
                  ELSE IF EnableContinuation /\ cont.checkpoint # 0 /\ cont.tool_status \in {"pending", "admitted"}
                       THEN /\ UNCHANGED turn
                            /\ last_event' = [op |-> "turn_begin_completion", res |-> "rejected_active_checkpoint"]
-                      ELSE /\ turn' = [turn EXCEPT !.phase = "completing"]
-                           /\ last_event' = [op |-> "turn_begin_completion", res |-> "ok"]
+                      ELSE IF EnableContinuation /\ cont.dispatch \in {"assessing", "refused"}
+                           THEN /\ UNCHANGED turn
+                                /\ last_event' = [op |-> "turn_begin_completion", res |-> "rejected_continuation"]
+                           ELSE /\ turn' = [turn EXCEPT !.phase = "completing"]
+                                /\ last_event' = [op |-> "turn_begin_completion", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
 TurnFinishCompletion ==
     /\ EnableTurnExecution
     /\ turn.phase = "completing"
-    /\ (~EnableContinuation \/ (cont.active_req # 0 /\ cont.transcript_id < MaxTranscriptId /\ (cont.checkpoint = 0 \/ cont.tool_status = "completed")))
-    /\ turn' = [turn EXCEPT !.phase = "idle"]
+    /\ (~EnableContinuation \/ (cont.active_req # 0 /\ cont.dispatch \in {"none", "admitted"} /\ cont.transcript_id < MaxTranscriptId /\ (cont.checkpoint = 0 \/ cont.tool_status = "completed")))
+    /\ turn' = [turn EXCEPT !.phase = "idle", !.auto_approve = FALSE]
     /\ IF EnableContinuation
        THEN cont' = [cont EXCEPT !.active_req = 0,
                                 !.checkpoint = 0,
@@ -2034,7 +2051,7 @@ TurnStop ==
     /\ ~session_stopped
     /\ turn.phase \in {"admitting", "starting", "thinking", "tool_execution", "completing"}
     /\ turn.ops < MaxTurnOps
-    /\ turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.ops = @ + 1]
+    /\ turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.auto_approve = FALSE, !.ops = @ + 1]
     /\ IF EnableContinuation /\ cont.active_req # 0
        THEN ContCancelRequestEffect
        ELSE UNCHANGED cont
@@ -2046,7 +2063,7 @@ TurnFail ==
     /\ ~session_stopped
     /\ turn.phase \in {"admitting", "starting", "thinking", "tool_execution", "completing"}
     /\ turn.ops < MaxTurnOps
-    /\ turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.ops = @ + 1]
+    /\ turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.auto_approve = FALSE, !.ops = @ + 1]
     /\ IF EnableContinuation /\ cont.active_req # 0
        THEN ContCancelRequestEffect
        ELSE UNCHANGED cont
@@ -2124,7 +2141,7 @@ SessionStop ==
        \/ (EnableJobLedger /\ (job_running # {} \/ JobHasPendingNotice # {}))
        \/ (EnableChildLedger /\ \E c \in ChildSlots : child.status[c] \in {"queued", "running"} \/ child.pending_notices[c] > 0 \/ child.waiters[c] > 0)
        \/ (EnableSubscriberLifecycle /\ (SubAttachments # {} \/ SubReservations # {} \/ sub.reclaim_timer # 0))
-       \/ (EnableTurnExecution /\ (turn.phase \notin {"idle", "stopped", "failure"} \/ turn.active_tools > 0 \/ turn.interaction # "none" \/ turn.queued > 0))
+       \/ (EnableTurnExecution /\ (turn.phase \notin {"idle", "stopped", "failure"} \/ turn.active_tools > 0 \/ turn.interaction # "none" \/ turn.queued > 0 \/ turn.auto_approve))
     /\ IF EnableProvider THEN ProviderStopEffect ELSE UNCHANGED prov
     /\ IF EnablePersistence THEN PersistCancelEffect ELSE UNCHANGED pers
     /\ IF EnableConnection THEN ConnInvalidateEffect ELSE UNCHANGED conn
@@ -2172,6 +2189,7 @@ SessionStop ==
        THEN turn' = [turn EXCEPT !.phase = IF @ \in {"idle", "stopped", "failure"} THEN @ ELSE "stopped",
                                  !.active_tools = 0,
                                  !.interaction = "none",
+                                 !.auto_approve = FALSE,
                                  !.queued = 0]
        ELSE UNCHANGED turn
     /\ session_stopped' = TRUE
@@ -2243,6 +2261,7 @@ TurnExecutionQuiescent ==
         /\ turn.active_tools = 0
         /\ turn.interaction = "none"
         /\ turn.queued = 0
+        /\ ~turn.auto_approve
 
 AllQuiescent ==
     /\ ProviderQuiescent
@@ -2410,7 +2429,7 @@ TurnBeginCompletionValid ==
     /\ turn.phase \in {"thinking", "tool_execution"}
     /\ turn.active_tools = 0
     /\ turn.interaction = "none"
-    /\ (~EnableContinuation \/ cont.checkpoint = 0 \/ cont.tool_status = "completed")
+    /\ (~EnableContinuation \/ (cont.dispatch \in {"none", "admitted"} /\ (cont.checkpoint = 0 \/ cont.tool_status = "completed")))
     /\ TurnBeginCompletion
 
 TurnSendQueuedNowValid ==
@@ -2575,7 +2594,7 @@ TypeOK ==
                            "rejected_active_checkpoint", "blocked_active_phase", "empty",
                            "session_stopped", "effect_reconciliation_required", "rejected_busy",
                            "auto_approved", "no_question_owner", "pending", "blocked_continuation",
-                           "already_installed"}
+                           "already_installed", "invalid_ref"}
 
 \* --- 1. Provider Lifecycle & Resource Conservation ---
 
@@ -2618,7 +2637,7 @@ DisabledPersistenceInert ==
     EnablePersistence => (~pers.enabled => (pers.timer = 0 /\ ~pers.dirty /\ ~pers.dirty_during_save /\ ~pers.saving))
 
 SavingImpliesEnabledDirty ==
-    EnablePersistence => (pers.saving => (pers.enabled /\ pers.dirty))
+    EnablePersistence => (pers.saving => (pers.enabled /\ pers.dirty /\ pers.timer = 0))
 
 NoLeakedPersistenceTimer ==
     EnablePersistence =>
@@ -2665,10 +2684,12 @@ ConnOwnerIsDriver ==
 RegisterWorkerRequiresPending ==
     [][ EnableConnection =>
           /\ ((conn.worker = 0 /\ conn'.worker # 0)
-              => (conn.op = "pending" /\ conn'.op = "pending" /\ conn'.op_ref = conn.op_ref /\ last_event'.op = "conn_register_worker" /\ last_event'.res = "ok"))
-          /\ ((last_event'.op = "conn_register_worker" /\ conn.op # "pending")
+              => (~session_stopped /\ conn.op = "pending" /\ conn'.op = "pending" /\ conn'.op_ref = conn.op_ref /\ last_event'.op = "conn_register_worker" /\ last_event'.res = "ok"))
+          /\ ((last_event'.op = "conn_register_worker" /\ session_stopped)
+              => (last_event'.res = "session_stopped" /\ conn' = conn))
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ conn.op # "pending")
               => (last_event'.res = "not_pending" /\ conn' = conn))
-          /\ ((last_event'.op = "conn_register_worker" /\ conn.op = "pending" /\ conn.worker # 0 /\ ~session_stopped)
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ conn.op = "pending" /\ conn.worker # 0)
               => (last_event'.res = "worker_already_registered" /\ conn' = conn)) ]_vars
 
 ConnectionOpRefFenced ==
@@ -2676,14 +2697,15 @@ ConnectionOpRefFenced ==
           /\ (last_event'.op = "conn_authorize" =>
                 LET stale == last_event'.stale
                     m == last_event'.match
-                    p == last_event'.prior
+                    vr == last_event'.valid_ref
                 IN /\ conn' = conn
-                   /\ (last_event'.res = "ok") <=> (~stale /\ conn.op = "pending" /\ m /\ last_event'.cred)
+                   /\ (last_event'.res = "ok") <=> (~stale /\ vr /\ conn.op = "pending" /\ m /\ last_event'.cred)
                    /\ (last_event'.res = "stale_target") <=> stale
-                   /\ (last_event'.res = "superseded") <=> (~stale /\ ((conn.op = "none" /\ p) \/ (conn.op # "none" /\ ~m)))
-                   /\ (last_event'.res = "already_committed") <=> (~stale /\ conn.op = "committed" /\ m)
-                   /\ (last_event'.res = "cancelled") <=> (~stale /\ ((conn.op = "none" /\ ~p) \/ (conn.op = "cancelled" /\ m)))
-                   /\ (last_event'.res = "credential_store_failed") <=> (~stale /\ m /\ (conn.op = "failed" \/ (conn.op = "pending" /\ ~last_event'.cred))))
+                   /\ (last_event'.res = "invalid_ref") <=> (~stale /\ ~vr)
+                   /\ (last_event'.res = "superseded") <=> (~stale /\ vr /\ (conn.op = "none" \/ ~m))
+                   /\ (last_event'.res = "already_committed") <=> (~stale /\ vr /\ conn.op = "committed" /\ m)
+                   /\ (last_event'.res = "cancelled") <=> (~stale /\ vr /\ conn.op = "cancelled" /\ m)
+                   /\ (last_event'.res = "credential_store_failed") <=> (~stale /\ vr /\ m /\ (conn.op = "failed" \/ (conn.op = "pending" /\ ~last_event'.cred))))
           /\ ((last_event'.op \in {"conn_cancel", "conn_commit", "conn_fail"} /\ last_event'.res # "ok")
               => conn' = conn)
           /\ ((last_event'.op \in {"conn_cancel", "conn_commit", "conn_fail"} /\ ~last_event'.match)
@@ -2748,13 +2770,17 @@ MonotonicTranscriptId ==
     [][ EnableContinuation =>
           /\ cont'.transcript_id >= cont.transcript_id
           /\ ((last_event'.op = "cont_complete_external" /\ cont.checkpoint # 0)
-              => (last_event'.res = "rejected_checkpoint" /\ cont' = cont))
+              => (last_event'.res = "rejected_checkpoint" /\ cont' = cont /\ turn' = turn))
+          /\ ((last_event'.op = "cont_complete_external" /\ cont.checkpoint = 0
+               /\ (cont.active_req # 0 \/ cont.dispatch # "none" \/ (EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"})))
+              => (last_event'.res = "rejected_active" /\ cont' = cont /\ turn' = turn))
           /\ ((last_event'.op = "cont_complete_external" /\ last_event'.res # "ok")
-              => cont' = cont)
+              => (cont' = cont /\ turn' = turn))
           /\ ((last_event'.op = "cont_complete_external" /\ last_event'.res = "ok")
-              => (cont.checkpoint = 0 /\ last_event'.tid > cont.transcript_id
-                  /\ last_event'.tid <= MaxTranscriptId /\ cont'.transcript_id = last_event'.tid
-                  /\ cont'.active_req = 0 /\ cont'.checkpoint = 0)) ]_vars
+              => (cont.active_req = 0 /\ cont.checkpoint = 0 /\ cont.dispatch = "none"
+                  /\ (~EnableTurnExecution \/ turn.phase \in {"idle", "stopped", "failure"})
+                  /\ last_event'.tid > cont.transcript_id /\ last_event'.tid <= MaxTranscriptId
+                  /\ cont'.transcript_id = last_event'.tid /\ cont'.active_req = 0 /\ cont'.checkpoint = 0 /\ turn' = turn)) ]_vars
 
 \* --- 5a. JobLedger ---
 
@@ -2811,10 +2837,12 @@ JobDecodeRejectedInert ==
 PendingNoticesPreservedOnEviction ==
     [][ EnableJobLedger =>
           \A j \in JobSlots :
-              (jobs.status[j] \in {"settled", "interrupted"} /\ jobs.notice[j] = "pending")
-              => /\ jobs'.status[j] = jobs.status[j]
-                 /\ jobs'.seq[j] = jobs.seq[j]
-                 /\ (jobs'.notice[j] = "pending" \/ (jobs'.notice[j] = "delivered" /\ last_event'.op = "job_deliver_notice")) ]_vars
+              /\ ((jobs.status[j] \in {"settled", "interrupted"} /\ jobs.notice[j] = "pending")
+                  => /\ jobs'.status[j] = jobs.status[j]
+                     /\ jobs'.seq[j] = jobs.seq[j]
+                     /\ (jobs'.notice[j] = "pending" \/ (jobs'.notice[j] = "delivered" /\ last_event'.op = "job_deliver_notice")))
+              /\ ((jobs.status[j] = "running" /\ (jobs.services[j] # "none" \/ jobs.mode[j] = "background") /\ jobs'.status[j] \in {"settled", "interrupted"})
+                  => jobs'.notice[j] = "pending") ]_vars
 
 JobNoticeFIFOOrder ==
     [][ EnableJobLedger =>
@@ -2920,7 +2948,13 @@ DoubleReservationRejected ==
 TurnCompletionSafety ==
     EnableTurnExecution =>
         /\ (turn.phase = "completing" => (turn.active_tools = 0 /\ turn.interaction = "none"))
-        /\ (turn.phase = "tool_execution" => (turn.active_tools > 0 \/ ~EnableContinuation \/ cont.checkpoint # 0))
+        /\ (turn.phase = "tool_execution" => turn.active_tools > 0)
+        /\ (turn.phase \in {"idle", "stopped", "failure"} => ~turn.auto_approve)
+        /\ (~EnableSubscriberLifecycle \/ (turn.interaction = "pending" => HasQuestionOwner))
+
+TurnQuestionOwnerValid ==
+    (EnableTurnExecution /\ EnableSubscriberLifecycle) =>
+        (turn.interaction = "pending" => HasQuestionOwner)
 
 TurnContinuationCoupled ==
     (EnableTurnExecution /\ EnableContinuation) =>
@@ -2934,6 +2968,10 @@ TurnGuardsEnforced ==
     [][ EnableTurnExecution =>
           /\ ((turn.auto_approve /\ turn.interaction = "none") => (turn'.interaction = "none"))
           /\ ((turn.interaction = "pending") => (turn'.active_tools <= turn.active_tools /\ (last_event'.op = "turn_tool_started" => last_event'.res = "blocked_interaction_pending")))
+          /\ ((last_event'.op = "turn_request_interaction" /\ EnableSubscriberLifecycle /\ ~HasQuestionOwner /\ ~turn.auto_approve)
+              => (last_event'.res = "no_question_owner" /\ turn' = turn))
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.res = "pending")
+              => (~turn.auto_approve /\ (~EnableSubscriberLifecycle \/ HasQuestionOwner)))
           /\ ((last_event'.op = "turn_begin_completion" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_auto_approve" /\ last_event'.res # "ok") => turn' = turn)
