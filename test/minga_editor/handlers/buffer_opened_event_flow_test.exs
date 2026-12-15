@@ -147,7 +147,8 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
   end
 
   defp write_file!(tmp_dir, name) do
-    path = Path.join(tmp_dir, name) |> Path.expand()
+    unique_name = "#{System.unique_integer([:positive])}-#{name}"
+    path = Path.join(tmp_dir, unique_name) |> Path.expand()
     File.write!(path, "hello")
     path
   end
