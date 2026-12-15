@@ -4459,11 +4459,15 @@ defmodule Minga.Buffer.Process do
   defp acknowledge_disk_change_state(state) do
     case Persistence.file_info(state, state.file_path) do
       {:ok, %{mtime: mtime, size: size}} ->
-        updated = BufState.acknowledge_disk_metadata(state, {mtime, size})
-
-        if Persistence.changed_since_saved?(updated, mtime, size),
-          do: updated |> BufState.block_save_conflict() |> cancel_auto_save_timer(),
-          else: rearm_auto_save_if_dirty(updated)
+        if is_binary(BufState.file_hash(state)) and
+             not Persistence.changed_since_saved?(state, mtime, size) do
+          state
+          |> BufState.acknowledge_disk_metadata({mtime, size})
+          |> rearm_auto_save_if_dirty()
+        else
+          # Preserve baseline metadata/hash when absent or diverging so :bulk watchers and :w still see the conflict.
+          state |> BufState.block_save_conflict() |> cancel_auto_save_timer()
+        end
 
       {:error, :enoent} ->
         if is_nil(BufState.mtime(state)),
@@ -9472,6 +9476,7 @@ defmodule Minga.Buffer.Process do
     state
     |> BufState.mark_saved(metadata, content)
     |> revoke_swap_writes()
+    # Leave failed staged-save promotion uncommitted so close preserves any held pre-save dirty swap.
     |> publish_saved_checkpoint(state.swap.saved, false)
     |> finish_saved(content)
   end
@@ -9698,13 +9703,13 @@ defmodule Minga.Buffer.Process do
   defp raise_auto_save_conflict(state, path, reason) do
     detail =
       case reason do
-        :deleted -> "file was deleted on disk"
-        :file_changed -> "file changed on disk"
+        :deleted -> "file was deleted on disk; force save (:w!) or keep"
+        :file_changed -> "file changed on disk; force save (:w!) or reload (:e!)"
       end
 
     log_to_messages(
       state,
-      "Auto-save paused for #{display_path(path)}: #{detail}; force save (:w!), reload (:e!), or keep.",
+      "Auto-save paused for #{display_path(path)}: #{detail}.",
       :warning
     )
 

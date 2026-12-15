@@ -9,6 +9,7 @@ defmodule Minga.Buffer.AutoSaveTest do
 
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Buffer.State, as: BufState
   alias Minga.Events
   alias Minga.Events.LogMessageEvent
   alias Minga.Test.Call
@@ -159,7 +160,7 @@ defmodule Minga.Buffer.AutoSaveTest do
                       }}
 
       assert_log_contains(
-        "Auto-save paused for #{Path.relative_to_cwd(path)}: file changed on disk"
+        "Auto-save paused for #{Path.relative_to_cwd(path)}: file changed on disk; force save (:w!) or reload (:e!)."
       )
 
       assert BufferProcess.save_conflict_blocked?(pid)
@@ -195,7 +196,7 @@ defmodule Minga.Buffer.AutoSaveTest do
                       }}
 
       assert_log_contains(
-        "Auto-save paused for #{Path.relative_to_cwd(path)}: file changed on disk"
+        "Auto-save paused for #{Path.relative_to_cwd(path)}: file changed on disk; force save (:w!) or reload (:e!)."
       )
 
       assert BufferProcess.save_conflict_blocked?(pid)
@@ -233,7 +234,7 @@ defmodule Minga.Buffer.AutoSaveTest do
                       }}
 
       assert_log_contains(
-        "Auto-save paused for #{Path.relative_to_cwd(path)}: file was deleted on disk"
+        "Auto-save paused for #{Path.relative_to_cwd(path)}: file was deleted on disk; force save (:w!) or keep."
       )
 
       assert BufferProcess.save_conflict_blocked?(pid)
@@ -435,6 +436,9 @@ defmodule Minga.Buffer.AutoSaveTest do
     File.write!(path, "original")
     pid = start_buffer(file_path: path)
     assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+    saved_state = Call.state(pid)
+    saved_mtime = BufState.mtime(saved_state)
+    saved_size = BufState.file_size(saved_state)
 
     Events.subscribe(:buffer_save_conflict)
 
@@ -448,11 +452,15 @@ defmodule Minga.Buffer.AutoSaveTest do
 
       assert :ok = BufferProcess.acknowledge_disk_change(pid)
       assert BufferProcess.save_conflict_blocked?(pid)
-      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+      ack_state = Call.state(pid)
+      assert ack_state.auto_save_timer == nil
+      assert BufState.mtime(ack_state) == saved_mtime
+      assert BufState.file_size(ack_state) == saved_size
+      assert :conflict = BufferProcess.reconcile_disk_change(pid, path, :bulk)
 
       # Edits while keeping local state do not re-arm auto-save or reopen the prompt in a loop.
       assert :ok = BufferProcess.insert_text(pid, "more ")
-      assert :sys.get_state(pid, :infinity).auto_save_timer == nil
+      assert Call.state(pid).auto_save_timer == nil
 
       refute_receive {:minga_event, :buffer_save_conflict, %Events.BufferSaveConflictEvent{}},
                      @no_event_timeout
@@ -463,6 +471,50 @@ defmodule Minga.Buffer.AutoSaveTest do
       refute BufferProcess.save_conflict_blocked?(pid)
       assert File.read!(path) == "local more original"
     after
+      Events.unsubscribe(:buffer_save_conflict)
+    end
+  end
+
+  test "uncreated file + external creation + acknowledge_disk_change keeps baseline nil and blocks auto-save and :w",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "uncreated-keep.txt")
+    pid = start_buffer(file_path: path)
+    assert {:ok, 0} = BufferProcess.set_option(pid, :auto_save_delay_ms, 0)
+
+    Events.subscribe(:buffer_save_conflict)
+    Events.subscribe(:buffer_saved)
+
+    try do
+      assert :ok = BufferProcess.insert_text(pid, "buffer ")
+      File.write!(path, "external")
+      assert {:ok, @delay_ms} = BufferProcess.set_option(pid, :auto_save_delay_ms, @delay_ms)
+
+      assert_receive {:minga_event, :buffer_save_conflict,
+                      %Events.BufferSaveConflictEvent{buffer: ^pid, reason: :file_changed}}
+
+      assert :ok = BufferProcess.acknowledge_disk_change(pid)
+      assert BufferProcess.save_conflict_blocked?(pid)
+
+      ack_state = Call.state(pid)
+      assert BufState.mtime(ack_state) == nil
+      assert BufState.file_size(ack_state) == nil
+      assert BufState.file_hash(ack_state) == nil
+      assert ack_state.auto_save_timer == nil
+
+      # Neither auto-save nor plain :w can overwrite the externally created file.
+      assert :ok = BufferProcess.insert_text(pid, "more")
+      assert Call.state(pid).auto_save_timer == nil
+      refute_buffer_saved(path)
+      assert File.read!(path) == "external"
+
+      assert {:error, :file_changed} = BufferProcess.save(pid)
+      assert File.read!(path) == "external"
+
+      assert :ok = BufferProcess.force_save(pid)
+      refute BufferProcess.save_conflict_blocked?(pid)
+      assert File.read!(path) == "buffer more"
+    after
+      Events.unsubscribe(:buffer_saved)
       Events.unsubscribe(:buffer_save_conflict)
     end
   end
