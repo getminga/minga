@@ -640,6 +640,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let frameResourcePolicy = FrameResourcePolicy.default
 
     override init() {
+        // Holding a key repeats it, as a modal editor needs for `j`/`k`, instead of opening macOS's accent popup. Registering the default (rather than setting it) leaves a user's own `defaults write com.minga.editor ApplePressAndHoldEnabled -bool true` in charge. It must happen before any view takes text input.
+        UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         let environment = ProcessInfo.processInfo.environment
         let appState = AppState(applicationEnvironment: environment)
 #if DEBUG
