@@ -1684,6 +1684,144 @@ bool minga_chrome_snapshot_extension_panel_table_cell(const MingaChromeSnapshot 
 bool minga_chrome_snapshot_extension_panel_key_value(const MingaChromeSnapshot *snapshot, size_t panel, size_t block_index, size_t pair, MingaExtensionKeyValue *out);
 bool minga_chrome_snapshot_same_extension_panels(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/* --- Agent conversation (gui_agent_chat 0x78) --- */
+
+/**
+ * The agent conversation one published frame left: a clone of the committed conversation, sharing the chat,
+ * the transcript messages and the peek token with it, so later frames never change it. Take it with
+ * `minga_core_chrome_snapshot` at the same settlement so both describe one frame. Every `MingaBytes` and
+ * pointer borrows from it until `minga_conversation_snapshot_free`, even after the session is freed.
+ */
+typedef struct MingaConversationSnapshot MingaConversationSnapshot;
+
+/** The committed chat. `visible` false is a hidden chat with every other field at its default. `status` is the agent status byte, `prompt_vim_mode` the mode byte, `pane_label` 0 when no label was sent, 1 unfocused, 2 focused. Every string is UTF-8. */
+typedef struct MingaAgentChat {
+    bool visible;
+    uint8_t status;
+    MingaBytes model;
+    MingaBytes thinking_level;
+    MingaBytes prompt;
+    uint8_t prompt_line_count;
+    uint16_t prompt_cursor_line;
+    uint16_t prompt_cursor_col;
+    uint8_t prompt_vim_mode;
+    uint8_t prompt_visible_rows;
+    bool input_focused;
+    uint8_t draft_attachment_count;
+    uint64_t draft_attachment_offer;
+    uint64_t prompt_presentation;
+    size_t composer_hint_count;
+    MingaBytes title;
+    MingaBytes pending_model_change;
+    size_t thinking_option_count;
+    uint8_t pane_label;
+    MingaBytes model_pill;
+} MingaAgentChat;
+
+/** The prompt's completion popup; `kind` is 0 an `@` mention, 1 a slash command. */
+typedef struct MingaAgentChatCompletion {
+    uint8_t kind;
+    uint8_t selected;
+    uint16_t anchor_line;
+    uint16_t anchor_col;
+    size_t candidate_count;
+    MingaBytes note;
+} MingaAgentChatCompletion;
+
+/** One completion row; `matches` borrows `match_count` grapheme indices of `name`. */
+typedef struct MingaAgentChatCompletionCandidate {
+    MingaBytes name;
+    MingaBytes detail;
+    MingaBytes id;
+    MingaBytes tag;
+    MingaBytes group;
+    const uint16_t *matches;
+    size_t match_count;
+} MingaAgentChatCompletionCandidate;
+
+/** The pending question card; its steps and options are read by index. */
+typedef struct MingaAgentQuestion {
+    uint64_t offer;
+    bool focused;
+    uint8_t step;
+    size_t step_count;
+    MingaBytes prompt;
+    bool multi_select;
+    size_t option_count;
+    uint8_t highlight;
+    MingaBytes typed;
+    bool editing;
+    uint16_t cursor;
+    MingaBytes submit_label;
+    MingaBytes queue_note;
+} MingaAgentQuestion;
+
+typedef struct MingaAgentQuestionStep {
+    MingaBytes header;
+    bool answered;
+} MingaAgentQuestionStep;
+
+typedef struct MingaAgentQuestionOption {
+    MingaBytes label;
+    MingaBytes description;
+    bool recommended;
+    bool checked;
+} MingaAgentQuestionOption;
+
+/** The turn a Stop, Continue or queue control names; `sequence` is the queue position, 0 for Stop and Continue. */
+typedef struct MingaAgentTurnTarget {
+    MingaBytes session_id;
+    MingaBytes request_id;
+    uint64_t sequence;
+} MingaAgentTurnTarget;
+
+/** What the chat shows instead of a live conversation: `kind` 1 starting, 2 failed, 3 unavailable; `remedy` 0 none, 1 retry, 2 set up a provider. */
+typedef struct MingaAgentChatLifecycle {
+    uint8_t kind;
+    MingaBytes reason;
+    uint8_t remedy;
+    MingaBytes action_label;
+    MingaBytes key_hint;
+    MingaBytes headline;
+    MingaBytes note;
+} MingaAgentChatLifecycle;
+
+/** Two BEAM-authored strings: a composer hint (keys, action), a thinking option (level, label) or the context usage (label, detail). */
+typedef struct MingaAgentChatPair {
+    MingaBytes first;
+    MingaBytes second;
+} MingaAgentChatPair;
+
+/** The window a split conversation's header focuses (section 0x18). */
+typedef struct MingaAgentPaneTarget {
+    uint16_t window_id;
+    uint64_t generation;
+} MingaAgentPaneTarget;
+
+/** Returns the conversation the session's last published frame left as a new snapshot the caller frees with `minga_conversation_snapshot_free`. NULL when `handle` is NULL. */
+MingaConversationSnapshot *minga_core_conversation_snapshot(const MingaCoreHandle *handle);
+/** Frees a snapshot. Safe with NULL. */
+void minga_conversation_snapshot_free(MingaConversationSnapshot *snapshot);
+/** Writes the committed chat, hidden or not. False only for a NULL snapshot or `out`. */
+bool minga_conversation_snapshot_chat(const MingaConversationSnapshot *snapshot, MingaAgentChat *out);
+/** Each optional part writes and returns true when the chat holds it. */
+bool minga_conversation_snapshot_chat_completion(const MingaConversationSnapshot *snapshot, MingaAgentChatCompletion *out);
+bool minga_conversation_snapshot_chat_completion_candidate(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatCompletionCandidate *out);
+bool minga_conversation_snapshot_chat_question(const MingaConversationSnapshot *snapshot, MingaAgentQuestion *out);
+bool minga_conversation_snapshot_chat_question_step(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentQuestionStep *out);
+bool minga_conversation_snapshot_chat_question_option(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentQuestionOption *out);
+bool minga_conversation_snapshot_chat_stop_target(const MingaConversationSnapshot *snapshot, MingaAgentTurnTarget *out);
+bool minga_conversation_snapshot_chat_continue_target(const MingaConversationSnapshot *snapshot, MingaAgentTurnTarget *out);
+bool minga_conversation_snapshot_chat_queue_target(const MingaConversationSnapshot *snapshot, MingaAgentTurnTarget *out);
+bool minga_conversation_snapshot_chat_lifecycle(const MingaConversationSnapshot *snapshot, MingaAgentChatLifecycle *out);
+bool minga_conversation_snapshot_chat_composer_hint(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
+bool minga_conversation_snapshot_chat_thinking_option(const MingaConversationSnapshot *snapshot, size_t index, MingaAgentChatPair *out);
+bool minga_conversation_snapshot_chat_context_usage(const MingaConversationSnapshot *snapshot, MingaAgentChatPair *out);
+/** Whether both hold the very chat one gui_agent_chat set; a chat sent again, even unchanged, is a new one. A NULL `previous` stands for a fresh session's hidden chat. */
+bool minga_conversation_snapshot_same_chat(const MingaConversationSnapshot *snapshot, const MingaConversationSnapshot *previous);
+/** Writes the pane target of the last gui_agent_chat since the last keyframe; false when that chat was hidden or named none. Read it when the conversation's chat changed. */
+bool minga_chrome_snapshot_agent_pane_target(const MingaChromeSnapshot *snapshot, MingaAgentPaneTarget *out);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

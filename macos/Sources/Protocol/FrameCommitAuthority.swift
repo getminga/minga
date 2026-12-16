@@ -25,6 +25,8 @@ package protocol FrameCommitAuthority: AnyObject {
     func takeEffects() -> [MingaCoreEffect]
     /// The chrome the last committed frame left: focus owner, search state, gutter authorship, the keyboard overlays, the status bar and the agent-workflow surfaces (tasks drawer, agent queue, agent help, surface layout and task review) the editor popups (completion with its selection, hover with its offer, signature help and the float popup) and the sidebar surfaces (the file tree with its selection, git status, the sidebar host and the Observatory) and the list drawers (diagnostics, quickfix and output, with the rows the core kept for each) and the shell chrome (notifications, the edit timeline, the project home, settings, the menu bar and the committed theme) and the extension overlays and panels. Nil when the authority has no core.
     func chromeSnapshot() -> MingaChromeSnapshot?
+    /// The agent conversation the last committed frame left, taken beside `chromeSnapshot()` at the same settlement, from which `CommandDispatcher` applies the agent chat. Nil when the authority has no core.
+    func conversationSnapshot() -> MingaConversationSnapshot?
     /// A new BEAM connection replaced the old one.
     func replaceConnection()
 }
@@ -69,6 +71,10 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func chromeSnapshot() -> MingaChromeSnapshot? {
         session.chromeSnapshot()
+    }
+
+    package func conversationSnapshot() -> MingaConversationSnapshot? {
+        session.conversationSnapshot()
     }
 
     package func replaceConnection() {
@@ -132,6 +138,9 @@ package final class LocalPreviewFrameAuthority: FrameCommitAuthority {
 
     /// A preview has no core, so it has no focus owner, search state or authorship.
     package func chromeSnapshot() -> MingaChromeSnapshot? { nil }
+
+    /// A preview has no core, so it has no committed agent chat.
+    package func conversationSnapshot() -> MingaConversationSnapshot? { nil }
 
     package func replaceConnection() {
         committedFrame = nil

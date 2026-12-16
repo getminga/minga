@@ -6,7 +6,7 @@ import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
 /// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory the diagnostics, quickfix and output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, and extension runtime messages) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory the diagnostics, quickfix and output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, extension runtime messages, and the agent chat) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -1493,6 +1493,55 @@ final class CoreFrameHarness {
         appendString16(message.channel, to: &body)
         body.append(message.payload)
         return length32(OP_GUI_EXTENSION_RUNTIME, body)
+    }
+
+    // MARK: - Agent chat
+
+    /// `gui_agent_chat` as the BEAM encodes it: hidden, or visible with its header, model, prompt, completion, thinking level and input focus, each other section only when an argument names it, and `extraSections` (id and payload) last.
+    static func agentChat(
+        visible: Bool = true, status: AgentStatus = .idle, model: String = "", thinkingLevel: String = "",
+        prompt: String = "", promptLineCount: UInt8 = 1, promptCursorLine: UInt16 = 0, promptCursorCol: UInt16 = 0,
+        promptMode: EditorMode = .normal, promptVisibleRows: UInt8 = 1, promptFocused: Bool = false,
+        title: String? = nil, paneTarget: AgentPaneTarget? = nil, extraSections: [(UInt8, Data)] = []
+    ) -> Data {
+        guard visible else { return Data([OP_GUI_AGENT_CHAT, 0]) }
+        var sections: [(UInt8, Data)] = [(0x01, Data([1, status.rawValue]))]
+        var model16 = Data()
+        appendString16(model, to: &model16)
+        sections.append((0x02, model16))
+        var promptSection = Data()
+        appendString16(prompt, to: &promptSection)
+        promptSection.append(promptLineCount)
+        appendU16(promptCursorLine, to: &promptSection)
+        appendU16(promptCursorCol, to: &promptSection)
+        promptSection.append(promptMode.rawValue)
+        promptSection.append(promptVisibleRows)
+        sections.append((0x03, promptSection))
+        sections.append((0x07, Data([0])))
+        sections.append((0x04, Data([0])))
+        var thinking = Data()
+        appendString16(thinkingLevel, to: &thinking)
+        sections.append((0x08, thinking))
+        sections.append((0x09, Data([promptFocused ? 1 : 0])))
+        if let title {
+            var payload = Data()
+            appendString16(title, to: &payload)
+            sections.append((0x12, payload))
+        }
+        if let paneTarget {
+            var payload = Data()
+            appendU16(paneTarget.windowID, to: &payload)
+            appendU64(paneTarget.generation, to: &payload)
+            sections.append((0x18, payload))
+        }
+        sections += extraSections
+        var data = Data([OP_GUI_AGENT_CHAT, UInt8(sections.count)])
+        for (id, payload) in sections {
+            data.append(id)
+            appendU16(UInt16(payload.count), to: &data)
+            data.append(payload)
+        }
+        return data
     }
 
     static func appendU16(_ value: UInt16, to data: inout Data) {

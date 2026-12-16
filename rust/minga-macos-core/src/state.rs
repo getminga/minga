@@ -18,7 +18,7 @@ use minga_frontend_core::{Chrome, Effect, effect_of};
 
 use crate::quit::ApplicationQuit;
 use minga_model::connection::{Delivery, FailureCause};
-use minga_model::{Committed, Frame, Model};
+use minga_model::{Committed, Conversation, Frame, Model};
 use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
 use minga_wire::outbound::{Outbound, WindowRefMiss};
 
@@ -525,6 +525,11 @@ impl MingaCore {
     /// The chrome committed with [`Self::committed`], shared: the shell holds it as the immutable snapshot of the frame it publishes, while later frames replace the session's own.
     pub fn chrome_snapshot(&self) -> Arc<Chrome> {
         Arc::clone(&self.chrome)
+    }
+
+    /// The agent conversation of [`Self::committed`], cloned in constant time: the clone shares the chat, the transcript messages and the peek token with the committed model, so the shell holds it as the immutable snapshot of the frame it publishes. Take it at the same settlement as [`Self::chrome_snapshot`] so both describe one frame.
+    pub fn conversation_snapshot(&self) -> Conversation {
+        self.model.committed().conversation().clone()
     }
 
     /// Sidecar presentation state published atomically with the committed model.

@@ -84,6 +84,16 @@ func coreOwnedLength16CommandSize(data: Data, rest: Int) throws -> Int {
     return 3 + payloadLength
 }
 
+/// The size of a command the shared Rust core owns, framed as `opcode(1) + section_count(1)` and that many `id(1) + length(2) + body` sections (`gui_agent_chat`), checked against the packet without reading the sections.
+func coreOwnedSectioned16CommandSize(data: Data, rest: Int) throws -> Int {
+    var cursor = try ByteCursor(data, range: rest..<data.endIndex)
+    for _ in 0..<(try cursor.readUInt8()) {
+        try cursor.advance(by: 1)
+        try cursor.advance(by: Int(try cursor.readUInt16()))
+    }
+    return cursor.index - rest + 1
+}
+
 /// The size of a `gui_theme` command, which the shared Rust core owns: `opcode(1) + count(1)` and `count` four-byte slots, checked against the packet without reading them.
 func coreOwnedThemeCommandSize(data: Data, rest: Int) throws -> Int {
     var cursor = try ByteCursor(data, range: rest..<data.endIndex)

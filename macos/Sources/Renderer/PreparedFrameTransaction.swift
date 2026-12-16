@@ -33,9 +33,6 @@ package extension GUIFrameImpact {
         case .guiInstallOutputDrawer:
             return .shell
 
-        case .guiAgentChat:
-            return [.shell, .editor]
-
         case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
              .clipboardWrite:
             return []
@@ -555,7 +552,7 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .focus
             )
 
-        case .guiAgentChat, .protocolError:
+        case .protocolError:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .overlay
@@ -1071,7 +1068,6 @@ private extension RenderCommand {
         case .setFont: 8
         case .setFontFallback: 9
         case .registerFont: 10
-        case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
         case .guiCursorline: 25

@@ -155,6 +155,8 @@ package final class CommandDispatcher {
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
     /// The core chrome the last published frame left. Focus and search are applied when a newer snapshot carries a command this one does not share, which is when a frame sent it.
     private var committedChrome: MingaChromeSnapshot?
+    /// The core conversation the last published frame left, taken with `committedChrome`. The chat is applied when a newer snapshot holds a chat this one does not share, which is when a frame sent `gui_agent_chat`; this snapshot stays alive until then, so the comparison holds.
+    private var committedConversation: MingaConversationSnapshot?
     /// The task review document built from `committedChrome`'s open review. Its node index is rebuilt only when a frame sends new nodes.
     private var committedTaskReview: Wire.TaskReviewDocument?
 
@@ -489,6 +491,7 @@ package final class CommandDispatcher {
         textPresentationLeases.replaceConnection()
         committedEditorSnapshot = nil
         committedChrome = nil
+        committedConversation = nil
         committedTaskReview = nil
         visibleEditorPresentation = nil
         guiState.actMenuState.updatePresentedCaret(nil)
@@ -803,13 +806,15 @@ package final class CommandDispatcher {
                     }
                     // The chrome the core committed with the frame: gutter authorship it draws, and the focus owner and search state it publishes.
                     let chrome = frameAuthority.chromeSnapshot()
+                    // The conversation the core committed with the same frame, taken at the same settlement so the chat and the chrome never come from different frames.
+                    let conversation = frameAuthority.conversationSnapshot()
                     // A theme the frame sent, which the core checked and committed, repaints everything.
                     if let chrome, !chrome.hasSameTheme(as: committedChrome), let slots = PreparedThemeUpdate.projectedSlots(from: chrome) {
                         transaction = transaction.withTheme(slots)
                     }
                     transaction = transaction.withChrome(chrome, review: taskReviewDocument(from: chrome))
                     publishApplied(
-                        transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq,
+                        transaction, chrome: chrome, conversation: conversation, settlement: settlement, inputSeq: mine.inputSeq,
                         deliversExtensionRuntime: effects.contains(where: \.isExtensionRuntime)
                     )
                 } else {
@@ -829,7 +834,8 @@ package final class CommandDispatcher {
 
     /// Publishes the frozen transaction of a frame the core applied.
     private func publishApplied(
-        _ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, settlement: MingaFrameSettlement, inputSeq: UInt32,
+        _ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, conversation: MingaConversationSnapshot?,
+        settlement: MingaFrameSettlement, inputSeq: UInt32,
         deliversExtensionRuntime: Bool
     ) {
         let frameSeq = settlement.frameSeq
@@ -837,7 +843,10 @@ package final class CommandDispatcher {
         if clearsResync { resyncRecoveryState = .clean }
         lastCommittedInputSeq = inputSeq
         let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-        publish(transaction, chrome: chrome, clearsResync: clearsResync, deliversExtensionRuntime: deliversExtensionRuntime)
+        publish(
+            transaction, chrome: chrome, conversation: conversation, clearsResync: clearsResync,
+            deliversExtensionRuntime: deliversExtensionRuntime
+        )
         guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
         frameTransactionSignposter.endInterval("FramePublish", publishInterval)
 
@@ -861,7 +870,10 @@ package final class CommandDispatcher {
     }
 
     /// The sole committed-GUI publication boundary. `deliversExtensionRuntime` says the frame's effects, which run right after it, hand messages to extension runtimes; the window overlay those runtimes draw in counts as changed by the frame.
-    private func publish(_ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, clearsResync: Bool, deliversExtensionRuntime: Bool = false) {
+    private func publish(
+        _ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, conversation: MingaConversationSnapshot?,
+        clearsResync: Bool, deliversExtensionRuntime: Bool = false
+    ) {
         var finalImpact = transaction.impact
         if clearsResync || deliversExtensionRuntime { finalImpact.formUnion(.windowOverlay) }
         let committed = GUICommittedFrame(
@@ -949,6 +961,8 @@ package final class CommandDispatcher {
             }
             for command in chrome.commands { apply(command, effects: &effects) }
         }
+        // The chat applies after the transcript it may hide, as the staged chat command did.
+        if let conversation { applyAgentChat(from: conversation, chrome: chrome, impact: &finalImpact, effects: &effects) }
         if let overlays = transaction.overlays {
             for command in overlays.commands { apply(command, effects: &effects) }
         }
@@ -978,6 +992,7 @@ package final class CommandDispatcher {
             ))))
         }
         if let chrome { committedChrome = chrome }
+        if let conversation { committedConversation = conversation }
         if clearsResync { guiState.resyncState.clear() }
         appendDocumentEditedEffect(effects: &effects)
         replay(effects)
@@ -1320,25 +1335,6 @@ package final class CommandDispatcher {
 
         case .guiCursorAnimation(let enabled):
             effects.append(.application(.cursorAnimationChanged(enabled)))
-
-        case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget, let replyChrome):
-            let wasVisible = guiState.agentChatState.visible
-            if visible {
-                guiState.agentChatState.update(visible: true, status: status, model: model, thinkingLevel: thinkingLevel, prompt: prompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: promptMode, promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused)
-                guiState.agentChatState.setTitle(title)
-                guiState.agentChatState.setContextUsage(contextUsage)
-                guiState.agentChatState.setPendingModelChange(pendingModelChange)
-                guiState.agentChatState.setThinkingOptions(thinkingOptions)
-                guiState.agentChatState.setPaneLabel(paneLabel)
-                guiState.agentChatState.setPaneTarget(paneTarget)
-                guiState.agentChatState.setReplyChrome(replyChrome)
-                guiState.agentChatState.setModelPill(modelPill)
-            } else {
-                guiState.agentChatState.hide()
-            }
-            if guiState.agentChatState.visible != wasVisible {
-                effects.append(.application(.agentChatVisibilityChanged(guiState.agentChatState.visible)))
-            }
 
         case .guiAgentTranscript, .guiSubagentPeek, .guiSubagentPeekTranscript:
             // Prepared transactions publish the validated value snapshot directly.
@@ -1734,6 +1730,48 @@ extension CommandDispatcher {
         !chrome.hasSameTaskReview(as: committedChrome) || !chrome.hasSameAgentHelp(as: committedChrome)
             || !chrome.hasSameAgentQueue(as: committedChrome) || !chrome.hasSameSurfaceLayout(as: committedChrome)
             || !chrome.hasSameEmptyState(as: committedChrome) || !chrome.hasSameTheme(as: committedChrome)
+    }
+
+    /// Shows the agent chat the published conversation holds when a frame sent it, or hides it when that chat is hidden, with the pane target the same command carried, which the core's chrome holds.
+    private func applyAgentChat(
+        from conversation: MingaConversationSnapshot, chrome: MingaChromeSnapshot?,
+        impact: inout GUIFrameImpact, effects: inout [CommitEffect]
+    ) {
+        guard !conversation.hasSameChat(as: committedConversation) else { return }
+        let chat = conversation.chat
+        let state = guiState.agentChatState
+        let wasVisible = state.visible
+        if chat.visible {
+            state.update(
+                visible: true, status: AgentStatus(rawValue: chat.status), model: chat.model,
+                thinkingLevel: chat.thinkingLevel, prompt: chat.prompt, promptLineCount: chat.promptLineCount,
+                promptCursorLine: chat.promptCursorLine, promptCursorCol: chat.promptCursorCol,
+                promptMode: EditorMode(rawValue: chat.promptVimMode), promptVisibleRows: chat.promptVisibleRows,
+                promptCompletion: chat.completion.map(Wire.PromptCompletion.init),
+                draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
+                question: chat.question.map(AgentQuestionOffer.init), stopTarget: chat.stopTarget.map(AgentStopTarget.init),
+                promptPresentation: chat.promptPresentation,
+                queueTarget: chat.queueTarget.map { AgentQueueTarget(turn: AgentStopTarget($0), sequence: $0.sequence) },
+                lifecycle: AgentChatLifecycle(chat.lifecycle),
+                composerHints: chat.composerHints.map { AgentComposerHint(keys: $0.first, action: $0.second) },
+                continueTarget: chat.continueTarget.map(AgentStopTarget.init), promptFocused: chat.inputFocused
+            )
+            state.setTitle(chat.title)
+            state.setContextUsage(chat.contextUsage.map { AgentContextUsage(label: $0.first, detail: $0.second) })
+            state.setPendingModelChange(chat.pendingModelChange)
+            state.setThinkingOptions(chat.thinkingOptions.map { AgentThinkingOption(level: $0.first, label: $0.second) })
+            state.setPaneLabel(AgentPaneLabel(wire: chat.paneLabel))
+            state.setPaneTarget(chrome?.agentPaneTarget.flatMap { target in
+                target.windowID > 0 ? AgentPaneTarget(windowID: target.windowID, generation: target.generation) : nil
+            })
+            state.setModelPill(chat.modelPill)
+        } else {
+            state.hide()
+        }
+        impact.formUnion([.shell, .editor])
+        if state.visible != wasVisible {
+            effects.append(.application(.agentChatVisibilityChanged(state.visible)))
+        }
     }
 
     /// The task review document for `chrome`'s open review, built once per review command: a frame that sent no review keeps the committed document, and a metadata update merged onto the committed nodes reuses their index.
@@ -2692,6 +2730,72 @@ private extension Wire.PanelContentBlock {
         case .tree, .unknown:
             // The panel has never drawn a tree from the wire; it shows nothing for one, as for content the BEAM could not map.
             self = .unknown
+        }
+    }
+}
+
+private extension Wire.PromptCompletion {
+    init(_ completion: MingaAgentChatCompletion) {
+        self.init(
+            type: completion.kind, selected: completion.selected, anchorLine: completion.anchorLine,
+            anchorCol: completion.anchorCol,
+            candidates: completion.candidates.map {
+                Candidate(name: $0.name, detail: $0.detail, id: $0.id, tag: $0.tag, group: $0.group, matches: $0.matches)
+            },
+            note: completion.note
+        )
+    }
+}
+
+private extension AgentQuestionOffer {
+    init(_ card: MingaAgentQuestion) {
+        self.init(
+            offer: card.offer, focused: card.focused, step: card.step,
+            steps: card.steps.map { Step(header: $0.header, answered: $0.answered) },
+            prompt: card.prompt, multiSelect: card.multiSelect,
+            options: card.options.map {
+                Option(label: $0.label, description: $0.description, recommended: $0.recommended, checked: $0.checked)
+            },
+            highlight: card.highlight, typed: card.typed, editing: card.editing, cursor: card.cursor,
+            submitLabel: card.submitLabel, queueNote: card.queueNote
+        )
+    }
+}
+
+private extension AgentStopTarget {
+    init(_ target: MingaAgentTurnTarget) {
+        self.init(sessionID: target.sessionID, requestID: target.requestID)
+    }
+}
+
+private extension AgentChatLifecycle {
+    /// The lifecycle the core committed. A kind or remedy a newer core adds reads as a live conversation or no remedy, never a crash.
+    init(_ lifecycle: MingaAgentChatLifecycle?) {
+        guard let lifecycle else { self = .conversation; return }
+        let notice = AgentLifecycleNotice(headline: lifecycle.headline, note: lifecycle.note)
+        switch lifecycle.kind {
+        case 1:
+            self = .starting(notice: notice)
+        case 2:
+            let remedy = AgentStartRemedy.Kind(rawValue: lifecycle.remedy).map {
+                AgentStartRemedy(kind: $0, label: lifecycle.actionLabel, keyHint: lifecycle.keyHint)
+            }
+            self = .failed(reason: lifecycle.reason, remedy: remedy, notice: notice)
+        case 3:
+            self = .unavailable(notice: notice)
+        default:
+            self = .conversation
+        }
+    }
+}
+
+private extension AgentPaneLabel {
+    /// The core's pane label byte: 1 unfocused, 2 focused, anything else no label.
+    init(wire: UInt8) {
+        switch wire {
+        case 1: self = .unfocused
+        case 2: self = .focused
+        default: self = .none
         }
     }
 }

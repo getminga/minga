@@ -855,455 +855,40 @@ struct GUIGutterDecoderTests {
 
 // MARK: - gui_agent_chat (0x78)
 
-@Suite("GUI Agent Chat Decoder")
+// The shared Rust core decodes the agent chat into its committed conversation; Swift steps over it by its section framing.
+@Suite("GUI Agent Chat Step-Over")
 struct GUIAgentChatDecoderTests {
-
-    /// Builds a sectioned agent chat command from individual section payloads.
-    private func buildChatData(status: UInt8 = 0, model: String = "", thinkingLevel: String = "", prompt: String = "",
-                                promptLineCount: UInt8 = 1, promptCursorLine: UInt16 = 0, promptCursorCol: UInt16 = 0,
-                                promptVimMode: UInt8 = 0, promptVisibleRows: UInt8 = 1,
-                                pending: Data? = nil, completion: Data? = nil, includeThinking: Bool = true) -> Data {
-        var headerPayload = Data()
-        headerPayload.append(1) // visible
-        headerPayload.append(status)
-
-        var modelPayload = Data()
-        appendString16(&modelPayload, model)
-
-        var promptPayload = Data()
-        appendString16(&promptPayload, prompt)
-        promptPayload.append(promptLineCount)
-        appendU16(&promptPayload, promptCursorLine)
-        appendU16(&promptPayload, promptCursorCol)
-        promptPayload.append(promptVimMode)
-        promptPayload.append(promptVisibleRows)
-
-        let pendingPayload = pending ?? Data([0]) // no pending
-        var thinkingPayload = Data()
-        appendString16(&thinkingPayload, thinkingLevel)
-        let completionPayload = completion ?? Data([0])
-
-        var data = Data()
-        data.append(OP_GUI_AGENT_CHAT)
-        data.append(includeThinking ? 7 : 6)
-        data.append(contentsOf: buildSectionData(0x01, headerPayload))
-        data.append(contentsOf: buildSectionData(0x02, modelPayload))
-        data.append(contentsOf: buildSectionData(0x03, promptPayload))
-        data.append(contentsOf: buildSectionData(0x04, pendingPayload))
-        data.append(contentsOf: buildSectionData(0x07, completionPayload))
-        if includeThinking {
-            data.append(contentsOf: buildSectionData(0x08, thinkingPayload))
+    /// A visible chat with a header, a model and a prompt section, then a sentinel command.
+    private func chatThenSentinel() -> (chat: Data, packet: Data) {
+        var chat = Data([OP_GUI_AGENT_CHAT, 3])
+        for (id, payload) in [(UInt8(0x01), Data([1, 2])), (0x02, Data([0, 3]) + Data("abc".utf8)), (0x03, Data([0, 0, 1, 0, 0, 0, 0, 0, 1]))] {
+            chat.append(id)
+            appendU16(&chat, UInt16(payload.count))
+            chat.append(payload)
         }
-        data.append(contentsOf: buildSectionData(0x09, Data([0])))
-        return data
+        return (chat, chat + Data([OP_SET_CURSOR_SHAPE, CURSOR_BEAM]))
     }
 
-    @Test("Question card carries all step, option, selection and typed draft facts beside the composer")
-    func decodeQuestionCard() throws {
-        var question = Data([1, 2, 3, 4, 5, 6, 7, 8, 1, 1, 2])
-        appendString16(&question, "Reset")
-        question.append(1)
-        appendString16(&question, "Where")
-        question.append(0)
-        appendString16(&question, "Where else should Minga show the limit?")
-        question.append(contentsOf: [1, 2])
-        appendString16(&question, "Tasks drawer")
-        appendString16(&question, "Explain the waiting task's reset time.")
-        question.append(contentsOf: [1, 1])
-        appendString16(&question, "Conversation")
-        appendString16(&question, "Show a notice in the transcript.")
-        question.append(contentsOf: [0, 0, 2])
-        appendString16(&question, "👩🏽‍💻 Café")
-        question.append(1)
-        appendU16(&question, 2)
-        appendString16(&question, "Submit · 1 of 2 answered")
-        appendString16(&question, "Queued until you answer Minga’s question")
-        var data = buildChatData(status: 5, prompt: "unfinished composer")
-        data.append(contentsOf: buildSectionData(0x0B, question))
-        data[1] += 1
-        let (command, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, let draft, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = command else {
-            Issue.record("Expected agent chat")
-            return
+    @Test("A visible and a hidden chat are each stepped over by their framing, landing on the next command")
+    func stepsOverItsFrame() throws {
+        let (chat, packet) = chatThenSentinel()
+        for (data, size) in [(packet, chat.count), (Data([OP_GUI_AGENT_CHAT, 0, OP_SET_CURSOR_SHAPE, CURSOR_BEAM]), 2)] {
+            let (command, consumed) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && consumed == size)
+            let (next, _) = try decodeCommand(data: data, offset: consumed)
+            guard case .setCursorShape(.beam) = next else { Issue.record("the sentinel did not decode"); return }
         }
-        #expect(size == data.count)
-        #expect(draft == "unfinished composer")
-        #expect(card == AgentQuestionOffer(
-            offer: 0x0102_0304_0506_0708, focused: true, step: 1,
-            steps: [.init(header: "Reset", answered: true), .init(header: "Where", answered: false)],
-            prompt: "Where else should Minga show the limit?", multiSelect: true,
-            options: [
-                .init(label: "Tasks drawer", description: "Explain the waiting task's reset time.", recommended: true, checked: true),
-                .init(label: "Conversation", description: "Show a notice in the transcript.", recommended: false, checked: false)
-            ],
-            highlight: 2, typed: "👩🏽‍💻 Café", editing: true, cursor: 2,
-            submitLabel: "Submit · 1 of 2 answered", queueNote: "Queued until you answer Minga’s question"
-        ))
-
-        // A question's length cannot consume bytes in its following section.
-        var truncated = buildChatData()
-        truncated.append(contentsOf: buildSectionData(0x0B, Data(question.dropLast())))
-        truncated.append(contentsOf: buildSectionData(0x09, Data([0])))
-        truncated[1] += 2
-        #expect(throws: (any Error).self) { try decodeCommand(data: truncated, offset: 0) }
     }
 
-    @Test("Question submission step has no option or typed row")
-    func decodeQuestionSubmitStep() throws {
-        var question = Data([0, 0, 0, 0, 0, 0, 0, 5, 1, 2, 2])
-        appendString16(&question, "First")
-        question.append(1)
-        appendString16(&question, "Second")
-        question.append(0)
-        appendString16(&question, "")
-        question.append(contentsOf: [0, 0, 0])
-        appendString16(&question, "")
-        question.append(contentsOf: [0, 0, 0])
-        appendString16(&question, "Submit · 1 of 2 answered")
-        appendString16(&question, "")
-        var data = buildChatData(status: 5)
-        data.append(contentsOf: buildSectionData(0x0B, question))
-        data[1] += 1
-        let (command, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let card, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = command else {
-            Issue.record("Expected agent chat")
-            return
-        }
-        #expect(card?.step == 2)
-        #expect(card?.steps.map(\.answered) == [true, false])
-        #expect(card?.options.isEmpty == true)
-        #expect(card?.submitLabel == "Submit · 1 of 2 answered")
-    }
-
-
-
-    @Test("Decode gui_agent_chat hidden")
-    func decodeHidden() throws {
-        let data = Data([OP_GUI_AGENT_CHAT, 0])
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 2)
-
-        guard case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, let count, let offer, _, let stopTarget, let promptPresentation, _, _, _, _, let focused, _, _, _, _, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(visible == false)
-        #expect(!focused)
-        #expect(count == 0)
-        #expect(offer == 0)
-        #expect(promptPresentation == 0)
-        #expect(stopTarget == nil)
-    }
-
-
-    @Test("Decode gui_agent_chat context usage section")
-    func decodeContextUsage() throws {
-        var usage = Data()
-        appendString16(&usage, "62k / 200k context · 31%")
-        appendString16(&usage, "58,000 reported by the provider + 4,400 estimated tokens")
-        var data = buildChatData(status: 0, model: "claude", thinkingLevel: "high", prompt: "")
-        data.append(contentsOf: buildSectionData(0x13, usage))
-        data[1] += 1
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let contextUsage, _, _, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(contextUsage == AgentContextUsage(label: "62k / 200k context · 31%", detail: "58,000 reported by the provider + 4,400 estimated tokens"))
-
-        let (plain, _) = try decodeCommand(data: buildChatData(status: 0, model: "claude", thinkingLevel: "high", prompt: ""), offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let absent, _, _, _, _, _, _) = plain else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(absent == nil)
-    }
-
-    @Test("Decode gui_agent_chat thinking options section")
-    func decodeThinkingOptions() throws {
-        var options = Data([2])
-        appendString16(&options, "high")
-        appendString16(&options, "High")
-        appendString16(&options, "xhigh")
-        appendString16(&options, "XHigh")
-        var data = buildChatData(status: 0, model: "Gemini 4 Carbon", thinkingLevel: "xhigh", prompt: "")
-        data.append(contentsOf: buildSectionData(0x15, options))
-        data[1] += 1
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(decoded == [AgentThinkingOption(level: "high", label: "High"), AgentThinkingOption(level: "xhigh", label: "XHigh")])
-
-        let (plain, _) = try decodeCommand(data: buildChatData(status: 0, model: "claude", thinkingLevel: "", prompt: ""), offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let absent, _, _, _, _) = plain else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(absent.isEmpty)
-    }
-
-    @Test("Decode gui_agent_chat model pill: the label as the BEAM wrote it, empty when absent")
-    func decodeAgentChatModelPill() throws {
-        func pill(_ label: String?) throws -> String {
-            var data = buildChatData(status: 0, model: "Anthropic:Claude Sonnet 5", thinkingLevel: "low", prompt: "")
-            if let label {
-                var section = Data()
-                section.append(contentsOf: withUnsafeBytes(of: UInt16(label.utf8.count).bigEndian, Array.init))
-                section.append(contentsOf: label.utf8)
-                data.append(contentsOf: buildSectionData(0x17, section))
-                data[1] += 1
+    @Test("Every truncated chat fails instead of stepping past the packet")
+    func truncatedFrame() {
+        let (chat, _) = chatThenSentinel()
+        for cutoff in 0..<chat.count {
+            #expect(throws: (any Error).self) {
+                _ = try decodeCommand(data: Data(chat.prefix(cutoff)), offset: 0)
             }
-            let (cmd, size) = try decodeCommand(data: data, offset: 0)
-            #expect(size == data.count)
-            guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _) = cmd else {
-                Issue.record("Expected .guiAgentChat"); return ""
-            }
-            return decoded
-        }
-        #expect(try pill("Sonnet 5 · Low") == "Sonnet 5 · Low")
-        #expect(try pill(nil) == "")
-    }
-
-    @Test("Decode gui_agent_chat pane label: present while the conversation's pane is labelled, with its focus")
-    func decodeAgentChatPaneLabel() throws {
-        func label(_ section: [UInt8]?) throws -> AgentPaneLabel {
-            var data = buildChatData(status: 0, model: "claude", thinkingLevel: "", prompt: "")
-            if let section {
-                data.append(contentsOf: buildSectionData(0x16, Data(section)))
-                data[1] += 1
-            }
-            let (cmd, size) = try decodeCommand(data: data, offset: 0)
-            #expect(size == data.count)
-            guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _) = cmd else {
-                Issue.record("Expected .guiAgentChat"); return .none
-            }
-            return decoded
-        }
-        #expect(try label([1]) == .focused)
-        #expect(try label([0]) == .unfocused)
-        #expect(try label(nil) == .none)
-    }
-
-    @Test("Decode gui_agent_chat pane target: window_id and generation for header click focus")
-    func decodeAgentChatPaneTarget() throws {
-        let section = Data([0, 3, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
-        var data = buildChatData(status: 0, model: "claude", thinkingLevel: "", prompt: "")
-        data.append(contentsOf: buildSectionData(0x18, section))
-        data[1] += 1
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let target, _) = cmd else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(target == AgentPaneTarget(windowID: 3, generation: 0x0102_0304_0506_0708))
-    }
-
-    @Test("Decode gui_agent_chat ordinary frame with all retained sections")
-    func decodeOrdinaryFrameWithAllRetainedSections() throws {
-        var completion = Data([1, 2, 1])
-        appendU16(&completion, 3)
-        appendU16(&completion, 7)
-        completion.append(1)
-        appendString16(&completion, "write")
-        appendString16(&completion, "run command")
-        appendString16(&completion, "write-id")
-        appendString16(&completion, "open")
-        appendString16(&completion, "Conversation")
-        completion.append(2)
-        appendU16(&completion, 0)
-        appendU16(&completion, 1)
-        appendString16(&completion, "+3 more")
-        var data = buildChatData(status: 1, model: "claude", thinkingLevel: "high", prompt: "fix",
-                                 promptLineCount: 4, promptCursorLine: 2, promptCursorCol: 5,
-                                 promptVimMode: 1, promptVisibleRows: 3,
-                                 completion: completion)
-        data.append(contentsOf: [0x09, 0, 1, 1])
-        data.append(contentsOf: [0x0D, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8])
-        var queue = Data()
-        appendString16(&queue, "session")
-        appendString16(&queue, "turn")
-        queue.append(contentsOf: [1, 2, 3, 4, 5, 6, 7, 9])
-        data.append(0x0E)
-        appendU16(&data, UInt16(queue.count))
-        data.append(queue)
-        data[1] += 3
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-        #expect(data[1] == 10)
-        guard case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, _, _, _, _, let promptPresentation, let queueTarget, _, _, _, let focused, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
-        #expect(visible == true)
-        #expect(status == .thinking)
-        #expect(model == "claude")
-        #expect(thinkingLevel == "high")
-        #expect(prompt == "fix")
-        #expect(promptLineCount == 4)
-        #expect(promptCursorLine == 2)
-        #expect(promptCursorCol == 5)
-        #expect(promptMode == .insert)
-        #expect(focused)
-        #expect(promptVisibleRows == 3)
-        #expect(promptPresentation == 0x0102_0304_0506_0708)
-        #expect(queueTarget == AgentQueueTarget(turn: AgentStopTarget(sessionID: "session", requestID: "turn"), sequence: 0x0102_0304_0506_0709))
-        #expect(promptCompletion?.type == 2)
-        #expect(promptCompletion?.selected == 1)
-        #expect(promptCompletion?.anchorLine == 3)
-        #expect(promptCompletion?.anchorCol == 7)
-        #expect(promptCompletion?.candidates.first?.name == "write")
-        #expect(promptCompletion?.candidates.first == Wire.PromptCompletion.Candidate(name: "write", detail: "run command", id: "write-id", tag: "open", group: "Conversation", matches: [0, 1]))
-        #expect(promptCompletion?.note == "+3 more")
-    }
-
-    @Test("A failed start decodes its reason, remedy, label, key hint, headline and draft note")
-    func decodeFailedStartRemedy() throws {
-        let retry = AgentStartRemedy(kind: .retry, label: "Retry", keyHint: "r")
-        let setUp = AgentStartRemedy(kind: .setUpProvider, label: "Set up provider", keyHint: "s")
-        let starting = AgentLifecycleNotice(headline: "Starting Agent", note: "")
-        let stopped = AgentLifecycleNotice(headline: "Agent session stopped", note: "Your draft is saved. SPC a n starts a new session.")
-        let setup = AgentLifecycleNotice(headline: "Agent needs setup", note: "Your draft is saved.")
-        let unavailable = AgentLifecycleNotice(headline: "Agent unavailable", note: "")
-        let missing = AgentLifecycleNotice(headline: "No active Agent session", note: "Your draft is saved.")
-        let cases: [(UInt8, String, UInt8, String, String, AgentLifecycleNotice, AgentChatLifecycle)] = [
-            (1, "", 0, "", "", starting, .starting(notice: starting)),
-            (2, "The Agent session stopped unexpectedly.", 1, "Retry", "r", stopped, .failed(reason: "The Agent session stopped unexpectedly.", remedy: retry, notice: stopped)),
-            (2, "No Agent provider is set up yet.", 2, "Set up provider", "s", setup, .failed(reason: "No Agent provider is set up yet.", remedy: setUp, notice: setup)),
-            (2, "The composer is unavailable.", 0, "", "", unavailable, .failed(reason: "The composer is unavailable.", remedy: nil, notice: unavailable)),
-            (3, "", 0, "", "", missing, .unavailable(notice: missing))
-        ]
-        for (kind, reason, remedy, label, keyHint, notice, expected) in cases {
-            var lifecycle = Data([kind])
-            appendString16(&lifecycle, reason)
-            lifecycle.append(remedy)
-            appendString16(&lifecycle, label)
-            appendString16(&lifecycle, keyHint)
-            appendString16(&lifecycle, notice.headline)
-            appendString16(&lifecycle, notice.note)
-            var data = buildChatData(status: 6, prompt: "kept")
-            data.append(contentsOf: buildSectionData(0x0F, lifecycle))
-            data[1] += 1
-            let (cmd, size) = try decodeCommand(data: data, offset: 0)
-            #expect(size == data.count)
-            guard case .guiAgentChat(_, let status, _, _, let prompt, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
-                Issue.record("Expected .guiAgentChat"); return
-            }
-            #expect(status == .needsYou)
-            #expect(!status.hasActiveTurn && !status.isWorking)
-            #expect(prompt == "kept")
-            #expect(decoded == expected)
         }
     }
-
-    @Test("A malformed failed-start remedy rejects the frame")
-    func rejectMalformedFailedStartRemedy() {
-        for (remedy, label) in [(UInt8(3), "Go"), (1, "")] {
-            var lifecycle = Data([2])
-            appendString16(&lifecycle, "Failed.")
-            lifecycle.append(remedy)
-            appendString16(&lifecycle, label)
-            appendString16(&lifecycle, "r")
-            appendString16(&lifecycle, "Agent could not start")
-            appendString16(&lifecycle, "")
-            var data = buildChatData()
-            data.append(contentsOf: buildSectionData(0x0F, lifecycle))
-            data[1] += 1
-            #expect(throws: (any Error).self) { try decodeCommand(data: data, offset: 0) }
-        }
-    }
-
-    @Test("Agent composer mode decodes with the status bar mapping",
-          arguments: [(UInt8(0), "NORMAL"), (1, "INSERT"), (2, "VISUAL"), (3, "COMMAND"),
-                      (4, "O-PENDING"), (5, "SEARCH"), (6, "REPLACE")])
-    func decodeComposerModeMatchesStatusBar(rawValue: UInt8, label: String) throws {
-        let data = buildChatData(status: 0, model: "test", prompt: "draft", promptVimMode: rawValue)
-        let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, let promptMode, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiAgentChat"); return
-        }
-        #expect(promptMode == EditorMode(rawValue: rawValue))
-        #expect(promptMode.displayName == label)
-    }
-
-    @Test("Agent chat decodes approval waiting without changing the composer",
-          arguments: [UInt8(0), 1, 2, 3, 4, 5])
-    func decodeAgentActivityBytes(rawValue: UInt8) throws {
-        let data = buildChatData(status: rawValue, model: "test", prompt: "unfinished draft",
-                                 promptLineCount: 2, promptCursorLine: 1, promptCursorCol: 4,
-                                 promptVimMode: 1, promptVisibleRows: 2)
-        let (command, consumed) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(let visible, let status, _, _, let prompt, _, let line, let col, let mode, let rows, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = command else {
-            Issue.record("Expected agent chat")
-            return
-        }
-        #expect(consumed == data.count && visible)
-        #expect(status == AgentStatus(rawValue: rawValue))
-        #expect(prompt == "unfinished draft")
-        #expect(line == 1 && col == 4 && mode == .insert && rows == 2)
-        if rawValue == 5 {
-            #expect(status == .approvalWaiting && status.hasActiveTurn && !status.isWorking)
-        }
-    }
-
-    @Test("Decode gui_agent_chat preserves prompt cursor as a UTF-8 byte offset")
-    func decodePromptCursorByteOffset() throws {
-        let prompt = "café 👩‍💻"
-        let byteOffset = UInt16(prompt.utf8.count)
-        let data = buildChatData(prompt: prompt, promptCursorCol: byteOffset, promptVimMode: 1)
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, let decodedPrompt, _, _, let decodedCursorCol, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiAgentChat")
-            return
-        }
-
-        #expect(size == data.count)
-        #expect(decodedPrompt == prompt)
-        #expect(decodedCursorCol == byteOffset)
-        #expect(decodedCursorCol != UInt16(prompt.count))
-    }
-
-
-    @Test("Decode gui_agent_chat skips retired section 0x06")
-    func decodeSkipsRetiredMessagesSection() throws {
-        var data = buildChatData(status: 0, model: "claude", thinkingLevel: "later")
-        var retiredPayload = Data([0xFF, 1, 0, 1])
-        let body = Data([0x01, 0, 0, 0, 2, 0x68, 0x69])
-        appendU32(&retiredPayload, UInt32(4 + body.count))
-        appendU32(&retiredPayload, 1)
-        retiredPayload.append(body)
-        let retired = buildSectionData(0x06, retiredPayload)
-        data.insert(contentsOf: retired, at: 2 + buildSectionData(0x01, Data([1, 0])).count)
-        data[1] += 1
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(let visible, _, let model, let thinkingLevel, let prompt, _, _, _, _, _, let promptCompletion, let pendingToolName, let pendingToolSummary, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
-        #expect(size == data.count)
-        #expect(visible == true)
-        #expect(model == "claude")
-        #expect(thinkingLevel == "later")
-        #expect(prompt == "")
-        #expect(promptCompletion == nil)
-        #expect(pendingToolName == nil)
-        #expect(pendingToolSummary == "")
-    }
-
-
-    @Test("Decode gui_agent_chat with pending approval (sectioned)")
-    func decodePendingApproval() throws {
-        var pendingPayload = Data()
-        pendingPayload.append(1) // has pending
-        appendString16(&pendingPayload, "write_file")
-        appendString16(&pendingPayload, "Writing to config.toml")
-
-        let data = buildChatData(status: 2, model: "claude", pending: pendingPayload)
-        let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentChat(_, _, _, _, _, _, _, _, _, _, _, let pendingToolName, let pendingToolSummary, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = cmd else { Issue.record("Expected .guiAgentChat"); return }
-        #expect(pendingToolName == "write_file")
-        #expect(pendingToolSummary == "Writing to config.toml")
-    }
-
-
-
 }
 
 
@@ -2370,14 +1955,14 @@ struct GUIAgentHelpDecoderTests {
         for payload in [visiblePayload(), Data([1, 0]), Data([1, 1, 0]), large] {
             let first = frame(payload)
             var packet = first
-            packet.append(contentsOf: [OP_GUI_AGENT_CHAT, 0])
+            packet.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
             let (command, size) = try decodeCommand(data: packet, offset: 0)
             #expect(command == nil && size == first.count)
             let (next, consumed) = try decodeCommand(data: packet, offset: size)
-            guard case .guiAgentChat(let chatVisible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = next else {
-                Issue.record("Expected following Chat command"); return
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("Expected the following command"); return
             }
-            #expect(!chatVisible && consumed == 2)
+            #expect(consumed == 2)
         }
     }
 

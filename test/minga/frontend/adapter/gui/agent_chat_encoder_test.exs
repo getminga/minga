@@ -194,12 +194,92 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoderTest do
       assert section!(resolved, 0x0B) == nil
     end
 
+    test "lifecycle section carries the kind, reason, remedy and notice copy, and is omitted for a live conversation" do
+      alias Minga.RenderModel.UI.AgentChat.StartRemedy
+
+      retry = %StartRemedy{kind: :retry, label: "Retry", key_hint: "r"}
+      setup = %StartRemedy{kind: :set_up_provider, label: "Set up provider", key_hint: "s"}
+      headline = "Agent héadline"
+      note = "Your draft is saved. SPC a n starts a new session."
+
+      for {lifecycle, kind, reason, remedy, action, key} <- [
+            {:starting, 1, "", 0, "", ""},
+            {{:failed, "Could not connect to café.", retry}, 2, "Could not connect to café.", 1,
+             "Retry", "r"},
+            {{:failed, "No Agent provider is set up yet.", setup}, 2,
+             "No Agent provider is set up yet.", 2, "Set up provider", "s"},
+            {{:failed, "The composer is unavailable.", nil}, 2, "The composer is unavailable.", 0,
+             "", ""},
+            {:unavailable, 3, "", 0, "", ""}
+          ] do
+        model = %AgentChat{
+          visible?: true,
+          prompt: "unfinished",
+          lifecycle: lifecycle,
+          lifecycle_headline: headline,
+          draft_note: note
+        }
+
+        expected =
+          <<kind, byte_size(reason)::16, reason::binary, remedy, byte_size(action)::16,
+            action::binary, byte_size(key)::16, key::binary, byte_size(headline)::16,
+            headline::binary, byte_size(note)::16, note::binary>>
+
+        assert section!(encode(model), 0x0F) == expected
+
+        assert <<10::16, "unfinished", _::binary>> = section!(encode(model), 0x03)
+      end
+
+      live = %AgentChat{visible?: true, lifecycle: :conversation, lifecycle_headline: headline}
+      assert section!(encode(live), 0x0F) == nil
+    end
+
+    test "conversation title section carries the title, and is omitted without one" do
+      chat = %AgentChat{visible?: true, model_name: "Human brain", title: "Investigate cache"}
+      assert section!(encode(chat), 0x12) == <<17::16, "Investigate cache">>
+      assert section!(encode(chat), 0x02) == <<11::16, "Human brain">>
+      assert section!(encode(%{chat | title: nil}), 0x12) == nil
+      assert section!(encode(%{chat | title: ""}), 0x12) == nil
+    end
+
+    test "stop and continue sections each name the displayed turn, and are omitted without one" do
+      working = %AgentChat{
+        visible?: true,
+        status: :thinking,
+        stop_target: {"session-a", "turn-b"}
+      }
+
+      stopped = %AgentChat{visible?: true, continue_target: {"session-a", "turn-b"}}
+      target = <<9::16, "session-a", 6::16, "turn-b">>
+
+      assert section!(encode(working), 0x0C) == target
+      assert section!(encode(working), 0x11) == nil
+      assert section!(encode(stopped), 0x11) == target
+      assert section!(encode(stopped), 0x0C) == nil
+    end
+
+    test "draft attachment section carries the count and offer, and is omitted with neither" do
+      for {count, offer} <- [{2, 90_000_000_000}, {0, 90_000_000_001}] do
+        chat = %AgentChat{
+          visible?: true,
+          draft_attachment_count: count,
+          draft_attachment_offer: offer
+        }
+
+        assert section!(encode(chat), 0x0A) == <<count, offer::64>>
+      end
+
+      assert section!(encode(%AgentChat{visible?: true, draft_attachment_count: 0}), 0x0A) ==
+               nil
+    end
+
     test "header carries the status byte" do
       for {status, byte} <- [
             {:idle, 0},
             {:thinking, 1},
             {:tool_executing, 2},
             {:error, 3},
+            {:needs_you, 6},
             {:bogus, 0}
           ] do
         binary = encode(%AgentChat{visible?: true, status: status})

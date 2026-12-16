@@ -4051,6 +4051,494 @@ mod ffi_tests {
             minga_chrome_snapshot_free(empty);
         }
     }
+
+    /// `gui_agent_chat` with `sections`, each an id and its payload, as the BEAM lays it out (`docs/GUI_PROTOCOL.md`).
+    fn gui_agent_chat_cmd(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![opcodes::GUI_AGENT_CHAT, sections.len() as u8];
+        for (id, payload) in sections {
+            out.push(*id);
+            write_u16(&mut out, payload.len() as u16);
+            out.extend_from_slice(payload);
+        }
+        out
+    }
+
+    fn s16(text: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_string16(&mut out, text).unwrap();
+        out
+    }
+
+    /// A visible chat with every section the conversation snapshot exposes.
+    fn every_section_chat(model: &[u8]) -> Vec<u8> {
+        let cat = |parts: &[&[u8]]| parts.concat();
+        let mut prompt = s16(b"line one\nline two");
+        prompt.push(2);
+        write_u16(&mut prompt, 1);
+        write_u16(&mut prompt, 3);
+        prompt.extend_from_slice(&[1, 4]);
+        // A visible slash-command completion with one candidate matching two graphemes, then its note.
+        let mut completion = vec![1, 1, 0];
+        write_u16(&mut completion, 2);
+        write_u16(&mut completion, 0xFFFF);
+        completion.push(1);
+        for field in [&b"clear"[..], b"Clear it", b"/clear", b"", b"Conversation"] {
+            completion.extend(s16(field));
+        }
+        completion.push(2);
+        write_u16(&mut completion, 0);
+        write_u16(&mut completion, 1);
+        completion.extend(s16(b"+3 more"));
+        let mut draft = vec![2];
+        write_u64(&mut draft, 77);
+        // A focused two-step question on its second step, editing the typed answer.
+        let mut question = Vec::new();
+        write_u64(&mut question, u64::MAX);
+        question.extend_from_slice(&[1, 1, 2]);
+        question.extend(cat(&[&s16(b"Scope"), &[1], &s16(b"Tests"), &[0]]));
+        question.extend(s16(b"Which tests?"));
+        question.extend_from_slice(&[1, 1]);
+        question.extend(cat(&[&s16(b"Unit"), &s16(b"Fast"), &[1, 1]]));
+        question.push(1);
+        question.extend(s16(b"only caf\xC3\xA9"));
+        question.push(1);
+        write_u16(&mut question, 4);
+        question.extend(cat(&[&s16(b"Submit"), &s16(b"Queued")]));
+        let mut queue = cat(&[&s16(b"session-1"), &s16(b"request-1")]);
+        write_u64(&mut queue, 9);
+        let lifecycle = cat(&[
+            &[2],
+            &s16(b"The key was rejected."),
+            &[2],
+            &s16(b"Set up provider"),
+            &s16(b"SPC a p"),
+            &s16(b"Agent could not start"),
+            &s16(b"Your draft is saved."),
+        ]);
+        let mut pane_target = Vec::new();
+        write_u16(&mut pane_target, 2);
+        write_u64(&mut pane_target, 7);
+        gui_agent_chat_cmd(&[
+            (0x01, vec![1, 5]),
+            (0x02, s16(model)),
+            (0x03, prompt),
+            (0x07, completion),
+            (0x04, vec![0]),
+            (0x08, s16(b"high")),
+            (0x09, vec![1]),
+            (0x0A, draft),
+            (0x0B, question),
+            (0x0C, cat(&[&s16(b"session-1"), &s16(b"request-1")])),
+            (0x0D, {
+                let mut generation = Vec::new();
+                write_u64(&mut generation, 42);
+                generation
+            }),
+            (0x0E, queue),
+            (0x0F, lifecycle),
+            (
+                0x10,
+                cat(&[
+                    &[2],
+                    &s16(b"esc"),
+                    &s16(b"send"),
+                    &s16(b"tab"),
+                    &s16(b"queue"),
+                ]),
+            ),
+            (0x11, cat(&[&s16(b"session-1"), &s16(b"request-0")])),
+            (0x12, s16(b"Fix the \xCE\xBB parser")),
+            (0x13, cat(&[&s16(b"62k"), &s16(b"60k reported")])),
+            (0x14, s16(b"Next request: Sonnet")),
+            (0x15, cat(&[&[1], &s16(b"off"), &s16(b"Off")])),
+            (0x16, vec![1]),
+            (0x17, s16(b"Sonnet 5")),
+            (0x18, pane_target),
+        ])
+    }
+
+    fn keyframe_with(seq: u32, commands: &[u8]) -> Vec<u8> {
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame[1..5].copy_from_slice(&seq.to_be_bytes());
+        frame.extend_from_slice(commands);
+        frame.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut frame, seq);
+        write_u32(&mut frame, 0);
+        frame
+    }
+
+    fn delta_with(seq: u32, base: u32, commands: &[u8]) -> Vec<u8> {
+        let mut frame = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut frame, seq);
+        write_u32(&mut frame, base);
+        write_u32(&mut frame, 1);
+        frame.extend_from_slice(commands);
+        frame.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut frame, seq);
+        write_u32(&mut frame, 0);
+        frame
+    }
+
+    #[test]
+    fn ffi_conversation_snapshot_reads_the_committed_chat() {
+        // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+        unsafe {
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+            let handle = minga_core_new();
+            let empty = minga_core_conversation_snapshot(handle);
+            let mut chat = MingaAgentChat::default();
+            assert!(minga_conversation_snapshot_chat(empty, &mut chat));
+            assert!(!chat.visible && chat.prompt_line_count == 1 && chat.prompt_visible_rows == 1);
+            assert!(!minga_conversation_snapshot_chat_completion(
+                empty,
+                &mut MingaAgentChatCompletion::default()
+            ));
+            assert!(!minga_conversation_snapshot_chat(ptr::null(), &mut chat));
+            assert!(!minga_conversation_snapshot_chat(empty, ptr::null_mut()));
+            // A fresh session's hidden chat is the one NULL stands for.
+            assert!(minga_conversation_snapshot_same_chat(empty, ptr::null()));
+
+            let mut status = MingaFeedStatus::default();
+            let mut feed = |bytes: &[u8]| {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                let mut packet_out = MingaByteBuffer::default();
+                while minga_core_take_outbound(handle, &mut packet_out) {
+                    minga_core_free_bytes(packet_out);
+                }
+                (status.frames_committed, status.frames_rejected)
+            };
+
+            assert_eq!(
+                feed(&keyframe_with(1, &every_section_chat(b"claude-\xCE\xBB"))),
+                (1, 0)
+            );
+            let first = minga_core_conversation_snapshot(handle);
+            let chrome = minga_core_chrome_snapshot(handle);
+            assert!(minga_conversation_snapshot_chat(first, &mut chat));
+            assert!(chat.visible);
+            assert_eq!(
+                (
+                    chat.status,
+                    chat.prompt_line_count,
+                    chat.prompt_cursor_line,
+                    chat.prompt_cursor_col,
+                    chat.prompt_vim_mode,
+                    chat.prompt_visible_rows,
+                    chat.input_focused,
+                ),
+                (5, 2, 1, 3, 1, 4, true)
+            );
+            assert_eq!(
+                (
+                    chat.draft_attachment_count,
+                    chat.draft_attachment_offer,
+                    chat.prompt_presentation,
+                    chat.composer_hint_count,
+                    chat.thinking_option_count,
+                    chat.pane_label,
+                ),
+                (2, 77, 42, 2, 1, 2)
+            );
+            assert_eq!(
+                [
+                    text(chat.model),
+                    text(chat.thinking_level),
+                    text(chat.prompt),
+                    text(chat.title),
+                    text(chat.pending_model_change),
+                    text(chat.model_pill),
+                ],
+                [
+                    b"claude-\xCE\xBB".to_vec(),
+                    b"high".to_vec(),
+                    b"line one\nline two".to_vec(),
+                    b"Fix the \xCE\xBB parser".to_vec(),
+                    b"Next request: Sonnet".to_vec(),
+                    b"Sonnet 5".to_vec(),
+                ]
+            );
+
+            let mut completion = MingaAgentChatCompletion::default();
+            assert!(minga_conversation_snapshot_chat_completion(
+                first,
+                &mut completion
+            ));
+            assert_eq!(
+                (
+                    completion.kind,
+                    completion.selected,
+                    completion.anchor_line,
+                    completion.anchor_col,
+                    completion.candidate_count,
+                    text(completion.note)
+                ),
+                (1, 0, 2, 0xFFFF, 1, b"+3 more".to_vec())
+            );
+            let mut candidate = MingaAgentChatCompletionCandidate::default();
+            assert!(minga_conversation_snapshot_chat_completion_candidate(
+                first,
+                0,
+                &mut candidate
+            ));
+            assert_eq!(
+                [
+                    text(candidate.name),
+                    text(candidate.detail),
+                    text(candidate.id),
+                    text(candidate.tag),
+                    text(candidate.group)
+                ],
+                [
+                    b"clear".to_vec(),
+                    b"Clear it".to_vec(),
+                    b"/clear".to_vec(),
+                    Vec::new(),
+                    b"Conversation".to_vec()
+                ]
+            );
+            assert_eq!(
+                slice::from_raw_parts(candidate.matches, candidate.match_count),
+                &[0, 1]
+            );
+            assert!(!minga_conversation_snapshot_chat_completion_candidate(
+                first,
+                1,
+                &mut candidate
+            ));
+
+            let mut question = MingaAgentQuestion::default();
+            assert!(minga_conversation_snapshot_chat_question(
+                first,
+                &mut question
+            ));
+            assert_eq!(
+                (
+                    question.offer,
+                    question.focused,
+                    question.step,
+                    question.step_count,
+                    question.multi_select,
+                    question.option_count,
+                    question.highlight,
+                    question.editing,
+                    question.cursor
+                ),
+                (u64::MAX, true, 1, 2, true, 1, 1, true, 4)
+            );
+            assert_eq!(
+                [
+                    text(question.prompt),
+                    text(question.typed),
+                    text(question.submit_label),
+                    text(question.queue_note)
+                ],
+                [
+                    b"Which tests?".to_vec(),
+                    b"only caf\xC3\xA9".to_vec(),
+                    b"Submit".to_vec(),
+                    b"Queued".to_vec()
+                ]
+            );
+            let mut step = MingaAgentQuestionStep::default();
+            assert!(minga_conversation_snapshot_chat_question_step(
+                first, 1, &mut step
+            ));
+            assert_eq!(
+                (text(step.header), step.answered),
+                (b"Tests".to_vec(), false)
+            );
+            assert!(!minga_conversation_snapshot_chat_question_step(
+                first, 2, &mut step
+            ));
+            let mut option = MingaAgentQuestionOption::default();
+            assert!(minga_conversation_snapshot_chat_question_option(
+                first,
+                0,
+                &mut option
+            ));
+            assert_eq!(
+                (
+                    text(option.label),
+                    text(option.description),
+                    option.recommended,
+                    option.checked
+                ),
+                (b"Unit".to_vec(), b"Fast".to_vec(), true, true)
+            );
+
+            let mut target = MingaAgentTurnTarget::default();
+            let mut targets = Vec::new();
+            for read in [
+                minga_conversation_snapshot_chat_stop_target,
+                minga_conversation_snapshot_chat_continue_target,
+                minga_conversation_snapshot_chat_queue_target,
+            ] {
+                assert!(read(first, &mut target));
+                targets.push((
+                    text(target.session_id),
+                    text(target.request_id),
+                    target.sequence,
+                ));
+            }
+            assert_eq!(
+                targets,
+                vec![
+                    (b"session-1".to_vec(), b"request-1".to_vec(), 0),
+                    (b"session-1".to_vec(), b"request-0".to_vec(), 0),
+                    (b"session-1".to_vec(), b"request-1".to_vec(), 9),
+                ]
+            );
+
+            let mut lifecycle = MingaAgentChatLifecycle::default();
+            assert!(minga_conversation_snapshot_chat_lifecycle(
+                first,
+                &mut lifecycle
+            ));
+            assert_eq!(
+                (lifecycle.kind, lifecycle.remedy, text(lifecycle.reason)),
+                (2, 2, b"The key was rejected.".to_vec())
+            );
+            assert_eq!(
+                [
+                    text(lifecycle.action_label),
+                    text(lifecycle.key_hint),
+                    text(lifecycle.headline),
+                    text(lifecycle.note)
+                ],
+                [
+                    b"Set up provider".to_vec(),
+                    b"SPC a p".to_vec(),
+                    b"Agent could not start".to_vec(),
+                    b"Your draft is saved.".to_vec()
+                ]
+            );
+
+            let mut pair = MingaAgentChatPair::default();
+            let mut hints = Vec::new();
+            for index in 0..2 {
+                assert!(minga_conversation_snapshot_chat_composer_hint(
+                    first, index, &mut pair
+                ));
+                hints.push((text(pair.first), text(pair.second)));
+            }
+            assert_eq!(
+                hints,
+                vec![
+                    (b"esc".to_vec(), b"send".to_vec()),
+                    (b"tab".to_vec(), b"queue".to_vec())
+                ]
+            );
+            assert!(!minga_conversation_snapshot_chat_composer_hint(
+                first, 2, &mut pair
+            ));
+            assert!(minga_conversation_snapshot_chat_thinking_option(
+                first, 0, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (b"off".to_vec(), b"Off".to_vec())
+            );
+            assert!(minga_conversation_snapshot_chat_context_usage(
+                first, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.first), text(pair.second)),
+                (b"62k".to_vec(), b"60k reported".to_vec())
+            );
+
+            // The pane target is the chrome's, from the same command.
+            let mut pane = MingaAgentPaneTarget::default();
+            assert!(minga_chrome_snapshot_agent_pane_target(chrome, &mut pane));
+            assert_eq!((pane.window_id, pane.generation), (2, 7));
+
+            assert!(minga_conversation_snapshot_same_chat(first, first));
+            assert!(!minga_conversation_snapshot_same_chat(first, empty));
+            assert!(!minga_conversation_snapshot_same_chat(first, ptr::null()));
+            assert!(!minga_conversation_snapshot_same_chat(ptr::null(), first));
+
+            // A delta that sends no chat keeps the very chat.
+            assert_eq!(feed(&delta_with(2, 1, &[])), (1, 0));
+            let kept = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(kept, first));
+
+            // A keyframe that sends no chat keeps it too, as macOS kept it.
+            assert_eq!(feed(&keyframe_with(3, &[])), (1, 0));
+            let after_keyframe = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(after_keyframe, first));
+
+            // A chat sent again, even unchanged, is a new one.
+            assert_eq!(
+                feed(&delta_with(4, 3, &every_section_chat(b"claude-\xCE\xBB"))),
+                (1, 0)
+            );
+            let resent = minga_core_conversation_snapshot(handle);
+            assert!(!minga_conversation_snapshot_same_chat(
+                resent,
+                after_keyframe
+            ));
+
+            // A frame the core rejects changes no chat.
+            assert_eq!(
+                feed(&delta_with(9, 1, &every_section_chat(b"rejected"))),
+                (0, 1)
+            );
+            let after_rejection = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(
+                after_rejection,
+                resent
+            ));
+
+            // A hidden chat is a new chat with every field at its default, and no pane target.
+            assert_eq!(feed(&delta_with(5, 4, &gui_agent_chat_cmd(&[]))), (1, 0));
+            let hidden = minga_core_conversation_snapshot(handle);
+            let hidden_chrome = minga_core_chrome_snapshot(handle);
+            assert!(!minga_conversation_snapshot_same_chat(hidden, resent));
+            assert!(minga_conversation_snapshot_same_chat(hidden, ptr::null()));
+            assert!(minga_conversation_snapshot_chat(hidden, &mut chat));
+            assert!(!chat.visible && chat.model.len == 0 && chat.composer_hint_count == 0);
+            assert!(!minga_conversation_snapshot_chat_question(
+                hidden,
+                &mut question
+            ));
+            assert!(!minga_chrome_snapshot_agent_pane_target(
+                hidden_chrome,
+                &mut pane
+            ));
+
+            // Snapshots outlive the session and keep what they held.
+            minga_core_free(handle);
+            assert!(minga_conversation_snapshot_chat(first, &mut chat));
+            assert_eq!(text(chat.model), b"claude-\xCE\xBB".to_vec());
+
+            for snapshot in [
+                empty,
+                first,
+                kept,
+                after_keyframe,
+                resent,
+                after_rejection,
+                hidden,
+            ] {
+                minga_conversation_snapshot_free(snapshot);
+            }
+            minga_conversation_snapshot_free(ptr::null_mut());
+            minga_chrome_snapshot_free(chrome);
+            minga_chrome_snapshot_free(hidden_chrome);
+        }
+    }
 }
 
 #[cfg(test)]
