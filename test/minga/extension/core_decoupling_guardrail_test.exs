@@ -14,13 +14,22 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
     test "core respects GitExtended boundaries in source batch #{batch}" do
       violations =
         Enum.flat_map(unquote(files), fn file ->
-          ast = file |> File.read!() |> Code.string_to_quoted!(file: file, columns: true)
-          namespace = collect_namespace_violations(ast, file)
+          source = File.read!(file)
 
-          if file in @registry_key_allowlist do
-            namespace
+          if String.contains?(source, [
+               @concrete_namespace,
+               Atom.to_string(@extension_registry_key)
+             ]) do
+            ast = Code.string_to_quoted!(source, file: file, columns: true)
+            namespace = collect_namespace_violations(ast, file)
+
+            if file in @registry_key_allowlist do
+              namespace
+            else
+              namespace ++ collect_registry_key_violations(ast, file)
+            end
           else
-            namespace ++ collect_registry_key_violations(ast, file)
+            []
           end
         end)
 

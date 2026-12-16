@@ -110,3 +110,7 @@ config :minga, message_utc_offset: 0
 # Production compiles with `:full` (`:normal` for EventLog); durability tests pass `synchronous: :full`.
 config :minga, storage_default_synchronous: :off
 config :minga, event_log_default_synchronous: :off
+
+# Restrict the test LLMDB catalog to the providers Minga and its test fixtures use instead of
+# loading all ~11,600 models across ~200 providers (~21s cold load -> ~2.7s).
+config :llm_db, allow: ~w(anthropic openai google openrouter groq mistral deepseek helicone)a
