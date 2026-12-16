@@ -98,8 +98,9 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   def handle(state, {:lsp_response, ref, result}) do
     case LSPState.take_pending_request(state.lsp, ref) do
-      {:ok, {:hover, client}, lsp} ->
-        {CodeHoverWorkflow.finish(%{state | lsp: lsp}, ref, client, result), [:render_now]}
+      {:ok, {:document_attempt, :hover, _worker, {:hover, client, encoding}}, lsp} ->
+        {CodeHoverWorkflow.finish(%{state | lsp: lsp}, ref, client, encoding, result),
+         [:render_now]}
 
       {:ok, request, lsp} ->
         state = %{state | lsp: lsp}
@@ -327,6 +328,37 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   end
 
   defp dispatch_pending_response(
+         {:document_attempt, _scope, _worker, {:positioned_response, kind, origin}},
+         state,
+         result
+       ) do
+    if positioned_response_current?(
+         state,
+         origin.buffer,
+         origin.client,
+         origin.identity,
+         origin.tab_id,
+         origin.cursor
+       ) do
+      case kind do
+        :document_highlight ->
+          LspActions.handle_document_highlight_response(state, result, origin)
+
+        :incoming_calls ->
+          LspActions.handle_incoming_calls_response(state, result, origin.encoding)
+
+        :outgoing_calls ->
+          LspActions.handle_outgoing_calls_response(state, result, origin.encoding)
+
+        prepare_hierarchy ->
+          LspActions.handle_prepare_hierarchy_response(state, result, prepare_hierarchy, origin)
+      end
+    else
+      state
+    end
+  end
+
+  defp dispatch_pending_response(
          {:response, kind, client, buffer, version, tab_id, cursor},
          state,
          result
@@ -486,29 +518,11 @@ defmodule MingaEditor.Handlers.LspEventHandler do
     end
   end
 
-  defp dispatch_lsp_response(:document_highlight, state, result),
-    do: LspActions.handle_document_highlight_response(state, result)
-
-  defp dispatch_lsp_response(:code_action, state, result),
-    do: LspActions.handle_code_action_response(state, result)
-
   defp dispatch_lsp_response(:document_symbol, state, result),
     do: LspActions.handle_document_symbol_response(state, result)
 
   defp dispatch_lsp_response(:workspace_symbol, state, result),
     do: LspActions.handle_workspace_symbol_response(state, result)
-
-  defp dispatch_lsp_response(:prepare_call_hierarchy, state, result),
-    do: LspActions.handle_prepare_call_hierarchy_response(state, result)
-
-  defp dispatch_lsp_response(:incoming_calls, state, result),
-    do: LspActions.handle_incoming_calls_response(state, result)
-
-  defp dispatch_lsp_response(:outgoing_calls, state, result),
-    do: LspActions.handle_outgoing_calls_response(state, result)
-
-  defp dispatch_lsp_response(:prepare_outgoing_hierarchy, state, result),
-    do: LspActions.handle_prepare_outgoing_hierarchy_response(state, result)
 
   defp dispatch_lsp_response(:code_lens_resolve, state, result),
     do: LspActions.handle_code_lens_resolve_response(state, result)

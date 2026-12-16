@@ -195,8 +195,8 @@ defmodule MingaEditor.Mouse do
   end
 
   # A click on a closed fold's capsule opens the fold whose header it is: the window's closed fold on that line, else
-  # the closed decoration region that starts there. The header line is checked against the buffer's current version,
-  # so a stale presentation never toggles a moved line. Only the first press of a click series opens the fold; the
+  # the closed decoration region that starts there. The pane and exact text revision must still own the target.
+  # Only the first press of a click series opens the fold; the
   # rest of a double or triple click on the capsule, or on the header the opened fold leaves there, does nothing.
   @spec press_fold_capsule(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp press_fold_capsule(
@@ -204,8 +204,9 @@ defmodule MingaEditor.Mouse do
          %TextEvent{click_count: click_count},
          %TextTarget{window_id: window_id, buffer: buffer, line: line} = target
        ) do
-    with {:ok, _position} <- validate_target(target),
-         %Window{fold_map: fold_map} <- Map.get(state.workspace.windows.map, window_id) do
+    with %Window{content: {:buffer, ^buffer}, fold_map: fold_map} <-
+           Map.get(state.workspace.windows.map, window_id),
+         {:ok, _position} <- validate_target(target) do
       {press, mouse} =
         MouseState.press_fold_capsule(
           state.workspace.mouse,
@@ -498,14 +499,22 @@ defmodule MingaEditor.Mouse do
   @spec shift_selection_and_move(state(), text_target(), text_position()) ::
           {:ok, VisualState.t()} | {:error, atom()}
   defp shift_selection_and_move(original, target, position) do
-    if Editing.mode(original) == :visual and selection_source_matches?(original, target) do
-      visual = original.workspace.editing.mode_state
+    case original.workspace.editing do
+      %{
+        mode: :visual,
+        mode_state: %VisualState{anchor_source: {buffer, snapshot} = source} = visual
+      } ->
+        if buffer == target_buffer(target) and target_matches_snapshot?(target, snapshot) and
+             selection_source_matches?(original, target) do
+          with {:ok, _moved} <- Buffer.move_to_if_snapshot(buffer, snapshot, position) do
+            {:ok, VisualState.new(:char, visual.visual_anchor, source)}
+          end
+        else
+          shift_new_selection(target, position)
+        end
 
-      with {:ok, _moved} <- move_target(target, position) do
-        {:ok, VisualState.new(:char, visual.visual_anchor, visual.anchor_source)}
-      end
-    else
-      shift_new_selection(target, position)
+      _new_selection ->
+        shift_new_selection(target, position)
     end
   end
 
@@ -1456,16 +1465,21 @@ defmodule MingaEditor.Mouse do
 
     mouse =
       if schedule? do
-        case CodeHoverWorkflow.dwell_view(state, row, col, Keyword.get(opts, :text_event)) do
+        case CodeHoverWorkflow.pointer_observation(
+               state,
+               row,
+               col,
+               Keyword.get(opts, :text_event)
+             ) do
           nil ->
             mouse
 
-          view ->
+          observation ->
             timer =
               :erlang.start_timer(
                 Config.get(:hover_delay_ms),
                 self(),
-                {:mouse_hover_timeout, view}
+                {:mouse_hover_timeout, observation}
               )
 
             MouseState.accept_hover_timer(mouse, timer)

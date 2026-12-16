@@ -1434,13 +1434,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
 
   defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
-    at =
-      case MingaEditor.Agent.PromptInput.composer_position(state, position) do
-        {:ok, _buffer, at} -> at
-        :error -> :cursor
-      end
+    case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+      {:ok, _buffer, at} ->
+        MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
 
-    MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
+      :error ->
+        announcement = "The draft position changed. Drop the files again."
+
+        :ok =
+          MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+    end
   end
 
   # The answer says what actually opened, so VoiceOver never reports a file the notice says failed.

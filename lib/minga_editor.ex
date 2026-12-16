@@ -2128,16 +2128,15 @@ defmodule MingaEditor do
 
   @toast_duration_ms 3_000
 
-  def handle_info({:timeout, timer, {:mouse_hover_timeout, view}}, state) do
+  def handle_info({:timeout, timer, {:mouse_hover_timeout, observation}}, state) do
     case MouseState.dwell_elapsed(state.workspace.mouse, timer) do
       {:ready, mouse} ->
         workspace = MingaEditor.Session.State.set_mouse(state.workspace, mouse)
         state = %{state | workspace: workspace}
 
-        if CodeHoverWorkflow.dwell_current?(state, view) do
-          {:noreply, state |> CodeHoverWorkflow.open_pointer() |> Renderer.render_or_async()}
-        else
-          {:noreply, state}
+        case CodeHoverWorkflow.open_pointer(state, observation) do
+          ^state -> {:noreply, state}
+          next -> {:noreply, Renderer.render_or_async(next)}
         end
 
       :stale ->

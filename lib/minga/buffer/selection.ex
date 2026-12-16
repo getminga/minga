@@ -16,7 +16,20 @@ defmodule Minga.Buffer.Selection do
   @doc "Builds a characterwise selection between two editor positions."
   @spec characterwise(Document.t(), Document.position(), Document.position()) :: t()
   def characterwise(%Document{} = doc, from_pos, to_pos) do
-    doc |> Lines.snapshot() |> characterwise_in(from_pos, to_pos)
+    from_point = Position.point_for(doc, from_pos)
+    to_point = Position.point_for(doc, to_pos)
+    first = min(from_point, to_point)
+    last = max(from_point, to_point)
+    {last_line, _} = Lines.containing(doc, last)
+    line_stop = linewise_stop(doc, last_line)
+    tail = Document.slice_byte_range(doc, last, line_stop - last)
+    cursor = if from_point <= to_point, do: from_pos, else: to_pos
+
+    %__MODULE__{
+      kind: :characterwise,
+      span: Span.between(first, last + Position.after_character_at(tail, 0)),
+      cursor: cursor
+    }
   end
 
   @doc "Builds a characterwise selection against an existing line-indexed snapshot of a document."
@@ -52,14 +65,13 @@ defmodule Minga.Buffer.Selection do
   @doc "Builds a linewise selection between two line numbers."
   @spec linewise(Document.t(), non_neg_integer(), non_neg_integer()) :: t()
   def linewise(%Document{} = doc, start_line, end_line) when start_line >= 0 and end_line >= 0 do
-    {line_starts, text} = Lines.snapshot(doc)
-    text_size = byte_size(text)
-    total_lines = tuple_size(line_starts)
+    text_size = Document.content_byte_size(doc)
+    total_lines = Document.line_count(doc)
     {first_line, last_line} = ordered_lines(start_line, end_line)
     first_line = min(first_line, total_lines - 1)
     last_line = min(last_line, total_lines - 1)
-    start_point = Lines.start(line_starts, first_line)
-    stop_point = linewise_stop(line_starts, last_line, total_lines, text_size)
+    start_point = Lines.start_of(doc, first_line)
+    stop_point = linewise_stop(doc, last_line)
     remaining_lines = total_lines - (last_line - first_line + 1)
 
     # When the range ends at the final terminated row, the surviving EOF caret
@@ -197,13 +209,11 @@ defmodule Minga.Buffer.Selection do
     if start_line <= end_line, do: {start_line, end_line}, else: {end_line, start_line}
   end
 
-  @spec linewise_stop(Lines.line_starts(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
-          non_neg_integer()
-  defp linewise_stop(line_starts, line, total_lines, _text_size) when line + 1 < total_lines do
-    Lines.start(line_starts, line + 1)
-  end
+  @spec linewise_stop(Document.t(), non_neg_integer()) :: non_neg_integer()
+  defp linewise_stop(%Document{line_count: count} = doc, line) when line + 1 < count,
+    do: Lines.start_of(doc, line + 1)
 
-  defp linewise_stop(_line_starts, _line, _total_lines, text_size), do: text_size
+  defp linewise_stop(doc, _line), do: Document.content_byte_size(doc)
 
   @spec deletion_span(Document.t(), t()) :: Span.t()
   defp deletion_span(doc, %__MODULE__{

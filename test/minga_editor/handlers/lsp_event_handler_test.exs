@@ -11,6 +11,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Editing.Completion
   alias Minga.Test.Call
+  alias Minga.Test.WorkspaceLsp
   alias MingaEditor.CompletionHandling
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.CompletionTrigger
@@ -173,10 +174,13 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = MingaEditor.LspActions.document_highlight(state)
       assert_receive {:lsp_request, "textDocument/documentHighlight", _params, _caller, ref}
 
-      assert LSPState.fetch_pending_request(state.lsp, ref) ==
-               {:ok,
-                {:response, :document_highlight, client, buffer, Minga.Buffer.version(buffer),
-                 nil, Minga.Buffer.cursor(buffer)}}
+      assert {:ok,
+              {:document_attempt, :document_highlight, _worker,
+               {:positioned_response, :document_highlight, origin}}} =
+               LSPState.fetch_pending_request(state.lsp, ref)
+
+      assert %{client: ^client, buffer: ^buffer, tab_id: nil, cursor: {0, 0}} = origin
+      assert origin.identity == Buffer.file_sync_revision(buffer)
 
       state = MingaEditor.LspActions.code_lens(state)
       assert_receive {:lsp_request, "textDocument/codeLens", _params, _caller, ref}
@@ -1265,34 +1269,170 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert LSPState.fetch_pending_request(state.lsp, ref) == :error
     end
 
-    test "accepted document highlights install only for current origin" do
-      state = file_buffer_state("origin\n")
+    test "highlights decode a bare-CR row and UTF-16 columns against their producing document" do
+      state = file_buffer_state("a\r😀origin\nwrong\n")
       buffer = state.workspace.buffers.active
-      client = start_fake_lsp_client()
-      register_lsp_client(buffer, client)
-      ref = make_ref()
+      register_lsp_client(buffer, start_fake_lsp_client())
+      :ok = Buffer.move_to(buffer, {0, 6})
 
-      state =
-        track_pending_request(
-          state,
-          ref,
-          {:response, :document_highlight, client, buffer, Minga.Buffer.version(buffer), nil,
-           Minga.Buffer.cursor(buffer)}
-        )
+      state = MingaEditor.LspActions.document_highlight(state)
+
+      assert_receive {:lsp_request, "textDocument/documentHighlight",
+                      %{"position" => %{"line" => 1, "character" => 2}}, _, ref}
+
+      assert_receive {:fenced_lsp_request, ^ref, %{content: "a\r😀origin\nwrong\n"}}
 
       highlight = %{
         "range" => %{
-          "start" => %{"line" => 0, "character" => 0},
-          "end" => %{"line" => 0, "character" => 6}
-        },
-        "kind" => 1
+          "start" => %{"line" => 1, "character" => 2},
+          "end" => %{"line" => 1, "character" => 8}
+        }
       }
 
-      {result, effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [highlight]}})
+      {result, [:render_now]} =
+        LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [highlight]}})
 
-      assert effects == [:render_now]
-      assert [_] = result.workspace.document_highlights
-      assert LSPState.fetch_pending_request(result.lsp, ref) == :error
+      identity = Buffer.file_sync_revision(buffer)
+
+      assert {^buffer, ^identity, [%{start_line: 0, start_col: 6, end_line: 0, end_col: 12}]} =
+               result.workspace.document_highlights
+    end
+
+    test "highlights and both kinds of call hierarchy preparation reject replies after edit and undo" do
+      state = file_buffer_state("target\n")
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client())
+
+      state = MingaEditor.LspActions.document_highlight(state)
+      assert_receive {:lsp_request, "textDocument/documentHighlight", _, _, highlight_ref}
+      assert_receive {:fenced_lsp_request, ^highlight_ref, _}
+
+      state = MingaEditor.LspActions.prepare_call_hierarchy(state)
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy", _, _, incoming_ref}
+      assert_receive {:fenced_lsp_request, ^incoming_ref, _}
+
+      state = MingaEditor.LspActions.prepare_outgoing_call_hierarchy(state)
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy", _, _, outgoing_ref}
+      assert_receive {:fenced_lsp_request, ^outgoing_ref, _}
+
+      restore_same_version(buffer)
+
+      range = %{
+        "start" => %{"line" => 0, "character" => 0},
+        "end" => %{"line" => 0, "character" => 6}
+      }
+
+      {state, [:render_now]} =
+        LspEventHandler.handle(
+          state,
+          {:lsp_response, highlight_ref, {:ok, [%{"range" => range}]}}
+        )
+
+      assert state.workspace.document_highlights == nil
+
+      for ref <- [incoming_ref, outgoing_ref] do
+        {_state, [:render_now]} =
+          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [%{"name" => "target"}]}})
+      end
+
+      refute_receive {:lsp_request, "callHierarchy/incomingCalls", _, _, _}
+      refute_receive {:lsp_request, "callHierarchy/outgoingCalls", _, _, _}
+    end
+
+    for {prepare, direction, field} <- [
+          {:prepare_call_hierarchy, "incomingCalls", "from"},
+          {:prepare_outgoing_call_hierarchy, "outgoingCalls", "to"}
+        ] do
+      test "#{direction} replies retain the exact revision that produced their item" do
+        state = file_buffer_state("target\n")
+        buffer = state.workspace.buffers.active
+        register_lsp_client(buffer, start_fake_lsp_client())
+        uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
+
+        range = %{
+          "start" => %{"line" => 0, "character" => 0},
+          "end" => %{"line" => 0, "character" => 6}
+        }
+
+        item = %{
+          "name" => "target",
+          "kind" => 12,
+          "uri" => uri <> "-other",
+          "range" => range,
+          "selectionRange" => range
+        }
+
+        state = apply(MingaEditor.LspActions, unquote(prepare), [state])
+        assert_receive {:lsp_request, "textDocument/prepareCallHierarchy", _, _, prepared_ref}
+
+        {state, [:render_now]} =
+          LspEventHandler.handle(state, {:lsp_response, prepared_ref, {:ok, [item]}})
+
+        method = "callHierarchy/" <> unquote(direction)
+        assert_receive {:lsp_request, ^method, %{"item" => ^item}, worker, calls_ref}
+        assert_receive {:fenced_lsp_request, ^calls_ref, %{content: "target\n"}}
+        restore_same_version(buffer)
+        send(worker, {:lsp_response, calls_ref, {:ok, [%{unquote(field) => item}]}})
+        assert_receive {:lsp_response, ^calls_ref, _} = reply
+
+        {state, [:render_now]} =
+          LspEventHandler.handle(state, reply)
+
+        assert Runtime.state(state.shell_runtime).modal == :none
+      end
+    end
+
+    test "hover, highlight and both hierarchy stages leave the Editor free while SyncServer is held" do
+      state = file_buffer_state("target\n")
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client())
+      sync = Process.whereis(Minga.LSP.SyncServer)
+
+      :ok = :sys.suspend(sync)
+
+      {state, hover_ref, highlight_ref, prepare_ref} =
+        try do
+          state =
+            state
+            |> CodeHoverWorkflow.open_cursor()
+            |> MingaEditor.LspActions.document_highlight()
+            |> MingaEditor.LspActions.prepare_call_hierarchy()
+
+          assert %{pending_code: {hover_ref, _}} = Runtime.state(state.shell_runtime).hover_popup
+          attempts = state.lsp.pending_requests.document_attempts
+          assert %{document_highlight: highlight_ref, call_hierarchy: prepare_ref} = attempts
+          {state, hover_ref, highlight_ref, prepare_ref}
+        after
+          :ok = :sys.resume(sync)
+        end
+
+      assert_receive {:lsp_request, "textDocument/hover", _, _, ^hover_ref}
+      assert_receive {:lsp_request, "textDocument/documentHighlight", _, _, ^highlight_ref}
+
+      assert_receive {:lsp_request, "textDocument/prepareCallHierarchy", _, prepare_worker,
+                      ^prepare_ref}
+
+      uri = Minga.LSP.SyncServer.path_to_uri(Buffer.file_path(buffer))
+      item = %{"uri" => uri, "name" => "target"}
+      send(prepare_worker, {:lsp_response, prepare_ref, {:ok, [item]}})
+      assert_receive {:lsp_response, ^prepare_ref, _} = prepared
+
+      :ok = :sys.suspend(sync)
+
+      calls_ref =
+        try do
+          {next, [:render_now]} = LspEventHandler.handle(state, prepared)
+          assert %{call_hierarchy: calls_ref} = next.lsp.pending_requests.document_attempts
+          assert calls_ref != prepare_ref
+          calls_ref
+        after
+          :ok = :sys.resume(sync)
+        end
+
+      assert_receive {:lsp_request, "callHierarchy/incomingCalls", %{"item" => ^item}, _,
+                      ^calls_ref}
+
+      assert_receive {:fenced_lsp_request, ^calls_ref, %{content: "target\n"}}
     end
 
     test "second K focuses while the same request is still pending" do
@@ -1602,10 +1742,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       GuiActionHandler.dispatch(state, action)
     end
 
-    test "a later edit closes the displayed hover; a delayed event for its own revision does not" do
+    test "undo closes the displayed hover; a delayed event for its own sequence does not" do
       state = file_buffer_state("hello\n")
       buffer = state.workspace.buffers.active
-      revision = Minga.Buffer.version(buffer)
+      :ok = Buffer.insert_text(buffer, "!")
+      {revision, sequence} = Buffer.sync_revision(buffer)
       register_lsp_client(buffer, start_fake_lsp_client())
 
       state = CodeHoverWorkflow.open_cursor(state)
@@ -1617,24 +1758,17 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       event = %Minga.Events.BufferChangedEvent{
         buffer: buffer,
         source: :user,
-        sequence: 1,
+        sequence: sequence,
         version: revision
       }
 
       assert {state, []} = FileEventHandler.handle(state, {:minga_event, :buffer_changed, event})
       assert HoverPopup.copy_text(Runtime.state(state.shell_runtime).hover_popup) == "Hello docs"
 
-      assert {:ok, _} =
-               Minga.Buffer.replace_byte_range_if_version(
-                 buffer,
-                 revision,
-                 {0, 0},
-                 5,
-                 "bye",
-                 :user
-               )
-
-      event = %{event | version: Minga.Buffer.version(buffer), sequence: 2}
+      :ok = Buffer.undo(buffer)
+      {restored, newer_sequence} = Buffer.sync_revision(buffer)
+      assert restored < revision
+      event = %{event | version: restored, sequence: newer_sequence}
 
       assert {state, [{:render, 16}]} =
                FileEventHandler.handle(state, {:minga_event, :buffer_changed, event})
@@ -1727,7 +1861,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       workspace =
         SessionState.set_mouse(state.workspace, Mouse.set_hover(state.workspace.mouse, 2, 20))
 
-      state = CodeHoverWorkflow.open_pointer(%{state | workspace: workspace})
+      state = open_current_pointer(%{state | workspace: workspace})
       assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
 
       state = move_hover_pointer(state, {3, 20})
@@ -1745,7 +1879,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       workspace =
         SessionState.set_mouse(state.workspace, Mouse.set_hover(state.workspace.mouse, 2, 20))
 
-      state = CodeHoverWorkflow.open_pointer(%{state | workspace: workspace})
+      state = open_current_pointer(%{state | workspace: workspace})
       assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
 
       {state, [:render_now]} =
@@ -1822,8 +1956,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         })
 
       state = MingaEditor.Mouse.handle_text_event(%{state | render: render}, event, target)
-      captured = CodeHoverWorkflow.dwell_view(state, 0, 0, event)
-      assert {_, ^window_id, ^buffer, _} = captured
+      captured = CodeHoverWorkflow.pointer_observation(state, 0, 0, event)
+      assert %{window: ^window_id, buffer: ^buffer, position: {1, 2}} = captured
       timer = make_ref()
       armed = Mouse.accept_hover_timer(state.workspace.mouse, timer)
       window = SessionState.active_window_struct(state.workspace)
@@ -1847,7 +1981,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
 
       assert Runtime.state(cleared.shell_runtime).hover_popup == nil
 
-      state = CodeHoverWorkflow.open_pointer(state)
+      state = CodeHoverWorkflow.open_pointer(state, captured)
 
       assert_receive {:lsp_request, "textDocument/hover",
                       %{"position" => %{"line" => 1, "character" => 2}}, _, ref}
@@ -1861,7 +1995,43 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         LspEventHandler.handle(state, {:lsp_response, ref, {:ok, %{"contents" => "Late hover"}}})
 
       assert Runtime.state(state.shell_runtime).hover_popup == nil
-      assert CodeHoverWorkflow.open_pointer(state) == state
+      assert open_current_pointer(state) == state
+    end
+
+    test "a raw pointer dwell cannot request documentation for text edited under a stationary pointer" do
+      state = file_buffer_state("original\n")
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client())
+
+      layout = MingaEditor.Layout.get(state)
+      %{content: {row, left, _, _}} = MingaEditor.Layout.active_window_layout(layout, state)
+      col = left + MingaEditor.Mouse.HitTest.buffer_gutter_width(buffer, 2) + 1
+      observation = CodeHoverWorkflow.pointer_observation(state, row, col, nil)
+      assert %{position: {0, 1}} = observation
+      timer = make_ref()
+
+      mouse =
+        state.workspace.mouse |> Mouse.set_hover(row, col) |> Mouse.accept_hover_timer(timer)
+
+      state = %{state | workspace: SessionState.set_mouse(state.workspace, mouse)}
+
+      :ok = Buffer.replace_content(buffer, "replacement\n")
+
+      assert {:noreply, updated} =
+               MingaEditor.handle_info(
+                 {:timeout, timer, {:mouse_hover_timeout, observation}},
+                 state
+               )
+
+      refute_received {:lsp_request, "textDocument/hover", _, _, _}
+      assert Runtime.state(updated.shell_runtime).pending_hover == nil
+
+      open_current_pointer(updated)
+
+      assert_receive {:lsp_request, "textDocument/hover",
+                      %{"position" => %{"line" => 0, "character" => 1}}, _, ref}
+
+      assert_receive {:fenced_lsp_request, ^ref, %{content: "replacement\n"}}
     end
 
     test "cursor and pointer hover map bare CR and clamp interior CRLF under UTF-8" do
@@ -1890,7 +2060,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert %{code_range: {{1, 0}, {1, 3}}} =
                Runtime.state(cursor_state.shell_runtime).hover_popup
 
-      pointed = state |> point_at(1, 0) |> CodeHoverWorkflow.open_pointer()
+      pointed = state |> point_at(1, 0) |> open_current_pointer()
 
       assert_receive {:lsp_request, "textDocument/hover",
                       %{"position" => %{"line" => 2, "character" => 0}}, _, pointer_ref}
@@ -1937,7 +2107,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       workspace =
         SessionState.set_mouse(state.workspace, Mouse.set_hover(state.workspace.mouse, 2, 20))
 
-      state = CodeHoverWorkflow.open_pointer(%{state | workspace: workspace})
+      state = open_current_pointer(%{state | workspace: workspace})
       assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
       assert Runtime.state(state.shell_runtime).hover_popup == nil
 
@@ -1953,7 +2123,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       state = file_buffer_state("hello world\n")
       register_lsp_client(state.workspace.buffers.active, start_fake_lsp_client())
 
-      pointed = state |> point_at(0, 1) |> CodeHoverWorkflow.open_pointer()
+      pointed = state |> point_at(0, 1) |> open_current_pointer()
       assert_receive {:lsp_request, "textDocument/hover", _, _, ref}
       assert Runtime.state(pointed.shell_runtime).hover_popup == nil
 
@@ -1974,12 +2144,12 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       register_lsp_client(state.workspace.buffers.active, start_fake_lsp_client())
 
       for offset <- [0, 1, 7, 13, 40] do
-        idle = state |> point_at(0, offset) |> CodeHoverWorkflow.open_pointer()
+        idle = state |> point_at(0, offset) |> open_current_pointer()
         assert Runtime.state(idle.shell_runtime).hover_popup == nil
         assert Runtime.state(idle.shell_runtime).pending_hover == nil
       end
 
-      state |> point_at(0, 8) |> CodeHoverWorkflow.open_pointer()
+      state |> point_at(0, 8) |> open_current_pointer()
 
       assert_receive {:lsp_request, "textDocument/hover",
                       %{"position" => %{"line" => 0, "character" => 8}}, _, _ref}
@@ -2013,7 +2183,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         assert %Mouse{hover: {:active, {^source_row, ^source_col}, timer}} = state.workspace.mouse
         assert is_reference(timer)
         Process.cancel_timer(timer)
-        view = CodeHoverWorkflow.dwell_view(state, source_row, source_col, nil)
+        view = CodeHoverWorkflow.pointer_observation(state, source_row, source_col, nil)
         timeout = {:timeout, timer, {:mouse_hover_timeout, view}}
         assert {:noreply, state} = MingaEditor.handle_info(timeout, state)
 
@@ -2038,11 +2208,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         state = Router.dispatch_mouse(state, source_row, gutter_col, :none, 0, :motion, 1)
         assert Runtime.state(state.shell_runtime).hover_popup == nil
         assert %Mouse{hover: {:active, {^source_row, ^gutter_col}, nil}} = state.workspace.mouse
-        assert CodeHoverWorkflow.dwell_view(state, source_row, gutter_col, nil) == nil
+        assert CodeHoverWorkflow.pointer_observation(state, source_row, gutter_col, nil) == nil
 
         # A stale timer or direct legacy source lookup must not revive the hover.
         assert {:noreply, ^state} = MingaEditor.handle_info(timeout, state)
-        assert CodeHoverWorkflow.open_pointer(state) == state
+        assert open_current_pointer(state) == state
         assert Runtime.state(state.shell_runtime).pending_hover == nil
         refute_received {:lsp_request, "textDocument/hover", _, _, _}
         assert Minga.Buffer.cursor(buffer) == {0, 0}
@@ -2071,10 +2241,10 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       on_exit(fn -> Minga.Diagnostics.clear(:hover_test, uri) end)
       Call.state(Minga.Diagnostics)
 
-      outside = state |> point_at(0, 1) |> CodeHoverWorkflow.open_pointer()
+      outside = state |> point_at(0, 1) |> open_current_pointer()
       assert Runtime.state(outside.shell_runtime).hover_popup == nil
 
-      inside = state |> point_at(0, 7) |> CodeHoverWorkflow.open_pointer()
+      inside = state |> point_at(0, 7) |> open_current_pointer()
 
       assert HoverPopup.copy_text(Runtime.state(inside.shell_runtime).hover_popup) ==
                "▌ Warning\nBad world"
@@ -2246,21 +2416,38 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       refute_receive {:completion_processed, _, _, _, _, _, _}, 50
     end
 
+    test "signature help cannot adopt a caret moved after observing the trigger" do
+      state = file_buffer_state("foo(")
+      buffer = state.workspace.buffers.active
+      register_lsp_client(buffer, start_fake_lsp_client())
+      :ok = Buffer.move_to(buffer, {0, 4})
+      :ok = WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 0}}])
+      state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
+
+      _state = CompletionHandling.maybe_handle(state, true, ?(, 0)
+
+      assert Buffer.cursor(buffer) == {0, 0}
+      refute_receive {:lsp_request, "textDocument/signatureHelp", _, _, _}
+    end
+
     for revision <- [:current, :restored] do
       @tag revision: revision
       test "signature help publishes only on its exact revision (#{revision})", %{
         revision: revision
       } do
-        state = file_buffer_state("foo(")
+        state = file_buffer_state("foo")
         buffer = state.workspace.buffers.active
         register_lsp_client(buffer, start_fake_lsp_client())
-        :ok = Minga.Buffer.move_to(buffer, {0, 4})
+        :ok = Buffer.move_to(buffer, {0, 3})
+        :ok = Buffer.insert_text(buffer, "(")
         state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
 
         state = CompletionHandling.maybe_handle(state, true, ?(, 0)
 
         assert_receive {:lsp_request, "textDocument/signatureHelp",
-                        %{"position" => %{"line" => 0, "character" => 4}}, _caller, ref}
+                        %{"position" => %{"line" => 0, "character" => 4}}, worker, ref}
+
+        assert_receive {:fenced_lsp_request, ^ref, %{content: "foo("}}
 
         if revision == :restored, do: restore_same_version(buffer)
 
@@ -2270,8 +2457,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
           "activeParameter" => 0
         }
 
-        {new_state, [:render_now]} =
-          LspEventHandler.handle(state, {:lsp_response, ref, {:ok, response}})
+        send(worker, {:lsp_response, ref, {:ok, response}})
+        assert_receive {:lsp_response, ^ref, {:ok, ^response}} = message
+        {new_state, [:render_now]} = LspEventHandler.handle(state, message)
 
         assert LSPState.fetch_pending_request(new_state.lsp, ref) == :error
         help = Runtime.state(new_state.shell_runtime).signature_help
@@ -2504,7 +2692,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     end
   end
 
-  test "document highlights survive a client exiting during the capability call" do
+  test "document highlights do not call a client with no negotiated metadata" do
     state = file_buffer_state("hello\n")
     owner = self()
 
@@ -2523,7 +2711,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     register_lsp_client(state.workspace.buffers.active, client)
 
     assert MingaEditor.LspActions.document_highlight(state) == state
-    assert_received {:highlight_capability_requested, ^client}
+    refute_receive {:highlight_capability_requested, ^client}
   end
 
   describe "smart selection source" do
@@ -2999,13 +3187,45 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       _state = Router.dispatch(state, ?d, 0)
       assert Minga.Buffer.content(buffer) == "a\ré😀\r\n\n"
 
-      {utf8_state, utf8_buffer} = selection_state(content, :utf8)
-      :ok = Minga.Buffer.move_to(utf8_buffer, {0, 9})
+      {utf8_state, utf8_buffer} = selection_state("a\ré😀\ncat\n", :utf8)
+      :ok = Buffer.move_to(utf8_buffer, {0, 8})
+      :ok = Buffer.insert_text(utf8_buffer, "\r")
+      assert Buffer.cursor(utf8_buffer) == {0, 9}
 
-      _utf8_state = smart_expand(utf8_state)
+      utf8_state = smart_expand(utf8_state)
 
       assert_receive {:lsp_request, "textDocument/selectionRange",
-                      %{"positions" => [%{"line" => 1, "character" => 6}]}, _caller, _utf8_ref}
+                      %{"positions" => [%{"line" => 1, "character" => 6}]}, _caller, utf8_ref}
+
+      range = %{
+        "range" => %{
+          "start" => %{"line" => 1, "character" => 0},
+          "end" => %{"line" => 1, "character" => 6}
+        }
+      }
+
+      selected = selection_reply(utf8_state, utf8_ref, [range])
+      _state = Router.dispatch(selected, ?d, 0)
+      assert Buffer.content(utf8_buffer) == "a\r\r\ncat\n"
+    end
+
+    test "an admitted selection reply does not overwrite a caret moved during validation" do
+      move_during_validation = fn buffer, _wire_version -> Buffer.move_to(buffer, {0, 4}) end
+      {state, buffer} = selection_state("one two\n", :utf16, move_during_validation)
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _, ref}
+
+      range = %{
+        "range" => %{
+          "start" => %{"line" => 0, "character" => 0},
+          "end" => %{"line" => 0, "character" => 3}
+        }
+      }
+
+      state = selection_reply(state, ref, [range])
+
+      assert Buffer.cursor(buffer) == {0, 4}
+      assert state.workspace.editing.mode == :normal
     end
   end
 
@@ -3644,6 +3864,19 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
     }
   end
 
+  defp open_current_pointer(state) do
+    observation =
+      case Mouse.hover_sample(state.workspace.mouse) do
+        %TextEvent{anchor: {row, col}} = event ->
+          CodeHoverWorkflow.pointer_observation(state, row, col, event)
+
+        {row, col} ->
+          CodeHoverWorkflow.pointer_observation(state, row, col, nil)
+      end
+
+    CodeHoverWorkflow.open_pointer(state, observation)
+  end
+
   # Publishes one displayed row for `line` and rests the pointer on `utf16_offset` within it.
   defp point_at(state, line, utf16_offset) do
     buffer = state.workspace.buffers.active
@@ -3906,7 +4139,11 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       start_supervised!(
         {Task,
          fn ->
-           Minga.LSP.Client.Metadata.publish(%{"selectionRangeProvider" => true}, encoding)
+           Minga.LSP.Client.Metadata.publish(
+             %{"selectionRangeProvider" => true, "documentHighlightProvider" => true},
+             encoding
+           )
+
            send(parent, {:lsp_client_ready, self()})
            fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
          end},
@@ -3963,6 +4200,7 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         }
 
         send(parent, {:lsp_request, method, params, caller, ref})
+        send(parent, {:fenced_lsp_request, ref, snapshot})
         GenServer.reply(from, {:ok, ref, context})
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
@@ -3980,8 +4218,9 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       {:"$gen_cast",
-       {:request_document_async, _uri, _buffer, _snapshot, method, params, caller, ref}} ->
+       {:request_document_async, _uri, _buffer, snapshot, method, params, caller, ref}} ->
         send(parent, {:lsp_request, method, params, caller, ref})
+        send(parent, {:fenced_lsp_request, ref, snapshot})
         fake_lsp_client_loop(parent, valid_wire_version, workspace_baselines, encoding)
 
       _other ->

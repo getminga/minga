@@ -30,7 +30,7 @@ defmodule MingaEditor.Session.State do
   alias Minga.Keymap.Scope
 
   @typedoc "A document highlight range from the LSP server."
-  @type document_highlight :: Minga.LSP.DocumentHighlight.t()
+  @type document_highlights :: Minga.LSP.DocumentHighlight.offer() | nil
 
   @typedoc "A buffer position as `{line, byte_col}`."
   @type position :: {non_neg_integer(), non_neg_integer()}
@@ -50,7 +50,7 @@ defmodule MingaEditor.Session.State do
           search: Search.t(),
           editing: VimState.t(),
           feature_state: FeatureState.t(),
-          document_highlights: [document_highlight()] | nil,
+          document_highlights: document_highlights(),
           hover_observation: HoverObservation.t(),
           agent_ui: UIState.t(),
           launchpad: MingaEditor.State.Launchpad.t() | nil
@@ -620,7 +620,7 @@ defmodule MingaEditor.Session.State do
   end
 
   @doc "Updates the document highlights from LSP."
-  @spec set_document_highlights(t(), [document_highlight()] | nil) :: t()
+  @spec set_document_highlights(t(), document_highlights()) :: t()
   def set_document_highlights(%__MODULE__{} = wspace, highlights) do
     %{wspace | document_highlights: highlights}
   end

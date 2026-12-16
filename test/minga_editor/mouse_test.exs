@@ -1058,6 +1058,26 @@ defmodule MingaEditor.MouseTest do
       assert BufferProcess.cursor(buffer) == {3, 0}
     end
 
+    test "a queued fold capsule press cannot unfold a buffer that no longer owns its pane" do
+      {state, original} = start_mouse_state("agent output\nline two\nline three")
+
+      BufferProcess.batch_decorations(original, fn decs ->
+        {_id, decs} = Decorations.add_fold_region(decs, 0, 2, closed: true)
+        decs
+      end)
+
+      press = text_event(state, :press)
+      target = capsule_target(state, original, 0)
+      replacement = start_test_buffer(state, "another buffer", :old_capsule)
+      state = MingaEditor.Handlers.BufferRegistry.add_buffer(state, replacement, context: :open)
+
+      assert state.workspace.windows.active == press.window_id
+      assert state.workspace.buffers.active == replacement
+      assert [fold] = Decorations.closed_fold_regions(BufferProcess.decorations(original))
+      _state = Mouse.handle_text_event(state, press, target)
+      assert [^fold] = Decorations.closed_fold_regions(BufferProcess.decorations(original))
+    end
+
     test "a click on a decoration fold's capsule opens the region" do
       {state, buffer} = start_mouse_state("agent output\nline two\nline three")
 
@@ -1973,6 +1993,25 @@ defmodule MingaEditor.MouseTest do
       end
     end
 
+    test "Shift-click in a new buffer displayed in the same pane starts from the new buffer's caret" do
+      {state, original} = start_mouse_state("old text")
+      state = set_visual_selection(state, original, {0, 0}, {0, 1}, :char)
+      window = state.workspace.windows.active
+      replacement = start_test_buffer(state, "abcdef", :shift_replacement)
+      :ok = BufferProcess.move_to(replacement, {0, 2})
+      state = MingaEditor.Handlers.BufferRegistry.add_buffer(state, replacement, context: :open)
+
+      assert state.workspace.windows.active == window
+      assert state.workspace.editing.mode == :visual
+      target = text_target(state, replacement, BufferProcess.sync_revision(replacement), {0, 4})
+      press = %{text_event(state, :press) | mods: @shift}
+      selected = Mouse.handle_text_event(state, press, target)
+      MingaEditor.KeyDispatch.handle_key(selected, ?d, 0)
+
+      assert BufferProcess.content(original) == "old text"
+      assert BufferProcess.content(replacement) == "abf"
+    end
+
     test "Shift-click extends the same pane's selection from its original anchor" do
       {state, buffer} = start_mouse_state("abcdef")
       state = set_visual_selection(state, buffer, {0, 1}, {0, 3}, :char)
@@ -2085,18 +2124,9 @@ defmodule MingaEditor.MouseTest do
   defp set_visual_selection(state, buffer, anchor, cursor, visual_type) do
     BufferProcess.move_to(buffer, cursor)
 
-    then(state, fn state ->
-      %{
-        state
-        | workspace:
-            then(state.workspace, fn workspace ->
-              MingaEditor.Session.State.transition_mode(workspace, :visual, %VisualState{
-                visual_anchor: anchor,
-                visual_type: visual_type
-              })
-            end)
-      }
-    end)
+    source = {buffer, BufferProcess.file_sync_revision(buffer)}
+    visual = VisualState.new(visual_type, anchor, source)
+    %{state | workspace: SessionState.transition_mode(state.workspace, :visual, visual)}
   end
 
   defp set_capabilities(state, frontend_type) do

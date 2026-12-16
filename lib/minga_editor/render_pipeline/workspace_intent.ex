@@ -49,7 +49,7 @@ defmodule MingaEditor.RenderPipeline.WorkspaceIntent do
           file_tree: term(),
           agent_ui: term(),
           editing: term(),
-          document_highlights: term(),
+          document_highlights: MingaEditor.Session.State.document_highlights(),
           cmd_hover_link: term(),
           mouse: term(),
           search: MingaEditor.State.Search.Projection.t(),
