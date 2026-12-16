@@ -102,6 +102,9 @@ package final class CommandDispatcher {
     /// production recovery is driven by the core's `frame_rejected` status.
     package var onRequestKeyframe: ((UInt32) -> Void)?
 
+    /// Delivers one out-of-band `reset_probe(epoch)` after resetting protocol state so the app sends an epoch-tagged `ready`.
+    package var onResetProbe: ((UInt32) -> Void)?
+
     /// Delivers the BEAM-owned result for one correlated AppKit quit request.
     package var onApplicationQuitResponse: ((ApplicationQuitResponse) -> Void)?
 
@@ -1130,9 +1133,12 @@ package final class CommandDispatcher {
         case .needsYouCount:
             // The Dock badge follows the status bar's needs-you section (0x14) as `publish` applies it from the chrome snapshot, which is what the modeline's needs-you segment counts; the core's count also falls back to that segment when the section is absent.
             break
-        case .resetProbe:
-            // The core has already reset its admission identity; the macOS frontend does not answer the probe yet, as on main.
-            break
+        case .resetProbe(let epoch):
+            resyncRecoveryState = .clean
+            if guiState.resyncState.pending {
+                guiState.resyncState.clear()
+            }
+            onResetProbe?(epoch)
         }
     }
 
