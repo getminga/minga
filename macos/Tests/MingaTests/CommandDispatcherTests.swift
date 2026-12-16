@@ -3931,6 +3931,26 @@ struct CommandDispatcherStagingTests {
         #expect(gui.resyncState.lastGoodFrameSeq == 10)
     }
 
+    @Test("a frame from an older generation is dropped with no status and changes nothing")
+    @MainActor func olderGenerationFrameIsDroppedSilently() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        var keyframeRequests = 0
+        dispatcher.onRequestKeyframe = { _ in keyframeRequests += 1 }
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 2), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 2, generation: 1), to: dispatcher)
+
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
+        #expect(results.count == 1)
+        #expect(keyframeRequests == 0)
+        #expect(dispatcher.lastCommittedGeneration == 2)
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
+    }
+
     @Test("only a keyframe can start a new generation")
     @MainActor func onlyKeyframeStartsNewGeneration() throws {
         let harness = CoreFrameHarness()
