@@ -44,7 +44,7 @@ struct ApplicationQuitCoordinatorTests {
         #expect(requests == [1])
         coordinator.receive(response(requestID: 1, outcome: .needsDecision, dirtyCount: 2))
         #expect(replies == [false])
-        #expect(coordinator.state == .awaitingDecision(requestID: 1, connectionID: 1))
+        #expect(coordinator.state == .awaitingDecision(requestID: 1))
 
         coordinator.receive(response(requestID: 1, outcome: .cancelled))
         coordinator.receive(response(requestID: 1, outcome: .cancelled))

@@ -1471,79 +1471,57 @@ struct SwiftRustDifferentialTests {
         #expect(rKind2 == 2 && rID2 == withUnsafeBytes(of: sUUID2.uuid) { Data($0) })
         #expect(effects[8] == .shutdown)
 
-        // QuitHandshake state machine parity across all four outcomes + stale filtering.
-        let maybeReq1 = rust.beginQuit()
-        let req1 = try #require(maybeReq1)
-        #expect(req1 == 1)
-        let dup1 = rust.beginQuit()
-        #expect(dup1 == nil) // duplicate join
-        let proc0 = rust.isQuitProceeding
-        #expect(!proc0)
-
-        // Stale mismatched requestID must decode in Swift but be ignored by Rust state & effect queue.
-        let staleProceed = Self.quitResponseCmd(requestID: 99, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")
-        var swiftStale: [RenderCommand] = []
-        try decodeCommands(from: staleProceed) { swiftStale.append($0) }
-        guard case .applicationQuitResponse(let sStale) = swiftStale.first else {
-            Issue.record("expected applicationQuitResponse"); return
+        // Application quit handshake: every response Swift decodes drives the Rust handshake through quitReceive.
+        func apply(_ packet: Data) throws -> MingaQuitDirectives? {
+            var decoded: [RenderCommand] = []
+            try decodeCommands(from: packet) { decoded.append($0) }
+            guard case .applicationQuitResponse(let response) = decoded.first else {
+                Issue.record("expected applicationQuitResponse")
+                return nil
+            }
+            #expect(rust.feedData(Self.packet4(packet)).ok)
+            #expect(rust.drainEffects() == [.quitResponse(
+                requestID: response.requestID, outcome: response.outcome.rawValue,
+                dirtyCount: response.dirtyCount, bufferName: response.bufferName, detail: response.detail
+            )])
+            return rust.quitReceive(
+                requestID: response.requestID, outcome: response.outcome.rawValue,
+                dirtyCount: response.dirtyCount, bufferName: response.bufferName, detail: response.detail
+            )
         }
-        #expect(sStale.requestID == 99 && sStale.outcome == .proceeding)
-        let staleFeed = rust.feedData(Self.packet4(staleProceed))
-        #expect(staleFeed.ok)
-        let proc1 = rust.isQuitProceeding
-        #expect(!proc1)
-        let staleEffects = rust.drainEffects()
-        #expect(staleEffects.isEmpty)
+        func begin() -> UInt32? {
+            let directives = rust.quitBegin(waitingForFirstFrame: false)
+            guard let id = directives.requestToSend else { return nil }
+            #expect(rust.quitRequestSent(delivered: true).pending)
+            return id
+        }
 
-        // Cancelled (outcome=2) resets state so next beginQuit allocates requestID 2.
-        let cancelResp = Self.quitResponseCmd(requestID: req1, outcome: 2, dirtyCount: 1, bufferName: "a.ex", detail: "")
-        let cancelFeed = rust.feedData(Self.packet4(cancelResp))
-        #expect(cancelFeed.ok)
-        let proc2 = rust.isQuitProceeding
-        #expect(!proc2)
-        let maybeReq2 = rust.beginQuit()
-        let req2 = try #require(maybeReq2)
+        let req1 = try #require(begin())
+        #expect(req1 == 1)
+        #expect(begin() == nil) // a repeated Quit joins the waiting attempt
+
+        // A response for another request changes nothing.
+        #expect(try apply(Self.quitResponseCmd(requestID: 99, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")) == nil)
+
+        // Cancelled ends the attempt and answers the waiting host.
+        let cancelled = try apply(Self.quitResponseCmd(requestID: req1, outcome: 2, dirtyCount: 1, bufferName: "a.ex", detail: ""))
+        #expect(cancelled == MingaQuitDirectives(replyToHost: false, restoreFocus: true))
+        let req2 = try #require(begin())
         #expect(req2 == 2)
 
-        // SaveFailed (outcome=3) resets state so next beginQuit allocates requestID 3.
-        let saveFailedResp = Self.quitResponseCmd(requestID: req2, outcome: 3, dirtyCount: 1, bufferName: "b.ex", detail: "EACCES")
-        let saveFeed = rust.feedData(Self.packet4(saveFailedResp))
-        #expect(saveFeed.ok)
-        let proc3 = rust.isQuitProceeding
-        #expect(!proc3)
-        let maybeReq3 = rust.beginQuit()
-        let req3 = try #require(maybeReq3)
+        // Save failed ends it with the notice that names the buffer.
+        let saveFailed = try apply(Self.quitResponseCmd(requestID: req2, outcome: 3, dirtyCount: 1, bufferName: "b.ex", detail: "EACCES"))
+        #expect(saveFailed == MingaQuitDirectives(replyToHost: false, failure: "Quit was cancelled. b.ex: EACCES", restoreFocus: true))
+        let req3 = try #require(begin())
         #expect(req3 == 3)
 
-        // NeedsDecision (0) -> still active (duplicate beginQuit == nil), then Proceeding (1) -> isQuitProceeding.
-        let needsDecisionResp = Self.quitResponseCmd(requestID: req3, outcome: 0, dirtyCount: 2, bufferName: "c.ex", detail: "")
-        let proceedingResp = Self.quitResponseCmd(requestID: req3, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")
-        for packet in [needsDecisionResp, proceedingResp] {
-            var swiftCmds: [RenderCommand] = []
-            try decodeCommands(from: packet) { swiftCmds.append($0) }
-            guard case .applicationQuitResponse(let resp) = swiftCmds.first else {
-                Issue.record("expected quit response"); return
-            }
-            let feedStatus = rust.feedData(Self.packet4(packet))
-            #expect(feedStatus.ok)
-            if resp.outcome == .needsDecision {
-                let proc = rust.isQuitProceeding
-                let dup = rust.beginQuit()
-                #expect(!proc)
-                #expect(dup == nil)
-            } else if resp.outcome == .proceeding {
-                let proc = rust.isQuitProceeding
-                #expect(proc)
-            }
-        }
-
-        let quitEffects = rust.drainEffects()
-        #expect(quitEffects == [
-            .quitResponse(requestID: 1, outcome: 2, dirtyCount: 1, bufferName: "a.ex", detail: ""),
-            .quitResponse(requestID: 2, outcome: 3, dirtyCount: 1, bufferName: "b.ex", detail: "EACCES"),
-            .quitResponse(requestID: 3, outcome: 0, dirtyCount: 2, bufferName: "c.ex", detail: ""),
-            .quitResponse(requestID: 3, outcome: 1, dirtyCount: 0, bufferName: "", detail: ""),
-        ])
+        // Needs decision releases the host; Proceeding then waits for the core to exit.
+        let needsDecision = try apply(Self.quitResponseCmd(requestID: req3, outcome: 0, dirtyCount: 2, bufferName: "c.ex", detail: ""))
+        #expect(needsDecision == MingaQuitDirectives(replyToHost: false))
+        #expect(begin() == nil)
+        let proceeding = try apply(Self.quitResponseCmd(requestID: req3, outcome: 1, dirtyCount: 0, bufferName: "", detail: ""))
+        #expect(proceeding == MingaQuitDirectives())
+        #expect(rust.quitCoreDidExit() == MingaQuitDirectives(quitApplication: true, disposition: .approvedTermination))
     }
 
     // MARK: - Suite 5: Outbound Wire Encoding Parity
@@ -1608,83 +1586,40 @@ struct SwiftRustDifferentialTests {
         let mouseExtremes = try #require(MingaOutboundEncoder.encodeMouse(row: Int16.min, col: Int16.max, button: MOUSE_BUTTON_LEFT, modifiers: 15, eventType: MOUSE_PRESS, clickCount: 3))
         #expect(mouseExtremes == Self.packet4(try #require(byName["mouse_event.extremes_triple_click"])))
 
-        // 5. guiAction (0x07) against golden fixtures and MingaProtocol action codes.
-        let togglePanel = try #require(MingaOutboundEncoder.encodeGuiAction(.togglePanel(panel: 2)))
-        #expect(togglePanel[4] == OP_GUI_ACTION && togglePanel[5] == GUI_ACTION_TOGGLE_PANEL)
-
-        let openFile = try #require(MingaOutboundEncoder.encodeGuiAction(.openFile(path: "lib/foo.ex")))
-        #expect(openFile[4] == OP_GUI_ACTION && openFile[5] == GUI_ACTION_OPEN_FILE)
-
-        let execCmd = try #require(MingaOutboundEncoder.encodeGuiAction(.executeCommand(name: "buffer_next")))
-        #expect(execCmd[4] == OP_GUI_ACTION && execCmd[5] == GUI_ACTION_EXECUTE_COMMAND)
-
-        let scrollToLine = try #require(MingaOutboundEncoder.encodeGuiAction(.scrollToLine(windowID: 1, generation: 2, line: 42)))
-        #expect(scrollToLine[4] == OP_GUI_ACTION && scrollToLine[5] == GUI_ACTION_SCROLL_TO_LINE)
-
-        let foldToggle = try #require(MingaOutboundEncoder.encodeGuiAction(.foldToggleAtLine(windowID: 1, generation: 2, bufferLine: 10)))
-        #expect(foldToggle[4] == OP_GUI_ACTION && foldToggle[5] == GUI_ACTION_FOLD_TOGGLE_AT_LINE)
-
-        let focusWin = try #require(MingaOutboundEncoder.encodeGuiAction(.focusWindow(windowID: 2, generation: 5)))
-        #expect(focusWin[4] == OP_GUI_ACTION && focusWin[5] == GUI_ACTION_FOCUS_WINDOW)
-
-        let paneFit = try #require(MingaOutboundEncoder.encodeGuiAction(.paneRowFit(windowID: 1, generation: 7, rows: 30)))
-        #expect(paneFit[4] == OP_GUI_ACTION && paneFit[5] == GUI_ACTION_PANE_ROW_FIT)
-
-        let pickerQuery = try #require(MingaOutboundEncoder.encodeGuiAction(.pickerQueryChanged(generation: 3, editSeq: 4, query: "abc")))
-        #expect(pickerQuery[4] == OP_GUI_ACTION && pickerQuery[5] == GUI_ACTION_PICKER_QUERY_CHANGED)
-
-        let pickerActivate = try #require(MingaOutboundEncoder.encodeGuiAction(.pickerItemActivate(activationGeneration: 3, activationID: 9)))
-        #expect(pickerActivate[4] == OP_GUI_ACTION && pickerActivate[5] == GUI_ACTION_PICKER_ITEM_ACTIVATE)
-
-        let pickerFit = try #require(MingaOutboundEncoder.encodeGuiAction(.pickerFit(generation: 3, rows: 12)))
-        #expect(pickerFit[4] == OP_GUI_ACTION && pickerFit[5] == GUI_ACTION_PICKER_FIT)
-
-        let searchQuery = try #require(MingaOutboundEncoder.encodeGuiAction(.searchQuery(sessionID: 1, editSeq: 2, query: "foo", flags: 1)))
-        #expect(searchQuery[4] == OP_GUI_ACTION && searchQuery[5] == GUI_ACTION_SEARCH_QUERY)
-
-        let searchNext = try #require(MingaOutboundEncoder.encodeGuiAction(.searchNext))
-        #expect(searchNext == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SEARCH_NEXT])))
-
-        let searchPrev = try #require(MingaOutboundEncoder.encodeGuiAction(.searchPrev))
-        #expect(searchPrev == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SEARCH_PREV])))
-
-        let searchDismiss = try #require(MingaOutboundEncoder.encodeGuiAction(.searchDismiss))
-        #expect(searchDismiss == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SEARCH_DISMISS])))
-
-        let fontInc = try #require(MingaOutboundEncoder.encodeGuiAction(.fontSizeAdjust(.increase)))
-        #expect(fontInc == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_FONT_SIZE_ADJUST, 1])))
-
-        let copyPkt = try #require(MingaOutboundEncoder.encodeGuiAction(.cmdCopy))
-        #expect(copyPkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_CMD_COPY])))
-
-        let cutPkt = try #require(MingaOutboundEncoder.encodeGuiAction(.cmdCut))
-        #expect(cutPkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_CMD_CUT])))
-
-        let sleepPkt = try #require(MingaOutboundEncoder.encodeGuiAction(.systemWillSleep))
-        #expect(sleepPkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SYSTEM_WILL_SLEEP])))
-
-        let wakePkt = try #require(MingaOutboundEncoder.encodeGuiAction(.systemDidWake))
-        #expect(wakePkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SYSTEM_DID_WAKE])))
-
-        // Match available golden gui_action payloads directly where action codes overlap.
-        let matchingGoldenPairs: [(String, Data)] = [
-            ("gui_action.toggle_panel.typical", togglePanel),
-            ("gui_action.file_tree_collapse_all.empty", try #require(MingaOutboundEncoder.encodeGuiAction(.fileTreeCollapseAll))),
-            ("gui_action.file_tree_refresh.empty", try #require(MingaOutboundEncoder.encodeGuiAction(.fileTreeRefresh))),
-            ("gui_action.execute_command.typical", execCmd),
-            ("gui_action.system_will_sleep.empty", sleepPkt),
-            ("gui_action.system_did_wake.empty", wakePkt),
-            ("gui_action.cmd_copy.empty", copyPkt),
-            ("gui_action.cmd_cut.empty", cutPkt),
-            ("gui_action.search_next.empty", searchNext),
-            ("gui_action.search_prev.empty", searchPrev),
-            ("gui_action.search_dismiss.empty", searchDismiss),
-        ]
-        for (fixtureName, encoded) in matchingGoldenPairs {
-            if let golden = byName[fixtureName] {
-                #expect(encoded == Self.packet4(golden), "golden mismatch for \(fixtureName)")
-            }
+        // 5. guiAction (0x07) and the remaining messages through the descriptor, against golden fixtures.
+        func encoded(_ message: MingaOutboundMessage) throws -> Data {
+            try #require(MingaOutboundEncoder.encode(message))
         }
+        let utf8 = { (text: String) in Data(text.utf8) }
+        let descriptorGoldenPairs: [(String, MingaOutboundMessage)] = [
+            ("gui_action.toggle_panel.typical", .guiAction(GUI_ACTION_TOGGLE_PANEL, u8s: [2])),
+            ("gui_action.file_tree_collapse_all.empty", .guiAction(GUI_ACTION_FILE_TREE_COLLAPSE_ALL)),
+            ("gui_action.file_tree_refresh.empty", .guiAction(GUI_ACTION_FILE_TREE_REFRESH)),
+            ("gui_action.system_will_sleep.empty", .guiAction(GUI_ACTION_SYSTEM_WILL_SLEEP)),
+            ("gui_action.system_did_wake.empty", .guiAction(GUI_ACTION_SYSTEM_DID_WAKE)),
+            ("gui_action.cmd_copy.empty", .guiAction(GUI_ACTION_CMD_COPY)),
+            ("gui_action.cmd_cut.empty", .guiAction(GUI_ACTION_CMD_CUT)),
+            ("gui_action.search_next.empty", .guiAction(GUI_ACTION_SEARCH_NEXT)),
+            ("gui_action.search_prev.empty", .guiAction(GUI_ACTION_SEARCH_PREV)),
+            ("gui_action.search_dismiss.empty", .guiAction(GUI_ACTION_SEARCH_DISMISS)),
+            ("scroll_batch.unanchored_up_negative_delta", MingaOutboundMessage(opcode: OP_SCROLL_BATCH, kind: 1, u16s: [65535], i32s: [-32768], u32s: [99])),
+            ("resize.text_inset", MingaOutboundMessage(opcode: OP_RESIZE, u8s: [3], flags: [true], u16s: [120, 40])),
+            ("application_quit_request.typical", MingaOutboundMessage(opcode: OP_APPLICATION_QUIT_REQUEST, u32s: [UInt32.max])),
+        ]
+        for (fixtureName, message) in descriptorGoldenPairs {
+            let golden = try #require(byName[fixtureName], "missing fixture \(fixtureName)")
+            #expect(try encoded(message) == Self.packet4(golden), "golden mismatch for \(fixtureName)")
+        }
+        let execCmd = try encoded(.guiAction(GUI_ACTION_EXECUTE_COMMAND, bytes: [utf8("buffer_next")]))
+        #expect(execCmd[4] == OP_GUI_ACTION && execCmd[5] == GUI_ACTION_EXECUTE_COMMAND)
+        let fontInc = try encoded(.guiAction(GUI_ACTION_FONT_SIZE_ADJUST, kind: 1))
+        #expect(fontInc == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_FONT_SIZE_ADJUST, 1])))
+        let drop = try encoded(.guiAction(GUI_ACTION_DROP_FILES, kind: 1, u32s: [0, 0, 7], list: [utf8("/a"), utf8("/b")]))
+        #expect(drop == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_DROP_FILES, 0, 0, 0, 7, 1, 0, 2, 0, 2, 0x2F, 0x61, 0, 2, 0x2F, 0x62])))
+        #expect(MingaOutboundEncoder.encode(.guiAction(0xEE)) == nil)
+        #expect(MingaOutboundEncoder.encode(MingaOutboundMessage(opcode: OP_SCROLL_BATCH, kind: 2)) == nil)
+        #expect(MingaOutboundEncoder.framePacket(Data([OP_INPUT_BARRIER, 0, 0, 0, 1])) == Data([0, 0, 0, 5, OP_INPUT_BARRIER, 0, 0, 0, 1]))
+        #expect(MingaOutboundEncoder.framePacket(Data()) == nil)
 
         // 6. frameApplied (0x0A) & frameRejected (0x0B) emitted by MingaCoreSession.
         var session = MingaCoreSession()
@@ -1713,11 +1648,10 @@ struct SwiftRustDifferentialTests {
         expectedReject.append(1) // retryable_recovery
         #expect(rejectedOut == Self.packet4(expectedReject))
 
-        // 7. applicationQuitRequest (0x0D) wire layout check against golden fixture and beginQuit().
-        let maybeQuitReqID = session.beginQuit()
-        let quitReqID = try #require(maybeQuitReqID)
+        // 7. applicationQuitRequest (0x0D): the id the handshake allocates goes out through the descriptor.
+        let quitReqID = try #require(session.quitBegin(waitingForFirstFrame: false).requestToSend)
         #expect(quitReqID == 1)
-        let quitGolden = try #require(byName["application_quit_request.typical"])
-        #expect(quitGolden == Data([OP_APPLICATION_QUIT_REQUEST, 0xFF, 0xFF, 0xFF, 0xFF]))
+        let quitPacket = try #require(MingaOutboundEncoder.encode(MingaOutboundMessage(opcode: OP_APPLICATION_QUIT_REQUEST, u32s: [quitReqID])))
+        #expect(quitPacket == Self.packet4(Data([OP_APPLICATION_QUIT_REQUEST, 0, 0, 0, 1])))
     }
 }

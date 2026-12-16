@@ -19,4 +19,4 @@ pub mod scroll;
 pub mod source;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;

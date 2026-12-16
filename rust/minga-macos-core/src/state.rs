@@ -1,11 +1,13 @@
 //! Session state: owns the committed `minga_model::Model`, shared `minga_frontend_core::Chrome`,
-//! `QuitHandshake`, incremental packet assembler, sidecar presentation metadata, monotonic revision
+//! `ApplicationQuit`, incremental packet assembler, sidecar presentation metadata, monotonic revision
 //! counter, effect queue, and packet4 outbound queue.
 
 use std::collections::VecDeque;
 
 use minga_frontend_core::columns::checked_text;
-use minga_frontend_core::{Chrome, Effect, QuitHandshake, effect_of};
+use minga_frontend_core::{Chrome, Effect, effect_of};
+
+use crate::quit::ApplicationQuit;
 use minga_model::connection::Delivery;
 use minga_model::{Committed, Frame, Model};
 use minga_wire::outbound::Outbound;
@@ -53,7 +55,7 @@ pub struct MingaCore {
     assembler: PacketAssembler,
     model: Model,
     chrome: Chrome,
-    quit: QuitHandshake,
+    quit: ApplicationQuit,
     sidecar: SidecarState,
     revision: u64,
     outbound: VecDeque<Vec<u8>>,
@@ -158,10 +160,6 @@ impl MingaCore {
             Effect::ProtocolError(_) => {
                 self.sidecar.protocol_error = true;
             }
-            Effect::QuitResponse(resp) if self.quit.receive_transition(resp).is_none() => {
-                return;
-            }
-            Effect::QuitResponse(_) => {}
             _ => {}
         }
         self.effects.push_back(effect);
@@ -203,19 +201,9 @@ impl MingaCore {
         &self.sidecar
     }
 
-    /// Starts a quit request, returning the correlation ID or `None` if one is already active.
-    pub fn quit_begin(&mut self) -> Option<u32> {
-        self.quit.begin()
-    }
-
-    /// Marks the active quit request failed before sending so future close requests can try again.
-    pub fn quit_failed(&mut self) {
-        self.quit.failed();
-    }
-
-    /// Whether the BEAM confirmed that quitting is proceeding.
-    pub fn quit_proceeding(&self) -> bool {
-        self.quit.proceeding()
+    /// The application quit handshake. Quit responses reach it when the shell applies their effect, never at feed time, so the shell's lifecycle events and responses are ordered on one thread.
+    pub fn quit(&mut self) -> &mut ApplicationQuit {
+        &mut self.quit
     }
 
     /// Resolves the active editor window ID using focus owner, active gutter flag, or geometry fallback.

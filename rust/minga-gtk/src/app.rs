@@ -383,6 +383,7 @@ impl Shell {
             self.send(&Outbound::Resize(Resize {
                 width: grid.cols,
                 height: grid.rows,
+                text_inset: None,
             }));
             return;
         }
@@ -1230,6 +1231,7 @@ fn ready(grid: GridSize) -> Ready {
                 }),
             },
             protocol_version: PROTOCOL_VERSION,
+            text_inset: None,
         },
     }
 }

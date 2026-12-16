@@ -6,6 +6,8 @@
 
 pub mod encode;
 pub mod ffi;
+pub mod outbound;
+pub mod quit;
 pub mod state;
 pub mod stream;
 
@@ -15,6 +17,7 @@ pub use stream::{PacketAssembler, StreamError};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minga_frontend_core::{Effect, QuitPhase};
     use minga_model::pure::theme::REQUIRED_THEME_SLOTS;
     use minga_wire::MAX_PACKET_BYTES;
     use minga_wire::codec::{write_string16, write_u16, write_u32, write_u64};
@@ -421,8 +424,9 @@ mod tests {
     #[test]
     fn chrome_effects_and_quit_handshake_roundtrip_via_core() {
         let mut core = MingaCore::new();
-        assert_eq!(core.quit_begin(), Some(1));
-        assert_eq!(core.quit_begin(), None);
+        assert_eq!(core.quit().begin(false).send_request, Some(1));
+        assert!(core.quit().request_sent(true).pending);
+        assert_eq!(core.quit().begin(false).send_request, None);
 
         let mut kf = Vec::new();
         kf.extend(begin_frame(1, 0, 1));
@@ -441,13 +445,26 @@ mod tests {
         assert_eq!(core.chrome().line_spacing_x100(), 125);
         assert_eq!(core.chrome().cursor_animation(), Some(false));
         assert_eq!(core.chrome().last_input_seq(), 77);
-        assert!(!core.quit_proceeding());
 
-        // Proceeds on matching Proceeding (outcome = 1).
+        // Feeding never moves the quit; the shell applies the response effect on its own thread.
+        assert_eq!(core.quit().phase(), QuitPhase::Awaiting(1));
+        let needs_decision = std::iter::from_fn(|| core.take_effect())
+            .find_map(|effect| match effect {
+                Effect::QuitResponse(response) => Some(response),
+                _ => None,
+            })
+            .expect("the quit response is a committed effect");
+        let released = core.quit().receive(&needs_decision).unwrap();
+        assert_eq!(released.reply_to_host, Some(false));
+
         let mut proceed = Vec::new();
         proceed.extend(quit_response_cmd(1, 1, 0, b"", b""));
         let _ = core.feed_bytes(&packet4(&proceed));
-        assert!(core.quit_proceeding());
+        let Some(Effect::QuitResponse(proceeding)) = core.take_effect() else {
+            panic!("expected the proceeding response");
+        };
+        core.quit().receive(&proceeding).unwrap();
+        assert_eq!(core.quit().phase(), QuitPhase::Proceeding(1));
     }
 
     #[test]
@@ -486,16 +503,19 @@ mod tests {
     }
 
     #[test]
-    fn stale_quit_response_is_dropped_from_effect_queue() {
+    fn stale_quit_response_changes_nothing_when_applied() {
         let mut core = MingaCore::new();
-        assert_eq!(core.quit_begin(), Some(1));
+        assert_eq!(core.quit().begin(false).send_request, Some(1));
+        core.quit().request_sent(true);
 
-        // Wrong request_id=2 Proceeding response must neither transition state nor enter effects.
         let stale = quit_response_cmd(2, 1, 0, b"", b"");
         let summary = core.feed_bytes(&packet4(&stale));
         assert!(summary.ok);
-        assert!(!core.quit_proceeding());
-        assert!(core.take_effect().is_none());
+        let Some(Effect::QuitResponse(response)) = core.take_effect() else {
+            panic!("expected the stale response effect");
+        };
+        assert_eq!(core.quit().receive(&response), None);
+        assert_eq!(core.quit().phase(), QuitPhase::Awaiting(1));
     }
 }
 
@@ -720,17 +740,6 @@ mod ffi_tests {
             assert_eq!(mouse_bytes.len(), 4 + 9);
             minga_core_free_bytes(buf);
 
-            assert!(minga_core_encode_scroll(
-                1, -3, 1, 1, 7, 42, 2, 9, 4, 3, &mut buf
-            ));
-            let scroll_bytes = slice::from_raw_parts(buf.ptr, buf.len);
-            assert_eq!(scroll_bytes[4], opcodes::SCROLL_BATCH);
-            assert_eq!(scroll_bytes.len(), 4 + 33);
-            minga_core_free_bytes(buf);
-            assert!(!minga_core_encode_scroll(
-                1, 1, 9, 0, 0, 0, 0, 0, 0, 0, &mut buf
-            ));
-
             let paste = b"hello paste";
             assert!(minga_core_encode_paste(
                 paste.as_ptr(),
@@ -750,27 +759,52 @@ mod ffi_tests {
             ));
 
             let cmd_name = b"save";
-            let action = MingaGuiAction {
-                action_code: opcodes::GUI_ACTION_EXECUTE_COMMAND,
-                sub_kind: 0,
-                u64_a: 0,
-                u64_b: 0,
-                u32_a: 0,
-                u32_b: 0,
-                i32_a: 0,
-                u16_a: 0,
-                u16_b: 0,
-                u16_c: 0,
-                u8_a: 0,
-                flag_a: false,
-                bytes_a_ptr: cmd_name.as_ptr(),
-                bytes_a_len: cmd_name.len(),
-                bytes_b_ptr: ptr::null(),
-                bytes_b_len: 0,
-                bytes_c_ptr: ptr::null(),
-                bytes_c_len: 0,
+            let empty = MingaBytes {
+                ptr: ptr::null(),
+                len: 0,
             };
-            assert!(minga_core_encode_gui_action(&action, &mut buf));
+            let action = MingaOutboundMessage {
+                opcode: opcodes::GUI_ACTION,
+                action: opcodes::GUI_ACTION_EXECUTE_COMMAND,
+                kind: 0,
+                u8_0: 0,
+                u8_1: 0,
+                u8_2: 0,
+                u8_3: 0,
+                flag_0: false,
+                flag_1: false,
+                flag_2: false,
+                u16_0: 0,
+                u16_1: 0,
+                u16_2: 0,
+                u16_3: 0,
+                i32_0: 0,
+                i32_1: 0,
+                u32_0: 0,
+                u32_1: 0,
+                u32_2: 0,
+                u32_3: 0,
+                u32_4: 0,
+                u32_5: 0,
+                u64_0: 0,
+                u64_1: 0,
+                u64_2: 0,
+                u64_3: 0,
+                bytes_0: MingaBytes {
+                    ptr: cmd_name.as_ptr(),
+                    len: cmd_name.len(),
+                },
+                bytes_1: empty,
+                bytes_2: empty,
+                list_ptr: ptr::null(),
+                list_len: 0,
+            };
+            let unknown = MingaOutboundMessage {
+                opcode: 0xEE,
+                ..action
+            };
+            assert!(!minga_core_encode_outbound(&unknown, &mut buf));
+            assert!(minga_core_encode_outbound(&action, &mut buf));
             let action_bytes = slice::from_raw_parts(buf.ptr, buf.len);
             assert_eq!(
                 action_bytes,
@@ -795,10 +829,41 @@ mod ffi_tests {
             let handle = minga_core_new();
             assert!(!handle.is_null());
 
-            let mut req_id: u32 = 0;
-            assert!(minga_core_quit_begin(handle, &mut req_id));
-            assert_eq!(req_id, 1);
-            assert!(!minga_core_quit_begin(handle, &mut req_id));
+            let mut directives = MingaQuitDirectives::default();
+            assert!(minga_core_quit_event(handle, 0, false, &mut directives));
+            assert!(directives.has_request && directives.request_id == 1 && directives.pending);
+            assert!(minga_core_quit_event(handle, 2, true, &mut directives));
+            assert!(minga_core_quit_event(handle, 0, false, &mut directives));
+            assert!(!directives.has_request && directives.pending);
+            assert!(!minga_core_quit_event(handle, 99, false, &mut directives));
+            let name = b"notes.md";
+            assert!(minga_core_quit_receive(
+                handle,
+                1,
+                3,
+                1,
+                name.as_ptr(),
+                name.len(),
+                ptr::null(),
+                0,
+                &mut directives
+            ));
+            assert_eq!(directives.reply_to_host, 2);
+            let failure = slice::from_raw_parts(directives.failure.ptr, directives.failure.len);
+            assert_eq!(failure, b"Quit was cancelled. notes.md: could not be saved");
+            minga_core_free_quit_directives(directives);
+            let mut ignored = MingaQuitDirectives::default();
+            assert!(!minga_core_quit_receive(
+                handle,
+                1,
+                1,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                &mut ignored
+            ));
 
             let mut frame = build_valid_keyframe().split_off(4);
             // Strip trailing COMMIT_FRAME (9 bytes) so we can append gutter + focus + title before commit.
