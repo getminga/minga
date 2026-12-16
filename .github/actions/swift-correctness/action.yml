@@ -165,6 +165,20 @@ runs:
         path: rust/target/release/libminga_macos_core.a
         key: ${{ steps.rust-macos-core.outputs.cache-primary-key }}
 
+    - name: Link the Apple Silicon Release app
+      env:
+        XCODE_XCCONFIG_FILE: ${{ runner.temp }}/swift-cache.xcconfig
+      shell: bash
+      run: |
+        xcodebuild -project macos/Minga.xcodeproj -scheme Minga \
+          -configuration Release -derivedDataPath macos/DerivedData \
+          CODE_SIGNING_ALLOWED=NO build
+        archs="$(lipo -archs macos/DerivedData/Build/Products/Release/Minga.app/Contents/MacOS/Minga)"
+        if [[ "$archs" != arm64 ]]; then
+          echo "::error::Expected an arm64-only Release app, found: $archs"
+          exit 1
+        fi
+
     - name: Verify language server cleanup on quit and SIGKILL
       shell: bash
       run: |

@@ -210,6 +210,11 @@ impl Chrome {
         same_arc(self.picker_preview.as_ref(), other.picker_preview.as_ref())
     }
 
+    /// Whether `self` and `other` hold the very status bar one frame committed: a later frame that sends it again, even unchanged, holds a new one.
+    pub fn same_status_bar_command(&self, other: &Chrome) -> bool {
+        same_arc(self.status_bar.as_ref(), other.status_bar.as_ref())
+    }
+
     pub fn cursor_animation(&self) -> Option<bool> {
         self.cursor_animation
     }
@@ -493,6 +498,7 @@ impl Chrome {
                     chrome.line_spacing = Some(spacing.spacing_x100)
                 }
                 Command::GuiStatusBar(bar) => {
+                    check_status_bar(bar)?;
                     chrome.status_bar = Some(Arc::new(bar.clone()));
                 }
                 Command::GuiSearchState(search) => {
@@ -854,6 +860,32 @@ fn check_act_menu(menu: &GuiActMenu) -> Result<(), FrameRejectionReason> {
         && menu.bound_keys <= 1
         && (grid || menu.anchor_row == menu.anchor_column);
     if named {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// The largest `gui_status_bar` review freshness: `1`, stale.
+const MAX_REVIEW_FRESHNESS: u8 = 1;
+
+/// Refuses a status bar the protocol does not name (`docs/GUI_PROTOCOL.md`, 0x76): a review freshness other than current or stale, and a conflict (`0x11`) whose index is 0 or that comes without a review offer naming a generation and an item.
+fn check_status_bar(bar: &GuiStatusBar) -> Result<(), FrameRejectionReason> {
+    if bar
+        .review
+        .as_ref()
+        .is_some_and(|review| review.freshness > MAX_REVIEW_FRESHNESS)
+    {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    let Some(conflict) = bar.review_conflict else {
+        return Ok(());
+    };
+    let offered = bar
+        .review
+        .as_ref()
+        .is_some_and(|review| review.generation != 0 && !review.item_id.is_empty());
+    if conflict.conflict_index != 0 && offered {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)

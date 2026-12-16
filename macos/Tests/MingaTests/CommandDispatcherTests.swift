@@ -30,6 +30,34 @@ fileprivate func makeCoreDispatcher() -> (CoreFrameHarness, CommandDispatcher, G
     return (harness, harness.makeDispatcher(guiState: gui), gui)
 }
 
+/// Publishes status bars through the shared Rust core, which owns `gui_status_bar`: the first as a keyframe, each later one as a delta on the frame before.
+@MainActor
+fileprivate final class StatusBarFeed {
+    let harness = CoreFrameHarness()
+    let gui = GUIState()
+    let dispatcher: CommandDispatcher
+    private var frameSeq: UInt32 = 0
+
+    init(applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in }) {
+        dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: applicationEffectSink)
+    }
+
+    /// Commits one frame holding `update`, or holding no status bar when it is `nil`.
+    func send(_ update: StatusBarUpdate?) {
+        frameSeq += 1
+        let frame = frameSeq == 1
+            ? CoreFrameHarness.keyframe(frameSeq: frameSeq)
+            : CoreFrameHarness.delta(frameSeq: frameSeq, base: frameSeq - 1)
+        harness.send(frame, to: dispatcher, coreOnly: update.map(CoreFrameHarness.statusBar) ?? Data())
+    }
+
+    /// Replaces the BEAM connection, so the next frame is a keyframe again.
+    func replaceConnection(with connectionID: UInt64) {
+        dispatcher.replaceConnection(with: connectionID)
+        frameSeq = 0
+    }
+}
+
 @MainActor
 extension CommandDispatcher {
     convenience init(
@@ -193,20 +221,26 @@ struct CommandDispatcherRoutingTests {
 
     @Test("Absent Review section and connection replacement reset committed Review state")
     @MainActor func optionalReviewReset() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        // path='p', stale, generation=7, opaque item ID='i'
-        let reviewData = Data([OP_GUI_STATUS_BAR, 1, 0x10, 0, 11, 0, 1, 112, 1, 0, 0, 0, 7, 0, 1, 105])
-        let (reviewCommand, _) = try decodeCommand(data: reviewData, offset: 0)
-        let review = try #require(reviewCommand)
-        dispatcher.applyForTesting(review)
-        #expect(gui.statusBarState.review?.itemID == "i")
-        #expect(gui.statusBarState.review?.freshness == .stale)
-        let (ordinaryCommand, _) = try decodeCommand(data: Data([OP_GUI_STATUS_BAR, 0]), offset: 0)
-        dispatcher.applyForTesting(try #require(ordinaryCommand))
-        #expect(gui.statusBarState.review == nil)
-        dispatcher.applyForTesting(review)
-        gui.resetProtocolConnection()
-        #expect(gui.statusBarState.review == nil)
+        let feed = StatusBarFeed()
+        let review = StatusBarUpdate.Review(path: "p", freshness: .stale, generation: 7, itemID: "i")
+        feed.send(Self.status(review: review))
+        #expect(feed.gui.statusBarState.review?.itemID == "i")
+        #expect(feed.gui.statusBarState.review?.freshness == .stale)
+        feed.send(Self.status())
+        #expect(feed.gui.statusBarState.review == nil)
+        feed.send(Self.status(review: review))
+        feed.gui.resetProtocolConnection()
+        #expect(feed.gui.statusBarState.review == nil)
+    }
+
+    private static func status(review: StatusBarUpdate.Review? = nil) -> StatusBarUpdate {
+        StatusBarUpdate(
+            contentKind: 0, mode: 0, cursorLine: 1, cursorCol: 1, lineCount: 1, flags: 0, lspStatus: 0,
+            gitBranch: "", message: "", filetype: "", errorCount: 0, warningCount: 0, modelName: "",
+            messageCount: 0, sessionStatus: 0, infoCount: 0, hintCount: 0, macroRecording: 0, parserStatus: 0,
+            agentStatus: 0, gitAdded: 0, gitModified: 0, gitDeleted: 0, icon: "", iconColorR: 0, iconColorG: 0,
+            iconColorB: 0, filename: "", backgroundSubagentCount: 0, backgroundSubagentLabel: "", review: review
+        )
     }
 
     // MARK: - Basic commands
@@ -499,29 +533,29 @@ struct CommandDispatcherRoutingTests {
     @Test("an unsaved focused buffer marks the window edited, once, and saving clears it")
     @MainActor func documentEditedFollowsFocusedBuffer() {
         var effects: [ApplicationCommitEffect] = []
-        let (dispatcher, _) = makeDispatcher { effects.append($0) }
+        let feed = StatusBarFeed { effects.append($0) }
 
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: false)))
+        feed.send(focusedStatus(dirty: false))
         #expect(documentEditedValues(effects) == [])
 
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true)))
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true)))
+        feed.send(focusedStatus(dirty: true))
+        feed.send(focusedStatus(dirty: true))
         #expect(documentEditedValues(effects) == [true])
 
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: false)))
+        feed.send(focusedStatus(dirty: false))
         #expect(documentEditedValues(effects) == [true, false])
     }
 
     @Test("a focused conversation never marks the window edited")
     @MainActor func documentEditedIgnoresConversation() {
         var effects: [ApplicationCommitEffect] = []
-        let (dispatcher, _) = makeDispatcher { effects.append($0) }
+        let feed = StatusBarFeed { effects.append($0) }
 
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true, agent: true)))
+        feed.send(focusedStatus(dirty: true, agent: true))
         #expect(documentEditedValues(effects) == [])
 
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true)))
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true, agent: true)))
+        feed.send(focusedStatus(dirty: true))
+        feed.send(focusedStatus(dirty: true, agent: true))
 
         #expect(documentEditedValues(effects) == [true, false])
     }
@@ -529,18 +563,19 @@ struct CommandDispatcherRoutingTests {
     @Test("a replacement connection clears the unsaved indicator and re-arms deduplication")
     @MainActor func documentEditedResetsOnConnectionReplacement() {
         var effects: [ApplicationCommitEffect] = []
-        let (dispatcher, _) = makeDispatcher { effects.append($0) }
+        let feed = StatusBarFeed { effects.append($0) }
 
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true)))
-        dispatcher.replaceConnection(with: 2)
-        dispatcher.applyForTesting(.guiStatusBar(focusedStatus(dirty: true)))
+        feed.send(focusedStatus(dirty: true))
+        feed.replaceConnection(with: 2)
+        feed.send(focusedStatus(dirty: true))
 
         #expect(documentEditedValues(effects) == [true, false, true])
     }
 
     @Test("canonical chrome payloads install every owner from one publication")
     @MainActor func canonicalChromeCompatibilityParity() {
-        let (dispatcher, gui) = makeDispatcher()
+        let feed = StatusBarFeed()
+        let (dispatcher, gui) = (feed.dispatcher, feed.gui)
         dispatcher.applyForTesting(.guiSidebars(
             version: 1,
             activeId: "file_tree",
@@ -566,7 +601,7 @@ struct CommandDispatcherRoutingTests {
             errorReason: "",
             entries: []
         ))
-        dispatcher.applyForTesting(.guiStatusBar(StatusBarUpdate(
+        feed.send(StatusBarUpdate(
             contentKind: 0, mode: 0, cursorLine: 1, cursorCol: 1, lineCount: 1,
             flags: 0x02, lspStatus: 0, gitBranch: "feature/publication",
             message: "", filetype: "elixir", errorCount: 0, warningCount: 0,
@@ -576,7 +611,7 @@ struct CommandDispatcherRoutingTests {
             iconColorR: 0, iconColorG: 0, iconColorB: 0, filename: "",
             backgroundSubagentCount: 0,
             backgroundSubagentLabel: ""
-        )))
+        ))
         dispatcher.applyForTesting(.guiGitStatus(
             repoState: 0,
             syncing: false,
@@ -1008,10 +1043,11 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.whichKeyState.visible == false)
     }
 
-    @Test("guiStatusBar updates statusBarState and clears safeMode")
-    @MainActor func guiStatusBarRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiStatusBar(StatusBarUpdate(contentKind: 0, mode: 1, cursorLine: 42,
+    @Test("the status bar from the chrome snapshot updates statusBarState and clears safeMode")
+    @MainActor func statusBarFromChromeSnapshot() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        feed.send(StatusBarUpdate(contentKind: 0, mode: 1, cursorLine: 42,
                                            cursorCol: 9, lineCount: 500, flags: 0x0B,
                                            lspStatus: 1, gitBranch: "main",
                                            message: "-- INSERT --", filetype: "elixir",
@@ -1027,7 +1063,7 @@ struct CommandDispatcherRoutingTests {
                                            indent: .init(kind: 1, size: 4),
                                            modelineLeftSegments: [Wire.StatusBarSegment(id: 0, text: " NORMAL ", fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 1, command: "")],
                                            modelineRightSegments: [],
-                                           selection: .init(mode: 2, size: 3))))
+                                           selection: .init(mode: 2, size: 3)))
 
         #expect(gui.statusBarState.mode == .insert)
         #expect(gui.statusBarState.cursorLine == 42)
@@ -1043,7 +1079,7 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.statusBarState.selection.size == 3)
         #expect(gui.statusBarState.activeToolName.isEmpty)
 
-        dispatcher.applyForTesting(.guiStatusBar(StatusBarUpdate(contentKind: 0, mode: 1, cursorLine: 42,
+        feed.send(StatusBarUpdate(contentKind: 0, mode: 1, cursorLine: 42,
                                            cursorCol: 9, lineCount: 500, flags: 0x03,
                                            lspStatus: 1, gitBranch: "main",
                                            message: "-- INSERT --", filetype: "elixir",
@@ -1059,15 +1095,16 @@ struct CommandDispatcherRoutingTests {
                                            indent: .init(kind: 1, size: 4),
                                            modelineLeftSegments: [Wire.StatusBarSegment(id: 0, text: " NORMAL ", fgColor: 0xFFFFFF, bgColor: 0x000000, attrs: 1, command: "")],
                                            modelineRightSegments: [],
-                                           selection: .init(mode: 2, size: 3))))
+                                           selection: .init(mode: 2, size: 3)))
 
         #expect(!gui.statusBarState.flags.contains(.safeMode))
     }
 
-    @Test("guiStatusBar agent variant populates background buffer fields")
-    @MainActor func guiStatusBarAgentRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiStatusBar(StatusBarUpdate(contentKind: 1, mode: 0, cursorLine: 11,
+    @Test("the agent variant of the status bar from the chrome snapshot populates background buffer fields")
+    @MainActor func agentStatusBarFromChromeSnapshot() throws {
+        let feed = StatusBarFeed()
+        let gui = feed.gui
+        feed.send(StatusBarUpdate(contentKind: 1, mode: 0, cursorLine: 11,
                                            cursorCol: 6, lineCount: 100, flags: 0x03,
                                            lspStatus: 1, gitBranch: "feat/agent",
                                            message: "", filetype: "elixir",
@@ -1080,7 +1117,7 @@ struct CommandDispatcherRoutingTests {
                                            icon: "", iconColorR: 0, iconColorG: 0, iconColorB: 0,
                                            filename: "editor.ex",
                                            backgroundSubagentCount: 2, backgroundSubagentLabel: "session-2: tests",
-                                           modelineLeftSegments: [], modelineRightSegments: [])))
+                                           modelineLeftSegments: [], modelineRightSegments: []))
 
         #expect(gui.statusBarState.contentKind == .agent)
         #expect(gui.statusBarState.isAgentWindow == true)
@@ -4452,14 +4489,13 @@ struct CommandDispatcherStagingTests {
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .guiTheme(slots: completeThemeSlots()),
             .guiWindowContent(data: try windowContent()),
-            .guiStatusBar(status()),
             .guiCompletion(
                 visible: true, anchorRow: 3, anchorCol: 4, selectedIndex: 0,
                 items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")],
                 documentation: docLines("installed after the resource domain")
             ),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher)
+        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()))
 
         #expect(observation?.0 == true)
         #expect(observation?.1 == "old")
@@ -4528,14 +4564,13 @@ struct CommandDispatcherStagingTests {
             .guiExtensionRuntime(runtime),
             .guiCursorAnimation(enabled: false),
             .guiLineSpacing(spacing: 1.5),
-            .guiStatusBar(status()),
             .setWindowBg(r: 0x22, g: 0x33, b: 0x44),
             .setTitle("Committed"),
             .guiWindowContent(data: try windowContent(scrollPresentation: reset)),
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .guiTheme(slots: completeThemeSlots()),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher)
+        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()))
 
         #expect(events == [
             "scroll", "cursor-animation", "spacing", "mode",
@@ -5008,7 +5043,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiConfigState(config(cursorBlink: true, fontSize: 18)))
         dispatcher.dispatch(.setCursorShape(.beam))
-        dispatcher.dispatch(.guiStatusBar(status()))
+        dispatcher.dispatch(.guiCursorline(row: 0, r: 0, g: 0, b: 0))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(gui.settingsState.cursorBlink == false)

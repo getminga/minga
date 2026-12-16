@@ -87,9 +87,6 @@ public struct DropResult: Sendable, Equatable {
     public let announcement: String
 }
 
-// `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
-// MingaProtocol framework. The decoder still constructs it below.
-
 // MARK: - Render command types
 
 /// The BEAM's "a task needs you" alert, or its withdrawal, by the alert's opaque identity.
@@ -148,7 +145,6 @@ public enum RenderCommand: Sendable {
     case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
     case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
     case guiCompletionSelection(generation: UInt32, selectedItemID: String, documentation: [Wire.HoverLine])
-    case guiStatusBar(StatusBarUpdate)
     case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil, pendingModelChange: String = "", thinkingOptions: [AgentThinkingOption] = [], paneLabel: AgentPaneLabel = .none, modelPill: String = "", paneTarget: AgentPaneTarget? = nil)
     case guiAgentQueue(Wire.AgentQueue?)
     case guiAgentHelp(visible: Bool, groups: [Wire.HelpGroup])
@@ -580,7 +576,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiCompletion: return try decodeGUICompletionCommand(data: data, offset: offset, rest: rest)
     case .guiCompletionSelection: return try decodeGUICompletionSelectionCommand(data: data, rest: rest)
     case .guiWhichKey: return (nil, try coreOwnedWhichKeyCommandSize(data: data, rest: rest))
-    case .guiStatusBar: return try decodeGUIStatusBarCommand(data: data, offset: offset, rest: rest)
+    case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiPickerPreview: return (nil, try coreOwnedPickerPreviewCommandSize(data: data, rest: rest))
     case .guiAgentChat: return try decodeGUIAgentChatCommand(data: data, offset: offset, rest: rest)
     case .guiAgentHelp: return try decodeGUIAgentHelpCommand(data: data, rest: rest)

@@ -1349,6 +1349,206 @@ mod ffi_tests {
             minga_chrome_snapshot_free(snapshot);
         }
     }
+
+    #[test]
+    fn ffi_status_bar_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::write_string8;
+
+        fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
+            out.push(id);
+            write_u16(out, body.len() as u16);
+            out.extend_from_slice(body);
+        }
+        fn segment(out: &mut Vec<u8>, name: &[u8], text: &[u8], icon: &[u8]) {
+            write_string8(out, name).unwrap();
+            out.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 1]);
+            write_string16(out, text).unwrap();
+            write_string16(out, b"goto_line").unwrap();
+            out.extend_from_slice(&[2, 1, 3]);
+            write_string16(out, b"c").unwrap();
+            write_string8(out, b"SPC").unwrap();
+            write_string16(out, b"label").unwrap();
+            write_string8(out, icon).unwrap();
+            write_string16(out, b"detail").unwrap();
+        }
+
+        let keyframe = build_valid_keyframe();
+        let body = &keyframe[4..keyframe.len() - 9];
+        let mut frame = body.to_vec();
+        // gui_status_bar for an agent chat window: identity, an agent section, a format 4 modeline with one segment a side, one next step and a needs-you count.
+        frame.extend_from_slice(&[opcodes::GUI_STATUS_BAR, 5]);
+        section(&mut frame, 0x01, &[1, 2, 0x04]);
+        let mut agent = Vec::new();
+        write_string8(&mut agent, b"model").unwrap();
+        write_u32(&mut agent, 7);
+        agent.extend_from_slice(&[6, 1]);
+        write_u16(&mut agent, 2);
+        write_string16(&mut agent, b"tests").unwrap();
+        write_string8(&mut agent, b"grep").unwrap();
+        section(&mut frame, 0x09, &agent);
+        let mut modeline = vec![4];
+        write_u16(&mut modeline, 1);
+        write_u16(&mut modeline, 1);
+        segment(&mut modeline, b"mode", b"NORMAL", b"");
+        segment(&mut modeline, b"position", b"1:1", b"file");
+        section(&mut frame, 0x0B, &modeline);
+        let mut actions = vec![1];
+        write_string8(&mut actions, b"ask").unwrap();
+        write_string16(&mut actions, b"SPC a ?").unwrap();
+        write_string16(&mut actions, b"ask Minga").unwrap();
+        section(&mut frame, 0x13, &actions);
+        section(&mut frame, 0x14, &[0, 3]);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        let packet = packet4(&frame);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_status_bar(
+                empty,
+                &mut MingaStatusBar::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_committed, 1);
+            let snapshot = minga_core_chrome_snapshot(handle);
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            let mut bar = MingaStatusBar::default();
+            assert!(minga_chrome_snapshot_status_bar(snapshot, &mut bar));
+            assert_eq!((bar.content_kind, bar.mode, bar.flags), (1, 2, 0x04));
+            assert!(bar.has_agent && bar.agent_session);
+            assert_eq!(
+                (
+                    text(bar.model_name),
+                    bar.message_count,
+                    bar.session_status,
+                    bar.agent_status,
+                    bar.background_count,
+                    text(bar.background_label),
+                    text(bar.active_tool_name)
+                ),
+                (
+                    b"model".to_vec(),
+                    7,
+                    6,
+                    1,
+                    2,
+                    b"tests".to_vec(),
+                    b"grep".to_vec()
+                )
+            );
+            assert!(bar.has_modeline);
+            assert_eq!(
+                (
+                    bar.modeline_format,
+                    bar.left_segment_count,
+                    bar.right_segment_count
+                ),
+                (4, 1, 1)
+            );
+            assert_eq!(bar.message_action_count, 1);
+            assert!(bar.has_needs_you && bar.needs_you_count == 3);
+            assert!(!bar.has_indent && !bar.has_review && !bar.has_review_conflict);
+            assert_eq!(bar.message.len, 0);
+
+            let mut segment = MingaModelineSegment::default();
+            assert!(minga_chrome_snapshot_status_bar_segment(
+                snapshot,
+                true,
+                0,
+                &mut segment
+            ));
+            assert_eq!(
+                (
+                    text(segment.name),
+                    segment.fg,
+                    segment.bg,
+                    segment.attrs,
+                    text(segment.text),
+                    text(segment.target)
+                ),
+                (
+                    b"position".to_vec(),
+                    0x112233,
+                    0x445566,
+                    1,
+                    b"1:1".to_vec(),
+                    b"goto_line".to_vec()
+                )
+            );
+            assert_eq!(
+                (
+                    segment.drop,
+                    segment.flags,
+                    segment.state,
+                    text(segment.compact),
+                    text(segment.key),
+                    text(segment.label),
+                    text(segment.icon),
+                    text(segment.detail)
+                ),
+                (
+                    2,
+                    1,
+                    3,
+                    b"c".to_vec(),
+                    b"SPC".to_vec(),
+                    b"label".to_vec(),
+                    b"file".to_vec(),
+                    b"detail".to_vec()
+                )
+            );
+            assert!(minga_chrome_snapshot_status_bar_segment(
+                snapshot,
+                false,
+                0,
+                &mut segment
+            ));
+            assert_eq!(text(segment.name), b"mode");
+            assert!(!minga_chrome_snapshot_status_bar_segment(
+                snapshot,
+                false,
+                1,
+                &mut segment
+            ));
+
+            let mut action = MingaEmptyListAction::default();
+            assert!(minga_chrome_snapshot_status_bar_message_action(
+                snapshot,
+                0,
+                &mut action
+            ));
+            assert_eq!(
+                (text(action.id), text(action.key), text(action.label)),
+                (b"ask".to_vec(), b"SPC a ?".to_vec(), b"ask Minga".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_status_bar_message_action(
+                snapshot,
+                1,
+                &mut action
+            ));
+
+            assert!(!minga_chrome_snapshot_same_status_bar(snapshot, empty));
+            assert!(!minga_chrome_snapshot_same_status_bar(
+                snapshot,
+                ptr::null()
+            ));
+            assert!(minga_chrome_snapshot_same_status_bar(snapshot, snapshot));
+            assert!(minga_chrome_snapshot_same_status_bar(empty, ptr::null()));
+
+            minga_chrome_snapshot_free(snapshot);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
 }
 
 #[cfg(test)]
