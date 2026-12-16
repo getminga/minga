@@ -521,8 +521,9 @@ mod tests {
         body
     }
 
+    /// `docs/GUI_PROTOCOL.md` sets no rule against a repeated `gui_gutter` section, and the generated decoder, whose round trip the Aeneas proofs cover, keeps the last copy of a repeated section. So the core commits the last authorship header or label table rather than refusing the frame.
     #[test]
-    fn a_repeated_authorship_header_or_label_table_refuses_the_frame_while_region_chunks_repeat() {
+    fn a_repeated_authorship_header_or_label_table_takes_its_last_copy() {
         let mut core = MingaCore::new();
         let mut kf = Vec::new();
         kf.extend(begin_frame(1, 0, 1));
@@ -553,32 +554,35 @@ mod tests {
         let mut header = vec![0];
         write_u64(&mut header, 0);
         write_u64(&mut header, 12);
-        let duplicates = [
-            ("authorship header", 0x06, header),
-            ("label table", 0x0D, label_table(42, b"other")),
+        let repeats = [
+            ("authorship header", 0x06, header, (12, "agent")),
+            (
+                "label table",
+                0x0D,
+                label_table(42, b"other"),
+                (11, "other"),
+            ),
         ];
-        for (idx, (name, id, body)) in duplicates.into_iter().enumerate() {
+        for (idx, (name, id, body, (revision, label))) in repeats.into_iter().enumerate() {
             let seq = (idx + 2) as u32;
             let base = gui_gutter_cmd(1, 1, None, Some((11, &[(0, 42, 0, 0, 0)])));
             let base = with_extra_gutter_section(base, 0x0D, &label_table(42, b"agent"));
-            let mut bad = Vec::new();
-            bad.extend(begin_frame(seq, 1, 1));
-            bad.extend(with_extra_gutter_section(base, id, &body));
-            bad.extend(commit_frame(seq, 0));
-            let summary = core.feed_bytes(&packet4(&bad));
-            assert_eq!(summary.frames_committed, 0, "{name}");
-            assert_eq!(summary.frames_rejected, 1, "{name}");
-            let rejected = core.take_outbound().expect("frame_rejected queued");
-            assert_eq!(rejected[4], opcodes::FRAME_REJECTED, "{name}");
+            let mut frame = Vec::new();
+            frame.extend(begin_frame(seq, seq - 1, 1));
+            frame.extend(with_extra_gutter_section(base, id, &body));
+            frame.extend(commit_frame(seq, 0));
+            let summary = core.feed_bytes(&packet4(&frame));
+            assert_eq!(summary.frames_committed, 1, "{name}");
+            assert_eq!(summary.frames_rejected, 0, "{name}");
+            let _ = core.take_outbound();
             assert_eq!(
-                rejected[17],
-                minga_wire::generated::enums::FrameRejectionReason::DecodeFailure.to_wire(),
+                committed(&core),
+                (revision, Some(label.to_string())),
                 "{name}"
             );
-            assert_eq!(committed(&core), (10, Some("agent".to_string())), "{name}");
         }
 
-        // Region chunks are not singletons: a second 0x07 chunk adds its regions.
+        // Region chunks accumulate: a second 0x07 chunk adds its regions.
         let mut chunk = Vec::new();
         write_u16(&mut chunk, 1);
         chunk.push(0);
@@ -587,7 +591,7 @@ mod tests {
         write_u32(&mut chunk, 0);
         write_u32(&mut chunk, 2);
         let mut good = Vec::new();
-        good.extend(begin_frame(4, 1, 1));
+        good.extend(begin_frame(4, 3, 1));
         good.extend(with_extra_gutter_section(
             gui_gutter_cmd(1, 1, None, Some((11, &[(0, 42, 0, 0, 0)]))),
             0x07,
@@ -596,6 +600,62 @@ mod tests {
         good.extend(commit_frame(4, 0));
         assert_eq!(core.feed_bytes(&packet4(&good)).frames_committed, 1);
         assert_eq!(committed(&core).0, 11);
+    }
+
+    /// The reference's own gutter that sends its authorship revision (0x06) and label table (0x0D) twice, the first copies a retain with no base and a stale label (`minga_reference::gutter::repeated_authorship`): the stream delivers the frame with the command `gutter::meaning` reads, and the core commits the last copies.
+    #[test]
+    fn the_reference_gutter_that_repeats_its_authorship_is_delivered_as_its_meaning_and_committed()
+    {
+        use minga_model::connection::Delivery;
+        use minga_reference::gutter;
+        use minga_reference::state::StoreMode;
+
+        let window = minga_reference::bugs::text_window(1, 7, StoreMode::Resident, &["hello"]);
+        let sections = gutter::repeated_authorship(&window);
+        let mut frame = Vec::new();
+        frame.extend(begin_frame(1, 0, 1));
+        frame.extend(full_theme_cmd());
+        // The same window as `window`, one line in content epoch 7, sent as a resident store (header flag 0x04).
+        let mut content = gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]);
+        assert_eq!(content[13], 0x02, "the header's flags byte");
+        content[13] |= 0x04;
+        frame.extend(content);
+        frame.extend(gutter::bytes(&sections));
+        frame.extend(commit_frame(1, 0));
+
+        let mut framer = PacketAssembler::default();
+        framer.push(&packet4(&frame));
+        let delivered = framer
+            .next_packet_deliveries()
+            .unwrap()
+            .expect("a whole packet");
+        let [Delivery::Frame(delivered)] = delivered.as_slice() else {
+            panic!("expected one delivered frame, got {delivered:?}");
+        };
+        let decoded = delivered
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                minga_wire::Command::GuiGutter(gutter) => Some(gutter),
+                _ => None,
+            })
+            .expect("the frame carries its gutter");
+        assert_eq!(*decoded, gutter::meaning(&sections));
+
+        let mut core = MingaCore::new();
+        let summary = core.feed_bytes(&packet4(&frame));
+        assert_eq!((summary.frames_committed, summary.frames_rejected), (1, 0));
+        let authorship = core
+            .chrome()
+            .window(1)
+            .and_then(|w| w.gutter.as_ref())
+            .and_then(|g| g.authorship.clone())
+            .expect("committed authorship");
+        assert_eq!(authorship.revision, 2);
+        assert_eq!(
+            authorship.unit_labels.get(&7).map(String::as_str),
+            Some("agent")
+        );
     }
 
     #[test]

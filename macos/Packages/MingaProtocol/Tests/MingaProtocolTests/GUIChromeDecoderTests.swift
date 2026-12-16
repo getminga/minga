@@ -948,13 +948,96 @@ struct GUIGutterDecoderTests {
         #expect(try decode([header(9, retain: true)]).resolved(reusing: nil) == nil)
         #expect(try decode([]).resolved(reusing: first)?.diagnosticOverview == nil)
 
+        // Marks before their header read the same as after it, and a repeated header takes its last copy, as the core's decoder reads them.
+        #expect(try decode([marks([(3, 0), (40, 1)]), marks([(99, 3)]), header(9, retain: false)])
+            .resolved(reusing: nil)?.diagnosticOverview == first.diagnosticOverview)
+        #expect(try decode([header(0, retain: true), marks([(3, 0), (40, 1)]), header(9, retain: false), marks([(99, 3)])])
+            .resolved(reusing: nil)?.diagnosticOverview == first.diagnosticOverview)
+        #expect(try decode([header(9, retain: false), header(9, retain: true)]).resolved(reusing: first)?.diagnosticOverview == first.diagnosticOverview)
+
         for malformed in [
             [header(9, retain: false)],
             [header(9, retain: true), marks([(3, 0)])],
+            [marks([(3, 0)]), header(9, retain: true)],
+            [header(9, retain: false), marks([(3, 0)]), header(0, retain: false)],
             [marks([(3, 0)])],
             [header(0, retain: false), marks([])],
             [header(9, retain: false), marks([(8, 0)]), marks([(8, 1)])],
             [header(9, retain: false), marks([(3, 4)])],
+        ] {
+            #expect(throws: ProtocolDecodeError.self) { _ = try decode(malformed) }
+        }
+    }
+
+    @Test("A repeated window, config, entries, resident header or cursor diagnostic takes its last copy, as the core's decoder reads it")
+    func repeatedGutterSectionsTakeTheirLastCopy() throws {
+        func entries(_ lines: [UInt32]) -> Data {
+            var body = Data([0, UInt8(lines.count)])
+            for line in lines {
+                appendU32(&body, line)
+                body.append(contentsOf: [0, 0, 0xFF, 0xFF, 0xFF, 0xFF])
+            }
+            return body
+        }
+        func window(_ id: UInt16) -> Data {
+            var body = Data()
+            for value: UInt16 in [id, 0, 0, 24] { appendU16(&body, value) }
+            body.append(1)
+            appendU16(&body, 80)
+            return body
+        }
+        func config(_ cursorLine: UInt32) -> Data {
+            var body = Data()
+            appendU32(&body, cursorLine)
+            body.append(contentsOf: [0, 4, 1])
+            return body
+        }
+        func resident(_ epoch: UInt32, _ lineCount: UInt32, retain: UInt8) -> Data {
+            var body = Data()
+            appendU32(&body, epoch)
+            appendU32(&body, lineCount)
+            body.append(retain)
+            return body
+        }
+        func message(_ text: String) -> Data {
+            var body = Data()
+            appendString16(&body, text)
+            return body
+        }
+        func gutter(_ sections: [(UInt8, Data)]) -> Data {
+            var data = Data([OP_GUI_GUTTER, UInt8(sections.count)])
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        func decode(_ sections: [(UInt8, Data)]) throws -> Wire.WindowGutterUpdate {
+            guard case .guiGutter(let update) = try decodeCommand(data: gutter(sections), offset: 0).0 else {
+                throw ProtocolDecodeError.malformed
+            }
+            return update
+        }
+
+        // The first copies would not stand alone: a retain byte of 9, a control character in the message.
+        let residentUpdate = try decode([
+            (0x01, window(2)), (0x04, resident(7, 100, retain: 9)), (0x09, message("bad\u{1}")), (0x02, config(3)),
+            (0x01, window(1)), (0x05, entries([4])), (0x09, message("Probe: unused")), (0x04, resident(8, 120, retain: 0)),
+            (0x02, config(10)),
+        ])
+        #expect(residentUpdate.windowId == 1 && residentUpdate.cursorLine == 10)
+        #expect(residentUpdate.cursorDiagnostic == "Probe: unused")
+        #expect(residentUpdate.replacementEntries?.residentIdentity == Wire.ResidentGutterIdentity(contentEpoch: 8, lineCount: 120))
+
+        // A second dense entry list replaces the first, and only the last is charged to the frame's array budget.
+        let dense = [(UInt8(0x01), window(1)), (UInt8(0x02), config(0))]
+        let repeated = dense + [(0x03, entries([1, 2, 3])), (0x03, entries([5]))]
+        #expect(try decode(repeated).replacementEntries.map { $0.map(\.bufLine) } == [5])
+        let once = try decodeFrame(from: gutter(dense + [(0x03, entries([5]))])).resourceWeight
+        #expect(try decodeFrame(from: gutter(repeated)).resourceWeight == once)
+
+        // Dense and resident entries in one command stay malformed in either order.
+        for malformed in [
+            dense + [(0x03, entries([5])), (0x04, resident(8, 120, retain: 1))],
+            dense + [(0x04, resident(8, 120, retain: 1)), (0x03, entries([5]))],
+            dense + [(0x05, entries([4])), (0x03, entries([5]))],
         ] {
             #expect(throws: ProtocolDecodeError.self) { _ = try decode(malformed) }
         }
@@ -1024,10 +1107,10 @@ struct GUIGutterDecoderTests {
             Wire.GutterEntry(bufLine: 1, displayType: .normal, signType: .gitModified),
             Wire.GutterEntry(bufLine: 2, displayType: .normal, signType: .gitAdded),
         ]
-        func packet(authorship: Bool) -> Data {
+        func packet(authorship: Bool, extraSections: [(UInt8, Data)] = []) -> Data {
             var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: overrides)
             guard authorship else { return data }
-            let sections: [(UInt8, Data)] = [(0x06, snapshot), (0x07, regions), (0x0D, labels)]
+            let sections: [(UInt8, Data)] = extraSections + [(0x06, snapshot), (0x07, regions), (0x0D, labels)]
             data[1] += UInt8(sections.count)
             for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
             return data
@@ -1037,6 +1120,14 @@ struct GUIGutterDecoderTests {
         // Two regions plus one label are array entries; the label's three bytes are owned text.
         #expect(authored.arrayEntries == plain.arrayEntries + 3)
         #expect(authored.ownedUTF8Bytes == plain.ownedUTF8Bytes + 3)
+        // An earlier label table is replaced by the last one, as in the core's decoder, so only the last is charged.
+        var earlierLabels = Data([0, 2, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&earlierLabels, "Earlier")
+        earlierLabels.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 42])
+        appendString16(&earlierLabels, "Other")
+        let repeated = try decodeFrame(from: packet(authorship: true, extraSections: [(0x0D, earlierLabels)])).resourceWeight
+        #expect(repeated.arrayEntries == authored.arrayEntries)
+        #expect(repeated.ownedUTF8Bytes == authored.ownedUTF8Bytes)
 
         let defaults = FrameResourcePolicy.default
         func policy(arrayEntries: Int) -> FrameResourcePolicy {
@@ -1067,8 +1158,8 @@ struct GUIGutterDecoderTests {
         #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: short, offset: 0) }
     }
 
-    @Test("A second authorship header or label table is malformed, as the core refuses it, while region chunks repeat")
-    func repeatedAuthorshipSingletonsAreMalformed() throws {
+    @Test("A repeated authorship header or label table decodes, as the core's generated decoder keeps the last copy, and region chunks repeat")
+    func repeatedAuthorshipSectionsDecode() throws {
         let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
         var region = Data([0, 1])
         region.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
@@ -1081,11 +1172,11 @@ struct GUIGutterDecoderTests {
             return data
         }
         _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x07, region), (0x0D, labels)]), offset: 0)
+        _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x06, snapshot)]), offset: 0)
+        _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x0D, labels), (0x0D, labels)]), offset: 0)
+        // A malformed earlier copy is still malformed: each copy is read, as the core's decoder reads it.
         #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x06, snapshot)]), offset: 0)
-        }
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x0D, labels), (0x0D, labels)]), offset: 0)
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x0D, labels.dropLast()), (0x0D, labels)]), offset: 0)
         }
     }
 

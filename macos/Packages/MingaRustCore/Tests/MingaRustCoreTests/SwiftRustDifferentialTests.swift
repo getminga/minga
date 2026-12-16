@@ -1415,40 +1415,15 @@ struct SwiftRustDifferentialTests {
                 authorshipHeader: (kind: 1, base: 11, revision: 11), labels: [(42, "a")])),
         ]
 
-        // A second copy of a singleton section would otherwise silently replace the first.
-        func withExtraSection(_ gutter: Data, id: UInt8, body: Data) -> Data {
-            var out = gutter
-            out[out.startIndex + 1] += 1
-            out.append(id)
-            Self.appendU16(&out, UInt16(body.count))
-            out.append(body)
-            return out
-        }
-        var secondHeader = Data([2])
-        Self.appendU64(&secondHeader, 11)
-        Self.appendU64(&secondHeader, 13)
-        var secondLabels = Data()
-        Self.appendU16(&secondLabels, 1)
-        Self.appendU64(&secondLabels, 42)
-        Self.appendString16(&secondLabels, "later")
-        let duplicateSections: [(label: String, gutter: Data)] = [
-            ("duplicate authorship header", withExtraSection(Self.guiGutterCmd(
-                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12)), id: 0x06, body: secondHeader)),
-            ("duplicate label table", withExtraSection(Self.guiGutterCmd(
-                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "first")]), id: 0x0D, body: secondLabels)),
-        ]
-
-        // Malformed wire text (labels and duplicate sections) is a decode failure, as Swift's decoder reported it; a region that does not fit the committed set is invalid retained rows.
+        // Malformed label text is a decode failure, as Swift's decoder reported it; a region that does not fit the committed set is invalid retained rows.
         let decodeFailure = GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
         let invalidRows = GeneratedProtocol.FrameRejectionReason.invalidRetainedRows.rawValue
         let decodeFailureCases: Set<String> = [
-            "label for unit 0", "empty label", "duplicate label", "duplicate authorship header", "duplicate label table",
+            "label for unit 0", "empty label", "duplicate label",
         ]
 
         var nextSeq: UInt32 = 4
-        for (label, badGutter) in invalidGutters + duplicateSections {
+        for (label, badGutter) in invalidGutters {
             let badFrame = Self.beginFrameCmd(frameSeq: nextSeq, baseFrameSeq: 3, generation: 1)
                 + badGutter
                 + Self.commitFrameCmd(frameSeq: nextSeq, inputSeq: 0)
@@ -1464,6 +1439,186 @@ struct SwiftRustDifferentialTests {
             #expect(rust.chromeSnapshot().authorship(windowID: 1)?.revision == 11, "\(label): committed revision")
         }
         try assertStrands(rust.chromeSnapshot(), Self.recordedPatchedStrands, context: "after the refusals")
+
+    }
+
+    // MARK: - Suite 3a: Repeated gutter sections read by the rule both sides share
+
+    /// One `gui_gutter` command with `sections` in the order given, so a test can repeat a section.
+    private static func gutterBytes(_ sections: [(UInt8, Data)]) -> Data {
+        var out = Data([OP_GUI_GUTTER, UInt8(sections.count)])
+        for (id, body) in sections {
+            out.append(id)
+            appendU16(&out, UInt16(body.count))
+            out.append(body)
+        }
+        return out
+    }
+
+    @Test("Suite 3a: a gutter that sends every section twice, as rust/reference's every_section_twice lays it out, means the same command to the core and to Swift")
+    func everyGutterSectionTwiceAgrees() throws {
+        var rust = MingaCoreSession()
+        func commit(_ frame: Data, context: String) {
+            let status = rust.feedData(Self.packet4(frame))
+            #expect(status.ok && status.framesCommitted == 1 && status.framesRejected == 0, "\(context): commits")
+            _ = rust.drainOutbound()
+        }
+        func swiftGutter(_ bytes: Data, context: String) throws -> Wire.WindowGutterUpdate {
+            let (command, size) = try decodeCommand(data: bytes, offset: 0)
+            #expect(size == bytes.count, "\(context): Swift reads the whole command")
+            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
+            return update
+        }
+        typealias Region = (role: UInt8, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32)
+        func regions(_ list: [Region]) -> Data {
+            var body = Data()
+            Self.appendU16(&body, UInt16(list.count))
+            for region in list {
+                body.append(region.role)
+                Self.appendU64(&body, region.unit)
+                Self.appendU32(&body, region.firstLine)
+                Self.appendU32(&body, region.firstColumn)
+                Self.appendU32(&body, region.lastLine)
+            }
+            return body
+        }
+        func window(row: UInt16) -> Data {
+            var body = Data()
+            for value: UInt16 in [1, row, 0, 24] { Self.appendU16(&body, value) }
+            body.append(1)
+            Self.appendU16(&body, 80)
+            return body
+        }
+        func config(cursorLine: UInt32) -> Data {
+            var body = Data()
+            Self.appendU32(&body, cursorLine)
+            body.append(contentsOf: [0, 4, 2])
+            return body
+        }
+        func resident(epoch: UInt32, lineCount: UInt32, retain: UInt8) -> Data {
+            var body = Data()
+            Self.appendU32(&body, epoch)
+            Self.appendU32(&body, lineCount)
+            body.append(retain)
+            return body
+        }
+        func overrides(line: UInt32) -> Data {
+            var body = Data()
+            Self.appendU16(&body, 1)
+            Self.appendU32(&body, line)
+            body.append(contentsOf: [0, 1])
+            Self.appendU32(&body, 0xFFFF_FFFF)
+            return body
+        }
+        func authorship(kind: UInt8, base: UInt64, revision: UInt64) -> Data {
+            var body = Data([kind])
+            Self.appendU64(&body, base)
+            Self.appendU64(&body, revision)
+            return body
+        }
+        func message(_ text: String) -> Data {
+            var body = Data()
+            Self.appendString16(&body, text)
+            return body
+        }
+        func overview(revision: UInt64, retain: UInt8) -> Data {
+            var body = Data()
+            Self.appendU64(&body, revision)
+            body.append(retain)
+            return body
+        }
+        func marks(line: UInt32) -> Data {
+            var body = Data()
+            Self.appendU16(&body, 1)
+            Self.appendU32(&body, line)
+            body.append(0)
+            return body
+        }
+        func review(rowID: UInt64) -> Data {
+            var body = Data()
+            Self.appendU16(&body, 1)
+            Self.appendU64(&body, rowID)
+            body.append(2)
+            return body
+        }
+        func labels(unit: UInt64, _ text: String) -> Data {
+            var body = Data()
+            Self.appendU16(&body, 1)
+            Self.appendU64(&body, unit)
+            Self.appendString16(&body, text)
+            return body
+        }
+
+        let rows = (0..<12).map { (rowID: UInt64($0 + 1), bufLine: UInt32($0), text: "line \($0)") }
+        let winCmd = Self.windowContentCmd(windowID: 1, contentEpoch: 9, resident: true, rows: rows)
+        let first: Region = (0, 42, 2, 0, 5)
+        let second: Region = (4, 0, 8, 0, 9)
+        commit(Self.beginFrameCmd(frameSeq: 1, baseFrameSeq: 0, generation: 1)
+            + Self.fullThemeCmd()
+            + winCmd
+            + Self.gutterBytes([
+                (0x01, window(row: 0)), (0x02, config(cursorLine: 0)), (0x04, resident(epoch: 9, lineCount: 12, retain: 0)),
+                (0x05, overrides(line: 0)), (0x06, authorship(kind: 0, base: 0, revision: 10)), (0x07, regions([first, second])),
+            ])
+            + Self.commitFrameCmd(frameSeq: 1, inputSeq: 0), context: "snapshot")
+
+        // Each copy differs, and the first would not stand alone: another epoch and line count, an overview that retains
+        // a revision nothing committed, labels for a unit the frame does not keep. The command means the second copies
+        // of 0x01, 0x02, 0x04, 0x06, 0x09, 0x0A and 0x0D and both chunks of 0x05, 0x07, 0x08, 0x0B and 0x0C. Dense
+        // entries (0x03) are left out because a gutter cannot carry them with resident ones; MingaProtocol's decoder
+        // tests cover a repeated 0x03.
+        let added: [Region] = [(0, 77, 0, 0, 0), (0, 78, 6, 0, 6)]
+        func copy(_ n: Int) -> [(UInt8, Data)] {
+            [
+                (0x01, window(row: UInt16(n))),
+                (0x02, config(cursorLine: UInt32(n))),
+                (0x04, n == 1 ? resident(epoch: 5, lineCount: 3, retain: 0) : resident(epoch: 9, lineCount: 12, retain: 0)),
+                (0x05, overrides(line: UInt32(n + 2))),
+                (0x06, authorship(kind: 2, base: 10, revision: UInt64(10 + n))),
+                (0x07, regions([added[n - 1]])),
+                (0x08, regions([n == 1 ? first : second])),
+                (0x09, message("message \(n)")),
+                (0x0A, overview(revision: UInt64(40 + n), retain: n == 1 ? 1 : 0)),
+                (0x0B, marks(line: UInt32(4 + n))),
+                (0x0C, review(rowID: UInt64(60 + n))),
+                (0x0D, n == 1 ? labels(unit: 42, "label 1") : labels(unit: 78, "label 2")),
+            ]
+        }
+        let twice = Self.gutterBytes(copy(1) + copy(2))
+        commit(Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+            + twice
+            + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0), context: "every section twice")
+        let committed = try #require(rust.chromeSnapshot().authorship(windowID: 1))
+        #expect(committed.revision == 12)
+        #expect(committed.unitLabel(for: 78) == "label 2" && committed.unitLabel(for: 42) == nil)
+        #expect(committed.mark(line: 0, pin: false, continuation: false)?.unit == 77)
+        #expect(committed.mark(line: 6, pin: false, continuation: false)?.unit == 78)
+        #expect(committed.mark(line: 2, pin: false, continuation: false) == nil)
+        #expect(committed.mark(line: 8, pin: false, continuation: false) == nil)
+
+        let update = try swiftGutter(twice, context: "every section twice")
+        #expect(update.windowId == 1 && update.contentRow == 2 && update.cursorLine == 2)
+        #expect(update.cursorDiagnostic == "message 2")
+        #expect(update.replacementEntries?.residentIdentity == Wire.ResidentGutterIdentity(contentEpoch: 9, lineCount: 12))
+        let resolved = try #require(update.resolved(reusing: nil))
+        #expect(resolved.diagnosticOverview == Wire.DiagnosticOverview(revision: 42, marks: [
+            .init(line: 5, severity: .error), .init(line: 6, severity: .error),
+        ]))
+        #expect(resolved.reviewMarks == [61: .added, 62: .added])
+
+        // Overview marks before their header: the core reads sections into fields whatever their order, and so does Swift.
+        let marksFirst = Self.gutterBytes([
+            (0x01, window(row: 0)), (0x02, config(cursorLine: 0)), (0x04, resident(epoch: 9, lineCount: 12, retain: 1)),
+            (0x06, authorship(kind: 1, base: 12, revision: 12)), (0x0B, marks(line: 3)), (0x0A, overview(revision: 43, retain: 0)),
+        ])
+        commit(Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
+            + marksFirst
+            + Self.commitFrameCmd(frameSeq: 3, inputSeq: 0), context: "marks before their header")
+        #expect(rust.chromeSnapshot().authorship(windowID: 1)?.revision == 12)
+        let reordered = try swiftGutter(marksFirst, context: "marks before their header")
+        #expect(reordered.resolved(reusing: resolved)?.diagnosticOverview == Wire.DiagnosticOverview(revision: 43, marks: [
+            .init(line: 3, severity: .error),
+        ]))
     }
 
     // MARK: - Suite 3b: Focus owner and search state from the chrome snapshot
