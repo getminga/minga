@@ -29,19 +29,23 @@ defmodule Minga.Buffer.Persistence do
     do: {:ok, initial_content, nil, {nil, nil}}
 
   def load_content(storage, file_path, _initial_content, allow_missing?) do
-    case read_content(storage, file_path) do
+    case read_text(storage, file_path) do
       {:ok, text} ->
-        if Unicode.valid_utf8?(text) do
-          {:ok, text, file_path, file_metadata(storage, file_path)}
-        else
-          {:error, :binary_file}
-        end
+        {:ok, text, file_path, file_metadata(storage, file_path)}
 
       {:error, :enoent} when allow_missing? ->
         {:ok, "", file_path, {nil, nil}}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  @doc "Reads text eligible for opening in a buffer."
+  @spec read_text(storage(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def read_text(storage, path) do
+    with {:ok, text} <- read_content(storage, path) do
+      if Unicode.valid_utf8?(text), do: {:ok, text}, else: {:error, :binary_file}
     end
   end
 

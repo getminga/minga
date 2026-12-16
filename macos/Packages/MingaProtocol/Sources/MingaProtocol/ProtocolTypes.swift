@@ -142,10 +142,12 @@ public struct AgentContextUsage: Sendable, Equatable {
 public struct AgentStopTarget: Sendable, Equatable {
     public let sessionID: String
     public let requestID: String
+    public let keyHint: String?
 
-    public init(sessionID: String, requestID: String) {
+    public init(sessionID: String, requestID: String, keyHint: String? = nil) {
         self.sessionID = sessionID
         self.requestID = requestID
+        self.keyHint = keyHint
     }
 }
 

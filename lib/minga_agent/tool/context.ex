@@ -28,6 +28,7 @@ defmodule MingaAgent.Tool.Context do
           image_tool_result_delivery: image_tool_result_delivery(),
           session_id: String.t() | nil,
           session_invocation: {GenServer.server(), Invocation.t()} | nil,
+          approved_file_target: MingaAgent.ProjectView.approved_target() | nil,
           metadata: map()
         }
 
@@ -41,6 +42,7 @@ defmodule MingaAgent.Tool.Context do
     :image_tool_result_delivery,
     :session_id,
     :session_invocation,
+    :approved_file_target,
     metadata: %{}
   ]
 
@@ -163,9 +165,16 @@ defmodule MingaAgent.Tool.Context do
     }
   end
 
+  @doc "Restricts this invocation's file write to the offered diff's checkout and destination."
+  @spec bind_file_approval(t(), MingaAgent.ProjectView.approved_target()) :: t()
+  def bind_file_approval(%__MODULE__{} = context, approved_target),
+    do: %{context | approved_file_target: approved_target}
+
   @doc "Makes a file write wait visibly on the named file and leases its buffer for the turn."
   @spec file_mutation_options(t(), String.t()) :: [MingaAgent.ProjectView.mutate_opt()]
-  def file_mutation_options(%__MODULE__{metadata: metadata, session_invocation: invocation}, path) do
+  def file_mutation_options(%__MODULE__{} = context, path) do
+    %{metadata: metadata, session_invocation: invocation} = context
+
     on_wait =
       case Map.get(metadata, :save_wait_callback) do
         callback when is_function(callback, 2) ->
@@ -176,6 +185,11 @@ defmodule MingaAgent.Tool.Context do
       end
 
     opts = [{:lease_holder, Map.get(metadata, :lease_holder, self())} | on_wait]
+
+    opts =
+      if context.approved_file_target,
+        do: [{:approved_target, context.approved_file_target} | opts],
+        else: opts
 
     case invocation do
       {session, invocation} ->

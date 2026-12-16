@@ -91,6 +91,26 @@ defmodule MingaAgent.ToolCall do
     }
   end
 
+  @doc "Reserves a transcript row before the provider starts executing the tool."
+  @spec waiting(String.t(), String.t(), map(), MingaAgent.Tool.Invocation.key() | nil) :: t()
+  def waiting(id, name, args, invocation_key) when is_binary(id) and is_binary(name) do
+    %__MODULE__{id: id, name: name, args: args, invocation_key: invocation_key}
+  end
+
+  @doc "Installs the execution clocks once; duplicate or late signals do not change the call."
+  @spec begin_execution(t(), integer(), non_neg_integer()) :: t()
+  def begin_execution(%__MODULE__{status: :running, started_at: nil} = tc, monotonic_ms, unix_ms)
+      when is_integer(monotonic_ms) and is_integer(unix_ms) and unix_ms >= 0 do
+    %{tc | started_at: monotonic_ms, started_at_unix_ms: unix_ms}
+  end
+
+  def begin_execution(%__MODULE__{} = tc, _monotonic_ms, _unix_ms), do: tc
+
+  @doc "Distinguishes actual execution from an unfinished call still waiting to start."
+  @spec executing?(t()) :: boolean()
+  def executing?(%__MODULE__{status: :running, started_at: start}), do: is_integer(start)
+  def executing?(%__MODULE__{}), do: false
+
   @doc false
   @spec restore(keyword()) :: t()
   def restore(attrs) when is_list(attrs), do: struct!(__MODULE__, attrs)
@@ -106,9 +126,10 @@ defmodule MingaAgent.ToolCall do
 
   def bind_source(%__MODULE__{} = tc, _source), do: tc
 
-  @doc "Starts elapsed timing at the exact authorized approval decision, before work resumes."
+  @doc "Resets legacy provider clocks on approval; calls that report execution separately still wait."
   @spec approve_execution(t()) :: t()
-  def approve_execution(%__MODULE__{status: :running} = tc) do
+  def approve_execution(%__MODULE__{status: :running, started_at: start} = tc)
+      when is_integer(start) do
     %{
       tc
       | started_at: System.monotonic_time(:millisecond),
@@ -116,8 +137,7 @@ defmodule MingaAgent.ToolCall do
     }
   end
 
-  def approve_execution(%__MODULE__{status: status} = tc)
-      when status in [:complete, :denied, :cancelled, :error], do: tc
+  def approve_execution(%__MODULE__{} = tc), do: tc
 
   @doc "Records successful completion without reopening a terminal call."
   @spec complete(t(), String.t(), Output.t() | nil) :: t()
@@ -448,19 +468,13 @@ defmodule MingaAgent.ToolCall do
     %{tc | preview: preview}
   end
 
-  @doc "Keeps the sample and whole-change counts from a successful, committed file receipt."
-  @spec record_committed_file_preview(t(), Preview.t() | nil) :: t()
-  def record_committed_file_preview(
-        %__MODULE__{status: :complete, name: name} = tc,
-        %Preview{kind: :diff, added: added, removed: removed} = preview
-      )
+  @doc "Records exact counts from a successful file receipt, independently of its preview."
+  @spec record_committed_file_counts(t(), diff_counts() | nil) :: t()
+  def record_committed_file_counts(%__MODULE__{status: :complete, name: name} = tc, counts)
       when name in @edit_tools,
-      do: %{tc | preview: preview, diff_counts: {added, removed}}
+      do: %{tc | diff_counts: counts}
 
-  def record_committed_file_preview(%__MODULE__{status: :complete} = tc, %Preview{} = preview),
-    do: set_preview(tc, preview)
-
-  def record_committed_file_preview(%__MODULE__{} = tc, _preview), do: tc
+  def record_committed_file_counts(%__MODULE__{} = tc, _counts), do: tc
 
   @doc "Returns true when the tool call has a terminal outcome."
   @spec finished?(t()) :: boolean()

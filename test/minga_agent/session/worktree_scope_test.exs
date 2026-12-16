@@ -174,22 +174,10 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
              Options.set(ctx.options_name, :agent_tool_permissions, %{"edit_file" => "ask"})
 
     path = "source.txt"
-    {:ok, view} = ProjectView.direct(ctx.sibling)
-    retained = RetainedContextFixture.new(ctx.sibling, "preview-read")
-
-    tool_context =
-      Context.new(
-        project_root: ctx.sibling,
-        project_view: view,
-        artifact_store: retained.artifact_store,
-        capture_key: retained.capture_key
-      )
-
-    assert {:ok, %Output{revision: revision}} = Context.capture_file(tool_context, path)
 
     args = %{
       "path" => path,
-      "expected_revision" => Revision.token(revision),
+      "expected_revision" => read_revision(ctx.sibling, path),
       "edits" => [%{"old_text" => "feature", "new_text" => "updated"}]
     }
 
@@ -223,6 +211,90 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
 
     assert File.read!(Path.join(ctx.sibling, path)) == "updated"
     assert File.read!(Path.join(ctx.project, path)) == "main"
+  end
+
+  test "an approved write cannot follow a retargeted symlink to a file with identical bytes",
+       ctx do
+    assert {:ok, _} =
+             Options.set(ctx.options_name, :agent_tool_permissions, %{"write_file" => "ask"})
+
+    first = Path.join(ctx.project, "source.txt")
+    second = Path.join(ctx.project, "other.txt")
+    link = Path.join(ctx.project, "alias.txt")
+    File.write!(second, File.read!(first))
+    File.ln_s!(first, link)
+
+    args = %{
+      "path" => "alias.txt",
+      "mode" => "replace",
+      "content" => "updated",
+      "expected_revision" => read_revision(ctx.project, link)
+    }
+
+    session = start_session(ctx, tool_calls: [{"write_file", args, "write-alias"}])
+    assert :ok = Session.send_prompt(session, "Update the file named by alias.txt")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{name: "write_file", target: target, preview: preview}}}
+
+    assert preview.kind == :diff
+    assert preview.lines == ["file: alias.txt", "-main", "+updated"]
+
+    File.rm!(link)
+    File.ln_s!(second, link)
+    assert :ok = Session.respond_to_approval(session, target, :approve)
+    await_done(session, "write_file")
+
+    result = saved_tool_result(ctx, session, "write-alias")
+    assert result.metadata.is_error
+    assert Enum.map_join(result.content, "", & &1.text) =~ "write target"
+    assert File.read!(first) == "main"
+    assert File.read!(second) == "main"
+  end
+
+  test "a stale edit publishes only a target and reason and cannot execute on approval", ctx do
+    assert {:ok, _} =
+             Options.set(ctx.options_name, :agent_tool_permissions, %{"edit_file" => "ask"})
+
+    path = "source.txt"
+    absolute = Path.join(ctx.project, path)
+    revision = read_revision(ctx.project, path)
+    File.write!(absolute, "changed since the read")
+
+    args = %{
+      "path" => path,
+      "expected_revision" => revision,
+      "edits" => [%{"old_text" => "main", "new_text" => "updated"}]
+    }
+
+    session = start_session(ctx, tool_calls: [{"edit_file", args, "stale-edit"}])
+    assert :ok = Session.send_prompt(session, "Update source.txt")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{
+                       name: "edit_file",
+                       target: target,
+                       args: public_args,
+                       preview: preview
+                     }}}
+
+    assert public_args == %{"path" => path}
+    assert preview.kind == :target
+
+    assert preview.lines == [
+             "file: source.txt",
+             "No diff is available: stale revision; read the file again"
+           ]
+
+    assert :ok = Session.respond_to_approval(session, target, :approve)
+    await_done(session, "edit_file")
+
+    result = saved_tool_result(ctx, session, "stale-edit")
+    assert result.metadata.is_error
+    assert Enum.map_join(result.content, "", & &1.text) =~ "stale revision"
+    assert File.read!(absolute) == "changed since the read"
   end
 
   test "a sibling edit that waits for a save names the requested checkout path", ctx do
@@ -386,6 +458,22 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     restored = start_session(context, opts)
     assert :ok = Session.load_session(restored, record)
     restored
+  end
+
+  defp read_revision(root, path) do
+    {:ok, view} = ProjectView.direct(root)
+    retained = RetainedContextFixture.new(root, "preview-read")
+
+    context =
+      Context.new(
+        project_root: root,
+        project_view: view,
+        artifact_store: retained.artifact_store,
+        capture_key: retained.capture_key
+      )
+
+    assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
+    Revision.token(revision)
   end
 
   defp cleanup_review_index(root) do

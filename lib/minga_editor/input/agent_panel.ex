@@ -167,12 +167,13 @@ defmodule MingaEditor.Input.AgentPanel do
     end
   end
 
+  @doc "Resolves a direct Normal-mode composer binding before the editing state machine takes over."
   @spec composer_normal_binding(EditorState.t(), {non_neg_integer(), non_neg_integer()}) ::
           {:command, atom()} | :not_found
-  defp composer_normal_binding(
-         %{workspace: %{editing: %{mode: :normal, mode_state: mode_state}}} = state,
-         key
-       ) do
+  def composer_normal_binding(
+        %{workspace: %{editing: %{mode: :normal, mode_state: mode_state}}} = state,
+        key
+      ) do
     if Map.get(mode_state, :pending) == nil and Map.get(mode_state, :count) == nil and
          not Minga.Editing.owns_next_key?(state) do
       case Keymap.resolve_scoped_key(
@@ -189,7 +190,7 @@ defmodule MingaEditor.Input.AgentPanel do
     end
   end
 
-  defp composer_normal_binding(_state, _key), do: :not_found
+  def composer_normal_binding(_state, _key), do: :not_found
 
   @spec handle_panel_escape(EditorState.t()) :: EditorState.t()
   defp handle_panel_escape(state) do

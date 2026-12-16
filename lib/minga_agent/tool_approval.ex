@@ -8,13 +8,15 @@ defmodule MingaAgent.ToolApproval do
   handling, chat decorations, and GUI protocol encoding.
   """
 
-  alias Minga.Buffer.FileMutation
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
+  alias MingaAgent.ProjectView
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.FileDiff
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
+  alias MingaAgent.Tools
 
   @typedoc "Structured preview kind for an approval card."
   @type preview_kind :: Preview.kind()
@@ -90,10 +92,20 @@ defmodule MingaAgent.ToolApproval do
   The tool's arguments cannot override either.
   """
   @spec build_preview(String.t(), map(), Context.t() | String.t() | nil) :: preview()
-  def build_preview(name, args, scope \\ nil) when is_binary(name) and is_map(args) do
-    name
-    |> approval_preview(stringify_keys(args), scope)
-    |> with_working_directory(name, scope)
+  def build_preview(name, args, scope \\ nil) do
+    {preview, _route} = prepare_preview(name, args, scope)
+    preview
+  end
+
+  @typedoc "The private decision that accompanies an offered approval."
+  @type file_approval :: :not_file | {:ok, ProjectView.approved_target()} | {:error, String.t()}
+
+  @doc "Prepares a preview and the private write-route proof for executing that same approval."
+  @spec prepare_preview(String.t(), map(), Context.t() | String.t() | nil) ::
+          {preview(), file_approval()}
+  def prepare_preview(name, args, scope) when is_binary(name) and is_map(args) do
+    {preview, route} = approval_preview(name, stringify_keys(args), scope)
+    {with_working_directory(preview, name, scope), route}
   end
 
   @spec with_working_directory(preview(), String.t(), Context.t() | String.t() | nil) ::
@@ -113,14 +125,60 @@ defmodule MingaAgent.ToolApproval do
     do_build_transcript_preview(name, stringify_keys(args))
   end
 
-  @doc "Builds an IO-free diff preview from explicit before/after file content."
-  @spec build_file_diff_preview(String.t(), String.t(), String.t()) :: preview()
-  def build_file_diff_preview(path, before_content, after_content)
-      when is_binary(path) and is_binary(before_content) and is_binary(after_content) do
-    path
-    |> diff_preview(file_diff(before_content, after_content), @sample_diff_lines)
-    |> sample_preview()
+  @doc "Samples a file change without exceeding the committed line-count budget."
+  @spec build_file_diff_preview(String.t(), binary() | :absent, binary() | :absent) :: preview()
+  def build_file_diff_preview(path, before_content, after_content) do
+    build_file_diff_preview(
+      path,
+      before_content,
+      after_content,
+      FileDiff.counts(before_content, after_content)
+    )
   end
+
+  @doc "Samples a committed change after its exact counts, or their absence, have been saved."
+  @spec build_file_diff_preview(
+          String.t(),
+          binary() | :absent,
+          binary() | :absent,
+          FileDiff.counts() | nil
+        ) :: preview()
+  def build_file_diff_preview(path, _before_content, _after_content, nil) do
+    Preview.new(
+      :target,
+      path,
+      preview_lines(["file: #{path}", "Change is too large to preview."])
+    )
+  end
+
+  def build_file_diff_preview(path, before_content, after_content, {added, removed}) do
+    shown = file_diff_sample(empty_if_absent(before_content), empty_if_absent(after_content))
+    omitted = max(0, added + removed - @sample_diff_lines)
+    changes = Enum.map(shown ++ left_out(shown, omitted), &elem(&1, 1))
+
+    Preview.new(:diff, path, preview_lines(["file: #{path}" | changes]),
+      added: added,
+      removed: removed
+    )
+  end
+
+  @spec empty_if_absent(binary() | :absent) :: binary()
+  defp empty_if_absent(:absent), do: ""
+  defp empty_if_absent(content), do: content
+
+  @spec file_diff_sample(binary(), binary()) :: [numbered()]
+  defp file_diff_sample("", after_text) do
+    lines = after_text |> FileDiff.lines() |> Enum.take(@sample_diff_lines)
+    numbered_changes([], lines, 1)
+  end
+
+  defp file_diff_sample(before, "") do
+    lines = before |> FileDiff.lines() |> Enum.take(@sample_diff_lines)
+    numbered_changes(lines, [], 1)
+  end
+
+  defp file_diff_sample(before, after_text),
+    do: before |> file_diff(after_text) |> Enum.take(@sample_diff_lines)
 
   @doc """
   Builds the approval preview of a write that puts `content` at `path`, from the file as the request found it: its content, or `:absent` when the write creates it.
@@ -137,36 +195,30 @@ defmodule MingaAgent.ToolApproval do
     )
   end
 
-  @spec approval_preview(String.t(), map(), Context.t() | String.t() | nil) :: preview()
-  defp approval_preview(
-         "write_file",
-         %{"path" => path, "mode" => mode, "content" => content},
-         scope
-       )
-       when is_binary(path) and is_binary(content) and mode in ["create", "replace"] do
-    operation = if mode == "create", do: {:create, content}, else: {:replace, content}
-    source = read_target(scope, path)
+  @spec approval_preview(String.t(), map(), Context.t() | String.t() | nil) ::
+          {preview(), file_approval()}
+  defp approval_preview(name, %{"path" => path} = args, %Context{} = context)
+       when name in ["write_file", "edit_file"] and is_binary(path) do
+    case Tools.preview_file_mutation(context, name, args) do
+      {:ok, {:ok, before}, after_text, binding} when is_binary(after_text) ->
+        {build_write_preview(path, before, after_text), {:ok, binding}}
 
-    case {source, FileMutation.proposed_content(source, operation)} do
-      {{:ok, before}, {:ok, after_text}} -> build_write_preview(path, before, after_text)
-      {{:error, :enoent}, {:ok, after_text}} -> build_write_preview(path, :absent, after_text)
-      {_source, {:error, _reason}} -> diff_unavailable(path, "write")
+      {:ok, {:error, :enoent}, after_text, binding} when is_binary(after_text) ->
+        {build_write_preview(path, :absent, after_text), {:ok, binding}}
+
+      {:error, reason} ->
+        diff_unavailable(path, reason)
     end
   end
 
-  defp approval_preview("edit_file", %{"path" => path} = args, scope) when is_binary(path) do
-    edits = edit_pairs(Map.get(args, "edits"))
-    source = read_target(scope, path)
-
-    with {:ok, before} <- source,
-         {:ok, after_text} <- FileMutation.proposed_content(source, {:edit, edits}) do
-      diff_preview(path, file_diff(before, after_text), @approval_diff_lines)
-    else
-      {:error, _reason} -> diff_unavailable(path, "edit")
+  defp approval_preview(name, args, _scope) when name in ["write_file", "edit_file"] do
+    case Map.get(args, "path") do
+      path when is_binary(path) -> diff_unavailable(path, :approval_scope_unavailable)
+      _invalid -> diff_unavailable("unknown file", :invalid_arguments)
     end
   end
 
-  defp approval_preview(name, args, _scope), do: simple_preview(name, args)
+  defp approval_preview(name, args, _scope), do: {simple_preview(name, args), :not_file}
 
   @spec simple_preview(String.t(), map()) :: preview()
   defp simple_preview("shell", %{"command" => command}) do
@@ -254,22 +306,34 @@ defmodule MingaAgent.ToolApproval do
     )
   end
 
-  @spec read_target(Context.t() | String.t() | nil, String.t()) :: FileMutation.source()
-  defp read_target(%Context{} = context, path) do
-    {context, path} = Context.for_path(context, path)
-    Context.read_file(context, path)
+  @spec diff_unavailable(String.t(), term()) :: {preview(), {:error, String.t()}}
+  defp diff_unavailable(path, reason) do
+    reason = diff_refusal(reason)
+
+    preview =
+      Preview.new(
+        :target,
+        path,
+        preview_lines(["file: #{path}", "No diff is available: #{reason}"])
+      )
+
+    {preview, {:error, "File mutation refused for #{path}: #{reason}"}}
   end
 
-  defp read_target(_scope, _path), do: {:error, :approval_scope_unavailable}
+  @spec diff_refusal(term()) :: String.t()
+  defp diff_refusal(:stale_revision), do: "stale revision; read the file again"
 
-  @spec diff_unavailable(String.t(), String.t()) :: preview()
-  defp diff_unavailable(path, operation) do
-    Preview.new(
-      :target,
-      path,
-      preview_lines(["file: #{path}", "No diff is available for the proposed #{operation}."])
-    )
-  end
+  defp diff_refusal(:invalid_arguments),
+    do: "a path, expected revision and valid file operation are required"
+
+  defp diff_refusal(:approval_scope_unavailable), do: "no writable file route is available"
+  defp diff_refusal({:target_path, reason}), do: reason
+  defp diff_refusal({:edit_failed, index, reason}), do: "edit #{index} failed: #{reason}"
+
+  defp diff_refusal(reason) when is_atom(reason),
+    do: reason |> Atom.to_string() |> String.replace("_", " ")
+
+  defp diff_refusal(_reason), do: "the file could not be prepared"
 
   # A changed line and its file line number, 0 when the line's place in the file is not known.
   @typep numbered :: {non_neg_integer(), String.t()}
@@ -302,7 +366,7 @@ defmodule MingaAgent.ToolApproval do
   defp file_diff(same, same, _first), do: []
 
   defp file_diff(before, after_text, first) do
-    case numbered_changes(text_lines(before), text_lines(after_text), first) do
+    case numbered_changes(FileDiff.lines(before), FileDiff.lines(after_text), first) do
       [] ->
         note =
           if :binary.last(after_text) == ?\n,
@@ -314,15 +378,6 @@ defmodule MingaAgent.ToolApproval do
       changes ->
         changes
     end
-  end
-
-  @spec text_lines(String.t()) :: [String.t()]
-  defp text_lines(""), do: []
-
-  defp text_lines(text) do
-    size = byte_size(text)
-    body = if :binary.last(text) == ?\n, do: binary_part(text, 0, size - 1), else: text
-    String.split(body, "\n")
   end
 
   # A removed line keeps the number it had, an added line takes the number it will have; both start at `first`.
