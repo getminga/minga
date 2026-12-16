@@ -18,11 +18,7 @@ port_mode =
 
 config :minga, port_mode: port_mode
 
-# The default Erlang logger handler writes to :standard_io (stdout). In connected
-# mode the Swift GUI relays every stdout line back to the core as a log message,
-# which the logger would print to stdout again, looping. Write to the Minga log
-# file from the very start of boot instead. Headless and `mix` invocations keep
-# stdout/stderr logging.
+# The default Erlang logger handler writes to :standard_io (stdout). In connected mode the Swift app appends every stdout line to this same minga.log itself, so logging to stdout would write each record twice, the second time with the app's prefix. Write to the Minga log file from the very start of boot instead. Headless and `mix` invocations keep stdout/stderr logging.
 if port_mode == :connected do
   log_dir = Minga.UserPaths.data_dir()
   File.mkdir_p!(log_dir)

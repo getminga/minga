@@ -317,6 +317,62 @@ struct BEAMProcessManagerProtocolSocketTests {
         #expect(try output.read(upToCount: 4) == Data("ping".utf8))
     }
 
+    @Test("a core that writes to both streams and exits during startup leaves its output in minga.log")
+    func startupOutputReachesTheLogFile() async throws {
+        let dataHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minga-core-output-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dataHome) }
+        let logURL = dataHome.appendingPathComponent("minga/minga.log")
+        #expect(CoreOutputLog.url(environment: ["XDG_DATA_HOME": dataHome.path, "HOME": "/nonexistent"]) == logURL)
+
+        let manager = BEAMProcessManager()
+        let (exits, exit) = AsyncStream<Void>.makeStream()
+        manager.onNormalExit = {
+            exit.yield()
+            exit.finish()
+        }
+        manager.start(configuration: BEAMLaunchConfiguration(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", """
+                printf 'Resolving Hex dependencies...\\n'
+                printf 'MINGA_STARTUP_COMPILE\\t{}\\n' >&2
+                printf 'could not compile dependency\\n' >&2
+                printf 'no newline at exit'
+                exit 0
+                """],
+            environment: ["MINGA_BOOT_PROGRESS": "native", "XDG_DATA_HOME": dataHome.path],
+            workingDirectoryURL: FileManager.default.temporaryDirectory
+        ))
+        var iterator = exits.makeAsyncIterator()
+        _ = await iterator.next()
+
+        // The relays finish when they read end of stream, which can trail the exit; no connection is ever made.
+        let expected = [
+            "info: Editor core stdout: Resolving Hex dependencies...",
+            "info: Editor core stderr: could not compile dependency",
+            "info: Editor core stdout: no newline at exit"
+        ]
+        let deadline = Date().addingTimeInterval(10)
+        var log = ""
+        while Date() < deadline {
+            log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+            if expected.allSatisfy(log.contains) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for line in expected {
+            #expect(log.contains(line))
+        }
+        #expect(!log.contains("MINGA_STARTUP_COMPILE"))
+        #expect(log.split(separator: "\n").count == 3)
+    }
+
+    @Test("the core log path follows XDG_DATA_HOME, then HOME, and is absent without either")
+    func coreLogPath() {
+        #expect(CoreOutputLog.url(environment: ["HOME": "/Users/alice"])?.path == "/Users/alice/.local/share/minga/minga.log")
+        #expect(CoreOutputLog.url(environment: ["XDG_DATA_HOME": "relative", "HOME": "/Users/alice"])?.path == "/Users/alice/.local/share/minga/minga.log")
+        #expect(CoreOutputLog.url(environment: [:]) == nil)
+    }
+
     @Test("closing both app handles ends the core's stdin")
     func closingAppHandlesSendsEOF() async throws {
         let manager = BEAMProcessManager()

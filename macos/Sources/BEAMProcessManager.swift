@@ -232,9 +232,10 @@ package final class BEAMProcessManager {
         self.readHandle = socket.readHandle
         self.writeHandle = socket.writeHandle
 
-        CoreOutputRelay.relay(stdoutPipe.fileHandleForReading, stream: .stdout)
+        let logURL = CoreOutputLog.url(environment: configuration.environment)
+        CoreOutputRelay.relay(stdoutPipe.fileHandleForReading, stream: .stdout, logURL: logURL)
         if let stderrPipe {
-            CoreOutputRelay.relay(stderrPipe.fileHandleForReading, stream: .stderr) { [weak self, weak proc] name in
+            CoreOutputRelay.relay(stderrPipe.fileHandleForReading, stream: .stderr, logURL: logURL) { [weak self, weak proc] name in
                 MainRunLoopAction {
                     guard let self, let proc, self.process === proc, self.exitIntent == .running else { return }
                     self.onStartupCompile?(name)
@@ -669,7 +670,7 @@ package struct ProtocolSocketPair {
 
 /// Splits one of the core's output streams into bounded lines for the log.
 package struct CoreOutputLines {
-    /// Longer lines are cut here, which also keeps each one within what PortLogger retains while no core is connected.
+    /// Longer lines are cut here, so one runaway line cannot grow the buffer or the log without bound.
     package static let maxLineBytes = 1024
     private var line = Data()
     private var truncated = false
@@ -705,7 +706,7 @@ package struct CoreOutputLines {
 
 /// Drains the core's stdout or stderr off the main actor into the log.
 ///
-/// Both streams carry text, never protocol frames: Mix, Hex, extensions and the VM print there at any time. Raw bytes are mirrored to this app's stderr as before, and each line is reported through `PortLogger`, which keeps it in unified logging and forwards it to the core's `minga.log` once a connection is live. Startup compile records on stderr go to `onStartupCompile` instead of the log.
+/// Both streams carry text, never protocol frames: Mix, Hex, extensions and the VM print there at any time. Raw bytes are mirrored to this app's stderr as before. Each line goes to unified logging and is appended to the core's `minga.log` as soon as it is read, so output from a core that never connects, or exits during startup, is still on disk. Startup compile records on stderr go to `onStartupCompile` instead of the log.
 package enum CoreOutputRelay {
     package enum Stream: String, Sendable {
         case stdout
@@ -715,15 +716,19 @@ package enum CoreOutputRelay {
     static func relay(
         _ handle: FileHandle,
         stream: Stream,
+        logURL: URL?,
         onStartupCompile: (@Sendable (String?) -> Void)? = nil
     ) {
         Thread.detachNewThread {
             defer { try? handle.close() }
+            let log = logURL.flatMap(CoreOutputLog.init(url:))
             var records = StartupCompileRecords()
             var lines = CoreOutputLines()
             let report: (String) -> Void = { line in
                 if onStartupCompile != nil, line.utf8.starts(with: StartupCompileRecords.prefix) { return }
-                PortLogger.report(.info, "Editor core \(stream.rawValue): \(line)", to: beamLog)
+                let message = "Editor core \(stream.rawValue): \(line)"
+                beamLog.info("\(message, privacy: .public)")
+                log?.append(message)
             }
             var buffer = Data(count: 4096)
             while true {
@@ -741,6 +746,64 @@ package enum CoreOutputRelay {
                 try? FileHandle.standardError.write(contentsOf: data)
             }
             lines.finish(deliver: report)
+        }
+    }
+}
+
+/// Appends the core's output lines to its `minga.log`, the file the BEAM's own logger writes in connected mode.
+///
+/// The file is opened with `O_APPEND`, and each line is one `write`, so lines from both relays and the BEAM's logger interleave whole instead of overwriting each other.
+package final class CoreOutputLog {
+    private let descriptor: Int32
+    private let timestamps: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = .current
+        return formatter
+    }()
+
+    /// The log the core uses for the launch environment: `$XDG_DATA_HOME/minga/minga.log`, else `$HOME/.local/share/minga/minga.log`, as `Minga.UserPaths.data_dir/0` resolves it. Nil when the environment names neither, so a launch without a home writes nowhere rather than into this app's home.
+    package static func url(environment: [String: String]) -> URL? {
+        let root: URL
+        if let data = environment["XDG_DATA_HOME"], data.hasPrefix("/") {
+            root = URL(fileURLWithPath: data, isDirectory: true)
+        } else if let home = environment["HOME"], home.hasPrefix("/") {
+            root = URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".local/share", isDirectory: true)
+        } else {
+            return nil
+        }
+        return root.appendingPathComponent("minga", isDirectory: true).appendingPathComponent("minga.log")
+    }
+
+    /// Opens the log for appending, creating its directory; nil, with a unified-logging warning, when it cannot.
+    package init?(url: URL) {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            beamLog.warning("Cannot create the editor core log directory: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+        let descriptor = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else {
+            beamLog.warning("Cannot open the editor core log: \(String(cString: strerror(errno)), privacy: .public)")
+            return nil
+        }
+        self.descriptor = descriptor
+    }
+
+    deinit {
+        close(descriptor)
+    }
+
+    /// Writes one timestamped line in the BEAM logger's format.
+    package func append(_ message: String) {
+        var bytes = Array("\(timestamps.string(from: Date())) info: \(message)\n".utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeMutableBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
+            if written < 0, errno == EINTR { continue }
+            guard written > 0 else { return }
+            offset += written
         }
     }
 }
