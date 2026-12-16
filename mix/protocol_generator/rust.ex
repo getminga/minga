@@ -1093,7 +1093,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
   # ── Command ───────────────────────────────────────────────────────────────
 
-  # Count text using the same schema that gives generated commands ownership of the bytes. Hand-written commands keep their own accounting.
+  # Generated commands count text from the schema. Hand-written commands keep their own accounting.
   defp command_text_bytes(model, op) do
     name = op["name"]
 
@@ -1101,25 +1101,7 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
       case model.cf_by_opcode[name] do
         nil ->
           opcode_sections(model, name)
-          |> Enum.flat_map(fn section ->
-            field = counted_section_field(section)
-            value = "section"
-
-            terms =
-              if counted_section?(section),
-                do: text_bytes(field, value, model.smap),
-                else: record_text_bytes(all_fields(section), value, model.smap)
-
-            case terms do
-              [] ->
-                []
-
-              terms ->
-                [
-                  "value.#{field_ident(section["name"])}.as_ref().map_or(0, |section| #{sum_text_bytes(terms)})"
-                ]
-            end
-          end)
+          |> Enum.flat_map(&section_text_bytes(&1, model.smap))
 
         record ->
           record_text_bytes(all_fields(record), "value", model.smap)
@@ -1131,6 +1113,23 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
       terms ->
         "            $crate::Command::#{pascal(name)}(value) => #{sum_text_bytes(terms)},\n"
+    end
+  end
+
+  defp section_text_bytes(section, structures) do
+    terms =
+      if counted_section?(section),
+        do: text_bytes(counted_section_field(section), "section", structures),
+        else: record_text_bytes(all_fields(section), "section", structures)
+
+    case terms do
+      [] ->
+        []
+
+      terms ->
+        [
+          "value.#{field_ident(section["name"])}.as_ref().map_or(0, |section| #{sum_text_bytes(terms)})"
+        ]
     end
   end
 
