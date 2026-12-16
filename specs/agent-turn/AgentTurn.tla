@@ -37,7 +37,7 @@ EXTENDS Naturals, Sequences
 
 CONSTANTS MaxRequests, MaxMaintenance, MaxReloads, MaxFailures, MaxCalls, MaxGroups,
           PreserveEarlierBoundary, DropEmptyBoundary, AtomicReconcileDisk,
-          PreserveEffectFailureRequest
+          PreserveEffectFailureRequest, GuardEffectFailureOnStop
 
 VARIABLES live, disk, phase, nextId, requests, maintenance, reloads, failures, badSave
 vars == <<live, disk, phase, nextId, requests, maintenance, reloads, failures, badSave>>
@@ -244,7 +244,7 @@ EffectFailureAbort(c) ==
     IN [base EXCEPT !.tail = nextId, !.entries = @ \cup {nextId}]
 
 Stop == /\ phase \in {"running", "question", "answered", "effectFailed"}
-        /\ CASE phase = "effectFailed" ->
+        /\ CASE (GuardEffectFailureOnStop /\ phase = "effectFailed") ->
                    /\ live' = EffectFailureAbort(live)
                    /\ phase' = "blocked"
                    /\ nextId' = nextId + 1
@@ -291,7 +291,7 @@ Save == /\ phase \in {"finishing", "saveFailed"}
         /\ Commit(live, "idle")
         /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
-\* One transient failure: the prior durable snapshot survives. Effect admission, tool storage, or checkpoint commit failure (`:tool_checkpoint_failed` on StartToolGroup or NextToolGroup) retains the last durable checkpoint without starting new calls, entering effectFailed until Stop, ProviderAbort, or Reload recovery. A reconciliation save failure also blocks until reload.
+\* One transient failure (known write refusal where the prior durable snapshot survives; post-rename commit uncertainty is outside this model). Effect admission, tool storage, or checkpoint commit failure (`:tool_checkpoint_failed` on StartToolGroup or NextToolGroup) retains the last durable checkpoint without starting new calls, entering effectFailed until Stop, ProviderAbort, or Reload recovery. A reconciliation save failure also blocks until reload.
 EffectAdmissionOrStorage ==
     \/ /\ phase = "running"
        /\ \E idx \in 1..Len(live.calls): live.calls[idx].status \in {"pending", "admitted"}
@@ -472,19 +472,21 @@ ReconcileAndRestoreFresh ==
            => FreshAppendedBoundary(live, live', disk')
       ]_vars
 
-\* Stop and ProviderAbort from effectFailed transition to blocked without calling Interrupt or mutating the retained request, continuation counts, boundaries, checkpoint, or disk snapshot.
+\* Every non-stuttering step out of effectFailed must be Reload (restoring live from disk into restoring) or enter blocked without calling Interrupt or mutating the retained request, continuation counts, boundaries, checkpoint, or disk snapshot.
 EffectFailureAbortPreservesContinuation ==
-    [][ (phase = "effectFailed" /\ phase' = "blocked") =>
-            /\ live'.req = live.req
-            /\ live'.n = live.n
-            /\ live'.rev = live.rev
-            /\ live'.bounds = live.bounds
-            /\ live'.cpN = live.cpN
-            /\ live'.calls = live.calls
-            /\ live'.cpTail = live.cpTail
-            /\ live'.groups = live.groups
-            /\ live'.retried = live.retried
-            /\ disk' = disk
+    [][ phase = "effectFailed" =>
+            \/ (Reload /\ phase' = "restoring" /\ live' = disk /\ disk' = disk)
+            \/ /\ phase' = "blocked"
+               /\ live'.req = live.req
+               /\ live'.n = live.n
+               /\ live'.rev = live.rev
+               /\ live'.bounds = live.bounds
+               /\ live'.cpN = live.cpN
+               /\ live'.calls = live.calls
+               /\ live'.cpTail = live.cpTail
+               /\ live'.groups = live.groups
+               /\ live'.retried = live.retried
+               /\ disk' = disk
       ]_vars
 
 =============================================================================
