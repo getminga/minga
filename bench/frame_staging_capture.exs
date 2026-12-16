@@ -22,7 +22,6 @@ defmodule Minga.Bench.FrameStagingCapture do
   alias MingaAgent.Session
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Frontend.Capabilities
-  alias MingaEditor.Shell.Runtime
 
   Code.require_file("fixtures/agent_stream_replay.exs", __DIR__)
   Code.require_file("../scripts/agent_recovery_provider.exs", __DIR__)
@@ -208,9 +207,25 @@ defmodule Minga.Bench.FrameStagingCapture do
       send(editor, {:minga_input, {:gui_action, {:execute_command, "agent_new_session"}}})
     end)
 
-    session = Runtime.active_session(:sys.get_state(editor).shell_runtime)
-    true = is_pid(session)
-    session
+    await_session(editor, System.monotonic_time(:millisecond) + 15_000)
+  end
+
+  # The conversation opens at once; its Session process starts asynchronously.
+  @spec await_session(pid(), integer()) :: pid()
+  defp await_session(editor, deadline) do
+    case MingaEditor.State.Conversations.session(:sys.get_state(editor)) do
+      session when is_pid(session) ->
+        session
+
+      nil ->
+        if System.monotonic_time(:millisecond) > deadline,
+          do: raise("the new agent conversation never started its Session")
+
+        receive do
+        after
+          20 -> await_session(editor, deadline)
+        end
+    end
   end
 
   @spec warm_session(pid()) :: :ok
