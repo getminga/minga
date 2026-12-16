@@ -1172,7 +1172,7 @@ fn task_review_retains_nodes_across_metadata_deltas_and_clears_on_zero_or_keyfra
         parent_id: b"file:a".to_vec(),
         kind: TaskReviewNodeKind::Change,
         line: 2,
-        flags: 0,
+        flags: 1,
         fields: vec![TaskReviewField {
             role: TaskReviewFieldRole::Current,
             state: 0,
@@ -1207,7 +1207,7 @@ fn task_review_retains_nodes_across_metadata_deltas_and_clears_on_zero_or_keyfra
         generation: 1,
         offer: 202,
         selected_line: u32::MAX,
-        closed_groups: vec![TaskReviewFold { line: 0 }],
+        closed_groups: vec![TaskReviewFold { line: 2 }],
         replace_nodes: 0,
         nodes: Vec::new(),
     };
@@ -1221,7 +1221,7 @@ fn task_review_retains_nodes_across_metadata_deltas_and_clears_on_zero_or_keyfra
     let retained = chrome.task_review().unwrap();
     assert_eq!(retained.offer, 202);
     assert_eq!(retained.selected_line, u32::MAX);
-    assert_eq!(retained.closed_groups, vec![TaskReviewFold { line: 0 }]);
+    assert_eq!(retained.closed_groups, vec![TaskReviewFold { line: 2 }]);
     assert_eq!(retained.nodes, vec![node]);
 
     // A metadata delta with a mismatched generation is rejected without changing chrome.
@@ -2625,4 +2625,355 @@ fn overlay_commands_keep_their_identity_until_a_frame_sends_them_again() {
         hidden.picker_selection().map(|s| s.selected_item_id),
         Some(1)
     );
+}
+
+fn review_node(line: u32, id: &[u8], flags: u8) -> TaskReviewNode {
+    TaskReviewNode {
+        id: id.to_vec(),
+        parent_id: Vec::new(),
+        kind: TaskReviewNodeKind::File,
+        line,
+        flags,
+        fields: vec![TaskReviewField {
+            role: TaskReviewFieldRole::File,
+            state: 0,
+            action: 1,
+            first_byte: 0,
+            last_byte: 4,
+            text: b"a.ex".to_vec(),
+        }],
+    }
+}
+
+fn review(
+    generation: u64,
+    replace: bool,
+    selected_line: u32,
+    folds: &[u32],
+    nodes: Vec<TaskReviewNode>,
+) -> Command {
+    Command::GuiTaskReview(GuiTaskReview {
+        window_id: 1,
+        generation,
+        offer: 7,
+        selected_line,
+        closed_groups: folds.iter().map(|&line| TaskReviewFold { line }).collect(),
+        replace_nodes: u8::from(replace),
+        nodes,
+    })
+}
+
+#[test]
+fn task_review_nodes_keep_their_identity_across_metadata_updates_and_malformed_reviews_are_refused()
+{
+    let mut model = Model::new();
+    let nodes = || vec![review_node(0, b"a", 1), review_node(1, b"b", 0)];
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![resident_window(1), review(3, true, 1, &[0], nodes())],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!first.same_task_review_nodes(&Chrome::default()));
+    assert!(!first.same_task_review_command(&Chrome::default()));
+
+    // A metadata update is a new review command on the very same nodes.
+    let moved = stage(
+        &mut model,
+        &first,
+        &delta(2, vec![review(3, false, 0, &[], vec![])]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(moved.same_task_review_nodes(&first));
+    assert!(!moved.same_task_review_command(&first));
+    assert_eq!(moved.task_review().map(|r| r.selected_line), Some(0));
+
+    // A frame that does not send it keeps both; one that replaces the nodes, even with the same ones, holds new nodes.
+    let kept = stage(&mut model, &moved, &delta(3, vec![])).unwrap().chrome;
+    assert!(kept.same_task_review_nodes(&moved) && kept.same_task_review_command(&moved));
+    let replaced = stage(
+        &mut model,
+        &kept,
+        &delta(4, vec![review(3, true, 1, &[], nodes())]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!replaced.same_task_review_nodes(&kept));
+
+    let close = Command::GuiTaskReview(GuiTaskReview {
+        selected_line: u32::MAX,
+        ..GuiTaskReview::default()
+    });
+    let refused = |name: &str, command: Command| {
+        let mut model = Model::new();
+        let base = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), review(3, true, u32::MAX, &[], nodes())],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(
+            stage(&mut model, &base, &delta(2, vec![command])).err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "{name}"
+        );
+    };
+    let mut bad_field = review_node(0, b"a", 1);
+    bad_field.fields[0].action = 5;
+    let mut backwards = review_node(0, b"a", 1);
+    backwards.fields[0].first_byte = 9;
+    refused(
+        "replace_nodes 2",
+        match review(3, true, u32::MAX, &[], nodes()) {
+            Command::GuiTaskReview(mut r) => {
+                r.replace_nodes = 2;
+                Command::GuiTaskReview(r)
+            }
+            _ => unreachable!(),
+        },
+    );
+    refused(
+        "close naming an offer",
+        match close.clone() {
+            Command::GuiTaskReview(mut r) => {
+                r.offer = 1;
+                Command::GuiTaskReview(r)
+            }
+            _ => unreachable!(),
+        },
+    );
+    refused(
+        "close naming a selection",
+        match close.clone() {
+            Command::GuiTaskReview(mut r) => {
+                r.selected_line = 0;
+                Command::GuiTaskReview(r)
+            }
+            _ => unreachable!(),
+        },
+    );
+    refused(
+        "open review on window 0",
+        match review(3, true, u32::MAX, &[], nodes()) {
+            Command::GuiTaskReview(mut r) => {
+                r.window_id = 0;
+                Command::GuiTaskReview(r)
+            }
+            _ => unreachable!(),
+        },
+    );
+    refused("action 5", review(3, true, u32::MAX, &[], vec![bad_field]));
+    refused(
+        "backwards range",
+        review(3, true, u32::MAX, &[], vec![backwards]),
+    );
+    refused(
+        "two nodes on one line",
+        review(
+            3,
+            true,
+            u32::MAX,
+            &[],
+            vec![review_node(0, b"a", 1), review_node(0, b"b", 0)],
+        ),
+    );
+    refused(
+        "two nodes with one id",
+        review(
+            3,
+            true,
+            u32::MAX,
+            &[],
+            vec![review_node(0, b"a", 1), review_node(1, b"a", 0)],
+        ),
+    );
+    // A fold or selection that names no node is held as sent: the BEAM can send one, and the frontend's document decides what it shows.
+    let unnamed = stage(
+        &mut model,
+        &replaced,
+        &delta(5, vec![review(3, false, 9, &[1, 9], vec![])]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(unnamed.same_task_review_nodes(&replaced));
+    assert_eq!(
+        unnamed.task_review().map(|r| r.closed_groups.len()),
+        Some(2)
+    );
+
+    // A close clears the review and its nodes.
+    let closed = stage(&mut model, &unnamed, &delta(6, vec![close]))
+        .unwrap()
+        .chrome;
+    assert!(closed.task_review().is_none() && closed.same_task_review_nodes(&Chrome::default()));
+}
+
+#[test]
+fn agent_surfaces_are_one_command_until_the_next_and_a_queue_the_protocol_does_not_name_is_refused()
+{
+    use minga_wire::generated::enums::AgentQueueAction;
+    use minga_wire::generated::messages::{AgentQueueHint, AgentQueueRow};
+
+    let mut model = Model::new();
+    let drawer = Command::GuiTasksDrawer(GuiTasksDrawer {
+        visible: 1,
+        ..GuiTasksDrawer::default()
+    });
+    let layout = Command::GuiSurfaceLayout(GuiSurfaceLayout {
+        placements: Some(vec![]),
+    });
+    let row = AgentQueueRow {
+        id: 1,
+        revision: 1,
+        kind: 1,
+        ..AgentQueueRow::default()
+    };
+    let queue = |row: AgentQueueRow, action: AgentQueueAction, focused: u8| {
+        Command::GuiAgentQueue(GuiAgentQueue {
+            visible: 1,
+            focused,
+            hints: vec![AgentQueueHint {
+                action,
+                key: b"q".to_vec(),
+                label: b"close".to_vec(),
+            }],
+            pending: vec![row],
+            ..GuiAgentQueue::default()
+        })
+    };
+    let help = Command::GuiAgentHelp(GuiAgentHelp::Visible(vec![HelpGroup {
+        title: b"Chat".to_vec(),
+        bindings: vec![HelpBinding {
+            key: b"q".to_vec(),
+            description: b"close".to_vec(),
+        }],
+    }]));
+    let all = || {
+        vec![
+            drawer.clone(),
+            layout.clone(),
+            queue(row.clone(), AgentQueueAction::Close, 1),
+            help.clone(),
+        ]
+    };
+
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, [vec![resident_window(1)], all()].concat()),
+    )
+    .unwrap()
+    .chrome;
+    let empty = Chrome::default();
+    assert!(!first.same_tasks_drawer_command(&empty) && !first.same_surface_layout_command(&empty));
+    assert!(!first.same_agent_queue_command(&empty) && !first.same_agent_help_command(&empty));
+    let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(kept.same_tasks_drawer_command(&first) && kept.same_surface_layout_command(&first));
+    assert!(kept.same_agent_queue_command(&first) && kept.same_agent_help_command(&first));
+    let resent = stage(&mut model, &kept, &delta(3, all())).unwrap().chrome;
+    assert!(!resent.same_tasks_drawer_command(&kept) && !resent.same_surface_layout_command(&kept));
+    assert!(!resent.same_agent_queue_command(&kept) && !resent.same_agent_help_command(&kept));
+    assert_eq!(resent.agent_queue(), kept.agent_queue());
+
+    for (name, bad) in [
+        ("focused 2", queue(row.clone(), AgentQueueAction::Close, 2)),
+        (
+            "unknown hint action",
+            queue(row.clone(), AgentQueueAction::Unknown, 1),
+        ),
+        (
+            "row id 0",
+            queue(
+                AgentQueueRow {
+                    id: 0,
+                    ..row.clone()
+                },
+                AgentQueueAction::Close,
+                1,
+            ),
+        ),
+        (
+            "row revision 0",
+            queue(
+                AgentQueueRow {
+                    revision: 0,
+                    ..row.clone()
+                },
+                AgentQueueAction::Close,
+                1,
+            ),
+        ),
+        (
+            "row kind 2",
+            queue(
+                AgentQueueRow {
+                    kind: 2,
+                    ..row.clone()
+                },
+                AgentQueueAction::Close,
+                1,
+            ),
+        ),
+        (
+            "send now 2",
+            queue(
+                AgentQueueRow {
+                    send_now: 2,
+                    ..row.clone()
+                },
+                AgentQueueAction::Close,
+                1,
+            ),
+        ),
+        (
+            "visible 2",
+            Command::GuiAgentQueue(GuiAgentQueue {
+                visible: 2,
+                ..GuiAgentQueue::default()
+            }),
+        ),
+    ] {
+        assert_eq!(
+            stage(&mut model, &resent, &delta(4, vec![bad])).err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "{name}"
+        );
+    }
+
+    // A hidden queue is never checked beyond its visibility.
+    let hidden = stage(
+        &mut model,
+        &resent,
+        &delta(
+            4,
+            vec![Command::GuiAgentQueue(GuiAgentQueue {
+                visible: 0,
+                focused: 9,
+                ..GuiAgentQueue::default()
+            })],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(hidden.agent_queue().is_none());
+
+    // A keyframe that sends none leaves none.
+    let cleared = stage(&mut model, &hidden, &keyframe(5, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(
+        cleared.tasks_drawer().is_none()
+            && cleared.surface_layout().is_none()
+            && cleared.agent_help().is_none()
+    );
+    assert!(cleared.same_surface_layout_command(&Chrome::default()));
 }

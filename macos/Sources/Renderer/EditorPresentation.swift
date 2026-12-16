@@ -533,11 +533,11 @@ package struct PresentedWindowSurface: Sendable {
         self.content = content; self.review = review; self.residentSemantics = residentSemantics; self.gutter = gutter; self.paneGeometry = paneGeometry; self.indentGuides = indentGuides; self.authorship = authorship
     }
 
-    /// This surface with the authorship `chrome` holds for its window. A pane with no gutter draws no strands.
-    package func withAuthorship(from chrome: MingaChromeSnapshot?) -> PresentedWindowSurface {
+    /// This surface with what `chrome` holds for its window: the authorship strands, and `review` when the core's open task review is for this window. A pane with no gutter draws no strands.
+    package func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> PresentedWindowSurface {
         let authorship = gutter.gutter == nil ? nil : chrome?.authorship(windowID: windowId)
         return PresentedWindowSurface(
-            content: content, review: review, residentSemantics: residentSemantics, gutter: gutter,
+            content: content, review: review?.windowID == windowId ? review : nil, residentSemantics: residentSemantics, gutter: gutter,
             paneGeometry: paneGeometry, indentGuides: indentGuides, authorship: authorship
         )
     }
@@ -634,11 +634,19 @@ package struct CommittedEditorSnapshot {
         )
     }
 
-    /// This snapshot with the gutter authorship of the core chrome its frame committed.
-    package func withChrome(_ chrome: MingaChromeSnapshot?) -> CommittedEditorSnapshot {
+    /// This snapshot with what the core chrome its frame committed holds for its panes: the gutter authorship, and the open task review (`review`, built from that chrome) on the pane of its window. A review whose window this snapshot does not hold matches no pane.
+    package func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> CommittedEditorSnapshot {
         CommittedEditorSnapshot(
             generation: generation, frameSeq: frameSeq, frameState: frameState, themeColors: themeColors,
-            surfaces: surfaces.map { $0.withAuthorship(from: chrome) }, activeWindowId: activeWindowId, metadata: metadata
+            surfaces: surfaces.map { $0.withChrome(chrome, review: review) }, activeWindowId: activeWindowId, metadata: metadata
+        )
+    }
+
+    /// This snapshot published again by a later frame that changed none of its panes (only the core chrome they join, such as the task review), with that frame's identity and the current frame state.
+    func republished(generation: UInt32, frameSeq: UInt32, frameState: FrameState) -> CommittedEditorSnapshot {
+        CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: frameState, themeColors: themeColors,
+            surfaces: surfaces, activeWindowId: activeWindowId, metadata: metadata
         )
     }
 
@@ -666,10 +674,6 @@ package struct CommittedEditorSnapshot {
     }
 
     var focusedFileIdentity: GUIFileIdentity? { focusedFileSurface?.content.fileIdentity }
-
-    var windowReviews: [UInt16: Wire.TaskReviewDocument] {
-        Dictionary(uniqueKeysWithValues: surfaces.compactMap { surface in surface.review.map { (surface.windowId, $0) } })
-    }
 
     package var windowContents: [UInt16: GUIWindowContent] {
         Dictionary(uniqueKeysWithValues: surfaces.map { ($0.windowId, $0.content) })
@@ -707,7 +711,6 @@ package struct CommittedEditorSnapshot {
         frameState: FrameState,
         themeColors: ThemeColors?,
         windowContents: [UInt16: GUIWindowContent],
-        windowReviews: [UInt16: Wire.TaskReviewDocument] = [:],
         windowResidentSemantics: [UInt16: ResidentSemanticStore] = [:],
         windowGutters: [UInt16: Wire.WindowGutter],
         windowIndentGuides: [UInt16: IndentGuideData],
@@ -751,7 +754,6 @@ package struct CommittedEditorSnapshot {
 
             surfaces.append(PresentedWindowSurface(
                 content: content,
-                review: windowReviews[content.windowId],
                 residentSemantics: windowResidentSemantics[content.windowId],
                 gutter: gutterPresentation,
                 paneGeometry: paneGeometry,

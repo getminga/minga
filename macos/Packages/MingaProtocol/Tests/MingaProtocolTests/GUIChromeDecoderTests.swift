@@ -3115,8 +3115,9 @@ struct AgentTranscriptDecoderTests {
 
 }
 
-@Suite("Independent Agent Help Decoder")
+@Suite("Independent Agent Help framing")
 struct GUIAgentHelpDecoderTests {
+    // The shared Rust core decodes Help and refuses a version or visibility it does not name; Swift only steps over its len32 frame.
     private func frame(_ payload: Data) -> Data {
         var data = Data([OP_GUI_AGENT_HELP])
         appendU32(&data, UInt32(payload.count))
@@ -3135,82 +3136,30 @@ struct GUIAgentHelpDecoderTests {
         return payload
     }
 
-    @Test("Version 1 Help decodes Unicode groups independently of Chat")
-    func visibleUnicode() throws {
-        let data = frame(visiblePayload())
-        let (command, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentHelp(let visible, let groups) = command else {
-            Issue.record("Expected independent Help"); return
+    @Test("Visible, empty, hidden and large Help each consume exactly their len32 frame")
+    func stepsOverItsFrame() throws {
+        var large = Data([1, 1, 1])
+        appendString16(&large, "Large help")
+        large.append(2)
+        for key in ["a", "b"] {
+            appendString8(&large, key)
+            appendString16(&large, String(repeating: key, count: 40_000))
         }
-        #expect(size == data.count)
-        #expect(visible)
-        #expect(groups.count == 2)
-        #expect(groups[0].title == "Révision 👩‍💻")
-        #expect(groups[0].bindings[0].key == "⌘?")
-        #expect(groups[0].bindings[0].description == "Afficher l’aide")
-        #expect(groups[1].bindings.isEmpty)
-    }
-
-    @Test("Hidden and visible empty Help consume exactly their len32 frame")
-    func emptyAndHidden() throws {
-        for payload in [Data([1, 0]), Data([1, 1, 0])] {
+        for payload in [visiblePayload(), Data([1, 0]), Data([1, 1, 0]), large] {
             let first = frame(payload)
             var packet = first
             packet.append(contentsOf: [OP_GUI_AGENT_CHAT, 0])
             let (command, size) = try decodeCommand(data: packet, offset: 0)
-            guard case .guiAgentHelp(let visible, let groups) = command else {
-                Issue.record("Expected independent Help"); return
-            }
-            #expect(size == first.count)
-            #expect(visible == (payload[1] == 1))
-            #expect(groups.isEmpty)
+            #expect(command == nil && size == first.count)
             let (next, consumed) = try decodeCommand(data: packet, offset: size)
             guard case .guiAgentChat(let chatVisible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = next else {
                 Issue.record("Expected following Chat command"); return
             }
-            #expect(!chatVisible)
-            #expect(consumed == 2)
+            #expect(!chatVisible && consumed == 2)
         }
     }
 
-    @Test("Help uses len32 rather than truncating at 65,535 bytes")
-    func largeHelp() throws {
-        var payload = Data([1, 1, 1])
-        appendString16(&payload, "Large help")
-        payload.append(2)
-        for key in ["a", "b"] {
-            appendString8(&payload, key)
-            appendString16(&payload, String(repeating: key, count: 40_000))
-        }
-        let data = frame(payload)
-        let (command, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiAgentHelp(_, let groups) = command else {
-            Issue.record("Expected independent Help"); return
-        }
-        #expect(size == data.count)
-        #expect(size > 65_535)
-        #expect(groups[0].bindings[1].description.utf8.count == 40_000)
-    }
-
-    @Test("Help rejects unsupported version, invalid visibility, trailing and count-invalid data")
-    func malformedPayloads() {
-        let payloads: [Data] = [
-            Data(), Data([1]), Data([2, 0]), Data([1, 2]),
-            Data([1, 0, 0]), Data([1, 1]), Data([1, 1, 1]),
-            Data([1, 1, 1, 0, 0]), // title without binding count
-            Data([1, 1, 1, 0, 0, 1]), // binding without key
-            Data([1, 1, 1, 0, 0, 1, 2, 65]), // truncated key
-            Data([1, 1, 1, 0, 0, 1, 0, 0, 2, 65]), // truncated description
-            Data([1, 1, 0, 255]) // extra bytes
-        ]
-        for payload in payloads {
-            #expect(throws: (any Error).self) {
-                _ = try decodeCommand(data: frame(payload), offset: 0)
-            }
-        }
-    }
-
-    @Test("Every truncated Help frame fails instead of publishing partial groups")
+    @Test("Every truncated Help frame fails instead of stepping past the packet")
     func truncatedFrame() {
         let data = frame(visiblePayload())
         for cutoff in 0..<data.count {

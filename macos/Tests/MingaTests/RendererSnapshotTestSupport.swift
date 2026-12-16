@@ -33,7 +33,7 @@ func rendererSnapshot(
         metadata: metadata
     ) {
     case .success(let snapshot):
-        return chrome.map { snapshot.withChrome($0) } ?? snapshot
+        return chrome.map { snapshot.withChrome($0, review: nil) } ?? snapshot
     case .failure(let rejection):
         let message = "Invalid renderer snapshot fixture: \(String(describing: rejection.logDescription))"
         Issue.record(Comment(rawValue: message))

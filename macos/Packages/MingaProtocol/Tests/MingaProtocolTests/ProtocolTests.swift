@@ -569,31 +569,25 @@ struct ProtocolDecoderTests {
         #expect(size == 2)
     }
 
-    @Test("Surface layout frames place, resize and clear the conversation")
-    func decodeConversationPlacement() throws {
+    @Test("Swift steps over a surface layout by its sections; the core holds the placements")
+    func surfaceLayoutStepsOver() throws {
         let trailing: [UInt8] = [OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 0]
-        func decode(_ layout: [UInt8]) throws -> GUICellRect? {
+        for layout: [UInt8] in [
+            [OP_GUI_SURFACE_LAYOUT, 1, 1, 0, 15, 0, 1, 0, 4, 0, 2, 0, 45, 0, 30, 0, 20, 0, 1, 0],
+            [OP_GUI_SURFACE_LAYOUT, 1, 1, 0, 2, 0, 0],
+        ] {
             let data = Data(layout + trailing)
             let (command, size) = try decodeCommand(data: data, offset: 0)
-            guard case .guiConversationRect(let rect) = command else {
-                Issue.record("Expected a committed conversation placement")
-                return nil
-            }
-            #expect(size == layout.count)
+            #expect(command == nil && size == layout.count)
             let (next, _) = try decodeCommand(data: data, offset: size)
             guard case .commitFrame(let seq, _) = next else {
-                Issue.record("Expected trailing commit")
-                return nil
+                Issue.record("Expected trailing commit"); continue
             }
             #expect(seq == 7)
-            return rect
+            for end in 1..<layout.count {
+                #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: Data(layout.prefix(end)), offset: 0) }
+            }
         }
-        for width: UInt8 in [30, 49] {
-            let rect = try decode([OP_GUI_SURFACE_LAYOUT, 1, 1, 0, 15, 0, 1,
-                                   0, 4, 0, 2, 0, 45, 0, width, 0, 20, 0, 1, 0])
-            #expect(rect == GUICellRect(row: 2, col: 45, width: UInt16(width), height: 20))
-        }
-        #expect(try decode([OP_GUI_SURFACE_LAYOUT, 1, 1, 0, 2, 0, 0]) == nil)
     }
 
     // Per-frontend framing contract (generalized from PR #2347).

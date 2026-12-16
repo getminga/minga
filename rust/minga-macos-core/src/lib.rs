@@ -1609,6 +1609,370 @@ mod ffi_tests {
             minga_chrome_snapshot_free(empty);
         }
     }
+
+    #[test]
+    fn ffi_agent_surface_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::write_string8;
+
+        fn len32(out: &mut Vec<u8>, opcode: u8, body: &[u8]) {
+            out.push(opcode);
+            write_u32(out, body.len() as u32);
+            out.extend_from_slice(body);
+        }
+        fn review(window: u16, offer: u64, replace: bool) -> Vec<u8> {
+            let mut body = Vec::new();
+            write_u16(&mut body, window);
+            write_u64(&mut body, 3);
+            write_u64(&mut body, offer);
+            write_u32(&mut body, u32::MAX);
+            write_u32(&mut body, 1);
+            write_u32(&mut body, 0);
+            body.push(u8::from(replace));
+            write_u32(&mut body, u32::from(replace));
+            if replace {
+                write_string16(&mut body, b"file:a").unwrap();
+                write_string16(&mut body, b"").unwrap();
+                body.extend_from_slice(&[5]);
+                write_u32(&mut body, 0);
+                body.push(1);
+                write_u16(&mut body, 1);
+                body.extend_from_slice(&[4, 0, 2]);
+                write_u32(&mut body, 0);
+                write_u32(&mut body, 6);
+                write_u32(&mut body, 6);
+                body.extend_from_slice(b"lib/a\xCE");
+            }
+            let mut out = Vec::new();
+            len32(&mut out, opcodes::GUI_TASK_REVIEW, &body);
+            out
+        }
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        // gui_agent_help: version 1, one group with one binding.
+        let mut help = vec![1, 1, 1];
+        write_string16(&mut help, b"Review").unwrap();
+        help.push(1);
+        write_string8(&mut help, b"Tab").unwrap();
+        write_string16(&mut help, b"Back").unwrap();
+        len32(&mut frame, opcodes::GUI_AGENT_HELP, &help);
+        // gui_surface_layout: the conversation (surface 4) at 2,45 sized 30x20.
+        frame.extend_from_slice(&[opcodes::GUI_SURFACE_LAYOUT, 1, 1]);
+        write_u16(&mut frame, 15);
+        write_u16(&mut frame, 1);
+        for value in [4, 2, 45, 30, 20, 1] {
+            write_u16(&mut frame, value);
+        }
+        frame.push(2);
+        // gui_agent_queue: one pending row with one attachment.
+        let mut queue = vec![1, 1];
+        write_u32(&mut queue, 7);
+        for text in [&b"record"[..], b"*minga-queue*", b"1 queued", b""] {
+            write_string16(&mut queue, text).unwrap();
+        }
+        write_u64(&mut queue, 9);
+        queue.push(1);
+        queue.push(7);
+        write_string8(&mut queue, b"s").unwrap();
+        write_string16(&mut queue, b"send now").unwrap();
+        queue.push(1);
+        write_u64(&mut queue, 9);
+        write_u64(&mut queue, 2);
+        queue.push(1);
+        write_string8(&mut queue, b"1").unwrap();
+        write_string16(&mut queue, b"preview").unwrap();
+        write_u16(&mut queue, 1);
+        write_u16(&mut queue, 3);
+        queue.extend_from_slice(&[1, 1]);
+        write_string16(&mut queue, b"a.ex").unwrap();
+        queue.push(0);
+        write_string8(&mut queue, b"").unwrap();
+        write_string16(&mut queue, b"").unwrap();
+        write_string16(&mut queue, b"").unwrap();
+        queue.extend_from_slice(&[0, 0]);
+        len32(&mut frame, opcodes::GUI_AGENT_QUEUE, &queue);
+        // gui_tasks_drawer: one row with a detail line and an action, the list view, no empty state.
+        let mut drawer = vec![1, 1];
+        write_string8(&mut drawer, b"*minga-tasks*").unwrap();
+        write_string16(&mut drawer, b"Agents").unwrap();
+        write_string16(&mut drawer, b"").unwrap();
+        drawer.push(1);
+        drawer.push(2);
+        write_u16(&mut drawer, 1);
+        drawer.push(0);
+        write_u16(&mut drawer, 1);
+        write_string8(&mut drawer, b"t-1").unwrap();
+        drawer.extend_from_slice(&[0, 2, 2]);
+        write_string16(&mut drawer, b"Task").unwrap();
+        write_string16(&mut drawer, b"needs you").unwrap();
+        write_string8(&mut drawer, b"2m").unwrap();
+        drawer.push(1);
+        write_string16(&mut drawer, b"Create a.ex?").unwrap();
+        write_u32(&mut drawer, 0);
+        drawer.push(1);
+        write_string8(&mut drawer, b"y").unwrap();
+        write_string16(&mut drawer, b"Allow").unwrap();
+        write_u64(&mut drawer, 77);
+        drawer.push(0);
+        write_string16(&mut drawer, b"").unwrap();
+        write_u16(&mut drawer, 0);
+        write_u16(&mut drawer, 0);
+        write_string16(&mut drawer, b"").unwrap();
+        drawer.push(0);
+        write_string8(&mut drawer, b"").unwrap();
+        write_string16(&mut drawer, b"").unwrap();
+        write_string16(&mut drawer, b"").unwrap();
+        drawer.extend_from_slice(&[0, 0]);
+        write_u64(&mut drawer, 77);
+        len32(&mut frame, opcodes::GUI_TASKS_DRAWER, &drawer);
+        frame.extend(review(5, 1, true));
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that sends only review metadata.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        delta.extend(review(5, 2, false));
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            let mut count = 0usize;
+            assert!(!minga_chrome_snapshot_agent_help(empty, &mut count));
+            assert!(!minga_chrome_snapshot_surface_layout(empty, &mut count));
+            assert!(!minga_chrome_snapshot_task_review(
+                empty,
+                &mut MingaTaskReview::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            let packet = packet4(&frame);
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_committed, 1);
+            let snapshot = minga_core_chrome_snapshot(handle);
+            let packet = packet4(&delta);
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+            let moved = minga_core_chrome_snapshot(handle);
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            assert!(minga_chrome_snapshot_agent_help(snapshot, &mut count));
+            assert_eq!(count, 1);
+            let mut group = MingaAgentHelpGroup::default();
+            assert!(minga_chrome_snapshot_agent_help_group(
+                snapshot, 0, &mut group
+            ));
+            assert_eq!(
+                (text(group.title), group.binding_count),
+                (b"Review".to_vec(), 1)
+            );
+            let mut binding = MingaAgentHelpBinding::default();
+            assert!(minga_chrome_snapshot_agent_help_binding(
+                snapshot,
+                0,
+                0,
+                &mut binding
+            ));
+            assert_eq!(
+                (text(binding.key), text(binding.description)),
+                (b"Tab".to_vec(), b"Back".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_agent_help_binding(
+                snapshot,
+                0,
+                1,
+                &mut binding
+            ));
+
+            assert!(minga_chrome_snapshot_surface_layout(snapshot, &mut count));
+            assert_eq!(count, 1);
+            let mut placement = MingaSurfacePlacement::default();
+            assert!(minga_chrome_snapshot_surface_layout_placement(
+                snapshot,
+                0,
+                &mut placement
+            ));
+            assert_eq!(
+                (
+                    placement.surface_id,
+                    placement.row,
+                    placement.col,
+                    placement.width,
+                    placement.height,
+                    placement.z,
+                    placement.hit_kind
+                ),
+                (4, 2, 45, 30, 20, 1, 2)
+            );
+
+            let mut queue = MingaAgentQueue::default();
+            assert!(minga_chrome_snapshot_agent_queue(snapshot, &mut queue));
+            assert_eq!(
+                (
+                    queue.focused,
+                    queue.workspace_id,
+                    queue.selected_id,
+                    queue.hint_count,
+                    queue.pending_count,
+                    queue.removed_count
+                ),
+                (1, 7, 9, 1, 1, 0)
+            );
+            let mut hint = MingaAgentQueueHint::default();
+            assert!(minga_chrome_snapshot_agent_queue_hint(
+                snapshot, 0, &mut hint
+            ));
+            assert_eq!((hint.action, text(hint.key)), (7, b"s".to_vec()));
+            let mut row = MingaAgentQueueRow::default();
+            assert!(minga_chrome_snapshot_agent_queue_row(
+                snapshot, false, 0, &mut row
+            ));
+            assert_eq!(
+                (
+                    row.id,
+                    row.revision,
+                    row.kind,
+                    row.more_lines,
+                    row.send_now,
+                    row.attachment_label_count
+                ),
+                (9, 2, 1, 3, 1, 1)
+            );
+            assert!(!minga_chrome_snapshot_agent_queue_row(
+                snapshot, true, 0, &mut row
+            ));
+            let mut label = MingaBytes::default();
+            assert!(minga_chrome_snapshot_agent_queue_row_attachment(
+                snapshot, false, 0, 0, &mut label
+            ));
+            assert_eq!(text(label), b"a.ex".to_vec());
+            let mut empty_list = MingaEmptyList::default();
+            assert!(minga_chrome_snapshot_agent_queue_empty(
+                snapshot,
+                &mut empty_list
+            ));
+            assert_eq!(empty_list.title.len, 0);
+
+            let mut drawer = MingaTasksDrawer::default();
+            assert!(minga_chrome_snapshot_tasks_drawer(snapshot, &mut drawer));
+            assert_eq!(
+                (
+                    drawer.count_count,
+                    drawer.hint_count,
+                    drawer.row_count,
+                    drawer.has_empty,
+                    drawer.key_offer
+                ),
+                (1, 0, 1, false, 77)
+            );
+            let mut tally = MingaTasksDrawerCount::default();
+            assert!(minga_chrome_snapshot_tasks_drawer_count(
+                snapshot, 0, &mut tally
+            ));
+            assert_eq!((tally.state, tally.count), (2, 1));
+            let mut drawer_row = MingaTasksDrawerRow::default();
+            assert!(minga_chrome_snapshot_tasks_drawer_row(
+                snapshot,
+                0,
+                &mut drawer_row
+            ));
+            assert_eq!(
+                (
+                    text(drawer_row.id),
+                    drawer_row.flags,
+                    drawer_row.state,
+                    drawer_row.approval_offer
+                ),
+                (b"t-1".to_vec(), 2, 2, 77)
+            );
+            let mut line = MingaTasksDrawerLine::default();
+            assert!(minga_chrome_snapshot_tasks_drawer_row_detail(
+                snapshot, 0, 0, &mut line
+            ));
+            assert_eq!(text(line.text), b"Create a.ex?".to_vec());
+            let mut action = MingaTasksDrawerHint::default();
+            assert!(minga_chrome_snapshot_tasks_drawer_row_action(
+                snapshot,
+                0,
+                0,
+                &mut action
+            ));
+            assert_eq!(text(action.label), b"Allow".to_vec());
+            assert!(!minga_chrome_snapshot_tasks_drawer_empty(
+                snapshot,
+                &mut empty_list
+            ));
+
+            // The review's bytes, including a field that is not UTF-8, come through as sent; the metadata update keeps the nodes.
+            let mut review_meta = MingaTaskReview::default();
+            assert!(minga_chrome_snapshot_task_review(moved, &mut review_meta));
+            assert_eq!(
+                (
+                    review_meta.window_id,
+                    review_meta.offer,
+                    review_meta.closed_group_count,
+                    review_meta.node_count
+                ),
+                (5, 2, 1, 1)
+            );
+            let mut node = MingaTaskReviewNode::default();
+            assert!(minga_chrome_snapshot_task_review_node(moved, 0, &mut node));
+            assert_eq!(
+                (text(node.id), node.kind, node.flags, node.field_count),
+                (b"file:a".to_vec(), 5, 1, 1)
+            );
+            let mut field = MingaTaskReviewField::default();
+            assert!(minga_chrome_snapshot_task_review_field(
+                moved, 0, 0, &mut field
+            ));
+            assert_eq!(
+                (field.role, field.action, text(field.text)),
+                (4, 2, b"lib/a\xCE".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_same_task_review(moved, snapshot));
+            assert!(minga_chrome_snapshot_same_task_review_nodes(
+                moved, snapshot
+            ));
+            assert!(!minga_chrome_snapshot_same_task_review_nodes(
+                snapshot, empty
+            ));
+            assert!(minga_chrome_snapshot_same_task_review_nodes(
+                empty,
+                ptr::null()
+            ));
+
+            for same in [
+                minga_chrome_snapshot_same_tasks_drawer,
+                minga_chrome_snapshot_same_agent_queue,
+                minga_chrome_snapshot_same_agent_help,
+                minga_chrome_snapshot_same_surface_layout,
+            ] {
+                assert!(
+                    same(moved, snapshot) && !same(snapshot, empty) && !same(snapshot, ptr::null())
+                );
+            }
+
+            minga_chrome_snapshot_free(moved);
+            minga_chrome_snapshot_free(snapshot);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
 }
 
 #[cfg(test)]

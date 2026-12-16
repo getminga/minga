@@ -25,18 +25,23 @@ struct TaskReviewPaneTests {
         var framed = Data([OP_GUI_TASK_REVIEW])
         withUnsafeBytes(of: UInt32(payload.count).bigEndian) { framed.append(contentsOf: $0) }
         framed.append(payload)
-        let decoded = try decodeFrame(from: framed)
-        guard case .guiTaskReview(let review) = decoded.commands.first?.command else {
-            Issue.record("Expected Review projection")
-            return
+        // The shared Rust core decodes the review; the pane on window 7 shows the document built from its snapshot.
+        func committedReview(_ bytes: Data) throws -> Wire.TaskReviewDocument? {
+            let gui = GUIState()
+            let harness = CoreFrameHarness()
+            let dispatcher = harness.makeDispatcher(guiState: gui)
+            harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: try windowContent(anchor: 0))]), to: dispatcher, coreOnly: bytes)
+            return gui.taskReviewPaneState.panes.first?.document
         }
+        let review = try #require(try committedReview(framed))
         #expect(review.windowID == 7)
         #expect(review.generation == 0x0102030405060708)
         #expect(review.offer == 99)
         #expect(review.selectedLine == nil)
-        #expect(review.nodes.first?.line == 0xFFFFFFF1)
-        #expect(review.nodes.first?.fields == [.init(role: .keepKey, state: 0, action: 4, firstByte: 3, lastByte: 5, text: "é")])
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed.dropLast()) }
+        #expect(review.pinned.first?.line == 0xFFFFFFF1)
+        #expect(review.pinned.first?.fields == [.init(role: .keepKey, state: 0, action: 4, firstByte: 3, lastByte: 5, text: "é")])
+        // The core refuses a truncated review, so its frame never publishes.
+        #expect(try committedReview(framed.dropLast()) == nil)
     }
 
     @Test("Metadata retains resident nodes and folds read committed visual ranks, not the list index")
@@ -98,27 +103,50 @@ struct TaskReviewPaneTests {
     @Test("Uncommitted and rejected Review replacements do not leak into the mounted pane")
     func atomicCommit() throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
-        let slots = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let content = try windowContent(anchor: 0)
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiTaskReview(update()))
-        #expect(gui.taskReviewPaneState.panes.isEmpty)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content)]), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update())
+        )
         let committed = try #require(gui.taskReviewPaneState.panes.first)
         #expect(committed.document.offer == 101)
         #expect(committed.content.renderIdentity == dispatcher.committedEditorSnapshot?.content(for: 7)?.renderIdentity)
         #expect(dispatcher.committedEditorSnapshot?.surface(for: 7)?.review?.offer == 101)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiTaskReview(update(offer: 202, replace: false)))
-        #expect(gui.taskReviewPaneState.panes.first?.document.offer == 101)
+        // A frame that sends only review metadata publishes it on the committed window in that same frame, keeping the node index.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 202, replace: false))
+        )
+        let moved = try #require(gui.taskReviewPaneState.panes.first)
+        #expect(moved.document.offer == 202)
+        #expect(moved.document.nodes == committed.document.nodes)
+        #expect(moved.content.renderIdentity == committed.content.renderIdentity)
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 2)
+        #expect(dispatcher.committedEditorSnapshot?.surface(for: 7)?.review?.offer == 202)
+
         // An incomplete theme makes Swift refuse the frame, so it never publishes.
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
-        #expect(gui.taskReviewPaneState.panes.first?.document.offer == 101)
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 3, base: 2, [.guiTheme(slots: [])]), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 303, replace: false))
+        )
+        #expect(gui.taskReviewPaneState.panes.first?.document.offer == 202)
+
+        // A close removes the pane; a review whose window the frame does not hold is committed but shows on no pane.
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 4, [.guiWindowContent(data: content)]), to: dispatcher,
+            coreOnly: CoreFrameHarness.closedTaskReview
+        )
+        #expect(gui.taskReviewPaneState.panes.isEmpty)
+        let elsewhere = Wire.TaskReview(windowID: 9, generation: 1, offer: 1, selectedLine: nil, closedGroups: [], replaceNodes: true, nodes: [])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 5, [.guiWindowContent(data: content)]), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(elsewhere)
+        )
+        #expect(dispatcher.committedEditorSnapshot?.frameSeq == 5)
+        #expect(gui.taskReviewPaneState.panes.isEmpty)
     }
 
     @Test("A fresh review selection cannot acquire an old draw witness, including the keep-all toolbar")
@@ -262,7 +290,8 @@ struct TaskReviewPaneTests {
     func emptyActionsDraw(width: CGFloat) async throws {
         let gui = GUIState()
         let state = gui.taskReviewPaneState
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let recorder = AnatomyPartRecorder()
         AnatomyPartRecorder.shared = recorder
         defer { AnatomyPartRecorder.shared = nil }
@@ -318,13 +347,10 @@ struct TaskReviewPaneTests {
                 diagnostics: keyframe ? .replace([]) : .retain,
                 annotations: keyframe ? .replace([]) : .retain)
         }
-        let slots = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 3, revision: 1)))
-        dispatcher.dispatch(.guiTaskReview(review))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiWindowContent(data: content), .guiResidentSemantics(data: semantics(row: 3, revision: 1))]),
+            to: dispatcher, coreOnly: CoreFrameHarness.taskReview(review)
+        )
         let pane = try #require(state.panes.first)
         #expect(!pane.content.cursorVisible)
         var sent: [TaskReviewPaneView.Action] = []
@@ -376,16 +402,12 @@ struct TaskReviewPaneTests {
 
         // A cursor-only A9 commit changes neither the document nor its row
         // store. The mounted pane must still move its selection to New task.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 4, revision: 2)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiResidentSemantics(data: semantics(row: 4, revision: 2))]), to: dispatcher)
         try await awaitSelection(" New background agent")
         #expect(state.panes.first?.content.renderIdentity == pane.content.renderIdentity)
 
         // Hiding the committed cursor cannot restore the primary action's tint.
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiResidentSemantics(data: semantics(row: 4, revision: 3, eligible: false)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2, [.guiResidentSemantics(data: semantics(row: 4, revision: 3, eligible: false))]), to: dispatcher)
         try await awaitSelection(nil)
     }
 

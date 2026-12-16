@@ -132,11 +132,12 @@ struct AgentPromptPresentationTests {
             promptVisibleRows: UInt8(content.paneGeometry?.viewport.rows ?? 1), promptCompletion: nil,
             pendingToolName: nil, pendingToolSummary: ""
         ))
-        if let conversationRect { commands.append(.guiConversationRect(conversationRect)) }
         commands.append(.commitFrame(frameSeq: frame, seq: 0))
         if let harness {
-            harness.send(commands, to: dispatcher)
+            // The shared Rust core owns the surface layout, so the conversation's placement goes to it as bytes.
+            harness.send(commands, to: dispatcher, coreOnly: conversationRect.map { CoreFrameHarness.surfaceLayout(conversation: $0) } ?? Data())
         } else {
+            precondition(conversationRect == nil, "a conversation placement needs the core harness")
             for command in commands { dispatcher.dispatch(command) }
         }
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
@@ -661,7 +662,8 @@ struct AgentPromptPresentationTests {
         _ = NSApplication.shared
         let gui = GUIState()
         weak var editorReference: EditorNSView?
-        let dispatcher = CommandDispatcher(
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(
             cols: 102, rows: 27, guiState: gui,
             applicationEffectSink: { effect in
                 if case .agentChatVisibilityChanged(let visible) = effect {
@@ -677,7 +679,7 @@ struct AgentPromptPresentationTests {
         editorReference = editor
         editor.editorInput = gui.editorInput
         editor.statusBarState = gui.statusBarState
-        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 72, height: 27))
+        _ = try commit(content(["canonical ", "continuation"], cursorRow: 1), dispatcher: dispatcher, conversationRect: .init(row: 0, col: 30, width: 72, height: 27), through: harness)
         gui.agentChatState.promptMode = .insert
 
         let apertureValues = AsyncStream.makeStream(of: CGRect.self, bufferingPolicy: .bufferingNewest(32))
@@ -758,10 +760,11 @@ struct AgentPromptPresentationTests {
         window.setContentSize(CGSize(width: 640, height: 480))
         // The real BEAM learns the resized grid from the native editor before committing the new pane.
         hostingView.layoutSubtreeIfNeeded()
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         let resizedGrid = dispatcher.frameState
-        dispatcher.dispatch(.guiConversationRect(.init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.surfaceLayout(conversation: .init(row: 0, col: 25, width: resizedGrid.cols - 25, height: resizedGrid.rows))
+        )
         hostingView.layoutSubtreeIfNeeded()
         let expectedWidth = editor.bounds.width - 25 * editor.cellWidth - 2 * (ConversationMetrics.outerInset + ConversationMetrics.composerTextPaddingH)
         var resizedPreference: CGRect?
@@ -795,11 +798,12 @@ struct AgentPromptPresentationTests {
         try #require(editor.hasMarkedText())
         let retainedMarkedRange = editor.markedRange()
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiAgentHelp(visible: true, groups: [
-            .init(title: "Long Help", bindings: (0..<100).map { ("Key \($0)", "Binding \($0)") })
-        ]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher,
+            coreOnly: CoreFrameHarness.agentHelp(visible: true, groups: [
+                .init(title: "Long Help", bindings: (0..<100).map { ("Key \($0)", "Binding \($0)") })
+            ])
+        )
         try #require(await helpChanges.next() == true)
         hostingView.layoutSubtreeIfNeeded()
         let attachment = gui.agentHelpState.scrollAttachment
@@ -889,9 +893,7 @@ struct AgentPromptPresentationTests {
         #expect(attachment.scrollView(in: window) === scroll)
         #expect(attachment.scrollView(in: nil) == nil)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
-        dispatcher.dispatch(.guiAgentHelp(visible: false, groups: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false))
         try #require(await helpChanges.next() == false)
         hostingView.layoutSubtreeIfNeeded()
         #expect(editor.window === window)
@@ -909,9 +911,7 @@ struct AgentPromptPresentationTests {
         let removalProbe = PromptApertureRemovalProbeNSView(removed: removal.continuation)
         aperture.addSubview(removalProbe)
         try #require(removalProbe.window === window)
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: 1))
-        dispatcher.dispatch(.guiConversationRect(nil))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher, coreOnly: CoreFrameHarness.surfaceLayout(conversation: nil))
         hostingView.layoutSubtreeIfNeeded()
         let removed = await removals.next()
         try #require(removed != nil, "The actual native aperture must leave its mounted window")

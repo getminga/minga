@@ -168,8 +168,8 @@ struct CommandDispatcherRoutingTests {
         let focus = Wire.FocusOwner(responder: 0, surface: 7, windowID: 1, generation: 9)
         let groups = [Wire.HelpGroup(title: "Review", bindings: [(key: "Tab", description: "Back to chat")])]
         harness.send(
-            CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentHelp(visible: true, groups: groups)]),
-            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(focus)
+            CoreFrameHarness.keyframe(frameSeq: 1),
+            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(focus) + CoreFrameHarness.agentHelp(visible: true, groups: groups)
         )
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.first?.title == "Review")
@@ -183,13 +183,13 @@ struct CommandDispatcherRoutingTests {
 
         // An incomplete theme refuses the frame, so it never publishes.
         harness.send(
-            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiAgentHelp(visible: false, groups: []), .guiTheme(slots: [])]),
-            to: dispatcher
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]),
+            to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false)
         )
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.count == 1)
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, [.guiAgentHelp(visible: false, groups: [])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: CoreFrameHarness.agentHelp(visible: false))
         #expect(!gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.isEmpty)
         #expect(gui.agentChatState.prompt == "retained draft 👩‍💻")
@@ -201,10 +201,13 @@ struct CommandDispatcherRoutingTests {
 
     @Test("Chat hiding cannot dismiss independent Help and connection reset clears it")
     @MainActor func helpLifetimeIndependentOfChat() {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiAgentHelp(visible: true, groups: [
-            .init(title: "Help", bindings: [])
-        ]))
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.agentHelp(visible: true, groups: [.init(title: "Help", bindings: [])])
+        )
         dispatcher.applyForTesting(.guiAgentChat(
             visible: false, status: .idle, model: "", thinkingLevel: "", prompt: "",
             promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
