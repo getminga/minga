@@ -13,7 +13,9 @@ defmodule MingaEditor.FileChangeTest do
   alias Minga.Test.HeadlessPort
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Input.CUA.SpaceLeader
   alias MingaEditor.Input.Router
+  alias MingaEditor.Input.TextCommit
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.ModalWorkflow
@@ -686,6 +688,147 @@ defmodule MingaEditor.FileChangeTest do
     assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
     assert rendered_footer_message(routed) =~ "deferred-b-during-answer.txt"
     assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+
+    # A multi-character native text commit stops once ?r promotes B, so ?f never force-saves B.
+    committed = TextCommit.handle(state, :ordered, "rf")
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = committed.shell_runtime.state.modal
+    assert rendered_footer_message(committed) =~ "deferred-b-during-answer.txt"
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert File.read!(path_b) == "disk beta"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+  end
+
+  @tag :tmp_dir
+  test "a multi-character native text commit stops at conflict retirement and never force-saves deferred conflict B",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "commit-dead-a.txt")
+    path_b = Path.join(tmp_dir, "commit-deferred-b.txt")
+    path_doc = Path.join(tmp_dir, "commit-active-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :commit_deferred_b)
+    doomed_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :commit_dead_a)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    state = editor_state(ctx)
+
+    buffers =
+      state.workspace.buffers
+      |> Buffers.add_background(buf_b)
+      |> Buffers.add_background(doomed_a)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(doomed_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    :ok = GenServer.stop(doomed_a)
+
+    for text <- ["rf", "xf", "rk"] do
+      after_commit = TextCommit.handle(state, :ordered, text)
+      assert {:conflict, %Conflict{buffer: ^buf_b}} = after_commit.shell_runtime.state.modal
+      assert rendered_footer_message(after_commit) =~ "commit-deferred-b.txt"
+      assert Minga.Buffer.content(buf_b) == "dirty beta"
+      assert File.read!(path_b) == "disk beta"
+      assert Minga.Buffer.content(buf_doc) == "doc"
+    end
+  end
+
+  @tag :tmp_dir
+  test "a multi-character native text commit stops when an open conflict resolves to :none",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "resolve-a.txt")
+    path_doc = Path.join(tmp_dir, "resolve-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :resolve_a)
+
+    :ok = Minga.Buffer.insert_text(buf_a, "dirty ")
+    File.write!(path_a, "disk alpha")
+    :sys.replace_state(buf_a, &Minga.Buffer.State.block_save_conflict/1)
+
+    state = editor_state(ctx)
+    buffers = Buffers.add_background(state.workspace.buffers, buf_a)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state = ModalWorkflow.open(state, {:conflict, Conflict.new(buf_a, path_a)})
+
+    after_commit = TextCommit.handle(state, :ordered, "kx")
+    assert after_commit.shell_runtime.state.modal == :none
+    assert Minga.Buffer.content(buf_a) == "dirty alpha"
+    assert File.read!(path_a) == "disk alpha"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+  end
+
+  @tag :tmp_dir
+  test "a space-leader chord stops before replaying its second key when space retires dead conflict A",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "chord-dead-a.txt")
+    path_b = Path.join(tmp_dir, "chord-deferred-b.txt")
+    path_doc = Path.join(tmp_dir, "chord-active-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc, editing_model: :cua)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :chord_deferred_b)
+    doomed_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :chord_dead_a)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    state =
+      ctx
+      |> editor_state()
+      |> SpaceLeader.handle_gesture(:begin)
+
+    buffers =
+      state.workspace.buffers
+      |> Buffers.add_background(buf_b)
+      |> Buffers.add_background(doomed_a)
+
+    state = %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(doomed_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    :ok = GenServer.stop(doomed_a)
+
+    after_chord = SpaceLeader.handle_gesture(state, {:chord, ?f, 0})
+
+    assert {:conflict, %Conflict{buffer: ^doomed_a}} = after_chord.shell_runtime.state.modal
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert File.read!(path_b) == "disk beta"
     assert Minga.Buffer.content(buf_doc) == "doc"
   end
 

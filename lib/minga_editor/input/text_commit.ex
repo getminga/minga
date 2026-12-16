@@ -110,8 +110,15 @@ defmodule MingaEditor.Input.TextCommit do
   @spec play_step(State.t(), Ordered.continuation(), [non_neg_integer()]) :: State.t()
   defp play_step(state, step, rest) do
     case Ordered.replay_step(state, step) do
-      {:continue, state} -> replay_codepoints(state, rest)
-      {:retired, state} -> state
+      {:continue, next} ->
+        if MingaEditor.Input.Target.text_commit_owner_unchanged?(state, next) do
+          replay_codepoints(next, rest)
+        else
+          next
+        end
+
+      {:retired, next} ->
+        next
     end
   end
 end

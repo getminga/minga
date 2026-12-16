@@ -281,9 +281,15 @@ defmodule MingaEditor.Input.WhichKey do
   end
 
   @spec press_backspace(state(), pos_integer()) :: state()
-  defp press_backspace(state, times),
-    do:
-      Enum.reduce(1..times, state, fn _time, acc -> Router.route_key(acc, @key_backspace, 0) end)
+  defp press_backspace(state, times) do
+    Enum.reduce_while(1..times, state, fn _time, acc ->
+      next = Router.route_key(acc, @key_backspace, 0)
+
+      if open_path(next) != nil and MingaEditor.Input.Target.replay_owner_unchanged?(acc, next),
+        do: {:cont, next},
+        else: {:halt, next}
+    end)
+  end
 
   @spec open_path(state()) :: String.t() | nil
   defp open_path(%{

@@ -31,6 +31,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias MingaEditor.State.TabBar
 
   @moduletag :tmp_dir
+  @external_format_fixture Path.expand("../../fixtures/formatter_stream_fixture", __DIR__)
 
   setup_all do
     case Process.whereis(WaitRequests) do
@@ -1071,12 +1072,12 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
        %{tmp_dir: root} do
     path_a = Path.join(root, "native-ext-a.ex")
     path_b = Path.join(root, "native-ext-b.ex")
-    slow_formatter = Path.join(root, "slow-fmt.sh")
     File.write!(path_a, "a = 1\n")
     File.write!(path_b, "b = 1\n")
-    File.write!(slow_formatter, "#!/bin/sh\nsleep 2\ncat\n")
-    File.chmod!(slow_formatter, 0o755)
-    Options.set_for_filetype(:elixir, :formatter, slow_formatter)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true])
+    {:ok, tcp_port} = :inet.port(listener)
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    Options.set_for_filetype(:elixir, :formatter, barrier_formatter_command(tcp_port))
     on_exit(&reset_options/0)
 
     tasks = start_supervised!(Task.Supervisor)
@@ -1119,6 +1120,9 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
                         } = request
                     }}
 
+    assert {:ok, socket} = :gen_tcp.accept(listener, wait_timeout())
+    on_exit(fn -> :gen_tcp.close(socket) end)
+    assert {:ok, "ready\n"} = :gen_tcp.recv(socket, 0, wait_timeout())
     assert MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
 
     canceled =
@@ -1138,6 +1142,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
       MingaEditor.Effects.ExternalFormat.apply(canceled, canceled_outcome)
 
     :ok = MingaEditor.EffectScheduler.finalize(scheduler, final_canceled)
+    _ = :gen_tcp.send(socket, "release\n")
 
     refute MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
     assert canceled.session.application_quit == :idle
@@ -2027,4 +2032,23 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp barrier_formatter_command(port) when is_integer(port) do
+    elixir = System.find_executable("elixir") || raise "elixir executable not found"
+
+    quoted_args =
+      [
+        "ERL_FLAGS=+S 1:1 +SDio 1 +SDcpu 1",
+        elixir,
+        @external_format_fixture,
+        "stdout-first",
+        "barrier-success",
+        Integer.to_string(port)
+      ]
+      |> Enum.map_join(" ", &shell_quote/1)
+
+    "/usr/bin/env " <> quoted_args
+  end
+
+  defp shell_quote(arg), do: "'" <> String.replace(arg, "'", "'\\''") <> "'"
 end
