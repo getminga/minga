@@ -199,7 +199,7 @@ ConnWriters ==
 ConnOwners == Clients \cup {0}
 
 ContCalls == 1..MaxContCalls
-EmptyContCall == [status |-> "none", was_admitted |-> FALSE, completed_by |-> "none"]
+EmptyContCall == [status |-> "none", approval |-> "none", was_admitted |-> FALSE, completed_by |-> "none"]
 EmptyContCalls == [k \in ContCalls |-> EmptyContCall]
 EmptySavedCont == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> 0, has_boundaries |-> FALSE]
 
@@ -1403,7 +1403,7 @@ ContCheckpointToolGroup(n) ==
     /\ cont.dispatch = "admitted"
     /\ ContCheckpointDone
     /\ LET new_cp == cont.checkpoint + 1
-           new_calls == [k \in ContCalls |-> IF k <= n THEN [status |-> "pending", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall]
+           new_calls == [k \in ContCalls |-> IF k <= n THEN [status |-> "pending", approval |-> "ready", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall]
            new_saved == [checkpoint |-> new_cp, call_count |-> n, calls |-> new_calls, transcript_id |-> cont.transcript_id, has_boundaries |-> cont.has_boundaries]
        IN cont' = [cont EXCEPT !.checkpoint = new_cp,
                                !.call_count = n,
@@ -1423,13 +1423,16 @@ ContAdmitToolEffect(r, c, call) ==
     /\ c \in ContCpProbes
     /\ call \in ContCalls
     /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending" /\ ~cont.reconcile_staged
-       THEN /\ cont' = [cont EXCEPT !.calls[call].status = "admitted",
-                                    !.calls[call].was_admitted = TRUE,
-                                    !.saved.calls[call].status = "admitted",
-                                    !.saved.calls[call].was_admitted = TRUE]
-            /\ last_event' = [op |-> "cont_admit_tool", req |-> r, cp |-> c, call |-> call, res |-> "ok"]
+       THEN IF EnableTurnExecution /\ ((turn.interaction = "pending" /\ turn.interaction_kind = "tool_approval" /\ turn.interaction_call = call) \/ cont.calls[call].approval = "required")
+            THEN /\ UNCHANGED cont
+                 /\ last_event' = [op |-> "cont_admit_tool", req |-> r, cp |-> c, call |-> call, res |-> "approval_pending"]
+            ELSE /\ cont' = [cont EXCEPT !.calls[call].status = "admitted",
+                                         !.calls[call].was_admitted = TRUE,
+                                         !.saved.calls[call].status = "admitted",
+                                         !.saved.calls[call].was_admitted = TRUE]
+                 /\ last_event' = [op |-> "cont_admit_tool", req |-> r, cp |-> c, call |-> call, res |-> "ok"]
        ELSE /\ UNCHANGED cont
-            /\ last_event' = [op |-> "cont_admit_tool", res |-> "rejected"]
+            /\ last_event' = [op |-> "cont_admit_tool", req |-> r, cp |-> c, call |-> call, res |-> "rejected"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ContCompleteToolEffect(r, c, call, payload_call) ==
@@ -1465,7 +1468,7 @@ ContCancelUnadmittedTool(r, c, call) ==
     /\ r \in ContReqProbes
     /\ c \in ContCpProbes
     /\ call \in ContCalls
-    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending" /\ ~cont.reconcile_staged
+    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending" /\ ~cont.reconcile_staged /\ (~EnableTurnExecution \/ turn.interaction # "pending" \/ turn.interaction_call # call)
        THEN /\ cont' = [cont EXCEPT !.calls[call].status = "completed",
                                     !.calls[call].completed_by = "cancelled"]
             /\ last_event' = [op |-> "cont_cancel_unadmitted", req |-> r, cp |-> c, call |-> call, res |-> "ok"]
@@ -2300,20 +2303,10 @@ SubClaimDriver(c) ==
                       /\ last_event' = [op |-> "sub_claim_driver", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
-HasInteractionOwnerState(s, kind) ==
-    IF kind = "question"
-    THEN HasQuestionOwnerState(s)
-    ELSE \E c \in Clients : s.role[c] = "driver"
-
 IsInteractionOwner(c) ==
     (turn.interaction_kind = "question" /\ IsQuestionOwner(c)) \/ (turn.interaction_kind = "tool_approval" /\ c \in SubDrivers)
 
-CancelOrphanInteractionEffect(nextSub) ==
-    IF EnableTurnExecution /\ turn.interaction = "pending" /\ ~HasInteractionOwnerState(nextSub, turn.interaction_kind)
-    THEN turn' = [turn EXCEPT !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0]
-    ELSE UNCHANGED turn
-
-\* Pending interactions remain durable across temporary subscriber disconnect or question-access updates so reconnecting drivers can resolve them; only SubStop cancels them via CancelOrphanInteractionEffect.
+\* Pending interactions remain durable across temporary subscriber disconnect or question-access updates so reconnecting drivers can resolve them; SubscriberLifecycle.stop runs only during Session teardown (SessionStop) or idle periods and never drops active calls or pending questions.
 SubSetQuestionAccess(c, sq) ==
     /\ EnableSubscriberLifecycle
     /\ ~session_stopped
@@ -2442,17 +2435,17 @@ SubStopEffect ==
 SubStop ==
     /\ EnableSubscriberLifecycle
     /\ ~session_stopped
+    /\ (~EnableTurnExecution \/ (turn.phase \in {"idle", "stopped", "failure"} /\ turn.interaction = "none"))
+    /\ (~EnableContinuation \/ cont.active_req = 0)
     /\ sub.ops < MaxSubOps
     /\ (SubAttachments # {} \/ SubReservations # {} \/ sub.reclaim_timer # 0)
-    /\ LET nextSub == [sub EXCEPT !.role = [c \in Clients |-> "none"],
-                                  !.support_questions = [c \in Clients |-> FALSE],
-                                  !.monitors = [c \in Clients |-> 0],
-                                  !.reclaim_timer = 0,
-                                  !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
-                                  !.cleanup_bag = @ \cup HeldSubResources,
-                                  !.ops = @ + 1]
-       IN /\ sub' = nextSub
-          /\ CancelOrphanInteractionEffect(nextSub)
+    /\ sub' = [sub EXCEPT !.role = [c \in Clients |-> "none"],
+                          !.support_questions = [c \in Clients |-> FALSE],
+                          !.monitors = [c \in Clients |-> 0],
+                          !.reclaim_timer = 0,
+                          !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
+                          !.cleanup_bag = @ \cup HeldSubResources,
+                          !.ops = @ + 1]
     /\ IF EnableConnection /\ conn.op = "pending"
        THEN conn' = [conn EXCEPT !.op = "cancelled",
                                   !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
@@ -2464,7 +2457,7 @@ SubStop ==
                                   !.handles = {}]
        ELSE UNCHANGED conn
     /\ last_event' = NoEvent
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, turn, session_stopped, session_stops>>
 
 SubDrainCleanup ==
     /\ EnableSubscriberLifecycle
@@ -2578,13 +2571,13 @@ TurnRequestInteraction(kind) ==
     /\ ~session_stopped
     /\ kind \in TurnInteractionKinds
     /\ turn.interaction = "none"
-    /\ turn.ops < MaxTurnOps
     /\ IF kind = "question"
-       THEN /\ (IF MaxTurnTools > 0 THEN turn.phase = "tool_execution" ELSE turn.phase \in {"thinking", "tool_execution"})
+       THEN /\ turn.ops < MaxTurnOps
+            /\ (IF MaxTurnTools > 0 THEN turn.phase = "tool_execution" ELSE turn.phase \in {"thinking", "tool_execution"})
             /\ (~(EnableContinuation /\ MaxTurnTools > 0)
                 \/ (cont.checkpoint # 0 /\ \E k \in 1..cont.call_count : cont.calls[k].status = "admitted"))
             /\ IF EnableSubscriberLifecycle /\ ~HasQuestionOwner
-               THEN /\ UNCHANGED turn
+               THEN /\ UNCHANGED <<turn, cont>>
                     /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", res |-> "no_question_owner"]
                ELSE LET id == turn.next_interaction_id
                         call == IF EnableContinuation /\ MaxTurnTools > 0
@@ -2596,20 +2589,42 @@ TurnRequestInteraction(kind) ==
                                                !.interaction_call = call,
                                                !.next_interaction_id = @ + 1,
                                                !.ops = @ + 1]
+                       /\ UNCHANGED cont
                        /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", id |-> id, res |-> "pending"]
-       ELSE /\ turn.phase \in {"thinking", "tool_execution"}
-            /\ IF turn.auto_approve
-               THEN /\ turn' = [turn EXCEPT !.ops = @ + 1]
-                    /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", res |-> "auto_approved"]
-               ELSE LET id == turn.next_interaction_id
-                    IN /\ turn' = [turn EXCEPT !.interaction = "pending",
-                                               !.interaction_kind = "tool_approval",
-                                               !.interaction_id = id,
-                                               !.interaction_call = 0,
-                                               !.next_interaction_id = @ + 1,
-                                               !.ops = @ + 1]
-                       /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, res |-> "pending"]
-    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
+       ELSE IF EnableContinuation /\ MaxTurnTools > 0
+            THEN /\ turn.phase \in {"thinking", "tool_execution"}
+                 /\ cont.checkpoint # 0
+                 /\ (\E k \in 1..cont.call_count : cont.calls[k].status = "pending" /\ cont.calls[k].approval = "required")
+                 /\ LET call == CHOOSE k \in 1..cont.call_count : cont.calls[k].status = "pending" /\ cont.calls[k].approval = "required"
+                    IN IF turn.auto_approve
+                       THEN /\ UNCHANGED turn
+                            /\ cont' = [cont EXCEPT !.calls[call].approval = "approved",
+                                                    !.saved.calls[call].approval = "approved"]
+                            /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", call |-> call, res |-> "auto_approved"]
+                       ELSE LET id == turn.next_interaction_id
+                            IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                                       !.interaction_kind = "tool_approval",
+                                                       !.interaction_id = id,
+                                                       !.interaction_call = call,
+                                                       !.next_interaction_id = @ + 1]
+                               /\ UNCHANGED cont
+                               /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, call |-> call, res |-> "pending"]
+            ELSE /\ turn.ops < MaxTurnOps
+                 /\ turn.phase \in {"thinking", "tool_execution"}
+                 /\ IF turn.auto_approve
+                    THEN /\ turn' = [turn EXCEPT !.ops = @ + 1]
+                         /\ UNCHANGED cont
+                         /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", res |-> "auto_approved"]
+                    ELSE LET id == turn.next_interaction_id
+                         IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                                    !.interaction_kind = "tool_approval",
+                                                    !.interaction_id = id,
+                                                    !.interaction_call = 0,
+                                                    !.next_interaction_id = @ + 1,
+                                                    !.ops = @ + 1]
+                            /\ UNCHANGED cont
+                            /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, res |-> "pending"]
+    /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
 
 TurnResolveInteraction(c, kind, target) ==
     /\ EnableTurnExecution
@@ -2618,20 +2633,24 @@ TurnResolveInteraction(c, kind, target) ==
     /\ kind \in TurnInteractionKinds
     /\ target \in TurnInteractionTargets
     /\ IF kind # turn.interaction_kind
-       THEN /\ UNCHANGED turn
+       THEN /\ UNCHANGED <<turn, cont>>
             /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "wrong_kind"]
        ELSE IF EnableSubscriberLifecycle /\ kind = "question" /\ ~IsQuestionOwner(c)
-            THEN /\ UNCHANGED turn
+            THEN /\ UNCHANGED <<turn, cont>>
                  /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "not_question_owner"]
             ELSE IF EnableSubscriberLifecycle /\ kind = "tool_approval" /\ sub.role[c] # "driver"
-                 THEN /\ UNCHANGED turn
+                 THEN /\ UNCHANGED <<turn, cont>>
                       /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "not_driver"]
                  ELSE IF target # turn.interaction_id
-                      THEN /\ UNCHANGED turn
+                      THEN /\ UNCHANGED <<turn, cont>>
                            /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "stale_target"]
                       ELSE /\ turn' = [turn EXCEPT !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0]
+                           /\ IF EnableContinuation /\ turn.interaction_kind = "tool_approval" /\ turn.interaction_call # 0
+                              THEN cont' = [cont EXCEPT !.calls[turn.interaction_call].approval = "approved",
+                                                      !.saved.calls[turn.interaction_call].approval = "approved"]
+                              ELSE UNCHANGED cont
                            /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "ok"]
-    /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
 
 \* Provider AgentEnd atomically retires an orphaned pending approval on turn completion while TurnBeginCompletion strictly rejects pending interactions. Human questions tied to active tool calls cannot retire silently here.
 TurnCompleteRetiringInteraction ==
@@ -2645,8 +2664,9 @@ TurnCompleteRetiringInteraction ==
     /\ last_event' = [op |-> "turn_complete_retiring_interaction", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
-TurnToolStarted ==
+TurnToolStarted(req_app) ==
     /\ EnableTurnExecution
+    /\ req_app \in BOOLEAN
     /\ IF EnforceTurnInteractionGuard /\ turn.interaction = "pending"
        THEN /\ UNCHANGED <<turn, cont>>
             /\ last_event' = [op |-> "turn_tool_started", res |-> "blocked_interaction_pending"]
@@ -2661,7 +2681,7 @@ TurnToolStarted ==
                       /\ turn' = [turn EXCEPT !.phase = "tool_execution", !.active_tools = @ + 1, !.ops = @ + 1]
                       /\ IF EnableContinuation /\ ContCheckpointDone
                          THEN LET new_cp == cont.checkpoint + 1
-                                  new_calls == [k \in ContCalls |-> IF k = 1 THEN [status |-> "pending", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall]
+                                  new_calls == [k \in ContCalls |-> IF k = 1 THEN [status |-> "pending", approval |-> IF req_app THEN "required" ELSE "ready", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall]
                                   new_saved == [checkpoint |-> new_cp, call_count |-> 1, calls |-> new_calls, transcript_id |-> cont.transcript_id, has_boundaries |-> cont.has_boundaries]
                               IN cont' = [cont EXCEPT !.checkpoint = new_cp,
                                                       !.call_count = 1,
@@ -2799,7 +2819,10 @@ TurnDrainQueued ==
     /\ Len(turn.queue) > 0
     /\ (~EnableContinuation \/ (cont.active_req = 0 /\ cont.checkpoint = 0 /\ ~cont.reconcile_failed))
     /\ LET entry == turn.queue[1]
-       IN /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, 1), !.phase = "admitting"]
+           next_q == RemoveQueueIdx(turn.queue, 1)
+       IN /\ turn' = [turn EXCEPT !.queue = next_q,
+                                  !.saved_queue = IF EnablePersistence /\ pers.enabled THEN next_q ELSE @,
+                                  !.phase = "admitting"]
           /\ IF EnableContinuation
              THEN LET req == cont.next_handle
                       h == cont.next_handle + 1
@@ -2837,7 +2860,7 @@ TurnSendQueuedNow(qid, qrev, reconcile_ok, pre_admit_ok) ==
                               /\ IF EnableContinuation /\ cont.checkpoint # 0
                                  THEN IF cont.reconcile_failed \/ ~reconcile_ok
                                       THEN /\ (cont.reconcile_failed \/ cont.reconcile_failures < MaxPersistFailures)
-                                           /\ turn' = [turn EXCEPT !.phase = "stopped",
+                                           /\ turn' = [turn EXCEPT !.phase = "failure",
                                                                    !.active_tools = 0,
                                                                    !.interaction = "none",
                                                                    !.interaction_kind = "none",
@@ -2896,7 +2919,9 @@ TurnSendQueuedNow(qid, qrev, reconcile_ok, pre_admit_ok) ==
                                                    /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "refused_before_admission"]
                                               ELSE LET req == cont.next_handle
                                                        h == cont.next_handle + 1
-                                                   IN /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, idx),
+                                                       next_q == RemoveQueueIdx(turn.queue, idx)
+                                                   IN /\ turn' = [turn EXCEPT !.queue = next_q,
+                                                                              !.saved_queue = IF EnablePersistence /\ pers.enabled THEN next_q ELSE @,
                                                                               !.phase = "admitting",
                                                                               !.active_tools = 0,
                                                                               !.interaction = "none",
@@ -2949,39 +2974,41 @@ TurnSendQueuedNow(qid, qrev, reconcile_ok, pre_admit_ok) ==
                                            /\ JobRevertInflightNoticesEffect
                                            /\ ChildRevertInflightNoticesEffect
                                            /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "refused_before_admission"]
-                                      ELSE /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, idx),
-                                                                   !.phase = "admitting",
-                                                                   !.active_tools = 0,
-                                                                   !.interaction = "none",
-                                                                   !.interaction_kind = "none",
-                                                                   !.interaction_id = 0,
-                                                                   !.interaction_call = 0,
-                                                                   !.auto_approve = FALSE,
-                                                                   !.ops = @ + 1]
-                                           /\ IF EnableContinuation
-                                              THEN LET req == cont.next_handle
-                                                       h == cont.next_handle + 1
-                                                   IN cont' = [cont EXCEPT !.active_req = req,
-                                                                           !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
-                                                                           !.dispatch = "assessing",
-                                                                           !.dispatch_handle = h,
-                                                                           !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
-                                                                           !.next_handle = cont.next_handle + 2,
-                                                                           !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                                                           !.live_handles = @ \cup {h},
-                                                                           !.reqs = @ + 1]
-                                              ELSE UNCHANGED cont
-                                           /\ IF EnablePersistence /\ pers.enabled
-                                              THEN pers' = [pers EXCEPT !.dirty = TRUE,
-                                                                        !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
-                                                                        !.timer = 0,
-                                                                        !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
-                                                                        !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
-                                              ELSE UNCHANGED pers
-                                           /\ JobRevertInflightNoticesEffect
-                                           /\ ChildRevertInflightNoticesEffect
-                                           /\ ClearReclaimTimerEffect
-                                           /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "ok"]
+                                      ELSE LET next_q == RemoveQueueIdx(turn.queue, idx)
+                                           IN /\ turn' = [turn EXCEPT !.queue = next_q,
+                                                                      !.saved_queue = IF EnablePersistence /\ pers.enabled THEN next_q ELSE @,
+                                                                      !.phase = "admitting",
+                                                                      !.active_tools = 0,
+                                                                      !.interaction = "none",
+                                                                      !.interaction_kind = "none",
+                                                                      !.interaction_id = 0,
+                                                                      !.interaction_call = 0,
+                                                                      !.auto_approve = FALSE,
+                                                                      !.ops = @ + 1]
+                                              /\ IF EnableContinuation
+                                                 THEN LET req == cont.next_handle
+                                                          h == cont.next_handle + 1
+                                                      IN cont' = [cont EXCEPT !.active_req = req,
+                                                                              !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                                                                              !.dispatch = "assessing",
+                                                                              !.dispatch_handle = h,
+                                                                              !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                                                                              !.next_handle = cont.next_handle + 2,
+                                                                              !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                                                              !.live_handles = @ \cup {h},
+                                                                              !.reqs = @ + 1]
+                                                 ELSE UNCHANGED cont
+                                              /\ IF EnablePersistence /\ pers.enabled
+                                                 THEN pers' = [pers EXCEPT !.dirty = TRUE,
+                                                                           !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
+                                                                           !.timer = 0,
+                                                                           !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
+                                                                           !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
+                                                 ELSE UNCHANGED pers
+                                              /\ JobRevertInflightNoticesEffect
+                                              /\ ChildRevertInflightNoticesEffect
+                                              /\ ClearReclaimTimerEffect
+                                              /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "ok"]
     /\ UNCHANGED <<prov, conn, session_stopped, session_stops>>
 
 TurnExecutionActions ==
@@ -2996,7 +3023,7 @@ TurnExecutionActions ==
                  /\ (kind # turn.interaction_kind => tgt = turn.interaction_id)
                  /\ TurnResolveInteraction(c, kind, tgt)
           \/ TurnCompleteRetiringInteraction
-          \/ TurnToolStarted
+          \/ \E req_app \in (IF EnableContinuation /\ MaxTurnTools > 0 /\ MaxTurnOps >= 2 /\ (MaxQueuedMsgs < 2 \/ MaxTurnOps > 3) THEN BOOLEAN ELSE {FALSE}) : TurnToolStarted(req_app)
           \/ TurnToolCompleted
           \/ TurnBeginCompletion
           \/ TurnFinishCompletion
@@ -3287,7 +3314,21 @@ ContAdmitValid ==
     /\ EnableContinuation
     /\ cont.active_req # 0
     /\ cont.checkpoint # 0
-    /\ \E call \in 1..cont.call_count : cont.calls[call].status = "pending" /\ ContAdmitToolEffect(cont.active_req, cont.checkpoint, call)
+    /\ \E call \in 1..cont.call_count :
+           /\ cont.calls[call].status = "pending"
+           /\ (~EnableTurnExecution \/ cont.calls[call].approval \in {"ready", "approved"})
+           /\ ContAdmitToolEffect(cont.active_req, cont.checkpoint, call)
+
+TurnRequestApprovalValid ==
+    /\ EnableTurnExecution
+    /\ EnableContinuation
+    /\ MaxTurnTools > 0
+    /\ ~session_stopped
+    /\ turn.phase \in {"thinking", "tool_execution"}
+    /\ turn.interaction = "none"
+    /\ cont.checkpoint # 0
+    /\ \E call \in 1..cont.call_count : cont.calls[call].status = "pending" /\ cont.calls[call].approval = "required"
+    /\ TurnRequestInteraction("tool_approval")
 
 ContCompleteToolValid ==
     /\ EnableContinuation
@@ -3428,6 +3469,7 @@ InternalCleanup ==
             \/ SubDrainCleanup ))
     \/ (EnableTurnExecution /\
           ( \/ TurnStreamStart
+            \/ TurnRequestApprovalValid
             \/ TurnToolCompleted
             \/ TurnBeginCompletionValid
             \/ TurnFinishCompletion
@@ -3524,6 +3566,7 @@ TypeOK ==
           /\ cont.call_count \in 0..MaxContCalls
           /\ \A k \in ContCalls :
                  /\ cont.calls[k].status \in {"none", "pending", "admitted", "completed"}
+                 /\ cont.calls[k].approval \in {"none", "ready", "required", "approved"}
                  /\ cont.calls[k].was_admitted \in BOOLEAN
                  /\ cont.calls[k].completed_by \in {"none", "effect", "cancelled", "stopped", "reconciled"}
           /\ cont.dispatch \in {"none", "assessing", "admitted", "refused"}
@@ -3621,7 +3664,7 @@ TypeOK ==
                            "handoff_refused", "inflight", "wake_blocked", "stale_report",
                            "rejected_capacity_pending_notices", "wrong_kind", "requires_active_turn",
                            "not_found", "stale_revision", "blocked_checkpoint", "refused_before_admission",
-                           "not_connection_actor", "interaction_pending", "process_dead"}
+                           "not_connection_actor", "interaction_pending", "approval_pending", "process_dead"}
     /\ (last_event.op = "turn_resolve_interaction" =>
           last_event \in [op : {"turn_resolve_interaction"}, caller : Clients, kind : TurnInteractionKinds, target : Nat, res : {"ok", "not_question_owner", "not_driver", "wrong_kind", "stale_target"}])
     /\ (last_event.op = "turn_complete_retiring_interaction" =>
@@ -4116,6 +4159,7 @@ TurnCompletionSafety ==
         /\ ((turn.interaction = "pending") <=> (turn.interaction_kind \in TurnInteractionKinds /\ turn.interaction_id # 0))
         /\ ((turn.interaction = "none") => (turn.interaction_kind = "none" /\ turn.interaction_id = 0 /\ turn.interaction_call = 0))
         /\ ((turn.interaction = "pending" /\ turn.interaction_call # 0) => (EnableContinuation /\ cont.checkpoint # 0 /\ turn.interaction_call <= cont.call_count))
+        /\ (EnableContinuation /\ EnableTurnExecution /\ cont.checkpoint # 0 => \A k \in 1..cont.call_count : cont.calls[k].was_admitted => cont.calls[k].approval \in {"ready", "approved"})
 
 TurnContinuationCoupled ==
     (EnableTurnExecution /\ EnableContinuation) =>
@@ -4142,21 +4186,37 @@ TurnGuardsEnforced ==
                        /\ last_event'.req = cont.active_req /\ last_event'.cp = cont.checkpoint
                        /\ last_event'.call = turn.interaction_call /\ last_event'.payload_call = last_event'.call)
                       => (last_event'.res = "interaction_pending" /\ cont' = cont))))
+          /\ ((EnableContinuation /\ last_event'.op = "cont_admit_tool" /\ cont.active_req # 0 /\ cont.checkpoint # 0
+               /\ last_event'.req = cont.active_req /\ last_event'.cp = cont.checkpoint
+               /\ last_event'.call <= cont.call_count /\ cont.calls[last_event'.call].status = "pending" /\ ~cont.reconcile_staged
+               /\ ((turn.interaction = "pending" /\ turn.interaction_kind = "tool_approval" /\ turn.interaction_call = last_event'.call)
+                   \/ cont.calls[last_event'.call].approval = "required"))
+              => (last_event'.res = "approval_pending" /\ cont' = cont))
+          /\ ((EnableContinuation /\ last_event'.op = "cont_admit_tool" /\ last_event'.res = "ok")
+              => (cont.calls[last_event'.call].approval \in {"ready", "approved"}
+                  /\ (turn.interaction # "pending" \/ turn.interaction_kind # "tool_approval" \/ turn.interaction_call # last_event'.call)))
           /\ ((last_event'.op = "turn_begin_completion" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_send_queued_now" /\ turn.phase \in {"idle", "stopped", "failure"} /\ ~session_stopped)
               => (last_event'.res = "requires_active_turn" /\ turn' = turn))
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res \in {"session_stopped", "requires_active_turn", "not_found", "stale_revision"})
               => (turn' = turn /\ cont' = cont /\ jobs' = jobs /\ child' = child))
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res = "blocked_checkpoint")
-              => (turn'.phase = "stopped" /\ turn'.active_tools = 0 /\ turn'.interaction = "none" /\ turn'.queue = turn.queue
-                  /\ cont'.active_req = 0 /\ cont'.checkpoint = cont.checkpoint /\ cont'.checkpoint # 0 /\ cont'.reconcile_failed))
+              => (turn'.phase = "failure" /\ turn'.active_tools = 0 /\ turn'.interaction = "none" /\ turn'.queue = turn.queue /\ turn'.saved_queue = turn.saved_queue
+                  /\ cont'.active_req = 0 /\ cont'.checkpoint = cont.checkpoint /\ cont'.checkpoint # 0 /\ cont'.calls = cont.calls /\ cont'.saved = cont.saved /\ cont'.reconcile_failed))
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res = "refused_before_admission")
-              => (turn'.phase = "stopped" /\ turn'.active_tools = 0 /\ turn'.interaction = "none" /\ turn'.queue = turn.queue
+              => (turn'.phase = "stopped" /\ turn'.active_tools = 0 /\ turn'.interaction = "none" /\ turn'.queue = turn.queue /\ turn'.saved_queue = turn.saved_queue
                   /\ (~EnableContinuation \/ (cont'.active_req = 0 /\ cont'.checkpoint = 0))))
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res = "ok")
               => (turn.phase \in {"admitting", "starting", "thinking", "tool_execution", "completing"}
-                  /\ \E i \in 1..Len(turn.queue) : turn.queue[i].id = last_event'.qid /\ turn.queue[i].rev = last_event'.qrev /\ turn'.queue = RemoveQueueIdx(turn.queue, i)
+                  /\ \E i \in 1..Len(turn.queue) :
+                         /\ turn.queue[i].id = last_event'.qid
+                         /\ turn.queue[i].rev = last_event'.qrev
+                         /\ turn'.queue = RemoveQueueIdx(turn.queue, i)
+                         /\ (~(EnablePersistence /\ pers.enabled) \/ turn'.saved_queue = turn'.queue)
                   /\ (~EnableContinuation \/ cont'.checkpoint = 0)))
+          /\ ((last_event'.op = "turn_drain_queued" /\ last_event'.res = "ok")
+              => (Len(turn.queue) > 0 /\ turn'.queue = RemoveQueueIdx(turn.queue, 1)
+                  /\ (~(EnablePersistence /\ pers.enabled) \/ turn'.saved_queue = turn'.queue)))
           /\ ((last_event'.op = "persist_restored" /\ last_event'.res = "ok") => turn'.queue = turn.saved_queue)
           /\ ((last_event'.op = "turn_auto_approve" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_begin" /\ last_event'.res # "ok") => turn' = turn)
@@ -4179,8 +4239,7 @@ TurnGuardsEnforced ==
                    \/ (last_event'.op = "turn_complete_retiring_interaction" /\ turn.interaction_kind = "tool_approval" /\ last_event'.res = "ok" /\ turn'.phase = "completing")
                    \/ (last_event'.op = "turn_send_queued_now" /\ last_event'.res \in {"ok", "refused_before_admission", "blocked_checkpoint"})
                    \/ (turn'.phase \in {"idle", "stopped", "failure"})
-                   \/ session_stopped'
-                   \/ (EnableSubscriberLifecycle /\ (\A c \in Clients : sub'.role[c] = "none") /\ sub'.reclaim_timer = 0 /\ sub'.ops = sub.ops + 1) )) ]_vars
+                   \/ session_stopped' )) ]_vars
 
 SessionStoppedBlocksNewWork ==
     [][ session_stopped =>
