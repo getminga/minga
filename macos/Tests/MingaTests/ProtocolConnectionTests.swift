@@ -272,8 +272,8 @@ struct ProtocolConnectionTests {
             writeHandle: socket.writeHandle,
             resourcePolicy: .default,
             isCurrent: { $0 == 1 },
-            consume: { event, _ in
-                switch event {
+            consume: { packet, _ in
+                switch packet.decoded {
                 case .frame(let frame):
                     received.continuation.yield(.frame(frame.commands[0].opcode))
                 case .failure:
@@ -286,7 +286,7 @@ struct ProtocolConnectionTests {
         )
         // The encoder's O_NONBLOCK reaches the reader too, because both descriptors share one open socket.
         #expect(fcntl(readDescriptor, F_GETFL) & O_NONBLOCK != 0)
-        let frame = framed(Data([OP_SET_TITLE, 0, 1, 0x78]))
+        let frame = framed(Data([OP_SET_LINK_CURSOR, 1]))
         try core.write(contentsOf: frame.prefix(5))
         connection.start()
 
@@ -299,7 +299,7 @@ struct ProtocolConnectionTests {
         }
         try core.write(contentsOf: frame.dropFirst(5))
         var iterator = received.stream.makeAsyncIterator()
-        #expect(await iterator.next() == .frame(OP_SET_TITLE))
+        #expect(await iterator.next() == .frame(OP_SET_LINK_CURSOR))
 
         #expect(connection.encoder.send(.ready(cols: 80, rows: 24)) == .accepted)
         let header = try #require(try core.read(upToCount: 4))
@@ -593,8 +593,8 @@ struct ProtocolConnectionTests {
             writeHandle: replacementSocket.writeHandle,
             resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
-            consume: { event, _ in
-                if case .frame(let frame) = event { received.continuation.yield(frame.commands[0].opcode) }
+            consume: { packet, _ in
+                if case .frame(let frame) = packet.decoded { received.continuation.yield(frame.commands[0].opcode) }
             },
             onTransportFailure: { _ in },
             onInputRejection: { _ in },
@@ -606,9 +606,9 @@ struct ProtocolConnectionTests {
         while !oldConnection.isReaderClosedForTesting { await Task.yield() }
 
         // Written after the old reader closed its descriptor, so a new socket may now reuse the old number; only the replacement reads it.
-        try replacementSocket.coreEnd.write(contentsOf: framed(Data([OP_SET_TITLE, 0, 1, 0x78])))
+        try replacementSocket.coreEnd.write(contentsOf: framed(Data([OP_SET_LINK_CURSOR, 1])))
         var iterator = received.stream.makeAsyncIterator()
-        #expect(await iterator.next() == OP_SET_TITLE)
+        #expect(await iterator.next() == OP_SET_LINK_CURSOR)
         #expect(held.snapshot() == [Data([OP_SET_WINDOW_BG, 1, 2, 3])])
         // Retirement ended the old core's stream even though the reader closed its own descriptor later.
         #expect(try oldSocket.coreEnd.readToEnd() == nil)

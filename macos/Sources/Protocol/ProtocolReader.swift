@@ -284,7 +284,7 @@ package final class ProtocolReader: @unchecked Sendable {
     }
 
     /// A header no frame can have means the core wrote something that is not a frame, such as installer text on the protocol transport.
-    private func unexpectedOutput(header: Data, declared: Int) -> Bool {
+    private func unexpectedOutput(header: Data, declared: UInt32) -> Bool {
         let preview = Self.preview(of: header + peekAvailable(upTo: Self.previewByteLimit))
         return disconnect(
             .unexpectedOutput(preview: preview),
