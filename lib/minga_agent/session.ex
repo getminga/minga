@@ -7939,7 +7939,13 @@ defmodule MingaAgent.Session do
               Transcript.update_tool_call(
                 candidate.transcript,
                 id,
-                &ToolCall.cancel(&1, "Cancelled before approval")
+                &ToolCall.reconcile(
+                  &1,
+                  :cancelled,
+                  :before_execution,
+                  "Cancelled before approval",
+                  nil
+                )
               )
 
             %{candidate | transcript: transcript}

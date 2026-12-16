@@ -147,10 +147,12 @@ struct AgentActivityRailView: View {
     var body: some View {
         let info = headerInfo
         let folded = isFolded
+        let visibleTools: ArraySlice<ChatMessageEntry> = folded || showAllSteps
+            ? [] : toolEntries.suffix(ConversationMetrics.railRollingStepLimit)
         let shape = RoundedRectangle(cornerRadius: ConversationMetrics.railCornerRadius)
 
         VStack(alignment: .leading, spacing: 0) {
-            headerBar(info: info, folded: folded)
+            headerBar(info: info, folded: folded, visibleTools: visibleTools)
 
             if !folded && !entries.isEmpty {
                 Rectangle()
@@ -160,7 +162,7 @@ struct AgentActivityRailView: View {
                 if showAllSteps {
                     expandedBody
                 } else {
-                    rollingBody
+                    rollingBody(visibleTools: visibleTools)
                 }
             }
         }
@@ -181,7 +183,11 @@ struct AgentActivityRailView: View {
 
     // MARK: - Header
 
-    private func headerBar(info: AgentActivityRailSummary.Header, folded: Bool) -> some View {
+    private func headerBar(
+        info: AgentActivityRailSummary.Header,
+        folded: Bool,
+        visibleTools: ArraySlice<ChatMessageEntry>
+    ) -> some View {
         HStack(spacing: Spacing.sm) {
             Button {
                 guard !entries.isEmpty else { return }
@@ -210,12 +216,13 @@ struct AgentActivityRailView: View {
             .accessibilityLabel(info.title)
             .accessibilityHint(entries.isEmpty ? "" : (folded ? "Expands activity steps" : "Folds activity steps"))
 
-            let showCountPill = !folded && canToggleRolling && !showAllSteps && hiddenToolCount > 0
-            if folded, info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
+            let hasHiddenRollingTools = !folded && !showAllSteps && hiddenToolCount > 0
+            if info.state == .working, liveThinkingEntry == nil, let runningToolEntry,
+               folded || (hasHiddenRollingTools && !visibleTools.contains(where: { $0.id == runningToolEntry.id })),
                let step = Self.toolStep(of: runningToolEntry),
                step.startedAtUnixMs != nil || (canStop && step.stopKey != nil) {
                 AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil)
-            } else if !info.trailing.isEmpty && !(isWorking && showCountPill) {
+            } else if !info.trailing.isEmpty && !(isWorking && hasHiddenRollingTools) {
                 Text(info.trailing)
                     .font(Typography.font(.small).monospacedDigit())
                     .foregroundStyle(theme.agentMutedFg)
@@ -277,8 +284,7 @@ struct AgentActivityRailView: View {
 
     // MARK: - Bodies
 
-    private var rollingBody: some View {
-        let visibleTools = Array(toolEntries.suffix(ConversationMetrics.railRollingStepLimit))
+    private func rollingBody(visibleTools: ArraySlice<ChatMessageEntry>) -> some View {
         let showWaitingRow = isActivePhase && runningToolEntry == nil && liveThinkingEntry == nil
         let scrollTailID: String? = {
             if showWaitingRow { return "rail-working-tail" }

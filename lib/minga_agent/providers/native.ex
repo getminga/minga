@@ -2411,8 +2411,8 @@ defmodule MingaAgent.Providers.Native do
 
   @typep approval_mode :: :none | :ask | :ask_all
   @typep indexed_tool_call :: {ReqLLMAdapter.ToolCall.t(), non_neg_integer()}
-  # Called by a tool worker once admission and any approval are settled and the effect itself begins.
-  @typep execution_signal :: (-> :ok | term())
+  # Called by the executor immediately before invoking the tool callback.
+  @typep execution_signal :: (-> term())
   @typep unstarted_tool_task ::
            {non_neg_integer(), map(), pid(), reference(), reference(), reference()}
   @typep tool_task :: {non_neg_integer(), map(), pid(), reference(), reference()}
@@ -2519,7 +2519,7 @@ defmodule MingaAgent.Providers.Native do
   end
 
   # Waits for every task and returns results in task order.
-  # A task's clock starts when it reports that execution began, so admission and approval time never counts.
+  # A task's clock starts at the callback, so approval, hooks, and admission do not count.
   # Tasks that began together share one deadline, so N hung reads cost one timeout rather than N.
   # An expired task is stopped at once and reported as timed out, so it cannot finish later beside a slower sibling.
   # With :infinity (sequential effects), only the task's own result or exit ends the wait.
@@ -3146,8 +3146,7 @@ defmodule MingaAgent.Providers.Native do
 
     case GenServer.call(lctx.session_pid, {:prepare_tool_invocation, invocation}) do
       {:ok, :ready} ->
-        signal_execution.()
-        execute_live_tool(lctx, tool_call, invocation, tool_context)
+        execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution)
 
       {:ok, :approval_required} ->
         request_approval(lctx, tool_call, invocation, tool_context, signal_execution)
@@ -3291,8 +3290,7 @@ defmodule MingaAgent.Providers.Native do
       {:tool_approval_response, ^call_id, :approve} ->
         case approved_context do
           {:ok, context} ->
-            signal_execution.()
-            execute_live_tool(lctx, tool_call, invocation, context)
+            execute_live_tool(lctx, tool_call, invocation, context, signal_execution)
 
           {:error, reason} ->
             {false, {reason, :error, nil, false, nil}}
@@ -3309,9 +3307,9 @@ defmodule MingaAgent.Providers.Native do
     end
   end
 
-  @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t()) ::
+  @spec execute_live_tool(loop_ctx(), map(), Invocation.t(), ToolContext.t(), execution_signal()) ::
           {boolean(), approved_tool_result()}
-  defp execute_live_tool(lctx, tool_call, invocation, tool_context) do
+  defp execute_live_tool(lctx, tool_call, invocation, tool_context, signal_execution) do
     tool_context = tool_context_with_call_metadata(tool_context, tool_call, lctx)
 
     {admitted?, result, mutation} =
@@ -3319,6 +3317,7 @@ defmodule MingaAgent.Providers.Native do
         config: lctx.config,
         hook_runner: lctx.hook_runner,
         tool_context: tool_context,
+        on_execution_start: signal_execution,
         dispatch_post_hook: false
       )
 

@@ -2699,9 +2699,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert stopped["legacy-stop"].result =~ "legacy captured chunk\n"
       assert Map.get(results["legacy-stop"].metadata, :output) == nil
       expected_outcome = if interruption in [:stop, :user_stop], do: :cancelled, else: :error
+      expected_reason = if expected_outcome == :cancelled, do: :before_execution
       assert stopped["unadmitted-stop"].status == expected_outcome
       assert stopped["unadmitted-stop"].duration_ms == nil
-      assert stopped["unadmitted-stop"].terminal_reason == nil
+      assert stopped["unadmitted-stop"].terminal_reason == expected_reason
       assert stopped["unadmitted-stop"].collapsed == before_stop["unadmitted-stop"].collapsed
       assert results["unadmitted-stop"].metadata.tool_outcome == expected_outcome
       assert results["unadmitted-stop"].metadata.is_error

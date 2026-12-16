@@ -5,6 +5,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias Minga.Config.Options
   alias Minga.Test.Call
   alias MingaAgent.Event
+  alias MingaAgent.Hooks.Hook
+  alias MingaAgent.Hooks.Result, as: HookResult
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
@@ -564,6 +566,117 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert saved_tool_result(context, session).metadata.is_error == false
   end
 
+  for {permission, resolution} <- [allow: :veto, ask: :execute, allow: :revoke] do
+    test "a held PreToolUse hook stays untimed before #{resolution}", context do
+      assert_held_pre_tool_use(context, unquote(permission), unquote(resolution))
+    end
+  end
+
+  @spec assert_held_pre_tool_use(map(), :allow | :ask, :veto | :execute | :revoke) :: :ok
+  defp assert_held_pre_tool_use(context, permission, resolution) do
+    owner = self()
+
+    install_write_tool(context, "written\n", fn ->
+      send(owner, {:callback_entered, self()})
+
+      receive do
+        :finish_callback -> :ok
+      after
+        wait_timeout() -> raise "test did not release tool callback"
+      end
+    end)
+
+    assert {:ok, _} =
+             Options.set(context.options_name, :agent_tool_permissions, %{
+               "prefix_write" => permission
+             })
+
+    hook = %Hook{event: :pre_tool_use, tool_pattern: "prefix_write", command: "policy"}
+
+    runner = fn ^hook, payload ->
+      send(owner, {:hook_entered, self(), payload.tool_call_id})
+
+      receive do
+        {:release_hook, result} -> result
+      after
+        wait_timeout() -> raise "test did not release PreToolUse hook"
+      end
+    end
+
+    session =
+      start_session(context,
+        provider_opts: [
+          config: approval_config(context, agent_hooks: [hook]),
+          hook_runner: runner
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "write once")
+
+    if permission == :ask do
+      assert_receive {:agent_event, ^session,
+                      {:approval_pending, %Public{target: approval_target}}}
+
+      assert :ok = Session.respond_to_approval(session, approval_target, :approve)
+    end
+
+    assert_receive {:hook_entered, worker, "prefix-call"}
+
+    assert [%ToolCall{id: "prefix-call", started_at: nil, started_at_unix_ms: nil}] =
+             for({:tool_call, tool} <- Session.messages(session), do: tool)
+
+    assert %{active_tools: []} = Session.editor_snapshot(session)
+    refute_received :callback_built
+
+    if resolution == :revoke do
+      assert {:ok, _} =
+               Options.set(context.options_name, :agent_tool_permissions, %{
+                 "prefix_write" => :deny
+               })
+    end
+
+    result =
+      if resolution == :veto,
+        do: HookResult.veto(hook, "blocked by policy", {:exit, 9}),
+        else: HookResult.allow(hook)
+
+    send(worker, {:release_hook, result})
+
+    if resolution == :execute do
+      assert_receive {:callback_entered, ^worker}
+
+      assert_receive {:agent_event, ^session, {:tool_executing, "prefix-call", "prefix_write", _}}
+
+      assert %{active_tools: [{"prefix-call", "prefix_write"}]} =
+               Session.editor_snapshot(session)
+
+      send(worker, :finish_callback)
+      await_done(session)
+      assert File.read!(target(context)) == "written\n"
+    else
+      assert_receive {:agent_event, ^session,
+                      {:tool_ended, %Event.ToolEnd{tool_call_id: "prefix-call", outcome: :denied}}}
+
+      await_idle(session)
+
+      assert [
+               %ToolCall{
+                 status: :denied,
+                 started_at: nil,
+                 started_at_unix_ms: nil,
+                 duration_ms: nil
+               }
+             ] =
+               for({:tool_call, tool} <- Session.messages(session), do: tool)
+
+      refute_received :callback_built
+      refute File.exists?(target(context))
+    end
+
+    refute_received {:agent_event, ^session, {:tool_executing, "prefix-call", _, _}}
+    :ok
+  end
+
   test "an expired approval cannot retain its slot or grant trust before a later allowed write",
        context do
     owner = self()
@@ -763,8 +876,18 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert Session.editor_snapshot(session).pending_approval == nil
     assert {:error, _stale} = Session.respond_to_approval(session, target, :approve)
 
-    assert {:tool_call, %{status: :cancelled, terminal_reason: nil, duration_ms: nil}} =
+    assert {:tool_call,
+            %{status: :cancelled, terminal_reason: :before_execution, duration_ms: nil}} =
              Enum.find(Session.messages(session), &match?({:tool_call, _}, &1))
+
+    assert {:ok, %{messages: messages}} =
+             SessionStore.load(Session.session_id(session), context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    assert {:tool_call,
+            %{status: :cancelled, terminal_reason: :before_execution, duration_ms: nil}} =
+             Enum.find(messages, &match?({:tool_call, _}, &1))
 
     result = saved_tool_result(context, session)
     assert result.metadata.tool_outcome == :cancelled

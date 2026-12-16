@@ -20,7 +20,7 @@ defmodule MingaAgent.ToolCall do
   @typedoc "Tool call execution status."
   @type status :: :running | :complete | :denied | :cancelled | :error
   @type outcome :: :complete | :denied | :cancelled | :error
-  @type terminal_reason :: :approval_timeout | :no_working_folder | nil
+  @type terminal_reason :: :approval_timeout | :no_working_folder | :before_execution | nil
   @type diff_counts :: {added :: non_neg_integer(), removed :: non_neg_integer()}
 
   @typedoc "Exact historical file receipt for a successfully committed tool occurrence."
@@ -29,7 +29,8 @@ defmodule MingaAgent.ToolCall do
   defguardp valid_terminal_outcome?(outcome, reason)
             when (is_nil(reason) and outcome in [:complete, :denied, :cancelled, :error]) or
                    (outcome == :error and reason == :approval_timeout) or
-                   (outcome == :denied and reason == :no_working_folder)
+                   (outcome == :denied and reason == :no_working_folder) or
+                   (outcome == :cancelled and reason == :before_execution)
 
   @typedoc "Scope that auto-approved this tool call."
   @type auto_approved_scope :: :session | :turn
@@ -378,9 +379,16 @@ defmodule MingaAgent.ToolCall do
       when is_error == (outcome != :complete) do
     reason = Map.get(metadata, :tool_outcome_reason)
 
-    if valid_terminal_outcome?(outcome, reason),
-      do: {:ok, outcome, reason},
-      else: {:error, :invalid_tool_outcome}
+    cond do
+      not valid_terminal_outcome?(outcome, reason) ->
+        {:error, :invalid_tool_outcome}
+
+      outcome == :cancelled and is_nil(reason) and metadata[:minga_effect_status] == :not_executed ->
+        {:ok, :cancelled, :before_execution}
+
+      true ->
+        {:ok, outcome, reason}
+    end
   end
 
   def saved_outcome(%{}), do: {:error, :invalid_tool_outcome}
@@ -427,7 +435,7 @@ defmodule MingaAgent.ToolCall do
 
   defp terminal_duration(_tc, :denied, _reason), do: nil
   defp terminal_duration(_tc, :error, :approval_timeout), do: nil
-  defp terminal_duration(%__MODULE__{status: :running}, :cancelled, nil), do: nil
+  defp terminal_duration(%__MODULE__{status: :running}, :cancelled, _reason), do: nil
   defp terminal_duration(%__MODULE__{status: :running} = tc, _outcome, _reason), do: elapsed(tc)
 
   defp terminal_duration(%__MODULE__{status: status, duration_ms: duration}, _outcome, _reason)

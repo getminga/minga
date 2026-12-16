@@ -24,6 +24,7 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStepTest do
           {:error, "Could not read lib/native.ex"},
           {:denied, "You denied reading lib/native.ex"},
           {:cancelled, "Stopped while reading lib/native.ex"},
+          {:cancelled_before_execution, "Stopped before reading lib/native.ex"},
           {:approval_expired, "Approval expired for reading lib/native.ex"}
         ] do
       assert ToolStep.sentence("read_file", args, status) == sentence

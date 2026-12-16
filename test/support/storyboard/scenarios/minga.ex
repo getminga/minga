@@ -853,11 +853,12 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           Check.new("the drawer keeps the keyboard", &assert_tasks_drawer/1),
           Check.new("the answered task is working again", &assert_tasks_selected(&1, :working)),
           Check.new(
-            "the approved edit and real checklist belong to the selected task",
+            "the task shows its own checklist without claiming that an edit held before execution has started",
             fn model ->
               selected = Minga.RenderModel.UI.TasksDrawer.selected(model.ui.tasks_drawer)
               assert selected.title == @activity_goal
-              assert selected.words =~ "Editing"
+              assert selected.words =~ "Thinking"
+              refute selected.words =~ "Editing"
               assert selected.words =~ "step 2 of 3"
 
               assert Enum.any?(
