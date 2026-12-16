@@ -1981,15 +1981,14 @@ private extension Wire.AgentQueue {
 // MARK: - Editor popups from the chrome snapshot
 
 extension CommandDispatcher {
-    /// Shows completion, the hover popup with its offer, signature help and the float popup a published snapshot holds, each when a frame sent it, and hides a popup the snapshot no longer holds. A completion selection is reconciled once per selection command, whether or not it landed, so a stale one discards the local navigation preview as the Swift-decoded selection did.
+    /// Shows completion, the hover popup with its offer, signature help and the float popup a published snapshot holds, each when a frame sent it, and hides a popup the snapshot no longer holds. A completion selection is reconciled once per selection command, whether or not it landed, so a stale one discards the local navigation preview as the Swift-decoded selection did. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyEditorPopups(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameCompletion(as: committedChrome) {
-            if let completion = chrome.completion {
+            if let completion = CompletionPopupProjection.projected(from: chrome) {
                 guiState.completionState.update(
                     visible: true, anchorRow: completion.anchorRow, anchorCol: completion.anchorCol,
-                    selectedIndex: completion.selectedOffset, selectedItemID: completion.selectedItemID,
-                    rawItems: completion.items.map(Wire.CompletionItem.init),
-                    documentation: completion.documentation.map(Wire.HoverLine.init),
+                    selectedIndex: completion.selectedIndex, selectedItemID: completion.selectedItemID,
+                    rawItems: completion.items, documentation: completion.documentation,
                     totalCount: completion.totalCount, matchedCount: completion.matchedCount,
                     incomplete: completion.incomplete, generation: completion.generation
                 )
@@ -1998,21 +1997,19 @@ extension CommandDispatcher {
             }
             impact.formUnion(.editorOverlay)
         }
-        if !chrome.hasSameCompletionSelection(as: committedChrome), let selection = chrome.completionSelection {
+        if !chrome.hasSameCompletionSelection(as: committedChrome), let selection = CompletionSelectionProjection.projected(from: chrome) {
             guiState.completionState.updateSelection(
                 generation: selection.generation, selectedItemID: selection.selectedItemID,
-                documentation: selection.documentation.map(Wire.HoverLine.init)
+                documentation: selection.documentation
             )
             impact.formUnion(.editorOverlay)
         }
         if !chrome.hasSameHover(as: committedChrome) {
-            if let hover = chrome.hover {
-                // The core already paired the offer with the popup, so an absent offer clears the footer.
+            if let hover = HoverPopupProjection.projected(from: chrome) {
                 guiState.hoverPopupState.update(
                     visible: true, anchorRow: hover.anchorRow, anchorCol: hover.anchorCol,
                     focused: hover.focused, scrollOffset: hover.scrollOffset,
-                    rawLines: hover.lines.map(Wire.HoverLine.init),
-                    openAction: hover.offer.map(Wire.HoverOffer.init) ?? .hidden
+                    rawLines: hover.lines, openAction: hover.offer
                 )
             } else {
                 guiState.hoverPopupState.hide()
@@ -2020,27 +2017,132 @@ extension CommandDispatcher {
             impact.formUnion(.editorOverlay)
         }
         if !chrome.hasSameSignatureHelp(as: committedChrome) {
-            let help = chrome.signatureHelp
-            guiState.signatureHelpState.update(
-                visible: help != nil, anchorRow: help?.anchorRow ?? 0, anchorCol: help?.anchorCol ?? 0,
-                activeSignature: help?.activeSignature ?? 0, activeParameter: help?.activeParameter ?? 0,
-                rawSignatures: (help?.signatures ?? []).map { signature in
+            if let help = SignatureHelpProjection.projected(from: chrome) {
+                guiState.signatureHelpState.update(
+                    visible: true, anchorRow: help.anchorRow, anchorCol: help.anchorCol,
+                    activeSignature: help.activeSignature, activeParameter: help.activeParameter,
+                    rawSignatures: help.signatures
+                )
+            } else {
+                guiState.signatureHelpState.hide()
+            }
+            impact.formUnion(.editorOverlay)
+        }
+        if !chrome.hasSameFloatPopup(as: committedChrome) {
+            if let popup = FloatPopupProjection.projected(from: chrome) {
+                guiState.floatPopupState.update(
+                    visible: true, width: popup.width, height: popup.height, title: popup.title, lines: popup.lines
+                )
+            } else {
+                guiState.floatPopupState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+    }
+}
+
+/// The open completion a chrome snapshot holds, with the selection merged into it, as `CompletionState` takes it.
+struct CompletionPopupProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let selectedIndex: UInt16
+    let selectedItemID: String
+    let items: [Wire.CompletionItem]
+    let documentation: [Wire.HoverLine]
+    let totalCount: UInt32
+    let matchedCount: UInt32
+    let incomplete: Bool
+    let generation: UInt32
+
+    /// The completion `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> CompletionPopupProjection? {
+        chrome.completion.map { completion in
+            CompletionPopupProjection(
+                anchorRow: completion.anchorRow, anchorCol: completion.anchorCol,
+                selectedIndex: completion.selectedOffset, selectedItemID: completion.selectedItemID,
+                items: completion.items.map(Wire.CompletionItem.init),
+                documentation: completion.documentation.map(Wire.HoverLine.init),
+                totalCount: completion.totalCount, matchedCount: completion.matchedCount,
+                incomplete: completion.incomplete, generation: completion.generation
+            )
+        }
+    }
+}
+
+/// The completion selection a chrome snapshot holds as it was sent, landed or not.
+struct CompletionSelectionProjection: Sendable {
+    let generation: UInt32
+    let selectedItemID: String
+    let documentation: [Wire.HoverLine]
+
+    /// The selection sent since `chrome`'s completion command, or nil when none was.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> CompletionSelectionProjection? {
+        chrome.completionSelection.map { selection in
+            CompletionSelectionProjection(
+                generation: selection.generation, selectedItemID: selection.selectedItemID,
+                documentation: selection.documentation.map(Wire.HoverLine.init)
+            )
+        }
+    }
+}
+
+/// The visible hover popup a chrome snapshot holds, with the offer the core paired with it.
+struct HoverPopupProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let focused: Bool
+    let scrollOffset: UInt16
+    let lines: [Wire.HoverLine]
+    /// The paired offer, or `.hidden` when the core paired none, so an absent offer clears the footer.
+    let offer: Wire.HoverOffer
+
+    /// The hover popup `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> HoverPopupProjection? {
+        chrome.hover.map { hover in
+            HoverPopupProjection(
+                anchorRow: hover.anchorRow, anchorCol: hover.anchorCol, focused: hover.focused,
+                scrollOffset: hover.scrollOffset, lines: hover.lines.map(Wire.HoverLine.init),
+                offer: hover.offer.map(Wire.HoverOffer.init) ?? .hidden
+            )
+        }
+    }
+}
+
+/// The visible signature help a chrome snapshot holds.
+struct SignatureHelpProjection: Sendable {
+    let anchorRow: UInt16
+    let anchorCol: UInt16
+    let activeSignature: UInt8
+    let activeParameter: UInt8
+    let signatures: [Wire.Signature]
+
+    /// The signature help `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> SignatureHelpProjection? {
+        chrome.signatureHelp.map { help in
+            SignatureHelpProjection(
+                anchorRow: help.anchorRow, anchorCol: help.anchorCol,
+                activeSignature: help.activeSignature, activeParameter: help.activeParameter,
+                signatures: help.signatures.map { signature in
                     Wire.Signature(
                         label: signature.label, documentation: signature.documentation,
                         parameters: signature.parameters.map { Wire.SignatureParameter(label: $0.label, documentation: $0.documentation) }
                     )
                 }
             )
-            impact.formUnion(.editorOverlay)
         }
-        if !chrome.hasSameFloatPopup(as: committedChrome) {
-            let popup = chrome.floatPopup
-            guiState.floatPopupState.update(
-                visible: popup != nil, width: popup?.width ?? 0, height: popup?.height ?? 0,
-                title: popup?.title ?? "", lines: popup?.lines ?? []
-            )
-            impact.formUnion(.windowOverlay)
-        }
+    }
+}
+
+/// The visible float popup a chrome snapshot holds.
+struct FloatPopupProjection: Sendable {
+    let width: UInt16
+    let height: UInt16
+    let title: String
+    let lines: [String]
+
+    /// The float popup `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> FloatPopupProjection? {
+        chrome.floatPopup.map { FloatPopupProjection(width: $0.width, height: $0.height, title: $0.title, lines: $0.lines) }
     }
 }
 
