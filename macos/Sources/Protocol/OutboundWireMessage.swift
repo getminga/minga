@@ -8,7 +8,7 @@ import MingaUI
 /// This file only places each action's fields in the descriptor slots that `rust/minga-macos-core/src/outbound.rs` names for its message. Field order, widths, length prefixes and `{:packet, 4}` framing belong to the Rust core.
 extension OutboundAction {
     /// The descriptor the Rust encoder builds this action's message from.
-    nonisolated var wireMessage: MingaOutboundMessage {
+    package nonisolated var wireMessage: MingaOutboundMessage {
         switch self {
         case .ready(let cols, let rows, let textInset):
             return MingaOutboundMessage(opcode: OP_READY, u8s: [textInset], flags: [true], u16s: [cols, rows])

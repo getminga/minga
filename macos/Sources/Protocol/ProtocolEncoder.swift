@@ -427,6 +427,9 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
     /// `MingaOutboundEncoder` writes every byte; this transport only chooses how the packet is queued.
     private func encode(_ action: OutboundAction) {
         guard let packet = MingaOutboundEncoder.encode(action.wireMessage) else {
+            // Only the case name is logged: the payload can hold the user's text.
+            let kind = Mirror(reflecting: action).children.first?.label ?? String(describing: action)
+            protocolLogger.warning("The shared encoder could not encode outbound \(kind, privacy: .public); the input was dropped")
             lastAdmissionRejection = .invalidPayload("The editor core protocol cannot carry this input")
             return
         }
