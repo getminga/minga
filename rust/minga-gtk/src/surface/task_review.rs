@@ -3217,15 +3217,18 @@ fn clear_box(container: &gtk::Box) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minga_reference::bugs::text_window;
-    use minga_reference::state::StoreMode as NeutralStoreMode;
     use minga_wire::generated::messages::{GuiWindowContentScrollPresentation, TaskReviewFold};
     use minga_wire::outbound::{Outbound, ScrollBatch, ScrollDirection};
 
     /// The Review wheel echoes the committed content epoch and authority, so the BEAM accepts it once the Review buffer has a committed epoch.
     #[test]
     fn review_wheel_stamps_the_committed_epoch_and_authority() {
-        let mut neutral = text_window(4, 17, NeutralStoreMode::Resident, &["a", "b", "c"]);
+        let mut neutral = minga_reference::bugs::text_window(
+            4,
+            17,
+            minga_reference::state::StoreMode::Resident,
+            &["a", "b", "c"],
+        );
         neutral.scroll_presentation = Some(GuiWindowContentScrollPresentation {
             window_id: 4,
             visible_end_line: 3,
@@ -3279,7 +3282,12 @@ mod tests {
     /// Without a scroll presentation the wheel still names the window's committed content epoch, and with no review open it passes the event on.
     #[test]
     fn review_wheel_falls_back_to_the_window_epoch_and_ignores_a_closed_review() {
-        let neutral = text_window(4, 23, NeutralStoreMode::Resident, &["a"]);
+        let neutral = minga_reference::bugs::text_window(
+            4,
+            23,
+            minga_reference::state::StoreMode::Resident,
+            &["a"],
+        );
         let model = crate::shell::testing::committed(&neutral);
         let fences = CommittedScrollFences::of(model.committed().window(4).unwrap());
         assert_eq!(fences.content_epoch, 23);
