@@ -550,16 +550,20 @@ defmodule Minga.Parser.ParseSyncTest do
 
     work = ParseSync.pump(work, port, buffer)
     assert_receive {:request_sync_snapshot, :full, ^buffer, token}
-    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token) | sequence: 1})
-    assert {1, {:parse, ^buffer, ^generation, 1, 1}} = InFlight.head(work.in_flight)
+    # Version 1 and sequence 5 differ, so a delivery stamped with the wrong one of them fails.
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token) | sequence: 5})
+    assert {1, {:parse, ^buffer, ^generation, 1, 5}} = InFlight.head(work.in_flight)
 
+    # The parser's order: names, line spans, injection ranges, then the fold query's budget stop.
     work =
       work
       |> route_payload(port, highlight_names_frame(id, ["keyword"]))
+      |> route_payload(port, <<Opcodes.highlight_line_spans(), id::32, 1::32, 0::32>>)
       |> route_payload(port, injection_ranges_frame(id, 0, 3, "sql"))
 
-    expected_parse = {generation, 1, 1}
+    expected_parse = {generation, 1, 5}
     assert_receive {:deliver_syntax, {:result, ^expected_parse, {:names, ["keyword"]}}}
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:line_spans, _lines}}}
 
     assert_receive {:deliver_syntax,
                     {:result, ^expected_parse,
