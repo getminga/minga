@@ -300,14 +300,24 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     do: change_status(entry, status)
 
   defp apply_event(entry, {:tool_started, %MingaAgent.Event.ToolStart{} = event}, _now) do
-    %{
+    entry = %{
       entry
-      | activity: Activity.start_tool(entry.activity, event.tool_call_id, event.name, event.args),
-        waiting: nil,
+      | waiting: nil,
         output_commands: remember_command(entry.output_commands, event),
         task_calls: record_task_call(entry.task_calls, event)
     }
+
+    case event do
+      %MingaAgent.Event.ToolStart{execution: :running} ->
+        start_running_tool(entry, event.tool_call_id, event.name, event.args)
+
+      %MingaAgent.Event.ToolStart{execution: :waiting} ->
+        entry
+    end
   end
+
+  defp apply_event(entry, {:tool_executing, id, name, args}, _now),
+    do: start_running_tool(entry, id, name, args)
 
   defp apply_event(entry, {:tool_waiting_for_save, tool_call_id, path}, _now)
        when is_binary(tool_call_id) and is_binary(path) do
@@ -382,6 +392,11 @@ defmodule MingaEditor.Agent.Tasks.Entry do
     do: %{entry | waiting: nil}
 
   defp apply_event(entry, _event, _now), do: entry
+
+  @spec start_running_tool(t(), String.t(), String.t(), map()) :: t()
+  defp start_running_tool(entry, id, name, args) do
+    %{entry | activity: Activity.start_tool(entry.activity, id, name, args), waiting: nil}
+  end
 
   # A tool's start and end both carry its call id, so a command is found again when the call ends.
   @spec output_key(MingaAgent.Event.ToolStart.t() | MingaAgent.Event.ToolEnd.t()) :: term()

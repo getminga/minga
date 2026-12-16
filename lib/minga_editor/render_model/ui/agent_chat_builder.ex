@@ -177,6 +177,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
           agent_ui.queue
         ),
       stop_target: stop_target,
+      stop_key_hint: if(stop_target, do: ctx.intent.frame.agent_stop_key_hint),
       continue_target: continue_target,
       queue_target: queue_target(shell_agent.queue_target, agent_ui.draft_save, session),
       prompt_completion: build_prompt_completion(panel),
@@ -951,7 +952,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_view(%ToolCall{} = tc, context, id) do
     {scope, source_scope, hint} = context || {nil, nil, ""}
     recovery = MingaEditor.Agent.FolderRecovery.offer(scope, id, tc)
-    preview = tc.preview || ToolApproval.build_transcript_preview(tc.name, tc.args)
+    preview = tool_call_preview(tc)
     status = tool_call_status(tc)
     source_link = TranscriptSourceTarget.offer(source_scope, id, tc)
 
@@ -970,14 +971,27 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       stop_key: if(status == :running, do: DefaultKeys.platform_key(:agent_abort)),
       diff_counts: if(status == :complete, do: tc.diff_counts),
       auto_approved_scope: tc.auto_approved_scope,
-      preview_kind: Map.get(preview, :kind, :args),
-      preview_lines: Map.get(preview, :lines, []),
+      preview_kind: if(preview, do: preview.kind, else: :target),
+      preview_lines: if(preview, do: preview.lines, else: []),
       folder_recovery:
         if(recovery, do: {recovery, MingaEditor.Agent.FolderRecovery.label(), hint}),
       source_link: source_link,
       retained_output_offer: RetainedOutputTarget.offer(scope, id, tc)
     }
   end
+
+  @spec tool_call_preview(ToolCall.t()) :: MingaAgent.ToolApproval.Preview.t() | nil
+  defp tool_call_preview(%ToolCall{preview: %MingaAgent.ToolApproval.Preview{} = preview}),
+    do: preview
+
+  # A committed call may have no sample yet, or its sample may have been omitted before restore.
+  # Its requested edit is not a substitute for the committed file receipt.
+  defp tool_call_preview(%ToolCall{status: :complete, invocation_key: {_, _, _}, name: name})
+       when name in ["edit_file", "write_file"],
+       do: nil
+
+  defp tool_call_preview(%ToolCall{name: name, args: args}),
+    do: ToolApproval.build_transcript_preview(name, args)
 
   @spec tool_call_step(ToolCall.t(), ToolCallView.status()) :: String.t()
   defp tool_call_step(
@@ -1000,6 +1014,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   @spec tool_call_status(ToolCall.t()) :: ToolCallView.status()
   defp tool_call_status(%ToolCall{status: :error, terminal_reason: :approval_timeout}),
     do: :approval_expired
+
+  defp tool_call_status(%ToolCall{status: :running, started_at: nil}), do: :waiting
 
   defp tool_call_status(%ToolCall{status: status})
        when status in [:running, :complete, :error, :denied, :cancelled],

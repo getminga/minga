@@ -1169,6 +1169,12 @@ pub fn golden_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget) -> Gold
     ])
 }
 
+pub fn golden_gui_agent_chat_stop_key_hint(value: &GuiAgentChatStopKeyHint) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Key", GoldenValue::Bytes(value.key.clone())),
+    ])
+}
+
 pub fn golden_gui_theme_prefix(value: &GuiThemePrefix) -> GoldenValue {
     GoldenValue::Map(vec![
         ("ColorCount", GoldenValue::Int(u64::from(value.color_count))),

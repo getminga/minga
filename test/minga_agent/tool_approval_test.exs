@@ -3,9 +3,14 @@ defmodule MingaAgent.ToolApprovalTest do
 
   alias Minga.Buffer
   alias MingaAgent.ProjectView
+  alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
+  alias MingaAgent.Tool.Output
+  alias MingaAgent.Tool.Output.Revision
+  alias MingaAgent.Tool.Spec
   alias MingaAgent.ToolApproval
   alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.Tools
 
   describe "build_preview/2" do
     test "builds command preview for shell tools" do
@@ -64,8 +69,11 @@ defmodule MingaAgent.ToolApprovalTest do
       assert :ok = Buffer.replace_content(buffer, "second live\n")
 
       args = %{"path" => path, "mode" => "replace", "content" => "new\n"}
-      first_preview = ToolApproval.build_preview("write_file", args, first)
-      second_preview = ToolApproval.build_preview("write_file", args, second)
+
+      first_args = Map.put(args, "expected_revision", revision(first, path))
+      second_args = Map.put(args, "expected_revision", revision(second, path))
+      first_preview = ToolApproval.build_preview("write_file", first_args, first)
+      second_preview = ToolApproval.build_preview("write_file", second_args, second)
 
       assert %Preview{kind: :diff, creates_file?: false, lines: first_lines} = first_preview
       assert first_lines == ["file: #{path}", "-first disk", "+new"]
@@ -76,7 +84,13 @@ defmodule MingaAgent.ToolApprovalTest do
     test "a write_file creates its file only when it is absent in the invocation's project" do
       {first, path} = edit_target("existing file\n")
       second = project_context()
-      args = %{"path" => path, "mode" => "create", "content" => "new\n"}
+
+      args = %{
+        "path" => path,
+        "mode" => "create",
+        "content" => "new\n",
+        "expected_revision" => "absent"
+      }
 
       preview = ToolApproval.build_preview("write_file", args, second)
       assert %Preview{kind: :diff, creates_file?: true, added: 1, removed: 0} = preview
@@ -84,6 +98,116 @@ defmodule MingaAgent.ToolApprovalTest do
 
       assert %Preview{kind: :target, creates_file?: false} =
                ToolApproval.build_preview("write_file", args, first)
+    end
+
+    for route <- [:project, :buffer] do
+      @route route
+      test "a stale #{@route} revision cannot publish the current live file" do
+        root = Minga.Test.TempDir.create!()
+        path = "source.txt"
+        absolute = Path.join(root, path)
+        File.write!(absolute, "before")
+        buffer = start_supervised!({Buffer.Process, file_path: absolute})
+
+        context =
+          if @route == :project, do: project_context(root), else: Context.new(project_root: root)
+
+        args = %{
+          "path" => path,
+          "mode" => "replace",
+          "content" => "replacement",
+          "expected_revision" => revision(context, path)
+        }
+
+        assert :ok = Buffer.replace_content(buffer, "unapproved live text")
+
+        assert {%Preview{kind: :target, lines: lines}, {:error, _reason}} =
+                 ToolApproval.prepare_preview("write_file", args, context)
+
+        assert lines == [
+                 "file: #{path}",
+                 "No diff is available: stale revision; read the file again"
+               ]
+
+        fresh = %{args | "expected_revision" => revision(context, path)}
+
+        assert {%Preview{kind: :diff, lines: lines}, {:ok, _binding}} =
+                 ToolApproval.prepare_preview("write_file", fresh, context)
+
+        assert lines == ["file: #{path}", "-unapproved live text", "+replacement"]
+      end
+    end
+
+    test "a protected destination does not publish an otherwise valid diff" do
+      context = project_context()
+      path = ".git/config"
+      absolute = Path.join(context.project_root, path)
+      File.mkdir_p!(Path.dirname(absolute))
+      File.write!(absolute, "existing configuration")
+
+      args = %{
+        "path" => path,
+        "mode" => "replace",
+        "content" => "replacement",
+        "expected_revision" => revision(context, path)
+      }
+
+      assert %Preview{kind: :target, lines: lines} =
+               ToolApproval.build_preview("write_file", args, context)
+
+      assert lines == ["file: .git/config", "No diff is available: git metadata"]
+    end
+
+    test "an unopened disk file cannot supply a diff for an open-buffer-only route" do
+      {context, path} = edit_target("existing text")
+      buffer_only = Context.new(project_root: context.project_root)
+
+      args = %{
+        "path" => path,
+        "mode" => "replace",
+        "content" => "replacement",
+        "expected_revision" => revision(buffer_only, path)
+      }
+
+      assert %Preview{kind: :target, lines: lines} =
+               ToolApproval.build_preview("write_file", args, buffer_only)
+
+      assert lines == ["file: #{path}", "No diff is available: editable view unavailable"]
+    end
+
+    test "a write approved through a live buffer cannot follow a retargeted alias" do
+      root = Minga.Test.TempDir.create!()
+      first = Path.join(root, "first.txt")
+      second = Path.join(root, "second.txt")
+      link = Path.join(root, "alias.txt")
+      File.write!(first, "same")
+      File.write!(second, "same")
+      File.ln_s!(Path.basename(first), link)
+      buffer = start_supervised!({Buffer.Process, file_path: link})
+      context = Context.new(project_root: root)
+
+      args = %{
+        "path" => link,
+        "mode" => "replace",
+        "content" => "updated",
+        "expected_revision" => revision(context, link)
+      }
+
+      assert {%Preview{kind: :diff}, {:ok, target}} =
+               ToolApproval.prepare_preview("write_file", args, context)
+
+      File.rm!(link)
+      File.ln_s!(Path.basename(second), link)
+
+      # The buffer still owns the alias and the token's revision, so only the destination changed.
+      assert {:ok, ^buffer} = Buffer.pid_for_file(link)
+      tool = Enum.find(Tools.all(), &(&1.name == "write_file"))
+      write = Spec.build_callback(tool, Context.bind_file_approval(context, target))
+      assert {:error, message} = write.(args)
+      assert message =~ "write target"
+      assert Buffer.content(buffer) == "same"
+      assert File.read!(first) == "same"
+      assert File.read!(link) == "same"
     end
 
     test "keeps a real blank line visible without counting a final newline as one" do
@@ -167,6 +291,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
       args = %{
         "path" => path,
+        "expected_revision" => revision(context, path),
         "edits" => [
           %{"old_text" => "two\n", "new_text" => "2\n2b\n"},
           %{"old_text" => "four", "new_text" => "4"}
@@ -192,6 +317,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
       args = %{
         "path" => path,
+        "expected_revision" => revision(context, path),
         "edits" => [
           %{"old_text" => "four", "new_text" => "4"},
           %{"old_text" => "one\n", "new_text" => "zero\none\n"}
@@ -212,6 +338,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
       args = %{
         "path" => path,
+        "expected_revision" => revision(context, path),
         "edits" => [
           %{"old_text" => "one", "new_text" => "1"},
           %{"old_text" => "", "new_text" => "three"}
@@ -230,6 +357,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
       args = %{
         "path" => path,
+        "expected_revision" => revision(context, path),
         "edits" => [
           %{"old_text" => "one", "new_text" => "first"},
           %{"old_text" => "first", "new_text" => "changed"}
@@ -239,7 +367,11 @@ defmodule MingaAgent.ToolApprovalTest do
       preview = ToolApproval.build_preview("edit_file", args, context)
 
       assert preview.kind == :target
-      assert preview.lines == ["file: #{path}", "No diff is available for the proposed edit."]
+
+      assert preview.lines == [
+               "file: #{path}",
+               "No diff is available: edit 2 failed: overlapping_edit"
+             ]
     end
 
     test "an edit without a readable target does not show a prepared diff" do
@@ -253,7 +385,7 @@ defmodule MingaAgent.ToolApprovalTest do
 
       assert preview.lines == [
                "file: /nonexistent/file.ex",
-               "No diff is available for the proposed edit."
+               "No diff is available: no writable file route is available"
              ]
     end
 
@@ -307,6 +439,7 @@ defmodule MingaAgent.ToolApprovalTest do
           "edit_file",
           %{
             "path" => path,
+            "expected_revision" => revision(context, path),
             "edits" => [
               %{"old_text" => "old", "new_text" => "new"},
               %{"old_text" => "before", "new_text" => "after"}
@@ -327,7 +460,11 @@ defmodule MingaAgent.ToolApprovalTest do
       preview =
         ToolApproval.build_preview(
           "edit_file",
-          %{path: path, edits: [%{old_text: "old", new_text: "new"}]},
+          %{
+            path: path,
+            expected_revision: revision(context, path),
+            edits: [%{old_text: "old", new_text: "new"}]
+          },
           context
         )
 
@@ -375,9 +512,16 @@ defmodule MingaAgent.ToolApprovalTest do
     {context, path}
   end
 
-  defp project_context do
-    root = Minga.Test.TempDir.create!()
+  defp project_context(root \\ Minga.Test.TempDir.create!()) do
     {:ok, view} = ProjectView.direct(root)
     Context.new(project_root: root, project_view: view)
+  end
+
+  defp revision(context, path) do
+    retained = RetainedContextFixture.new(context.project_root, "approval-source")
+    context = Context.for_tool_call(context, retained.artifact_store, "approval", "source")
+    {context, path} = Context.for_path(context, path)
+    assert {:ok, %Output{revision: revision}} = Context.capture_file(context, path)
+    Revision.token(revision)
   end
 end

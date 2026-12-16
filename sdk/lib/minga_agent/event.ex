@@ -16,6 +16,7 @@ defmodule MingaAgent.Event do
           | retry_scheduled()
           | thinking_delta()
           | tool_start()
+          | tool_executing()
           | tool_update()
           | tool_waiting_for_save()
           | tool_end()
@@ -40,7 +41,13 @@ defmodule MingaAgent.Event do
           name: String.t(),
           args: map(),
           invocation_key: term(),
-          entry_id: pos_integer() | nil
+          entry_id: pos_integer() | nil,
+          execution: :waiting | :running
+        }
+  @type tool_executing :: %__MODULE__.ToolExecuting{
+          invocation_key: {String.t(), String.t(), String.t()},
+          monotonic_ms: integer(),
+          unix_ms: non_neg_integer()
         }
   @type tool_update :: %__MODULE__.ToolUpdate{
           tool_call_id: String.t(),
@@ -145,14 +152,27 @@ defmodule MingaAgent.Event do
   defmodule ToolStart do
     @moduledoc false
     @enforce_keys [:tool_call_id, :name]
-    defstruct [:tool_call_id, :name, :invocation_key, :entry_id, args: %{}]
+    defstruct [:tool_call_id, :name, :invocation_key, :entry_id, args: %{}, execution: :running]
 
     @type t :: %__MODULE__{
             tool_call_id: String.t(),
             name: String.t(),
             args: map(),
             invocation_key: term(),
-            entry_id: pos_integer() | nil
+            entry_id: pos_integer() | nil,
+            execution: :waiting | :running
+          }
+  end
+
+  defmodule ToolExecuting do
+    @moduledoc false
+    @enforce_keys [:invocation_key, :monotonic_ms, :unix_ms]
+    defstruct [:invocation_key, :monotonic_ms, :unix_ms]
+
+    @type t :: %__MODULE__{
+            invocation_key: {String.t(), String.t(), String.t()},
+            monotonic_ms: integer(),
+            unix_ms: non_neg_integer()
           }
   end
 

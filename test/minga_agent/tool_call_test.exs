@@ -77,6 +77,19 @@ defmodule MingaAgent.ToolCallTest do
     end
   end
 
+  test "a waiting call starts once and a late execution signal cannot reopen it" do
+    waiting = ToolCall.waiting("id", "shell", %{}, {"req", "cp", "id"})
+    assert ToolCall.approve_execution(waiting) === waiting
+
+    started = ToolCall.begin_execution(waiting, -10, 100)
+    assert %ToolCall{started_at: -10, started_at_unix_ms: 100} = started
+    assert ToolCall.begin_execution(started, -5, 200) === started
+
+    denied = ToolCall.deny(waiting, "refused")
+    assert %ToolCall{duration_ms: nil, started_at: nil} = denied
+    assert ToolCall.begin_execution(denied, -5, 200) === denied
+  end
+
   test "interruption preserves legacy streamed bytes when typed output is absent" do
     call = ToolCall.new("id", "shell") |> ToolCall.update_partial("captured bytes")
     aborted = ToolCall.abort(call)

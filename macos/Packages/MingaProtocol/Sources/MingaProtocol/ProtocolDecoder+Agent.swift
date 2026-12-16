@@ -35,6 +35,7 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
     var draftAttachmentOffer: UInt64 = 0
     var question: AgentQuestionOffer?
     var stopTarget: AgentStopTarget?
+    var stopKeyHint: String?
     var continueTarget: AgentStopTarget?
     var promptPresentation: UInt64?
     var queueTarget: AgentQueueTarget?

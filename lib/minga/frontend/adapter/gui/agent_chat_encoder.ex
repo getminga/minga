@@ -135,6 +135,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       sections
       |> add_question_section(model.pending_question)
       |> add_turn_target_section(@section_chat_stop_target, model.stop_target)
+      |> add_stop_key_hint_section(model.stop_key_hint)
       |> add_turn_target_section(@section_chat_continue_target, model.continue_target)
       |> add_queue_target_section(model.queue_target)
       |> add_lifecycle_section(model)
@@ -227,6 +228,18 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
       |> IO.iodata_to_binary()
 
     [encode_section(@section_chat_pane_label, payload) | sections]
+  end
+
+  @spec add_stop_key_hint_section([binary()], String.t() | nil) :: [binary()]
+  defp add_stop_key_hint_section(sections, nil), do: sections
+
+  defp add_stop_key_hint_section(sections, key) do
+    payload =
+      %{key: key}
+      |> Minga.Protocol.Encode.encode_gui_agent_chat_stop_key_hint()
+      |> IO.iodata_to_binary()
+
+    [encode_section(@section_chat_stop_key_hint, payload) | sections]
   end
 
   @spec add_pane_target_section([binary()], AgentChat.pane_target()) :: [binary()]

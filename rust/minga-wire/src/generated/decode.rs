@@ -4885,6 +4885,17 @@ pub fn decode_gui_agent_chat_pane_target(cursor: &mut Cursor<'_>) -> Result<GuiA
     })
 }
 
+/// Decodes one `GuiAgentChatStopKeyHint`.
+pub fn decode_gui_agent_chat_stop_key_hint(cursor: &mut Cursor<'_>) -> Result<GuiAgentChatStopKeyHint, ErrorKind> {
+    let f_key = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentChatStopKeyHint {
+        key: f_key,
+    })
+}
+
 /// Decodes one `GuiThemePrefix`.
 pub fn decode_gui_theme_prefix(cursor: &mut Cursor<'_>) -> Result<GuiThemePrefix, ErrorKind> {
     let f_color_count = match cursor.read_u8() {

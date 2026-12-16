@@ -304,6 +304,7 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
             "question_queue_note": question?.queueNote ?? "",
             "stop_session_id": stopTarget?.sessionID ?? "",
             "stop_request_id": stopTarget?.requestID ?? "",
+            "stop_key_hint": stopTarget?.keyHint ?? "",
             "continue_session_id": continueTarget?.sessionID ?? "",
             "continue_request_id": continueTarget?.requestID ?? "",
             "pending_tool_name": pendingToolName ?? "",

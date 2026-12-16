@@ -13,6 +13,32 @@ defmodule MingaEditor.Input.ScopedAgentSubStatesTest do
   alias MingaEditor.Agent.PromptBuffer
   alias MingaEditor.State.Agent, as: AgentState
 
+  test "the Stop row hint follows the focused composer's key route, not the running turn" do
+    state = base_state(keymap_scope: :agent, agentic_active: true)
+    ui = PromptBuffer.set_input_focused(state.workspace.agent_ui, true)
+    state = MingaEditor.Shell.Traditional.Workflow.install_agent_ui(state, ui)
+
+    owner = %Minga.RenderModel.UI.FocusOwner{
+      surface: :agent,
+      responder: :editor_view,
+      window_id: 1
+    }
+
+    for mode <- [:insert, :normal] do
+      workspace = MingaEditor.Session.State.transition_mode(state.workspace, mode)
+
+      assert MingaEditor.Input.Scoped.agent_stop_key_hint(%{state | workspace: workspace}, owner) ==
+               "⌘."
+    end
+
+    for key <- [?v, ?d] do
+      {:handled, pending} = walk_surface_handlers(state, key, 0)
+      assert MingaEditor.Input.Scoped.agent_stop_key_hint(pending, owner) == nil
+    end
+
+    assert MingaEditor.Input.Scoped.agent_stop_key_hint(state, %{owner | surface: :picker}) == nil
+  end
+
   describe "agent scope — tool approval sub-state" do
     setup do
       state = base_state(keymap_scope: :agent, agentic_active: true)

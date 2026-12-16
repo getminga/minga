@@ -2183,6 +2183,16 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_gui_agent_chat_stop_key_hint(map()) :: iodata()
+  def encode_gui_agent_chat_stop_key_hint(model), do: encode_gui_agent_chat_stop_key_hint(model, :gui_agent_chat, [:stop_key_hint])
+
+  @spec encode_gui_agent_chat_stop_key_hint(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_chat_stop_key_hint(model, command, path) do
+    [
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:key | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :key)),
+    ]
+  end
+
   @spec encode_gui_theme(map()) :: iodata()
   def encode_gui_theme(model), do: encode_gui_theme(model, :gui_theme, [])
 

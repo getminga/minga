@@ -45,9 +45,12 @@ defmodule MingaEditor.Agent.Events do
   def dispatch(
         %EditorState{} = state,
         _session_pid,
-        {:tool_started, %MingaAgent.Event.ToolStart{} = event}
+        {:tool_started, %MingaAgent.Event.ToolStart{execution: :running} = event}
       ),
       do: ToolEventWorkflow.started(state, event.tool_call_id, event.name, event.args)
+
+  def dispatch(%EditorState{} = state, _session_pid, {:tool_executing, id, name, args}),
+    do: ToolEventWorkflow.started(state, id, name, args)
 
   def dispatch(
         %EditorState{} = state,

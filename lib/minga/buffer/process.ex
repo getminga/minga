@@ -705,6 +705,20 @@ defmodule Minga.Buffer.Process do
     end
   end
 
+  @doc "Checks the target and revision from the buffer's own state without changing it."
+  @spec preflight_mutation(
+          GenServer.server(),
+          FileMutation.expectation(),
+          FileMutation.operation(),
+          FileMutation.identity(),
+          FileMutation.target()
+        ) :: FileMutation.preflight()
+  def preflight_mutation(server, expected, operation, identity, target) do
+    GenServer.call(server, {:preflight_mutation, {expected, operation, identity}, target})
+  catch
+    :exit, _reason -> {:error, :buffer_unavailable}
+  end
+
   @typedoc "Options for `conditional_mutate/6`."
   @type conditional_mutate_opt ::
           {:on_wait, (pid() -> term())}
@@ -3244,6 +3258,15 @@ defmodule Minga.Buffer.Process do
     end
   end
 
+  def handle_call({:preflight_mutation, request, target}, _from, state) do
+    reply =
+      with {:ok, read, proposed, _geometry} <- prepare_minga_mutation(state, request, target) do
+        {:ok, read, proposed}
+      end
+
+    {:reply, reply, state}
+  end
+
   def handle_call(
         {:conditional_mutate, _expected, _operation, _identity, _source, _reply_to, _target},
         _from,
@@ -3283,26 +3306,14 @@ defmodule Minga.Buffer.Process do
   end
 
   def handle_call(
-        {:conditional_mutate, _expected, operation, _identity, _source, _reply_to, _target},
-        _from,
-        state
-      )
-      when operation == :delete or elem(operation, 0) == :create do
-    {:reply, {:error, :unsupported_operation}, state}
-  end
-
-  def handle_call(
-        {:conditional_mutate, expected, operation, identity, source, _reply_to, _target},
+        {:conditional_mutate, expected, operation, identity, source, _reply_to, {target, _}},
         _from,
         state
       ) do
-    content = Document.content(state.document)
-    generation = mutation_generation(identity, state)
-
     with :ok <- CancellationGate.check_mutation(self(), source, nil),
-         {:ok, new_content, geometry} when is_binary(new_content) <-
-           FileMutation.prepare({:ok, content}, generation, identity, expected, operation) do
-      receipt = FileMutation.Receipt.committed({:ok, content}, new_content)
+         {:ok, read, new_content, geometry} when is_binary(new_content) <-
+           prepare_minga_mutation(state, {expected, operation, identity}, target) do
+      receipt = FileMutation.Receipt.committed(read, new_content)
       {:reply, {:ok, receipt}, replace_content_by_changes(state, new_content, source, geometry)}
     else
       {:error, _} = error -> {:reply, error, state}
@@ -5824,14 +5835,9 @@ defmodule Minga.Buffer.Process do
          {expected, operation, identity, {target, admission} = checked},
          source
        ) do
-    read = buffer_source(state)
-    generation = mutation_generation(identity, state)
-
     with :ok <- CancellationGate.check_mutation(self(), source, admission),
-         :ok <- check_minga_target(state.file_path, target, :admit),
-         :ok <- writable_by_minga(state),
-         {:ok, new, geometry} <-
-           FileMutation.prepare(read, generation, identity, expected, operation) do
+         {:ok, read, new, geometry} <-
+           prepare_minga_mutation(state, {expected, operation, identity}, target) do
       if BufState.dirty?(state) or not MingaWaits.empty?(state.minga_waits),
         do: {:wait, read},
         else: write_checked(state, {read, operation, checked}, {new, geometry}, source, :first)
@@ -5839,6 +5845,43 @@ defmodule Minga.Buffer.Process do
       {:error, _reason} = error -> {error, state}
     end
   end
+
+  @spec prepare_minga_mutation(
+          state(),
+          {FileMutation.expectation(), FileMutation.operation(), FileMutation.identity()},
+          FileMutation.target() | nil
+        ) ::
+          {:ok, FileMutation.source(), binary() | :deleted, FileMutation.geometry()}
+          | {:error, term()}
+  defp prepare_minga_mutation(%{read_only: true}, _request, _target), do: {:error, :read_only}
+
+  defp prepare_minga_mutation(state, {expected, operation, identity}, target) do
+    with :ok <- check_minga_target(state.file_path, target, :admit),
+         {:ok, read} <- mutation_source(state, operation),
+         {:ok, new, geometry} <-
+           FileMutation.prepare(
+             read,
+             mutation_generation(identity, state),
+             identity,
+             expected,
+             operation
+           ) do
+      {:ok, read, new, geometry}
+    end
+  end
+
+  @spec mutation_source(state(), FileMutation.operation()) ::
+          {:ok, FileMutation.source()} | {:error, term()}
+  defp mutation_source(%{buffer_type: :file, file_path: path} = state, _operation)
+       when is_binary(path) do
+    with :ok <- writable_by_minga(state), do: {:ok, buffer_source(state)}
+  end
+
+  defp mutation_source(_state, operation)
+       when operation == :delete or elem(operation, 0) == :create,
+       do: {:error, :unsupported_operation}
+
+  defp mutation_source(state, _operation), do: {:ok, {:ok, Document.content(state.document)}}
 
   @spec check_minga_target(
           String.t() | nil,

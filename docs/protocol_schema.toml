@@ -3836,6 +3836,15 @@ fields = [
   { name = "generation", type = "u64" },
 ]
 
+# The Mac Stop chord is reachable through the current keyboard scope, independently of the transcript.
+[[sections]]
+opcode = "gui_agent_chat"
+id = 0x1A
+name = "stop_key_hint"
+fields = [
+  { name = "key", type = "string16" },
+]
+
 # ── Command field layouts for custom-framed commands ───────────────────────
 #
 # Each [[command_fields]] entry describes the body of one opcode, after its opcode byte and any length prefix. The generator emits a struct and a decoder for it.

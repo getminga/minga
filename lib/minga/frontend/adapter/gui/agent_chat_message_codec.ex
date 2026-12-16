@@ -505,8 +505,9 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   defp preview_kind_byte(:target), do: 3
   defp preview_kind_byte(_), do: 0
 
+  # The legacy status byte represents an unfinished call; the step state distinguishes waiting.
   @spec tool_call_status_byte(ToolCallView.status()) :: 0..5
-  defp tool_call_status_byte(:running), do: 0
+  defp tool_call_status_byte(status) when status in [:waiting, :running], do: 0
   defp tool_call_status_byte(:complete), do: 1
   defp tool_call_status_byte(:error), do: 2
   defp tool_call_status_byte(:denied), do: 3

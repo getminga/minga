@@ -1837,9 +1837,13 @@ struct AgentChatViewTests {
         #expect(!texts.contains("changed"))
     }
 
-    @Test("Stop hints show the offered key only while the displayed turn can stop",
-          arguments: [false, true])
-    @MainActor func runningStepStopHint(canStop: Bool) throws {
+    @Test("A running row shows a Stop hint only when the current keyboard route supplies it",
+          arguments: [
+              AgentStopTarget?.none,
+              .some(.init(sessionID: "session", requestID: "request")),
+              .some(.init(sessionID: "session", requestID: "request", keyHint: "⌘."))
+          ])
+    @MainActor func runningStepStopHint(target: AgentStopTarget?) throws {
         let state = chatState(messages: [
             .toolCall(
                 id: 1, name: "run_command", summary: "mix test", status: 0, isError: false, collapsed: true,
@@ -1847,7 +1851,6 @@ struct AgentChatViewTests {
                 step: .init(text: "Running `mix test`", state: 1, stopKey: "⌘.")
             )
         ])
-        let target = canStop ? AgentStopTarget(sessionID: "session", requestID: "request") : nil
         state.update(
             visible: true, status: .thinking, model: "", thinkingLevel: "",
             prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
@@ -1858,8 +1861,8 @@ struct AgentChatViewTests {
             .inspect()
         let texts = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(texts.contains("Running mix test"))
-        #expect(texts.contains("⌘.") == canStop)
-        #expect(texts.contains("stop") == canStop)
+        #expect(texts.contains("⌘.") == (target?.keyHint != nil))
+        #expect(texts.contains("stop") == (target?.keyHint != nil))
     }
 
     @Test("Running time stays at zero for a future start and advances in whole seconds")

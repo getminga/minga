@@ -2985,6 +2985,15 @@ pub fn encode_gui_agent_chat_pane_target(value: &GuiAgentChatPaneTarget, out: &m
     Ok(())
 }
 
+/// Encodes one `GuiAgentChatStopKeyHint`.
+pub fn encode_gui_agent_chat_stop_key_hint(value: &GuiAgentChatStopKeyHint, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    match write_string16(out, &value.key) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Encodes one `GuiThemePrefix`.
 pub fn encode_gui_theme_prefix(value: &GuiThemePrefix, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     out.push(value.color_count);
