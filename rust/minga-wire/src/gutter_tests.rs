@@ -1,14 +1,14 @@
 //! Tests for repeatable `gui_gutter` counted-array sections across multiple chunks.
 
-use crate::codec::ErrorKind;
-use crate::generated::command::{Command, decode_command};
+use crate::codec::{EncodeErrorKind, ErrorKind};
+use crate::generated::command::{Command, decode_command, encode_command};
 use crate::generated::encode::{
     encode_gui_gutter_authorship_added, encode_gui_gutter_authorship_removed,
     encode_gui_gutter_diagnostic_overview_marks, encode_gui_gutter_resident_overrides,
     encode_gui_gutter_review_marks,
 };
 use crate::generated::messages::{
-    GutterAuthoredRegion, GutterDiagnosticMark, GutterEntry, GutterReviewMark,
+    GuiGutter, GutterAuthoredRegion, GutterDiagnosticMark, GutterEntry, GutterReviewMark,
 };
 use crate::generated::opcodes;
 
@@ -26,6 +26,15 @@ fn build_gutter_packet(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
     for (id, body) in sections {
         push_section(&mut packet, *id, body);
     }
+    packet
+}
+
+fn encode_round_trip(command: &Command) -> Vec<u8> {
+    let mut packet = Vec::new();
+    encode_command(command, &mut packet).expect("gutter encodes");
+    let (decoded, end) = decode_command(&packet, 0).expect("encoded gutter decodes");
+    assert_eq!(end, packet.len());
+    assert_eq!(&decoded, command);
     packet
 }
 
@@ -85,7 +94,7 @@ fn decodes_multi_chunk_resident_overrides_in_order() {
 }
 
 #[test]
-fn decodes_multi_chunk_authorship_added_over_3120_regions_in_order() {
+fn round_trips_multi_chunk_authorship_added_over_3120_regions_in_order() {
     // 65,533 / 21 = 3,120 regions max per chunk; split 3,300 regions across two chunks.
     let all: Vec<GutterAuthoredRegion> = (0..3300).map(authored_region).collect();
     let (chunk1, chunk2) = all.split_at(3120);
@@ -98,12 +107,86 @@ fn decodes_multi_chunk_authorship_added_over_3120_regions_in_order() {
     let packet = build_gutter_packet(&[(0x07, b1), (0x07, b2)]);
     let (cmd, end) = decode_command(&packet, 0).expect("multi-chunk authorship_added decodes");
     assert_eq!(end, packet.len());
-    let Command::GuiGutter(gutter) = cmd else {
+    let Command::GuiGutter(gutter) = &cmd else {
         panic!("expected GuiGutter");
     };
-    let decoded = gutter.authorship_added.expect("authorship_added present");
-    assert_eq!(decoded.len(), 3300);
-    assert_eq!(decoded, all);
+    assert_eq!(gutter.authorship_added.as_deref(), Some(all.as_slice()));
+    assert_eq!(encode_round_trip(&cmd), packet);
+}
+
+#[test]
+fn round_trips_an_empty_repeatable_array_without_emitting_absent_arrays() {
+    let command = Command::GuiGutter(GuiGutter {
+        resident_overrides: Some(Vec::new()),
+        diagnostic_overview_marks: Some(Vec::new()),
+        ..GuiGutter::default()
+    });
+
+    assert_eq!(
+        encode_round_trip(&command),
+        build_gutter_packet(&[(0x05, vec![0, 0]), (0x0B, vec![0, 0])])
+    );
+}
+
+#[test]
+fn round_trips_variable_sized_resident_overrides_at_the_byte_limit() {
+    let custom_sign = |buf_line, text_bytes| GutterEntry {
+        buf_line,
+        sign_type: 8,
+        sign_text: vec![b'x'; text_bytes],
+        ..GutterEntry::default()
+    };
+    // 243 * 269 + 166 + the two-byte count exactly fills a u16 section.
+    let mut overrides: Vec<_> = (0..243).map(|line| custom_sign(line, 255)).collect();
+    overrides.push(custom_sign(243, 152));
+    overrides.push(GutterEntry {
+        buf_line: 244,
+        ..GutterEntry::default()
+    });
+
+    let packet = encode_round_trip(&Command::GuiGutter(GuiGutter {
+        resident_overrides: Some(overrides),
+        ..GuiGutter::default()
+    }));
+    assert_eq!(
+        &packet[..7],
+        &[opcodes::GUI_GUTTER, 2, 0x05, 0xFF, 0xFF, 0, 244]
+    );
+    let second = 5 + usize::from(u16::MAX);
+    assert_eq!(&packet[second..second + 5], &[0x05, 0, 12, 0, 1]);
+}
+
+#[test]
+fn round_trips_255_sections_and_refuses_a_256th() {
+    const REGIONS_PER_SECTION: u32 = 3120;
+    let last_full_command = (u32::from(u8::MAX) - 1) * REGIONS_PER_SECTION + 1;
+    let mut command = Command::GuiGutter(GuiGutter {
+        authorship_added: Some((0..last_full_command).map(authored_region).collect()),
+        ..GuiGutter::default()
+    });
+    let mut packet = encode_round_trip(&command);
+    assert_eq!(packet[1], u8::MAX);
+
+    for extra_section in [0x07, 0x0C, 0x0D] {
+        let Command::GuiGutter(gutter) = &mut command else {
+            panic!("expected GuiGutter");
+        };
+        let regions = gutter.authorship_added.as_mut().unwrap();
+        // Overflow within one array, in a later repeatable field, or in a later singleton.
+        if extra_section == 0x07 {
+            regions.extend(
+                (last_full_command..last_full_command + REGIONS_PER_SECTION).map(authored_region),
+            );
+        } else {
+            regions.truncate(last_full_command as usize);
+        }
+        gutter.review_marks = (extra_section == 0x0C).then(Vec::new);
+        gutter.authorship_labels = (extra_section == 0x0D).then(Vec::new);
+        packet.clear();
+        let error =
+            encode_command(&command, &mut packet).expect_err("the 256th section cannot fit");
+        assert_eq!(error.kind, EncodeErrorKind::TooLarge);
+    }
 }
 
 #[test]

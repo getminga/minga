@@ -783,23 +783,32 @@ fn stage_gutter(
     let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
         .map_err(|_| INVALID_ROWS)?
         .map(Arc::new);
-    let overview_revision = match &gutter.diagnostic_overview {
-        None => None,
-        Some(overview) if overview.retain == 1 => {
-            if gutter.diagnostic_overview_marks.is_some()
-                || previous.and_then(|p| p.overview_revision) != Some(overview.revision)
-            {
-                return Err(INVALID_ROWS);
-            }
+    let overview_revision = match (
+        &gutter.diagnostic_overview,
+        &gutter.diagnostic_overview_marks,
+    ) {
+        (None, None) => None,
+        (Some(overview), None)
+            if overview.retain == 1
+                && previous.and_then(|p| p.overview_revision) == Some(overview.revision) =>
+        {
             Some(overview.revision)
         }
-        Some(overview) => {
-            if overview.revision == 0 || gutter.diagnostic_overview_marks.is_none() {
-                return Err(INVALID_ROWS);
-            }
+        (Some(overview), Some(marks))
+            if overview.retain == 0
+                && overview.revision != 0
+                && marks.windows(2).all(|pair| pair[0].line < pair[1].line) =>
+        {
             Some(overview.revision)
         }
+        _ => return Err(INVALID_ROWS),
     };
+    if let Some(marks) = &gutter.review_marks {
+        let mut row_ids = HashSet::with_capacity(marks.len());
+        if marks.iter().any(|mark| !row_ids.insert(mark.row_id)) {
+            return Err(INVALID_ROWS);
+        }
+    }
     Ok(Gutter {
         window,
         layout,
