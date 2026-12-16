@@ -74,8 +74,7 @@ defmodule MingaEditor.Shell.Traditional.TasksDrawerTest do
     assert working.id == approval.id
     assert working.title == approval.title
     assert working.state == :working
-    assert working.words =~ "Editing"
-    assert working.words =~ "step 2 of 3"
+    assert working.words == "Thinking · step 2 of 3"
     assert Conversations.session(editor_state(fixture.ctx)) == source
 
     fixture = StoryboardSession.press(fixture, "q") |> StoryboardSession.settle()
