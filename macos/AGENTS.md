@@ -41,10 +41,11 @@ ProtocolEncoder ──stdout ({:packet,4})──►  Port.Manager
 
 ### Data flow: BEAM → screen
 
-1. **ProtocolReader** reads length-prefixed binary messages from stdin on a background thread
-2. **ProtocolDecoder** parses bytes into `RenderCommand` enum cases (one enum per opcode)
+1. **ProtocolReader** reads the `{:packet, 4}` stream on a background thread through the shared Rust core's framer (`MingaInboundFramer` in `Packages/MingaRustCore`), which splits it into packets and decodes each into the core's deliveries
+2. **ProtocolDecoder** parses the same packet into `RenderCommand` enum cases (one enum per opcode) for Swift's staging, and both reach the main thread as one `InboundPacket` through `ProtocolEventHandoff`
 3. **CommandDispatcher** routes each command: metadata goes to `FrameState`, chrome data goes to `GUIState` sub-states, content goes to `GUIWindowContent`
-4. **CommandDispatcher** stages commands between `begin_frame` and `commit_frame`, then publishes the committed model atomically. The Metal renderer draws committed window content, and SwiftUI views reactively update from committed `@Observable` state.
+4. **CommandDispatcher** stages commands between `begin_frame` and `commit_frame` and checks their content. The one `EditorCoreSession` (`Protocol/FrameCommitAuthority.swift`, wrapping the Rust `MingaCoreSession`) decides the commit with Swift's verdict as an input; Swift publishes the frozen transaction only when the core applied the frame, then runs the frame's effects, and only then hands the core's `frame_applied` or `frame_rejected` to `ProtocolEncoder`. Swift never checks frame identity and never builds a status. The Metal renderer draws committed window content, and SwiftUI views reactively update from committed `@Observable` state.
+5. Shell effects (window title, background, clipboard, font, protocol errors, the quit response, desktop notifications) come only from the core's effect queue, drained once per settlement; the Swift decoder leaves those opcodes out of the frame it stages.
 
 ### Data flow: user → BEAM
 
