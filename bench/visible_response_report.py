@@ -1,0 +1,461 @@
+"""Reduce private traces offline. Only a matching window sample can close a visible interval."""
+
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+import json
+import math
+from pathlib import Path
+from statistics import median
+
+import numpy as np
+
+
+def stats(values):
+    values = sorted(x for x in values if x is not None)
+    if not values:
+        return {"n": 0}
+    return dict(n=len(values), median=median(values), p95=values[math.ceil(len(values) * .95) - 1],
+                worst=values[-1], small_n=len(values) < 100)
+
+
+def delta(a, b):
+    return round((b - a) * 1000, 4) if a and b and b >= a else None
+
+
+def stages(events, beam):
+    """Retain the whole attempt ledger, including absent callbacks, redraws and presentations that show no new input."""
+    commits, attempts, inputs = {}, {}, {}
+    dispatch, pipeline, emit = {}, {}, {}
+    for span in beam:
+        ms = span["ns"] / 1e6
+        if span["stage"] == "dispatch":
+            dispatch[span["input_seq"]] = ms
+        elif span["stage"] == "pipeline":
+            pipeline[span["frame_seq"]] = ms
+        else:
+            emit[span["frame_seq"]] = ms
+    current = None
+    for event in events:
+        t, kind = event["t"], event["kind"]
+        if kind == "input":
+            current = inputs[event["action"], event["step"]] = dict(sent=t)
+        elif kind == "key" and current is not None:
+            seq = event["input"]
+            current.update(input=seq, enqueue=t, beam_dispatch_ms=dispatch.get(seq))
+        elif kind == "dispatched":
+            current["appkit_ms"] = delta(current["sent"], t)
+            current = None
+        elif kind in ("begin", "apply"):
+            frame = event["frame"]
+            commit = commits.setdefault((event["generation"], frame), {})
+            commit[kind] = t
+            if kind == "apply":
+                commit.update(input=event["input"], mode=event["mode"], drawer=event["drawer"],
+                              beam_pipeline_ms=pipeline.get(frame), beam_emit_ms=emit.get(frame),
+                              frontend_commit_ms=delta(commit.get("begin"), t))
+        elif kind == "draw":
+            commit = commits.get((event["generation"], event["frame"]), {})
+            attempts[event["attempt"]] = dict(event, **commit, wait_draw_ms=delta(commit.get("apply"), t))
+        elif kind in ("submit", "gpu", "present", "display"):
+            draw = attempts[event["attempt"]]
+            stage = "copy" if event.get("copy") else "render"
+            if kind == "submit":
+                draw[stage + "_submit"] = t
+                if stage == "render":
+                    draw["cpu_prep_ms"] = delta(draw["t"], t)
+            elif kind == "gpu":
+                end = event["end"] if event["completed"] and event["end"] else None
+                draw[stage + "_gpu_end"] = end
+                draw[stage + "_gpu_ms"] = delta(event["start"], end)
+                draw[stage + "_submit_to_gpu_end_ms"] = delta(draw[stage + "_submit"], end)
+            elif kind == "present":
+                draw.update(drawable=event["drawable"], present=t, draw_to_present_ms=delta(draw["t"], t))
+            elif event["presented"] > 0:
+                draw.update(display_drawable=event["drawable"], displayed=event["presented"])
+    for draw in attempts.values():
+        if draw.get("drawable") != draw.get("display_drawable"):
+            draw["displayed"] = None
+        draw["present_to_display_ms"] = delta(draw.get("present"), draw.get("displayed"))
+        draw["apply_to_display_ms"] = delta(draw.get("apply"), draw.get("displayed"))
+    return inputs, commits, list(attempts.values())
+
+
+def observe(start, before, frames, matches, period, *, superseded=False, require_final=True):
+    """The upper end is an observed match. Neither the lower end nor a midpoint is a presentation timestamp."""
+    if before is None or not frames:
+        return {"status": "missing"}
+    if matches(before):
+        return {"status": "already_matching"}
+    first = None
+    last_wrong = before
+    stable = None
+    for frame in frames:
+        if matches(frame):
+            if first is None:
+                first = frame
+            if stable is None:
+                stable = frame
+        else:
+            if first is None:
+                last_wrong = frame
+            stable = None
+    if first is None:
+        return {"status": "superseded" if superseded else "wrong", "last_sample": frames[-1]["id"]}
+    result = dict(status="regressed" if require_final and not stable else "matched",
+                  sample=first["id"], previous_sample=last_wrong["id"], time=first["time"],
+                  lower_ms=delta(start, max(last_wrong["time"], start)), upper_ms=delta(start, first["time"]))
+    if period:
+        result["missed_refreshes"] = [max(0, math.ceil(result[k] / period) - 1) for k in ("lower_ms", "upper_ms")]
+    if require_final and stable:
+        result.update(settled_sample=stable["id"], settled_ms=delta(start, stable["time"]))
+    return result
+
+
+def frame_events(out):
+    raw = json.loads((out / "events.json").read_text())
+    for entry in raw:
+        name, values = next(iter(entry["event"].items()))
+        yield dict(kind=name, t=entry["t"], **values)
+
+
+def write_lines(path, records):
+    with path.open("w") as f:
+        for record in records:
+            print(json.dumps(record, separators=(",", ":")), file=f)
+
+
+def near(rgb, color, tolerance=6):
+    return np.max(np.abs(rgb.astype(np.int16) - color), axis=-1) <= tolerance
+
+
+class Pixels:
+    """Fixed Frappé fixture. Calibrate against the untouched window, never the end of a measured action."""
+
+    def __init__(self, first, window):
+        x, y = window["origin"]
+        cw, rh = window["cell"]
+        self.x = round(x)
+        self.y = round(y)
+        self.cw, self.rh = cw, rh
+        # Sample above the glyphs, not on their antialiased edges. Check every visible line for stale paint.
+        self.cols = (x + (np.arange(min(96, window["cols"])) + .5) * cw).astype(int)
+        self.rows = (y + (np.arange(window["rows"]) + .11) * rh).astype(int)
+        self.accent = first[self.rows[0], self.cols[0]].astype(int)
+        self.normal = self.pill(first).astype(int)
+        self.drawer = self.tray(first).astype(int)
+        # Seven visible rows, identified by the actual digits in the gutter and the text, not just their backgrounds.
+        self.digit_cols = np.r_[10:44, self.x + np.arange(13, 26)]
+        self.starts = self.y + np.rint(np.arange(18) * rh).astype(int)
+        self.reference = self.digits(first, self.starts[np.arange(10)[:, None] + np.arange(1, 8)])
+        self.glyph = self.tile(first, 0, "000 one two three four five six".index("x"))
+        if not near(self.normal, [140, 170, 238], 14).sum() > 100 or near(self.accent, [65, 69, 89], 15):
+            raise ValueError("No Normal pill or block cursor in the initial numbered window")
+
+    @staticmethod
+    def pill(image):
+        return image[-25:-7, 16:81]
+
+    @staticmethod
+    def tray(image):
+        # The numbered file ends at x=518. Three text columns of the drawer extend into this empty area.
+        return image[-174:-42:2, 555:910:2]
+
+    def tile(self, image, row, col):
+        x = round(self.x + col * self.cw)
+        y = round(self.y + row * self.rh)
+        return image[y + 4:y + 17, x:x + 8].mean(axis=2).astype(float)
+
+    def digits(self, image, starts):
+        ys = starts[..., None] + np.arange(4, 17)
+        return image[ys[..., None], self.digit_cols, 1].astype(np.float32)
+
+    def rank(self, image):
+        # Compare each row at nearby vertical offsets: precise scrolling and pixel snapping move the baseline.
+        current = self.digits(image, self.starts[1:8] + np.arange(-4, 4)[:, None])
+        errors = np.abs(self.reference[:, None] - current).mean((3, 4)).min(1).mean(1)
+        best = int(np.argmin(errors))
+        return best if errors[best] < 8 and np.partition(errors, 1)[1] > errors[best] + 2 else None
+
+    def read(self, image, case):
+        cells = image[self.rows[:, None], self.cols]
+        cursors = np.argwhere(near(cells, self.accent, 16))
+        selection = near(cells, [98, 104, 128], 6)
+        ranges = []
+        for i in np.where(selection.any(axis=1))[0]:
+            cols = np.flatnonzero(selection[i])
+            ranges.append([int(i), int(cols[0]), int(cols[-1]), len(cols)])
+        pill = self.pill(image)
+        blue = near(pill, [140, 170, 238], 14).sum() > 100
+        normal = np.abs(self.normal - pill).mean() < 9
+        mode = "normal" if normal else "visual" if blue else "insert" if near(pill, [166, 209, 137], 14).sum() > 100 else None
+        result = dict(cursor=cursors[0].tolist() if len(cursors) == 1 else None, selection=ranges, mode=mode)
+        if case in ("open", "dismiss"):
+            bright = np.max(self.tray(image).astype(int) - self.drawer, axis=2)
+            result["drawer_ink"] = int((bright > 18).sum())
+        if case in ("scroll", "reset"):
+            result["top"] = self.rank(image)
+        if case in ("insert_mode", "insert", "normal_mode"):
+            tile = self.tile(image, 0, 0)
+            result["x_error"] = round(float(np.abs(tile - self.glyph).mean()), 2)
+            edge = image[self.y + 2:self.y + 18, self.x - 1:self.x + 2]
+            result["beam"] = bool(near(edge, self.accent, 45).sum() >= 9 and not len(cursors))
+        return result
+
+
+def requests(action):
+    case = action["case"]
+    if case == "isolated":
+        yield 0, {"cursor": [action["row"], 0]}
+    elif case == "held":
+        for i in range(action["repeat"] + 1):
+            yield i, {"cursor": [i + 1, 0]}
+    elif case == "scroll":
+        for i in range(1, action["lines"] + 1):
+            yield i, {"top": i}
+    elif case == "drag":
+        start, end = action["from"], action["to"]
+        for i in range(1, action["steps"] + 1):
+            col = round(start["col"] + i * (end["col"] - start["col"]) / action["steps"])
+            yield i, {"range": [start["row"], start["col"], col]}
+    elif case == "open" or case == "dismiss":
+        yield 0, {"drawer": case == "open"}
+    elif case == "insert_mode":
+        yield 0, {"beam": True}
+    elif case == "insert":
+        yield 0, {"glyph": "x"}
+    elif case == "normal_mode":
+        yield 0, {"cursor": [0, 0]}
+    elif case in ("visual", "extend"):
+        yield 0, {"lines": [0] if case == "visual" else [0, 1]}
+    elif case in ("escape", "drag_escape"):
+        yield 0, {"selection": []}
+    else:
+        raise ValueError(case)
+
+
+def matches(frame, target):
+    if "range" in target:
+        row, left, right = target["range"]
+        # The block cursor obscures the final selected character.
+        return frame["cursor"] == [row, right] and frame["selection"] == [[row, left, right - 1, right - left]]
+    if "lines" in target:
+        rows = frame["selection"]
+        return [r[0] for r in rows] == target["lines"] and all(r[1] <= 1 and r[3] >= 90 for r in rows)
+    if "drawer" in target:
+        return frame["drawer_ink"] >= 90 if target["drawer"] else frame["drawer_ink"] <= 2
+    if "glyph" in target:
+        return frame["x_error"] < 14
+    return all(frame[key] == wanted for key, wanted in target.items())
+
+
+MODES = dict(insert_mode="insert", visual="visual", normal_mode="normal", escape="normal", drag_escape="normal", drag="visual")
+
+
+def read_pixels(folder, window, events):
+    samples = [e for e in events if e["kind"] == "pixels" and e["width"]]
+    if not samples:
+        raise ValueError("No complete timestamped ScreenCaptureKit samples")
+    w, h = window["width"], window["height"]
+    stride = samples[0]["stride"]
+    raw = np.memmap(folder / "window.bgra", np.uint8, mode="r")
+    if any((s["width"], s["height"], s["stride"]) != (w, h, stride) for s in samples):
+        raise ValueError("Capture size or stride changed")
+    images = raw.reshape((len(samples), h, stride // 4, 4))[:, :, :w, 2::-1]
+    times = [s["time"] for s in samples]
+    if times != sorted(times) or any(e["time"] > e["t"] + .001 for e in samples):
+        raise ValueError("Invalid sample clock")
+    return images, times
+
+
+def sample_action(index, action, dispatches, frames, period, stages_by_input):
+    case, run = action["case"], action["run"]
+    targets = list(requests(action))
+    final = len(targets) - 1
+    for position, (step, target) in enumerate(targets):
+        sent = dispatches[step]["sent"]
+        before = next((f for f in reversed(frames) if f["time"] < sent), None)
+        after = [f for f in frames if f["time"] >= sent]
+        superseded = position < final and any(matches(f, later) for _, later in targets[position + 1:] for f in after)
+        visible = observe(sent, before, after, lambda f: matches(f, target), period,
+                          superseded=superseded, require_final=position == final)
+        record = dict(action=index, case=case, run=run, step=step, requested=target, sent=sent, visible=visible,
+                      stages=stages_by_input(dispatches[step], target), status=visible["status"])
+        if position == final and after:
+            record["last_observation"] = after[-1]
+        if position == 0 and case in MODES and case != "drag":
+            mode = MODES[case]
+            modeline = observe(sent, before, after, lambda f: f["mode"] == mode, period)
+            record.update(requested_mode=mode, modeline=modeline)
+            if modeline["status"] != "matched" and record["status"] == "matched":
+                record["status"] = "modeline_" + modeline["status"]
+            if "time" in visible and "time" in modeline and period:
+                gap = (modeline["time"] - visible["time"]) * 1000 / period
+                record["modeline_minus_editor_refreshes"] = round(gap, 3)
+                record["gap_bounds_refreshes"] = [round((modeline["lower_ms"] - visible["upper_ms"]) / period, 3),
+                                                    round((modeline["upper_ms"] - visible["lower_ms"]) / period, 3)]
+        if case == "open":
+            record["intentional_ms"] = action["delay"]
+            if "time" in visible:
+                record["beyond_delay_ms"] = visible["upper_ms"] - action["delay"]
+        yield record
+
+
+def link_stages(dispatch, target, commits, attempts, end, row_height):
+    """A sequence proves a key echo. Pointer inputs only have state and time; never reuse the preceding key's echo."""
+    start = dispatch["sent"]
+    seq = dispatch.get("input")
+    result = dict(dispatch)
+    if "drawer" in target:
+        result["link"] = "drawer transition"
+        chosen = next((key for key, c in commits.items() if start <= c.get("apply", 0) < end and c["drawer"] == target["drawer"]), None)
+    elif seq:
+        result["link"] = "input sequence"
+        chosen = next((key for key, c in commits.items() if start <= c.get("apply", 0) < end and c.get("input") == seq), None)
+    else:
+        chosen = None
+        result["link"] = "state only"
+    if chosen:
+        commit = commits[chosen]
+        result.update(generation=chosen[0], frame=chosen[1], **{k: v for k, v in commit.items() if k != "input"})
+        if seq:
+            result["beam_transport_and_decode_ms"] = delta(dispatch["enqueue"], commit["begin"])
+    if "drawer" in target:
+        return result  # Which-key belongs to SwiftUI, not to a Metal drawable.
+
+    def candidate(draw):
+        if not (start <= draw["t"] < end and draw.get("displayed")):
+            return False
+        if seq:
+            return chosen == (draw["generation"], draw["frame"])
+        if "range" in target:
+            row, _, col = target["range"]
+            return [draw["row"], draw["col"]] == [row, col] and draw.get("mode") == "VISUAL"
+        if "top" in target:
+            return abs(draw["origin"] + draw["offset"] / row_height - target["top"]) < .15
+        return False
+
+    draw = next((draw for draw in attempts if candidate(draw)), None)
+    if draw:
+        result.update({k: v for k, v in draw.items() if k not in ("kind", "input", "t")})
+        result["draw"] = draw["t"]
+        result["input_to_drawable_ms"] = delta(start, draw["displayed"])
+    return result
+
+
+def interaction(action, records, frames, dispatches, period):
+    """The first sampled progress can skip the first requested state. Count it once, even for a long hold."""
+    case = action["case"]
+    sent = records[0]["sent"]
+    matched = sorted((r for r in records if r["status"] == "matched"), key=lambda r: r["visible"]["time"])
+    result = dict(case=case, run=action["run"], action=records[0]["action"], status=records[-1]["status"])
+    if not matched or result["status"] != "matched":
+        return result
+    first = matched[0]["visible"]
+    final = records[-1]["visible"]
+    times = [r["visible"]["time"] for r in matched]
+    result.update(first_sample=first["sample"], first_ms=delta(sent, times[0]), cadence_ms=[delta(a, b) for a, b in zip(times, times[1:])],
+                  final_sample=final["settled_sample"], settle_ms=final["settled_ms"])
+    if case == "drag":
+        before = next((f for f in reversed(frames) if f["time"] < sent), None)
+        after = [f for f in frames if f["time"] >= sent]
+        mode = observe(sent, before, after, lambda f: f["mode"] == "visual", period)
+        result["modeline"] = mode
+        result["press_to_first_ms"] = delta(dispatches[0]["sent"], first["time"])
+        if mode["status"] != "matched":
+            result["status"] = "modeline_" + mode["status"]
+        elif period:
+            result["modeline_minus_editor_refreshes"] = round((mode["time"] - first["time"]) * 1000 / period, 3)
+    return result
+
+
+def summarize(records, interactions):
+    ok = [r for r in records if r["status"] == "matched"]
+    groups = [g for g in interactions if g["status"] == "matched"]
+    return dict(counts=dict(Counter(r["status"] for r in records)), actions=dict(Counter(g["status"] for g in interactions)),
+                lower_ms=stats(r["visible"]["lower_ms"] for r in ok), upper_ms=stats(r["visible"]["upper_ms"] for r in ok),
+                missed_refreshes_upper=stats(r["visible"]["missed_refreshes"][1] for r in ok if "missed_refreshes" in r["visible"]),
+                modeline_upper_ms=stats(r["modeline"]["upper_ms"] for r in ok + groups if "modeline" in r),
+                modeline_minus_editor_refreshes=stats(r.get("modeline_minus_editor_refreshes") for r in ok + groups),
+                beyond_delay_ms=stats(r.get("beyond_delay_ms") for r in ok),
+                first_ms=stats(g["first_ms"] for g in groups), cadence_ms=stats(v for g in groups for v in g["cadence_ms"]),
+                settle_ms=stats(g["settle_ms"] for g in groups), drawable_ms=stats(r["stages"].get("input_to_drawable_ms") for r in ok))
+
+
+def reduce_run(folder):
+    events = list(frame_events(folder))
+    window = json.loads((folder / "window.json").read_text())
+    plan = json.loads((folder / "plan.json").read_text())
+    beam = folder / "beam.jsonl"
+    spans = [json.loads(line) for line in beam.read_text().splitlines()] if beam.exists() else []
+    inputs, commits, draws = stages(events, spans)
+    write_lines(folder / "draws.jsonl", draws)
+    refreshes = [e["timestamp"] for e in events if e["kind"] == "refresh"]
+    period = median(np.diff(refreshes)) * 1000 if len(refreshes) > 1 else None
+    summary = dict(window=window, refresh_ms=period, counts=dict(Counter(e["kind"] for e in events)),
+                   no_presented_time=sum(not d.get("displayed") for d in draws), beam_spans=len(spans))
+    no_pixels = folder.name == "stages_only"
+    if not no_pixels:
+        images, times = read_pixels(folder, window, events)
+        first = bisect_left(times, inputs[0, 0]["sent"]) - 1
+        if first < 0:
+            raise ValueError("No window sample preceding the first input")
+        pixels = Pixels(images[first], window)
+        summary["capture_interval_ms"] = stats(np.diff(times) * 1000)
+        summary["capture_status"] = dict(Counter(e["status"] for e in events if e["kind"] == "pixels"))
+    samples, groups, drag_stages, control = [], [], [], []
+    for index, action in enumerate(plan):
+        case = action["case"]
+        if case == "reset":
+            continue
+        start = inputs[index, 0]["sent"]
+        end = inputs.get((index + 1, 0), {}).get("sent", events[-1]["t"])
+        action_draws = [d for d in draws if start <= d["t"] < end]
+        if case == "drag":
+            drag_stages.extend(d for d in action_draws if d.get("displayed") and start <= d.get("apply", 0))
+
+        def link(dispatch, target):
+            return link_stages(dispatch, target, commits, action_draws, end, window["cell"][1])
+
+        if no_pixels:
+            if action["run"] > 0:
+                control.append(link(inputs[index, 0], {"cursor": [action["row"], 0]}).get("input_to_drawable_ms"))
+            continue
+        dispatches = {i: d for (j, i), d in inputs.items() if j == index}
+        frames = [dict(id=i, time=times[i], **pixels.read(images[i], case))
+                  for i in range(max(0, bisect_left(times, start) - 1), bisect_left(times, end))]
+        records = list(sample_action(index, action, dispatches, frames, period, link))
+        samples.extend(records)
+        groups.append(interaction(action, records, frames, dispatches, period))
+    if no_pixels:
+        summary["isolated_drawable_ms"] = stats(control)
+        return summary
+    write_lines(folder / "samples.jsonl", samples)
+    write_lines(folder / "actions.jsonl", groups)
+    summary["drag_drawables"] = {key: stats(d.get(key) for d in drag_stages)
+                                 for key in ("wait_draw_ms", "draw_to_present_ms", "present_to_display_ms", "apply_to_display_ms")}
+    for section, runs in [("cold", [0]), ("warm", [1, 2, 3]), ("warm1", [1]), ("warm2", [2]), ("warm3", [3])]:
+        summary[section] = {}
+        for case in sorted({r["case"] for r in samples if r["run"] in runs}):
+            summary[section][case] = summarize([r for r in samples if r["case"] == case and r["run"] in runs],
+                                               [g for g in groups if g["case"] == case and g["run"] in runs])
+    return summary
+
+
+def report(out):
+    result = {name: reduce_run(out / name) for name in ("numbered", "wrapped", "pixels_only", "stages_only") if (out / name).is_dir()}
+    result["unavailable"] = [
+        "Physical device, OS queue and scanout times. Replay starts at NSWindow.sendEvent.",
+        "One-way transport and cross-process clock alignment. BEAM durations overlap frontend round trips.",
+        "Pointer and leader key sequence correlation where no sequence was emitted. Their links are by state, not causality.",
+        "Exact SwiftUI presentation and pixel-to-drawable identity. Window-server samples bound pixels, independently of Metal presentedTime.",
+    ]
+    (out / "summary.json").write_text(json.dumps(result, indent=2, allow_nan=False))
+    for name, summary in result.items():
+        if isinstance(summary, dict):
+            for case, values in summary.get("warm" if summary.get("warm") else "cold", {}).items():
+                print(name, case, values["counts"], values["upper_ms"])
+
+
+if __name__ == "__main__":
+    import sys
+    report(Path(sys.argv[1]))

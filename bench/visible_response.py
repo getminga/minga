@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Replay a private foreground Release window. See docs/agents/logging-telemetry.md for interpretation."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import runpy
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVE = runpy.run_path(str(ROOT / "scripts/minga-drive"))
+BUILD = ROOT / "tmp/response-build"
+APP = BUILD / "Build/Products/Release/Minga.app/Contents/MacOS/Minga"
+DELAY = 300  # WhichKeyWorkflow's default, in ms. Verify against the checkout being measured.
+CONFIG = """use Minga.Config
+set :editing_model, :vim
+set :font_family, "Menlo"
+set :font_size, 14
+set :font_ligatures, false
+set :cursor_blink, false
+set :cursor_animate, false
+set :line_numbers, :absolute
+set :lsp_auto_start, false
+set :wrap, true
+set :theme, :catppuccin_frappe
+"""
+
+
+def build():
+    for step in (["mix", "native.build.support"], ["mix", "protocol.gen"], ["mix", "compile"],
+                 ["mix", "swift.build", "--", "-project", "macos/Minga.xcodeproj", "-scheme", "Minga",
+                  "-configuration", "Release", "-derivedDataPath", str(BUILD), "-destination", f"platform=macOS,arch={platform.machine()}",
+                  "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) MINGA_VISIBLE_RESPONSE",
+                  "MINGA_APP_BUNDLE_IDENTIFIER=com.minga.bench.response", "CODE_SIGNING_ALLOWED=NO", "build"]):
+        subprocess.run(step, cwd=ROOT, check=True)
+
+
+def fixture(source):
+    if source:
+        # Keep the held j targets one visual row apart. The lower half and the scroll path contain wraps.
+        return "\n".join(f'row_{i:05} = {{:entry, {i}, "{"word " * (24 if i > 8 and i % 4 == 3 else 4)}"}}' for i in range(10_000))
+    return "\n".join(f"{i:03} one two three four five six seven eight nine ten" for i in range(200))
+
+
+def plan(source, smoke, control):
+    def key(case, keys, pause=180, **extra):
+        return dict(action="key", case=case, keys=keys, pause=pause, run=run, **extra)
+
+    for run in range(1 if smoke else 4):
+        pairs = 1 if smoke or run == 0 else 17
+        for _ in range(pairs):
+            yield key("isolated", "j", 115, row=1, col=0)
+            yield key("isolated", "k", 115, row=0, col=0)
+        if control:
+            continue
+        yield key("held", "j", 220, repeat=7, col=0)
+        yield key("reset", "gg0")
+        if not source:
+            yield key("insert_mode", "i")
+            yield key("insert", "x")
+            yield key("normal_mode", "<Esc>")
+            yield key("reset", "u0")
+            yield key("visual", "V")
+            yield key("extend", "j")
+            yield key("escape", "<Esc>")
+            yield key("reset", "gg0")
+            for row in range(2, 3 if smoke else 7):
+                yield {"case": "drag", "run": run, "action": "drag", "from": {"row": row, "col": 4},
+                       "to": {"row": row, "col": 40}, "steps": 18, "intervalMs": 10, "pause": 200}
+                yield key("drag_escape", "<Esc>", row=row)
+            yield key("reset", "gg0")
+            yield key("open", "<Space>", DELAY + 360, delay=DELAY)
+            yield key("dismiss", "<Esc>", 360)
+        yield dict(case="scroll", run=run, action="scroll", lines=8, intervalMs=16, pause=350)
+        yield key("reset", "gg0", 280)
+
+
+def capture(out, source=False, smoke=False, trace=True, pixels=True):
+    out.mkdir(mode=0o700)
+    actions = list(plan(source, smoke, not trace or not pixels))
+    (out / "plan.json").write_text(json.dumps(actions, indent=2))
+    instance = DRIVE["Driven"](tempfile.mkdtemp(prefix="response-"), out, timeout=30)
+    try:
+        instance.project.mkdir()
+        sample = instance.project / ("wrapped.exs" if source else "numbered.txt")
+        sample.write_text(fixture(source))
+        env = DRIVE["instance_env"](instance.workspace / "profile", instance.socket_path)
+        env.update(MINGA_GUI_RENDERER=str(APP), MINGA_LAUNCH_DIR=str(instance.project),
+                   MINGA_RESPONSE_OUTPUT=str(out), MINGA_RESPONSE_TRACE=str(int(trace)), MINGA_RESPONSE_PIXELS=str(int(pixels)))
+        config = Path(env["XDG_CONFIG_HOME"]) / "minga/config.exs"
+        config.parent.mkdir()
+        config.write_text(CONFIG)
+        instance.log = (out / "launcher.log").open("wb")
+        instance.process = subprocess.Popen(["mix", "run", "--no-start", "--no-compile", "bench/visible_response.exs", str(sample)],
+                                            cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=instance.log,
+                                            stderr=subprocess.STDOUT, start_new_session=True)
+        status = instance.process.wait(timeout=30 + len(actions))
+        if (out / "error.txt").exists():
+            raise RuntimeError((out / "error.txt").read_text())
+        if status or not (out / "events.json").exists():
+            raise RuntimeError(f"Release replay exited {status}, see {out / 'launcher.log'}")
+    finally:
+        instance.stop(force=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True, help="new, private results folder")
+    parser.add_argument("--smoke", action="store_true", help="short numbered-file diagnostic, not a baseline")
+    parser.add_argument("--no-build", action="store_true", help="reuse the traced Release build during development")
+    args = parser.parse_args()
+    DRIVE["install_exit_signals"]()
+    os.umask(0o077)
+    out = args.out.resolve()
+    out.mkdir(parents=True)
+    if not args.no_build:
+        build()
+
+    def command(*cmd):
+        return subprocess.check_output(cmd, cwd=ROOT, text=True).strip()
+
+    info = {"commit": command("git", "rev-parse", "HEAD"), "model": command("sysctl", "-n", "hw.model"),
+            "chip": command("sysctl", "-n", "machdep.cpu.brand_string"), "macOS": platform.mac_ver()[0],
+            "build": "Release, MINGA_VISIBLE_RESPONSE; source BEAM", "smoke": args.smoke, "reusedBuild": args.no_build,
+            "rendererSHA256": hashlib.sha256(APP.read_bytes()).hexdigest(), "config": CONFIG,
+            "input": "synthetic AppKit NSWindow.sendEvent, US keys and precise point deltas",
+            "fixtures": {name: hashlib.sha256(fixture(src).encode()).hexdigest() for name, src in [("numbered", False), ("wrapped", True)]}}
+    (out / "environment.json").write_text(json.dumps(info, indent=2))
+    capture(out / "numbered", smoke=args.smoke)
+    if not args.smoke:
+        capture(out / "wrapped", source=True)
+        capture(out / "pixels_only", trace=False)
+        capture(out / "stages_only", pixels=False)
+    from visible_response_report import report
+    report(out)
+
+
+if __name__ == "__main__":
+    main()

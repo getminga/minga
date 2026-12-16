@@ -671,6 +671,9 @@ package final class CommandDispatcher {
     /// `commit_frame` truncates the open one: Swift discards what it staged, and
     /// the core answers the truncated frame when it settles the packet.
     private func beginTransaction(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) {
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.record(.begin(generation: generation, frame: frameSeq))
+#endif
         if openFrameSeq != nil {
             discardOpenTransaction()
         }
@@ -824,6 +827,10 @@ package final class CommandDispatcher {
         frameTransactionSignposter.endInterval("FramePublish", publishInterval)
 
         os_signpost(.event, log: renderLog, name: "SemanticApply", "frame=%{public}u input=%{public}u", frameSeq, inputSeq)
+#if MINGA_VISIBLE_RESPONSE
+        VisibleTrace.record(.apply(generation: settlement.generation, frame: frameSeq, input: inputSeq,
+                                   mode: guiState.statusBarState.modeName, drawer: guiState.whichKeyState.visible))
+#endif
         if pendingPresentationInputSeq != 0, pendingPresentationInputSeq != inputSeq {
             latency.discard(seq: pendingPresentationInputSeq, reason: .superseded)
         }
