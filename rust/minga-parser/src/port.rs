@@ -1790,23 +1790,21 @@ mod tests {
     fn port_ancestor_chain_distinguishes_root_only_from_missing_tree_and_buffer() {
         let mut rt = ParserRuntime::new();
         parse_ancestor_fixture(&mut rt, b"json", Vec::new());
-        let frames = run_cmds(
+        run_cmds(
             &mut rt,
-            &[
-                ParserCommand::SetLanguage(SetLanguage {
-                    buffer_id: 2,
-                    name: b"json".to_vec(),
-                }),
-                ancestor_request(1, 44, 0, 0),
-                ancestor_request(2, 45, 0, 0),
-                ancestor_request(3, 46, 0, 0),
-            ],
+            &[ParserCommand::SetLanguage(SetLanguage {
+                buffer_id: 2,
+                name: b"json".to_vec(),
+            })],
         );
 
-        assert_eq!(frames.len(), 3);
-        assert_ancestor_chain(&frames[0], 44, &[]);
-        assert_eq!(frames[1], [0x48, 0, 0, 0, 45]);
-        assert_eq!(frames[2], [0x48, 0, 0, 0, 46]);
+        let root = run_cmds(&mut rt, &[ancestor_request(1, 44, 0, 0)]);
+        assert_eq!(root.len(), 1);
+        assert_ancestor_chain(&root[0], 44, &[]);
+        let no_tree = run_cmds(&mut rt, &[ancestor_request(2, 45, 0, 0)]);
+        assert_eq!(no_tree, [[0x48, 0, 0, 0, 45]]);
+        let no_buffer = run_cmds(&mut rt, &[ancestor_request(3, 46, 0, 0)]);
+        assert_eq!(no_buffer, [[0x48, 0, 0, 0, 46]]);
     }
 
     #[test]
@@ -1822,47 +1820,54 @@ mod tests {
         rt.dispatch_command(&command, &mut sink);
         assert_eq!(sink.frames, [[0x45, 1, 0, 0, 0, 1, 0, 0, 0, 47]]);
 
-        let frames = run_cmds(
-            &mut rt,
-            &[
-                ancestor_request(1, 48, 0, 2),
-                ParserCommand::QueryLanguageAt(QueryLanguageAt {
-                    buffer_id: BARRIER_BUFFER_ID,
-                    request_id: 49,
-                    byte_offset: 0,
-                }),
-            ],
-        );
-
-        assert_eq!(frames.len(), 2);
+        let frames = run_cmds(&mut rt, &[ancestor_request(1, 48, 0, 2)]);
+        assert_eq!(frames.len(), 1);
         assert_ancestor_chain(&frames[0], 48, &[[0, 2, 0, 3], [0, 1, 0, 4], [0, 0, 0, 5]]);
-        assert_eq!(frames[1], [0x33, 0, 0, 0, 49, 0, 0]);
+        let barrier = run_cmds(
+            &mut rt,
+            &[ParserCommand::QueryLanguageAt(QueryLanguageAt {
+                buffer_id: BARRIER_BUFFER_ID,
+                request_id: 49,
+                byte_offset: 0,
+            })],
+        );
+        assert_eq!(barrier, [[0x33, 0, 0, 0, 49, 0, 0]]);
     }
 
     #[test]
-    fn port_truncated_ancestor_chain_correlates_at_failed_command_offset_only() {
+    fn port_truncated_ancestor_chain_cannot_borrow_id_bytes_from_next_packet() {
         let mut rt = ParserRuntime::new();
-        let request_id = 0x0102_0304;
-        let request = encode_command_bytes(&ancestor_request(1, request_id, 5, 6));
-        let earlier = encode_command_bytes(&ParserCommand::QueryLanguageAt(QueryLanguageAt {
+        let request = encode_command_bytes(&ancestor_request(1, 0x0102_0304, 5, 6));
+        let budget = encode_command_bytes(&ParserCommand::SetBudget(SetBudget {
+            milliseconds: 1_000,
+        }));
+        let barrier = encode_command_bytes(&ParserCommand::QueryLanguageAt(QueryLanguageAt {
             buffer_id: BARRIER_BUFFER_ID,
             request_id: 50,
             byte_offset: 0,
         }));
 
         for length in 1..request.len() {
-            let mut packet = earlier.clone();
+            let mut packet = budget.clone();
             packet.extend_from_slice(&request[..length]);
+            let mut stream = Vec::new();
+            encode_packet_into(&packet, &mut stream).unwrap();
+            encode_packet_into(&barrier, &mut stream).unwrap();
             let mut sink = RecordingSink::default();
-            rt.run_packet(&packet, &mut sink);
+            rt.run_stream(Cursor::new(stream), &mut sink).unwrap();
 
-            assert_eq!(sink.frames[0], [0x33, 0, 0, 0, 50, 0, 0]);
-            assert_eq!(sink.frames[1][0], minga_parser_core::OP_LOG_MESSAGE);
+            let (log, replies) = sink.frames.split_first().expect("malformed request log");
+            assert_eq!(log[0], minga_parser_core::OP_LOG_MESSAGE);
+            let (barrier, request_replies) = replies.split_last().expect("separate barrier reply");
+            assert_eq!(*barrier, [0x33, 0, 0, 0, 50, 0, 0]);
             if length >= 9 {
-                assert_eq!(sink.frames.len(), 3, "{length} request bytes");
-                assert_eq!(sink.frames[2], [0x48, 1, 2, 3, 4]);
+                assert_eq!(
+                    request_replies,
+                    [[0x48, 1, 2, 3, 4]],
+                    "{length} request bytes"
+                );
             } else {
-                assert_eq!(sink.frames.len(), 2, "{length} request bytes");
+                assert!(request_replies.is_empty(), "{length} request bytes");
             }
         }
     }

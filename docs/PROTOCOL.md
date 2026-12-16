@@ -995,7 +995,9 @@ row:        u32           0-indexed line number
 col:        u32           0-indexed byte column
 ```
 
-Total size: 17 bytes. Use the same named-node point probe as structural navigation. A malformed request gets a correlated unavailable reply only if the parser can read its complete request ID at the failed command's offset. It does not guess an ID or search later commands for one.
+Total size: 17 bytes. Use the same named-node point probe as structural navigation.
+
+The request ends its Port packet. An optional `set_budget` precedes it in that packet, and the Worker sends the FIFO barrier in a separate length-prefixed packet. Because `0x47` has no inner length field, putting another command after it in the same packet would make a truncated request ambiguous. If decoding fails, the parser replies unavailable only when all four ID bytes are present at the request's fixed offset in that packet. It never reads into the next packet for a missing ID. The separately framed barrier still runs.
 
 ### `0x48` ancestor_chain_result
 
@@ -1008,7 +1010,9 @@ count:      u32           omitted when unavailable
 ranges:     [count]range  omitted when unavailable
 ```
 
-Each `range` is four `u32` values in order: start row, start byte column, end row, end byte column. Integers are big-endian. Positions are zero-based and each end is exclusive. The payload is 5 bytes when unavailable, otherwise `9 + 16 × count` bytes, before the Port length prefix. The decoder checks the full size before reading any record. It rejects partial counts, truncated ranges and trailing bytes without delivering a partial chain.
+Each `range` is four `u32` values in order: start row, start byte column, end row, end byte column. Integers are big-endian. Positions are zero-based and each end is exclusive. The payload is 5 bytes when unavailable, otherwise `9 + 16 × count` bytes, before the Port length prefix. The decoder checks the full size before reading any record. It rejects partial counts, truncated ranges and trailing bytes.
+
+Each end must be at or after its start, and each range after the first must enclose the preceding range. Equal ranges are valid. A reversed range or a non-enclosing parent invalidates the whole result, even when its length is correct. The decoder never delivers a partial chain.
 
 A missing buffer, failed activation, missing usable tree, or chain too large for the 64 MiB packet limit returns unavailable. The limit allows up to 4,194,303 ranges. The parser never sends a prefix in place of the full chain. A request stopped by its budget sends only `budget_exceeded` with its request ID. If a malformed reply has a complete ID matching the pending request, the Editor settles that request as unavailable; an uncorrelatable packet cannot settle it.
 
