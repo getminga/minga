@@ -540,6 +540,43 @@ defmodule Minga.Parser.ParseSyncTest do
     Port.close(port)
   end
 
+  # A parse the parser stops in its fold query has already sent its names and injection ranges, before
+  # `budget_exceeded`, while that parse is still the FIFO head, so they are delivered as that parse's.
+  test "a parse stopped in its fold query delivers the metadata it sent before budget_exceeded" do
+    port = open_port()
+    buffer = self()
+    {id, work} = register_buffer(buffer)
+    {:ok, %{generation: generation}} = BufferRegistry.fetch(work.buffers, buffer)
+
+    work = ParseSync.pump(work, port, buffer)
+    assert_receive {:request_sync_snapshot, :full, ^buffer, token}
+    # Version 1 and sequence 5 differ, so a delivery stamped with the wrong one of them fails.
+    work = ParseSync.handle_snapshot(work, port, %{full_snapshot(buffer, token) | sequence: 5})
+    assert {1, {:parse, ^buffer, ^generation, 1, 5}} = InFlight.head(work.in_flight)
+
+    # The parser's order: names, line spans, injection ranges, then the fold query's budget stop.
+    work =
+      work
+      |> route_payload(port, highlight_names_frame(id, ["keyword"]))
+      |> route_payload(port, <<Opcodes.highlight_line_spans(), id::32, 1::32, 0::32>>)
+      |> route_payload(port, injection_ranges_frame(id, 0, 3, "sql"))
+
+    expected_parse = {generation, 1, 5}
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:names, ["keyword"]}}}
+    assert_receive {:deliver_syntax, {:result, ^expected_parse, {:line_spans, _lines}}}
+
+    assert_receive {:deliver_syntax,
+                    {:result, ^expected_parse,
+                     {:injections, [%InjectionRange{start_byte: 0, end_byte: 3, language: "sql"}]}}}
+
+    stop = <<Opcodes.budget_exceeded(), 0, id::32, 1::32>>
+
+    assert {:held, _contained, _work, _snippets} =
+             EventRouter.route(Protocol.decode_event(stop), port, work, SnippetState.new(), %{})
+
+    Port.close(port)
+  end
+
   test "unversioned metadata is dropped when the FIFO head belongs to a different unit or is idle" do
     port = open_port()
     first = start_forwarder()
