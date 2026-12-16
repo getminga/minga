@@ -10,7 +10,7 @@ defmodule Minga.Test.SessionCase do
   setup_all do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
-    assert [_ | _] = LLMDB.models()
+    if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
     :ok
   end
 

@@ -28,7 +28,7 @@ defmodule MingaAgent.Test.PrefixSessionCase do
   setup_all do
     # Native stream fixtures and cost calculation use the real catalog before tool events arrive.
     # Load it before tests start their event deadlines.
-    assert [_ | _] = LLMDB.models()
+    if LLMDB.epoch() == 0, do: assert([_ | _] = LLMDB.models())
 
     # The fixture OAuth file and resolver catalog are read-only across tests in a module.
     shared_dir = Minga.Test.TempDir.create!()

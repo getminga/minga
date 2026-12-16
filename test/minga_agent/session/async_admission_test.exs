@@ -80,7 +80,8 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
          persist?: false,
          hooks_enabled?: false,
          session_start_hook_enabled?: false,
-         recover_interrupted_work?: false},
+         recover_interrupted_work?: false,
+         prefix_count_wait: 10},
         id: make_ref()
       )
 

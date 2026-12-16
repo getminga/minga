@@ -33,6 +33,7 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
   @type capture_opts :: [
           offset: pos_integer() | nil,
           limit: pos_integer() | nil,
+          max_capture_bytes: pos_integer() | nil,
           image_tool_result_delivery: MingaAgent.ModelSelection.image_tool_result_delivery()
         ]
 
@@ -61,7 +62,8 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
            source_kind: Revision.source_kind(),
            source_id: String.t(),
            generation: non_neg_integer() | nil,
-           image_delivery: MingaAgent.ModelSelection.image_tool_result_delivery()
+           image_delivery: MingaAgent.ModelSelection.image_tool_result_delivery(),
+           max_capture_bytes: pos_integer()
          }
   @typep disk_stream_context :: %{
            store: GenServer.server(),
@@ -114,7 +116,8 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
             source_kind,
             source_id,
             generation,
-            image_delivery
+            image_delivery,
+            Keyword.get(opts, :max_capture_bytes, @capture_bytes)
           )
         end
 
@@ -397,15 +400,43 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
           Revision.source_kind(),
           String.t(),
           non_neg_integer() | nil,
-          MingaAgent.ModelSelection.image_tool_result_delivery()
+          MingaAgent.ModelSelection.image_tool_result_delivery(),
+          pos_integer()
         ) :: {:ok, Output.t()} | {:error, Output.t() | term()}
-  defp capture_disk(nil, _delivery_key, _path, _kind, _id, _generation, _image_delivery),
-    do: {:error, :retention_unavailable}
+  defp capture_disk(
+         nil,
+         _delivery_key,
+         _path,
+         _kind,
+         _id,
+         _generation,
+         _image_delivery,
+         _max_capture_bytes
+       ),
+       do: {:error, :retention_unavailable}
 
-  defp capture_disk(_store, nil, _path, _kind, _id, _generation, _image_delivery),
-    do: {:error, :retention_unavailable}
+  defp capture_disk(
+         _store,
+         nil,
+         _path,
+         _kind,
+         _id,
+         _generation,
+         _image_delivery,
+         _max_capture_bytes
+       ),
+       do: {:error, :retention_unavailable}
 
-  defp capture_disk(store, delivery_key, path, kind, id, generation, image_delivery) do
+  defp capture_disk(
+         store,
+         delivery_key,
+         path,
+         kind,
+         id,
+         generation,
+         image_delivery,
+         max_capture_bytes
+       ) do
     case File.open(path, [:read, :binary, :raw]) do
       {:ok, io} ->
         context = %{
@@ -416,7 +447,8 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
           source_kind: kind,
           source_id: id,
           generation: generation,
-          image_delivery: image_delivery
+          image_delivery: image_delivery,
+          max_capture_bytes: max_capture_bytes
         }
 
         try do
@@ -454,7 +486,7 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
            CaptureSpec.new(
              media_type: media_type,
              mode: :bytes,
-             expected_bytes: min(size, stream_limit(media_type)),
+             expected_bytes: min(size, stream_limit(media_type, context.max_capture_bytes)),
              owner_pid: self(),
              delivery_key: context.delivery_key
            ),
@@ -470,7 +502,9 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
         generation: context.generation
       }
 
-      progress = {stream_limit(media_type), :crypto.hash_init(:sha256), "", ""}
+      progress =
+        {stream_limit(media_type, context.max_capture_bytes), :crypto.hash_init(:sha256), "", ""}
+
       stream_disk_chunks(stream_context, progress)
     else
       {:error, _reason} = error -> error
@@ -535,9 +569,9 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
     {:error, Limitation.image_delivery(reason, Path.basename(path), media_type)}
   end
 
-  @spec stream_limit(String.t()) :: pos_integer()
-  defp stream_limit("image/" <> _format), do: @image_bytes
-  defp stream_limit(_media_type), do: @capture_bytes
+  @spec stream_limit(String.t(), pos_integer()) :: pos_integer()
+  defp stream_limit("image/" <> _format, _max_capture_bytes), do: @image_bytes
+  defp stream_limit(_media_type, max_capture_bytes), do: max_capture_bytes
 
   @spec validate_image_size(String.t(), non_neg_integer(), String.t()) ::
           :ok | {:error, String.t()}
@@ -991,8 +1025,10 @@ defmodule MingaAgent.ToolRouter.SourceCapture do
   defp validate_capture_opts(opts) do
     offset = Keyword.get(opts, :offset)
     limit = Keyword.get(opts, :limit)
+    max_capture_bytes = Keyword.get(opts, :max_capture_bytes)
 
     if valid_optional_positive?(offset) and valid_optional_positive?(limit) and
+         valid_optional_positive?(max_capture_bytes) and
          valid_image_delivery?(image_delivery(opts)),
        do: :ok,
        else:
