@@ -90,6 +90,20 @@ defmodule Minga.Extension.StderrTeeTest do
     refute Process.alive?(first_tee)
   end
 
+  test "a nested run in the same process runs inside the outer session instead of waiting on itself" do
+    original = Process.whereis(:standard_error)
+    {:ok, outer} = StringIO.open("")
+    {:ok, inner} = StringIO.open("")
+
+    result =
+      StderrTee.run(outer, fn ->
+        StderrTee.run(inner, fn -> :inner_done end)
+      end)
+
+    assert result == :inner_done
+    assert Process.whereis(:standard_error) == original
+  end
+
   # Each :sys.get_state/1 is a synchronous round trip through the owner, so this waits without sleeping.
   defp await_waiters(owner, count) do
     unless :queue.len(:sys.get_state(owner).waiting) == count, do: await_waiters(owner, count)

@@ -31,7 +31,7 @@ defmodule Minga.Extension.StderrTee do
   @doc """
   Runs `fun` with `:standard_error` output also copied into `capture`, then restores the original device.
 
-  Waits while another process's session is active. Runs `fun` without a tee when the owner is not running (before the application has started). Exceptions, exits and throws from `fun` propagate after the session ends.
+  Waits while another process's session is active. Runs `fun` without a new tee when the owner is not running (before the application has started) or when the caller already has a session, whose tee keeps copying into the outer capture. Exceptions, exits and throws from `fun` propagate after the session ends.
   """
   @spec run(pid(), (-> result)) :: result when result: var
   def run(capture, fun) when is_pid(capture) and is_function(fun, 0) do
@@ -40,14 +40,18 @@ defmodule Minga.Extension.StderrTee do
         fun.()
 
       owner ->
-        :ok = GenServer.call(owner, {:begin, capture}, :infinity)
-
-        try do
-          fun.()
-        after
-          finish(owner)
+        case GenServer.call(owner, {:begin, capture}, :infinity) do
+          :ok -> run_session(owner, fun)
+          :nested -> fun.()
         end
     end
+  end
+
+  @spec run_session(pid(), (-> result)) :: result when result: var
+  defp run_session(owner, fun) do
+    fun.()
+  after
+    finish(owner)
   end
 
   # The owner also ends the session when the caller dies, so a finish that cannot reach it has nothing left to undo.
@@ -69,6 +73,10 @@ defmodule Minga.Extension.StderrTee do
   end
 
   @impl true
+  def handle_call({:begin, _capture}, {caller, _tag}, %{active: %{caller: caller}} = state) do
+    {:reply, :nested, state}
+  end
+
   def handle_call({:begin, capture}, {caller, _tag}, %{active: nil} = state) do
     {:reply, :ok, %{state | active: activate(caller, Process.monitor(caller), capture)}}
   end
