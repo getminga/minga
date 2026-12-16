@@ -1900,8 +1900,14 @@ extension CommandDispatcher {
         var document = previous.flatMap { Wire.TaskReviewDocument(update: update(replacing: false), previous: $0) }
         if document == nil { document = Wire.TaskReviewDocument(update: update(replacing: true), previous: nil) }
         if document == nil {
-            // The core holds a review whose folds or selection name no expandable node, as the BEAM can send one; its pane shows no review rather than one whose folds point nowhere.
-            PortLogger.warn("task review \(review.generation) for window \(review.windowID) folds or selects a line no node expands and is not shown")
+            // The core refuses every other review the document cannot index (generation 0, nodes sharing a line or id, a kind or role it does not name), and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so one of these two causes remains.
+            let nodes = Dictionary(chrome.taskReviewNodes.map { ($0.line, $0.flags) }, uniquingKeysWith: { first, _ in first })
+            let foldsNamed = review.closedGroups.allSatisfy { nodes[$0].map { $0 & 1 != 0 } ?? false }
+            let selectionNamed = review.selectedLine == .max || nodes[review.selectedLine] != nil
+            let cause = foldsNamed && selectionNamed
+                ? "its nodes exceed the owned-payload limit"
+                : "it folds or selects a line no node expands"
+            PortLogger.warn("task review \(review.generation) for window \(review.windowID) is not shown: \(cause)")
         }
         committedTaskReview = document
         return document

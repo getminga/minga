@@ -642,9 +642,12 @@ package struct CommittedEditorSnapshot {
         )
     }
 
-    /// This snapshot published again by a later frame that changed none of its panes (only the core chrome they join, such as the task review), with that frame's identity and the current frame state.
+    /// This snapshot published again by a later frame that changed none of its panes (only the core chrome they join, such as the task review), with that frame's identity and the current frame state. Like a snapshot built for any frame, it keeps no presentation target or text presentation the frame did not send; a frame that sends either changes the editor and builds its own snapshot, so a republishing frame sent none.
     func republished(generation: UInt32, frameSeq: UInt32, frameState: FrameState) -> CommittedEditorSnapshot {
-        CommittedEditorSnapshot(
+        var metadata = metadata
+        metadata.presentationTarget = nil
+        metadata.textPresentations = [:]
+        return CommittedEditorSnapshot(
             generation: generation, frameSeq: frameSeq, frameState: frameState, themeColors: themeColors,
             surfaces: surfaces, activeWindowId: activeWindowId, metadata: metadata
         )

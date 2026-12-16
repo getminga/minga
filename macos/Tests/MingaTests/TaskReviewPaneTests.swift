@@ -149,6 +149,34 @@ struct TaskReviewPaneTests {
         #expect(gui.taskReviewPaneState.panes.isEmpty)
     }
 
+    @Test("A review-only frame republishes the panes without the prior frame's presentation target or text presentation")
+    func reviewOnlyFrameDropsPresentationMetadata() throws {
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        let target = PresentationTarget(token: 41, windowID: 7, applicationRevision: 7, focusRequired: true)
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [
+                .guiWindowContent(data: try windowContent(anchor: 0)),
+                .presentationTarget(target),
+                .guiTextPresentation(windowID: 7, presentationID: 39),
+            ]),
+            to: dispatcher, coreOnly: CoreFrameHarness.taskReview(update())
+        )
+        #expect(dispatcher.committedEditorSnapshot?.metadata.presentationTarget == target)
+        #expect(dispatcher.committedEditorSnapshot?.metadata.textPresentations == [7: 39])
+
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.taskReview(update(offer: 202, replace: false))
+        )
+        let republished = try #require(dispatcher.committedEditorSnapshot)
+        #expect(republished.frameSeq == 2)
+        #expect(republished.surface(for: 7)?.review?.offer == 202)
+        #expect(republished.metadata.presentationTarget == nil)
+        #expect(republished.metadata.textPresentations.isEmpty)
+    }
+
     @Test("A fresh review selection cannot acquire an old draw witness, including the keep-all toolbar")
     func staleDraw() throws {
         let state = TaskReviewPaneState()
