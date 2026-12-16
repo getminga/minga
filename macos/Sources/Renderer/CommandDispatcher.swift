@@ -2341,14 +2341,14 @@ private extension Wire.ObservatoryNode {
 // MARK: - List drawers from the chrome snapshot
 
 extension CommandDispatcher {
-    /// Shows the extension overlays and panels a published snapshot holds, each when a frame sent it, and clears them when the snapshot no longer holds them.
+    /// Shows the extension overlays and panels a published snapshot holds, each when a frame sent it, and clears them when the snapshot no longer holds them. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyExtensionChrome(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameExtensionOverlay(as: committedChrome) {
-            guiState.extensionOverlayState.update((chrome.extensionOverlay ?? []).map(Wire.ExtensionOverlayEntry.init))
+            guiState.extensionOverlayState.update(Wire.ExtensionOverlayEntry.projected(from: chrome))
             impact.formUnion(.editorOverlay)
         }
         if !chrome.hasSameExtensionPanels(as: committedChrome) {
-            guiState.extensionPanelState.update((chrome.extensionPanels ?? []).map(Wire.ExtensionPanelEntry.init))
+            guiState.extensionPanelState.update(Wire.ExtensionPanelEntry.projected(from: chrome))
             impact.formUnion([.shell, .windowOverlay])
         }
     }
@@ -2636,6 +2636,20 @@ private extension Wire.ConfigState {
 }
 
 // MARK: - Extension chrome from the core
+
+extension Wire.ExtensionOverlayEntry {
+    /// The extension overlay entries `chrome` holds, or none when no frame sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ExtensionOverlayEntry] {
+        (chrome.extensionOverlay ?? []).map(Wire.ExtensionOverlayEntry.init)
+    }
+}
+
+extension Wire.ExtensionPanelEntry {
+    /// The extension panels `chrome` holds, or none when no frame sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.ExtensionPanelEntry] {
+        (chrome.extensionPanels ?? []).map(Wire.ExtensionPanelEntry.init)
+    }
+}
 
 private extension Wire.ExtensionOverlayEntry {
     init(_ entry: MingaExtensionOverlayEntry) {
