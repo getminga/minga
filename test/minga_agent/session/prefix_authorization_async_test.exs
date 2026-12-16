@@ -1301,6 +1301,56 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     end
   end
 
+  test "Stop reports a lost commit receipt as unconfirmed even when the file was written",
+       context do
+    file = target(context)
+    File.write!(file, "before\n")
+
+    buffer =
+      start_supervised!(
+        {BufferProcess,
+         file_path: file,
+         persistence_file_system: Minga.Buffer.ControllableFileSystem,
+         persistence_file_system_options: [controller: self(), fail_at: :commit_receipt]}
+      )
+
+    args = %{
+      "path" => "effect.txt",
+      "mode" => "replace",
+      "content" => "after\n",
+      "expected_revision" =>
+        Minga.Buffer.FileMutation.revision("before\n", nil, {:project_view, file})
+    }
+
+    session = start_session(context, tool_calls: [{"write_file", args, "lost-receipt"}])
+    assert :ok = Session.send_prompt(session, "Write the file")
+    assert_receive {:local_save_before_commit, ^buffer, _, _}
+    assert %{stop_target: target} = Session.editor_snapshot(session)
+    trace = {MingaAgent.Session.LiveEffects, :settle_claimed, 1}
+    :erlang.trace(session, true, [:call])
+    :erlang.trace_pattern(trace, true, [])
+
+    try do
+      stop = Session.request_stop_turn(session, target)
+
+      assert_receive {:trace, ^session, :call,
+                      {MingaAgent.Session.LiveEffects, :settle_claimed, [_]}}
+
+      send(buffer, :continue_local_save_commit)
+      assert {:reply, :ok} = :gen_server.wait_response(stop, wait_timeout())
+      assert File.read!(file) == "after\n"
+      assert Process.alive?(buffer)
+
+      result = saved_tool_result(context, session, "lost-receipt")
+      assert result.metadata.minga_effect_status == :indeterminate
+      report = Enum.map_join(result.content, "", & &1.text)
+      assert report =~ "Written: none\n  Not written: none\n  Unconfirmed files: effect.txt"
+    after
+      :erlang.trace_pattern(trace, false, [])
+      send(buffer, :continue_local_save_commit)
+    end
+  end
+
   test "a tool awaiting a vanished write owner saves an indeterminate result", context do
     file = target(context)
     File.write!(file, "before\n")

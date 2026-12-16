@@ -717,7 +717,7 @@ defmodule MingaAgent.Tools do
         "#{path} changed on disk while your edit was being written, so it was not made. Read the file again before editing it."
 
       :write_outcome_unconfirmed ->
-        "Could not confirm whether the write to #{path} finished. Read the file before retrying."
+        "Could not confirm whether the write to #{path} finished. Reopen and read the file before retrying."
 
       {:edit_failed, index, :empty_edit} ->
         "edit #{index} failed for #{path}: old_text and new_text are both empty, so the edit changes nothing; no edits committed"

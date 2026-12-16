@@ -27,7 +27,7 @@ defmodule MingaAgent.Session.LiveEffects do
     %{effects | active: admission, paths: paths}
   end
 
-  @spec settled(t(), reference(), Admission.outcome() | :unknown) :: t()
+  @spec settled(t(), reference(), Admission.outcome()) :: t()
   def settled(
         %__MODULE__{active: %Admission{ref: ref, effect: {:file, path}}} = effects,
         ref,

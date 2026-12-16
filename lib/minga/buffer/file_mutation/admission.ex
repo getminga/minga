@@ -5,7 +5,7 @@ defmodule Minga.Buffer.FileMutation.Admission do
   defstruct @enforce_keys ++ [turn_gate: nil, task_id: nil]
 
   @type effect :: {:file, String.t()} | :lsp_command
-  @type outcome :: :written | :dispatched | {:error, term()}
+  @type outcome :: :written | :dispatched | :unknown | {:error, term()}
   @typedoc "A turn's cursor generation and its separately revocable presentation gate."
   @type cursor_turn :: {pos_integer(), :atomics.atomics_ref()}
   @type t :: %__MODULE__{

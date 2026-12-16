@@ -6243,6 +6243,17 @@ defmodule Minga.Buffer.Process do
     {{:ok, receipt}, next}
   end
 
+  defp report_minga_write(
+         {:error, :write_outcome_unconfirmed, previous},
+         _target,
+         _source,
+         admission,
+         _receipt
+       ) do
+    EffectAdmission.settled(admission, :unknown)
+    {{:error, :write_outcome_unconfirmed}, previous}
+  end
+
   defp report_minga_write({:error, reason, previous}, _target, _source, admission, _receipt) do
     EffectAdmission.settled(admission, {:error, reason})
     {{:error, reason}, previous}
@@ -6302,7 +6313,7 @@ defmodule Minga.Buffer.Process do
       {{entry, backing}, _resolve, stamp} when stamp != nil ->
         [
           before_commit: fn ->
-            with :ok <- cancel_check.(), do: check_approved_disk_revision(state, backing, stamp)
+            with :ok <- check_approved_disk_revision(state, backing, stamp), do: cancel_check.()
           end,
           authorize_target: fn
             ^entry -> Backing.check_target(target, path, :recheck)
@@ -6313,7 +6324,7 @@ defmodule Minga.Buffer.Process do
       _unapproved ->
         [
           before_commit: fn ->
-            with :ok <- cancel_check.(), do: Backing.check_target(target, path, :recheck)
+            with :ok <- Backing.check_target(target, path, :recheck), do: cancel_check.()
           end
         ]
     end
@@ -6418,6 +6429,10 @@ defmodule Minga.Buffer.Process do
       else
         {:error, {:pending_checkpoint_failed, _reason} = reason} ->
           {:error, reason, base}
+
+        {:error, :write_outcome_unconfirmed} ->
+          held = %{base | swap: SwapState.hold_for_recovery(base.swap)}
+          {:error, :write_outcome_unconfirmed, held}
 
         {:error, reason} ->
           {:error, reason, drop_pending_checkpoint(base)}
