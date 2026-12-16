@@ -5,9 +5,7 @@ defmodule MingaEditor.PromptUI do
   Manages text and confirmation prompts in the minibuffer area.
   `MingaEditor.State.Prompt` owns text and cursor edits.
 
-  Prompts and pickers are mutually exclusive: opening a prompt closes any
-  active picker. The replacement is handled automatically by
-  `MingaEditor.Shell.Traditional.ModalWorkflow.open/2`.
+  Prompts and pickers cannot stack or silently overwrite each other: `MingaEditor.Shell.Traditional.ModalWorkflow.open/2` admits a prompt only when no higher-priority or active modal holds the gate.
 
   ## Usage
 
@@ -56,10 +54,7 @@ defmodule MingaEditor.PromptUI do
   @doc """
   Opens a built-in text input or confirmation prompt with the given handler module.
 
-  Replaces any active modal (the gate's replacement policy handles the
-  picker → prompt transition). An optional `:default` value pre-fills the
-  input field. An optional `:context` map is stored for the handler to
-  read.
+  Admitted only when no modal overlay (`:conflict`, `:picker`, `:prompt`, or completion) or `pending_quit` holds input. An optional `:default` value pre-fills the input field, and an optional `:context` map is stored for the handler to read.
 
   ## Options
 
@@ -262,29 +257,18 @@ defmodule MingaEditor.PromptUI do
   @spec admit_modal(state(), Prompt.admission()) ::
           :ok | {:error, :modal_busy | :unsupported_shell}
   defp admit_modal(
-         %EditorState{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}},
-         _admission
-       ),
-       do: {:error, :modal_busy}
-
-  defp admit_modal(
          %EditorState{
-           shell_runtime: %Runtime{state: %ShellState{modal: modal}},
+           shell_runtime: %Runtime{state: %ShellState{}},
            workspace: %{editing: %{mode: mode}}
          } = state,
          admission
        ) do
-    cond do
-      ModalOverlay.match(modal, :conflict) ->
+    with :ok <- ModalWorkflow.admit_open(state, :prompt) do
+      if admission == :if_idle and (mode == :tool_confirm or MinibufferData.visible?(state)) do
         {:error, :modal_busy}
-
-      admission == :if_idle and
-          (ModalOverlay.active?(modal) or mode == :tool_confirm or
-             MinibufferData.visible?(state)) ->
-        {:error, :modal_busy}
-
-      true ->
+      else
         :ok
+      end
     end
   end
 

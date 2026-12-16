@@ -15,12 +15,12 @@ defmodule MingaEditor.Handlers.EventDispatcher do
   alias Minga.FileWatcher.ReadyEvent
   alias Minga.LSP.DocumentSyncedEvent
   alias Minga.LSP.SyncServer
-  alias Minga.Mode.ExtensionConfirmState
   alias MingaAgent.InferenceRoute.StatusChangedEvent
   alias MingaAgent.Session.ConnectionSnapshot
   alias MingaEditor.Agent.SessionEventWorkflow
   alias MingaEditor.Agent.SubagentPeekSession
   alias MingaEditor.Agent.UIState
+  alias MingaEditor.Commands.Extensions
   alias MingaEditor.Effects.RemoteStatusCheck
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Frontend.Protocol
@@ -424,13 +424,9 @@ defmodule MingaEditor.Handlers.EventDispatcher do
         %Minga.Extension.UpdatesAvailableEvent{updates: updates},
         _msg
       ) do
-    ms = %ExtensionConfirmState{updates: updates}
-
-    %{
-      state
-      | workspace:
-          MingaEditor.Session.State.transition_mode(state.workspace, :extension_confirm, ms)
-    }
+    state
+    |> Extensions.offer_updates(updates)
+    |> MingaEditor.schedule_render(16)
   end
 
   def dispatch(state, _event, _payload, _msg), do: state

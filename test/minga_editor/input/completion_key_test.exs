@@ -10,6 +10,7 @@ defmodule MingaEditor.Input.CompletionKeyTest do
   alias MingaEditor.Input.Completion, as: CompletionInput
   alias MingaEditor.Shell.Runtime
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.Buffers
   alias MingaEditor.State.ModalOverlay.Completion, as: CompletionPayload
   alias MingaEditor.State.WhichKey
   alias MingaEditor.VimState
@@ -36,7 +37,8 @@ defmodule MingaEditor.Input.CompletionKeyTest do
           }
         ),
       workspace: %MingaEditor.Session.State{
-        editing: %VimState{mode: :insert, mode_state: Mode.initial_state()}
+        editing: %VimState{mode: :insert, mode_state: Mode.initial_state()},
+        buffers: %Buffers{active: self(), list: [self()], active_index: 0}
       }
     }
   end
@@ -72,7 +74,8 @@ defmodule MingaEditor.Input.CompletionKeyTest do
           }
         ),
       workspace: %MingaEditor.Session.State{
-        editing: %VimState{mode: :insert, mode_state: Mode.initial_state()}
+        editing: %VimState{mode: :insert, mode_state: Mode.initial_state()},
+        buffers: %Buffers{active: self(), list: [self()], active_index: 0}
       }
     }
   end

@@ -314,8 +314,11 @@ defmodule MingaEditor.PickerUITest do
       assert_receive {:blocking_picker_started, first_worker}
       first_monitor = Process.monitor(first_worker)
 
-      replacement = PickerUI.open(first, BlockingAsyncSource, %{test_pid: self()})
+      assert PickerUI.open(first, BlockingAsyncSource, %{test_pid: self()}) == first
+      closed_first = PickerUI.close(first)
       assert_receive {:DOWN, ^first_monitor, :process, ^first_worker, _reason}
+
+      replacement = PickerUI.open(closed_first, BlockingAsyncSource, %{test_pid: self()})
       assert_receive {:blocking_picker_started, replacement_worker}
       replacement_monitor = Process.monitor(replacement_worker)
 
@@ -1063,6 +1066,32 @@ defmodule MingaEditor.PickerUITest do
     end
   end
 
+  describe "picker conflict preemption" do
+    test "preempting a loading picker with a conflict restores origin and cancels pending preview work" do
+      alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
+
+      {base_preview, original_buf, _preview_buf} = preview_promotion_state()
+      scheduled = state_with_scheduler()
+
+      loading_picker =
+        %{base_preview | effect_scheduler: scheduled.effect_scheduler}
+        |> with_project_query("needle")
+        |> PickerUI.handle_key(?#, 0)
+
+      assert EffectScheduler.active?(loading_picker.effect_scheduler, FetchEffect)
+
+      preempted_async =
+        ModalWorkflow.open(
+          loading_picker,
+          {:conflict, ConflictPayload.new(original_buf, "/tmp/preempted.ex")}
+        )
+
+      assert {:conflict, _} = preempted_async.shell_runtime.state.modal
+      assert preempted_async.workspace.buffers.active == original_buf
+      refute EffectScheduler.active?(preempted_async.effect_scheduler, FetchEffect)
+    end
+  end
+
   describe "picker source switching" do
     test "backspace through a mode prefix restores the original source and prompt" do
       {state, _original_buf, _preview_buf} = preview_promotion_state()
@@ -1136,6 +1165,7 @@ defmodule MingaEditor.PickerUITest do
 
     test "typing fix in git log stays in the fuzzy query" do
       {state, _original_buf, _preview_buf} = preview_promotion_state()
+      state = PickerUI.close(state)
 
       source = :"Elixir.MingaEditor.PickerUITest.GitLogSource"
       picker = Picker.new([%Item{id: "abc123", label: "abc123"}], title: "Git Log")

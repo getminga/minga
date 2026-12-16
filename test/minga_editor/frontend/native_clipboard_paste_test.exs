@@ -303,6 +303,7 @@ defmodule MingaEditor.Frontend.NativeClipboardPasteTest do
     paste(ctx)
     assert_receive {:read_started, worker}
 
+    _ = Call.replace_state(ctx.editor, &MingaEditor.PromptUI.close/1)
     assert :ok = Call.call(ctx.editor, {:api_execute_command, :project_add})
     {:prompt, %{prompt_ui: current}} = editor_state(ctx).shell_runtime.state.modal
 

@@ -1540,7 +1540,7 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     active_buffers = Enum.filter(state.workspace.buffers.list, &is_pid/1)
 
     tab_buffers =
-      case state.shell_runtime.state.tab_bar do
+      case MingaEditor.Shell.Runtime.traditional_tab_bar(state.shell_runtime) do
         %MingaEditor.State.TabBar{tabs: tabs} -> Enum.flat_map(tabs, &tab_buffer_list/1)
         _ -> []
       end

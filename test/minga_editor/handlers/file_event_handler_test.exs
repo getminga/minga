@@ -951,4 +951,71 @@ defmodule MingaEditor.Handlers.FileEventHandlerTest do
       }
     end)
   end
+
+  describe "buffer_save_conflict banner ownership" do
+    test "a second conflict never overwrites the admitted conflict's modal, banner, or key target",
+         %{tmp_dir: root} do
+      path_a = Path.join(root, "alpha_conflict.ex")
+      path_b = Path.join(root, "beta_conflict.ex")
+      File.write!(path_a, "alpha disk\n")
+      File.write!(path_b, "beta disk\n")
+
+      {:ok, buf_a} = BufferProcess.start_link(content: "alpha disk\n", file_path: path_a)
+      {:ok, buf_b} = BufferProcess.start_link(content: "beta disk\n", file_path: path_b)
+      :ok = Minga.Buffer.insert_text(buf_a, "local ")
+      :ok = Minga.Buffer.insert_text(buf_b, "local ")
+
+      base = base_state(port_manager: nil)
+      buffers = %Buffers{active: buf_a, list: [buf_a, buf_b], active_index: 0}
+      state = %{base | workspace: SessionState.set_buffers(base.workspace, buffers)}
+
+      {first_state, [{:render, 16}]} =
+        FileEventHandler.handle(
+          state,
+          {:minga_event, :buffer_save_conflict,
+           %Minga.Events.BufferSaveConflictEvent{
+             buffer: buf_a,
+             path: path_a,
+             reason: :file_changed
+           }}
+        )
+
+      assert {:conflict, %{buffer: ^buf_a, allow_keep?: false}} =
+               first_state.shell_runtime.state.modal
+
+      expected_notice =
+        "alpha_conflict.ex changed on disk during auto-save. [f]orce save / [r]eload"
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(first_state) == expected_notice
+      assert MingaEditor.StatusBar.Data.from_state(first_state).common.notice == expected_notice
+
+      # Second conflict for buf_b arrives while buf_a still retains the conflict modal
+      {second_state, []} =
+        FileEventHandler.handle(
+          first_state,
+          {:minga_event, :buffer_save_conflict,
+           %Minga.Events.BufferSaveConflictEvent{
+             buffer: buf_b,
+             path: path_b,
+             reason: :deleted
+           }}
+        )
+
+      assert {:conflict, %{buffer: ^buf_a, allow_keep?: false}} =
+               second_state.shell_runtime.state.modal
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(second_state) == expected_notice
+      assert MingaEditor.StatusBar.Data.from_state(second_state).common.notice == expected_notice
+
+      # An unrelated key does not clear the conflict banner either
+      after_j = MingaEditor.Input.Router.dispatch(second_state, ?j, 0)
+      assert MingaEditor.StatusBar.Data.from_state(after_j).common.notice == expected_notice
+
+      # Answering 'f' force-saves buf_a, leaving buf_b untouched
+      after_f = MingaEditor.Input.Router.dispatch(after_j, ?f, 0)
+      assert after_f.shell_runtime.state.modal == :none
+      assert File.read!(path_a) == "local alpha disk\n"
+      assert File.read!(path_b) == "beta disk\n"
+    end
+  end
 end

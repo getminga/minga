@@ -15,6 +15,7 @@ defmodule MingaEditor.Commands.Formatting do
   alias MingaEditor.EffectScheduler
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Effects.ExternalFormat
+  alias MingaEditor.Effects.Feedback, as: EffectFeedback
   alias MingaEditor.LSP.FormatLifecycle
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.Shell.Traditional.ToolPrompts
@@ -23,7 +24,9 @@ defmodule MingaEditor.Commands.Formatting do
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
   alias MingaEditor.State.OperationFeedback
+  alias MingaEditor.State.Session, as: SessionState
   alias Minga.Tool.Recipe.Registry, as: RecipeRegistry
+  alias Minga.LSP.Client
   alias Minga.LSP.Client.Metadata
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
@@ -323,6 +326,43 @@ defmodule MingaEditor.Commands.Formatting do
     {state, operation.id}
   end
 
+  @doc "Retires any in-flight LSP or external format request owned by a canceled native quit."
+  @spec cancel_application_quit_format(state(), non_neg_integer()) :: state()
+  def cancel_application_quit_format(state, request_id) when is_integer(request_id) do
+    {lsp_ops, lsp} = LSPState.take_application_quit_formats(state.lsp, request_id)
+    lsp = Enum.reduce(lsp_ops, lsp, &retire_quit_lsp_operation/2)
+    state = %{state | lsp: lsp}
+
+    case SessionState.take_application_quit_format(state.session, request_id) do
+      {{scheduler_request_id, operation_id}, session} ->
+        state = EditorState.accept_application_quit_transition(state, session)
+        cancel_scheduled_external_format(state.effect_scheduler, scheduler_request_id)
+        EffectFeedback.finished(state, operation_id, :canceled, "Format canceled")
+
+      {nil, session} ->
+        EditorState.accept_application_quit_transition(state, session)
+    end
+  end
+
+  defp retire_quit_lsp_operation(operation, lsp) do
+    {worker, lsp} = LSPState.take_async_worker(lsp, operation.ref)
+
+    if is_pid(worker),
+      do: SyncServer.cancel_document_request(worker),
+      else: Client.cancel_request(operation.client, operation.ref)
+
+    FormatLifecycle.cancel(operation)
+    lsp
+  end
+
+  defp cancel_scheduled_external_format(nil, _request_id), do: :ok
+
+  defp cancel_scheduled_external_format(scheduler, request_id) do
+    EffectScheduler.cancel(scheduler, request_id)
+  catch
+    :exit, _reason -> :ok
+  end
+
   @spec schedule_external_format(
           state(),
           pid(),
@@ -353,8 +393,9 @@ defmodule MingaEditor.Commands.Formatting do
           ExternalFormat.request(buf, identity, spec, operation_id, continuation, directory)
 
         case EffectScheduler.schedule(state.effect_scheduler, request) do
-          {:ok, _request_id, disposition} when disposition in [:queued, :running] ->
-            {:pending, state}
+          {:ok, scheduler_request_id, disposition} when disposition in [:queued, :running] ->
+            {:pending,
+             track_quit_external_format(state, continuation, scheduler_request_id, operation_id)}
 
           {:error, reason} ->
             state =
@@ -381,6 +422,33 @@ defmodule MingaEditor.Commands.Formatting do
 
     %{state | feedback: Feedback.accept_operation_feedback(state.feedback, operation_feedback)}
   end
+
+  @spec track_quit_external_format(
+          state(),
+          BufferManagement.save_continuation() | nil,
+          reference(),
+          pos_integer()
+        ) :: state()
+  defp track_quit_external_format(
+         state,
+         {:save_after_format, _buf, _version,
+          {:quit_save, {:application, request_id}, _rest, _name}},
+         scheduler_request_id,
+         operation_id
+       ) do
+    session =
+      SessionState.track_application_quit_format(
+        state.session,
+        request_id,
+        scheduler_request_id,
+        operation_id
+      )
+
+    EditorState.accept_application_quit_transition(state, session)
+  end
+
+  defp track_quit_external_format(state, _continuation, _scheduler_request_id, _operation_id),
+    do: state
 
   @spec safely_commit((-> term())) :: term()
   defp safely_commit(fun) do

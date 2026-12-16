@@ -19,8 +19,10 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias MingaEditor.Agent.UIState
   alias MingaEditor.Commands.BufferManagement
   alias MingaEditor.Frontend.Protocol
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Frontend, as: FrontendState
+  alias MingaEditor.State.ModalOverlay.Conflict
   alias MingaEditor.State.QuitPrompt
   alias MingaEditor.Shell.Traditional.State, as: TraditionalState
   alias MingaEditor.State.Buffers
@@ -29,6 +31,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias MingaEditor.State.TabBar
 
   @moduletag :tmp_dir
+  @external_format_fixture Path.expand("../../fixtures/formatter_stream_fixture", __DIR__)
 
   setup_all do
     case Process.whereis(WaitRequests) do
@@ -552,6 +555,140 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     refute_received {:shutdown, 0}
   end
 
+  test "native quit replies Cancelled without replacing a foreground modal or editor quit prompt" do
+    for owner <- [:picker, :prompt, :conflict, :editor_quit] do
+      ctx = start_editor("draft")
+      :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+      port = lifecycle_port(self(), [:accepted])
+
+      state = ctx |> editor_state() |> install_lifecycle_port(port) |> open_quit_blocker(owner)
+
+      if owner == :editor_quit do
+        assert %QuitPrompt{origin: :editor} = state.session.pending_quit
+      else
+        assert {^owner, _} = state.shell_runtime.state.modal
+      end
+
+      after_quit = BufferManagement.handle_application_quit_request(state, 41)
+
+      assert_receive {:lifecycle_attempt, :accepted,
+                      <<0x1A, _payload_size::16, 41::32, 2, _::binary>>}
+
+      assert after_quit.session.application_quit == :idle
+      assert after_quit.session.pending_quit == state.session.pending_quit
+      assert after_quit.shell_runtime.state.modal == state.shell_runtime.state.modal
+      refute_received {:shutdown, 0}
+    end
+  end
+
+  test "native quit sends Cancelled instead of retrying Needs decision under a picker" do
+    ctx = start_editor("draft")
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    port = lifecycle_port(self(), [:unwritable, :accepted])
+
+    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    state = BufferManagement.handle_application_quit_request(state, 42)
+
+    assert_receive {:lifecycle_attempt, :unwritable,
+                    <<0x1A, _payload_size::16, 42::32, 0, _::binary>>}
+
+    assert_receive {:retry_application_quit_response, 42, :needs_decision, 1, "", ""}
+    blocked = open_quit_blocker(state, :picker)
+
+    after_retry =
+      BufferManagement.retry_application_quit_response(blocked, 42, :needs_decision, 1, "", "")
+
+    assert_receive {:lifecycle_attempt, :accepted,
+                    <<0x1A, _payload_size::16, 42::32, 2, _::binary>>}
+
+    assert after_retry.shell_runtime.state.modal == blocked.shell_runtime.state.modal
+    assert after_retry.session.application_quit == :idle
+    assert after_retry.session.pending_quit == nil
+  end
+
+  test "a disk conflict supersedes native quit and retries its Cancelled response" do
+    ctx = start_editor("draft")
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    port = lifecycle_port(self(), [:accepted, :unwritable, :accepted])
+
+    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    state = BufferManagement.handle_application_quit_request(state, 43)
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 43::32, 0, _::binary>>}
+
+    blocked = open_quit_blocker(state, :conflict)
+    assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::16, 43::32, 2, _::binary>>}
+    assert_receive {:retry_application_quit_response, 43, :cancelled, 0, "", ""}
+    assert blocked.session.pending_quit == nil
+
+    after_retry =
+      BufferManagement.retry_application_quit_response(blocked, 43, :cancelled, 0, "", "")
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 43::32, 2, _::binary>>}
+    assert after_retry.session.application_quit == :idle
+    assert {:conflict, _} = after_retry.shell_runtime.state.modal
+    assert Buffer.dirty?(active_buffer(ctx))
+  end
+
+  test "a conflict cancels a native quit even when it closes before the old response retry" do
+    ctx = start_editor("draft")
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    port = lifecycle_port(self(), [:unwritable, :accepted])
+    state = ctx |> editor_state() |> install_lifecycle_port(port)
+    state = BufferManagement.handle_application_quit_request(state, 44)
+
+    assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::16, 44::32, 0, _::binary>>}
+    assert_receive {:retry_application_quit_response, 44, :needs_decision, 1, "", ""}
+
+    buffer = active_buffer(ctx)
+
+    resolved =
+      state
+      |> open_quit_blocker(:conflict)
+      |> ModalWorkflow.resolve_conflict(buffer)
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 44::32, 2, _::binary>>}
+    assert resolved.session.application_quit == :idle
+
+    assert BufferManagement.retry_application_quit_response(
+             resolved,
+             44,
+             :needs_decision,
+             1,
+             "",
+             ""
+           ) ==
+             resolved
+
+    refute_received {:lifecycle_attempt, _, _}
+  end
+
+  test "retrying Needs decision delivers the rendered quit prompt frame to the frontend" do
+    ctx = start_editor("draft", rendering: :enabled)
+    :ok = Buffer.insert_text(active_buffer(ctx), " changed")
+    proxy = lifecycle_and_render_port(self(), ctx.port, [:unwritable, :accepted])
+
+    :sys.replace_state(ctx.editor, &install_lifecycle_port(&1, proxy))
+
+    assert {:ok, event} = Protocol.decode_event(<<0x0D, 45::32>>)
+    send(ctx.editor, {:minga_input, event})
+
+    assert_receive {:lifecycle_attempt, :unwritable,
+                    <<0x1A, _payload_size::16, 45::32, 0, 1::16, _::binary>>}
+
+    assert editor_state(ctx).session.pending_quit == nil
+
+    frame_ref = Minga.Test.HeadlessPort.prepare_await(ctx.port)
+    send(ctx.editor, {:retry_application_quit_response, 45, :needs_decision, 1, "", ""})
+
+    assert_receive {:lifecycle_attempt, :accepted,
+                    <<0x1A, _payload_size::16, 45::32, 0, 1::16, _::binary>>}
+
+    assert {:ok, _snapshot} = Minga.Test.HeadlessPort.collect_frame(frame_ref, wait_timeout())
+    assert %{visible?: true, prompt: prompt} = Minga.Test.HeadlessPort.minibuffer(ctx.port)
+    assert prompt =~ "unsaved"
+    assert %QuitPrompt{origin: {:application, 45}} = editor_state(ctx).session.pending_quit
+  end
+
   test "native clean quit re-inventories buffers before retrying Proceeding admission" do
     ctx = start_editor("clean")
     buffer = active_buffer(ctx)
@@ -588,6 +725,44 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     state = BufferManagement.execute(state, :quit_prompt_discard)
 
     assert state.session.application_quit == {:proceeding, 32}
+    assert state.workspace.editing.mode == :normal
+    assert state.workspace.editing.mode_state == Minga.Mode.initial_state()
+    assert state.workspace.editing.reg.active == ""
+    assert state.workspace.editing.change_recorder.pending_keys == []
+    assert_received {:shutdown, 0}
+  end
+
+  test "DecideQuit discard from pending :normal clears count, leader, register, and change recorder",
+       %{tmp_dir: root} do
+    path = Path.join(root, "pending-normal-discard.txt")
+    File.write!(path, "original")
+    ctx = start_editor("original", file_path: path)
+    :ok = Buffer.insert_text(active_buffer(ctx), " edited")
+
+    base = editor_state(ctx)
+    dirty_mode_state = %{base.workspace.editing.mode_state | count: 4, pending: {:mark, :set}}
+
+    dirty_vim =
+      base.workspace.editing
+      |> MingaEditor.VimState.set_mode_state(dirty_mode_state)
+      |> MingaEditor.VimState.set_registers(
+        MingaEditor.State.Registers.set_active(base.workspace.editing.reg, "a")
+      )
+
+    dirty_state = %{
+      base
+      | workspace: MingaEditor.Session.State.set_editing(base.workspace, dirty_vim)
+    }
+
+    discarded =
+      dirty_state
+      |> BufferManagement.execute(:quit)
+      |> BufferManagement.execute(:quit_prompt_discard)
+
+    assert discarded.workspace.editing.mode == :normal
+    assert discarded.workspace.editing.mode_state == Minga.Mode.initial_state()
+    assert discarded.workspace.editing.reg.active == ""
+    assert discarded.workspace.editing.change_recorder.pending_keys == []
     assert_received {:shutdown, 0}
   end
 
@@ -668,6 +843,47 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert Buffer.dirty?(buffer)
     assert File.read!(path) == "original"
     assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::binary>>}
+    assert_received {:shutdown, 0}
+  end
+
+  test "backpressured Needs decision retry re-inventories after auto-save and preserves clean wait requests",
+       %{tmp_dir: root} do
+    path = Path.join(root, "autosave-backpressure.txt")
+    File.write!(path, "original")
+    ctx = start_editor("original", file_path: path)
+    buffer = active_buffer(ctx)
+    :ok = Buffer.insert_text(buffer, " edited")
+
+    request_id = "wait-clean-retry-#{System.unique_integer([:positive])}"
+    :ok = WaitRequests.register(buffer, path, request_id, self())
+
+    port = lifecycle_port(self(), [:unwritable, :accepted])
+    state = install_lifecycle_port(editor_state(ctx), port)
+
+    state = BufferManagement.handle_application_quit_request(state, 40)
+    assert state.session.application_quit == {:responding, 40, :inventory, :needs_decision}
+    assert_receive {:lifecycle_attempt, :unwritable, <<0x1A, _::binary>>}
+    assert_receive {:retry_application_quit_response, 40, :needs_decision, 1, "", ""}
+
+    # Auto-save writes and cleans the buffer before the retry fires
+    :ok = Buffer.save(buffer)
+    refute Buffer.dirty?(buffer)
+
+    state =
+      BufferManagement.retry_application_quit_response(state, 40, :needs_decision, 1, "", "")
+
+    assert state.session.application_quit == {:proceeding, 40}
+    assert state.session.pending_quit == nil
+
+    # Frontend receives Proceeding (outcome byte 1), never Discard cancellation
+    assert_receive {:lifecycle_attempt, :accepted,
+                    <<0x1A, _payload_size::16, 40::32, 1, _::binary>>}
+
+    assert_receive %WaitRequestCompletion{
+      request_id: ^request_id,
+      outcome: :accepted
+    }
+
     assert_received {:shutdown, 0}
   end
 
@@ -772,6 +988,198 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert state.session.application_quit == {:proceeding, 20}
     assert File.read!(path) == " editedoriginal"
     assert_received {:shutdown, 0}
+  end
+
+  test "native Save canceled by a disk conflict drops A's delayed LSP formatter reply and keeps A unchanged",
+       %{tmp_dir: root} do
+    path_a = Path.join(root, "native-conflict-delayed-a.txt")
+    path_b = Path.join(root, "native-conflict-delayed-b.txt")
+    File.write!(path_a, "original A")
+    File.write!(path_b, "original B")
+    ctx = start_editor("original A", file_path: path_a)
+    buf_a = active_buffer(ctx)
+    proxy = lifecycle_and_render_port(self(), ctx.port, [:accepted, :accepted])
+    :sys.replace_state(ctx.editor, &install_lifecycle_port(&1, proxy))
+
+    client = fake_lsp_client(self())
+    Minga.LSP.SyncServer.put_clients(buf_a, [client])
+    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buf_a) end)
+    assert {:ok, _previous} = BufferProcess.set_option(buf_a, :format_on_save, true)
+
+    assert :ok = MingaEditor.open_file(ctx.editor, path_b)
+    buf_b = active_buffer(ctx)
+    :ok = Buffer.insert_text(buf_a, " edited")
+    :ok = Buffer.insert_text(buf_b, " dirty")
+    expected_a = Buffer.content(buf_a)
+
+    assert {:ok, request} = Protocol.decode_event(<<0x0D, 20::32>>)
+    assert {:ok, save} = Protocol.decode_event(<<0x0E, 20::32, 0>>)
+    send(ctx.editor, {:minga_input, request})
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 20::32, 0, _::binary>>}
+    assert editor_state(ctx).session.application_quit == {:awaiting_decision, 20}
+    send(ctx.editor, {:minga_input, save})
+
+    assert_receive {:format_request, ref, _caller}
+    assert editor_state(ctx).session.application_quit == {:saving, 20}
+    assert File.read!(path_a) == "original A"
+
+    # A disk conflict on file B supersedes and cancels the native quit while A is formatting.
+    File.write!(path_b, "disk B")
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: buf_b,
+         path: path_b,
+         reason: :file_changed
+       }}
+    )
+
+    assert_receive {:cancel_request, ^ref}
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 20::32, 2, _::binary>>}
+
+    canceled_state = editor_state(ctx)
+    assert canceled_state.session.application_quit == :idle
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = canceled_state.shell_runtime.state.modal
+    assert MingaEditor.State.LSP.fetch_format(canceled_state.lsp, ref) == :error
+
+    # Deliver A's delayed successful formatter reply without changing A's buffer snapshot.
+    edits = [
+      %{
+        "range" => %{
+          "start" => %{"line" => 0, "character" => 0},
+          "end" => %{"line" => 0, "character" => String.length(expected_a)}
+        },
+        "newText" => "FORMATTED A"
+      }
+    ]
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, edits}})
+    after_reply = editor_state(ctx)
+
+    assert after_reply.session.application_quit == :idle
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = after_reply.shell_runtime.state.modal
+    assert Buffer.content(buf_a) == expected_a
+    assert Buffer.dirty?(buf_a)
+    assert File.read!(path_a) == "original A"
+    assert File.read!(path_b) == "disk B"
+    refute_received {:shutdown, 0}
+  end
+
+  test "native Save canceled by a disk conflict cancels external formatting and drops stale edits",
+       %{tmp_dir: root} do
+    path_a = Path.join(root, "native-ext-a.ex")
+    path_b = Path.join(root, "native-ext-b.ex")
+    File.write!(path_a, "a = 1\n")
+    File.write!(path_b, "b = 1\n")
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :line, active: false, reuseaddr: true])
+    {:ok, tcp_port} = :inet.port(listener)
+    on_exit(fn -> :gen_tcp.close(listener) end)
+    Options.set_for_filetype(:elixir, :formatter, barrier_formatter_command(tcp_port))
+    on_exit(&reset_options/0)
+
+    tasks = start_supervised!(Task.Supervisor)
+
+    scheduler =
+      start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks, observer: self()})
+
+    ctx = start_editor("a = 1\n", file_path: path_a)
+    :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+    buf_a = active_buffer(ctx)
+    assert {:ok, _previous} = BufferProcess.set_option(buf_a, :format_on_save, true)
+    assert :ok = MingaEditor.open_file(ctx.editor, path_b)
+    buf_b = active_buffer(ctx)
+
+    :ok = Buffer.insert_text(buf_a, "# edited\n")
+    :ok = Buffer.insert_text(buf_b, "# dirty B\n")
+    expected_a = Buffer.content(buf_a)
+    identity_a = Buffer.file_sync_revision(buf_a)
+    port = lifecycle_port(self(), [:accepted, :accepted])
+
+    state =
+      ctx
+      |> editor_state()
+      |> install_lifecycle_port(port)
+      |> Map.put(:effect_scheduler, scheduler)
+
+    state = BufferManagement.handle_application_quit_request(state, 21)
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 21::32, 0, _::binary>>}
+
+    saving = BufferManagement.handle_application_quit_decision(state, 21, :save)
+    assert saving.session.application_quit == {:saving, 21}
+
+    assert_receive {:effect_lifecycle,
+                    %MingaEditor.Effect.Outcome{
+                      value: :running,
+                      request:
+                        %MingaEditor.Effect.Request{
+                          handler: MingaEditor.Effects.ExternalFormat,
+                          resource: {:buffer, ^buf_a}
+                        } = request
+                    }}
+
+    assert {:ok, socket} = :gen_tcp.accept(listener, wait_timeout())
+    on_exit(fn -> :gen_tcp.close(socket) end)
+    assert {:ok, "ready\n"} = :gen_tcp.recv(socket, 0, wait_timeout())
+    assert MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
+
+    canceled =
+      ModalWorkflow.open(saving, {:conflict, Conflict.new(buf_b, path_b)})
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 21::32, 2, _::binary>>}
+
+    assert_receive {:effect_result, ^scheduler,
+                    %MingaEditor.Effect.Outcome{
+                      value: {:canceled, :requested},
+                      request: ^request
+                    } = canceled_outcome}
+
+    assert :ok = MingaEditor.EffectScheduler.claim(scheduler, canceled_outcome)
+
+    {canceled, final_canceled} =
+      MingaEditor.Effects.ExternalFormat.apply(canceled, canceled_outcome)
+
+    :ok = MingaEditor.EffectScheduler.finalize(scheduler, final_canceled)
+    _ = :gen_tcp.send(socket, "release\n")
+
+    refute MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
+    assert canceled.session.application_quit == :idle
+
+    # Even if a completed external formatter outcome is applied directly, it neither edits nor saves A.
+    result =
+      MingaEditor.Effects.ExternalFormatResult.new(
+        buf_a,
+        identity_a,
+        "FORMATTED = 2\n",
+        "native-ext-a.ex",
+        ""
+      )
+
+    completed_outcome = MingaEditor.Effect.Outcome.completed(request, result)
+
+    {after_external, %MingaEditor.Effect.Outcome{value: {:stale, :owner_canceled}}} =
+      MingaEditor.Effects.ExternalFormat.apply(canceled, completed_outcome)
+
+    assert Buffer.content(buf_a) == expected_a
+    assert File.read!(path_a) == "a = 1\n"
+    assert File.read!(path_b) == "b = 1\n"
+
+    # Even calling continue_after_format directly refuses the canceled :quit_save chain.
+    after_continue =
+      BufferManagement.continue_after_format(
+        after_external,
+        request.effect.continuation,
+        {:committed, identity_a},
+        expected_snapshot: identity_a
+      )
+
+    assert after_continue.session.application_quit == :idle
+    assert Buffer.content(buf_a) == expected_a
+    assert File.read!(path_a) == "a = 1\n"
+    assert File.read!(path_b) == "b = 1\n"
+    refute_received {:shutdown, 0}
   end
 
   test "native Save cancels when an LSP edit arrives after a newer user edit", %{tmp_dir: root} do
@@ -1455,6 +1863,59 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     %{state | frontend: %FrontendState{frontend | port_manager: port_manager}}
   end
 
+  defp open_quit_blocker(state, :picker),
+    do: MingaEditor.PickerUI.open(state, MingaEditor.UI.Picker.ExtensionListSource)
+
+  defp open_quit_blocker(state, :prompt),
+    do: MingaEditor.PromptUI.open(state, MingaEditor.UI.Prompt.NewTask)
+
+  defp open_quit_blocker(state, :conflict),
+    do:
+      ModalWorkflow.open(
+        state,
+        {:conflict, Conflict.new(state.workspace.buffers.active, "draft")}
+      )
+
+  defp open_quit_blocker(state, :editor_quit),
+    do: BufferManagement.execute(state, :quit_all)
+
+  defp lifecycle_and_render_port(parent, delegate_port, outcomes) do
+    start_supervised!(
+      {Task, fn -> lifecycle_and_render_port_loop(parent, delegate_port, outcomes) end},
+      id: make_ref()
+    )
+  end
+
+  defp lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining]) do
+    receive do
+      {:"$gen_call", from, {:send_lifecycle_command, command}} ->
+        send(parent, {:lifecycle_attempt, outcome, command})
+        GenServer.reply(from, outcome)
+        lifecycle_and_render_port_loop(parent, delegate_port, remaining)
+
+      {:"$gen_call", from, {:send_commands, commands}} ->
+        reply = GenServer.call(delegate_port, {:send_commands, commands})
+        GenServer.reply(from, reply)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+
+      {:"$gen_call", from, {:send_render_commands, commands, sent_at}} ->
+        reply = GenServer.call(delegate_port, {:send_render_commands, commands, sent_at})
+        GenServer.reply(from, reply)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+
+      {:"$gen_cast", {:hop_mark, _hop, _sent_at} = msg} ->
+        GenServer.cast(delegate_port, msg)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+
+      {:"$gen_cast", {:send_commands, _commands} = msg} ->
+        GenServer.cast(delegate_port, msg)
+        lifecycle_and_render_port_loop(parent, delegate_port, [outcome | remaining])
+    end
+  end
+
+  defp lifecycle_and_render_port_loop(parent, delegate_port, []),
+    do: lifecycle_and_render_port_loop(parent, delegate_port, [:accepted])
+
   defp lifecycle_port(parent, outcomes) do
     start_supervised!(
       {Task, fn -> lifecycle_port_loop(parent, outcomes) end},
@@ -1571,4 +2032,23 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
+
+  defp barrier_formatter_command(port) when is_integer(port) do
+    elixir = System.find_executable("elixir") || raise "elixir executable not found"
+
+    quoted_args =
+      [
+        "ERL_FLAGS=+S 1:1 +SDio 1 +SDcpu 1",
+        elixir,
+        @external_format_fixture,
+        "stdout-first",
+        "barrier-success",
+        Integer.to_string(port)
+      ]
+      |> Enum.map_join(" ", &shell_quote/1)
+
+    "/usr/bin/env " <> quoted_args
+  end
+
+  defp shell_quote(arg), do: "'" <> String.replace(arg, "'", "'\\''") <> "'"
 end

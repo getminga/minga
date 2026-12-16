@@ -51,7 +51,9 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
       assert picker_ui(applied).picker.items == []
     end
 
-    test "opening over another picker with a query still settles", %{state: state} do
+    test "closing another picker with a query and opening workspace symbols still settles", %{
+      state: state
+    } do
       other =
         %PickerState{
           picker: [] |> Picker.new(title: "Other", max_visible: 5) |> Picker.filter("abc"),
@@ -59,7 +61,8 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
         }
 
       covered = ModalWorkflow.open(state, {:picker, PickerPayload.new(other)})
-      opened = PickerUI.open(covered, WorkspaceSymbolSource)
+      assert PickerUI.open(covered, WorkspaceSymbolSource) == covered
+      opened = covered |> PickerUI.close() |> PickerUI.open(WorkspaceSymbolSource)
 
       assert_receive {:effect_result, _scheduler, %Outcome{value: {:completed, _}} = outcome}
       refute_received {:symbol_request, _query, _caller, _ref}

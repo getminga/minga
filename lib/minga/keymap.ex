@@ -76,11 +76,10 @@ defmodule Minga.Keymap do
   @doc """
   Resolves a key press against a mode's merged bindings.
 
-  Checks mode-specific trie first, then normal overrides.
-  Returns `{:command, atom()}` when a command is found, or `:not_found`.
+  Checks filetype-scoped mode bindings first, then global mode bindings, preserving shared `{:prefix, node}` subtrees. Returns `{:command, command}`, `{:prefix, node}`, or `:not_found`.
   """
   @spec resolve_binding(server(), atom(), atom() | nil, Bindings.key()) ::
-          {:command, atom()} | :not_found
+          {:command, atom() | tuple()} | {:prefix, Bindings.node_t()} | :not_found
   def resolve_binding(server \\ @default_server, mode, filetype, key),
     do: Active.resolve_mode_binding(server, mode, filetype, key)
 

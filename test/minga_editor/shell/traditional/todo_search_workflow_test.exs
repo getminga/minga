@@ -12,8 +12,10 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
   alias MingaEditor.RenderPipeline.TestHelpers
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.TodoSearchWorkflow
   alias MingaEditor.State.FileTree
+  alias MingaEditor.State.ModalOverlay.Conflict
 
   setup do
     original_workspace = Project.snapshot()
@@ -53,6 +55,69 @@ defmodule MingaEditor.Shell.Traditional.TodoSearchWorkflowTest do
                     }}
 
     assert activation_id == active_snapshot.activation_id
+  end
+
+  test "a duplicate open leaves the original scan live and its result fills the picker" do
+    path = temporary_root("duplicate")
+    File.write!(Path.join(path, "source.ex"), "# TODO keep the first scan\n")
+    {:ok, root} = Root.directory(path)
+    activate_project!(root)
+    scheduler = start_scheduler()
+
+    opened = TodoSearchWorkflow.open(TestHelpers.base_state(effect_scheduler: scheduler))
+
+    assert_receive {:effect_lifecycle,
+                    %Outcome{value: :running, request: %Request{handler: TodoSearch} = request}}
+
+    repeated = TodoSearchWorkflow.open(opened)
+
+    refute_received {:effect_lifecycle,
+                     %Outcome{value: :running, request: %Request{handler: TodoSearch}}}
+
+    assert_receive {:effect_result, ^scheduler,
+                    %Outcome{value: {:completed, _result}, request: ^request} = outcome}
+
+    assert :ok = EffectScheduler.claim(scheduler, outcome)
+    assert {ready, ^outcome} = TodoSearch.apply(repeated, outcome)
+    :ok = EffectScheduler.finalize(scheduler, outcome)
+
+    assert {:picker, %{picker_ui: %{load_status: :ready, picker: picker}}} =
+             Runtime.state(ready.shell_runtime).modal
+
+    assert Enum.any?(picker.items, &(&1.description == "# TODO keep the first scan"))
+  end
+
+  test "preemption and cancel stop the active TODO search scan resource" do
+    for cancel_fn <- [
+          &ModalWorkflow.open(&1, {:conflict, Conflict.new(self(), "conflict.ex")}),
+          &MingaEditor.PickerUI.cancel/1
+        ] do
+      path = temporary_root("cancel-#{System.unique_integer([:positive])}")
+      File.write!(Path.join(path, "source.ex"), "# TODO cancelable\n")
+      {:ok, root} = Root.directory(path)
+      activate_project!(root)
+      scheduler = start_scheduler()
+
+      opened = TodoSearchWorkflow.open(TestHelpers.base_state(effect_scheduler: scheduler))
+
+      assert_receive {:effect_lifecycle,
+                      %Outcome{
+                        value: :running,
+                        request: %Request{handler: TodoSearch, resource: {:todo_search, ^root}}
+                      }}
+
+      assert EffectScheduler.active?(scheduler, TodoSearch)
+
+      _canceled = cancel_fn.(opened)
+
+      assert_receive {:effect_lifecycle,
+                      %Outcome{
+                        value: {:canceled, :resource_canceled},
+                        request: %Request{handler: TodoSearch, resource: {:todo_search, ^root}}
+                      }}
+
+      refute EffectScheduler.active?(scheduler, TodoSearch)
+    end
   end
 
   test "does not reconstruct a Root from the file-tree path when no workspace is active" do

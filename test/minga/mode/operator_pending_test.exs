@@ -211,5 +211,94 @@ defmodule Minga.Mode.OperatorPendingTest do
                  OperatorPending.handle_key({?f, 0}, state)
       end
     end
+
+    test "mode_trie takes precedence over built-ins when clean and yields when sub-pending" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?w, 0}], :custom_op_w, "Custom op w")
+        |> Minga.Keymap.Bindings.bind([{?i, 0}], :custom_op_i, "Custom op i")
+
+      clean = %{op_state(:delete) | mode_trie: trie, count: 3}
+
+      assert {:execute, :custom_op_w, ^clean, :preserve_count} =
+               OperatorPending.handle_key({?w, 0}, clean)
+
+      assert {:operator_pending, [:custom_op_w], %OperatorPendingState{count: 3}} =
+               Minga.Mode.process(:operator_pending, {?w, 0}, clean)
+
+      assert {:execute, :custom_op_i, ^clean, :preserve_count} =
+               OperatorPending.handle_key({?i, 0}, clean)
+
+      sub_pending = %{clean | pending_g: true}
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?w, 0}, sub_pending)
+    end
+
+    test "multi-key mode_trie traverses prefix_node, preserves count, and cleans up on Esc/miss" do
+      trie =
+        Minga.Keymap.Bindings.new()
+        |> Minga.Keymap.Bindings.bind([{?m, 0}, {?i, 0}], :custom_op_mi, "Custom mi")
+
+      counted = %{op_state(:delete) | mode_trie: trie, count: 2}
+
+      assert {:continue, %OperatorPendingState{prefix_node: sub, count: 2} = after_m} =
+               OperatorPending.handle_key({?m, 0}, counted)
+
+      assert is_map(sub)
+
+      # Next key resolves against prefix_node rather than entering :inner text-object modifier.
+      assert {:operator_pending, [:custom_op_mi],
+              %OperatorPendingState{prefix_node: nil, text_object_modifier: nil, count: 2}} =
+               Minga.Mode.process(:operator_pending, {?i, 0}, after_m)
+
+      # Escape and unmatched keys cancel prefix_node and exit cleanly to :normal.
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({27, 0}, after_m)
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?z, 0}, after_m)
+    end
+
+    test "sub-pending unrelated keys transition cleanly to normal without switching sub-modes" do
+      g_state = %OperatorPendingState{operator: :delete, op_count: 1, pending_g: true}
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?i, 0}, g_state)
+
+      f_state = %OperatorPendingState{operator: :delete, op_count: 1, pending_find: :f}
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({27, 0}, f_state)
+
+      i_state = %OperatorPendingState{
+        operator: :delete,
+        op_count: 1,
+        text_object_modifier: :inner
+      }
+
+      assert {:transition, :normal, %Minga.Mode.State{}} =
+               OperatorPending.handle_key({?g, 0}, i_state)
+    end
+
+    test "Mode.clear_pending/1 clears pending operator sub-states and count" do
+      dirty = %OperatorPendingState{
+        operator: :delete,
+        op_count: 2,
+        count: 3,
+        pending_g: true,
+        pending_find: :f,
+        text_object_modifier: :inner,
+        prefix_node: Minga.Keymap.Bindings.new()
+      }
+
+      cleared = Minga.Mode.clear_pending(dirty)
+      assert cleared.count == nil
+      assert cleared.pending_g == false
+      assert cleared.pending_find == nil
+      assert cleared.text_object_modifier == nil
+      assert cleared.prefix_node == nil
+      assert cleared.operator == :delete
+    end
   end
 end

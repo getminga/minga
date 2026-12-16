@@ -13,9 +13,17 @@ defmodule MingaEditor.FileChangeTest do
   alias Minga.Test.HeadlessPort
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Input.CUA.SpaceLeader
+  alias MingaEditor.Input.Router
+  alias MingaEditor.Input.TextCommit
+  alias MingaEditor.RenderModel.UI.StatusBarBuilder
+  alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.FileTree, as: FileTreeState
+  alias MingaEditor.State.ModalOverlay.Conflict
+  alias MingaEditor.StatusBar.Data, as: StatusBarData
 
   @tag :tmp_dir
   test "unmodified buffer silently reloads on file change", %{tmp_dir: tmp_dir} do
@@ -281,6 +289,39 @@ defmodule MingaEditor.FileChangeTest do
   end
 
   @tag :tmp_dir
+  test "a second disk conflict does not overwrite the active conflict modal or its notice", %{
+    tmp_dir: tmp_dir
+  } do
+    path1 = Path.join(tmp_dir, "first.txt")
+    path2 = Path.join(tmp_dir, "second.txt")
+    File.write!(path1, "one")
+    File.write!(path2, "two")
+
+    buf1 = start_supervised!({BufferProcess, file_path: path1}, id: make_ref())
+    buf2 = start_supervised!({BufferProcess, file_path: path2}, id: make_ref())
+    :ok = Minga.Buffer.insert_text(buf1, " local1")
+    :ok = Minga.Buffer.insert_text(buf2, " local2")
+
+    state = %EditorState{
+      workspace: %MingaEditor.Session.State{
+        buffers: %Buffers{active: buf1, list: [buf1, buf2], active_index: 0}
+      }
+    }
+
+    File.write!(path1, "external one longer")
+    File.write!(path2, "external two longer")
+
+    first_state = FileWatcherHelpers.handle_file_change(state, path1)
+    assert {:conflict, first_conflict} = first_state.shell_runtime.state.modal
+    first_notice = MingaEditor.Shell.Traditional.NoticeWorkflow.message(first_state)
+    assert first_notice =~ "first.txt"
+
+    second_state = FileWatcherHelpers.handle_file_change(first_state, path2)
+    assert {:conflict, ^first_conflict} = second_state.shell_runtime.state.modal
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(second_state) == first_notice
+  end
+
+  @tag :tmp_dir
   test "stale buffer that exits after path lookup leaves state unchanged", %{tmp_dir: tmp_dir} do
     path = Path.expand(Path.join(tmp_dir, "stale.txt"))
     File.write!(path, "external")
@@ -414,6 +455,388 @@ defmodule MingaEditor.FileChangeTest do
     assert BufferProcess.save_conflict_blocked?(ctx.buffer)
     assert BufferProcess.save(ctx.buffer) == {:error, :file_changed}
     refute File.exists?(path)
+  end
+
+  @tag :tmp_dir
+  test "a successful force-save command clears its buffer's active conflict", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "forced-save-conflict.txt")
+    File.write!(path, "before\n")
+    ctx = start_editor("before\n", file_path: path)
+    send_keys_sync(ctx, "ilocal <Esc>")
+    File.write!(path, "external\n")
+    send(ctx.editor, {:file_changed_on_disk, path})
+    assert conflict_open?(ctx)
+
+    :ok = Minga.Events.subscribe(:buffer_saved, ctx.events_registry)
+    :ok = Minga.API.execute(:force_save, ctx.editor)
+    buffer = ctx.buffer
+    assert_receive {:minga_event, :buffer_saved, %Minga.Events.BufferEvent{buffer: ^buffer}}
+
+    refute conflict_open?(ctx)
+    assert File.read!(path) == "local before\n"
+  end
+
+  @tag :tmp_dir
+  test "failed reload updates the existing conflict banner in the rendered footer even during macro recording",
+       %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "failed-reload-conflict.txt")
+    File.write!(path, "before\n")
+    ctx = start_editor("before\n", file_path: path)
+    send_keys_sync(ctx, "qqilocal <Esc>")
+    File.write!(path, "external\n")
+    notify_file_changed(ctx, path)
+    assert conflict_open?(ctx)
+    assert rendered_footer_message(editor_state(ctx)) =~ "[r]eload / [k]eep"
+
+    File.rm!(path)
+    send_keys_sync(ctx, "r")
+    assert conflict_open?(ctx)
+
+    footer = rendered_footer_message(editor_state(ctx))
+    assert footer =~ "reload failed"
+    refute footer == "recording @q"
+
+    # Generic agent dismiss cannot hide the live disk conflict.
+    unchanged =
+      ctx
+      |> editor_state()
+      |> MingaEditor.Commands.execute(:agent_escape)
+
+    assert {:conflict, _} = unchanged.shell_runtime.state.modal
+  end
+
+  test "a live conflict buffer whose call exits keeps the conflict modal and updates its footer" do
+    state = "draft" |> start_editor() |> editor_state()
+
+    # Point the conflict at `self()` so `GenServer.call(self(), ...)` exits while `Process.alive?(self())` stays true.
+    opened =
+      ModalWorkflow.open(state, {:conflict, Conflict.new(self(), "slow.txt")})
+
+    assert {:handled, after_key} = MingaEditor.Input.ConflictPrompt.handle_key(opened, ?f, 0)
+    assert {:conflict, %Conflict{buffer: pid}} = after_key.shell_runtime.state.modal
+    assert pid == self()
+    assert rendered_footer_message(after_key) =~ "conflict check failed"
+  end
+
+  @tag :tmp_dir
+  test "a second buffer's unresolved conflict waits behind the first conflict and surfaces after it resolves",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "first-conflict.txt")
+    path_b = Path.join(tmp_dir, "second-conflict.txt")
+    File.write!(path_a, "alpha\n")
+    File.write!(path_b, "beta\n")
+
+    ctx = start_editor("alpha\n", file_path: path_a)
+    send_keys_sync(ctx, "iA <Esc>")
+    assert :ok = MingaEditor.open_file(ctx.editor, path_b)
+    buf_b = active_buffer(ctx)
+    buf_a = ctx.buffer
+    send_keys_sync(ctx, "iB <Esc>")
+
+    # Simulate buffer A hitting external conflict first, then buffer B hitting auto-save conflict.
+    File.write!(path_a, "alpha external\n")
+    File.write!(path_b, "beta external\n")
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: buf_a,
+         path: path_a,
+         reason: :file_changed
+       }}
+    )
+
+    state_after_a = editor_state(ctx)
+    assert {:conflict, %Conflict{buffer: ^buf_a}} = state_after_a.shell_runtime.state.modal
+    assert rendered_footer_message(state_after_a) =~ "first-conflict.txt"
+
+    # Put B into save_conflict_blocked? and emit its BufferSaveConflictEvent while A holds the modal.
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: buf_b,
+         path: path_b,
+         reason: :file_changed
+       }}
+    )
+
+    still_a = editor_state(ctx)
+    assert {:conflict, %Conflict{buffer: ^buf_a}} = still_a.shell_runtime.state.modal
+    assert rendered_footer_message(still_a) =~ "first-conflict.txt"
+
+    # Resolving A frees the slot and surfaces B's unresolved conflict.
+    send_keys_sync(ctx, "f")
+    state_after_resolve = editor_state(ctx)
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = state_after_resolve.shell_runtime.state.modal
+    assert rendered_footer_message(state_after_resolve) =~ "second-conflict.txt"
+
+    # Resolve B cleanly so no conflict remains.
+    send_keys_sync(ctx, "f")
+    refute conflict_open?(ctx)
+  end
+
+  @tag :tmp_dir
+  test "retiring a dead conflict with deferred live conflict B consumes keys and pastes without modifying the document or answering B",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "dead-a.txt")
+    path_b = Path.join(tmp_dir, "deferred-live-b.txt")
+    path_doc = Path.join(tmp_dir, "active-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :deferred_b)
+    doomed_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :dead_a)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    state = editor_state(ctx)
+
+    buffers =
+      state.workspace.buffers
+      |> Buffers.add_background(buf_b)
+      |> Buffers.add_background(doomed_a)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(doomed_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    :ok = GenServer.stop(doomed_a)
+
+    # Paste when A is already dead retires A, promotes B, and never leaks pasted text into buf_doc.
+    after_paste = Router.route_paste(state, "INJECTED")
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = after_paste.shell_runtime.state.modal
+    assert rendered_footer_message(after_paste) =~ "deferred-live-b.txt"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+
+    # An insert key or an answer key (?r) meant for A also consumes instead of passing through or reloading B.
+    for key <- [?x, ?r] do
+      routed = Router.route_key(state, key, 0)
+      assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
+      assert rendered_footer_message(routed) =~ "deferred-live-b.txt"
+      assert Minga.Buffer.content(buf_doc) == "doc"
+      assert Minga.Buffer.content(buf_b) == "dirty beta"
+    end
+  end
+
+  @tag :tmp_dir
+  test "when the active conflict buffer dies during an answer key, deferred conflict B takes over without passing through or answering B",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "dying-a.txt")
+    path_b = Path.join(tmp_dir, "deferred-b-during-answer.txt")
+    path_doc = Path.join(tmp_dir, "doc-during-answer.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :deferred_b_answer)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    # Stay alive past Process.alive?(buf_a) and exit on the first GenServer.call during ?r handling.
+    dying_a =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", _from, _req} -> :ok
+        end
+      end)
+
+    on_exit(fn -> if Process.alive?(dying_a), do: Process.exit(dying_a, :kill) end)
+
+    state = editor_state(ctx)
+    buffers = Buffers.add_background(state.workspace.buffers, buf_b)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(dying_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    assert Process.alive?(dying_a)
+
+    routed = Router.route_key(state, ?r, 0)
+    refute Process.alive?(dying_a)
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
+    assert rendered_footer_message(routed) =~ "deferred-b-during-answer.txt"
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+
+    # A multi-character native text commit stops once ?r promotes B, so ?f never force-saves B.
+    committed = TextCommit.handle(state, :ordered, "rf")
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = committed.shell_runtime.state.modal
+    assert rendered_footer_message(committed) =~ "deferred-b-during-answer.txt"
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert File.read!(path_b) == "disk beta"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+  end
+
+  @tag :tmp_dir
+  test "a multi-character native text commit stops at conflict retirement and never force-saves deferred conflict B",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "commit-dead-a.txt")
+    path_b = Path.join(tmp_dir, "commit-deferred-b.txt")
+    path_doc = Path.join(tmp_dir, "commit-active-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :commit_deferred_b)
+    doomed_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :commit_dead_a)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    state = editor_state(ctx)
+
+    buffers =
+      state.workspace.buffers
+      |> Buffers.add_background(buf_b)
+      |> Buffers.add_background(doomed_a)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(doomed_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    :ok = GenServer.stop(doomed_a)
+
+    for text <- ["rf", "xf", "rk"] do
+      after_commit = TextCommit.handle(state, :ordered, text)
+      assert {:conflict, %Conflict{buffer: ^buf_b}} = after_commit.shell_runtime.state.modal
+      assert rendered_footer_message(after_commit) =~ "commit-deferred-b.txt"
+      assert Minga.Buffer.content(buf_b) == "dirty beta"
+      assert File.read!(path_b) == "disk beta"
+      assert Minga.Buffer.content(buf_doc) == "doc"
+    end
+  end
+
+  @tag :tmp_dir
+  test "a multi-character native text commit stops when an open conflict resolves to :none",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "resolve-a.txt")
+    path_doc = Path.join(tmp_dir, "resolve-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :resolve_a)
+
+    :ok = Minga.Buffer.insert_text(buf_a, "dirty ")
+    File.write!(path_a, "disk alpha")
+    :sys.replace_state(buf_a, &Minga.Buffer.State.block_save_conflict/1)
+
+    state = editor_state(ctx)
+    buffers = Buffers.add_background(state.workspace.buffers, buf_a)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state = ModalWorkflow.open(state, {:conflict, Conflict.new(buf_a, path_a)})
+
+    after_commit = TextCommit.handle(state, :ordered, "kx")
+    assert after_commit.shell_runtime.state.modal == :none
+    assert Minga.Buffer.content(buf_a) == "dirty alpha"
+    assert File.read!(path_a) == "disk alpha"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+  end
+
+  @tag :tmp_dir
+  test "a space-leader chord stops before replaying its second key when space retires dead conflict A",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "chord-dead-a.txt")
+    path_b = Path.join(tmp_dir, "chord-deferred-b.txt")
+    path_doc = Path.join(tmp_dir, "chord-active-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc, editing_model: :cua)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :chord_deferred_b)
+    doomed_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :chord_dead_a)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    state =
+      ctx
+      |> editor_state()
+      |> SpaceLeader.handle_gesture(:begin)
+
+    buffers =
+      state.workspace.buffers
+      |> Buffers.add_background(buf_b)
+      |> Buffers.add_background(doomed_a)
+
+    state = %{state | workspace: SessionState.set_buffers(state.workspace, buffers)}
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(doomed_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    :ok = GenServer.stop(doomed_a)
+
+    after_chord = SpaceLeader.handle_gesture(state, {:chord, ?f, 0})
+
+    assert {:conflict, %Conflict{buffer: ^doomed_a}} = after_chord.shell_runtime.state.modal
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert File.read!(path_b) == "disk beta"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+  end
+
+  defp rendered_footer_message(state) do
+    state
+    |> StatusBarData.from_state()
+    |> StatusBarBuilder.build(state.appearance.theme)
+    |> then(& &1.data.message)
   end
 
   defp atomic_replace(path, content) do

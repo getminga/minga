@@ -9,11 +9,11 @@ defmodule MingaEditor.Input.WhichKey do
 
   @behaviour MingaEditor.Input.Handler
 
-  alias Minga.Buffer
   alias Minga.Keymap.Bindings
   alias MingaEditor.Commands
   alias MingaEditor.Input.Router
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
+  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.WhichKey
 
   @type state :: MingaEditor.Input.Handler.handler_state()
@@ -67,29 +67,6 @@ defmodule MingaEditor.Input.WhichKey do
       do: {:passthrough, state}
 
   def handle_key(
-        %{shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{node: node}}}} = state,
-        @key_escape,
-        _modifiers
-      )
-      when node != nil,
-      do: {:handled, WhichKeyWorkflow.abandon_sequence(state)}
-
-  # A prompt or picker's own keys, opened by the mode pill, give every other key back to that prompt or picker
-  # and close.
-  def handle_key(
-        %{
-          shell_runtime: %{
-            state: %{whichkey: %MingaEditor.State.WhichKey{node: node, owner: :scope}}
-          }
-        } =
-          state,
-        _codepoint,
-        _modifiers
-      )
-      when node != nil,
-      do: {:passthrough, WhichKeyWorkflow.dismiss(state)}
-
-  def handle_key(
         %{
           shell_runtime: %{state: %{whichkey: %MingaEditor.State.WhichKey{node: node} = whichkey}}
         } =
@@ -98,60 +75,79 @@ defmodule MingaEditor.Input.WhichKey do
         modifiers
       )
       when node != nil do
+    if whichkey_blocked?(state, whichkey) do
+      {:passthrough, state}
+    else
+      handle_active_whichkey(state, whichkey, codepoint, modifiers)
+    end
+  end
+
+  def handle_key(state, _codepoint, _modifiers), do: {:passthrough, state}
+
+  @spec handle_active_whichkey(
+          state(),
+          MingaEditor.State.WhichKey.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: MingaEditor.Input.Handler.result()
+  defp handle_active_whichkey(state, _whichkey, @key_escape, _modifiers),
+    do: {:handled, WhichKeyWorkflow.abandon_sequence(state)}
+
+  # A prompt or picker's own keys, opened by the mode pill, give every other key back to that prompt or picker
+  # and close.
+  defp handle_active_whichkey(
+         state,
+         %MingaEditor.State.WhichKey{owner: :scope},
+         _codepoint,
+         _modifiers
+       ),
+       do: {:passthrough, WhichKeyWorkflow.dismiss(state)}
+
+  defp handle_active_whichkey(state, whichkey, codepoint, modifiers) do
     if which_key_leader?(state),
       do: continue_leader(state, whichkey, {codepoint, modifiers}),
       else: {:passthrough, state}
   end
 
-  def handle_key(
-        %{
-          interaction: %{editing_model: :vim},
-          workspace: %{editing: %{mode: :visual}, buffers: %{active: buffer}}
-        } = state,
-        ?\s,
-        0
-      )
-      when is_pid(buffer),
-      do: open_visual_leader(state, buffer)
+  @spec whichkey_blocked?(state(), MingaEditor.State.WhichKey.t()) :: boolean()
+  defp whichkey_blocked?(
+         %{
+           session: %{pending_quit: pending_quit},
+           shell_runtime: %{state: %{modal: modal, act_menu: act_menu}}
+         } = state,
+         %MingaEditor.State.WhichKey{owner: owner}
+       ) do
+    tag = ModalOverlay.tag(modal)
+    mode = Minga.Editing.mode(state)
 
-  def handle_key(state, _codepoint, _modifiers), do: {:passthrough, state}
+    cond do
+      tag == :conflict or pending_quit != nil or act_menu != nil ->
+        true
 
-  @spec open_visual_leader(state(), pid()) :: MingaEditor.Input.Handler.result()
-  defp open_visual_leader(state, buffer) do
-    root = Minga.Keymap.leader_trie(state.interaction.keymap_server)
-    revision = Buffer.sync_revision(buffer)
+      mode == :search or visible_completion?(state, modal) ->
+        true
 
-    visual_root =
-      Enum.reduce(root.children, Bindings.new(), fn
-        {group_key, group}, acc ->
-          Enum.reduce(group.children, acc, fn
-            {key, %{command: command, description: description}}, acc
-            when group_key == {?a, 0} and command in [:keep_minga_change, :reject_minga_change] ->
-              Bindings.bind(
-                acc,
-                [group_key, key],
-                {:review_visual, buffer, revision, command},
-                description
-              )
+      owner == :scope ->
+        false
 
-            {key, %{command: :inspect_modeline, description: description}}, acc
-            when group_key == {?h, 0} ->
-              Bindings.bind(acc, [group_key, key], :inspect_modeline, description)
+      tag in [:picker, :prompt] or
+          mode in [
+            :command,
+            :eval,
+            :search_prompt,
+            :delete_confirm,
+            :substitute_confirm,
+            :extension_confirm,
+            :tool_confirm
+          ] ->
+        true
 
-            {key, %{command: :agent_new_task, description: description}}, acc ->
-              Bindings.bind(acc, [{?a, 0}, key], :agent_new_task, description)
-
-            _binding, acc ->
-              acc
-          end)
-      end)
-
-    if map_size(visual_root.children) > 0 do
-      {:handled, Commands.execute(state, {:leader_start, visual_root, ["SPC"]})}
-    else
-      {:passthrough, state}
+      true ->
+        false
     end
   end
+
+  defp whichkey_blocked?(_state, _whichkey), do: false
 
   # ── Mouse: the mode pill, rows and the breadcrumb ────────────────────────────
 
@@ -163,6 +159,13 @@ defmodule MingaEditor.Input.WhichKey do
   @spec open(state()) :: state()
   # The keys come from the same layers a key press resolves through, so a user override or a picker with nothing to
   # filter (whose keys are j, k and q) lists what its keys do.
+  def open(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state), do: state
+
+  def open(%{session: %{pending_quit: %MingaEditor.State.QuitPrompt{}}} = state), do: state
+
+  def open(%{shell_runtime: %{state: %{act_menu: act_menu}}} = state) when act_menu != nil,
+    do: state
+
   def open(%{shell_runtime: %{state: %{modal: {:picker, %{picker_ui: picker}}}}} = state) do
     node = MingaEditor.State.Picker.keymap_node(picker, state.interaction.keymap_server)
     WhichKeyWorkflow.open_scope(state, node, "Picker")
@@ -174,19 +177,38 @@ defmodule MingaEditor.Input.WhichKey do
     WhichKeyWorkflow.open_scope(state, node, "Prompt")
   end
 
-  def open(state) do
+  def open(%{shell_runtime: %{state: %{modal: modal}}} = state) do
     cond do
-      # An inline edit or question owns every key above which-key, so a panel there could not be walked.
-      inline_overlay_active?(state) ->
+      # An inline edit or question, active completion popup, or Vim search owns keys above which-key.
+      inline_overlay_active?(state) or visible_completion?(state, modal) ->
         state
 
       Minga.Editing.mode(state) == :command ->
         node = Minga.Keymap.Scope.Prompt.keymap(:insert, prompt_list: true)
         WhichKeyWorkflow.open_scope(state, node, "Command line")
 
+      Minga.Editing.mode(state) in [
+        :eval,
+        :search,
+        :search_prompt,
+        :delete_confirm,
+        :substitute_confirm,
+        :extension_confirm,
+        :tool_confirm
+      ] ->
+        state
+
       true ->
         open_leader(state)
     end
+  end
+
+  def open(state), do: state
+
+  @spec visible_completion?(state(), ModalOverlay.t()) :: boolean()
+  defp visible_completion?(state, modal) do
+    Minga.Editing.Completion.has_candidates?(ModalOverlay.completion(modal)) and
+      Minga.Editing.inserting?(state)
   end
 
   @spec inline_overlay_active?(state()) :: boolean()
@@ -195,8 +217,7 @@ defmodule MingaEditor.Input.WhichKey do
       MingaEditor.Input.InlineOverlay.active(state, MingaEditor.Input.InlineAsk.spec([])) != nil
   end
 
-  # A completion popup, shown or still waiting on its source, is a modal, and a leader does not start under a modal,
-  # so the pill closes it first.
+  # A pending completion trigger is dismissed before opening the leader; active completion owns focus above which-key.
   @spec dismiss_completion(state()) :: state()
   defp dismiss_completion(state), do: MingaEditor.CompletionHandling.dismiss(state)
 
@@ -260,9 +281,15 @@ defmodule MingaEditor.Input.WhichKey do
   end
 
   @spec press_backspace(state(), pos_integer()) :: state()
-  defp press_backspace(state, times),
-    do:
-      Enum.reduce(1..times, state, fn _time, acc -> Router.route_key(acc, @key_backspace, 0) end)
+  defp press_backspace(state, times) do
+    Enum.reduce_while(1..times, state, fn _time, acc ->
+      next = Router.route_key(acc, @key_backspace, 0)
+
+      if open_path(next) != nil and MingaEditor.Input.Target.replay_owner_unchanged?(acc, next),
+        do: {:cont, next},
+        else: {:halt, next}
+    end)
+  end
 
   @spec open_path(state()) :: String.t() | nil
   defp open_path(%{

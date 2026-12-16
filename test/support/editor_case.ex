@@ -865,7 +865,10 @@ defmodule Minga.Test.EditorCase do
   @doc "Returns true if the completion menu is visible."
   @spec completion_visible?(editor_ctx()) :: boolean()
   def completion_visible?(%{editor: editor}) do
-    MingaEditor.State.ModalOverlay.match(active_modal(editor), :completion)
+    editor
+    |> active_modal()
+    |> MingaEditor.State.ModalOverlay.completion()
+    |> Minga.Editing.Completion.has_candidates?()
   end
 
   @doc "Returns true if a file conflict prompt is open."

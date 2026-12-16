@@ -55,6 +55,7 @@ defmodule MingaEditor.WindowFocus do
        focused
        |> commit_conversation_focus(old_window.content, target_window.content, arrival)
        |> blur_drawer()
+       |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
        |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
     end
   end
@@ -172,6 +173,10 @@ defmodule MingaEditor.WindowFocus do
       ) do
     accepted_state
     |> NavigationFinalizer.run(:pane_presentation, &blur_drawer/1)
+    |> NavigationFinalizer.run(
+      :pane_completion,
+      &MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale/1
+    )
     |> NavigationFinalizer.run(
       :pane_highlight,
       &HighlightSync.ensure_active_buffer_presentation(&1, old_buffer)
@@ -293,7 +298,11 @@ defmodule MingaEditor.WindowFocus do
          :ok <- restore_target_cursor(target_window) do
       state = apply_workspace_focus(state, target_id, nil)
 
-      {:ok, blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
+      {:ok,
+       state
+       |> blur_drawer()
+       |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+       |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
     else
       _failure -> :error
     end
@@ -323,7 +332,10 @@ defmodule MingaEditor.WindowFocus do
           SessionState.focus_surviving_window(state.workspace, windows, target_id)
         )
 
-      blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)
+      state
+      |> blur_drawer()
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+      |> HighlightSync.ensure_active_buffer_presentation(old_buffer)
     else
       _failure -> state
     end
@@ -438,14 +450,22 @@ defmodule MingaEditor.WindowFocus do
     workspace = SessionState.focus_window(state.workspace, target_id, nil)
     state = install_focused_workspace(state, SessionState.activate_buffer(workspace, buffers))
 
-    {:ok, blur_drawer(state) |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
+    {:ok,
+     state
+     |> blur_drawer()
+     |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
+     |> HighlightSync.ensure_active_buffer_presentation(old_buffer)}
   end
 
   @spec repair_focus_with_empty_surface(state(), Window.id()) :: {:ok, state()}
   defp repair_focus_with_empty_surface(%EditorState{} = state, target_id) do
     workspace = SessionState.focus_window(state.workspace, target_id, nil)
     state = install_focused_workspace(state, SessionState.enter_empty_state(workspace))
-    repaired = blur_drawer(state)
+
+    repaired =
+      state
+      |> blur_drawer()
+      |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale()
 
     {:ok, repaired}
   end

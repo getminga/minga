@@ -26,7 +26,10 @@ defmodule MingaEditor.KeyDispatch do
   alias MingaEditor.MinibufferData
   alias MingaEditor.ModeTransitions
   alias MingaEditor.State, as: EditorState
+  alias MingaEditor.State.ModalOverlay
+  alias MingaEditor.Shell.Runtime
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.Shell.Traditional.ToolPrompts
   alias MingaEditor.Shell.Traditional.ToolPromptWorkflow
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
@@ -121,14 +124,30 @@ defmodule MingaEditor.KeyDispatch do
 
   @doc "Cancels unfinished Vim input before another surface takes over."
   @spec cancel_pending(EditorState.t()) :: EditorState.t()
-  def cancel_pending(%EditorState{workspace: %{editing: %{mode: :operator_pending}}} = state) do
+  def cancel_pending(
+        %EditorState{
+          shell_runtime: %Runtime{state: %ShellState{modal: modal}}
+        } = state
+      )
+      when modal != :none do
+    if ModalOverlay.tag(modal) in [:conflict, :picker] do
+      state
+    else
+      do_cancel_pending(state)
+    end
+  end
+
+  def cancel_pending(%EditorState{} = state), do: do_cancel_pending(state)
+
+  @spec do_cancel_pending(EditorState.t()) :: EditorState.t()
+  defp do_cancel_pending(%EditorState{workspace: %{editing: %{mode: :operator_pending}}} = state) do
     # Go through the mode so macro recording and dot-repeat see the operator cancel.
     state |> dispatch_vim_key(27, 0) |> Editing.reset_active_register()
   end
 
-  def cancel_pending(
-        %EditorState{workspace: %{editing: %{mode: :normal} = vim} = workspace} = state
-      ) do
+  defp do_cancel_pending(
+         %EditorState{workspace: %{editing: %{mode: :normal} = vim} = workspace} = state
+       ) do
     %{
       state
       | workspace:
@@ -139,7 +158,7 @@ defmodule MingaEditor.KeyDispatch do
     }
   end
 
-  def cancel_pending(%EditorState{} = state),
+  defp do_cancel_pending(%EditorState{} = state),
     do: Editing.update_mode_state(state, &Mode.clear_pending/1)
 
   @doc "Executes one synthetic :normal key without recording it as physical input."
@@ -245,22 +264,27 @@ defmodule MingaEditor.KeyDispatch do
     base_state =
       base_state
       |> sync_command_completion_overlay(old_mode, new_mode)
+      |> sync_insert_completion_overlay(old_mode, new_mode)
       |> WhichKeyWorkflow.sync_mode_prefix(mode_state, new_mode_state)
 
-    after_commands = execute_pending_commands(base_state, commands, old_mode, executed?, source)
+    leaving_mode_state = if old_mode != new_mode, do: mode_state, else: nil
 
-    # Clean up mode_state if we've transitioned back to Normal.
-    # Skip if a command changed the mode (e.g. substitute confirm, search).
+    after_commands =
+      execute_pending_commands(
+        base_state,
+        commands,
+        old_mode,
+        leaving_mode_state,
+        executed?,
+        source
+      )
+
+    # When a command changed mode (e.g. substitute confirm, search), ensure
+    # completions tied to the prior mode are dismissed cleanly.
     result =
-      if new_mode == :normal and old_mode != :normal and
-           CoreEditing.mode(after_commands) == :normal do
-        case Editing.mode_state(after_commands) do
-          %Mode.State{} -> after_commands
-          _ -> Editing.update_mode_state(after_commands, fn _ -> Mode.initial_state() end)
-        end
-      else
-        after_commands
-      end
+      after_commands
+      |> sync_command_completion_overlay(old_mode, CoreEditing.mode(after_commands))
+      |> sync_insert_completion_overlay(old_mode, CoreEditing.mode(after_commands))
 
     # When leaving :tool_confirm, check if more tools were queued during
     # the session and re-enter :tool_confirm to prompt for them.
@@ -370,30 +394,34 @@ defmodule MingaEditor.KeyDispatch do
     |> finish_vim_key(cancelled, [], true, {record_change?, false}, source)
   end
 
-  @spec run_commands(EditorState.t(), [Mode.command()], key_source(), (EditorState.t(),
-                                                                       Ordered.outcome() ->
-                                                                         EditorState.t())) ::
+  @spec run_commands(
+          EditorState.t(),
+          [Mode.command()],
+          Mode.state() | nil,
+          key_source(),
+          (EditorState.t(), Ordered.outcome() -> EditorState.t())
+        ) ::
           EditorState.t()
-  defp run_commands(state, [], _source, finish), do: finish.(state, :resume)
+  defp run_commands(state, [], _leaving_mode_state, _source, finish), do: finish.(state, :resume)
 
-  defp run_commands(state, [command | rest], source, finish) do
+  defp run_commands(state, [command | rest], leaving_mode_state, source, finish) do
     # :normal already owns its addressed buffer. Only fallback input needs a
     # frontend keyboard owner to admit editor commands.
     state =
       if source == :synthetic or
            MingaEditor.FocusOwner.admits_buffer_edit_command?(state, command),
-         do: dispatch_command(state, command),
+         do: dispatch_command(state, command, leaving_mode_state),
          else: state
 
     case Ordered.waiting_for(state) do
       key when is_tuple(key) and elem(key, 0) in [:parser, :selection] ->
         Ordered.on_settle(state, fn
-          state, :resume -> run_commands(state, rest, source, finish)
+          state, :resume -> run_commands(state, rest, leaving_mode_state, source, finish)
           state, :abort -> finish.(state, :abort)
         end)
 
       _other ->
-        run_commands(state, rest, source, finish)
+        run_commands(state, rest, leaving_mode_state, source, finish)
     end
   end
 
@@ -444,15 +472,17 @@ defmodule MingaEditor.KeyDispatch do
           EditorState.t(),
           [Mode.command()],
           Mode.mode(),
+          Mode.state() | nil,
           boolean(),
           key_source()
         ) :: EditorState.t()
-  defp execute_pending_commands(state, _commands, _old_mode, true, _source), do: state
+  defp execute_pending_commands(state, _commands, _old_mode, _leaving_mode_state, true, _source),
+    do: state
 
-  defp execute_pending_commands(state, commands, old_mode, false, source) do
+  defp execute_pending_commands(state, commands, old_mode, leaving_mode_state, false, source) do
     motion_origin = replay_motion_origin(state, old_mode, commands)
 
-    run_commands(state, commands, source, fn state, _outcome ->
+    run_commands(state, commands, leaving_mode_state, source, fn state, _outcome ->
       abort_stationary_motion(state, motion_origin)
     end)
   end
@@ -460,14 +490,14 @@ defmodule MingaEditor.KeyDispatch do
   @doc """
   Dispatches a single command through the command registry and advice system.
   """
-  @spec dispatch_command(EditorState.t(), Mode.command()) :: EditorState.t()
-  def dispatch_command(state, cmd) do
+  @spec dispatch_command(EditorState.t(), Mode.command(), Mode.state() | nil) :: EditorState.t()
+  def dispatch_command(state, cmd, leaving_mode_state \\ nil) do
     cmd_name = command_name(cmd)
     entry_key = Ordered.waiting_for(state)
 
     Advice.wrap_at_completion(
       cmd_name,
-      &execute_admitted_command(&1, cmd),
+      &execute_admitted_command(&1, cmd, leaving_mode_state),
       &settle_after_advice(&1, &2, entry_key)
     ).(state)
   end
@@ -491,9 +521,10 @@ defmodule MingaEditor.KeyDispatch do
   end
 
   @doc "Executes a deferred semantic command whose input owner already admitted and advised it."
-  @spec execute_admitted_command(EditorState.t(), Mode.command()) :: EditorState.t()
-  def execute_admitted_command(state, cmd) do
-    case Commands.execute(state, cmd) do
+  @spec execute_admitted_command(EditorState.t(), Mode.command(), Mode.state() | nil) ::
+          EditorState.t()
+  def execute_admitted_command(state, cmd, leaving_mode_state \\ nil) do
+    case Commands.execute(state, cmd, leaving_mode_state) do
       {next, {:dot_repeat, count}} -> ChangeTracking.replay_last_change(next, count)
       {next, {:replay_macro, register, count}} -> MacroReplay.replay(next, register, count)
       next -> next
@@ -899,31 +930,59 @@ defmodule MingaEditor.KeyDispatch do
 
   @spec sync_command_completion_overlay(EditorState.t(), Mode.mode(), Mode.mode()) ::
           EditorState.t()
-  defp sync_command_completion_overlay(state, _old_mode, :command) do
-    ms = Editing.mode_state(state)
-    {candidates, total} = MinibufferData.complete_ex_command(ms.input)
-    selected = MinibufferData.clamp_index(ms.candidate_index, length(candidates))
+  defp sync_command_completion_overlay(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         _old_mode,
+         :command
+       ) do
+    modal_tag = MingaEditor.State.ModalOverlay.tag(modal)
 
-    payload =
-      MingaEditor.Shell.Traditional.ModalWorkflow.new_command_completion_payload(
-        state,
-        candidates: candidates,
-        selected: selected,
-        filter_text: ms.input,
-        total: total
-      )
+    if is_nil(state.session.pending_quit) and modal_tag in [:none, :command_completion] do
+      ms = Editing.mode_state(state)
+      {candidates, total} = MinibufferData.complete_ex_command(ms.input)
+      selected = MinibufferData.clamp_index(ms.candidate_index, length(candidates))
 
-    MingaEditor.Shell.Traditional.ModalWorkflow.open(state, {:command_completion, payload})
-  end
+      payload =
+        MingaEditor.Shell.Traditional.ModalWorkflow.new_command_completion_payload(
+          state,
+          candidates: candidates,
+          selected: selected,
+          filter_text: ms.input,
+          total: total
+        )
 
-  defp sync_command_completion_overlay(state, :command, new_mode) when new_mode != :command do
-    case state.shell_runtime.state.modal do
-      {:command_completion, _} -> MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
-      _ -> state
+      MingaEditor.Shell.Traditional.ModalWorkflow.open(state, {:command_completion, payload})
+    else
+      state
     end
   end
 
+  defp sync_command_completion_overlay(
+         %{shell_runtime: %{state: %{modal: {:command_completion, _}}}} = state,
+         _old_mode,
+         new_mode
+       )
+       when new_mode != :command,
+       do: MingaEditor.Shell.Traditional.ModalWorkflow.close(state)
+
   defp sync_command_completion_overlay(state, _old_mode, _new_mode), do: state
+
+  @spec sync_insert_completion_overlay(EditorState.t(), Mode.mode(), Mode.mode()) ::
+          EditorState.t()
+  defp sync_insert_completion_overlay(
+         %{shell_runtime: %{state: %{modal: modal}}} = state,
+         _old_mode,
+         new_mode
+       )
+       when new_mode != :insert do
+    if MingaEditor.State.ModalOverlay.match(modal, :completion) do
+      MingaEditor.CompletionHandling.dismiss(state)
+    else
+      state
+    end
+  end
+
+  defp sync_insert_completion_overlay(state, _old_mode, _new_mode), do: state
 
   # ── Mode trie population ──────────────────────────────────────────────────
   # Populates leader_trie, normal_bindings, and mode_trie on the mode state
@@ -940,11 +999,53 @@ defmodule MingaEditor.KeyDispatch do
     }
   end
 
+  defp populate_mode_tries(%Minga.Mode.VisualState{} = mode_state, :visual, state) do
+    %{
+      mode_state
+      | mode_trie: fetch_mode_trie(state, :visual, active_filetype(state)),
+        leader_trie: fetch_visual_leader_trie(state)
+    }
+  end
+
   defp populate_mode_tries(%{mode_trie: _} = mode_state, mode, state) do
     %{mode_state | mode_trie: fetch_mode_trie(state, mode, active_filetype(state))}
   end
 
   defp populate_mode_tries(mode_state, _mode, _state), do: mode_state
+
+  @spec fetch_visual_leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
+  defp fetch_visual_leader_trie(%{workspace: %{buffers: %{active: buffer}}} = state)
+       when is_pid(buffer) do
+    root = fetch_leader_trie(state)
+    revision = Buffer.sync_revision(buffer)
+
+    Enum.reduce(root.children, Bindings.new(), fn {group_key, group}, acc ->
+      Enum.reduce(group.children, acc, fn
+        {key, %{command: command, description: description}}, acc
+        when group_key == {?a, 0} and command in [:keep_minga_change, :reject_minga_change] ->
+          Bindings.bind(
+            acc,
+            [group_key, key],
+            {:review_visual, buffer, revision, command},
+            description
+          )
+
+        {key, %{command: :inspect_modeline, description: description}}, acc
+        when group_key == {?h, 0} ->
+          Bindings.bind(acc, [group_key, key], :inspect_modeline, description)
+
+        {key, %{command: :agent_new_task, description: description}}, acc ->
+          Bindings.bind(acc, [{?a, 0}, key], :agent_new_task, description)
+
+        _binding, acc ->
+          acc
+      end)
+    end)
+  catch
+    :exit, _ -> Bindings.new()
+  end
+
+  defp fetch_visual_leader_trie(_state), do: Bindings.new()
 
   @spec fetch_leader_trie(EditorState.t()) :: Minga.Keymap.Bindings.node_t()
   defp fetch_leader_trie(state) do
@@ -1023,21 +1124,18 @@ defmodule MingaEditor.KeyDispatch do
       nil
   end
 
+  defp fetch_mode_trie(state, mode, _filetype) when mode in [:operator_pending, :command] do
+    Keymap.mode_trie(state.interaction.keymap_server, mode)
+  catch
+    :exit, _ ->
+      Minga.Log.warning(:config, "mode_trie unavailable for #{inspect(mode)}; using nil")
+      nil
+  end
+
   defp fetch_mode_trie(_state, _mode, _filetype), do: nil
 
-  # Merges filetype-specific bindings on top of global mode bindings.
-  # Filetype bindings override global ones on conflict (same key).
+  # Merges filetype-specific bindings (including nested prefix tries) on top of global mode bindings.
   @spec merge_tries(Minga.Keymap.Bindings.node_t(), Minga.Keymap.Bindings.node_t()) ::
           Minga.Keymap.Bindings.node_t()
-  defp merge_tries(base, %{children: ft_children}) when map_size(ft_children) == 0, do: base
-
-  defp merge_tries(base, %{children: ft_children}) do
-    Enum.reduce(ft_children, base, fn {key, %{command: cmd, description: desc}}, acc ->
-      if cmd do
-        Minga.Keymap.Bindings.bind(acc, [key], cmd, desc || "")
-      else
-        acc
-      end
-    end)
-  end
+  defp merge_tries(base, ft), do: Minga.Keymap.Bindings.merge(base, ft)
 end

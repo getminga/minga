@@ -33,22 +33,24 @@ defmodule Minga.Mode.DeleteConfirm do
   # y → confirm deletion (trash or permanent depending on phase)
   def handle_key({?y, mods}, %DeleteConfirmState{phase: :trash} = state)
       when band(mods, @chord_mods) == 0 do
-    {:execute_then_transition, [{:delete_confirm_trash, state.path}], :normal, state}
+    {:execute_then_transition, [{:delete_confirm_trash, state.path}], :normal,
+     Mode.initial_state()}
   end
 
   def handle_key({?y, mods}, %DeleteConfirmState{phase: :permanent} = state)
       when band(mods, @chord_mods) == 0 do
-    {:execute_then_transition, [{:delete_confirm_permanent, state.path}], :normal, state}
+    {:execute_then_transition, [{:delete_confirm_permanent, state.path}], :normal,
+     Mode.initial_state()}
   end
 
   # n → cancel
-  def handle_key({?n, mods}, %DeleteConfirmState{} = state) when band(mods, @chord_mods) == 0 do
-    {:execute_then_transition, [:delete_confirm_cancel], :normal, state}
+  def handle_key({?n, mods}, %DeleteConfirmState{}) when band(mods, @chord_mods) == 0 do
+    {:execute_then_transition, [:delete_confirm_cancel], :normal, Mode.initial_state()}
   end
 
   # Escape → cancel
-  def handle_key({@escape, _mods}, %DeleteConfirmState{} = state) do
-    {:execute_then_transition, [:delete_confirm_cancel], :normal, state}
+  def handle_key({@escape, _mods}, %DeleteConfirmState{}) do
+    {:execute_then_transition, [:delete_confirm_cancel], :normal, Mode.initial_state()}
   end
 
   # Ignore other keys

@@ -20,9 +20,12 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
 
   @spec build(Context.t()) :: Completion.t()
   def build(%{completion: comp} = ctx) do
-    {cursor_row, cursor_col} = current_cursor_screen_pos(ctx)
-
-    completion_model(comp, completion_generation(ctx), cursor_row, cursor_col)
+    if EditingCompletion.has_candidates?(comp) do
+      {cursor_row, cursor_col} = current_cursor_screen_pos(ctx)
+      completion_model(comp, completion_generation(ctx), cursor_row, cursor_col)
+    else
+      %Completion{}
+    end
   end
 
   @spec completion_generation(map()) :: non_neg_integer()
@@ -35,36 +38,28 @@ defmodule MingaEditor.RenderModel.UI.CompletionBuilder do
   defp completion_generation(_ctx), do: 0
 
   @spec completion_model(
-          EditingCompletion.t() | nil,
+          EditingCompletion.t(),
           non_neg_integer(),
           non_neg_integer(),
           non_neg_integer()
         ) ::
           Completion.t()
-  defp completion_model(nil, _generation, _cursor_row, _cursor_col), do: %Completion{}
-
   defp completion_model(%EditingCompletion{} = comp, generation, cursor_row, cursor_col) do
     {items, selected_offset} = EditingCompletion.visible_items(comp)
 
-    case items do
-      [] ->
-        %Completion{}
-
-      visible_items ->
-        %Completion{
-          visible?: true,
-          generation: generation,
-          cursor_row: cursor_row,
-          cursor_col: cursor_col,
-          selected_offset: selected_offset,
-          selected_item_id: selected_wire_id(comp),
-          items: Enum.map(visible_items, &item_model/1),
-          documentation: selected_documentation(comp),
-          total_count: comp.total_count,
-          matched_count: comp.matched_count,
-          incomplete?: comp.incomplete?
-        }
-    end
+    %Completion{
+      visible?: true,
+      generation: generation,
+      cursor_row: cursor_row,
+      cursor_col: cursor_col,
+      selected_offset: selected_offset,
+      selected_item_id: selected_wire_id(comp),
+      items: Enum.map(items, &item_model/1),
+      documentation: selected_documentation(comp),
+      total_count: comp.total_count,
+      matched_count: comp.matched_count,
+      incomplete?: comp.incomplete?
+    }
   end
 
   # The selected item's Markdown, capped at @doc_byte_cap and styled like hover documentation.

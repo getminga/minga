@@ -2124,6 +2124,8 @@ defmodule MingaEditor.Commands.Agent do
     dismiss_agent_hover_or_input(state, state.shell_runtime.state.hover_popup)
   end
 
+  defp dismiss_agent_modal_or_hover(state, {:conflict, _payload}), do: state
+
   defp dismiss_agent_modal_or_hover(state, _modal),
     do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
 

@@ -19,6 +19,10 @@ defmodule MingaEditor.Input.ConflictPrompt do
   import Bitwise
 
   alias Minga.Buffer
+  alias MingaEditor.Handlers.FileEventHandler
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
+  alias MingaEditor.Shell.Traditional.NoticeWorkflow
+  alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
 
   # An answer is a letter pressed without Control, Alt or Command.
   @chord_mods 0x0E
@@ -27,83 +31,161 @@ defmodule MingaEditor.Input.ConflictPrompt do
   @spec handle_key(state(), non_neg_integer(), non_neg_integer()) ::
           MingaEditor.Input.Handler.result()
   def handle_key(
-        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
-        ?f,
-        mods
+        %{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{buffer: buf}}}}} = state,
+        _cp,
+        _mods
       )
-      when is_pid(buf) and band(mods, @chord_mods) == 0 do
-    name = Path.basename(Buffer.file_path(buf) || "buffer")
-
-    case Buffer.force_save(buf) do
-      :ok ->
-        {:handled,
-         state
-         |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss()
-         |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish("Wrote #{name}")}
-
-      {:error, reason} ->
-        {:handled,
-         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-           state,
-           "#{name} save failed: #{inspect(reason)}"
-         )}
-    end
+      when not is_pid(buf) do
+    retire_and_route(state, buf)
   end
 
   def handle_key(
-        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
-        ?r,
-        mods
-      )
-      when is_pid(buf) and band(mods, @chord_mods) == 0 do
-    name = Path.basename(Buffer.file_path(buf) || "buffer")
-
-    case Buffer.reload(buf) do
-      :ok ->
-        {:handled,
-         state
-         |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss()
-         |> MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-           "#{name} reloaded (changed on disk)"
-         )}
-
-      {:error, reason} ->
-        {:handled,
-         MingaEditor.Shell.Traditional.NoticeWorkflow.publish(
-           state,
-           "#{name} reload failed: #{inspect(reason)}"
-         )}
-    end
-  end
-
-  def handle_key(
-        %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf, allow_keep?: true}}}}} =
+        %{
+          shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{buffer: buf} = conflict}}}
+        } =
           state,
-        ?k,
+        cp,
         mods
-      )
-      when is_pid(buf) and band(mods, @chord_mods) == 0 do
-    Buffer.acknowledge_disk_change(buf)
-
-    {:handled,
-     state
-     |> MingaEditor.Shell.Traditional.ModalWorkflow.dismiss()
-     |> MingaEditor.Shell.Traditional.NoticeWorkflow.dismiss()}
-  end
-
-  def handle_key(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state, _cp, _mods) do
-    # Swallow all other keys while conflict prompt is active
-    {:handled, state}
+      ) do
+    if Process.alive?(buf) do
+      handle_live_conflict_key(state, conflict, cp, mods)
+    else
+      retire_and_route(state, buf)
+    end
   end
 
   def handle_key(state, _cp, _mods) do
     {:passthrough, state}
   end
 
+  @spec handle_live_conflict_key(
+          state(),
+          ConflictPayload.t(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: MingaEditor.Input.Handler.result()
+  defp handle_live_conflict_key(state, %ConflictPayload{buffer: buf} = conflict, ?f, mods)
+       when band(mods, @chord_mods) == 0 do
+    resolve_conflict_buffer(state, conflict, fn name ->
+      case Buffer.force_save(buf) do
+        :ok ->
+          {:handled,
+           state
+           |> ModalWorkflow.resolve_conflict(buf)
+           |> NoticeWorkflow.publish("Wrote #{name}")
+           |> FileEventHandler.recheck_deferred_conflicts()}
+
+        {:error, reason} ->
+          publish_conflict_error(state, conflict, "#{name} save failed: #{inspect(reason)}")
+      end
+    end)
+  end
+
+  defp handle_live_conflict_key(state, %ConflictPayload{buffer: buf} = conflict, ?r, mods)
+       when band(mods, @chord_mods) == 0 do
+    resolve_conflict_buffer(state, conflict, fn name ->
+      case Buffer.reload(buf) do
+        :ok ->
+          {:handled,
+           state
+           |> ModalWorkflow.resolve_conflict(buf)
+           |> NoticeWorkflow.publish("#{name} reloaded (changed on disk)")
+           |> FileEventHandler.recheck_deferred_conflicts()}
+
+        {:error, reason} ->
+          publish_conflict_error(state, conflict, "#{name} reload failed: #{inspect(reason)}")
+      end
+    end)
+  end
+
+  defp handle_live_conflict_key(
+         state,
+         %ConflictPayload{buffer: buf, allow_keep?: true} = conflict,
+         ?k,
+         mods
+       )
+       when band(mods, @chord_mods) == 0 do
+    Buffer.acknowledge_disk_change(buf)
+
+    {:handled,
+     state
+     |> ModalWorkflow.resolve_conflict(buf)
+     |> NoticeWorkflow.dismiss()
+     |> FileEventHandler.recheck_deferred_conflicts()}
+  catch
+    :exit, reason -> handle_conflict_call_exit(state, conflict, reason)
+  end
+
+  defp handle_live_conflict_key(state, _conflict, _cp, _mods) do
+    # Swallow all other keys while conflict prompt is active
+    {:handled, state}
+  end
+
+  @spec resolve_conflict_buffer(
+          state(),
+          ConflictPayload.t(),
+          (String.t() -> MingaEditor.Input.Handler.result())
+        ) :: MingaEditor.Input.Handler.result()
+  defp resolve_conflict_buffer(state, %ConflictPayload{buffer: buf} = conflict, fun) do
+    name = Path.basename(Buffer.file_path(buf) || "buffer")
+    fun.(name)
+  catch
+    :exit, reason -> handle_conflict_call_exit(state, conflict, reason)
+  end
+
+  @spec handle_conflict_call_exit(state(), ConflictPayload.t(), term()) ::
+          MingaEditor.Input.Handler.result()
+  defp handle_conflict_call_exit(state, %ConflictPayload{buffer: buf} = conflict, reason) do
+    if is_pid(buf) and Process.alive?(buf) do
+      name = Path.basename(conflict.message)
+      publish_conflict_error(state, conflict, "#{name} conflict check failed: #{inspect(reason)}")
+    else
+      retire_and_route(state, buf)
+    end
+  end
+
+  @spec publish_conflict_error(state(), ConflictPayload.t(), String.t()) ::
+          MingaEditor.Input.Handler.result()
+  defp publish_conflict_error(state, conflict, message) do
+    updated =
+      state
+      |> ModalWorkflow.transition({:conflict, ConflictPayload.with_notice(conflict, message)})
+      |> NoticeWorkflow.publish(message)
+
+    {:handled, updated}
+  end
+
+  @spec retire_and_route(state(), term()) :: MingaEditor.Input.Handler.result()
+  defp retire_and_route(state, buf) do
+    next = retire_stale_conflict(state, buf)
+
+    case next do
+      %{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{}}}}} ->
+        {:handled, next}
+
+      _no_conflict ->
+        {:passthrough, next}
+    end
+  end
+
+  @spec retire_stale_conflict(state(), term()) :: state()
+  defp retire_stale_conflict(state, buf) do
+    state
+    |> ModalWorkflow.resolve_conflict(buf)
+    |> NoticeWorkflow.dismiss()
+    |> FileEventHandler.recheck_deferred_conflicts()
+  end
+
   @impl true
   @spec handle_paste(state(), String.t()) :: MingaEditor.Input.Handler.result()
-  def handle_paste(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state, _text),
-    do: {:handled, state}
+  def handle_paste(
+        %{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{buffer: buf}}}}} = state,
+        _text
+      ) do
+    if is_pid(buf) and Process.alive?(buf),
+      do: {:handled, state},
+      else: retire_and_route(state, buf)
+  end
 
   def handle_paste(state, _text), do: {:passthrough, state}
 end

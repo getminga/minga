@@ -5,6 +5,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
   alias MingaEditor.Agent.ViewContext
   alias MingaEditor.Agent.UIState
   alias Minga.Buffer
+  alias Minga.Mode.VisualState
   alias Minga.RenderModel.Window.Row
   alias MingaEditor.Frontend.Capabilities
   alias MingaEditor.Renderer.TextPresentation
@@ -115,7 +116,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           input_focused: true,
           cursor: {0, 4},
           mode: :visual,
-          mode_state: %{visual_start: {0, 1}}
+          mode_state: %VisualState{visual_type: :char, visual_anchor: {0, 1}}
         )
 
       model = PromptRenderWindow.build(ctx, 40, {0, 0, 40, 1})
@@ -144,7 +145,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           prompt_ctx(text,
             cursor: cursor,
             mode: :visual,
-            mode_state: %{visual_anchor: anchor, visual_type: :char}
+            mode_state: %VisualState{visual_type: :char, visual_anchor: anchor}
           )
 
         model = PromptRenderWindow.build(ctx, columns)
@@ -163,14 +164,14 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           prompt_ctx("abcdefghijklmnopqrst",
             cursor: cursor,
             mode: :visual,
-            mode_state: %{visual_anchor: anchor, visual_type: :char}
+            mode_state: %VisualState{visual_type: :char, visual_anchor: anchor}
           )
 
         panel = UIState.Panel.fit_prompt(ctx.ui_state.panel, 4, 2)
         ctx = %{ctx | ui_state: UIState.replace_panel(ctx.ui_state, panel)}
         model = PromptRenderWindow.build(ctx, 4)
 
-        assert length(model.rows) == 2
+        assert [_, _] = model.rows
         assert {model.selection.start_row, model.selection.start_col} == from
         assert {model.selection.end_row, model.selection.end_col} == to
       end
@@ -182,7 +183,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           prompt_ctx("abcdef\n界éx",
             cursor: cursor,
             mode: :visual,
-            mode_state: %{visual_anchor: anchor, visual_type: :line}
+            mode_state: %VisualState{visual_type: :line, visual_anchor: anchor}
           )
 
         model = PromptRenderWindow.build(ctx, 4)
@@ -277,7 +278,7 @@ defmodule MingaEditor.Agent.View.PromptRenderWindowTest do
           input_focused: true,
           cursor: {0, 17},
           mode: :visual,
-          mode_state: %{visual_start: {0, 4}}
+          mode_state: %VisualState{visual_type: :char, visual_anchor: {0, 4}}
         )
 
       model = PromptRenderWindow.build(ctx, 40, {0, 0, 40, 1}, project_files: ["lib/minga.ex"])

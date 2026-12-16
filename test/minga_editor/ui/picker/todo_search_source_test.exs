@@ -264,14 +264,18 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
 
     test "marks completed and failed outcomes stale after picker replacement" do
       {_snapshot, state, revision, request} = live_request()
-      {replaced_state, _replacement_revision} = PickerUI.open_loading(state, FileSource)
+
+      {:ok, replaced_state, _replacement_revision} =
+        state |> PickerUI.close() |> PickerUI.open_loading(FileSource)
 
       assert_stale_pair(replaced_state, request, revision, :picker_closed_or_replaced)
     end
 
     test "marks completed and failed outcomes stale after the picker revision changes" do
       {_snapshot, state, revision, request} = live_request()
-      {newer_state, _new_revision} = PickerUI.open_loading(state, TodoSearchSource)
+
+      {:ok, newer_state, _new_revision} =
+        state |> PickerUI.close() |> PickerUI.open_loading(TodoSearchSource)
 
       assert_stale_pair(newer_state, request, revision, :picker_closed_or_replaced)
     end
@@ -480,7 +484,7 @@ defmodule MingaEditor.UI.Picker.TodoSearchSourceTest do
     root = directory_root!(temporary_root())
     assert {:ok, snapshot} = Project.activate(root)
     state = base_state(content: "scratch")
-    {state, revision} = PickerUI.open_loading(state, TodoSearchSource)
+    {:ok, state, revision} = PickerUI.open_loading(state, TodoSearchSource)
     {snapshot, state, revision, TodoSearch.request(snapshot, revision)}
   end
 

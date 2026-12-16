@@ -5,6 +5,7 @@ defmodule MingaEditor.FileTree.Delete do
 
   alias Minga.Core.FileIdentity
   alias Minga.Log
+  alias Minga.Mode
   alias Minga.Mode.DeleteConfirmState
   alias Minga.Platform
   alias Minga.Project.FileTree
@@ -32,9 +33,14 @@ defmodule MingaEditor.FileTree.Delete do
         }
 
   @doc "Submits only the exact path and phase the user confirmed."
-  @spec schedule(EditorState.t(), DeleteConfirmState.phase(), String.t()) :: EditorState.t()
-  def schedule(state, phase, path) do
-    case state.workspace.editing.mode_state do
+  @spec schedule(
+          EditorState.t(),
+          DeleteConfirmState.phase(),
+          String.t(),
+          Mode.state() | nil
+        ) :: EditorState.t()
+  def schedule(state, phase, path, confirmation \\ nil) do
+    case confirmation || state.workspace.editing.mode_state do
       %DeleteConfirmState{phase: ^phase, path: ^path} = confirmation ->
         effect = %__MODULE__{
           confirmation: confirmation,

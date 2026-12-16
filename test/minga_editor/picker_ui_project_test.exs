@@ -520,5 +520,28 @@ defmodule MingaEditor.PickerUIProjectTest do
       assert result.shell_runtime.state.notice.message == nil
       assert flush_file_visits() == []
     end
+
+    test "preempting a live-preview picker with a conflict restores origin and resets preview lifecycle",
+         %{tmp_dir: tmp_dir} do
+      alias MingaEditor.State.ModalOverlay.Conflict, as: ConflictPayload
+
+      fixture = file_confirmation_state(tmp_dir)
+      previewed = preview_a(fixture.state)
+      refute previewed.workspace.buffers.active == fixture.origin_buffer
+
+      preempted =
+        ModalWorkflow.open(
+          previewed,
+          {:conflict, ConflictPayload.new(fixture.origin_buffer, fixture.origin_path)}
+        )
+
+      on_exit(fn -> stop_added_buffers(preempted, fixture.state) end)
+
+      assert {:conflict, %{buffer: origin}} = preempted.shell_runtime.state.modal
+      assert origin == fixture.origin_buffer
+      assert preempted.workspace.buffers.active == fixture.origin_buffer
+      assert preempted.buffer_lifecycle.buffer_add_context == :open
+      assert tab_buffer_paths(preempted) == [fixture.origin_path]
+    end
   end
 end

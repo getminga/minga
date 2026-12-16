@@ -222,6 +222,34 @@ defmodule Minga.Keymap.Bindings do
     do: %Node{node | children: Map.merge(low, high)}
 
   @doc """
+  Recursively merges `override` bindings on top of `base`.
+
+  Both single-key commands and nested prefix subtrees from `override` are preserved. Commands in `override` win over `base` commands on the same key, while a pure prefix node in `override` merges its children with `base` and retains any `base` command sitting on that node.
+  """
+  @spec merge(node_t(), node_t()) :: node_t()
+  def merge(%Node{} = base, %Node{children: children}) when map_size(children) == 0, do: base
+  def merge(%Node{} = base, %Node{} = override), do: merge_node(base, override)
+
+  @spec merge_node(node_t(), node_t()) :: node_t()
+  defp merge_node(%Node{} = base, %Node{} = override) do
+    command = override.command || base.command
+
+    description =
+      if override.command do
+        override.description
+      else
+        override.description || base.description
+      end
+
+    children =
+      Map.merge(base.children, override.children, fn _key, base_child, override_child ->
+        merge_node(base_child, override_child)
+      end)
+
+    %Node{children: children, command: command, description: description}
+  end
+
+  @doc """
   Looks up a single key in the trie.
 
   Returns one of:

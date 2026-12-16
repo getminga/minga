@@ -32,6 +32,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Feedback
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.State.OperationFeedback
 
   @typedoc "Effects that the LSP event handler may return."
@@ -155,22 +156,29 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   """
   @spec handle(EditorState.t(), term()) :: {EditorState.t(), [lsp_effect()]}
 
-  def handle(%{shell_runtime: %{state: %ShellState{}}} = state, {:completion_debounce, gen}) do
-    {new_bridge, facts} =
-      CompletionTrigger.flush_debounce(
-        MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state),
-        gen
-      )
+  def handle(
+        %{shell_runtime: %{state: %ShellState{}}} = state,
+        {:timeout, timer, :completion_debounce}
+      ) do
+    if completion_event_admitted?(state) do
+      {new_bridge, facts} =
+        CompletionTrigger.flush_debounce(
+          MingaEditor.Shell.Traditional.ModalWorkflow.completion_trigger(state),
+          timer
+        )
 
-    state =
-      state
-      |> MingaEditor.Shell.Traditional.ModalWorkflow.put_completion_trigger(new_bridge)
-      |> CompletionHandling.install_completion_tracking(facts)
+      state =
+        state
+        |> MingaEditor.Shell.Traditional.ModalWorkflow.put_completion_trigger(new_bridge)
+        |> CompletionHandling.install_completion_tracking(facts)
 
-    {state, []}
+      {state, []}
+    else
+      {CompletionHandling.dismiss(state), []}
+    end
   end
 
-  def handle(state, {:completion_debounce, _gen}), do: {state, []}
+  def handle(state, {:timeout, _timer, :completion_debounce}), do: {state, []}
 
   def handle(state, {:lsp_document_admitted, ref, %DocumentContext{} = context}) do
     {%{state | lsp: LSPState.update_admitted_context(state.lsp, ref, context)}, []}
@@ -216,7 +224,12 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         %{shell_runtime: %{state: %ShellState{}}} = state,
         {:completion_resolve, session_id, gen, provider_id, item_id}
       ) do
-    {CompletionHandling.flush_resolve(state, session_id, gen, provider_id, item_id), []}
+    if completion_event_admitted?(state) and
+         ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
+      {CompletionHandling.flush_resolve(state, session_id, gen, provider_id, item_id), []}
+    else
+      {state, []}
+    end
   end
 
   def handle(state, {:completion_resolve, _session_id, _gen, _provider_id, _item_id}),
@@ -226,7 +239,12 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         %{shell_runtime: %{state: %ShellState{}}} = state,
         {:completion_resolve, gen, raw_item}
       ) do
-    {CompletionHandling.flush_resolve(state, gen, raw_item), []}
+    if completion_event_admitted?(state) and
+         ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
+      {CompletionHandling.flush_resolve(state, gen, raw_item), []}
+    else
+      {state, []}
+    end
   end
 
   def handle(state, {:completion_resolve, _gen, _raw_item}), do: {state, []}
@@ -262,21 +280,47 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         if is_pid(worker), do: SyncServer.cancel_document_request(worker)
         state = %{state | lsp: LSPState.drop_format(lsp, ref)}
         FormatLifecycle.cancel(operation)
-
-        state =
-          if operation.admitted? do
-            state
-            |> NoticeWorkflow.publish("Format timed out [r to retry]")
-            |> continue_format_save(operation, {:failed, :timeout})
-          else
-            reject_format(state, operation, :timeout)
-          end
-
-        {state, [:render_now]}
+        timeout_current_format(state, operation)
     end
   end
 
   def handle(state, _msg), do: {state, []}
+
+  @spec timeout_current_format(EditorState.t(), MingaEditor.State.LSP.FormatOperation.t()) ::
+          {EditorState.t(), [lsp_effect()]}
+  defp timeout_current_format(state, operation) do
+    if BufferManagement.format_continuation_current?(state, operation.continuation) do
+      state =
+        if operation.admitted? do
+          state
+          |> NoticeWorkflow.publish("Format timed out [r to retry]")
+          |> continue_format_save(operation, {:failed, :timeout})
+        else
+          reject_format(state, operation, :timeout)
+        end
+
+      {state, [:render_now]}
+    else
+      {state, []}
+    end
+  end
+
+  @spec completion_event_admitted?(EditorState.t()) :: boolean()
+  defp completion_event_admitted?(
+         %{
+           session: %{pending_quit: pq},
+           shell_runtime: %{state: %ShellState{modal: modal}}
+         } = state
+       ) do
+    tag = ModalOverlay.tag(modal)
+
+    origin_ok? =
+      tag == :none or
+        MingaEditor.Shell.Traditional.ModalWorkflow.completion_origin_matches?(state)
+
+    is_nil(pq) and Minga.Editing.inserting?(state) and
+      tag in [:none, :completion] and origin_ok?
+  end
 
   @spec apply_effects(EditorState.t(), [lsp_effect()]) :: EditorState.t()
   defp apply_effects(state, []), do: state
@@ -359,33 +403,22 @@ defmodule MingaEditor.Handlers.LspEventHandler do
          {:error, reason}
        ) do
     FormatLifecycle.finish(operation)
-    reject_format(state, operation, reason)
+
+    if BufferManagement.format_continuation_current?(state, operation.continuation) do
+      reject_format(state, operation, reason)
+    else
+      state
+    end
   end
 
   defp dispatch_pending_response({:format, operation}, state, result) do
     FormatLifecycle.finish(operation)
-    {path, _version, _sequence} = operation.identity
 
-    {state, terminal} =
-      LspActions.handle_formatting_response(
-        state,
-        result,
-        operation.buffer,
-        operation.identity,
-        operation.encoding
-      )
-
-    state =
-      case terminal do
-        {:committed, _identity} ->
-          label = if operation.continuation, do: "Format on save", else: "Formatted (LSP)"
-          MessageLog.record_file(state, label, path)
-
-        _other ->
-          state
-      end
-
-    continue_format_save(state, operation, terminal)
+    if BufferManagement.format_continuation_current?(state, operation.continuation) do
+      dispatch_current_format_response(operation, state, result)
+    else
+      state
+    end
   end
 
   defp dispatch_pending_response(
@@ -628,6 +661,36 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp reject_format(state, operation, reason) do
     state = LspActions.handle_rejected_formatting(state, reason)
     terminal = if reason == :stale_document, do: :stale, else: {:rejected, reason}
+    continue_format_save(state, operation, terminal)
+  end
+
+  @spec dispatch_current_format_response(
+          MingaEditor.State.LSP.FormatOperation.t(),
+          EditorState.t(),
+          term()
+        ) :: EditorState.t()
+  defp dispatch_current_format_response(operation, state, result) do
+    {path, _version, _sequence} = operation.identity
+
+    {state, terminal} =
+      LspActions.handle_formatting_response(
+        state,
+        result,
+        operation.buffer,
+        operation.identity,
+        operation.encoding
+      )
+
+    state =
+      case terminal do
+        {:committed, _identity} ->
+          label = if operation.continuation, do: "Format on save", else: "Formatted (LSP)"
+          MessageLog.record_file(state, label, path)
+
+        _other ->
+          state
+      end
+
     continue_format_save(state, operation, terminal)
   end
 

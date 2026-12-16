@@ -81,7 +81,7 @@ defmodule MingaEditor.CompletionTriggerTest do
       end
     end
 
-    test "identifier debounce phase sends only the generation message", %{tmp_dir: tmp_dir} do
+    test "identifier debounce phase sends the armed timer's identity", %{tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "test_debounce.ex")
       File.write!(path, "")
       {:ok, buf} = BufferProcess.start_link(file_path: path)
@@ -104,7 +104,7 @@ defmodule MingaEditor.CompletionTriggerTest do
                  )
 
         assert is_reference(timer)
-        assert_receive {:completion_debounce, 1}
+        assert_receive {:timeout, ^timer, :completion_debounce}
       after
         Minga.LSP.SyncServer.remove_buffer(buf)
         GenServer.stop(buf)
@@ -173,20 +173,6 @@ defmodule MingaEditor.CompletionTriggerTest do
   end
 
   describe "flush_debounce/2" do
-    test "wrong generation debounce flush sends no LSP request" do
-      {:ok, buf} = BufferProcess.start_link(file_path: "/tmp/test_wrong_gen.ex", content: "ab")
-      timer = Process.send_after(self(), :old_debounce, 10_000)
-
-      trigger = %CompletionTrigger{
-        phase: {:debounced, timer, [self()], buf, Minga.Buffer.file_sync_revision(buf), {0, 0}},
-        gen: 3
-      }
-
-      assert {^trigger, []} = CompletionTrigger.flush_debounce(trigger, 2)
-      refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}
-      GenServer.stop(buf)
-    end
-
     test "current debounce flush sends requests and returns captured origin facts", %{
       tmp_dir: tmp_dir
     } do
@@ -214,7 +200,7 @@ defmodule MingaEditor.CompletionTriggerTest do
               [
                 {ref, :primary, {:lsp_client, ^me}, ^me, ^buf, ^identity, session_id, 4, {0, 3}}
               ]} =
-               CompletionTrigger.flush_debounce(trigger, 4)
+               CompletionTrigger.flush_debounce(trigger, timer)
 
       assert_receive {:"$gen_cast",
                       {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
@@ -223,23 +209,43 @@ defmodule MingaEditor.CompletionTriggerTest do
       GenServer.stop(buf)
     end
 
-    test "newer generation makes an older debounce message inert", %{tmp_dir: tmp_dir} do
+    test "a canceled timer cannot flush a new debounce with the same request generation", %{
+      tmp_dir: tmp_dir
+    } do
       path = Path.join(tmp_dir, "test_stale_debounce.ex")
       File.write!(path, "ab")
       {:ok, buf} = BufferProcess.start_link(file_path: path)
+      register_client(buf, self())
+      identity = Minga.Buffer.file_sync_revision(buf)
 
-      old_timer = Process.send_after(self(), :old_debounce, 10_000)
-      new_timer = Process.send_after(self(), :new_debounce, 10_000)
+      old_timer = :erlang.start_timer(60_000, self(), :completion_debounce)
 
-      trigger = %CompletionTrigger{
-        phase:
-          {:debounced, new_timer, [self()], buf, Minga.Buffer.file_sync_revision(buf), {0, 0}},
-        gen: 6
+      old = %CompletionTrigger{
+        phase: {:debounced, old_timer, [self()], buf, identity, {0, 0}},
+        gen: 1
       }
 
-      assert {^trigger, []} = CompletionTrigger.flush_debounce(trigger, 5)
-      assert Process.cancel_timer(old_timer) != false
+      CompletionTrigger.dismiss(old)
+
+      new_timer = :erlang.start_timer(60_000, self(), :completion_debounce)
+
+      new = %CompletionTrigger{
+        old
+        | phase: {:debounced, new_timer, [self()], buf, identity, {0, 0}}
+      }
+
+      assert {^new, []} = CompletionTrigger.flush_debounce(new, old_timer)
       refute_receive {:"$gen_cast", {:request_document_async, _, _, _, _, _, _, _}}
+
+      assert {%CompletionTrigger{phase: {:pending, {0, 0}}},
+              [{ref, :primary, _, _, ^buf, ^identity, _, 1, {0, 0}}]} =
+               CompletionTrigger.flush_debounce(new, new_timer)
+
+      assert_receive {:"$gen_cast",
+                      {:request_document_async, _uri, ^buf, _snapshot, "textDocument/completion",
+                       _params, _caller, ^ref}}
+
+      Process.cancel_timer(new_timer)
       GenServer.stop(buf)
     end
   end

@@ -116,7 +116,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
       %{connection: connection} = Session.editor_snapshot(session)
       state = state_with_named_connection(connection)
       context = %{origin: {id, connection.target}}
-      {state, revision} = PickerUI.open_loading(state, AgentRetainedOutputSource, context)
+      {:ok, state, revision} = PickerUI.open_loading(state, AgentRetainedOutputSource, context)
 
       state =
         case phase do
@@ -298,7 +298,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     %{connection: connection} = Session.editor_snapshot(session)
     state = state_with_named_connection(connection)
     context = %{origin: {id, connection.target}}
-    {state, revision} = PickerUI.open_loading(state, AgentRetainedOutputSource, context)
+    {:ok, state, revision} = PickerUI.open_loading(state, AgentRetainedOutputSource, context)
     items = [%Item{id: :copy, label: "Copy bytes 0–4096", meta: %{view: "last good page"}}]
 
     assert {:ok, ready} =
@@ -342,7 +342,7 @@ defmodule MingaEditor.State.ConversationLifecycleTest do
     %{connection: connection} = Session.editor_snapshot(session)
     state = state_with_named_connection(connection)
     context = %{origin: {id, connection.target}}
-    {state, revision} = PickerUI.open_loading(state, AgentRetainedOutputSource, context)
+    {:ok, state, revision} = PickerUI.open_loading(state, AgentRetainedOutputSource, context)
 
     refreshed = %{connection | target: %{connection.target | epoch: make_ref()}}
     ui = UIState.project_connection(state.workspace.agent_ui, refreshed)

@@ -418,6 +418,7 @@ defmodule MingaEditor.StatusBar.Data do
       buf_index: state.workspace.buffers.active_index + 1,
       buf_count: Enum.count(state.workspace.buffers.list),
       notice: notice_message(state),
+      conflict_notice?: conflict_notice?(state),
       notice_actions: notice_actions(state),
       selected_operation: OperationFeedback.selected(state.feedback.operation_feedback),
       agent_status_command:
@@ -660,7 +661,8 @@ defmodule MingaEditor.StatusBar.Data do
   def notice_actions(
         %{shell_runtime: %{state: %{notice: %Notice{actions: [_ | _]} = notice}}} = state
       ) do
-    if NoticeWorkflow.source_identity_current?(state, notice.action_source) do
+    if not conflict_notice?(state) and
+         NoticeWorkflow.source_identity_current?(state, notice.action_source) do
       keymap = keymap_server(state)
       hints? = key_hints?(state)
 
@@ -697,7 +699,34 @@ defmodule MingaEditor.StatusBar.Data do
     if Minga.Keymap.Active.leader_key(command, keymap) == key, do: key, else: ""
   end
 
+  @spec conflict_notice?(EditorState.t() | map()) :: boolean()
+  defp conflict_notice?(%{
+         shell_runtime: %{
+           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{}}}
+         }
+       }),
+       do: true
+
+  defp conflict_notice?(%{
+         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{}}}
+       }),
+       do: true
+
+  defp conflict_notice?(_state), do: false
+
   @spec notice_message(EditorState.t() | map()) :: String.t() | nil
+  defp notice_message(%{
+         shell_runtime: %{
+           state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
+         }
+       }),
+       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+
+  defp notice_message(%{
+         shell_state: %{modal: {:conflict, %MingaEditor.State.ModalOverlay.Conflict{} = conflict}}
+       }),
+       do: MingaEditor.State.ModalOverlay.Conflict.notice_text(conflict)
+
   defp notice_message(%{
          shell_runtime: %{state: %{notice: %Notice{message: message}}}
        }),

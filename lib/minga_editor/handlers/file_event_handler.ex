@@ -11,10 +11,12 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   File-tree or LSP failures retain their existing domain reporting policy.
   """
 
+  alias Minga.Buffer
   alias MingaEditor.Handlers.Notifications
   alias MingaEditor.BufferFileIdentity
   alias MingaEditor.Extension.EventWorkflow
   alias MingaEditor.Extension.GitDiff
+  alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.FileTree.Freshness, as: FileTreeFreshness
   alias MingaEditor.GitStatus.Panel, as: GitStatusPanel
   alias MingaEditor.GuiSearchWorkflow
@@ -32,6 +34,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
   alias MingaEditor.State.LSP, as: LSPState
+  alias MingaEditor.State.ModalOverlay
   alias MingaEditor.UI.Highlight
 
   @typedoc "Effects that the file event handler may return."
@@ -65,43 +68,35 @@ defmodule MingaEditor.Handlers.FileEventHandler do
         {:minga_event, :buffer_saved,
          %Minga.Events.BufferEvent{buffer: buf, author: author, path: path} = event}
       ) do
+    state = EditorState.clear_deferred_conflict(state, buf)
+
     state =
       if BufferRegistry.buffer_tracked?(state, buf),
         do: MessageLog.record_save(state, event),
         else: state
 
     state = if author == :you, do: Notifications.offer_config_reload(state, path), else: state
-    state = if author == :you, do: dismiss_resolved_conflict(state, buf), else: state
+    state = if author == :you, do: resolve_saved_conflict(state, buf), else: state
 
     handle_buffer_saved(state, buf, author)
   end
 
   def handle(
-        state,
+        %{shell_runtime: %{state: %{modal: modal}}} = state,
         {:minga_event, :buffer_save_conflict,
          %Minga.Events.BufferSaveConflictEvent{buffer: buf, path: path, reason: reason}}
       ) do
     if BufferRegistry.buffer_tracked?(state, buf) do
-      name = Path.basename(path)
+      case modal do
+        {:conflict, %{buffer: ^buf}} ->
+          {state, []}
 
-      {notice, allow_keep?} =
-        case reason do
-          :deleted ->
-            {"#{name} deleted on disk during auto-save. [f]orce save / [k]eep", true}
+        {:conflict, _other} ->
+          {EditorState.defer_conflict(state, buf, path, reason), []}
 
-          :file_changed ->
-            {"#{name} changed on disk during auto-save. [f]orce save / [r]eload", false}
-        end
-
-      next =
-        state
-        |> MingaEditor.Shell.Traditional.ModalWorkflow.open(
-          {:conflict,
-           MingaEditor.State.ModalOverlay.Conflict.new(buf, path, allow_keep?: allow_keep?)}
-        )
-        |> NoticeWorkflow.publish(notice)
-
-      {next, [{:render, 16}]}
+        _non_conflict ->
+          {present_save_conflict(state, buf, path, reason), [{:render, 16}]}
+      end
     else
       {state, []}
     end
@@ -173,14 +168,114 @@ defmodule MingaEditor.Handlers.FileEventHandler do
     {state, []}
   end
 
-  @spec dismiss_resolved_conflict(EditorState.t(), pid()) :: EditorState.t()
-  defp dismiss_resolved_conflict(
+  @doc "Presents the next deferred unresolved conflict when the conflict modal slot is free."
+  @spec recheck_deferred_conflicts(EditorState.t()) :: EditorState.t()
+  def recheck_deferred_conflicts(%{shell_runtime: %{state: %{modal: {:conflict, _}}}} = state),
+    do: state
+
+  def recheck_deferred_conflicts(%EditorState{} = state) do
+    case EditorState.take_deferred_conflict(state) do
+      {nil, state} ->
+        state
+
+      {{buf, path, reason}, state} ->
+        recheck_deferred_conflict(state, buf, path, reason)
+    end
+  end
+
+  @spec recheck_deferred_conflict(
+          EditorState.t(),
+          pid(),
+          String.t(),
+          MingaEditor.State.BufferLifecycle.conflict_reason()
+        ) :: EditorState.t()
+  defp recheck_deferred_conflict(state, buf, path, reason) do
+    if BufferRegistry.buffer_tracked?(state, buf) and is_pid(buf) and Process.alive?(buf) do
+      apply_deferred_conflict(state, buf, path, reason)
+    else
+      recheck_deferred_conflicts(state)
+    end
+  end
+
+  @spec apply_deferred_conflict(
+          EditorState.t(),
+          pid(),
+          String.t(),
+          MingaEditor.State.BufferLifecycle.conflict_reason()
+        ) :: EditorState.t()
+  defp apply_deferred_conflict(state, buf, path, reason)
+       when reason in [:deleted, :file_changed] do
+    if save_conflict_still_blocked?(buf) do
+      present_save_conflict(state, buf, safe_buffer_path(buf, path), reason)
+    else
+      recheck_deferred_conflicts(state)
+    end
+  end
+
+  defp apply_deferred_conflict(state, buf, path, :external) do
+    next = FileWatcherHelpers.handle_file_change(state, safe_buffer_path(buf, path), :native)
+
+    if ModalOverlay.match(next.shell_runtime.state.modal, :conflict),
+      do: next,
+      else: recheck_deferred_conflicts(next)
+  end
+
+  @spec present_save_conflict(
+          EditorState.t(),
+          pid(),
+          String.t(),
+          Minga.Events.BufferSaveConflictEvent.reason()
+        ) :: EditorState.t()
+  defp present_save_conflict(state, buf, path, reason) do
+    name = Path.basename(path)
+
+    {notice, allow_keep?} =
+      case reason do
+        :deleted ->
+          {"#{name} deleted on disk during auto-save. [f]orce save / [k]eep", true}
+
+        :file_changed ->
+          {"#{name} changed on disk during auto-save. [f]orce save / [r]eload", false}
+      end
+
+    conflict =
+      MingaEditor.State.ModalOverlay.Conflict.new(buf, path,
+        allow_keep?: allow_keep?,
+        notice: notice
+      )
+
+    state
+    |> EditorState.clear_deferred_conflict(buf)
+    |> MingaEditor.Shell.Traditional.ModalWorkflow.open({:conflict, conflict})
+    |> NoticeWorkflow.publish(notice)
+  end
+
+  @spec save_conflict_still_blocked?(pid()) :: boolean()
+  defp save_conflict_still_blocked?(buf) do
+    Buffer.save_conflict_blocked?(buf)
+  catch
+    :exit, {:timeout, _reason} -> Process.alive?(buf)
+    :exit, _reason -> false
+  end
+
+  @spec safe_buffer_path(pid(), String.t()) :: String.t()
+  defp safe_buffer_path(buf, fallback) do
+    Buffer.file_path(buf) || fallback
+  catch
+    :exit, _reason -> fallback
+  end
+
+  @spec resolve_saved_conflict(EditorState.t(), pid()) :: EditorState.t()
+  defp resolve_saved_conflict(
          %{shell_runtime: %{state: %{modal: {:conflict, %{buffer: buf}}}}} = state,
          buf
-       ),
-       do: MingaEditor.Shell.Traditional.ModalWorkflow.dismiss(state)
+       ) do
+    state
+    |> MingaEditor.Shell.Traditional.ModalWorkflow.resolve_conflict(buf)
+    |> recheck_deferred_conflicts()
+  end
 
-  defp dismiss_resolved_conflict(state, _buf), do: state
+  defp resolve_saved_conflict(state, _buf), do: state
 
   # ── Private helpers ──────────────────────────────────────────────────────
 

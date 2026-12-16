@@ -13,9 +13,13 @@ defmodule Minga.Mode.VisualState do
             anchor_source: nil,
             count: nil,
             pending_g: false,
+            pending_find: nil,
+            prefix_node: nil,
             mode_trie: nil,
+            leader_trie: nil,
             leader_node: nil,
             leader_keys: [],
+            leader_stack: [],
             text_object_modifier: nil
 
   @typedoc "Selection type: characterwise or linewise."
@@ -33,9 +37,13 @@ defmodule Minga.Mode.VisualState do
           anchor_source: anchor_source() | nil,
           count: non_neg_integer() | nil,
           pending_g: boolean(),
+          pending_find: Minga.Mode.State.find_direction() | nil,
+          prefix_node: Minga.Keymap.Bindings.node_t() | nil,
           mode_trie: Minga.Keymap.Bindings.node_t() | nil,
+          leader_trie: Minga.Keymap.Bindings.node_t() | nil,
           leader_node: Minga.Keymap.Bindings.node_t() | nil,
           leader_keys: [String.t()],
+          leader_stack: [Minga.Keymap.Bindings.node_t()],
           text_object_modifier: text_object_modifier()
         }
 

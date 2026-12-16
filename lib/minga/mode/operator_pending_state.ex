@@ -13,8 +13,8 @@ defmodule Minga.Mode.OperatorPendingState do
             pending_g: false,
             pending_find: nil,
             text_object_modifier: nil,
-            leader_node: nil,
-            leader_keys: []
+            prefix_node: nil,
+            mode_trie: nil
 
   @typedoc "The pending operator."
   @type operator :: :comment | :delete | :change | :yank | :indent | :dedent | :reindent
@@ -29,8 +29,8 @@ defmodule Minga.Mode.OperatorPendingState do
           pending_g: boolean(),
           pending_find: Minga.Mode.State.find_direction() | nil,
           text_object_modifier: text_object_modifier() | nil,
-          leader_node: Minga.Keymap.Bindings.node_t() | nil,
-          leader_keys: [String.t()]
+          prefix_node: Minga.Keymap.Bindings.node_t() | nil,
+          mode_trie: Minga.Keymap.Bindings.node_t() | nil
         }
 
   @doc "Creates a new operator-pending state."

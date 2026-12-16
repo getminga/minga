@@ -21,17 +21,24 @@ defmodule MingaEditor.Input.OperationCancellationTest do
 
   import MingaEditor.RenderPipeline.TestHelpers
 
-  test "overlay stack documents completion, which-key, hover, signature, and operation precedence" do
+  test "overlay stack documents conflict, interrupt, which-key, act-menu, picker, prompt, completion, inline, hover, signature, and operation precedence" do
     handlers = Input.overlay_handlers()
 
     indexes =
       Map.new(handlers, fn handler -> {handler, Enum.find_index(handlers, &(&1 == handler))} end)
 
-    assert indexes[MingaEditor.Input.Completion] < indexes[MingaEditor.Input.WhichKey]
-    # The mode pill opens a prompt or picker's keys over it, so which-key reads the key first.
-    assert indexes[MingaEditor.Input.WhichKey] < indexes[MingaEditor.Input.Prompt]
-    assert indexes[MingaEditor.Input.WhichKey] < indexes[MingaEditor.Input.Picker]
-    assert indexes[MingaEditor.Input.WhichKey] < indexes[MingaEditor.Input.Hover]
+    assert indexes[MingaEditor.Input.ConflictPrompt] < indexes[MingaEditor.Input.Interrupt]
+    assert indexes[MingaEditor.Input.Interrupt] < indexes[MingaEditor.Input.WhichKey]
+
+    # The mode pill opens a prompt or picker's keys over it, so scoped which-key reads the key first.
+    # ActMenu runs before Picker and Prompt so C-. menus hosted over them own input.
+    assert indexes[MingaEditor.Input.WhichKey] < indexes[MingaEditor.Input.ActMenu]
+    assert indexes[MingaEditor.Input.ActMenu] < indexes[MingaEditor.Input.Picker]
+    assert indexes[MingaEditor.Input.Picker] < indexes[MingaEditor.Input.Prompt]
+    assert indexes[MingaEditor.Input.Prompt] < indexes[MingaEditor.Input.Completion]
+    assert indexes[MingaEditor.Input.Completion] < indexes[MingaEditor.Input.InlineEdit]
+    assert indexes[MingaEditor.Input.InlineEdit] < indexes[MingaEditor.Input.InlineAsk]
+    assert indexes[MingaEditor.Input.InlineAsk] < indexes[MingaEditor.Input.Hover]
     assert indexes[MingaEditor.Input.Hover] < indexes[MingaEditor.Input.SignatureHelp]
 
     assert indexes[MingaEditor.Input.SignatureHelp] <

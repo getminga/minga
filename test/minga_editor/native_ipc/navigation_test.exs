@@ -629,7 +629,7 @@ defmodule MingaEditor.NativeIPC.NavigationTest do
     assert {:ok, activated, :beam_applied} = Navigation.apply(opened, identity, command)
     assert activated.shell_runtime.state.modal == :none
 
-    replaced = PickerUI.open(opened, ChoiceSource)
+    replaced = PickerUI.open(activated, ChoiceSource)
 
     assert {:error, :stale_continuation} =
              Navigation.inspect(replaced, identity, picker["continuation"], 10)

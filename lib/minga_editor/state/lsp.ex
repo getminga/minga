@@ -892,6 +892,16 @@ defmodule MingaEditor.State.LSP do
     %{lsp | pending_requests: PendingRequests.drop_format(lsp.pending_requests, ref)}
   end
 
+  @doc "Takes and removes pending formatting operations owned by a native quit request."
+  @spec take_application_quit_formats(t(), non_neg_integer()) :: {[FormatOperation.t()], t()}
+  def take_application_quit_formats(%__MODULE__{} = lsp, request_id)
+      when is_integer(request_id) do
+    {ops, pending_requests} =
+      PendingRequests.take_application_quit_formats(lsp.pending_requests, request_id)
+
+    {ops, %{lsp | pending_requests: pending_requests}}
+  end
+
   @doc "Returns whether a formatting operation is active."
   @spec format_active?(t(), reference()) :: boolean()
   def format_active?(%__MODULE__{} = lsp, ref) when is_reference(ref) do

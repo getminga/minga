@@ -54,13 +54,17 @@ defmodule Minga.Mode.Visual do
 
   alias Minga.Keymap.Bindings
   alias Minga.Mode
+  alias Minga.Mode.CommandState
   alias Minga.Mode.TextObjectKeys
   alias Minga.Mode.VisualState
 
+  require Minga.Mode
   require TextObjectKeys
 
   # Special codepoints
   @escape 27
+  @space 32
+  @backspace 127
 
   # Modifier flags (mirrors MingaEditor.Frontend.Protocol)
   @ctrl 0x02
@@ -81,299 +85,304 @@ defmodule Minga.Mode.Visual do
   """
   @spec handle_key(Mode.key(), VisualState.t()) :: Mode.result()
 
+  # ── Active leader sequence ─────────────────────────────────────────────────
+
+  def handle_key({@escape, _mods}, %VisualState{leader_node: node} = state) when is_map(node) do
+    {:execute, :leader_cancel, clear_visual_leader(state, true)}
+  end
+
+  def handle_key(
+        {@backspace, 0},
+        %VisualState{leader_node: node, leader_stack: [parent | stack]} = state
+      )
+      when is_map(node) do
+    new_state = %{
+      state
+      | leader_node: parent,
+        leader_keys: tl(state.leader_keys),
+        leader_stack: stack
+    }
+
+    {:execute, {:leader_progress, parent}, new_state, :preserve_count}
+  end
+
+  def handle_key({@backspace, 0}, %VisualState{leader_node: node} = state) when is_map(node) do
+    {:execute, :leader_cancel, clear_visual_leader(state, true)}
+  end
+
+  def handle_key(key, %VisualState{leader_node: node} = state) when is_map(node) do
+    case Bindings.lookup(node, key) do
+      :not_found ->
+        {:execute, :leader_cancel, clear_visual_leader(state, true)}
+
+      {:prefix, sub_node} ->
+        {:execute, {:leader_progress, sub_node}, descend_leader(state, key, sub_node),
+         :preserve_count}
+
+      {:command, command} ->
+        {:execute, [:leader_cancel, command], clear_visual_leader(state, true)}
+    end
+  end
+
   # ── Pending g prefix (gg / gc / g.) ────────────────────────────────────────
 
   # g prefix for gg
   def handle_key({?g, 0}, %VisualState{pending_g: true} = state) do
-    {:execute, :move_to_document_start, %{state | pending_g: false}}
+    {:execute, :move_to_document_start, %{state | pending_g: false, count: nil}}
   end
 
   # gc: toggle comment on visual selection
-  def handle_key({?c, 0}, %VisualState{pending_g: true} = state) do
-    {:execute_then_transition, [:comment_visual_selection], :normal, %{state | pending_g: false}}
+  def handle_key({?c, 0}, %VisualState{pending_g: true}) do
+    {:execute_then_transition, [:comment_visual_selection], :normal, Mode.initial_state()}
   end
 
   def handle_key({?., 0}, %VisualState{pending_g: true} = state) do
-    {:execute, :act_menu, %{state | pending_g: false}}
+    {:execute, :act_menu, %{state | pending_g: false, count: nil}}
   end
 
-  def handle_key({@escape, _mods}, %VisualState{pending_g: true} = state),
-    do: {:transition, :normal, %{state | pending_g: false}}
+  def handle_key(_key, %VisualState{pending_g: true} = state) do
+    {:continue, %{state | pending_g: false, count: nil}}
+  end
 
-  def handle_key(_key, %VisualState{pending_g: true} = state),
-    do: {:continue, %{state | pending_g: false}}
+  # ── Pending find-char motion (f / F / t / T) ───────────────────────────────
+
+  def handle_key({codepoint, 0}, %VisualState{pending_find: dir} = state)
+      when dir in [:f, :F, :t, :T] and Mode.is_printable_codepoint(codepoint) do
+    char = <<codepoint::utf8>>
+
+    {:execute, {:find_char, dir, char, state.count || 1},
+     %{state | pending_find: nil, count: nil}}
+  end
+
+  def handle_key(_key, %VisualState{pending_find: dir} = state) when dir != nil do
+    {:continue, %{state | pending_find: nil, count: nil}}
+  end
 
   # ── Pending text object modifier (i / a) ──────────────────────────────────
 
   def handle_key({key, 0}, %VisualState{text_object_modifier: modifier} = state)
       when modifier in [:inner, :around] and TextObjectKeys.suffix?(key) do
     {:execute, [{:visual_text_object, modifier, TextObjectKeys.fetch!(key)}],
-     %{state | text_object_modifier: nil}}
+     %{state | text_object_modifier: nil, count: nil}}
   end
-
-  def handle_key({@escape, _mods}, %VisualState{text_object_modifier: modifier} = state)
-      when modifier in [:inner, :around],
-      do: {:transition, :normal, %{state | text_object_modifier: nil}}
 
   def handle_key(_key, %VisualState{text_object_modifier: modifier} = state)
-      when modifier in [:inner, :around],
-      do: {:continue, %{state | text_object_modifier: nil}}
-
-  # ── Motions ─────────────────────────────────────────────────────────────────
-
-  def handle_key({?h, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute, :move_left, state}
+      when modifier in [:inner, :around] do
+    {:continue, %{state | text_object_modifier: nil, count: nil}}
   end
 
-  def handle_key({?j, 0}, state) do
-    {:execute, :move_down, state}
+  # ── Mode-trie precedence before built-in Visual actions ────────────────────
+
+  def handle_key(key, %VisualState{} = state) do
+    case Mode.resolve_mode_binding(state, key) do
+      {:command, command, next_state} ->
+        {:execute, command, next_state, :preserve_count}
+
+      {:continue, next_state} ->
+        {:continue, next_state}
+
+      {:prefix_miss, next_state} ->
+        {:continue, %{next_state | count: nil}}
+
+      :not_found ->
+        handle_builtin(key, state)
+    end
   end
 
-  def handle_key({?k, 0}, state) do
-    {:execute, :move_up, state}
+  @spec handle_builtin(Mode.key(), VisualState.t()) :: Mode.result()
+
+  defp handle_builtin({@space, 0}, %VisualState{leader_trie: trie} = state)
+       when is_map(trie) and map_size(trie.children) > 0 do
+    new_state = %{
+      state
+      | leader_node: trie,
+        leader_keys: ["SPC"],
+        leader_stack: []
+    }
+
+    {:execute, {:leader_start, trie}, new_state, :preserve_count}
   end
 
-  def handle_key({?l, 0}, state) do
-    {:execute, :move_right, state}
+  # ── Count prefix accumulation ──────────────────────────────────────────────
+
+  defp handle_builtin({digit, 0}, %VisualState{count: count} = state) when digit in ?1..?9 do
+    digit_value = digit - ?0
+    new_count = if count, do: count * 10 + digit_value, else: digit_value
+    {:continue, %{state | count: new_count}}
   end
 
-  def handle_key({?h, mods}, state) when band(mods, @alt) != 0 do
-    {:execute, :nav_parent, state}
+  defp handle_builtin({?0, 0}, %VisualState{count: count} = state) when is_integer(count) do
+    {:continue, %{state | count: count * 10}}
   end
 
-  def handle_key({?l, mods}, state) when band(mods, @alt) != 0 do
-    {:execute, :nav_first_child, state}
-  end
-
-  def handle_key({?j, mods}, state) when band(mods, @alt) != 0 do
-    {:execute, :nav_next_sibling, state}
-  end
-
-  def handle_key({?k, mods}, state) when band(mods, @alt) != 0 do
-    {:execute, :nav_prev_sibling, state}
-  end
-
-  def handle_key({?w, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute, :word_forward, state}
-  end
-
-  def handle_key({?b, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute, :word_backward, state}
-  end
-
-  def handle_key({?e, 0}, state) do
-    {:execute, :word_end, state}
-  end
-
-  def handle_key({?$, 0}, state) do
-    {:execute, :move_to_line_end, state}
-  end
-
-  def handle_key({?^, 0}, state) do
-    {:execute, :move_to_first_non_blank, state}
-  end
-
-  def handle_key({?0, 0}, state) do
+  defp handle_builtin({?0, 0}, state) do
     {:execute, :move_to_line_start, state}
   end
 
-  def handle_key({?G, 0}, state) do
-    {:execute, :move_to_document_end, state}
-  end
+  # ── Motions ─────────────────────────────────────────────────────────────────
 
-  def handle_key({?g, 0}, state) do
-    {:continue, %{state | pending_g: true}}
-  end
+  defp handle_builtin({?h, 0}, state), do: {:execute, :move_left, state}
+  defp handle_builtin({?j, 0}, state), do: {:execute, :move_down, state}
+  defp handle_builtin({?k, 0}, state), do: {:execute, :move_up, state}
+  defp handle_builtin({?l, 0}, state), do: {:execute, :move_right, state}
+
+  defp handle_builtin({?h, mods}, state) when band(mods, @alt) != 0,
+    do: {:execute, :nav_parent, state}
+
+  defp handle_builtin({?l, mods}, state) when band(mods, @alt) != 0,
+    do: {:execute, :nav_first_child, state}
+
+  defp handle_builtin({?j, mods}, state) when band(mods, @alt) != 0,
+    do: {:execute, :nav_next_sibling, state}
+
+  defp handle_builtin({?k, mods}, state) when band(mods, @alt) != 0,
+    do: {:execute, :nav_prev_sibling, state}
+
+  defp handle_builtin({?w, 0}, state), do: {:execute, :word_forward, state}
+  defp handle_builtin({?b, 0}, state), do: {:execute, :word_backward, state}
+  defp handle_builtin({?e, 0}, state), do: {:execute, :word_end, state}
+  defp handle_builtin({?$, 0}, state), do: {:execute, :move_to_line_end, state}
+  defp handle_builtin({?^, 0}, state), do: {:execute, :move_to_first_non_blank, state}
+  defp handle_builtin({?G, 0}, state), do: {:execute, :move_to_document_end, state}
+  defp handle_builtin({?g, 0}, state), do: {:continue, %{state | pending_g: true}}
 
   # WORD motions
-  def handle_key({?W, 0}, state) do
-    {:execute, :word_forward_big, state}
-  end
+  defp handle_builtin({?W, 0}, state), do: {:execute, :word_forward_big, state}
+  defp handle_builtin({?B, 0}, state), do: {:execute, :word_backward_big, state}
+  defp handle_builtin({?E, 0}, state), do: {:execute, :word_end_big, state}
 
-  def handle_key({?B, 0}, state) do
-    {:execute, :word_backward_big, state}
-  end
+  # Character search
+  defp handle_builtin({?f, 0}, state), do: {:continue, %{state | pending_find: :f}}
+  defp handle_builtin({?F, 0}, state), do: {:continue, %{state | pending_find: :F}}
+  defp handle_builtin({?t, 0}, state), do: {:continue, %{state | pending_find: :t}}
+  defp handle_builtin({?T, 0}, state), do: {:continue, %{state | pending_find: :T}}
 
-  def handle_key({?E, 0}, state) do
-    {:execute, :word_end_big, state}
-  end
+  defp handle_builtin({?;, 0}, state),
+    do: {:execute, {:repeat_find_char, state.count || 1}, %{state | count: nil}}
 
-  # Paragraph motions (guarded: only fire when no text object modifier is
-  # pending, so vi{ / vi} can dispatch to the brace text object handler).
-  def handle_key({?{, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute, :paragraph_backward, state}
-  end
+  defp handle_builtin({?,, 0}, state),
+    do: {:execute, {:repeat_find_char_reverse, state.count || 1}, %{state | count: nil}}
 
-  def handle_key({?}, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute, :paragraph_forward, state}
-  end
+  # Paragraph motions
+  defp handle_builtin({?{, 0}, state), do: {:execute, :paragraph_backward, state}
+  defp handle_builtin({?}, 0}, state), do: {:execute, :paragraph_forward, state}
 
   # Bracket matching
-  def handle_key({?%, 0}, state) do
-    {:execute, :match_bracket, state}
-  end
+  defp handle_builtin({?%, 0}, state), do: {:execute, :match_bracket, state}
 
   # Screen-relative
-  def handle_key({?H, 0}, state) do
-    {:execute, {:move_to_screen, :top}, state}
-  end
-
-  def handle_key({?M, 0}, state) do
-    {:execute, {:move_to_screen, :middle}, state}
-  end
-
-  def handle_key({?L, 0}, state) do
-    {:execute, {:move_to_screen, :bottom}, state}
-  end
+  defp handle_builtin({?H, 0}, state), do: {:execute, {:move_to_screen, :top}, state}
+  defp handle_builtin({?M, 0}, state), do: {:execute, {:move_to_screen, :middle}, state}
+  defp handle_builtin({?L, 0}, state), do: {:execute, {:move_to_screen, :bottom}, state}
 
   # ── Page / half-page scrolling ──────────────────────────────────────────────
 
-  # Ctrl+D → half-page down
-  def handle_key({?d, mods}, state) when band(mods, @ctrl) != 0 do
-    {:execute, :half_page_down, state}
-  end
+  defp handle_builtin({?d, mods}, state) when band(mods, @ctrl) != 0,
+    do: {:execute, :half_page_down, state}
 
-  # Ctrl+U → half-page up
-  def handle_key({?u, mods}, state) when band(mods, @ctrl) != 0 do
-    {:execute, :half_page_up, state}
-  end
+  defp handle_builtin({?u, mods}, state) when band(mods, @ctrl) != 0,
+    do: {:execute, :half_page_up, state}
 
-  # Ctrl+F → full page down
-  def handle_key({?f, mods}, state) when band(mods, @ctrl) != 0 do
-    {:execute, :page_down, state}
-  end
+  defp handle_builtin({?f, mods}, state) when band(mods, @ctrl) != 0,
+    do: {:execute, :page_down, state}
 
-  # Ctrl+B → full page up
-  def handle_key({?b, mods}, state) when band(mods, @ctrl) != 0 do
-    {:execute, :page_up, state}
-  end
+  defp handle_builtin({?b, mods}, state) when band(mods, @ctrl) != 0,
+    do: {:execute, :page_up, state}
 
   # Arrow keys
-  def handle_key({@arrow_up, _mods}, state) do
-    {:execute, :move_up, state}
-  end
-
-  def handle_key({@arrow_down, _mods}, state) do
-    {:execute, :move_down, state}
-  end
-
-  def handle_key({@arrow_left, _mods}, state) do
-    {:execute, :move_left, state}
-  end
-
-  def handle_key({@arrow_right, _mods}, state) do
-    {:execute, :move_right, state}
-  end
+  defp handle_builtin({@arrow_up, _mods}, state), do: {:execute, :move_up, state}
+  defp handle_builtin({@arrow_down, _mods}, state), do: {:execute, :move_down, state}
+  defp handle_builtin({@arrow_left, _mods}, state), do: {:execute, :move_left, state}
+  defp handle_builtin({@arrow_right, _mods}, state), do: {:execute, :move_right, state}
 
   # ── Wrapping (auto-pair) ──────────────────────────────────────────────────────
 
-  # Typing an opening delimiter wraps the visual selection (only when no text
-  # object modifier is pending, to avoid conflicts with vi"/va(/etc.).
-  def handle_key({?(, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute_then_transition, [{:wrap_visual_selection, "(", ")"}], :normal, state}
-  end
+  defp handle_builtin({?(, 0}, _state),
+    do:
+      {:execute_then_transition, [{:wrap_visual_selection, "(", ")"}], :normal,
+       Mode.initial_state()}
 
-  def handle_key({?[, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute_then_transition, [{:wrap_visual_selection, "[", "]"}], :normal, state}
-  end
+  defp handle_builtin({?[, 0}, _state),
+    do:
+      {:execute_then_transition, [{:wrap_visual_selection, "[", "]"}], :normal,
+       Mode.initial_state()}
 
   # Note: { and } are paragraph motions in Visual mode, so { wrapping is not
   # available here. Use operator-pending text objects instead (e.g. vi{).
 
-  def handle_key({?", 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute_then_transition, [{:wrap_visual_selection, "\"", "\""}], :normal, state}
-  end
+  defp handle_builtin({?", 0}, _state),
+    do:
+      {:execute_then_transition, [{:wrap_visual_selection, "\"", "\""}], :normal,
+       Mode.initial_state()}
 
-  def handle_key({?', 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute_then_transition, [{:wrap_visual_selection, "'", "'"}], :normal, state}
-  end
+  defp handle_builtin({?', 0}, _state),
+    do:
+      {:execute_then_transition, [{:wrap_visual_selection, "'", "'"}], :normal,
+       Mode.initial_state()}
 
-  def handle_key({?`, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:execute_then_transition, [{:wrap_visual_selection, "`", "`"}], :normal, state}
-  end
+  defp handle_builtin({?`, 0}, _state),
+    do:
+      {:execute_then_transition, [{:wrap_visual_selection, "`", "`"}], :normal,
+       Mode.initial_state()}
 
-  def handle_key({?A, modifiers}, %VisualState{text_object_modifier: nil} = state)
-      when modifiers in [0, 1] do
-    {:execute, :agent_attach_selection, state}
-  end
+  defp handle_builtin({?A, modifiers}, state) when modifiers in [0, 1],
+    do: {:execute, :agent_attach_selection, state}
 
   # ── Text object selection ──────────────────────────────────────────────────────
 
-  # `i` enters "inner" text object mode.
-  def handle_key({?i, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:continue, %{state | text_object_modifier: :inner}}
-  end
-
-  # `a` enters "around" text object mode (only when no modifier set).
-  def handle_key({?a, 0}, %VisualState{text_object_modifier: nil} = state) do
-    {:continue, %{state | text_object_modifier: :around}}
-  end
+  defp handle_builtin({?i, 0}, state), do: {:continue, %{state | text_object_modifier: :inner}}
+  defp handle_builtin({?a, 0}, state), do: {:continue, %{state | text_object_modifier: :around}}
 
   # ── Operators ────────────────────────────────────────────────────────────────
 
-  @doc false
-  # > — indent visual selection, return to Normal
-  def handle_key({?>, 0}, state) do
-    {:execute_then_transition, [:indent_visual_selection], :normal, state}
-  end
+  defp handle_builtin({?>, 0}, _state),
+    do: {:execute_then_transition, [:indent_visual_selection], :normal, Mode.initial_state()}
 
-  # < — dedent visual selection, return to Normal
-  def handle_key({?<, 0}, state) do
-    {:execute_then_transition, [:dedent_visual_selection], :normal, state}
-  end
+  defp handle_builtin({?<, 0}, _state),
+    do: {:execute_then_transition, [:dedent_visual_selection], :normal, Mode.initial_state()}
 
-  # = — reindent visual selection, return to Normal
-  def handle_key({?=, 0}, state) do
-    {:execute_then_transition, [:reindent_visual_selection], :normal, state}
-  end
+  defp handle_builtin({?=, 0}, _state),
+    do: {:execute_then_transition, [:reindent_visual_selection], :normal, Mode.initial_state()}
 
-  # d / x: delete selection, return to Normal
-  def handle_key({key, 0}, state) when key in [?d, ?x] do
-    {:execute_then_transition, [:delete_visual_selection], :normal, state}
-  end
+  defp handle_builtin({key, 0}, _state) when key in [?d, ?x],
+    do: {:execute_then_transition, [:delete_visual_selection], :normal, Mode.initial_state()}
 
-  # Cmd+C (GUI) / Super+C — copy selection to system clipboard, return to Normal
-  def handle_key({?c, mods}, state) when band(mods, @super) != 0 do
-    {:execute_then_transition, [:yank_visual_selection], :normal, state}
-  end
+  defp handle_builtin({?c, mods}, _state) when band(mods, @super) != 0,
+    do: {:execute_then_transition, [:yank_visual_selection], :normal, Mode.initial_state()}
 
-  # c — change selection, enter Insert
-  def handle_key({?c, 0}, state) do
-    {:execute_then_transition, [:change_visual_selection], :insert, state}
-  end
+  defp handle_builtin({?c, 0}, _state),
+    do: {:execute_then_transition, [:change_visual_selection], :insert, Mode.initial_state()}
 
-  # y — yank selection, return to Normal
-  def handle_key({?y, 0}, state) do
-    {:execute_then_transition, [:yank_visual_selection], :normal, state}
-  end
+  defp handle_builtin({?y, 0}, _state),
+    do: {:execute_then_transition, [:yank_visual_selection], :normal, Mode.initial_state()}
 
-  def handle_key({?:, 0}, state), do: {:transition, :command, state}
+  defp handle_builtin({?:, 0}, _state), do: {:transition, :command, %CommandState{}}
 
   # ── Escape: cancel visual selection ─────────────────────────────────────────
 
-  def handle_key({@escape, _mods}, state) do
-    {:transition, :normal, state}
+  defp handle_builtin({@escape, _mods}, _state),
+    do: {:transition, :normal, Mode.initial_state()}
+
+  defp handle_builtin(_key, state), do: {:continue, state}
+
+  @spec descend_leader(VisualState.t(), Mode.key(), Bindings.node_t()) :: VisualState.t()
+  defp descend_leader(state, key, sub_node) do
+    %{
+      state
+      | leader_node: sub_node,
+        leader_keys: [Bindings.format_key(key) | state.leader_keys],
+        leader_stack: [state.leader_node | state.leader_stack]
+    }
   end
 
-  # ── User-defined visual-mode overrides ──────────────────────────────────
-  # Before giving up, check user-defined visual-mode bindings.
-  def handle_key(key, state) do
-    case resolve_mode_binding(state, key) do
-      {:command, command} ->
-        {:execute, command, state}
-
-      :not_found ->
-        {:continue, state}
-    end
+  @spec clear_visual_leader(VisualState.t(), boolean()) :: VisualState.t()
+  defp clear_visual_leader(state, clear_count?) do
+    %{
+      state
+      | leader_node: nil,
+        leader_keys: [],
+        leader_stack: [],
+        count: if(clear_count?, do: nil, else: state.count)
+    }
   end
-
-  @spec resolve_mode_binding(map(), Mode.key()) :: {:command, atom()} | :not_found
-  defp resolve_mode_binding(%{mode_trie: trie}, key) when trie != nil do
-    case Bindings.lookup(trie, key) do
-      {:command, _} = result -> result
-      _ -> :not_found
-    end
-  end
-
-  defp resolve_mode_binding(_state, _key), do: :not_found
 end

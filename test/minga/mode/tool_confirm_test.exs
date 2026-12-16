@@ -27,10 +27,8 @@ defmodule Minga.Mode.ToolConfirmTest do
     test "n on single pending tool transitions to normal" do
       state = %ToolConfirmState{pending: [:pyright], declined: MapSet.new()}
 
-      assert {:execute_then_transition, [{:tool_confirm_decline, :pyright}], :normal, new_state} =
-               ToolConfirm.handle_key({?n, @none}, state)
-
-      assert MapSet.member?(new_state.declined, :pyright)
+      assert {:execute_then_transition, [{:tool_confirm_decline, :pyright}], :normal,
+              %Minga.Mode.State{}} = ToolConfirm.handle_key({?n, @none}, state)
     end
 
     test "n advances to next pending tool when more remain" do

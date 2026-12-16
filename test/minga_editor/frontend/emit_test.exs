@@ -53,10 +53,12 @@ defmodule MingaEditor.Frontend.EmitTest do
   describe "context projection" do
     test "active completion survives the typed render-input projection" do
       completion = Completion.new([], {0, 0})
+      state = emit_state()
+      state = %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
 
       state =
         ModalWorkflow.open(
-          emit_state(),
+          state,
           {:completion, CompletionPayload.new(1, completion: completion)}
         )
 

@@ -160,9 +160,9 @@ defmodule MingaEditor.Input.CUA.SpaceLeader do
   defp replay(state, held, codepoint, modifiers) do
     updated = type_space(state, held)
 
-    # A rejected selected-range replacement (stale revision or read-only) must
-    # not let the second key destructively replace that range by a different path.
-    if held.selection != nil and Minga.Editing.selecting?(updated) do
+    # Stop the second key when a selection guard or owner transition preempts space.
+    if (held.selection != nil and Minga.Editing.selecting?(updated)) or
+         not MingaEditor.Input.Target.replay_owner_unchanged?(state, updated) do
       updated
     else
       Router.route_key(updated, codepoint, modifiers)

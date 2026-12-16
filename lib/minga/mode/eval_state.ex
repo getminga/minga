@@ -7,14 +7,10 @@ defmodule Minga.Mode.EvalState do
   """
 
   defstruct input: "",
-            count: nil,
-            leader_node: nil,
-            leader_keys: []
+            count: nil
 
   @type t :: %__MODULE__{
           input: String.t(),
-          count: non_neg_integer() | nil,
-          leader_node: Minga.Keymap.Bindings.node_t() | nil,
-          leader_keys: [String.t()]
+          count: non_neg_integer() | nil
         }
 end

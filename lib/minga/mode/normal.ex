@@ -109,7 +109,7 @@ defmodule Minga.Mode.Normal do
 
   # Escape cancels describe-key
   def handle_key({@escape, _mods}, %ModeState{describe_key: %DescribeKey{}} = state) do
-    {:continue, %{state | describe_key: nil}}
+    {:continue, %{state | describe_key: nil, count: nil}}
   end
 
   # SPC while in describe-key (not already walking leader trie) → start walking leader trie
@@ -137,7 +137,7 @@ defmodule Minga.Mode.Normal do
         key_str = keys_so_far |> Enum.reverse() |> Enum.join(" ")
 
         {:execute, {:describe_key_result, key_str, command, description},
-         %{state | describe_key: nil}}
+         %{state | describe_key: nil, count: nil}}
 
       {:prefix, sub_node} ->
         {:continue,
@@ -145,7 +145,7 @@ defmodule Minga.Mode.Normal do
 
       :not_found ->
         key_str = keys_so_far |> Enum.reverse() |> Enum.join(" ")
-        {:execute, {:describe_key_not_found, key_str}, %{state | describe_key: nil}}
+        {:execute, {:describe_key_not_found, key_str}, %{state | describe_key: nil, count: nil}}
     end
   end
 
@@ -156,17 +156,17 @@ defmodule Minga.Mode.Normal do
     case Map.fetch(state.normal_bindings, key) do
       {:ok, {command, description}} ->
         {:execute, {:describe_key_result, formatted, command, description},
-         %{state | describe_key: nil}}
+         %{state | describe_key: nil, count: nil}}
 
       :error ->
-        {:execute, {:describe_key_not_found, formatted}, %{state | describe_key: nil}}
+        {:execute, {:describe_key_not_found, formatted}, %{state | describe_key: nil, count: nil}}
     end
   end
 
   # ── Leader key handling ───────────────────────────────────────────────────
 
   # SPC pressed while already in leader mode: if the current node has a
-  # space binding, execute it (enables SPC SPC); otherwise cancel and restart.
+  # space binding, execute it (enables SPC SPC); otherwise cancel cleanly.
   # Close which-key before the selected command opens its own surface.
   def handle_key({@space, 0}, %ModeState{leader_node: node} = state) when is_map(node) do
     case Bindings.lookup(node, {@space, 0}) do
@@ -175,20 +175,12 @@ defmodule Minga.Mode.Normal do
         execute_discarding_count([:leader_cancel, command], new_state)
 
       {:prefix, sub_node} ->
-        execute_discarding_count(
-          {:leader_progress, sub_node},
-          descend(state, {@space, 0}, sub_node)
-        )
+        {:execute, {:leader_progress, sub_node}, descend(state, {@space, 0}, sub_node),
+         :preserve_count}
 
       :not_found ->
-        new_state = %{
-          state
-          | leader_node: state.leader_trie,
-            leader_keys: ["SPC"],
-            leader_stack: []
-        }
-
-        execute_discarding_count([:leader_cancel, {:leader_start, state.leader_trie}], new_state)
+        new_state = %{state | leader_node: nil, leader_keys: [], leader_stack: []}
+        execute_discarding_count(:leader_cancel, new_state)
     end
   end
 
@@ -208,6 +200,15 @@ defmodule Minga.Mode.Normal do
     }
 
     {:execute, {:leader_progress, parent}, new_state, :preserve_count}
+  end
+
+  def handle_key(
+        {@backspace, 0},
+        %ModeState{leader_node: node, leader_stack: []} = state
+      )
+      when is_map(node) do
+    new_state = %{state | leader_node: nil, leader_keys: [], leader_stack: []}
+    execute_discarding_count(:leader_cancel, new_state)
   end
 
   # Any other key while in leader mode → walk the trie.
@@ -254,8 +255,11 @@ defmodule Minga.Mode.Normal do
   def handle_key(_key, %ModeState{pending: :replace} = state),
     do: {:continue, %{state | pending: nil, count: nil}}
 
-  # SPC pressed while not in leader mode or pending wait -> start leader sequence.
-  def handle_key({@space, 0}, %ModeState{leader_node: nil, pending: nil} = state) do
+  # SPC pressed while not in leader mode, pending wait, or non-leader prefix -> start leader sequence.
+  def handle_key(
+        {@space, 0},
+        %ModeState{leader_node: nil, pending: nil, prefix_node: nil} = state
+      ) do
     new_state = %{
       state
       | leader_node: state.leader_trie,
@@ -299,29 +303,29 @@ defmodule Minga.Mode.Normal do
   # Complete set-mark: m + {a-z}
   def handle_key({char, 0}, %ModeState{pending: {:mark, :set}} = state)
       when char in ?a..?z do
-    {:execute, {:set_mark, <<char::utf8>>}, %{state | pending: nil}}
+    {:execute, {:set_mark, <<char::utf8>>}, %{state | pending: nil, count: nil}}
   end
 
   # Complete jump-to-mark-line: ' + {a-z}
   def handle_key({char, 0}, %ModeState{pending: {:mark, :jump_line}} = state)
       when char in ?a..?z do
-    {:execute, {:jump_to_mark_line, <<char::utf8>>}, %{state | pending: nil}}
+    {:execute, {:jump_to_mark_line, <<char::utf8>>}, %{state | pending: nil, count: nil}}
   end
 
   # '' → jump to last jump position (line, first non-blank)
   def handle_key({?', 0}, %ModeState{pending: {:mark, :jump_line}} = state) do
-    {:execute, :jump_to_last_pos_line, %{state | pending: nil}}
+    {:execute, :jump_to_last_pos_line, %{state | pending: nil, count: nil}}
   end
 
   # Complete jump-to-mark-exact: ` + {a-z}
   def handle_key({char, 0}, %ModeState{pending: {:mark, :jump_exact}} = state)
       when char in ?a..?z do
-    {:execute, {:jump_to_mark_exact, <<char::utf8>>}, %{state | pending: nil}}
+    {:execute, {:jump_to_mark_exact, <<char::utf8>>}, %{state | pending: nil, count: nil}}
   end
 
   # `` → jump to last jump position (exact position)
   def handle_key({?`, 0}, %ModeState{pending: {:mark, :jump_exact}} = state) do
-    {:execute, :jump_to_last_pos_exact, %{state | pending: nil}}
+    {:execute, :jump_to_last_pos_exact, %{state | pending: nil, count: nil}}
   end
 
   # Cancel pending mark on any other key
@@ -332,7 +336,7 @@ defmodule Minga.Mode.Normal do
   # Complete macro register selection: q + {a-z} → start recording
   def handle_key({char, 0}, %ModeState{pending: :macro_register} = state)
       when char in ?a..?z do
-    {:execute, {:start_macro_recording, <<char::utf8>>}, %{state | pending: nil}}
+    {:execute, {:start_macro_recording, <<char::utf8>>}, %{state | pending: nil, count: nil}}
   end
 
   # Cancel macro register selection on any other key
@@ -790,7 +794,7 @@ defmodule Minga.Mode.Normal do
   def handle_key({?q, 0}, state) do
     # If currently recording, this is handled at the editor level via
     # :stop_macro_recording. We emit it as a command.
-    {:execute, :toggle_macro_recording, %{state | pending: nil}}
+    {:execute, :toggle_macro_recording, %{state | pending: nil}, :discard_count}
   end
 
   # @ — start macro replay register selection

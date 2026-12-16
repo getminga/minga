@@ -314,6 +314,66 @@ defmodule MingaEditor.WindowFocusTest do
     assert WindowFocus.remember_active_cursor(state) == state
   end
 
+  test "prepared focus keeps completion live until commit while committed focus dismisses stale completion" do
+    alias Minga.Editing.Completion
+    alias MingaEditor.CompletionTrigger
+    alias MingaEditor.Shell.Traditional.ModalWorkflow
+    alias MingaEditor.State.LSP, as: LSPState
+
+    {state, first_buffer, second_buffer} = split_state()
+    debounce = :erlang.start_timer(60_000, self(), :completion_debounce)
+
+    trigger = %CompletionTrigger{
+      phase: {:debounced, debounce, [self()], first_buffer, {nil, 0, 0}, {0, 0}}
+    }
+
+    completion = Completion.new([%{label: "split_a", insert_text: "split_a"}], {0, 0})
+    payload = ModalWorkflow.new_completion_payload(nil, completion: completion, trigger: trigger)
+    req_ref = make_ref()
+
+    completing =
+      %{
+        state
+        | workspace: SessionState.transition_mode(state.workspace, :insert),
+          lsp:
+            LSPState.track_completion_result_request(
+              state.lsp,
+              {req_ref, :primary, :pending, self(), first_buffer, {nil, 0, 0}, make_ref(), 1,
+               {0, 0}}
+            )
+      }
+      |> ModalWorkflow.open({:completion, payload})
+
+    assert {:ok, prepared} = WindowFocus.prepare_buffer_focus_result(completing, 2, second_buffer)
+    prepared_state = WindowFocus.prepared_buffer_focus_state(prepared)
+
+    assert ModalWorkflow.completion(prepared_state) == completion
+    assert is_integer(Process.read_timer(debounce))
+    assert {:ok, _req} = LSPState.fetch_pending_request(prepared_state.lsp, req_ref)
+
+    committed = WindowFocus.commit_prepared_buffer_focus(prepared, prepared_state)
+    assert committed.shell_runtime.state.modal == :none
+    assert Process.read_timer(debounce) == false
+    assert LSPState.fetch_pending_request(committed.lsp, req_ref) == :error
+
+    debounce_two = :erlang.start_timer(60_000, self(), :completion_debounce)
+
+    trigger_two = %CompletionTrigger{
+      phase: {:debounced, debounce_two, [self()], first_buffer, {nil, 0, 0}, {0, 0}}
+    }
+
+    completing_two =
+      ModalWorkflow.open(
+        %{completing | lsp: state.lsp},
+        {:completion,
+         ModalWorkflow.new_completion_payload(nil, completion: completion, trigger: trigger_two)}
+      )
+
+    focused = WindowFocus.focus(completing_two, 2)
+    assert focused.shell_runtime.state.modal == :none
+    assert Process.read_timer(debounce_two) == false
+  end
+
   defp split_state(opts \\ []) do
     state = base_state(Keyword.merge([content: "first\nline\nend"], opts))
     first_buffer = state.workspace.buffers.active

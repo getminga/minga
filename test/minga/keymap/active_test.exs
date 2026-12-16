@@ -419,6 +419,20 @@ defmodule Minga.Keymap.ActiveTest do
       assert {:command, :global_next} =
                Active.resolve_mode_binding(s, :insert, :org, {?j, 0x02})
     end
+
+    test "filetype-scoped prefix is preserved when global has none, and merges with global prefix",
+         %{store: s} do
+      Active.bind(s, :insert, "j k", :org_jk, "Org jk", filetype: :org)
+
+      assert {:prefix, sub} = Active.resolve_mode_binding(s, :insert, :org, {?j, 0})
+      assert {:command, :org_jk} = Bindings.lookup(sub, {?k, 0})
+
+      Active.bind(s, :insert, "j l", :global_jl, "Global jl")
+
+      assert {:prefix, merged} = Active.resolve_mode_binding(s, :insert, :org, {?j, 0})
+      assert {:command, :org_jk} = Bindings.lookup(merged, {?k, 0})
+      assert {:command, :global_jl} = Bindings.lookup(merged, {?l, 0})
+    end
   end
 
   describe "reset/1 — filetype mode tries" do

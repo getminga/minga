@@ -13,6 +13,36 @@ defmodule MingaEditor.Input.Target do
   @type focus :: {term(), term(), term(), pid() | nil, atom(), term()}
   @type stamp :: :stream | :unbound | {:paste | :pointer | :pane, term()}
 
+  @typep modal_identity ::
+           :none
+           | :picker
+           | :prompt
+           | :command_prompt
+           | {:picker, non_neg_integer()}
+           | {:prompt, non_neg_integer()}
+           | {:conflict, pid() | nil, term(), term()}
+
+  @typep prompt_mode ::
+           :command
+           | :eval
+           | :search_prompt
+           | :delete_confirm
+           | :substitute_confirm
+           | :extension_confirm
+           | :tool_confirm
+
+  @typedoc """
+  Fine-grained owner identity captured around each step of a multi-key replay.
+
+  Unlike `focus/1`, this distinguishes successive conflict modals for different buffers or openings, distinguishes prompt/confirm modes, and treats `:command_completion` refreshes as one `:prompt` owner so multi-character Ex commands replay completely.
+  """
+  @type replay_owner :: %{
+          focus: focus(),
+          modal: modal_identity(),
+          quit_generation: non_neg_integer() | nil,
+          prompt_mode: prompt_mode() | nil
+        }
+
   @doc "Identifies the editor scope to which the ordered keyboard stream currently belongs."
   @spec focus(State.t()) :: focus()
   def focus(state) do
@@ -27,6 +57,138 @@ defmodule MingaEditor.Input.Target do
 
     {Runtime.identity(state.shell_runtime), tab && tab.id, pane(state, workspace.windows.active),
      workspace.buffers.active, workspace.keymap_scope, owner}
+  end
+
+  @doc "Captures fine-grained ownership around each step of a multi-key replay."
+  @spec replay_owner(State.t()) :: replay_owner()
+  def replay_owner(state) do
+    {shell_id, tab_id, pane_id, active_buf, keymap_scope, owner} = focus(state)
+
+    # Command completion rotates its generation while typing inside :command.
+    normalized_owner =
+      if owner.surface == :command_completion,
+        do: %{owner | surface: :prompt, generation: 0},
+        else: owner
+
+    %{
+      focus: {shell_id, tab_id, pane_id, active_buf, keymap_scope, normalized_owner},
+      modal: modal_identity(state),
+      quit_generation: quit_generation(state),
+      prompt_mode: prompt_mode(state)
+    }
+  end
+
+  @doc "Returns true when key replay kept the exact same fine-grained input owner."
+  @spec replay_owner_unchanged?(State.t(), State.t()) :: boolean()
+  def replay_owner_unchanged?(before_state, after_state),
+    do: replay_owner(before_state) == replay_owner(after_state)
+
+  @doc """
+  Returns true when native text-commit key replay may proceed to the next character.
+
+  Allows an active leader sequence to hand focus off to the picker or prompt it opened on the same window and buffer, while halting immediately on any other modal, conflict, quit prompt, or focus change.
+  """
+  @spec text_commit_owner_unchanged?(State.t(), State.t()) :: boolean()
+  def text_commit_owner_unchanged?(before_state, after_state) do
+    before_owner = replay_owner(before_state)
+    after_owner = replay_owner(after_state)
+
+    before_owner == after_owner or
+      (leader_open?(before_state) and not leader_open?(after_state) and
+         which_key_leader_handoff?(before_owner, after_owner))
+  end
+
+  @spec which_key_leader_handoff?(replay_owner(), replay_owner()) :: boolean()
+  defp which_key_leader_handoff?(
+         %{
+           modal: :none,
+           quit_generation: nil,
+           focus: {shell_id, tab_id, pane_id, buf, scope, %{surface: before_surface}}
+         },
+         %{
+           quit_generation: nil,
+           focus: {shell_id, tab_id, pane_id, buf, scope, _after_focus},
+           modal: after_modal,
+           prompt_mode: after_prompt
+         }
+       )
+       when before_surface != :act_menu do
+    case after_modal do
+      {:picker, _} -> true
+      :picker -> true
+      {:prompt, _} -> true
+      :prompt -> true
+      :command_prompt -> true
+      :none -> after_prompt in [:command, :eval, :search_prompt]
+      _ -> false
+    end
+  end
+
+  defp which_key_leader_handoff?(_before_owner, _after_owner), do: false
+
+  @spec modal_identity(State.t()) :: modal_identity()
+  defp modal_identity(state) do
+    case Runtime.state(state.shell_runtime) do
+      %MingaEditor.Shell.Traditional.State{modal: modal} -> payload_identity(modal)
+      _ -> :none
+    end
+  end
+
+  @spec payload_identity(MingaEditor.State.ModalOverlay.t()) :: modal_identity()
+  defp payload_identity(
+         {:conflict,
+          %MingaEditor.State.ModalOverlay.Conflict{
+            buffer: buffer,
+            owner: owner,
+            opened_at: opened_at
+          }}
+       ),
+       do: {:conflict, buffer, owner, opened_at}
+
+  defp payload_identity({:picker, %{picker_ui: %{activation_offer: %{generation: gen}}}}),
+    do: {:picker, gen}
+
+  defp payload_identity({:picker, _}), do: :picker
+  defp payload_identity({:prompt, %{prompt_ui: %{generation: gen}}}), do: {:prompt, gen}
+  defp payload_identity({:prompt, _}), do: :prompt
+  defp payload_identity({:command_completion, _}), do: :command_prompt
+  defp payload_identity(_), do: :none
+
+  @spec quit_generation(State.t()) :: non_neg_integer() | nil
+  defp quit_generation(%{
+         session: %{pending_quit: %MingaEditor.State.QuitPrompt{generation: gen}}
+       }),
+       do: gen
+
+  defp quit_generation(_), do: nil
+
+  @spec prompt_mode(State.t()) :: prompt_mode() | nil
+  defp prompt_mode(%{workspace: %{editing: %{mode: mode}}})
+       when mode in [
+              :command,
+              :eval,
+              :search_prompt,
+              :delete_confirm,
+              :substitute_confirm,
+              :extension_confirm,
+              :tool_confirm
+            ],
+       do: mode
+
+  defp prompt_mode(_), do: nil
+
+  @spec leader_open?(State.t()) :: boolean()
+  defp leader_open?(state) do
+    whichkey_open? =
+      case Runtime.state(state.shell_runtime) do
+        %MingaEditor.Shell.Traditional.State{whichkey: %{node: node}} when node != nil ->
+          true
+
+        _ ->
+          false
+      end
+
+    whichkey_open? or Minga.Editing.in_leader?(state)
   end
 
   @doc "Captures a paste destination without freezing the caret or editing mode ahead of earlier input."

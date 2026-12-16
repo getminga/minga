@@ -22,6 +22,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
           buf_index: pos_integer(),
           buf_count: non_neg_integer(),
           notice: String.t() | nil,
+          conflict_notice?: boolean(),
           notice_actions: [Minga.RenderModel.UI.EmptyList.Action.t()],
           selected_operation: Operation.t() | nil,
           agent_status_command: String.t() | nil,
@@ -75,6 +76,7 @@ defmodule MingaEditor.StatusBar.Data.Common do
     :merge_conflict_count
   ]
   defstruct [
+              conflict_notice?: false,
               notice_actions: [],
               plan_limit: nil,
               needs_you_count: 0,

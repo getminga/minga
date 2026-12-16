@@ -24,8 +24,13 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
       when modal != :none,
       do: state
 
-  def begin(state, node, prefix_keys, owner) do
-    cancel_timer(state.shell_runtime.state.whichkey.timer)
+  def begin(
+        %{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{timer: timer}}}} = state,
+        node,
+        prefix_keys,
+        owner
+      ) do
+    cancel_timer(timer)
 
     # Starting a leader replaces a partial Agent chord; dismissing the panel
     # or completing the new chord must not resume it.
@@ -38,6 +43,8 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
 
     schedule(state)
   end
+
+  def begin(state, _node, _prefix_keys, _owner), do: state
 
   @doc "Projects a changed Vim prefix into which-key without taking ownership of its next key."
   @spec sync_mode_prefix(EditorState.t(), Minga.Mode.state(), Minga.Mode.state()) ::
@@ -84,8 +91,13 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
       when modal != :none,
       do: state
 
-  def progress(state, node, prefix_keys, label) do
-    cancel_timer(state.shell_runtime.state.whichkey.timer)
+  def progress(
+        %{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{timer: timer}}}} = state,
+        node,
+        prefix_keys,
+        label
+      ) do
+    cancel_timer(timer)
 
     state =
       state
@@ -95,18 +107,31 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
     schedule(state)
   end
 
+  def progress(state, _node, _prefix_keys, _label), do: state
+
   @doc "Shows the pending which-key generation now, without waiting for the pause (the mode pill opens it by click)."
   @spec reveal_now(EditorState.t()) :: EditorState.t()
-  def reveal_now(state), do: reveal(state, state.shell_runtime.state.whichkey.generation)
+  def reveal_now(
+        %{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{generation: gen}}}} = state
+      ),
+      do: reveal(state, gen)
+
+  def reveal_now(state), do: state
 
   @doc """
   Opens which-key on the keys of a prompt or picker scope, at once. It opens over the prompt or picker, so unlike a leader sequence it does not yield to the modal that owns input.
   """
   @spec open_scope(EditorState.t(), Minga.Keymap.Bindings.node_t(), String.t()) :: EditorState.t()
-  def open_scope(state, node, name) do
-    cancel_timer(state.shell_runtime.state.whichkey.timer)
+  def open_scope(
+        %{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{timer: timer}}}} = state,
+        node,
+        name
+      ) do
+    cancel_timer(timer)
     update_shell_state(state, &ShellState.open_whichkey_scope(&1, node, name))
   end
+
+  def open_scope(state, _node, _name), do: state
 
   @doc """
   Dismisses a leader which-key under a modal that takes input. A prompt or picker's own keys, opened over that modal by the mode pill, stay while the same kind of modal stays open (`next_tag`): results loading or the selection moving is not a reason to close them, but a picker that hands over to a prompt is.
@@ -141,10 +166,12 @@ defmodule MingaEditor.Shell.Traditional.WhichKeyWorkflow do
 
   @doc "Dismisses which-key and cancels its current timer best-effort."
   @spec dismiss(EditorState.t()) :: EditorState.t()
-  def dismiss(state) do
-    cancel_timer(state.shell_runtime.state.whichkey.timer)
+  def dismiss(%{shell_runtime: %{state: %ShellState{whichkey: %WhichKey{timer: timer}}}} = state) do
+    cancel_timer(timer)
     update_shell_state(state, &ShellState.dismiss_whichkey/1)
   end
+
+  def dismiss(state), do: state
 
   @doc "Abandons which-key and pending sequences when Escape or the pointer takes over."
   @spec abandon_sequence(EditorState.t()) :: EditorState.t()

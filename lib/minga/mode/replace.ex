@@ -43,13 +43,13 @@ defmodule Minga.Mode.Replace do
   @spec handle_key(Mode.key(), ReplaceState.t()) :: Mode.result()
 
   # Escape → return to Normal mode
-  def handle_key({@escape, _mods}, state) do
-    {:transition, :normal, state}
+  def handle_key({@escape, _mods}, _state) do
+    {:transition, :normal, Mode.initial_state()}
   end
 
   # Ctrl+C → return to Normal mode, as in Vim
-  def handle_key({?c, @ctrl}, state) do
-    {:transition, :normal, state}
+  def handle_key({?c, @ctrl}, _state) do
+    {:transition, :normal, Mode.initial_state()}
   end
 
   # Backspace (ASCII DEL 127 or BS 8) → restore previous character
