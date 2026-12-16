@@ -378,6 +378,15 @@ defmodule Minga.Buffer do
           {:ok, non_neg_integer()} | {:error, :stale}
   defdelegate version_for_content(server, fingerprint, observed_version), to: BufferProcess
 
+  @doc "Finds the snapshot identity of the exact observed bytes, matching an observed snapshot or revision."
+  @spec snapshot_for_content(
+          t(),
+          binary(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()} | TextSnapshot.identity() | nil
+        ) ::
+          {:ok, TextSnapshot.identity()} | {:error, :stale}
+  defdelegate snapshot_for_content(server, fingerprint, observed), to: BufferProcess
+
   @doc false
   @spec file_observation(t()) :: {String.t() | nil, String.t(), position(), non_neg_integer()}
   defdelegate file_observation(server), to: BufferProcess
@@ -481,8 +490,8 @@ defmodule Minga.Buffer do
   @spec line_count(t()) :: pos_integer()
   defdelegate line_count(server), to: BufferProcess
 
-  @doc "Last editable row and the content version observed with it."
-  @spec text_row_extent(t()) :: {non_neg_integer(), non_neg_integer()}
+  @doc "Last editable row and the content revision observed with it."
+  @spec text_row_extent(t()) :: {non_neg_integer(), {non_neg_integer(), ChangeLog.sequence()}}
   defdelegate text_row_extent(server), to: BufferProcess
 
   @doc "Inclusive range of counted rows from the cursor, excluding an incidental EOF caret."
@@ -511,11 +520,15 @@ defmodule Minga.Buffer do
   @spec cursor(t()) :: position()
   defdelegate cursor(server), to: BufferProcess
 
-  @doc "Captures text and sorted byte offsets for the caret and optional revision-bound anchor."
-  @spec cursor_offsets(t(), {TextSnapshot.identity(), position()} | nil) ::
-          {TextSnapshot.identity(), position(), {binary(), binary()}, [non_neg_integer()]}
+  @doc "Captures text with its caret byte offset or the half-open bounds of a revision-bound selection."
+  @spec cursor_offsets(
+          t(),
+          {TextSnapshot.identity(), Minga.Buffer.Selection.kind(), position()} | nil
+        ) ::
+          {TextSnapshot.identity(), position(), {binary(), binary()},
+           nonempty_list(non_neg_integer())}
           | :stale
-  defdelegate cursor_offsets(server, anchor \\ nil), to: BufferProcess
+  defdelegate cursor_offsets(server, selection \\ nil), to: BufferProcess
 
   @doc "Sets a buffer-local named mark at the current cursor."
   @spec set_local_mark(t(), String.t()) :: :ok
@@ -620,11 +633,27 @@ defmodule Minga.Buffer do
   @spec select_all(t()) :: TextSnapshot.identity()
   defdelegate select_all(server), to: BufferProcess
 
+  @doc "Validates an exact byte position if the exact file snapshot is still current."
+  @spec resolve_position_if_snapshot(t(), TextSnapshot.identity(), position()) ::
+          {:ok, position()} | {:error, :stale | :position_out_of_range}
+  defdelegate resolve_position_if_snapshot(server, identity, position), to: BufferProcess
+
   @doc "Moves to an exact one-based line and zero-based UTF-16 column only at the expected buffer revision."
   @spec move_to_utf16_if_version(t(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
           {:ok, position()}
           | {:error, :stale | :line_out_of_range | :column_out_of_range | :column_not_boundary}
   defdelegate move_to_utf16_if_version(server, version, line, column), to: BufferProcess
+
+  @doc "Moves to an exact UTF-16 caret position if the exact file snapshot is current."
+  @spec move_to_utf16_if_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          pos_integer(),
+          non_neg_integer()
+        ) ::
+          {:ok, position()}
+          | {:error, :stale | :line_out_of_range | :column_out_of_range | :column_not_boundary}
+  defdelegate move_to_utf16_if_snapshot(server, identity, line, column), to: BufferProcess
 
   @doc "Resolves an exact UTF-16 caret position without moving the cursor."
   @spec resolve_utf16_position_if_version(
@@ -636,6 +665,18 @@ defmodule Minga.Buffer do
           {:ok, position()}
           | {:error, :stale | :line_out_of_range | :column_out_of_range | :column_not_boundary}
   defdelegate resolve_utf16_position_if_version(server, version, line, column),
+    to: BufferProcess
+
+  @doc "Resolves an exact UTF-16 caret position if the exact file snapshot is current."
+  @spec resolve_utf16_position_if_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          pos_integer(),
+          non_neg_integer()
+        ) ::
+          {:ok, position()}
+          | {:error, :stale | :line_out_of_range | :column_out_of_range | :column_not_boundary}
+  defdelegate resolve_utf16_position_if_snapshot(server, identity, line, column),
     to: BufferProcess
 
   @doc "Apply a cursor motion inside the buffer process, preserving an explicit miss."
@@ -788,6 +829,25 @@ defmodule Minga.Buffer do
               ),
               to: BufferProcess
 
+  @doc "Replace complete lines only while the exact file snapshot identity is still current, returning the new identity."
+  @spec replace_lines_if_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          non_neg_integer(),
+          non_neg_integer(),
+          String.t(),
+          Minga.Buffer.EditSource.t()
+        ) :: {:ok, TextSnapshot.identity()} | {:error, :stale | :read_only}
+  defdelegate replace_lines_if_snapshot(
+                server,
+                identity,
+                start_line,
+                end_line,
+                new_text,
+                source \\ Minga.Buffer.EditSource.user()
+              ),
+              to: BufferProcess
+
   @doc "Cuts the selection and returns the register text only when the buffer accepts the edit."
   @spec cut_selection(
           t(),
@@ -869,6 +929,17 @@ defmodule Minga.Buffer do
   @spec delete_range(t(), position(), position()) :: :ok
   defdelegate delete_range(server, from_pos, to_pos), to: BufferProcess
 
+  @doc "Applies `:delete`, `:change`, or `:yank` over an inclusive characterwise range only while the exact snapshot identity is current."
+  @spec apply_operator_range_if_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          :delete | :change | :yank,
+          position(),
+          position()
+        ) :: {:ok, String.t(), TextSnapshot.identity()} | {:error, :stale | :read_only}
+  defdelegate apply_operator_range_if_snapshot(server, identity, action, from_pos, to_pos),
+    to: BufferProcess
+
   @doc "Commits a resolved text-object operator against the document version used to select it."
   @spec apply_text_object_at_version(
           t(),
@@ -886,6 +957,15 @@ defmodule Minga.Buffer do
           BufferProcess.resolved_object()
         ) :: BufferProcess.text_object_receipt()
   defdelegate apply_text_object_at_marker(server, marker, action, object), to: BufferProcess
+
+  @doc "Commits a resolved text-object operator only while the exact file snapshot identity is still current."
+  @spec apply_text_object_at_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          BufferProcess.text_object_edit(),
+          BufferProcess.resolved_object()
+        ) :: BufferProcess.text_object_receipt()
+  defdelegate apply_text_object_at_snapshot(server, identity, action, object), to: BufferProcess
 
   @doc "Resolves and applies a character-search operator atomically, returning the affected text."
   @spec apply_char_operator(
@@ -1079,6 +1159,25 @@ defmodule Minga.Buffer do
               ),
               to: BufferProcess
 
+  @doc "Atomically replaces a half-open byte range as its own undo entry at the exact file snapshot identity."
+  @spec replace_byte_range_if_snapshot(
+          t(),
+          TextSnapshot.identity(),
+          position(),
+          non_neg_integer(),
+          String.t(),
+          Minga.Buffer.EditSource.t()
+        ) :: {:ok, TextSnapshot.identity()} | {:error, :invalid_range | :read_only | :stale}
+  defdelegate replace_byte_range_if_snapshot(
+                server,
+                identity,
+                position,
+                byte_length,
+                replacement,
+                source \\ Minga.Buffer.EditSource.user()
+              ),
+              to: BufferProcess
+
   @doc "Replace generated/internal content, bypassing user read-only restrictions."
   @spec replace_generated_content(t(), String.t()) :: :ok
   defdelegate replace_generated_content(server, new_content), to: BufferProcess
@@ -1232,15 +1331,22 @@ defmodule Minga.Buffer do
   @doc "Reads the cursor and pending change rank from one buffer observation."
   @spec cursor_with_review_position(t()) ::
           {Document.position(),
-           {Minga.Buffer.ReviewPosition.rank(), non_neg_integer(), pos_integer(),
-            non_neg_integer()}
+           {Minga.Buffer.ReviewPosition.rank(), non_neg_integer(), ChangeLog.sequence(),
+            pos_integer(), non_neg_integer()}
            | nil}
   defdelegate cursor_with_review_position(server), to: BufferProcess
 
   @doc "Moves as `]h` would from the exact observation presented in the modeline."
-  @spec move_to_presented_review_change(t(), non_neg_integer(), pos_integer(), non_neg_integer()) ::
+  @spec move_to_presented_review_change(
+          t(),
+          non_neg_integer(),
+          ChangeLog.sequence(),
+          pos_integer(),
+          non_neg_integer()
+        ) ::
           {:ok, Document.position()} | :at_boundary | :stale
-  defdelegate move_to_presented_review_change(server, version, revision, point), to: BufferProcess
+  defdelegate move_to_presented_review_change(server, version, sequence, revision, point),
+    to: BufferProcess
 
   @doc "Resolves a review text object and applies a selection or operator without a second buffer read."
   @spec review_text_object(t(), :inner | :around, BufferProcess.review_object_action()) ::
@@ -1272,9 +1378,13 @@ defmodule Minga.Buffer do
   defdelegate review_source_hunks(server, target), to: BufferProcess
 
   @doc "Checks that an offered review preview still matches the buffer and history."
-  @spec review_offer_current(t(), non_neg_integer(), BufferProcess.review_target()) ::
+  @spec review_offer_current(
+          t(),
+          non_neg_integer() | {non_neg_integer(), ChangeLog.sequence()},
+          BufferProcess.review_target()
+        ) ::
           :ok | :stale
-  defdelegate review_offer_current(server, version, target), to: BufferProcess
+  defdelegate review_offer_current(server, revision, target), to: BufferProcess
 
   @doc "Resolves the same pending task unit and moves the file cursor to it."
   @spec move_to_review_unit(t(), Minga.Buffer.UndoHistory.review_location()) ::
@@ -1361,6 +1471,11 @@ defmodule Minga.Buffer do
   @spec save_if_version(t(), non_neg_integer(), keyword()) :: :ok | {:error, term()}
   defdelegate save_if_version(server, expected_version, opts \\ []), to: BufferProcess
 
+  @doc "Saves only if the exact file snapshot identity is still current."
+  @spec save_if_snapshot(t(), TextSnapshot.identity()) :: :ok | {:error, term()}
+  @spec save_if_snapshot(t(), TextSnapshot.identity(), keyword()) :: :ok | {:error, term()}
+  defdelegate save_if_snapshot(server, identity, opts \\ []), to: BufferProcess
+
   @spec prepare_save_as(t(), String.t(), boolean()) ::
           {:ok, save_intent()} | {:error, term()}
   defdelegate prepare_save_as(server, target, overwrite), to: BufferProcess
@@ -1368,6 +1483,11 @@ defmodule Minga.Buffer do
   @spec save_as_if_version(t(), non_neg_integer(), save_intent(), keyword()) ::
           :ok | {:error, term()}
   defdelegate save_as_if_version(server, expected_version, target, opts \\ []), to: BufferProcess
+
+  @doc "Saves to a specific file path only if the exact file snapshot identity is current."
+  @spec save_as_if_snapshot(t(), TextSnapshot.identity(), save_intent(), keyword()) ::
+          :ok | {:error, term()}
+  defdelegate save_as_if_snapshot(server, identity, target, opts \\ []), to: BufferProcess
 
   @doc """
   Saves all dirty buffers registered for local files to disk.
@@ -1559,10 +1679,15 @@ defmodule Minga.Buffer do
   defdelegate renderer_consume(server, prior_affected_ranges \\ [], review_base \\ :none),
     to: BufferProcess
 
-  @doc "Returns a bounded line range only when the expected version is still current."
-  @spec render_lines(t(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+  @doc "Returns a bounded line range only when `{expected_version, expected_sequence}` is still current."
+  @spec render_lines(
+          t(),
+          {non_neg_integer(), ChangeLog.sequence()},
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
           {:ok, Minga.Buffer.RenderSnapshot.t()} | :stale
-  defdelegate render_lines(server, expected_version, first_line, count), to: BufferProcess
+  defdelegate render_lines(server, expected_revision, first_line, count), to: BufferProcess
 
   @doc "Returns pending review regions qualified by the last renderer observation, with no text payload."
   @spec render_review_regions(

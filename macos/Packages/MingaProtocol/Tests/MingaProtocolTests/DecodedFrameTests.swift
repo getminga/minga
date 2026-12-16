@@ -16,20 +16,6 @@ struct DecodedFrameTests {
         #expect(published.isEmpty)
     }
 
-    @Test("nested string lengths cannot consume the following command")
-    func nestedLengthIsSectionBounded() {
-        var packet = Data([OP_GUI_STATUS_BAR, 1, 0x03, 0, 10])
-        packet.append(Data(repeating: 0, count: 8))
-        packet.append(contentsOf: [0, 4]) // hint length exceeds this section
-        packet.append(contentsOf: [OP_SET_WINDOW_BG, 1, 2, 3])
-        var published: [RenderCommand] = []
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommands(from: packet) { published.append($0) }
-        }
-        #expect(published.isEmpty)
-    }
-
     @Test("unknown size-framed commands fail closed")
     func unknownSizedCommand() {
         let packet = Data([0xFE, 0, 2, 0xAA, 0xBB])
@@ -38,10 +24,26 @@ struct DecodedFrameTests {
         }
     }
 
+    @Test("shell effects are validated but left out of the frame the app stages")
+    func shellEffectsComeOnlyFromTheCore() throws {
+        let packet = Data([
+            OP_SET_TITLE, 0, 1, 0x61,
+            OP_SET_WINDOW_BG, 1, 2, 3,
+            OP_SET_CURSOR_SHAPE, CURSOR_BLOCK,
+        ])
+        let frame = try decodeFrame(from: packet)
+
+        #expect(frame.commands.map(\.opcode) == [OP_SET_CURSOR_SHAPE])
+        #expect(frame.resourceWeight.commands == 3)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeFrame(from: Data([OP_SET_TITLE, 0, 9, 0x61]))
+        }
+    }
+
     @Test("metrics expose zero tail copies and one frame allocation")
     func metrics() throws {
         let packet = Data([OP_SET_WINDOW_BG, 1, 2, 3, OP_COMMIT_FRAME, 0, 0, 0, 1, 0, 0, 0, 2])
-        let frame = try decodeFrame(from: packet, collectOwnedMetrics: true)
+        let frame = try decodeFrame(from: packet, collectOwnedMetrics: true, includeCoreShellEffects: true)
 
         #expect(frame.commands.count == 2)
         #expect(frame.metrics.packetBytes == packet.count)
@@ -55,7 +57,7 @@ struct DecodedFrameTests {
     @Test("resource usage freezes into the decoded frame")
     func frozenResourceUsage() throws {
         let packet = Data([OP_SET_TITLE, 0, 3, 0x61, 0x62, 0x63])
-        let frame = try decodeFrame(from: packet)
+        let frame = try decodeFrame(from: packet, includeCoreShellEffects: true)
 
         #expect(frame.resourceWeight.commands == 1)
         #expect(frame.resourceWeight.ownedUTF8Bytes == 3)
@@ -89,47 +91,6 @@ struct DecodedFrameTests {
         } catch {
             Issue.record("unexpected error: \(error)")
         }
-    }
-
-    @Test("generated picker strings and both item arrays reserve before materialization")
-    func generatedPickerReservations() throws {
-        let items = Data([
-            0, 1,
-            0, 0, 0, 0,
-            0, 1, 0x61,
-            0, 1, 0x62,
-            0, 1, 0x63,
-            1, 0, 2,
-            0, 0, 0, 1,
-            0, 0, 0,
-            0, 0,
-            0, 0
-        ])
-        var packet = Data([OP_GUI_PICKER, 1, 0x03, 0, 0, 0, UInt8(items.count)])
-        packet.append(items)
-        let defaults = FrameResourcePolicy.default
-        let constrained = FrameResourcePolicy(
-            wire: defaults.wire,
-            decode: .init(weight: .init(
-                commands: 1, ownedUTF8Bytes: 3, arrayEntries: 2,
-                rows: 0, spans: 0, overlays: 0, spliceEntries: 0, locatorEntries: 0
-            )),
-            staging: defaults.staging,
-            resident: defaults.resident
-        )
-
-        do {
-            _ = try decodeFrame(from: packet, policy: constrained)
-            Issue.record("expected mapped picker array reservation to exceed the limit")
-        } catch let error as ProtocolDecodeError {
-            #expect(error.isResourceFailure)
-        } catch {
-            Issue.record("unexpected error: \(error)")
-        }
-
-        let frame = try decodeFrame(from: packet)
-        #expect(frame.resourceWeight.ownedUTF8Bytes == 3)
-        #expect(frame.resourceWeight.arrayEntries == 4)
     }
 
     @Test("reservation probe runs before array materialization")
@@ -225,7 +186,7 @@ struct DecodedFrameTests {
 
         for packetSize in sizes {
             let packet = makeRenderingPacket(size: packetSize)
-            let frame = try decodeFrame(from: packet, collectOwnedMetrics: true)
+            let frame = try decodeFrame(from: packet, collectOwnedMetrics: true, includeCoreShellEffects: true)
 
             #expect(frame.metrics.packetBytes == packetSize)
             #expect(frame.metrics.bytesCopied == packetSize - frame.commands.count * 3)

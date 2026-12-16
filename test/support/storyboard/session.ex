@@ -614,9 +614,18 @@ defmodule Minga.Test.Storyboard.Session do
 
     client =
       ExUnit.Callbacks.start_supervised!(
-        {Task, fn -> reply_to_lsp(replies, uri, buffer, observer) end},
+        {Task,
+         fn ->
+           :ok = Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           send(observer, {:storyboard_lsp_ready, self()})
+           reply_to_lsp(replies, uri, buffer, observer)
+         end},
         id: child
       )
+
+    receive do
+      {:storyboard_lsp_ready, ^client} -> :ok
+    end
 
     Minga.LSP.SyncServer.put_clients(buffer, [client])
     ExUnit.Callbacks.on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buffer) end)
@@ -643,17 +652,7 @@ defmodule Minga.Test.Storyboard.Session do
 
       {:"$gen_call", from,
        {:request_document, ^uri, ^buffer, snapshot, method, params, caller, ref}} ->
-        context = %Minga.LSP.DocumentContext{
-          client: self(),
-          buffer: buffer,
-          uri: uri,
-          buffer_file_path: snapshot.file_path,
-          buffer_revision: snapshot.version,
-          buffer_sequence: snapshot.sequence,
-          lsp_version: 1,
-          encoding: :utf16
-        }
-
+        context = storyboard_lsp_context(uri, buffer, snapshot)
         GenServer.reply(from, {:ok, ref, context})
         reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
 
@@ -665,6 +664,12 @@ defmodule Minga.Test.Storyboard.Session do
 
         GenServer.reply(from, result)
 
+      {:"$gen_cast",
+       {:request_document_async, ^uri, ^buffer, snapshot, method, params, caller, ref}} ->
+        context = storyboard_lsp_context(uri, buffer, snapshot)
+        send(caller, {:lsp_document_admitted, ref, context})
+        reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
+
       {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
         reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
 
@@ -673,6 +678,25 @@ defmodule Minga.Test.Storyboard.Session do
     end
 
     reply_to_lsp(replies, uri, buffer, observer)
+  end
+
+  @spec storyboard_lsp_context(String.t(), pid(), Buffer.TextSnapshot.t()) ::
+          Minga.LSP.DocumentContext.t()
+  defp storyboard_lsp_context(uri, buffer, snapshot) do
+    documents = %{uri => Minga.LSP.Client.OpenDocument.open(uri, buffer, snapshot)}
+    :ok = Minga.LSP.Client.Metadata.publish_open_documents(documents)
+
+    %Minga.LSP.DocumentContext{
+      client: self(),
+      buffer: buffer,
+      uri: uri,
+      buffer_file_path: snapshot.file_path,
+      buffer_revision: snapshot.version,
+      buffer_sequence: snapshot.sequence,
+      lsp_version: 1,
+      encoding: :utf16,
+      workspace_baselines: documents
+    }
   end
 
   @spec reply_to_lsp_request(

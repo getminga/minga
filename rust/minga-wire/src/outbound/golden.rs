@@ -42,6 +42,10 @@ fn u8_of(v: &Json, key: &str) -> u8 {
     u8::try_from(uint(v, key)).unwrap_or_else(|_| panic!("{key} does not fit u8"))
 }
 
+fn optional_u8(v: &Json, key: &str) -> Option<u8> {
+    v.get(key).map(|_| u8_of(v, key))
+}
+
 fn u16_of(v: &Json, key: &str) -> u16 {
     u16::try_from(uint(v, key)).unwrap_or_else(|_| panic!("{key} does not fit u16"))
 }
@@ -205,18 +209,30 @@ fn build(fixture: &Json) -> Option<Outbound> {
         "resize" => Outbound::Resize(Resize {
             width: u16_of(v, "Width"),
             height: u16_of(v, "Height"),
+            text_inset: optional_u8(v, "TextInset"),
         }),
         "ready" => Outbound::Ready(Ready {
             width: u16_of(v, "Width"),
             height: u16_of(v, "Height"),
-            body: match (v.get("Capabilities"), v.get("ProtocolVersion")) {
-                (None, None) => ReadyBody::Short,
-                (Some(_), None) => ReadyBody::Unversioned(capabilities(v)),
-                (Some(_), Some(_)) => ReadyBody::Versioned {
+            body: match (
+                v.get("Capabilities"),
+                v.get("ProtocolVersion"),
+                v.get("ConnEpoch"),
+            ) {
+                (None, None, None) => ReadyBody::Short,
+                (Some(_), None, None) => ReadyBody::Unversioned(capabilities(v)),
+                (Some(_), Some(_), None) => ReadyBody::Versioned {
                     capabilities: capabilities(v),
                     protocol_version: u16_of(v, "ProtocolVersion"),
+                    text_inset: optional_u8(v, "TextInset"),
                 },
-                (None, Some(_)) => panic!("a protocol version without capabilities"),
+                (Some(_), Some(_), Some(_)) => ReadyBody::VersionedWithEpoch {
+                    capabilities: capabilities(v),
+                    protocol_version: u16_of(v, "ProtocolVersion"),
+                    text_inset: v.get("TextInset").map_or(0, |_| u8_of(v, "TextInset")),
+                    conn_epoch: u32_of(v, "ConnEpoch"),
+                },
+                _ => panic!("invalid ready fixture fields: {v:?}"),
             },
         }),
         "mouse_event" => Outbound::MouseEvent(MouseEvent {
@@ -256,6 +272,7 @@ fn build(fixture: &Json) -> Option<Outbound> {
             buffer_sequence: u64_of(v, "BufferSequence"),
             authoritative_scroll_seq: u32_of(v, "AuthoritativeScrollSeq"),
             fold_generation: u32_of(v, "FoldGeneration"),
+            content_epoch: u32_of(v, "ContentEpoch"),
         }),
         "frame_applied" => Outbound::FrameApplied(FrameApplied {
             generation: u32_of(v, "Generation"),

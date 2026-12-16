@@ -237,153 +237,6 @@ struct GUICompletionDecoderTests {
     }
 }
 
-// MARK: - gui_which_key (0x72) & gui_which_key_panel (0xB8)
-
-@Suite("GUI Which Key Decoder")
-struct GUIWhichKeyDecoderTests {
-    @Test("Decode gui_which_key visible with bindings (legacy 0x72 without icon)")
-    func decodeVisible() throws {
-        var data = Data()
-        data.append(OP_GUI_WHICH_KEY)
-        data.append(1) // visible
-        appendString16(&data, "SPC a") // path
-        data.append(2) // crumb count
-        appendString8(&data, "SPC"); appendString16(&data, ""); appendString16(&data, "SPC")
-        appendString8(&data, "a"); appendString16(&data, "Agent"); appendString16(&data, "SPC a")
-        appendString16(&data, "· 1 needs you") // count
-        data.append(1) // count tone: needs you
-        data.append(1) // hint count
-        appendString8(&data, "⌫"); appendString16(&data, "back")
-        appendU16(&data, 2) // entry count
-
-        // Entry 1: command
-        data.append(0)
-        appendString8(&data, "s")
-        data.append(contentsOf: [0, 0, 0, 0x73, 0]) // codepoint "s", modifiers
-        appendString16(&data, "Stop")
-        appendString16(&data, "Tasks")
-        appendString16(&data, "")
-        data.append(0) // count tone: muted
-        appendString8(&data, "⌘.")
-
-        // Entry 2: group
-        data.append(1)
-        appendString8(&data, "q")
-        data.append(contentsOf: [0, 0, 0, 0x71, 0])
-        appendString16(&data, "Queue ›")
-        appendString16(&data, "Conversation")
-        appendString16(&data, "· 2 errors")
-        data.append(2) // count tone: error
-        appendString8(&data, "")
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiWhichKey(let model) = cmd else {
-            Issue.record("Expected .guiWhichKey"); return
-        }
-
-        #expect(model.visible == true)
-        #expect(model.path == "SPC a")
-        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")])
-        #expect(model.count == "· 1 needs you")
-        #expect(model.countTone == .needsYou)
-        #expect(model.hints == [.init(key: "⌫", label: "back")])
-        #expect(model.entries == [
-            .init(kind: 0, key: "s", codepoint: 0x73, label: "Stop", section: "Tasks", platformKey: "⌘."),
-            .init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation", count: "· 2 errors",
-                  countTone: .error),
-        ])
-    }
-
-    @Test("Decode gui_which_key hidden")
-    func decodeHidden() throws {
-        let data = Data([OP_GUI_WHICH_KEY, 0])
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 2)
-
-        guard case .guiWhichKey(let model) = cmd else {
-            Issue.record("Expected .guiWhichKey"); return
-        }
-        #expect(model.visible == false)
-        #expect(model.entries.isEmpty)
-    }
-
-    @Test("Decode gui_which_key_panel visible with semantic icons (0xB8)")
-    func decodePanelVisible() throws {
-        var body = Data([1]) // visible
-        appendString16(&body, "SPC a") // path
-        body.append(2) // crumb count
-        appendString8(&body, "SPC"); appendString16(&body, ""); appendString16(&body, "SPC")
-        appendString8(&body, "a"); appendString16(&body, "Agent"); appendString16(&body, "SPC a")
-        appendString16(&body, "· 1 needs you") // count
-        body.append(1) // count tone: needs you
-        body.append(1) // hint count
-        appendString8(&body, "⌫"); appendString16(&body, "back")
-        appendU16(&body, 2) // entry count
-
-        // Entry 1: command
-        body.append(0)
-        appendString8(&body, "s")
-        body.append(contentsOf: [0, 0, 0, 0x73, 0]) // codepoint "s", modifiers
-        appendString16(&body, "Stop")
-        appendString16(&body, "Tasks")
-        appendString16(&body, "")
-        body.append(0) // count tone: muted
-        appendString8(&body, "⌘.")
-        appendString8(&body, "stop")
-
-        // Entry 2: group
-        body.append(1)
-        appendString8(&body, "q")
-        body.append(contentsOf: [0, 0, 0, 0x71, 0])
-        appendString16(&body, "Queue ›")
-        appendString16(&body, "Conversation")
-        appendString16(&body, "· 2 errors")
-        body.append(2) // count tone: error
-        appendString8(&body, "")
-        appendString8(&body, "queue")
-
-        var data = Data([OP_GUI_WHICH_KEY_PANEL])
-        appendU32(&data, UInt32(body.count))
-        data.append(body)
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiWhichKey(let model) = cmd else {
-            Issue.record("Expected .guiWhichKey"); return
-        }
-
-        #expect(model.visible == true)
-        #expect(model.path == "SPC a")
-        #expect(model.breadcrumb == [.init(key: "SPC", path: "SPC"), .init(key: "a", label: "Agent", path: "SPC a")])
-        #expect(model.count == "· 1 needs you")
-        #expect(model.countTone == .needsYou)
-        #expect(model.hints == [.init(key: "⌫", label: "back")])
-        #expect(model.entries == [
-            .init(kind: 0, key: "s", codepoint: 0x73, label: "Stop", section: "Tasks", platformKey: "⌘.", icon: "stop"),
-            .init(kind: 1, key: "q", codepoint: 0x71, label: "Queue ›", section: "Conversation", count: "· 2 errors",
-                  countTone: .error, icon: "queue"),
-        ])
-    }
-
-    @Test("Decode gui_which_key_panel hidden (0xB8)")
-    func decodePanelHidden() throws {
-        let data = Data([OP_GUI_WHICH_KEY_PANEL, 0, 0, 0, 1, 0])
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 6)
-
-        guard case .guiWhichKey(let model) = cmd else {
-            Issue.record("Expected .guiWhichKey"); return
-        }
-        #expect(model.visible == false)
-        #expect(model.entries.isEmpty)
-    }
-}
-
 // MARK: - gui_menu_bar (0xAD)
 
 @Suite("GUI Menu Bar Decoder")
@@ -407,768 +260,6 @@ struct GUIMenuBarDecoderTests {
             .init(path: "f", label: "Files ›", section: "Groups", kind: 1),
             .init(path: "f s", label: "Save file", kind: 0, command: "save", platformKey: "⌘S"),
         ])
-    }
-}
-
-// MARK: - gui_status_bar (0x76)
-
-@Suite("GUI Status Bar Decoder")
-struct GUIStatusBarDecoderTests {
-
-    /// Builds a section: id(1) + len(2) + payload
-    private func buildSection(_ id: UInt8, _ payload: Data) -> Data {
-        var section = Data()
-        section.append(id)
-        appendU16(&section, UInt16(payload.count))
-        section.append(payload)
-        return section
-    }
-
-    /// Appends one format 4 modeline segment.
-    private func appendStatusBarSegment(_ data: inout Data, kind: String, text: String, fg: UInt32, bg: UInt32, attrs: UInt8, command: String, drop: UInt8 = 0, compact: String? = nil, state: UInt8 = 0, key: String = "", label: String = "", icon: String = "", detail: String = "") {
-        appendString8(&data, kind)
-        appendU24(&data, fg)
-        appendU24(&data, bg)
-        data.append(attrs)
-        appendString16(&data, text)
-        appendString16(&data, command)
-        data.append(drop)
-        data.append(compact == nil ? 0 : 0x01)
-        data.append(state)
-        appendString16(&data, compact ?? "")
-        appendString8(&data, key)
-        appendString16(&data, label)
-        appendString8(&data, icon)
-        appendString16(&data, detail)
-    }
-
-    @Test("Decode gui_status_bar buffer variant (sectioned format)")
-    func decodeBufferVariant() throws {
-        var identity = Data()
-        identity.append(0) // contentKind = buffer
-        identity.append(1) // mode = insert
-        identity.append(0x0B) // flags: has_lsp + has_git + is_dirty + safe_mode
-
-        var cursor = Data()
-        appendU32(&cursor, 42) // cursorLine
-        appendU32(&cursor, 9) // cursorCol
-        appendU32(&cursor, 500) // lineCount
-
-        var diagnostics = Data()
-        appendU16(&diagnostics, 3) // errorCount
-        appendU16(&diagnostics, 7) // warningCount
-        appendU16(&diagnostics, 1) // infoCount
-        appendU16(&diagnostics, 2) // hintCount
-
-        var language = Data()
-        language.append(1) // lspStatus = ready
-        language.append(1) // parserStatus
-
-        var git = Data()
-        appendString8(&git, "main") // gitBranch
-        appendU16(&git, 5) // gitAdded
-        appendU16(&git, 3) // gitModified
-        appendU16(&git, 1) // gitDeleted
-
-        var file = Data()
-        appendString8(&file, "") // icon
-        file.append(0); file.append(0); file.append(0) // icon color
-        appendString16(&file, "editor.ex") // filename
-        appendString8(&file, "elixir") // filetype
-
-        var indent = Data()
-        indent.append(1) // tabs
-        indent.append(4) // size
-
-        var selection = Data()
-        selection.append(2) // line selection
-        appendU32(&selection, 3) // size
-
-        var msg = Data()
-        appendString16(&msg, "-- INSERT --")
-
-        var recording = Data()
-        recording.append(0) // macroRecording
-
-        var agent = Data()
-        agent.append(0) // agentStatus
-        appendU16(&agent, 2) // backgroundSubagentCount
-        appendString16(&agent, "session-2: tests") // backgroundSubagentLabel
-        appendString8(&agent, "read_file") // activeToolName
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_CURSOR, cursor),
-            buildSection(SECTION_DIAGNOSTICS, diagnostics),
-            buildSection(SECTION_LANGUAGE, language),
-            buildSection(SECTION_GIT, git),
-            buildSection(SECTION_FILE, file),
-            buildSection(0x0A, indent),
-            buildSection(0x0C, selection),
-            buildSection(SECTION_MESSAGE, msg),
-            buildSection(SECTION_RECORDING, recording),
-            buildSection(SECTION_AGENT, agent),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count)) // section_count
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.contentKind == .buffer)
-        #expect(update.mode == .insert)
-        #expect(update.cursorLine == 42)
-        #expect(update.cursorCol == 9)
-        #expect(update.lineCount == 500)
-        #expect(update.flags.rawValue == 0x0B)
-        #expect(update.safeMode == true)
-        #expect(update.lspStatus == 1)
-        #expect(update.gitBranch == "main")
-        #expect(update.message == "-- INSERT --")
-        #expect(update.filetype == "elixir")
-        #expect(update.errorCount == 3)
-        #expect(update.warningCount == 7)
-        #expect(update.infoCount == 1)
-        #expect(update.hintCount == 2)
-        #expect(update.macroRecording == 0)
-        #expect(update.parserStatus == 1)
-        #expect(update.agentStatus == .idle)
-        #expect(update.activeToolName == "read_file")
-        #expect(update.gitAdded == 5)
-        #expect(update.gitModified == 3)
-        #expect(update.gitDeleted == 1)
-        #expect(update.filename == "editor.ex")
-        #expect(update.indent.kind == 1)
-        #expect(update.indent.size == 4)
-        #expect(update.selection.mode == 2)
-        #expect(update.selection.size == 3)
-        #expect(update.backgroundSubagentCount == 2)
-        #expect(update.backgroundSubagentLabel == "session-2: tests")
-
-    }
-
-    @Test("Decode gui_status_bar empty agent section throws malformed")
-    func decodeEmptyAgentSectionThrows() throws {
-        var identity = Data()
-        identity.append(1) // contentKind = agent
-        identity.append(0) // mode = normal
-        identity.append(0x03) // flags
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_AGENT, Data()),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for section in sections { data.append(section) }
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Decode gui_status_bar agent section before identity")
-    func decodeAgentSectionBeforeIdentity() throws {
-        var identity = Data()
-        identity.append(1) // contentKind = agent
-        identity.append(0) // mode = normal
-        identity.append(0x03) // flags
-
-        var agent = Data()
-        appendString8(&agent, "claude-3-5-sonnet")
-        appendU32(&agent, 12) // messageCount
-        agent.append(1) // sessionStatus
-        agent.append(1) // agentStatus
-        appendU16(&agent, 3) // backgroundSubagentCount
-        appendString16(&agent, "session-3: agent tests") // backgroundSubagentLabel
-        appendString8(&agent, "shell") // activeToolName
-
-        let sections = [
-            buildSection(SECTION_AGENT, agent),
-            buildSection(SECTION_IDENTITY, identity),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for section in sections { data.append(section) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar")
-            return
-        }
-
-        #expect(update.contentKind == .agent)
-        #expect(update.modelName == "claude-3-5-sonnet")
-        #expect(update.messageCount == 12)
-        #expect(update.sessionStatus == .thinking)
-        #expect(update.agentStatus == .thinking)
-        #expect(update.activeToolName == "shell")
-        #expect(update.backgroundSubagentCount == 3)
-        #expect(update.backgroundSubagentLabel == "session-3: agent tests")
-    }
-
-    @Test("Decode gui_status_bar agent variant (sectioned format)")
-    func decodeAgentVariant() throws {
-        var identity = Data()
-        identity.append(1) // contentKind = agent
-        identity.append(0) // mode = normal
-        identity.append(0x03) // flags
-
-        var cursor = Data()
-        appendU32(&cursor, 11)
-        appendU32(&cursor, 6)
-        appendU32(&cursor, 100)
-
-        var diagnostics = Data()
-        appendU16(&diagnostics, 1) // errorCount
-        appendU16(&diagnostics, 2) // warningCount
-        appendU16(&diagnostics, 0) // infoCount
-        appendU16(&diagnostics, 1) // hintCount
-
-        var language = Data()
-        language.append(1) // lspStatus
-        language.append(0) // parserStatus
-
-        var git = Data()
-        appendString8(&git, "feat/agent")
-        appendU16(&git, 3)
-        appendU16(&git, 2)
-        appendU16(&git, 0)
-
-        var file = Data()
-        appendString8(&file, "")
-        file.append(0); file.append(0); file.append(0)
-        appendString16(&file, "editor.ex")
-        appendString8(&file, "elixir")
-
-        var msg = Data()
-        appendString16(&msg, "")
-
-        var recording = Data()
-        recording.append(0)
-
-        // Agent section: model_name_len(1) + model_name + message_count(4) + session_status(1) + agent_status(1) + background count/label + active_tool_name
-        var agent = Data()
-        appendString8(&agent, "claude-3-5-sonnet")
-        appendU32(&agent, 12) // messageCount
-        agent.append(1) // sessionStatus
-        agent.append(1) // agentStatus
-        appendU16(&agent, 3) // backgroundSubagentCount
-        appendString16(&agent, "session-3: agent tests") // backgroundSubagentLabel
-        appendString8(&agent, "shell") // activeToolName
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_CURSOR, cursor),
-            buildSection(SECTION_DIAGNOSTICS, diagnostics),
-            buildSection(SECTION_LANGUAGE, language),
-            buildSection(SECTION_GIT, git),
-            buildSection(SECTION_FILE, file),
-            buildSection(SECTION_MESSAGE, msg),
-            buildSection(SECTION_RECORDING, recording),
-            buildSection(SECTION_AGENT, agent),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.contentKind == .agent)
-        #expect(update.modelName == "claude-3-5-sonnet")
-        #expect(update.messageCount == 12)
-        #expect(update.sessionStatus == .thinking)
-        #expect(update.cursorLine == 11)
-        #expect(update.lineCount == 100)
-        #expect(update.gitBranch == "feat/agent")
-        #expect(update.filetype == "elixir")
-        #expect(update.errorCount == 1)
-        #expect(update.hintCount == 1)
-        #expect(update.agentStatus == .thinking)
-        #expect(update.activeToolName == "shell")
-        #expect(update.gitAdded == 3)
-        #expect(update.gitModified == 2)
-        #expect(update.filename == "editor.ex")
-        #expect(update.backgroundSubagentCount == 3)
-        #expect(update.backgroundSubagentLabel == "session-3: agent tests")
-    }
-
-    @Test("Decode gui_status_bar agent variant without appended active tool name")
-    func decodeAgentVariantWithoutActiveToolName() throws {
-        var identity = Data()
-        identity.append(1) // contentKind = agent
-        identity.append(0) // mode = normal
-        identity.append(0x03) // flags
-
-        var agent = Data()
-        appendString8(&agent, "claude-3-5-sonnet")
-        appendU32(&agent, 12) // messageCount
-        agent.append(1) // sessionStatus
-        agent.append(1) // agentStatus
-        appendU16(&agent, 3) // backgroundSubagentCount
-        appendString16(&agent, "session-3: agent tests") // backgroundSubagentLabel
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_AGENT, agent),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for section in sections { data.append(section) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar")
-            return
-        }
-
-        #expect(update.activeToolName.isEmpty)
-        #expect(update.backgroundSubagentCount == 3)
-        #expect(update.backgroundSubagentLabel == "session-3: agent tests")
-    }
-
-    @Test("Decode configured modeline segments section")
-    func decodeModelineSegmentsSection() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var modelineSegments = Data()
-        modelineSegments.append(4) // format
-        appendU16(&modelineSegments, 1) // left count
-        appendU16(&modelineSegments, 1) // right count
-        appendStatusBarSegment(&modelineSegments, kind: "minga", text: "Minga working 2/3", fg: 0xBBC2CF, bg: 0x51AFEF, attrs: 0x01, command: "toggle_agent_split", drop: 5, compact: "2/3", state: 1, key: "SPC a v", label: "Minga is working, step 2 of 3")
-        appendStatusBarSegment(&modelineSegments, kind: "filetype", text: "Elixir", fg: 0xC678DD, bg: 0x282C34, attrs: 0x00, command: "set_language", drop: 2, icon: "filetype", detail: "lib/minga")
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_MODELINE_SEGMENTS, modelineSegments),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.modelineSegmentsPresent)
-        #expect(update.modelineLeftSegments.count == 1)
-        #expect(update.modelineLeftSegments[0] == Wire.StatusBarSegment(id: 0, kind: "minga", text: "Minga working 2/3", fgColor: 0xBBC2CF, bgColor: 0x51AFEF, attrs: 0x01, command: "toggle_agent_split", drop: 5, compact: "2/3", state: .working, key: "SPC a v", label: "Minga is working, step 2 of 3"))
-        #expect(update.modelineLeftSegments[0].isBold)
-        #expect(update.modelineRightSegments.count == 1)
-        #expect(update.modelineRightSegments[0].kind == "filetype")
-        #expect(update.modelineRightSegments[0].command == "set_language")
-        #expect(update.modelineRightSegments[0].drop == 2)
-        #expect(update.modelineRightSegments[0].compact == nil)
-        #expect(update.modelineRightSegments[0].icon == "filetype")
-        #expect(update.modelineRightSegments[0].detail == "lib/minga")
-        #expect(update.modelineRightSegments[0].state == nil)
-    }
-
-    @Test("Decode pending_keys (showcmd) section")
-    func decodePendingKeysSection() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var pendingKeys = Data()
-        appendString16(&pendingKeys, "\"a2d")
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_PENDING_KEYS, pendingKeys),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.pendingKeys == "\"a2d")
-    }
-
-    @Test("Decode the notice's next steps (message_actions section)")
-    func decodeMessageActionsSection() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var actions = Data()
-        actions.append(1) // count
-        appendString8(&actions, "inline_ask")
-        appendString16(&actions, "SPC a ?")
-        appendString16(&actions, "ask Minga")
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(0x13, actions),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.messageActions == [Wire.EmptyListAction(id: "inline_ask", key: "SPC a ?", label: "ask Minga")])
-    }
-
-    @Test("Decode the needs-you count (needs_you section), zero when absent")
-    func decodeNeedsYouSection() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        func decode(_ sections: [Data]) throws -> Int? {
-            var data = Data()
-            data.append(OP_GUI_STATUS_BAR)
-            data.append(UInt8(sections.count))
-            for s in sections { data.append(s) }
-            guard case .guiStatusBar(let update) = try decodeCommand(data: data, offset: 0).0 else { return nil }
-            return update.needsYouCount
-        }
-
-        #expect(try decode([buildSection(SECTION_IDENTITY, identity), buildSection(0x14, Data([0, 2]))]) == 2)
-        #expect(try decode([buildSection(SECTION_IDENTITY, identity)]) == 0)
-    }
-
-    @Test("Pending keys default to empty when section absent")
-    func pendingKeysDefaultEmpty() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        let sections = [buildSection(SECTION_IDENTITY, identity)]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar"); return
-        }
-        #expect(update.pendingKeys == "")
-    }
-
-    @Test("Unsupported modeline segment section version is ignored")
-    func unsupportedModelineSegmentVersionIsIgnored() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var modelineSegments = Data()
-        modelineSegments.append(3) // a format this decoder does not read
-        appendU16(&modelineSegments, 1)
-        appendU16(&modelineSegments, 0)
-        appendStatusBarSegment(&modelineSegments, kind: "mode", text: " HIDDEN ", fg: 0xBBC2CF, bg: 0x51AFEF, attrs: 0x00, command: "")
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_MODELINE_SEGMENTS, modelineSegments),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.modelineLeftSegments.isEmpty)
-        #expect(update.modelineRightSegments.isEmpty)
-    }
-
-    @Test("Fork conflict status requires a valid Review offer and exposes the selected hunk")
-    func conflictNeedsAnExactReviewOffer() throws {
-        var conflict = Data()
-        appendU32(&conflict, 2)
-        let conflictSection = buildSection(0x11, conflict)
-        func packet(generation: UInt32, itemID: String) -> Data {
-            var review = Data()
-            appendString16(&review, "note.txt")
-            review.append(0)
-            appendU32(&review, generation)
-            appendString16(&review, itemID)
-            return Data([OP_GUI_STATUS_BAR, 2]) + buildSection(0x10, review) + conflictSection
-        }
-
-        let (command, _) = try decodeCommand(data: packet(generation: 9, itemID: "hunk-B"), offset: 0)
-        guard case .guiStatusBar(let update) = command else {
-            Issue.record("Expected the decoded Review status")
-            return
-        }
-        #expect(update.review?.conflictIndex == 2)
-        let invalidPackets = [
-            Data([OP_GUI_STATUS_BAR, 1]) + conflictSection,
-            packet(generation: 0, itemID: "hunk-B"),
-            packet(generation: 9, itemID: "")
-        ]
-        for invalid in invalidPackets {
-            do {
-                _ = try decodeCommand(data: invalid, offset: 0)
-                Issue.record("Accepted a conflict without its exact Review offer")
-            } catch ProtocolDecodeError.malformed {}
-        }
-    }
-
-    @Test("Fork conflict status carries the BEAM-authored decision keys")
-    func conflictCarriesDecisionKeys() throws {
-        var review = Data()
-        appendString16(&review, "note.txt")
-        review.append(0)
-        appendU32(&review, 9)
-        appendString16(&review, "hunk-B")
-        var conflict = Data()
-        appendU32(&conflict, 2)
-        var keys = Data()
-        appendString16(&keys, "Cmd+Backspace")
-        appendString16(&keys, "Cmd+Enter")
-        let packet = Data([OP_GUI_STATUS_BAR, 3]) + buildSection(0x10, review) + buildSection(0x11, conflict) + buildSection(0x12, keys)
-
-        let (command, _) = try decodeCommand(data: packet, offset: 0)
-        guard case .guiStatusBar(let update) = command else {
-            Issue.record("Expected the decoded Review status")
-            return
-        }
-        #expect(update.review?.conflictIndex == 2)
-        #expect(update.review?.keepMineKey == "Cmd+Backspace")
-        #expect(update.review?.useAgentKey == "Cmd+Enter")
-
-        var truncated = Data()
-        appendString16(&truncated, "Cmd+Backspace")
-        let malformed = Data([OP_GUI_STATUS_BAR, 3]) + buildSection(0x10, review) + buildSection(0x11, conflict) + buildSection(0x12, truncated)
-        do {
-            _ = try decodeCommand(data: malformed, offset: 0)
-            Issue.record("Accepted truncated conflict keys")
-        } catch ProtocolDecodeError.malformed {}
-    }
-
-    @Test("Invalid UTF-8 modeline segment text throws malformed")
-    func invalidUTF8ModelineSegmentTextThrows() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var modelineSegments = Data()
-        modelineSegments.append(4) // format
-        appendU16(&modelineSegments, 1)
-        appendU16(&modelineSegments, 0)
-        modelineSegments.append(4); modelineSegments.append(contentsOf: Data("mode".utf8)) // name
-        appendU24(&modelineSegments, 0xBBC2CF)
-        appendU24(&modelineSegments, 0x51AFEF)
-        modelineSegments.append(0x00)
-        appendU16(&modelineSegments, 1)
-        modelineSegments.append(0xFF)
-        appendU16(&modelineSegments, 0)
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_MODELINE_SEGMENTS, modelineSegments),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Invalid UTF-8 modeline segment command throws malformed")
-    func invalidUTF8ModelineSegmentCommandThrows() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var modelineSegments = Data()
-        modelineSegments.append(4) // format
-        appendU16(&modelineSegments, 1)
-        appendU16(&modelineSegments, 0)
-        modelineSegments.append(4); modelineSegments.append(contentsOf: Data("mode".utf8)) // name
-        appendU24(&modelineSegments, 0xBBC2CF)
-        appendU24(&modelineSegments, 0x51AFEF)
-        modelineSegments.append(0x00)
-        appendString16(&modelineSegments, " OK ")
-        appendU16(&modelineSegments, 1)
-        modelineSegments.append(0xFF)
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_MODELINE_SEGMENTS, modelineSegments),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Truncated modeline segment throws malformed")
-    func truncatedModelineSegmentThrows() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var modelineSegments = Data()
-        modelineSegments.append(4) // format
-        appendU16(&modelineSegments, 1) // left count
-        appendU16(&modelineSegments, 0) // right count
-        modelineSegments.append(4); modelineSegments.append(contentsOf: Data("mode".utf8)) // name
-        appendU24(&modelineSegments, 0xBBC2CF)
-        appendU24(&modelineSegments, 0x51AFEF)
-        modelineSegments.append(0x00)
-        appendU16(&modelineSegments, 12) // text length, but text is missing
-        modelineSegments.append(contentsOf: Data("short".utf8))
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_MODELINE_SEGMENTS, modelineSegments),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Modeline segment count mismatch throws malformed")
-    func modelineSegmentCountMismatchThrows() throws {
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        var modelineSegments = Data()
-        modelineSegments.append(4) // format
-        appendU16(&modelineSegments, 2) // left count declares two segments
-        appendU16(&modelineSegments, 0)
-        appendStatusBarSegment(&modelineSegments, kind: "mode", text: " ONLY ", fg: 0xBBC2CF, bg: 0x51AFEF, attrs: 0x00, command: "")
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(SECTION_MODELINE_SEGMENTS, modelineSegments),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: data, offset: 0)
-        }
-    }
-
-    @Test("Unknown sections are skipped (forward compatibility)")
-    func skipUnknownSections() throws {
-        // Build a status bar with an unknown section 0xFF between known sections
-        var identity = Data()
-        identity.append(0); identity.append(0); identity.append(0)
-
-        let unknown = Data([0xDE, 0xAD, 0xBE, 0xEF])
-
-        var cursor = Data()
-        appendU32(&cursor, 10)
-        appendU32(&cursor, 5)
-        appendU32(&cursor, 200)
-
-        let sections = [
-            buildSection(SECTION_IDENTITY, identity),
-            buildSection(0xFF, unknown), // unknown section
-            buildSection(SECTION_CURSOR, cursor),
-        ]
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(UInt8(sections.count))
-        for s in sections { data.append(s) }
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiStatusBar(let update) = cmd else {
-
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.cursorLine == 10)
-        #expect(update.cursorCol == 5)
-        #expect(update.lineCount == 200)
-    }
-
-    @Test("Missing sections use defaults")
-    func missingSectionsDefaults() throws {
-        // Only send identity section, all others missing
-        var identity = Data()
-        identity.append(0); identity.append(2); identity.append(0) // mode=visual
-
-        var data = Data()
-        data.append(OP_GUI_STATUS_BAR)
-        data.append(1) // only 1 section
-        data.append(contentsOf: buildSection(SECTION_IDENTITY, identity))
-
-        let (cmd, _) = try decodeCommand(data: data, offset: 0)
-
-        guard case .guiStatusBar(let update) = cmd else {
-
-            Issue.record("Expected .guiStatusBar"); return
-        }
-
-        #expect(update.contentKind == .buffer)
-        #expect(update.mode == .visual)
-        #expect(update.cursorLine == 0) // default
-        #expect(update.gitBranch == "") // default
-        #expect(update.errorCount == 0) // default
     }
 }
 
@@ -1898,73 +989,104 @@ struct GUIGutterDecoderTests {
         }
     }
 
-    @Test("Authorship patch keeps the exact selected region against the committed base")
-    func decodeResidentGutterAuthorshipPatch() throws {
+    @Test("Gutter authorship sections (0x06 to 0x08, 0x0D) are stepped over and left to the shared Rust core")
+    func residentGutterStepsOverAuthorship() throws {
         let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
-        let patch = Data([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6])
-        let pending = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
-        let kept = Data([0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
-        let human = Data([0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 4, 0, 0, 0, 7])
-        func decode(_ sections: [(UInt8, Data)], retain: Bool) throws -> Wire.WindowGutterUpdate {
-            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retain, overrides: retain ? nil : [])
-            data[1] += UInt8(sections.count)
-            for (id, section) in sections {
-                data.append(contentsOf: buildSectionData(id, section))
-            }
-            let command = try decodeCommand(data: data, offset: 0).0
-            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
-            return update
-        }
-
-        let startUpdate = try decode([(0x06, snapshot), (0x07, pending), (0x07, human)], retain: false)
-        let start = try #require(startUpdate.resolved(reusing: nil))
-        let keep = try decode([(0x06, patch), (0x07, kept), (0x08, pending)], retain: true)
-        let settled = try #require(keep.resolved(reusing: start))
-        let region = try #require(settled.authorship?.region(at: 5, pin: false, continuation: false)?.region)
-        #expect(region.role == .kept && region.unit == 0)
-        #expect(region.firstLine == 5 && region.firstColumn == 2 && region.lastLine == 6)
-        #expect(start.authorship?.region(at: 5, pin: false, continuation: false)?.region.unit == 41)
-        let shared = try #require(start.authorship?.region(at: 6, pin: true, continuation: false))
-        #expect(shared.region.unit == 41 && shared.head && shared.shared)
-        let humanOnly = try #require(settled.authorship?.region(at: 7, pin: false, continuation: false))
-        #expect(humanOnly.region.role == .you && !humanOnly.head && !humanOnly.shared)
-        #expect(keep.resolved(reusing: settled) == nil)
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decode([(0x07, kept)], retain: false)
-        }
-    }
-
-    @Test("Authorship labels (0x0D) resolve, retain across frames, and clear on empty replacement")
-    func decodeResidentGutterAuthorshipLabels() throws {
-        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
-        let retain = Data([1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
-        let patch = Data([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6])
         let pending = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
         var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
         appendString16(&labels, "Fix auth lookup")
-        let clearLabels = Data([0, 0])
-        func decode(_ sections: [(UInt8, Data)], retainOverrides: Bool) throws -> Wire.WindowGutterUpdate {
-            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retainOverrides, overrides: retainOverrides ? nil : [])
-            data[1] += UInt8(sections.count)
-            for (id, section) in sections {
-                data.append(contentsOf: buildSectionData(id, section))
-            }
-            let command = try decodeCommand(data: data, offset: 0).0
-            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
-            return update
+        var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+        let sections: [(UInt8, Data)] = [(0x06, snapshot), (0x07, pending), (0x08, pending), (0x0D, labels)]
+        data[1] += UInt8(sections.count)
+        for (id, section) in sections {
+            data.append(contentsOf: buildSectionData(id, section))
         }
+        let (command, consumed) = try decodeCommand(data: data, offset: 0)
+        #expect(consumed == data.count)
+        guard case .guiGutter(let update) = command else {
+            Issue.record("Expected gui_gutter")
+            return
+        }
+        #expect(update.windowId == 1 && update.replacementEntries?.residentIdentity?.lineCount == 100)
+    }
 
-        let startUpdate = try decode([(0x06, snapshot), (0x07, pending), (0x0D, labels)], retainOverrides: false)
-        let start = try #require(startUpdate.resolved(reusing: nil))
-        #expect(start.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+    @Test("Authorship regions and labels still count toward the frame's array and text budgets with the gutter's other collections")
+    func authorshipChargesTheFrameDecodeBudget() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        // Two pending regions in one chunk.
+        var regions = Data([0, 2])
+        for line: UInt8 in [5, 9] {
+            regions.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, line, 0, 0, 0, 0, 0, 0, 0, line])
+        }
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix")
+        let overrides = [
+            Wire.GutterEntry(bufLine: 1, displayType: .normal, signType: .gitModified),
+            Wire.GutterEntry(bufLine: 2, displayType: .normal, signType: .gitAdded),
+        ]
+        func packet(authorship: Bool) -> Data {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: overrides)
+            guard authorship else { return data }
+            let sections: [(UInt8, Data)] = [(0x06, snapshot), (0x07, regions), (0x0D, labels)]
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        let plain = try decodeFrame(from: packet(authorship: false)).resourceWeight
+        let authored = try decodeFrame(from: packet(authorship: true)).resourceWeight
+        // Two regions plus one label are array entries; the label's three bytes are owned text.
+        #expect(authored.arrayEntries == plain.arrayEntries + 3)
+        #expect(authored.ownedUTF8Bytes == plain.ownedUTF8Bytes + 3)
 
-        let retainedUpdate = try decode([(0x06, retain)], retainOverrides: true)
-        let retained = try #require(retainedUpdate.resolved(reusing: start))
-        #expect(retained.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+        let defaults = FrameResourcePolicy.default
+        func policy(arrayEntries: Int) -> FrameResourcePolicy {
+            FrameResourcePolicy(
+                wire: defaults.wire,
+                decode: .init(weight: .init(
+                    commands: 1, ownedUTF8Bytes: authored.ownedUTF8Bytes, arrayEntries: arrayEntries,
+                    rows: 0, spans: 0, overlays: 0, spliceEntries: 0, locatorEntries: 0
+                )),
+                staging: defaults.staging,
+                resident: defaults.resident
+            )
+        }
+        // At the limit the mixed frame decodes; one entry under it, the authorship pushes the frame over.
+        _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries))
+        _ = try decodeFrame(from: packet(authorship: false), policy: policy(arrayEntries: authored.arrayEntries - 1))
+        do {
+            _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries - 1))
+            Issue.record("expected the authorship entries to exceed the array budget")
+        } catch let error as ProtocolDecodeError {
+            #expect(error.isResourceFailure)
+        }
+        // A region chunk whose length disagrees with its count is malformed.
+        var short = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+        short[1] += 2
+        short.append(contentsOf: buildSectionData(0x06, snapshot))
+        short.append(contentsOf: buildSectionData(0x07, regions.dropLast()))
+        #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: short, offset: 0) }
+    }
 
-        let clearedUpdate = try decode([(0x06, patch), (0x0D, clearLabels)], retainOverrides: true)
-        let cleared = try #require(clearedUpdate.resolved(reusing: retained))
-        #expect(cleared.authorship?.unitLabel(for: 41) == nil)
+    @Test("A second authorship header or label table is malformed, as the core refuses it, while region chunks repeat")
+    func repeatedAuthorshipSingletonsAreMalformed() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        var region = Data([0, 1])
+        region.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix")
+        func gutter(_ sections: [(UInt8, Data)]) -> Data {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x07, region), (0x0D, labels)]), offset: 0)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x06, snapshot)]), offset: 0)
+        }
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x0D, labels), (0x0D, labels)]), offset: 0)
+        }
     }
 
     @Test("Resident gutter replacement requires explicit complete override section")
@@ -2205,465 +1327,6 @@ struct GUIOutputDrawerDecoderTests {
                 _ = try decodeCommand(data: data, offset: 0)
             }
         }
-    }
-}
-
-// MARK: - gui_picker (0x77)
-
-@Suite("GUI Picker Decoder")
-struct GUIPickerDecoderTests {
-    private func pickerSection(_ id: UInt8, _ payload: Data) -> Data {
-        var data = Data([id])
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-        return data
-    }
-
-    @Test("Decode gui_picker visible with items, skipping the retired menu section")
-    func decodeVisible() throws {
-        // Section 0x01: Header
-        var header = Data()
-        header.append(1) // visible
-        appendU16(&header, 0) // selectedIndex
-        appendU16(&header, 5) // filteredCount
-        appendU16(&header, 100) // totalCount
-        header.append(1) // hasPreview
-        appendString16(&header, "Find File") // title
-
-        // Section 0x02: Query
-        var query = Data()
-        appendString16(&query, "edi")
-        appendU32(&query, 7)
-        appendU32(&query, 11)
-
-        // Section 0x03: Items
-        var items = Data()
-        appendU16(&items, 2) // itemCount
-        // Item 1
-        appendRGB(&items, 0x51, 0xAF, 0xEF)
-        items.append(0x08) // active
-        appendString16(&items, "editor.ex")
-        appendString16(&items, "lib/minga/editor.ex")
-        appendString16(&items, "500 lines")
-        items.append(2); appendU16(&items, 0); appendU16(&items, 1)
-        appendU32(&items, 23)
-        appendString16(&items, "Ready · 82%") // status
-        items.append(2) // status_tone warn
-        appendString16(&items, "ChatGPT") // group
-        appendString16(&items, "Plus") // subgroup
-        // Item 2
-        appendRGB(&items, 0x98, 0xBE, 0x65)
-        items.append(0) // not active
-        appendString16(&items, "edit_delta.ex")
-        appendString16(&items, "lib/minga/buffer/edit_delta.ex")
-        appendString16(&items, "")
-        items.append(0)
-        appendU32(&items, 29)
-        appendString16(&items, "") // no status
-        items.append(0) // status_tone none
-        appendString16(&items, "") // no group
-        appendString16(&items, "") // no subgroup
-
-        // Section 0x04: retired picker menu; length-framed and ignored.
-        var actionMenu = Data()
-        actionMenu.append(1) // visible
-        actionMenu.append(0) // selected
-        actionMenu.append(2) // count
-        appendString16(&actionMenu, "Open")
-        appendString16(&actionMenu, "Split Right")
-        actionMenu.append(2)
-        appendU32(&actionMenu, 31)
-        appendU32(&actionMenu, 37)
-
-        // Section 0x05: Mode prefix
-        var modePrefix = Data()
-        appendString16(&modePrefix, ">")
-
-        var data = Data()
-        data.append(OP_GUI_PICKER)
-        data.append(5) // section_count
-        data.append(pickerSection(0x01, header))
-        data.append(pickerSection(0x02, query))
-        data.append(pickerSection(0x03, items))
-        data.append(pickerSection(0x04, actionMenu))
-        data.append(pickerSection(0x05, modePrefix))
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let q, let hasPreview, let decodedItems, let modePrefix, _, let queryGeneration, let acknowledgedQueryEditSeq, _, _, _, _, _, _, _, let presentation) = cmd else {
-            Issue.record("Expected .guiPicker"); return
-        }
-
-        #expect(visible == true)
-        #expect(selectedIndex == 0)
-        #expect(filteredCount == 5)
-        #expect(totalCount == 100)
-        #expect(title == "Find File")
-        #expect(q == "edi")
-        #expect(queryGeneration == 7)
-        #expect(acknowledgedQueryEditSeq == 11)
-        #expect(modePrefix == ">")
-        #expect(hasPreview == true)
-        #expect(presentation == .popup)
-        #expect(decodedItems.count == 2)
-        #expect(decodedItems[0].label == "editor.ex")
-        #expect(decodedItems[0].isActive == true)
-        #expect(decodedItems[0].status == "Ready · 82%")
-        #expect(decodedItems[0].statusTone == .warn)
-        #expect(decodedItems[0].group == "ChatGPT")
-        #expect(decodedItems[0].subgroup == "Plus")
-        #expect(decodedItems[0].matchPositions == [0, 1])
-        #expect(decodedItems[0].activationID == 23)
-        #expect(decodedItems[1].label == "edit_delta.ex")
-        #expect(decodedItems[1].isActive == false)
-        #expect(decodedItems[1].status == "")
-        #expect(decodedItems[1].statusTone == .absent)
-        #expect(decodedItems[1].group == "")
-    }
-
-    @Test("Decode gui_picker empty section: the header and list keys of a picker that offers next steps")
-    func decodeEmptySection() throws {
-        var header = Data()
-        header.append(1) // visible
-        appendU16(&header, 0) // selected_index
-        appendU16(&header, 1) // filtered_count
-        appendU16(&header, 0) // total_count
-        header.append(0) // has_preview
-
-        var empty = Data()
-        appendString8(&empty, "")
-        appendString16(&empty, "No projects yet.")
-        appendString16(&empty, "Minga remembers folders you open.")
-        empty.append(0) // selected
-        empty.append(0) // no actions: the rows are picker items
-        empty.append(1) // list_keys
-        empty.append(1) // one key hint
-        appendString16(&empty, "j k")
-        appendString16(&empty, "move")
-
-        var data = Data()
-        data.append(OP_GUI_PICKER)
-        data.append(2) // section_count
-        data.append(pickerSection(0x01, header))
-        data.append(pickerSection(0x07, empty))
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, _, let decodedEmpty, let listKeys, _, _, let hints, _) = cmd else {
-            Issue.record("Expected .guiPicker"); return
-        }
-
-        #expect(decodedEmpty == Wire.EmptyList(title: "No projects yet.", why: "Minga remembers folders you open."))
-        #expect(listKeys == true)
-        #expect(hints == [Wire.KeyHint(keys: "j k", word: "move")])
-    }
-
-    @Test("Decode gui_picker hidden")
-    func decodeHidden() throws {
-        let data = Data([OP_GUI_PICKER, 0])
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 2)
-
-        guard case .guiPicker(let visible, _, _, _, _, _, _, let items, let modePrefix, _, _, _, _, _, _, _, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiPicker"); return
-        }
-        #expect(visible == false)
-        #expect(modePrefix.isEmpty)
-        #expect(items.isEmpty)
-    }
-
-    @Test("Decode gui_picker with only ordinary picker sections")
-    func decodeOrdinarySections() throws {
-        var header = Data()
-        header.append(1) // visible
-        appendU16(&header, 0); appendU16(&header, 0); appendU16(&header, 0)
-        header.append(0) // hasPreview
-        appendString16(&header, "")
-
-        var query = Data()
-        appendString16(&query, "")
-
-        var modePrefix = Data()
-        appendString16(&modePrefix, "")
-
-        var items = Data()
-        appendU16(&items, 0)
-
-        var data = Data()
-        data.append(OP_GUI_PICKER)
-        data.append(4)
-        data.append(pickerSection(0x01, header))
-        data.append(pickerSection(0x02, query))
-        data.append(pickerSection(0x05, modePrefix))
-        data.append(pickerSection(0x03, items))
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiPicker(let visible, _, _, _, _, _, _, _, let modePrefix, _, _, _, _, _, _, _, let keys, _, _, _) = cmd else {
-            Issue.record("Expected .guiPicker"); return
-        }
-        #expect(visible == true)
-        #expect(modePrefix == "")
-        #expect(keys.isEmpty)
-    }
-
-    @Test("Decode the complete picker key offer, list revision and Enter permission")
-    func decodePickerKeyOffer() throws {
-        var header = Data()
-        header.append(1) // visible
-        appendU16(&header, 0); appendU16(&header, 0); appendU16(&header, 0)
-        header.append(0) // hasPreview
-        appendU16(&header, 0) // Empty title.
-        appendU32(&header, 7) // Activation generation.
-        appendU32(&header, 42) // List revision.
-
-        var keys = Data()
-        appendU32(&keys, 3)
-        appendU32(&keys, 106); keys.append(0x02); keys.append(1) // ⌃J next
-        appendU32(&keys, 57_352); keys.append(0); keys.append(2) // ↑ previous
-        appendU32(&keys, 120); keys.append(0); keys.append(9) // Unknown preview still forwards the key.
-
-        var data = Data()
-        data.append(OP_GUI_PICKER)
-        data.append(3)
-        data.append(pickerSection(0x01, header))
-        data.append(pickerSection(0x08, keys))
-        data.append(pickerSection(0x09, Data([1])))
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, let revision, _, _, let decodedKeys, let enterSelects, _, _) = cmd else {
-            Issue.record("Expected .guiPicker"); return
-        }
-        #expect(revision == 42)
-        #expect(enterSelects)
-        #expect(decodedKeys == [
-            Wire.PickerKey(codepoint: 106, modifiers: 0x02, delta: 1),
-            Wire.PickerKey(codepoint: 57_352, modifiers: 0, delta: -1),
-            Wire.PickerKey(codepoint: 120, modifiers: 0)
-        ])
-    }
-
-    @Test("Picker presentation is an optional tail, not a property of its title",
-          arguments: [nil, UInt8(0), UInt8(1), UInt8(255)])
-    func decodePresentation(_ raw: UInt8?) throws {
-        var header = Data([1])
-        appendU16(&header, 0); appendU16(&header, 2); appendU16(&header, 20)
-        header.append(0)
-        appendString16(&header, "Find file")
-        appendU32(&header, 7)
-        appendU32(&header, 42)
-        if let raw { header.append(raw) }
-
-        var hints = Data([2])
-        appendString16(&hints, "⌃T"); appendString16(&hints, "pin")
-        appendString16(&hints, "↩"); appendString16(&hints, "open")
-        var packet = Data([OP_GUI_PICKER, 2])
-        packet.append(pickerSection(0x01, header))
-        packet.append(pickerSection(0x0A, hints))
-
-        let (command, size) = try decodeCommand(data: packet, offset: 0)
-        #expect(size == packet.count)
-        guard case .guiPicker(_, _, _, _, let title, _, _, _, _, _, _, _, let generation, let revision, _, _, _, _, let decodedHints, let presentation) = command else {
-            Issue.record("Expected .guiPicker"); return
-        }
-        #expect(title == "Find file")
-        #expect(generation == 7)
-        #expect(revision == 42)
-        #expect(presentation == (raw == 1 ? .switcher : .popup))
-        #expect(decodedHints == [.init(keys: "⌃T", word: "pin"), .init(keys: "↩", word: "open")])
-    }
-
-    @Test("A wide picker key section retains the last binding and rejects count mismatches")
-    func decodeWidePickerOffer() throws {
-        let count: UInt32 = 11_000
-        var keys = Data()
-        appendU32(&keys, count)
-        for id in 1...count {
-            appendU32(&keys, 65_536 + id)
-            keys.append(contentsOf: [0, 1])
-        }
-        var packet = Data([OP_GUI_PICKER, 1])
-        packet.append(pickerSection(0x08, keys))
-
-        let (command, size) = try decodeCommand(data: packet, offset: 0)
-        #expect(size == packet.count)
-        guard case .guiPicker(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, let decoded, _, _, _) = command else {
-            Issue.record("Expected .guiPicker"); return
-        }
-        #expect(decoded.count == Int(count))
-        #expect(decoded.last == Wire.PickerKey(codepoint: 65_536 + count, modifiers: 0, delta: 1))
-
-        for malformed in [Data([0, 0, 0, 1]), Data([0, 0, 0, 0, 0xFF])] {
-            var badPacket = Data([OP_GUI_PICKER, 1])
-            badPacket.append(pickerSection(0x08, malformed))
-            #expect(throws: ProtocolDecodeError.self) { try decodeCommand(data: badPacket, offset: 0) }
-        }
-    }
-}
-
-@Suite("Shared Act menu decoder")
-struct GUIActMenuDecoderTests {
-    @Test("Menu keeps two decisions, ordering, filter and the distinction between keys and consequences")
-    func actMenuPayload() throws {
-        var payload = Data([1, 1, 2, 3, 4, 5, 6, 7, 8, 1])
-        payload.append(0) // This Review menu does not bind its keyboard to an approval.
-        appendU16(&payload, 0xFFFE)
-        appendU16(&payload, 0xFFFE)
-        appendU16(&payload, 18)
-        appendString16(&payload, "Minga’s edit")
-        appendString16(&payload, "keep")
-        payload.append(2)
-        let keep = Wire.ActMenu.Row(id: 18, key: "y", label: "Keep", hint: "]c", detail: "Keep three lines", section: "", destructive: false)
-        let reject = Wire.ActMenu.Row(id: 19, key: "n", label: "Reject", hint: "", detail: "Restore original text", section: "", destructive: true)
-        let diff = Wire.ActMenu.Row(id: 20, key: "=", label: "Show diff", hint: "g=", detail: "View before and after", section: "Inspect", destructive: false)
-        appendRow(keep, to: &payload)
-        appendRow(reject, to: &payload)
-        appendU16(&payload, 1)
-        appendRow(diff, to: &payload)
-
-        var data = Data([0xFF, OP_GUI_ACT_MENU])
-        appendU32(&data, UInt32(payload.count))
-        data.append(payload)
-        data.append(contentsOf: [OP_GUI_ACT_MENU, 0, 0, 0, 1, 0])
-        let (command, consumed) = try decodeCommand(data: data, offset: 1)
-        guard case .guiActMenu(let decoded?) = command else {
-            Issue.record("Expected a visible Act menu")
-            return
-        }
-        #expect(decoded.offerID == 0x0102_0304_0506_0708)
-        #expect(decoded.role == .minga)
-        #expect(!decoded.boundKeys)
-        #expect(decoded.anchor == .caret)
-        #expect(decoded.selectedID == 18)
-        #expect(decoded.title == "Minga’s edit")
-        #expect(decoded.query == "keep")
-        #expect(decoded.lead == [keep, reject])
-        #expect(decoded.rows == [diff])
-        #expect(consumed == 5 + payload.count)
-        let (hide, _) = try decodeCommand(data: data, offset: 1 + consumed)
-        guard case .guiActMenu(nil) = hide else {
-            Issue.record("Expected a distinct hide command after the menu")
-            return
-        }
-    }
-
-    @Test("approved file location actions are isolated in an exact path envelope")
-    func fileLocationAction() throws {
-        let path = "/tmp/Minga Notes"
-        var payload = Data([1])
-        appendString16(&payload, path)
-        var packet = Data([OP_GUI_FILE_LOCATION_ACTION])
-        appendU16(&packet, UInt16(payload.count))
-        packet.append(payload)
-        let (command, consumed) = try decodeCommand(data: packet, offset: 0)
-        guard case .guiFileLocationAction(let action) = command else {
-            Issue.record("Expected a native file location action")
-            return
-        }
-        #expect(action.kind == .openTerminal)
-        #expect(action.path == path)
-        #expect(consumed == packet.count)
-        packet[3] = 2
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: packet, offset: 0)
-        }
-    }
-
-    @Test("a drop result carries its drop id, outcome and announcement in a u32-length envelope")
-    func dropResult() throws {
-        var payload = Data()
-        appendU32(&payload, 0xA1B2_C3D4)
-        payload.append(1)
-        appendString16(&payload, "Can't attach notes.txt")
-        var packet = Data([OP_GUI_DROP_RESULT])
-        appendU32(&packet, UInt32(payload.count))
-        packet.append(payload)
-        let (command, consumed) = try decodeCommand(data: packet, offset: 0)
-        guard case .guiDropResult(let result) = command else {
-            Issue.record("Expected a drop result")
-            return
-        }
-        #expect(result.dropID == 0xA1B2_C3D4)
-        #expect(result.outcome == .refused)
-        #expect(result.announcement == "Can't attach notes.txt")
-        #expect(consumed == packet.count)
-        packet[9] = 3
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decodeCommand(data: packet, offset: 0)
-        }
-    }
-
-    private func appendRow(_ row: Wire.ActMenu.Row, to data: inout Data) {
-        appendU16(&data, row.id)
-        appendString8(&data, row.key)
-        for value in [row.label, row.hint, row.detail, row.section] { appendString16(&data, value) }
-        data.append(row.destructive ? 1 : 0)
-    }
-}
-
-// MARK: - gui_picker_preview (0x7D)
-
-@Suite("GUI Picker Preview Decoder")
-struct GUIPickerPreviewDecoderTests {
-    @Test("Decode gui_picker_preview visible with styled lines")
-    func decodeVisible() throws {
-        var data = Data()
-        data.append(OP_GUI_PICKER_PREVIEW)
-        data.append(1) // visible
-        appendU16(&data, 2) // lineCount
-
-        // Line 1: 2 segments
-        data.append(2) // segCount
-        appendRGB(&data, 0x51, 0xAF, 0xEF) // fgColor
-        data.append(0x01) // flags = bold
-        appendString16(&data, "def ") // text
-        appendRGB(&data, 0xEC, 0xBE, 0x7B) // fgColor
-        data.append(0x00) // flags
-        appendString16(&data, "hello") // text
-
-        // Line 2: 1 segment
-        data.append(1) // segCount
-        appendRGB(&data, 0xBB, 0xC2, 0xCF)
-        data.append(0x00)
-        appendString16(&data, "  :ok")
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiPickerPreview(let visible, let lines) = cmd else {
-            Issue.record("Expected .guiPickerPreview"); return
-        }
-
-        #expect(visible == true)
-        #expect(lines.count == 2)
-        #expect(lines[0].count == 2) // 2 segments
-        #expect(lines[0][0].text == "def ")
-        #expect(lines[0][0].bold == true)
-        #expect(lines[0][0].fgColor == 0x51AFEF)
-        #expect(lines[0][1].text == "hello")
-        #expect(lines[0][1].bold == false)
-        #expect(lines[1].count == 1)
-        #expect(lines[1][0].text == "  :ok")
-    }
-
-    @Test("Decode gui_picker_preview hidden")
-    func decodeHidden() throws {
-        let data = Data([OP_GUI_PICKER_PREVIEW, 0])
-
-        let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == 2)
-
-        guard case .guiPickerPreview(let visible, let lines) = cmd else {
-            Issue.record("Expected .guiPickerPreview"); return
-        }
-        #expect(visible == false)
-        #expect(lines.isEmpty)
     }
 }
 
@@ -3795,10 +2458,11 @@ struct AgentTranscriptDecoderTests {
         return d
     }
 
-    private func thinkingBody(_ text: String, collapsed: Bool) -> Data {
+    private func thinkingBody(_ text: String, collapsed: Bool, durationMs: UInt32 = 0) -> Data {
         var d = Data([0x03, collapsed ? UInt8(1) : UInt8(0)])
         appendU32(&d, UInt32(text.utf8.count))
         d.append(contentsOf: text.utf8)
+        appendU32(&d, durationMs)
         return d
     }
 
@@ -3888,7 +2552,7 @@ struct AgentTranscriptDecoderTests {
     @Test("retained body kinds decode representative fields")
     func retainedBodyKindsDecodeRepresentativeFields() throws {
         let data = buildFullReplace(epoch: 8, entries: [
-            (id: 1, body: thinkingBody("thought", collapsed: true)),
+            (id: 1, body: thinkingBody("thought", collapsed: true, durationMs: 4_200)),
             (id: 2, body: systemBody("system", isError: true)),
             (id: 3, body: usageBody()),
             (id: 4, body: styledAssistantBody()),
@@ -3900,7 +2564,7 @@ struct AgentTranscriptDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
         guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd else { Issue.record("Expected .guiAgentTranscript"); return }
-        guard case .thinking("thought", true) = messages[0].content else { Issue.record("Expected thinking"); return }
+        guard case .thinking("thought", true, 4_200) = messages[0].content else { Issue.record("Expected thinking"); return }
         guard case .system("system", true) = messages[1].content else { Issue.record("Expected system"); return }
         guard case .usage(1, 2, 3, 4, 5) = messages[2].content else { Issue.record("Expected usage"); return }
         guard case .styledAssistant(let lines) = messages[3].content else { Issue.record("Expected styled assistant"); return }
@@ -3918,6 +2582,31 @@ struct AgentTranscriptDecoderTests {
         ]))
         guard case .assistantMarkdown(let blocks) = messages[6].content else { Issue.record("Expected markdown"); return }
         #expect(blocks[0].isComplete)
+    }
+
+    @Test("thinking entry decodes recorded and unrecorded duration_ms and rejects truncated trailer")
+    func thinkingDurationDecoding() throws {
+        let data = buildFullReplace(epoch: 8, entries: [
+            (id: 1, body: thinkingBody("live", collapsed: false, durationMs: 0)),
+            (id: 2, body: thinkingBody("brief", collapsed: true, durationMs: 450)),
+            (id: 3, body: thinkingBody("long", collapsed: true, durationMs: 6_200))
+        ])
+
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == data.count)
+        guard case .guiAgentTranscript(_, _, _, _, _, let messages) = cmd else { Issue.record("Expected .guiAgentTranscript"); return }
+        guard case .thinking("live", false, 0) = messages[0].content else { Issue.record("Expected live thinking"); return }
+        guard case .thinking("brief", true, 450) = messages[1].content else { Issue.record("Expected brief thinking"); return }
+        guard case .thinking("long", true, 6_200) = messages[2].content else { Issue.record("Expected long thinking"); return }
+
+        var truncatedBody = Data([0x03, 1])
+        appendU32(&truncatedBody, 5)
+        truncatedBody.append(contentsOf: "short".utf8)
+        truncatedBody.append(contentsOf: [0x00, 0x01]) // 2 bytes instead of 4-byte duration_ms
+        let bad = buildFullReplace(epoch: 8, entries: [(id: 1, body: truncatedBody)])
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: bad, offset: 0)
+        }
     }
 
     @Test("Plain and styled tools decode every committed outcome without using the error boolean",
@@ -4422,64 +3111,6 @@ struct GUIAgentHelpDecoderTests {
             #expect(throws: (any Error).self) {
                 _ = try decodeCommand(data: Data(data.prefix(cutoff)), offset: 0)
             }
-        }
-    }
-}
-
-@Suite("Review Status Decoder")
-struct GUIReviewStatusDecoderTests {
-    private func payload(freshness: UInt8) -> Data {
-        var data = Data()
-        appendString16(&data, "lib/é/👩‍💻.ex")
-        data.append(freshness)
-        appendU32(&data, 0x12345678)
-        appendString16(&data, "opaque:é/old?revision=7")
-        return data
-    }
-
-    private func status(_ payload: Data) -> Data {
-        var data = Data([OP_GUI_STATUS_BAR, 1])
-        data.append(buildSectionData(0x10, payload))
-        return data
-    }
-
-    @Test("Optional Review preserves exact path, freshness and opaque source offer")
-    func typedReview() throws {
-        for freshness: UInt8 in [0, 1] {
-            let data = status(payload(freshness: freshness))
-            let (command, size) = try decodeCommand(data: data, offset: 0)
-            guard case .guiStatusBar(let update) = command else {
-                Issue.record("Expected status"); return
-            }
-            let review = try #require(update.review)
-            #expect(size == data.count)
-            #expect(review.path == "lib/é/👩‍💻.ex")
-            #expect(review.freshness.rawValue == freshness)
-            #expect(review.generation == 0x12345678)
-            #expect(review.itemID == "opaque:é/old?revision=7")
-        }
-        let (command, _) = try decodeCommand(data: Data([OP_GUI_STATUS_BAR, 0]), offset: 0)
-        guard case .guiStatusBar(let update) = command else {
-            Issue.record("Expected ordinary status"); return
-        }
-        #expect(update.review == nil)
-    }
-
-    @Test("Review rejects unknown freshness and section-local truncation")
-    func malformedReview() {
-        #expect(throws: (any Error).self) {
-            _ = try decodeCommand(data: status(payload(freshness: 2)), offset: 0)
-        }
-        let valid = payload(freshness: 1)
-        for cutoff in 0..<valid.count {
-            #expect(throws: (any Error).self) {
-                _ = try decodeCommand(data: status(Data(valid.prefix(cutoff))), offset: 0)
-            }
-        }
-        var extra = valid
-        extra.append(0)
-        #expect(throws: (any Error).self) {
-            _ = try decodeCommand(data: status(extra), offset: 0)
         }
     }
 }

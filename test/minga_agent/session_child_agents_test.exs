@@ -287,6 +287,39 @@ defmodule MingaAgent.SessionChildAgentsTest do
     assert notice_text(notice) =~ "result nobody waited for"
   end
 
+  test "a stale child settled report from an earlier run cannot settle a follow-up run", ctx do
+    parent = start_parent(ctx, spawn_call([{"two passes", nil}]))
+    assert :ok = Session.send_prompt(parent, "delegate")
+    %{"two passes" => turn1} = await_children(["two passes"])
+    assert_receive {:parent_request, _after_spawn}
+    await_idle(parent)
+
+    send(turn1, {:answer, "pass 1 done"})
+    assert_receive {:parent_request, _first_notice}
+    await_idle(parent)
+
+    assert :ok = Session.message_child(parent, "agent-1", "second pass")
+    assert_receive {:child_request, turn2, "second pass"}
+    {:ok, %Record{runner: runner, run_seq: run2_seq}} = Session.child(parent, "agent-1")
+    assert run2_seq > 1
+
+    # Deliver a stale settled event carrying run 1's sequence while run 2 is active.
+    send(parent, {:child_agent_event, "agent-1", runner, {:settled, :completed, "stale", 1}})
+
+    assert {:ok, %Record{status: :running, output: "pass 1 done"}} =
+             Session.child(parent, "agent-1")
+
+    refute_receive {:agent_event, ^parent, {:child_agent_settled, _, _, "stale"}}, 50
+
+    send(turn2, {:answer, "pass 2 done"})
+    assert_receive {:parent_request, messages}
+    assert [_first, second] = Enum.filter(messages, &JobNotice.notice?/1)
+    assert notice_text(second) =~ "pass 2 done"
+
+    assert {:ok, %Record{status: {:ended, :completed}, output: "pass 2 done"}} =
+             Session.child(parent, "agent-1")
+  end
+
   # ── Helpers ────────────────────────────────────────────────────────────────
 
   defp spawn_call(tasks) do

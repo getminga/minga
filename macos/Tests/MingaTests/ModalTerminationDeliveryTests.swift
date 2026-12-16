@@ -3,6 +3,7 @@ import AppKit
 import Darwin
 import Foundation
 import MingaProtocol
+import MingaUI
 import Testing
 
 @Suite("Native termination callback delivery", .serialized)
@@ -50,7 +51,7 @@ struct ModalTerminationDeliveryTests {
     func childExitDuringTermination() {
         let manager = BEAMProcessManager()
         var replies: [Bool] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { _ in },
@@ -82,7 +83,8 @@ struct ModalTerminationDeliveryTests {
         let manager = BEAMProcessManager()
         var replies: [Bool] = []
         var events: [String] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let core = EditorCoreSession()
+        let coordinator = ApplicationQuitCoordinator(core: core,
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { Issue.record("Unexpected quit failure: \($0)") },
@@ -97,21 +99,19 @@ struct ModalTerminationDeliveryTests {
             terminateApplication: { Issue.record("AppKit handshake should resolve termination") }
         )
         manager.onTermination = { _ in lifecycle.coreDidExit() }
+        // The quit response reaches the lifecycle as the shared core's effect, the production path.
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: GUIState(), frameAuthority: core, applicationEffectSink: { _ in })
+        dispatcher.onApplicationQuitResponse = { response in
+            events.append("approval")
+            lifecycle.receive(response)
+        }
         let connection = try ProtocolConnection(
             connectionID: 1,
             readHandle: input.fileHandleForReading,
             writeHandle: output.fileHandleForWriting,
             resourcePolicy: .default,
             isCurrent: { $0 == 1 },
-            consume: { event, _ in
-                guard case .frame(let frame) = event,
-                      case .applicationQuitResponse(let response) = frame.commands.first?.command else {
-                    Issue.record("Expected final quit response")
-                    return
-                }
-                events.append("approval")
-                lifecycle.receive(response)
-            },
+            consume: { packet, _ in dispatcher.dispatch(packet) },
             onTransportFailure: { _ in Issue.record("Normal EOF must not report transport failure") },
             onInputRejection: { _ in },
             onReaderDisconnect: { encoder, _, _ in
@@ -143,7 +143,7 @@ struct ModalTerminationDeliveryTests {
     func transportFailureDuringTermination() throws {
         let output = Pipe()
         var replies: [Bool] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { _ in },

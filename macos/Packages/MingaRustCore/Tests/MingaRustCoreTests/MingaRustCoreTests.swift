@@ -230,6 +230,45 @@ struct MingaRustCoreTests {
         let encodedVer = (UInt16(defaultReady[31]) << 8) | UInt16(defaultReady[32])
         #expect(encodedVer == MingaCoreSession.protocolVersion)
 
+        // Epoch-tagged ready encodes ready.caps_v3_conn_epoch bytes identically.
+        let v3EpochCaps = MingaCapabilities(
+            frontendType: 1,
+            colorDepth: 2,
+            unicodeWidth: 0,
+            imageSupport: 3,
+            floatSupport: 1,
+            textRendering: 1,
+            semanticUI: 1,
+            resourcePolicyVersion: 1,
+            maxFrameBytes: UInt32.max,
+            maxFrameCommands: 1,
+            maxWindowRows: 2,
+            v3: MingaCapabilities.CapabilitiesV3(platform: 2, presentationBoundary: 2, focusEvidence: 1)
+        )
+        let readyEpochPacket = try #require(
+            MingaOutboundEncoder.encodeReady(
+                width: 80,
+                height: 24,
+                capabilities: v3EpochCaps,
+                protocolVersion: 105,
+                textInset: 2,
+                connEpoch: 77
+            )
+        )
+        #expect(readyEpochPacket == Self.packet4(try #require(byName["ready.caps_v3_conn_epoch"])))
+
+        let descriptorEpoch = try #require(
+            MingaOutboundEncoder.encode(MingaOutboundMessage(
+                opcode: 0x03,
+                u8s: [2],
+                flags: [true, true],
+                u16s: [80, 24],
+                u32s: [77]
+            ))
+        )
+        #expect(descriptorEpoch.count == 4 + 34)
+        #expect(descriptorEpoch.suffix(5) == Data([2, 0, 0, 0, 77]))
+
         // mouse_event.outside_window_hover_clear
         let mousePacket = try #require(
             MingaOutboundEncoder.encodeMouse(
@@ -243,37 +282,14 @@ struct MingaRustCoreTests {
         )
         #expect(mousePacket == Self.packet4(try #require(byName["mouse_event.outside_window_hover_clear"])))
 
-        // scroll_batch (33-byte payload: window_id(2), flags(1), delta_rows(2), dir(1), seq(4), anchor_line(4), anchor_offset(2), buffer_sequence(8), auth_seq(4), fold_gen(4))
+        // scroll_batch through the descriptor: window_id(2), flags(1), delta_rows(2), dir(1), seq(4), anchor_line(4), anchor_offset(2), buffer_sequence(8), auth_seq(4), fold_gen(4), content_epoch(4)
         let scrollPacket = try #require(
-            MingaOutboundEncoder.encodeScroll(
-                windowID: 1,
-                deltaRows: 3,
-                direction: .up,
-                flags: 1,
-                seq: 7,
-                anchorLine: 42,
-                anchorOffset: 2,
-                bufferSequence: 9,
-                authoritativeScrollSeq: 4,
-                foldGeneration: 3
-            )
+            MingaOutboundEncoder.encode(MingaOutboundMessage(
+                opcode: 0x09, kind: 0, u8s: [1], u16s: [1, 120], i32s: [3],
+                u32s: [7, 120, 3, 5, 9], u64s: [42]
+            ).with(anchorOffset: 2))
         )
-        #expect(
-            scrollPacket
-                == Data([
-                    0, 0, 0, 33, 0x09,
-                    0, 1,
-                    1,
-                    0, 3,
-                    1,
-                    0, 0, 0, 7,
-                    0, 0, 0, 42,
-                    0, 2,
-                    0, 0, 0, 0, 0, 0, 0, 9,
-                    0, 0, 0, 4,
-                    0, 0, 0, 3,
-                ])
-        )
+        #expect(scrollPacket == Self.packet4(try #require(byName["scroll_batch.anchored_down"])))
 
         // paste_event.multibyte
         let pastePacket = try #require(
@@ -283,7 +299,7 @@ struct MingaRustCoreTests {
 
         // gui_action.execute_command.typical (if present) or execute_command structural check
         let execPacket = try #require(
-            MingaOutboundEncoder.encodeGuiAction(.executeCommand(name: "save"))
+            MingaOutboundEncoder.encode(.guiAction(0x16, bytes: [Data("save".utf8)]))
         )
         #expect(execPacket == Data([0, 0, 0, 8, 0x07, 0x16, 0, 4, 0x73, 0x61, 0x76, 0x65]))
     }
@@ -312,13 +328,13 @@ struct MingaRustCoreTests {
         #expect(summary.focusOwner != nil)
     }
 
-    @Test("exposes chrome, authorship strand, effects, and quit handshake across Swift FFI")
-    func chromeAuthorshipEffectsAndQuitHandshake() throws {
+    @Test("exposes chrome, effects, and quit handshake across Swift FFI")
+    func chromeEffectsAndQuitHandshake() throws {
         var session = MingaCoreSession()
-        #expect(session.beginQuit() == 1)
+        #expect(session.quitBegin(waitingForFirstFrame: false) == MingaQuitDirectives(requestToSend: 1, pending: true))
+        #expect(session.quitRequestSent(delivered: true).pending)
         // Duplicate close joins active quit request rather than starting a second one.
-        #expect(session.beginQuit() == nil)
-        #expect(session.isQuitProceeding == false)
+        #expect(session.quitBegin(waitingForFirstFrame: false) == MingaQuitDirectives(pending: true))
 
         // Build out-of-band commands: set_title, window_bg, clipboard, needs_decision, proceeding, shutdown.
         func len16(_ opcode: UInt8, _ body: Data) -> Data {
@@ -367,10 +383,10 @@ struct MingaRustCoreTests {
         staleProceedBody.append(Data(bytes: &zero16, count: 2))
         let staleProceedCmd = len16(0x1A, staleProceedBody)
 
-        // Stale quit response for request 2 must not transition state or enter effect queue.
+        // A stale quit response is still an effect; applying it to the handshake changes nothing.
         #expect(session.feedData(Self.packet4(staleProceedCmd)).ok)
-        #expect(session.isQuitProceeding == false)
-        #expect(session.drainEffects().isEmpty)
+        #expect(session.drainEffects() == [.quitResponse(requestID: 2, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")])
+        #expect(session.quitReceive(requestID: 2, outcome: 1, dirtyCount: 0, bufferName: "", detail: "") == nil)
 
         var proceedBody = Data()
         proceedBody.append(Data(bytes: &req1, count: 4))
@@ -386,12 +402,7 @@ struct MingaRustCoreTests {
             let status = session.feedData(Self.packet4(cmd))
             #expect(status.ok)
         }
-        #expect(session.isQuitProceeding == false)
-        // Still blocked in Deciding state until Proceeding arrives.
-        #expect(session.beginQuit() == nil)
-
         #expect(session.feedData(Self.packet4(proceedCmd)).ok)
-        #expect(session.isQuitProceeding == true)
 
         let shutdownStatus = session.feedData(Self.packet4(shutdownCmd))
         #expect(shutdownStatus.ok)
@@ -407,5 +418,54 @@ struct MingaRustCoreTests {
             .shutdown
         ])
         #expect(session.drainEffects().isEmpty)
+
+        // Needs decision releases the waiting host; a repeated Quit is then cancelled; after Proceeding, core exit quits the app.
+        let released = session.quitReceive(requestID: 1, outcome: 0, dirtyCount: 2, bufferName: "notes.md", detail: "")
+        #expect(released == MingaQuitDirectives(replyToHost: false))
+        #expect(session.quitBegin(waitingForFirstFrame: false) == MingaQuitDirectives())
+        #expect(session.quitReceive(requestID: 1, outcome: 1, dirtyCount: 0, bufferName: "", detail: "") == MingaQuitDirectives())
+        #expect(session.quitCoreDidExit() == MingaQuitDirectives(quitApplication: true, disposition: .approvedTermination))
+    }
+
+    @Test("resetConnection resets admission identity while keeping committed state visible")
+    func resetConnectionPreservesSnapshotUntilReplacement() throws {
+        let transcript = try Self.loadCorpusJSON("test/conformance/corpus/focus/agent_toggle.json")
+        let steps = try #require(transcript["steps"] as? [[String: Any]])
+        #expect(steps.count == 3)
+
+        var stream = Data()
+        for step in steps {
+            let base64 = try #require(step["payload_base64"] as? String)
+            let payload = try #require(Data(base64Encoded: base64))
+            stream.append(Self.packet4(payload))
+        }
+
+        var session = MingaCoreSession()
+        let status1 = session.feedData(stream)
+        #expect(status1.ok)
+        #expect(status1.framesCommitted == 3)
+        #expect(session.frameIdentity == MingaFrameIdentity(generation: 1, frameSeq: 3))
+        let windowsBefore = session.windowCount
+        #expect(windowsBefore == 1)
+
+        session.resetConnection()
+        #expect(session.frameIdentity == nil)
+        #expect(session.windowCount == windowsBefore)
+
+        // New epoch can re-start at frame_seq 1 cleanly after resetConnection.
+        let step0Base64 = try #require(steps[0]["payload_base64"] as? String)
+        let step0Payload = try #require(Data(base64Encoded: step0Base64))
+        let status2 = session.feedData(Self.packet4(step0Payload))
+        #expect(status2.ok)
+        #expect(status2.framesCommitted == 1)
+        #expect(session.frameIdentity == MingaFrameIdentity(generation: 1, frameSeq: 1))
+    }
+}
+
+private extension MingaOutboundMessage {
+    func with(anchorOffset: UInt16) -> MingaOutboundMessage {
+        var copy = self
+        copy.u16s = [u16s[0], anchorOffset]
+        return copy
     }
 }

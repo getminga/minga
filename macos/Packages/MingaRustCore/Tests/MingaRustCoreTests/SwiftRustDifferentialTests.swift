@@ -20,13 +20,41 @@ struct SwiftRustDifferentialTests {
             .deletingLastPathComponent()
     }
 
+    /// The BEAM's own focus owner for a step (`MingaEditor.FocusOwner.derive/1`), by name.
+    private struct CorpusFocusTarget: Decodable {
+        let responder: String
+        let surface: String
+        let windowID: UInt32
+        let generation: UInt32
+
+        enum CodingKeys: String, CodingKey {
+            case responder, surface
+            case windowID = "window_id"
+            case generation
+        }
+
+        static let responders = ["editor_view", "picker_query", "search_query", "inline_edit"]
+        static let surfaces = ["editor", "file_tree", "agent", "git_status", "conflict", "inline_edit",
+                               "inline_ask", "prompt", "picker", "completion", "command_completion",
+                               "search", "hover_popup", "empty_state"]
+
+        /// The owner as the wire names it, or `nil` for a name this table lacks.
+        var owner: MingaFocusOwner? {
+            guard let responder = Self.responders.firstIndex(of: responder),
+                  let surface = Self.surfaces.firstIndex(of: surface) else { return nil }
+            return MingaFocusOwner(surface: UInt8(surface), responder: UInt8(responder), windowID: windowID, generation: generation)
+        }
+    }
+
     private struct CorpusExpect: Decodable {
         let storeRejected: Bool?
         let storePresent: Bool?
+        let focusTarget: CorpusFocusTarget?
 
         enum CodingKeys: String, CodingKey {
             case storeRejected = "store_rejected"
             case storePresent = "store_present"
+            case focusTarget = "focus_target"
         }
     }
 
@@ -118,7 +146,7 @@ struct SwiftRustDifferentialTests {
         out.append(contentsOf: utf8)
     }
 
-    private static func len16Command(_ opcode: UInt8, _ body: Data) -> Data {
+    static func len16Command(_ opcode: UInt8, _ body: Data) -> Data {
         var out = Data([opcode])
         appendU16(&out, UInt16(body.count))
         out.append(body)
@@ -132,7 +160,7 @@ struct SwiftRustDifferentialTests {
         return out
     }
 
-    private static func beginFrameCmd(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) -> Data {
+    static func beginFrameCmd(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) -> Data {
         var out = Data([OP_BEGIN_FRAME])
         appendU32(&out, frameSeq)
         appendU32(&out, baseFrameSeq)
@@ -140,7 +168,7 @@ struct SwiftRustDifferentialTests {
         return out
     }
 
-    private static func commitFrameCmd(frameSeq: UInt32, inputSeq: UInt32) -> Data {
+    static func commitFrameCmd(frameSeq: UInt32, inputSeq: UInt32) -> Data {
         var out = Data([OP_COMMIT_FRAME])
         appendU32(&out, frameSeq)
         appendU32(&out, inputSeq)
@@ -160,7 +188,7 @@ struct SwiftRustDifferentialTests {
         0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE,
     ]
 
-    private static let prebuiltFullThemeCmd: Data = {
+    static let prebuiltFullThemeCmd: Data = {
         var out = Data([OP_GUI_THEME, UInt8(requiredThemeSlots.count)])
         out.reserveCapacity(2 + requiredThemeSlots.count * 4)
         for (index, slot) in requiredThemeSlots.enumerated() {
@@ -304,7 +332,8 @@ struct SwiftRustDifferentialTests {
         addedRegions: [(role: UInt8, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32)] = [],
         removedRegions: [(role: UInt8, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32)] = [],
         includeAddedSectionWhenEmpty: Bool = false,
-        includeRemovedSectionWhenEmpty: Bool = false
+        includeRemovedSectionWhenEmpty: Bool = false,
+        labels: [(unit: UInt64, label: String)]? = nil
     ) -> Data {
         var sections: [(UInt8, Data)] = []
 
@@ -374,6 +403,16 @@ struct SwiftRustDifferentialTests {
             sections.append((0x08, body))
         }
 
+        if let labels {
+            var body = Data()
+            appendU16(&body, UInt16(labels.count))
+            for entry in labels {
+                appendU64(&body, entry.unit)
+                appendString16(&body, entry.label)
+            }
+            sections.append((0x0D, body))
+        }
+
         var out = Data([OP_GUI_GUTTER, UInt8(sections.count)])
         for (id, body) in sections {
             out.append(id)
@@ -401,10 +440,8 @@ struct SwiftRustDifferentialTests {
         var registeredFontIDs: Set<UInt8> = [0]
         var windows: [UInt16: GUIWindowContent] = [:]
         var windowChrome: [UInt16: SwiftWindowChromeState] = [:]
-        var focusOwner: Wire.FocusOwner?
         var cursorAnimationEnabled: Bool?
         var lineSpacingX100: UInt16 = 100
-        var needsYouCount: UInt16 = 0
         var openSurfacesMask: UInt32 = 0
         var extensionOverlayOpen = false
         var extensionPanelOpen = false
@@ -412,7 +449,7 @@ struct SwiftRustDifferentialTests {
         var committedTaskReview: (windowID: UInt16, generation: UInt64)?
 
         mutating func applyOutOfBand(data: Data) throws {
-            let decoded = try decodeFrame(from: data)
+            let decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
             for item in decoded.commands {
                 applySidecarEffect(item.command)
             }
@@ -431,7 +468,7 @@ struct SwiftRustDifferentialTests {
         mutating func applyFramedPacket(_ data: Data) -> Bool {
             let decoded: DecodedFrame
             do {
-                decoded = try decodeFrame(from: data)
+                decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
             } catch {
                 return false
             }
@@ -463,10 +500,8 @@ struct SwiftRustDifferentialTests {
             var nextFontIDs = registeredFontIDs
             var nextWindows = isKeyframe ? [:] : windows
             var nextWinChrome = isKeyframe ? [:] : windowChrome
-            var nextFocus = isKeyframe ? nil : focusOwner
             var nextCursorAnim = cursorAnimationEnabled
             var nextLineSpacing = lineSpacingX100
-            var nextNeedsYou = isKeyframe ? UInt16(0) : needsYouCount
             var nextMask = isKeyframe ? UInt32(0) : openSurfacesMask
             var nextExtOverlay = isKeyframe ? false : extensionOverlayOpen
             var nextExtPanel = isKeyframe ? false : extensionPanelOpen
@@ -537,26 +572,16 @@ struct SwiftRustDifferentialTests {
                     var wc = nextWinChrome[windowID] ?? SwiftWindowChromeState()
                     wc.presentationID = presentationID
                     nextWinChrome[windowID] = wc
-                case .guiFocusOwner(let owner):
-                    nextFocus = owner
                 case .guiCursorAnimation(let enabled):
                     nextCursorAnim = enabled
                 case .guiLineSpacing(let spacing):
                     nextLineSpacing = UInt16((spacing * 100.0).rounded())
-                case .guiStatusBar(let bar):
-                    nextNeedsYou = UInt16(bar.needsYouCount)
                 case .guiExtensionOverlay(let entries):
                     nextExtOverlay = !entries.isEmpty
                     setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
                 case .guiExtensionPanel(let panels):
                     nextExtPanel = !panels.isEmpty
                     setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
-                case .guiWhichKey(let wk):
-                    setSurface(&nextMask, .whichKey, open: wk.visible)
-                case .guiMinibuffer(let visible, _, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .minibuffer, open: visible)
-                case .guiPicker(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .picker, open: visible)
                 case .guiHoverPopup(let visible, _, _, _, _, _):
                     setSurface(&nextMask, .hover, open: visible)
                 case .guiSignatureHelp(let visible, _, _, _, _, _):
@@ -565,8 +590,6 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .floatPopup, open: visible)
                 case .guiCompletion(let visible, _, _, _, _, _, _, _, _, _, _):
                     setSurface(&nextMask, .completion, open: visible)
-                case .guiActMenu(let menu):
-                    setSurface(&nextMask, .actMenu, open: menu != nil)
                 case .guiNotifications(let list):
                     setSurface(&nextMask, .notifications, open: !list.isEmpty)
                 case .guiEditTimeline(let visible, _, _, _, _):
@@ -651,10 +674,8 @@ struct SwiftRustDifferentialTests {
             registeredFontIDs = nextFontIDs
             windows = nextWindows
             windowChrome = nextWinChrome
-            focusOwner = nextFocus
             cursorAnimationEnabled = nextCursorAnim
             lineSpacingX100 = nextLineSpacing
-            needsYouCount = nextNeedsYou
             openSurfacesMask = nextMask
             extensionOverlayOpen = nextExtOverlay
             extensionPanelOpen = nextExtPanel
@@ -663,7 +684,8 @@ struct SwiftRustDifferentialTests {
             return true
         }
 
-        func activeWindowID() -> UInt16? {
+        /// The active window, given the focus owner. Swift no longer decodes `gui_focus_owner`, so the caller passes the core's committed owner and this checks only the window choice.
+        func activeWindowID(focusOwner: MingaFocusOwner?) -> UInt16? {
             if let focusOwner,
                focusOwner.windowID <= UInt32(UInt16.max),
                focusOwner.windowID != 65_534 {
@@ -724,7 +746,8 @@ struct SwiftRustDifferentialTests {
         let rustWindows = rust.windows()
         let swiftIDs = swift.windows.keys.sorted()
         #expect(rustWindows.map(\.windowID) == swiftIDs, "\(context): window IDs")
-        let swiftActiveID = swift.activeWindowID()
+        let chromeSnapshot = rust.chromeSnapshot()
+        let swiftActiveID = swift.activeWindowID(focusOwner: chromeSnapshot.focusOwner)
 
         for rustWin in rustWindows {
             let swiftWin = try #require(swift.windows[rustWin.windowID], "\(context): missing Swift window \(rustWin.windowID)")
@@ -792,7 +815,7 @@ struct SwiftRustDifferentialTests {
                         expectedEntryCount = Set((0..<g.entries.count).map { g.entries[$0].bufLine }).count
                     }
                     #expect(rwc.gutterEntryCount == expectedEntryCount, "\(context): gutterEntryCount")
-                    #expect(rwc.hasAuthorship == (g.authorship != nil), "\(context): hasAuthorship")
+                    #expect(rwc.hasAuthorship == (chromeSnapshot.authorship(windowID: rustWin.windowID) != nil), "\(context): hasAuthorship")
                 }
                 #expect(rwc.hasIndentGuides == swc.hasIndentGuides, "\(context): hasIndentGuides")
                 #expect(rwc.presentationID == swc.presentationID, "\(context): presentationID")
@@ -801,17 +824,21 @@ struct SwiftRustDifferentialTests {
 
         // 4. Chrome summary
         let chrome = rust.chromeSummary
-        if let sf = swift.focusOwner {
-            let rf = try #require(chrome.focusOwner, "\(context): missing Rust focusOwner")
-            #expect(rf.surface == sf.surface, "\(context): focus surface")
-            #expect(rf.responder == sf.responder, "\(context): focus responder")
-            #expect(rf.windowID == sf.windowID, "\(context): focus windowID")
-            #expect(rf.generation == sf.generation, "\(context): focus generation")
-        } else {
-            #expect(chrome.focusOwner == nil, "\(context): unexpected Rust focusOwner")
+        // The snapshot the shell reads and the session's own summary describe the same committed owner.
+        #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
+        // Swift no longer decodes which-key, the minibuffer, the picker or the act menu, so their bits come from whether the snapshot the shell reads holds them.
+        var expectedMask = swift.openSurfacesMask
+        for (surface, open) in [
+            (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
+            (.minibuffer, chromeSnapshot.minibuffer != nil),
+            (.picker, chromeSnapshot.picker != nil),
+            (.actMenu, chromeSnapshot.actMenu != nil),
+        ] {
+            expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
-        #expect(chrome.openSurfacesMask == swift.openSurfacesMask, "\(context): openSurfacesMask")
-        #expect(chrome.needsYouCount == swift.needsYouCount, "\(context): needsYouCount")
+        #expect(chrome.openSurfacesMask == expectedMask, "\(context): openSurfacesMask")
+        // Swift no longer decodes the status bar, so the count the session reports is checked against the needs-you section (0x14) of the snapshot the shell reads.
+        #expect(chrome.needsYouCount == (chromeSnapshot.statusBar?.needsYouCount ?? 0), "\(context): needsYouCount")
         #expect(chrome.lineSpacingX100 == swift.lineSpacingX100, "\(context): lineSpacingX100")
         #expect(chrome.cursorAnimationEnabled == swift.cursorAnimationEnabled, "\(context): cursorAnimationEnabled")
         #expect(chrome.lastInputSeq == swift.lastInputSeq, "\(context): lastInputSeq")
@@ -826,6 +853,7 @@ struct SwiftRustDifferentialTests {
 
         let decoder = JSONDecoder()
         var replayedSteps = 0
+        var focusTargetsChecked = 0
 
         for fileURL in files {
             let transcript = try Self.loadTranscript(fileURL, decoder: decoder)
@@ -861,6 +889,13 @@ struct SwiftRustDifferentialTests {
                         #expect(oobStatus.ok, "\(stepLabel) after_cmd")
                     }
 
+                    // The snapshot's focus owner is exactly the one the BEAM derived for this step.
+                    if let target = step.expect?.focusTarget {
+                        let expected = try #require(target.owner, "\(stepLabel): unknown focus target name")
+                        #expect(rust.chromeSnapshot().focusOwner == expected, "\(stepLabel): snapshot focus owner")
+                        focusTargetsChecked += 1
+                    }
+
                     try Self.assertDifferentialParity(swift: swift, rust: rust, context: stepLabel)
                     replayedSteps += 1
 
@@ -885,7 +920,7 @@ struct SwiftRustDifferentialTests {
 
                         // Bare `residentWrapped` store steps have no transaction-paired `0xA9`; synthesize matching hydration.
                         if barePayload.first == OP_GUI_WINDOW_CONTENT,
-                           let decodedBare = try? decodeFrame(from: barePayload),
+                           let decodedBare = try? decodeFrame(from: barePayload, includeCoreShellEffects: true),
                            let contentCmd = decodedBare.commands.first?.command,
                            case .guiWindowContent(let content) = contentCmd,
                            content.rowStore.mode == .residentWrapped {
@@ -915,6 +950,9 @@ struct SwiftRustDifferentialTests {
         }
 
         #expect(replayedSteps > 0)
+        if category == "focus" {
+            #expect(focusTargetsChecked > 0, "the focus corpus names BEAM focus targets")
+        }
     }
 
     // MARK: - Suite 2: Chrome Surface Lifecycle Parity
@@ -1148,6 +1186,10 @@ struct SwiftRustDifferentialTests {
         #expect(chrome1.lineSpacingX100 == 135)
         #expect(chrome1.cursorAnimationEnabled == false)
         #expect(winChrome1?.hasIndentGuides == true)
+        #expect(rust.chromeSnapshot().searchState == MingaSearchState(
+            active: true, matchCount: 3, currentIndex: 1, flags: 0, query: Data("needle".utf8),
+            sessionID: 11, acknowledgedEditSeq: 2, status: 0
+        ))
 
         // Frame 2: close extension overlay while extension panel stays open -> .extension stays open.
         try runFrame(seq: 2, base: 1, inputSeq: 13, [
@@ -1179,171 +1221,344 @@ struct SwiftRustDifferentialTests {
         #expect(chrome3.needsYouCount == 0)
         #expect(chrome3.cursorAnimationEnabled == true)
         #expect(chrome3.lineSpacingX100 == 100)
+        #expect(rust.chromeSnapshot().searchState?.active == false)
     }
 
-    // MARK: - Suite 3: Authorship Differential & Rejection Parity
+    // MARK: - Suite 3: Authorship from the chrome snapshot
 
-    @Test("Suite 3: authorship snapshot, retain, patch, multi-strand resolution, and rejection parity")
-    func authorshipDifferentialAndRejectionParity() throws {
-        var swift = SwiftReferenceState()
+    /// One region of the Suite 3 set, by role and first line, which name it uniquely there.
+    private struct AuthoredRegionKey: Hashable {
+        let role: UInt8
+        let firstLine: UInt32
+    }
+
+    /// The strands Swift's own authorship model (`Wire.GutterAuthorship.region(at:pin:continuation:)`, retired with this snapshot) resolved for the Suite 3 sets, recorded before it was deleted.
+    /// One row per source line 0 to 11; each cell is `(pin, continuation)` = (false, false), (false, true), (true, false), (true, true), written `role/firstLine/head/shared` or `-` for no strand.
+    private static let recordedSnapshotStrands = [
+        "- - - -",
+        "2/1/0/0 2/1/0/0 2/1/0/0 2/1/0/0",
+        "0/2/1/0 0/2/0/0 0/2/1/0 0/2/1/0",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "1/4/1/1 0/2/0/1 1/4/1/1 0/2/1/1",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "- - - -",
+        "- - - -",
+    ]
+
+    private static let recordedPatchedStrands = [
+        "- - - -",
+        "- - - -",
+        "0/2/1/0 0/2/0/0 0/2/1/0 0/2/1/0",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "1/4/1/1 0/2/0/1 1/4/1/1 0/2/1/1",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "4/10/0/1 4/10/0/1 4/10/0/1 4/10/0/1",
+        "- - - -",
+    ]
+
+    @Test("Suite 3: authorship strands, labels and revision come from the chrome snapshot exactly as Swift's retired model resolved them")
+    func authorshipSnapshotParity() throws {
         var rust = MingaCoreSession()
 
         let rows = (0..<12).map { (rowID: UInt64($0 + 1), bufLine: UInt32($0), text: "line \($0)") }
         let winCmd = Self.windowContentCmd(windowID: 1, contentEpoch: 9, resident: true, rows: rows)
 
-        func assertAuthorshipLineParity(lines: ClosedRange<UInt32>, context: String) throws {
-            let swiftAuth = swift.windowChrome[1]?.gutter?.authorship
-            for line in lines {
-                for pin in [false, true] {
-                    for cont in [false, true] {
-                        let sMark = swiftAuth?.region(at: line, pin: pin, continuation: cont)
-                        let rStrand = rust.authorshipStrand(windowID: 1, line: line, pin: pin, continuation: cont)
-                        if let sMark {
-                            let r = try #require(rStrand, "\(context): expected Rust strand at line=\(line) pin=\(pin) cont=\(cont)")
-                            #expect(r.role == sMark.region.role.rawValue, "\(context): role line=\(line)")
-                            #expect(r.unit == sMark.region.unit, "\(context): unit line=\(line)")
-                            #expect(r.firstLine == sMark.region.firstLine, "\(context): firstLine line=\(line)")
-                            #expect(r.firstColumn == sMark.region.firstColumn, "\(context): firstColumn line=\(line)")
-                            #expect(r.lastLine == sMark.region.lastLine, "\(context): lastLine line=\(line)")
-                            #expect(r.isHead == sMark.head, "\(context): isHead line=\(line) pin=\(pin) cont=\(cont)")
-                            #expect(r.sharedWithUser == sMark.shared, "\(context): shared line=\(line) pin=\(pin) cont=\(cont)")
-                        } else {
-                            #expect(rStrand == nil, "\(context): unexpected Rust strand at line=\(line) pin=\(pin) cont=\(cont)")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Frame 1: Snapshot (kind=0) with overlapping multi-strand roles.
         let pendingRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (0, 42, 2, 0, 5)
         let deletionRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (1, 43, 4, 0, 4)
         let keptRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (2, 0, 1, 0, 3)
         let youRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (3, 0, 3, 2, 7)
         let sharedRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (4, 0, 8, 0, 9)
+        let addedShared: (UInt8, UInt64, UInt32, UInt32, UInt32) = (4, 0, 10, 0, 10)
+        var regions: [AuthoredRegionKey: (unit: UInt64, firstColumn: UInt32, lastLine: UInt32)] = [:]
+        for region in [pendingRegion, deletionRegion, keptRegion, youRegion, sharedRegion, addedShared] {
+            regions[AuthoredRegionKey(role: region.0, firstLine: region.2)] = (region.1, region.3, region.4)
+        }
 
-        let snapFrame = Self.beginFrameCmd(frameSeq: 1, baseFrameSeq: 0, generation: 1)
+        func assertStrands(_ snapshot: MingaChromeSnapshot, _ recorded: [String], context: String) throws {
+            let authorship = try #require(snapshot.authorship(windowID: 1), "\(context): authorship")
+            for (line, row) in recorded.enumerated() {
+                let cells = row.split(separator: " ")
+                var index = 0
+                for pin in [false, true] {
+                    for continuation in [false, true] {
+                        let mark = authorship.mark(line: UInt32(line), pin: pin, continuation: continuation)
+                        let label = "\(context): line=\(line) pin=\(pin) cont=\(continuation)"
+                        let cell = cells[index]
+                        index += 1
+                        guard cell != "-" else {
+                            #expect(mark == nil, "\(label): unexpected strand")
+                            continue
+                        }
+                        let fields = cell.split(separator: "/").map { UInt64($0)! }
+                        let strand = try #require(mark, "\(label): missing strand")
+                        let key = AuthoredRegionKey(role: UInt8(fields[0]), firstLine: UInt32(fields[1]))
+                        let region = try #require(regions[key], "\(label): unknown region")
+                        #expect(strand.role == key.role && strand.firstLine == key.firstLine, "\(label): region")
+                        #expect(strand.unit == region.unit && strand.firstColumn == region.firstColumn && strand.lastLine == region.lastLine, "\(label): region fields")
+                        #expect(strand.isHead == (fields[2] == 1), "\(label): head")
+                        #expect(strand.sharedWithUser == (fields[3] == 1), "\(label): shared")
+                    }
+                }
+            }
+        }
+
+        func commit(_ frame: Data, context: String) {
+            let status = rust.feedData(Self.packet4(frame))
+            #expect(status.ok && status.framesCommitted == 1, "\(context): commits")
+            _ = rust.drainOutbound()
+        }
+
+        // Frame 1: a snapshot with every role, overlapping, and unit labels.
+        commit(Self.beginFrameCmd(frameSeq: 1, baseFrameSeq: 0, generation: 1)
             + Self.fullThemeCmd()
             + winCmd
             + Self.guiGutterCmd(
                 windowID: 1,
                 resident: (epoch: 9, lineCount: 12, retainOverrides: 0),
                 authorshipHeader: (kind: 0, base: 0, revision: 10),
-                addedRegions: [pendingRegion, deletionRegion, keptRegion, youRegion, sharedRegion]
+                addedRegions: [pendingRegion, deletionRegion, keptRegion, youRegion, sharedRegion],
+                labels: [(42, "Fix auth lookup"), (43, "Drop the cache ✓")]
             )
-            + Self.commitFrameCmd(frameSeq: 1, inputSeq: 0)
+            + Self.commitFrameCmd(frameSeq: 1, inputSeq: 0), context: "snapshot")
+        let first = rust.chromeSnapshot()
+        try assertStrands(first, Self.recordedSnapshotStrands, context: "snapshot")
+        let firstAuthorship = try #require(first.authorship(windowID: 1))
+        #expect(firstAuthorship.revision == 10)
+        #expect(!firstAuthorship.isEmpty)
+        #expect(firstAuthorship.unitLabel(for: 42) == "Fix auth lookup")
+        #expect(firstAuthorship.unitLabel(for: 43).map { Data($0.utf8) } == Data("Drop the cache ✓".utf8))
+        #expect(firstAuthorship.unitLabel(for: 0) == nil && firstAuthorship.unitLabel(for: 99) == nil)
+        #expect(first.authorship(windowID: 2) == nil)
 
-        let snapOk = swift.applyFramedPacket(snapFrame)
-        #expect(snapOk)
-        let snapStatus = rust.feedData(Self.packet4(snapFrame))
-        #expect(snapStatus.ok && snapStatus.framesCommitted == 1)
-        try Self.assertDifferentialParity(swift: swift, rust: rust, context: "authorship snapshot")
-        try assertAuthorshipLineParity(lines: 0...11, context: "authorship snapshot")
-
-        // Frame 2: Retain (kind=1).
-        let retainFrame = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        // Frame 2: a retain keeps the regions, labels and revision.
+        commit(Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
             + Self.guiGutterCmd(
                 windowID: 1,
                 resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
                 authorshipHeader: (kind: 1, base: 10, revision: 10)
             )
-            + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0)
+            + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0), context: "retain")
+        let retained = rust.chromeSnapshot()
+        try assertStrands(retained, Self.recordedSnapshotStrands, context: "retain")
+        #expect(retained.authorship(windowID: 1)?.unitLabel(for: 42) == "Fix auth lookup")
 
-        let retainOk = swift.applyFramedPacket(retainFrame)
-        #expect(retainOk)
-        let retainStatus = rust.feedData(Self.packet4(retainFrame))
-        #expect(retainStatus.ok && retainStatus.framesCommitted == 1)
-        try assertAuthorshipLineParity(lines: 0...11, context: "authorship retain")
-
-        // Frame 3: Patch (kind=2) adding shared line 10 and removing keptRegion.
-        let addedShared: (UInt8, UInt64, UInt32, UInt32, UInt32) = (4, 0, 10, 0, 10)
-        let patchFrame = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
+        // Frame 3: a patch adds a shared line, removes the kept region and clears the labels with an empty replacement.
+        commit(Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
             + Self.guiGutterCmd(
                 windowID: 1,
                 resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
                 authorshipHeader: (kind: 2, base: 10, revision: 11),
                 addedRegions: [addedShared],
-                removedRegions: [keptRegion]
+                removedRegions: [keptRegion],
+                labels: []
             )
-            + Self.commitFrameCmd(frameSeq: 3, inputSeq: 0)
+            + Self.commitFrameCmd(frameSeq: 3, inputSeq: 0), context: "patch")
+        let patched = rust.chromeSnapshot()
+        try assertStrands(patched, Self.recordedPatchedStrands, context: "patch")
+        #expect(patched.authorship(windowID: 1)?.revision == 11)
+        #expect(patched.authorship(windowID: 1)?.unitLabel(for: 42) == nil)
+        // An earlier snapshot never changes under a later frame.
+        try assertStrands(first, Self.recordedSnapshotStrands, context: "first snapshot after the patch")
+        #expect(firstAuthorship.unitLabel(for: 42) == "Fix auth lookup")
 
-        let patchOk = swift.applyFramedPacket(patchFrame)
-        #expect(patchOk)
-        let patchStatus = rust.feedData(Self.packet4(patchFrame))
-        #expect(patchStatus.ok && patchStatus.framesCommitted == 1)
-        try assertAuthorshipLineParity(lines: 0...11, context: "authorship patch")
-
-        // Mutual rejection cases: malformed headers and malformed regions.
+        // Frames Swift's retired decoder refused: the core refuses each and keeps the committed set.
         let invalidGutters: [(label: String, gutter: Data)] = [
             ("unknown authorship kind=9", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 9, base: 11, revision: 12)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 9, base: 11, revision: 12))),
             ("snapshot with nonzero base", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 0, base: 1, revision: 12)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 0, base: 1, revision: 12))),
             ("snapshot with zero revision", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 0, base: 0, revision: 0)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 0, base: 0, revision: 0))),
             ("retain with revision != base", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 1, base: 11, revision: 12)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 1, base: 11, revision: 12))),
             ("patch with revision <= base", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 11)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 11))),
             ("region first > last", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(0, 99, 6, 0, 4)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(0, 99, 6, 0, 4)])),
             ("deletion first != last", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(1, 99, 4, 0, 5)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(1, 99, 4, 0, 5)])),
             ("non-pending with nonzero unit", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(2, 99, 1, 0, 1)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(2, 99, 1, 0, 1)])),
             ("pending with unit 0", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(0, 0, 1, 0, 1)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(0, 0, 1, 0, 1)])),
+            ("region past the line count", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(3, 0, 11, 0, 12)])),
+            ("label for unit 0", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(0, "none")])),
+            ("empty label", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "")])),
+            ("duplicate label", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "a"), (42, "b")])),
+            ("labels on a retain", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 1, base: 11, revision: 11), labels: [(42, "a")])),
+        ]
+
+        // A second copy of a singleton section would otherwise silently replace the first.
+        func withExtraSection(_ gutter: Data, id: UInt8, body: Data) -> Data {
+            var out = gutter
+            out[out.startIndex + 1] += 1
+            out.append(id)
+            Self.appendU16(&out, UInt16(body.count))
+            out.append(body)
+            return out
+        }
+        var secondHeader = Data([2])
+        Self.appendU64(&secondHeader, 11)
+        Self.appendU64(&secondHeader, 13)
+        var secondLabels = Data()
+        Self.appendU16(&secondLabels, 1)
+        Self.appendU64(&secondLabels, 42)
+        Self.appendString16(&secondLabels, "later")
+        let duplicateSections: [(label: String, gutter: Data)] = [
+            ("duplicate authorship header", withExtraSection(Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12)), id: 0x06, body: secondHeader)),
+            ("duplicate label table", withExtraSection(Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "first")]), id: 0x0D, body: secondLabels)),
+        ]
+
+        // Malformed wire text (labels and duplicate sections) is a decode failure, as Swift's decoder reported it; a region that does not fit the committed set is invalid retained rows.
+        let decodeFailure = GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
+        let invalidRows = GeneratedProtocol.FrameRejectionReason.invalidRetainedRows.rawValue
+        let decodeFailureCases: Set<String> = [
+            "label for unit 0", "empty label", "duplicate label", "duplicate authorship header", "duplicate label table",
         ]
 
         var nextSeq: UInt32 = 4
-        for (label, badGutter) in invalidGutters {
+        for (label, badGutter) in invalidGutters + duplicateSections {
             let badFrame = Self.beginFrameCmd(frameSeq: nextSeq, baseFrameSeq: 3, generation: 1)
                 + badGutter
                 + Self.commitFrameCmd(frameSeq: nextSeq, inputSeq: 0)
             nextSeq += 1
-
-            let badOk = swift.applyFramedPacket(badFrame)
-            #expect(!badOk, "\(label): Swift must reject")
             let rustStatus = rust.feedData(Self.packet4(badFrame))
             #expect(rustStatus.ok, "\(label): stream framing stays ok")
-            #expect(rustStatus.framesCommitted == 0, "\(label): Rust must not commit")
-            #expect(rustStatus.framesRejected == 1, "\(label): Rust must reject")
-            let currentRev = rust.revision
-            #expect(currentRev == 3, "\(label): Rust revision must remain unchanged")
-            _ = rust.drainOutbound()
+            #expect(rustStatus.framesCommitted == 0 && rustStatus.framesRejected == 1, "\(label): refused")
+            #expect(rust.revision == 3, "\(label): revision unchanged")
+            let rejected = rust.drainOutbound().first
+            #expect(rejected?[4] == OP_FRAME_REJECTED, "\(label): frame_rejected")
+            let expected = decodeFailureCases.contains(label) ? decodeFailure : invalidRows
+            #expect(rejected?[17] == expected, "\(label): reason \(rejected.map { String($0[17]) } ?? "none")")
+            #expect(rust.chromeSnapshot().authorship(windowID: 1)?.revision == 11, "\(label): committed revision")
         }
-        try assertAuthorshipLineParity(lines: 0...11, context: "post-rejection stability")
+        try assertStrands(rust.chromeSnapshot(), Self.recordedPatchedStrands, context: "after the refusals")
+    }
+
+    // MARK: - Suite 3b: Focus owner and search state from the chrome snapshot
+
+    private static func guiSearchStateCmd(
+        active: Bool, matchCount: UInt32, currentIndex: UInt32, flags: UInt8,
+        query: Data, sessionID: UInt32, ackEditSeq: UInt32, status: UInt8
+    ) -> Data {
+        var body = Data([active ? 1 : 0])
+        appendU32(&body, matchCount)
+        appendU32(&body, currentIndex)
+        body.append(flags)
+        appendU16(&body, UInt16(query.count))
+        body.append(query)
+        appendU32(&body, sessionID)
+        appendU32(&body, ackEditSeq)
+        body.append(status)
+        return len16Command(OP_GUI_SEARCH_STATE, body)
+    }
+
+    @Test("Suite 3b: focus owner and search state come from the snapshot byte for byte, once per command, and never change under later frames")
+    func focusAndSearchSnapshotParity() throws {
+        var rust = MingaCoreSession()
+        let winCmd = Self.windowContentCmd(windowID: 1, rows: [(100, 0, "let x = 1")])
+        let query = Data("néedle 🔍".utf8)
+
+        func frame(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var bytes = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq == 1 ? 0 : seq - 1, generation: 1)
+            if seq == 1 { bytes.append(Self.fullThemeCmd()); bytes.append(winCmd) }
+            for command in commands { bytes.append(command) }
+            bytes.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(bytes))
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.focusOwner == nil && empty.searchState == nil)
+        #expect(empty.hasSameFocusOwner(as: nil) && empty.hasSameSearchState(as: nil))
+
+        #expect(frame(1, [
+            Self.guiFocusOwnerCmd(responder: 2, surface: 11, windowID: 0xA1B2_C3D4, generation: 0x1234_5678),
+            Self.guiSearchStateCmd(active: true, matchCount: 0xDEAD_BEEF, currentIndex: 7, flags: 0x0B, query: query, sessionID: 0x0102_0304, ackEditSeq: 0x0A0B_0C0D, status: 3),
+        ]).framesCommitted == 1)
+        let first = rust.chromeSnapshot()
+        #expect(first.focusOwner == MingaFocusOwner(surface: 11, responder: 2, windowID: 0xA1B2_C3D4, generation: 0x1234_5678))
+        #expect(first.focusOwner == rust.chromeSummary.focusOwner)
+        let search = try #require(first.searchState)
+        #expect(search == MingaSearchState(active: true, matchCount: 0xDEAD_BEEF, currentIndex: 7, flags: 0x0B, query: query, sessionID: 0x0102_0304, acknowledgedEditSeq: 0x0A0B_0C0D, status: 3))
+        #expect(search.queryText == "néedle 🔍")
+        #expect(!first.hasSameFocusOwner(as: empty) && !first.hasSameSearchState(as: empty))
+        #expect(!first.hasSameFocusOwner(as: nil) && !first.hasSameSearchState(as: nil))
+
+        // A frame that sends neither keeps the very same commands.
+        #expect(frame(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameFocusOwner(as: first) && retained.hasSameSearchState(as: first))
+        #expect(retained.searchState == search)
+
+        // The same values sent again are new commands, which the shell applies again.
+        #expect(frame(3, [
+            Self.guiFocusOwnerCmd(responder: 2, surface: 11, windowID: 0xA1B2_C3D4, generation: 0x1234_5678),
+            Self.guiSearchStateCmd(active: true, matchCount: 0xDEAD_BEEF, currentIndex: 7, flags: 0x0B, query: query, sessionID: 0x0102_0304, ackEditSeq: 0x0A0B_0C0D, status: 3),
+        ]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(resent.focusOwner == first.focusOwner && resent.searchState == search)
+        #expect(!resent.hasSameFocusOwner(as: retained) && !resent.hasSameSearchState(as: retained))
+
+        // Values the protocol does not name refuse the frame and change nothing; the editor view alone may own surfaces from the act menu on.
+        for (label, bad) in [
+            ("responder 4", Self.guiFocusOwnerCmd(responder: 4, surface: 0, windowID: 1, generation: 0)),
+            ("surface 20", Self.guiFocusOwnerCmd(responder: 0, surface: 20, windowID: 1, generation: 0)),
+            ("picker query on the act menu", Self.guiFocusOwnerCmd(responder: 1, surface: 16, windowID: 1, generation: 0)),
+            ("inline edit on quickfix", Self.guiFocusOwnerCmd(responder: 3, surface: 19, windowID: 1, generation: 0)),
+            ("search status 4", Self.guiSearchStateCmd(active: true, matchCount: 0, currentIndex: 0, flags: 0, query: Data(), sessionID: 1, ackEditSeq: 0, status: 4)),
+            ("search query not UTF-8", Self.guiSearchStateCmd(active: true, matchCount: 0, currentIndex: 0, flags: 0, query: Data([0x61, 0xFF]), sessionID: 1, ackEditSeq: 0, status: 0)),
+            ("focus payload of 11 bytes", Self.len16Command(OP_GUI_FOCUS_OWNER, Data(repeating: 0, count: 11))),
+        ] {
+            let status = frame(4, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(rust.chromeSnapshot().hasSameFocusOwner(as: resent) && rust.chromeSnapshot().hasSameSearchState(as: resent), "\(label): unchanged")
+        }
+
+        // A keyframe starts from empty chrome; earlier snapshots keep what they held.
+        var keyframe = Self.beginFrameCmd(frameSeq: 10, baseFrameSeq: 0, generation: 2)
+        keyframe.append(Self.fullThemeCmd())
+        keyframe.append(winCmd)
+        keyframe.append(Self.commitFrameCmd(frameSeq: 10, inputSeq: 0))
+        #expect(rust.feedData(Self.packet4(keyframe)).framesCommitted == 1)
+        let afterKeyframe = rust.chromeSnapshot()
+        #expect(afterKeyframe.focusOwner == nil && afterKeyframe.searchState == nil)
+        #expect(first.focusOwner?.surface == 11 && first.searchState == search)
+
+        // A snapshot outlives the session that published it.
+        rust = MingaCoreSession()
+        #expect(resent.searchState?.query == query)
     }
 
     // MARK: - Suite 4: Out-of-Band Effects & QuitHandshake Parity
@@ -1471,79 +1686,57 @@ struct SwiftRustDifferentialTests {
         #expect(rKind2 == 2 && rID2 == withUnsafeBytes(of: sUUID2.uuid) { Data($0) })
         #expect(effects[8] == .shutdown)
 
-        // QuitHandshake state machine parity across all four outcomes + stale filtering.
-        let maybeReq1 = rust.beginQuit()
-        let req1 = try #require(maybeReq1)
-        #expect(req1 == 1)
-        let dup1 = rust.beginQuit()
-        #expect(dup1 == nil) // duplicate join
-        let proc0 = rust.isQuitProceeding
-        #expect(!proc0)
-
-        // Stale mismatched requestID must decode in Swift but be ignored by Rust state & effect queue.
-        let staleProceed = Self.quitResponseCmd(requestID: 99, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")
-        var swiftStale: [RenderCommand] = []
-        try decodeCommands(from: staleProceed) { swiftStale.append($0) }
-        guard case .applicationQuitResponse(let sStale) = swiftStale.first else {
-            Issue.record("expected applicationQuitResponse"); return
+        // Application quit handshake: every response Swift decodes drives the Rust handshake through quitReceive.
+        func apply(_ packet: Data) throws -> MingaQuitDirectives? {
+            var decoded: [RenderCommand] = []
+            try decodeCommands(from: packet) { decoded.append($0) }
+            guard case .applicationQuitResponse(let response) = decoded.first else {
+                Issue.record("expected applicationQuitResponse")
+                return nil
+            }
+            #expect(rust.feedData(Self.packet4(packet)).ok)
+            #expect(rust.drainEffects() == [.quitResponse(
+                requestID: response.requestID, outcome: response.outcome.rawValue,
+                dirtyCount: response.dirtyCount, bufferName: response.bufferName, detail: response.detail
+            )])
+            return rust.quitReceive(
+                requestID: response.requestID, outcome: response.outcome.rawValue,
+                dirtyCount: response.dirtyCount, bufferName: response.bufferName, detail: response.detail
+            )
         }
-        #expect(sStale.requestID == 99 && sStale.outcome == .proceeding)
-        let staleFeed = rust.feedData(Self.packet4(staleProceed))
-        #expect(staleFeed.ok)
-        let proc1 = rust.isQuitProceeding
-        #expect(!proc1)
-        let staleEffects = rust.drainEffects()
-        #expect(staleEffects.isEmpty)
+        func begin() -> UInt32? {
+            let directives = rust.quitBegin(waitingForFirstFrame: false)
+            guard let id = directives.requestToSend else { return nil }
+            #expect(rust.quitRequestSent(delivered: true).pending)
+            return id
+        }
 
-        // Cancelled (outcome=2) resets state so next beginQuit allocates requestID 2.
-        let cancelResp = Self.quitResponseCmd(requestID: req1, outcome: 2, dirtyCount: 1, bufferName: "a.ex", detail: "")
-        let cancelFeed = rust.feedData(Self.packet4(cancelResp))
-        #expect(cancelFeed.ok)
-        let proc2 = rust.isQuitProceeding
-        #expect(!proc2)
-        let maybeReq2 = rust.beginQuit()
-        let req2 = try #require(maybeReq2)
+        let req1 = try #require(begin())
+        #expect(req1 == 1)
+        #expect(begin() == nil) // a repeated Quit joins the waiting attempt
+
+        // A response for another request changes nothing.
+        #expect(try apply(Self.quitResponseCmd(requestID: 99, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")) == nil)
+
+        // Cancelled ends the attempt and answers the waiting host.
+        let cancelled = try apply(Self.quitResponseCmd(requestID: req1, outcome: 2, dirtyCount: 1, bufferName: "a.ex", detail: ""))
+        #expect(cancelled == MingaQuitDirectives(replyToHost: false, restoreFocus: true))
+        let req2 = try #require(begin())
         #expect(req2 == 2)
 
-        // SaveFailed (outcome=3) resets state so next beginQuit allocates requestID 3.
-        let saveFailedResp = Self.quitResponseCmd(requestID: req2, outcome: 3, dirtyCount: 1, bufferName: "b.ex", detail: "EACCES")
-        let saveFeed = rust.feedData(Self.packet4(saveFailedResp))
-        #expect(saveFeed.ok)
-        let proc3 = rust.isQuitProceeding
-        #expect(!proc3)
-        let maybeReq3 = rust.beginQuit()
-        let req3 = try #require(maybeReq3)
+        // Save failed ends it with the notice that names the buffer.
+        let saveFailed = try apply(Self.quitResponseCmd(requestID: req2, outcome: 3, dirtyCount: 1, bufferName: "b.ex", detail: "EACCES"))
+        #expect(saveFailed == MingaQuitDirectives(replyToHost: false, failure: "Quit was cancelled. b.ex: EACCES", restoreFocus: true))
+        let req3 = try #require(begin())
         #expect(req3 == 3)
 
-        // NeedsDecision (0) -> still active (duplicate beginQuit == nil), then Proceeding (1) -> isQuitProceeding.
-        let needsDecisionResp = Self.quitResponseCmd(requestID: req3, outcome: 0, dirtyCount: 2, bufferName: "c.ex", detail: "")
-        let proceedingResp = Self.quitResponseCmd(requestID: req3, outcome: 1, dirtyCount: 0, bufferName: "", detail: "")
-        for packet in [needsDecisionResp, proceedingResp] {
-            var swiftCmds: [RenderCommand] = []
-            try decodeCommands(from: packet) { swiftCmds.append($0) }
-            guard case .applicationQuitResponse(let resp) = swiftCmds.first else {
-                Issue.record("expected quit response"); return
-            }
-            let feedStatus = rust.feedData(Self.packet4(packet))
-            #expect(feedStatus.ok)
-            if resp.outcome == .needsDecision {
-                let proc = rust.isQuitProceeding
-                let dup = rust.beginQuit()
-                #expect(!proc)
-                #expect(dup == nil)
-            } else if resp.outcome == .proceeding {
-                let proc = rust.isQuitProceeding
-                #expect(proc)
-            }
-        }
-
-        let quitEffects = rust.drainEffects()
-        #expect(quitEffects == [
-            .quitResponse(requestID: 1, outcome: 2, dirtyCount: 1, bufferName: "a.ex", detail: ""),
-            .quitResponse(requestID: 2, outcome: 3, dirtyCount: 1, bufferName: "b.ex", detail: "EACCES"),
-            .quitResponse(requestID: 3, outcome: 0, dirtyCount: 2, bufferName: "c.ex", detail: ""),
-            .quitResponse(requestID: 3, outcome: 1, dirtyCount: 0, bufferName: "", detail: ""),
-        ])
+        // Needs decision releases the host; Proceeding then waits for the core to exit.
+        let needsDecision = try apply(Self.quitResponseCmd(requestID: req3, outcome: 0, dirtyCount: 2, bufferName: "c.ex", detail: ""))
+        #expect(needsDecision == MingaQuitDirectives(replyToHost: false))
+        #expect(begin() == nil)
+        let proceeding = try apply(Self.quitResponseCmd(requestID: req3, outcome: 1, dirtyCount: 0, bufferName: "", detail: ""))
+        #expect(proceeding == MingaQuitDirectives())
+        #expect(rust.quitCoreDidExit() == MingaQuitDirectives(quitApplication: true, disposition: .approvedTermination))
     }
 
     // MARK: - Suite 5: Outbound Wire Encoding Parity
@@ -1608,83 +1801,40 @@ struct SwiftRustDifferentialTests {
         let mouseExtremes = try #require(MingaOutboundEncoder.encodeMouse(row: Int16.min, col: Int16.max, button: MOUSE_BUTTON_LEFT, modifiers: 15, eventType: MOUSE_PRESS, clickCount: 3))
         #expect(mouseExtremes == Self.packet4(try #require(byName["mouse_event.extremes_triple_click"])))
 
-        // 5. guiAction (0x07) against golden fixtures and MingaProtocol action codes.
-        let togglePanel = try #require(MingaOutboundEncoder.encodeGuiAction(.togglePanel(panel: 2)))
-        #expect(togglePanel[4] == OP_GUI_ACTION && togglePanel[5] == GUI_ACTION_TOGGLE_PANEL)
-
-        let openFile = try #require(MingaOutboundEncoder.encodeGuiAction(.openFile(path: "lib/foo.ex")))
-        #expect(openFile[4] == OP_GUI_ACTION && openFile[5] == GUI_ACTION_OPEN_FILE)
-
-        let execCmd = try #require(MingaOutboundEncoder.encodeGuiAction(.executeCommand(name: "buffer_next")))
-        #expect(execCmd[4] == OP_GUI_ACTION && execCmd[5] == GUI_ACTION_EXECUTE_COMMAND)
-
-        let scrollToLine = try #require(MingaOutboundEncoder.encodeGuiAction(.scrollToLine(windowID: 1, generation: 2, line: 42)))
-        #expect(scrollToLine[4] == OP_GUI_ACTION && scrollToLine[5] == GUI_ACTION_SCROLL_TO_LINE)
-
-        let foldToggle = try #require(MingaOutboundEncoder.encodeGuiAction(.foldToggleAtLine(windowID: 1, generation: 2, bufferLine: 10)))
-        #expect(foldToggle[4] == OP_GUI_ACTION && foldToggle[5] == GUI_ACTION_FOLD_TOGGLE_AT_LINE)
-
-        let focusWin = try #require(MingaOutboundEncoder.encodeGuiAction(.focusWindow(windowID: 2, generation: 5)))
-        #expect(focusWin[4] == OP_GUI_ACTION && focusWin[5] == GUI_ACTION_FOCUS_WINDOW)
-
-        let paneFit = try #require(MingaOutboundEncoder.encodeGuiAction(.paneRowFit(windowID: 1, generation: 7, rows: 30)))
-        #expect(paneFit[4] == OP_GUI_ACTION && paneFit[5] == GUI_ACTION_PANE_ROW_FIT)
-
-        let pickerQuery = try #require(MingaOutboundEncoder.encodeGuiAction(.pickerQueryChanged(generation: 3, editSeq: 4, query: "abc")))
-        #expect(pickerQuery[4] == OP_GUI_ACTION && pickerQuery[5] == GUI_ACTION_PICKER_QUERY_CHANGED)
-
-        let pickerActivate = try #require(MingaOutboundEncoder.encodeGuiAction(.pickerItemActivate(activationGeneration: 3, activationID: 9)))
-        #expect(pickerActivate[4] == OP_GUI_ACTION && pickerActivate[5] == GUI_ACTION_PICKER_ITEM_ACTIVATE)
-
-        let pickerFit = try #require(MingaOutboundEncoder.encodeGuiAction(.pickerFit(generation: 3, rows: 12)))
-        #expect(pickerFit[4] == OP_GUI_ACTION && pickerFit[5] == GUI_ACTION_PICKER_FIT)
-
-        let searchQuery = try #require(MingaOutboundEncoder.encodeGuiAction(.searchQuery(sessionID: 1, editSeq: 2, query: "foo", flags: 1)))
-        #expect(searchQuery[4] == OP_GUI_ACTION && searchQuery[5] == GUI_ACTION_SEARCH_QUERY)
-
-        let searchNext = try #require(MingaOutboundEncoder.encodeGuiAction(.searchNext))
-        #expect(searchNext == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SEARCH_NEXT])))
-
-        let searchPrev = try #require(MingaOutboundEncoder.encodeGuiAction(.searchPrev))
-        #expect(searchPrev == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SEARCH_PREV])))
-
-        let searchDismiss = try #require(MingaOutboundEncoder.encodeGuiAction(.searchDismiss))
-        #expect(searchDismiss == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SEARCH_DISMISS])))
-
-        let fontInc = try #require(MingaOutboundEncoder.encodeGuiAction(.fontSizeAdjust(.increase)))
-        #expect(fontInc == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_FONT_SIZE_ADJUST, 1])))
-
-        let copyPkt = try #require(MingaOutboundEncoder.encodeGuiAction(.cmdCopy))
-        #expect(copyPkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_CMD_COPY])))
-
-        let cutPkt = try #require(MingaOutboundEncoder.encodeGuiAction(.cmdCut))
-        #expect(cutPkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_CMD_CUT])))
-
-        let sleepPkt = try #require(MingaOutboundEncoder.encodeGuiAction(.systemWillSleep))
-        #expect(sleepPkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SYSTEM_WILL_SLEEP])))
-
-        let wakePkt = try #require(MingaOutboundEncoder.encodeGuiAction(.systemDidWake))
-        #expect(wakePkt == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_SYSTEM_DID_WAKE])))
-
-        // Match available golden gui_action payloads directly where action codes overlap.
-        let matchingGoldenPairs: [(String, Data)] = [
-            ("gui_action.toggle_panel.typical", togglePanel),
-            ("gui_action.file_tree_collapse_all.empty", try #require(MingaOutboundEncoder.encodeGuiAction(.fileTreeCollapseAll))),
-            ("gui_action.file_tree_refresh.empty", try #require(MingaOutboundEncoder.encodeGuiAction(.fileTreeRefresh))),
-            ("gui_action.execute_command.typical", execCmd),
-            ("gui_action.system_will_sleep.empty", sleepPkt),
-            ("gui_action.system_did_wake.empty", wakePkt),
-            ("gui_action.cmd_copy.empty", copyPkt),
-            ("gui_action.cmd_cut.empty", cutPkt),
-            ("gui_action.search_next.empty", searchNext),
-            ("gui_action.search_prev.empty", searchPrev),
-            ("gui_action.search_dismiss.empty", searchDismiss),
-        ]
-        for (fixtureName, encoded) in matchingGoldenPairs {
-            if let golden = byName[fixtureName] {
-                #expect(encoded == Self.packet4(golden), "golden mismatch for \(fixtureName)")
-            }
+        // 5. guiAction (0x07) and the remaining messages through the descriptor, against golden fixtures.
+        func encoded(_ message: MingaOutboundMessage) throws -> Data {
+            try #require(MingaOutboundEncoder.encode(message))
         }
+        let utf8 = { (text: String) in Data(text.utf8) }
+        let descriptorGoldenPairs: [(String, MingaOutboundMessage)] = [
+            ("gui_action.toggle_panel.typical", .guiAction(GUI_ACTION_TOGGLE_PANEL, u8s: [2])),
+            ("gui_action.file_tree_collapse_all.empty", .guiAction(GUI_ACTION_FILE_TREE_COLLAPSE_ALL)),
+            ("gui_action.file_tree_refresh.empty", .guiAction(GUI_ACTION_FILE_TREE_REFRESH)),
+            ("gui_action.system_will_sleep.empty", .guiAction(GUI_ACTION_SYSTEM_WILL_SLEEP)),
+            ("gui_action.system_did_wake.empty", .guiAction(GUI_ACTION_SYSTEM_DID_WAKE)),
+            ("gui_action.cmd_copy.empty", .guiAction(GUI_ACTION_CMD_COPY)),
+            ("gui_action.cmd_cut.empty", .guiAction(GUI_ACTION_CMD_CUT)),
+            ("gui_action.search_next.empty", .guiAction(GUI_ACTION_SEARCH_NEXT)),
+            ("gui_action.search_prev.empty", .guiAction(GUI_ACTION_SEARCH_PREV)),
+            ("gui_action.search_dismiss.empty", .guiAction(GUI_ACTION_SEARCH_DISMISS)),
+            ("scroll_batch.unanchored_up_negative_delta", MingaOutboundMessage(opcode: OP_SCROLL_BATCH, kind: 1, u16s: [65535], i32s: [-32768], u32s: [99])),
+            ("resize.text_inset", MingaOutboundMessage(opcode: OP_RESIZE, u8s: [3], flags: [true], u16s: [120, 40])),
+            ("application_quit_request.typical", MingaOutboundMessage(opcode: OP_APPLICATION_QUIT_REQUEST, u32s: [UInt32.max])),
+        ]
+        for (fixtureName, message) in descriptorGoldenPairs {
+            let golden = try #require(byName[fixtureName], "missing fixture \(fixtureName)")
+            #expect(try encoded(message) == Self.packet4(golden), "golden mismatch for \(fixtureName)")
+        }
+        let execCmd = try encoded(.guiAction(GUI_ACTION_EXECUTE_COMMAND, bytes: [utf8("buffer_next")]))
+        #expect(execCmd[4] == OP_GUI_ACTION && execCmd[5] == GUI_ACTION_EXECUTE_COMMAND)
+        let fontInc = try encoded(.guiAction(GUI_ACTION_FONT_SIZE_ADJUST, kind: 1))
+        #expect(fontInc == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_FONT_SIZE_ADJUST, 1])))
+        let drop = try encoded(.guiAction(GUI_ACTION_DROP_FILES, kind: 1, u32s: [0, 0, 7], list: [utf8("/a"), utf8("/b")]))
+        #expect(drop == Self.packet4(Data([OP_GUI_ACTION, GUI_ACTION_DROP_FILES, 0, 0, 0, 7, 1, 0, 2, 0, 2, 0x2F, 0x61, 0, 2, 0x2F, 0x62])))
+        #expect(MingaOutboundEncoder.encode(.guiAction(0xEE)) == nil)
+        #expect(MingaOutboundEncoder.encode(MingaOutboundMessage(opcode: OP_SCROLL_BATCH, kind: 2)) == nil)
+        #expect(MingaOutboundEncoder.framePacket(Data([OP_INPUT_BARRIER, 0, 0, 0, 1])) == Data([0, 0, 0, 5, OP_INPUT_BARRIER, 0, 0, 0, 1]))
+        #expect(MingaOutboundEncoder.framePacket(Data()) == nil)
 
         // 6. frameApplied (0x0A) & frameRejected (0x0B) emitted by MingaCoreSession.
         var session = MingaCoreSession()
@@ -1713,11 +1863,633 @@ struct SwiftRustDifferentialTests {
         expectedReject.append(1) // retryable_recovery
         #expect(rejectedOut == Self.packet4(expectedReject))
 
-        // 7. applicationQuitRequest (0x0D) wire layout check against golden fixture and beginQuit().
-        let maybeQuitReqID = session.beginQuit()
-        let quitReqID = try #require(maybeQuitReqID)
+        // 7. applicationQuitRequest (0x0D): the id the handshake allocates goes out through the descriptor.
+        let quitReqID = try #require(session.quitBegin(waitingForFirstFrame: false).requestToSend)
         #expect(quitReqID == 1)
-        let quitGolden = try #require(byName["application_quit_request.typical"])
-        #expect(quitGolden == Data([OP_APPLICATION_QUIT_REQUEST, 0xFF, 0xFF, 0xFF, 0xFF]))
+        let quitPacket = try #require(MingaOutboundEncoder.encode(MingaOutboundMessage(opcode: OP_APPLICATION_QUIT_REQUEST, u32s: [quitReqID])))
+        #expect(quitPacket == Self.packet4(Data([OP_APPLICATION_QUIT_REQUEST, 0, 0, 0, 1])))
+    }
+}
+
+// MARK: - Suite 3c: Keyboard overlays from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    /// One BEAM-encoded overlay command from `test/fixtures/protocol_golden/beam_to_frontend.json`, with the values the BEAM gave its encoder.
+    private struct OverlayGolden {
+        let name: String
+        let message: String
+        let payload: Data
+        let expected: [String: Any]
+    }
+
+    private static let overlayMessages: Set<String> = [
+        "gui_which_key", "gui_which_key_panel", "gui_minibuffer", "gui_act_menu",
+        "gui_picker", "gui_picker_preview", "gui_picker_selection",
+    ]
+
+    private static func loadOverlayGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, overlayMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    /// A keyframe holding `commands`, which the core must commit.
+    private static func overlayKeyframe(_ commands: [Data], seq: UInt32 = 1) -> Data {
+        var frame = beginFrameCmd(frameSeq: seq, baseFrameSeq: 0, generation: 1)
+        frame.append(fullThemeCmd())
+        frame.append(windowContentCmd(windowID: 1, rows: [(100, 0, "let x = 1")]))
+        for command in commands { frame.append(command) }
+        frame.append(commitFrameCmd(frameSeq: seq, inputSeq: 0))
+        return frame
+    }
+
+    /// Checks one string accessor against a fixture value byte for byte. A value that is not UTF-8 reads as the empty string, as Swift's retired overlay decoders read it.
+    private static func expectText(_ actual: String, _ expected: Any?, _ label: String) {
+        let bytes: Data
+        switch expected {
+        case let text as String: bytes = Data(text.utf8)
+        case let raw as [String: Any]: bytes = (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+        default: bytes = Data()
+        }
+        let readable = String(data: bytes, encoding: .utf8) != nil
+        #expect(Data(actual.utf8) == (readable ? bytes : Data()), "\(label)")
+    }
+
+    private static func number(_ value: Any?) -> UInt64 {
+        (value as? NSNumber)?.uint64Value ?? 0
+    }
+
+    private static func list(_ value: Any?) -> [[String: Any]] {
+        value as? [[String: Any]] ?? []
+    }
+
+    private static func object(_ value: Any?) -> [String: Any]? {
+        value as? [String: Any]
+    }
+
+    private static func expectWhichKey(_ panel: MingaWhichKeyPanel?, _ expected: [String: Any], hasIcons: Bool, _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(panel == nil, "\(label): hidden")
+            return
+        }
+        let panel = try #require(panel, "\(label): shown")
+        expectText(panel.path, expected["Path"], "\(label) path")
+        expectText(panel.count, expected["Count"], "\(label) count")
+        #expect(UInt64(panel.countTone) == number(expected["CountTone"]), "\(label) count tone")
+        let crumbs = list(expected["Crumbs"])
+        #expect(panel.crumbs.count == crumbs.count, "\(label) crumbs")
+        for (crumb, want) in zip(panel.crumbs, crumbs) {
+            expectText(crumb.key, want["Key"], "\(label) crumb key")
+            expectText(crumb.label, want["Label"], "\(label) crumb label")
+            expectText(crumb.path, want["Path"], "\(label) crumb path")
+        }
+        let hints = list(expected["Hints"])
+        #expect(panel.hints.count == hints.count, "\(label) hints")
+        for (hint, want) in zip(panel.hints, hints) {
+            expectText(hint.key, want["Key"], "\(label) hint key")
+            expectText(hint.label, want["Label"], "\(label) hint label")
+        }
+        let entries = list(expected["Entries"])
+        #expect(panel.entries.count == entries.count, "\(label) entries")
+        for (entry, want) in zip(panel.entries, entries) {
+            #expect(UInt64(entry.kind) == number(want["Kind"]) && UInt64(entry.codepoint) == number(want["Codepoint"])
+                && UInt64(entry.modifiers) == number(want["Modifiers"]) && UInt64(entry.countTone) == number(want["CountTone"]),
+                "\(label) entry scalars")
+            expectText(entry.key, want["Key"], "\(label) entry key")
+            expectText(entry.label, want["Label"], "\(label) entry label")
+            expectText(entry.section, want["Section"], "\(label) entry section")
+            expectText(entry.count, want["Count"], "\(label) entry count")
+            expectText(entry.platformKey, want["PlatformKey"], "\(label) entry platform key")
+            expectText(entry.icon, hasIcons ? want["Icon"] : nil, "\(label) entry icon")
+        }
+    }
+
+    private static func expectMinibuffer(_ minibuffer: MingaMinibuffer?, _ expected: [String: Any], _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(minibuffer == nil, "\(label): hidden")
+            return
+        }
+        let minibuffer = try #require(minibuffer, "\(label): shown")
+        #expect(UInt64(minibuffer.mode) == number(expected["Mode"]) && UInt64(minibuffer.cursorPos) == number(expected["CursorPos"])
+            && UInt64(minibuffer.selectedIndex) == number(expected["SelectedIndex"])
+            && UInt64(minibuffer.totalCandidates) == number(expected["TotalCandidates"])
+            && UInt64(minibuffer.generation) == number(expected["Generation"]), "\(label) scalars")
+        expectText(minibuffer.prompt, expected["Prompt"], "\(label) prompt")
+        expectText(minibuffer.input, expected["Input"], "\(label) input")
+        expectText(minibuffer.context, expected["Context"], "\(label) context")
+        let candidates = list(expected["Candidates"])
+        let ids = expected["CandidateIds"] as? [Any] ?? []
+        #expect(minibuffer.candidates.count == candidates.count && ids.count == candidates.count, "\(label) candidates")
+        for (index, (candidate, want)) in zip(minibuffer.candidates, candidates).enumerated() {
+            #expect(UInt64(candidate.matchScore) == number(want["MatchScore"]), "\(label) score")
+            #expect(candidate.matchPositions.map(UInt64.init) == (want["MatchPositions"] as? [NSNumber] ?? []).map(\.uint64Value), "\(label) positions")
+            expectText(candidate.label, want["Label"], "\(label) candidate label")
+            expectText(candidate.description, want["Description"], "\(label) candidate description")
+            expectText(candidate.annotation, want["Annotation"], "\(label) candidate annotation")
+            expectText(candidate.id, ids[index], "\(label) candidate id")
+        }
+    }
+
+    private static func expectActMenu(_ menu: MingaActMenu?, _ expected: [String: Any], _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(menu == nil, "\(label): hidden")
+            return
+        }
+        let menu = try #require(menu, "\(label): shown")
+        #expect(menu.offerID == number(expected["OfferID"]) && UInt64(menu.role) == number(expected["Role"])
+            && menu.boundKeys == (number(expected["BoundKeys"]) == 1)
+            && UInt64(menu.anchorRow) == number(expected["AnchorRow"]) && UInt64(menu.anchorColumn) == number(expected["AnchorColumn"])
+            && UInt64(menu.selected) == number(expected["Selected"]), "\(label) scalars")
+        expectText(menu.title, expected["Title"], "\(label) title")
+        expectText(menu.query, expected["Query"], "\(label) query")
+        for (rows, key) in [(menu.lead, "Lead"), (menu.rows, "Rows")] {
+            let want = list(expected[key])
+            #expect(rows.count == want.count, "\(label) \(key)")
+            for (row, wantRow) in zip(rows, want) {
+                #expect(UInt64(row.id) == number(wantRow["ID"]) && row.destructive == (number(wantRow["Destructive"]) == 1), "\(label) \(key) scalars")
+                expectText(row.key, wantRow["Key"], "\(label) \(key) key")
+                expectText(row.label, wantRow["Label"], "\(label) \(key) label")
+                expectText(row.hint, wantRow["Hint"], "\(label) \(key) hint")
+                expectText(row.detail, wantRow["Detail"], "\(label) \(key) detail")
+                expectText(row.section, wantRow["Section"], "\(label) \(key) section")
+            }
+        }
+    }
+
+    private static func expectPicker(_ picker: MingaPicker?, _ expected: [String: Any], _ label: String) throws {
+        guard let header = object(expected["Header"]), number(header["Visible"]) == 1 else {
+            #expect(picker == nil, "\(label): closed")
+            return
+        }
+        let picker = try #require(picker, "\(label): open")
+        let items = list(expected["Items"])
+        // The core clamps the selection to the rows it holds, as `PickerState` did with the value Swift decoded.
+        let selected = min(number(header["SelectedIndex"]), UInt64(max(items.count - 1, 0)))
+        #expect(UInt64(picker.selectedIndex) == selected, "\(label) selected index")
+        #expect(UInt64(picker.selectedItemID) == (items.isEmpty ? 0 : number(items[Int(selected)]["ActivationID"])), "\(label) selected item")
+        #expect(UInt64(picker.filteredCount) == number(header["FilteredCount"]) && UInt64(picker.totalCount) == number(header["TotalCount"])
+            && picker.hasPreview == (number(header["HasPreview"]) != 0)
+            && UInt64(picker.activationGeneration) == number(header["ActivationGeneration"])
+            && UInt64(picker.listRevision) == number(header["ListRevision"]) && UInt64(picker.presentation) == number(header["Presentation"]),
+            "\(label) header")
+        expectText(picker.title, header["Title"], "\(label) title")
+        let query = object(expected["Query"]) ?? [:]
+        expectText(picker.query, query["Text"], "\(label) query")
+        #expect(UInt64(picker.queryGeneration) == number(query["Generation"]) && UInt64(picker.acknowledgedQueryEditSeq) == number(query["AcknowledgedEditSeq"]), "\(label) query identity")
+        expectText(picker.modePrefix, object(expected["ModePrefix"])?["Text"], "\(label) mode prefix")
+        let load = object(expected["LoadStatus"]) ?? [:]
+        #expect(UInt64(picker.loadStatus) == number(load["Status"]), "\(label) load status")
+        expectText(picker.loadMessage, load["Message"], "\(label) load message")
+        #expect(picker.enterSelects == (number(object(expected["EnterSelection"])?["Selects"]) != 0), "\(label) enter selects")
+        #expect(picker.items.count == items.count, "\(label) items")
+        for (item, want) in zip(picker.items, items) {
+            #expect(UInt64(item.iconColor) == number(want["IconColor"]) && UInt64(item.flags) == number(want["Flags"])
+                && UInt64(item.activationID) == number(want["ActivationID"]) && UInt64(item.statusTone) == number(want["StatusTone"])
+                && item.matchPositions.map(UInt64.init) == (want["MatchPositions"] as? [NSNumber] ?? []).map(\.uint64Value),
+                "\(label) item scalars")
+            for (actual, key) in [(item.label, "Label"), (item.description, "Description"), (item.annotation, "Annotation"),
+                                  (item.status, "Status"), (item.group, "Group"), (item.subgroup, "Subgroup")] {
+                expectText(actual, want[key], "\(label) item \(key)")
+            }
+        }
+        let keys = list(expected["Keys"])
+        #expect(picker.keys.map { [UInt64($0.codepoint), UInt64($0.modifiers), UInt64($0.preview)] }
+            == keys.map { [number($0["Codepoint"]), number($0["Modifiers"]), number($0["Preview"])] }, "\(label) keys")
+        let empty = object(expected["Empty"])
+        #expect(picker.listKeys == (number(empty?["ListKeys"]) == 1), "\(label) list keys")
+        // The hints section wins; a picker offering next steps takes its empty state's hints.
+        let hints = expected["Hints"].map(list) ?? list(empty?["Hints"])
+        #expect(picker.hints.count == hints.count, "\(label) hints")
+        for (hint, want) in zip(picker.hints, hints) {
+            expectText(hint.keys, want["Keys"], "\(label) hint keys")
+            expectText(hint.word, want["Word"], "\(label) hint word")
+        }
+        guard let emptyList = object(empty?["Empty"]) else {
+            #expect(picker.empty == nil, "\(label) no empty state")
+            return
+        }
+        let actual = try #require(picker.empty, "\(label) empty state")
+        expectText(actual.glyph, emptyList["Glyph"], "\(label) empty glyph")
+        expectText(actual.title, emptyList["Title"], "\(label) empty title")
+        expectText(actual.why, emptyList["Why"], "\(label) empty why")
+        #expect(UInt64(actual.selected) == number(emptyList["Selected"]), "\(label) empty selected")
+        let actions = list(emptyList["Actions"])
+        #expect(actual.actions.count == actions.count, "\(label) empty actions")
+        for (action, want) in zip(actual.actions, actions) {
+            expectText(action.id, want["ID"], "\(label) action id")
+            expectText(action.key, want["Key"], "\(label) action key")
+            expectText(action.label, want["Label"], "\(label) action label")
+        }
+    }
+
+    private static func expectPreview(_ preview: [[MingaPreviewSegment]]?, _ expected: [String: Any], _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(preview == nil, "\(label): hidden")
+            return
+        }
+        let preview = try #require(preview, "\(label): shown")
+        let lines = list(expected["Lines"])
+        #expect(preview.count == lines.count, "\(label) lines")
+        for (line, want) in zip(preview, lines) {
+            let segments = list(want["Segments"])
+            #expect(line.count == segments.count, "\(label) segments")
+            for (segment, wantSegment) in zip(line, segments) {
+                #expect(UInt64(segment.fg) == number(wantSegment["FG"]) && UInt64(segment.flags) == number(wantSegment["Flags"]), "\(label) segment style")
+                #expect(segment.bold == (number(wantSegment["Flags"]) & 1 == 1), "\(label) bold")
+                expectText(segment.text, wantSegment["Text"], "\(label) segment text")
+            }
+        }
+    }
+
+    @Test("Suite 3c: which-key, the minibuffer, the act menu and the picker come from the snapshot byte for byte as the BEAM encoded them")
+    func overlayGoldenParity() throws {
+        let goldens = try Self.loadOverlayGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.overlayMessages, "every overlay message has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_which_key":
+                try Self.expectWhichKey(snapshot.whichKey, golden.expected, hasIcons: false, golden.name)
+            case "gui_which_key_panel":
+                try Self.expectWhichKey(snapshot.whichKey, golden.expected, hasIcons: true, golden.name)
+            case "gui_minibuffer":
+                try Self.expectMinibuffer(snapshot.minibuffer, golden.expected, golden.name)
+            case "gui_act_menu":
+                try Self.expectActMenu(snapshot.actMenu, golden.expected, golden.name)
+            case "gui_picker":
+                try Self.expectPicker(snapshot.picker, golden.expected, golden.name)
+            case "gui_picker_preview":
+                try Self.expectPreview(snapshot.pickerPreview, golden.expected, golden.name)
+            default:
+                #expect(snapshot.pickerSelection == MingaPickerSelection(
+                    generation: UInt32(Self.number(golden.expected["ActivationGeneration"])),
+                    selectedItemID: UInt32(Self.number(golden.expected["SelectedItemID"]))
+                ), "\(golden.name)")
+            }
+        }
+    }
+
+    private static func golden(_ name: String, in goldens: [OverlayGolden]) throws -> Data {
+        try #require(goldens.first { $0.name == name }, "fixture \(name)").payload
+    }
+
+    private static func pickerSelectionCmd(generation: UInt32, itemID: UInt32) -> Data {
+        var body = Data()
+        appendU32(&body, generation)
+        appendU32(&body, itemID)
+        appendU32(&body, 0)
+        return len16Command(OP_GUI_PICKER_SELECTION, body)
+    }
+
+    private static func actMenuCmd(
+        visible: UInt8 = 1, offerID: UInt64 = 9, role: UInt8 = 0, boundKeys: UInt8 = 0,
+        anchorRow: UInt16 = 0xFFFF, anchorColumn: UInt16 = 0xFFFF, leadCount: Int = 1
+    ) -> Data {
+        var body = Data([visible])
+        guard visible != 0 else { return len32Command(OP_GUI_ACT_MENU, body) }
+        appendU64(&body, offerID)
+        body.append(contentsOf: [role, boundKeys])
+        appendU16(&body, anchorRow)
+        appendU16(&body, anchorColumn)
+        appendU16(&body, 1)
+        appendString16(&body, "Change")
+        appendString16(&body, "")
+        func row(_ id: UInt16) {
+            appendU16(&body, id)
+            appendString8(&body, "y")
+            for text in ["Keep", "y", "", "This change"] { appendString16(&body, text) }
+            body.append(0)
+        }
+        body.append(UInt8(leadCount))
+        for index in 0..<leadCount { row(UInt16(index + 1)) }
+        appendU16(&body, 1)
+        row(UInt16(leadCount + 1))
+        return len32Command(OP_GUI_ACT_MENU, body)
+    }
+
+    @Test("Suite 3c: each overlay command is applied once, a selection is its own command, snapshots never change under later frames, and the core refuses what Swift's retired decoders refused")
+    func overlayIdentityAndRefusalParity() throws {
+        let goldens = try Self.loadOverlayGoldens()
+        let whichKey = try Self.golden("gui_which_key_panel.typical", in: goldens)
+        let minibuffer = try Self.golden("gui_minibuffer.typical", in: goldens)
+        let menu = try Self.golden("gui_act_menu.lead_and_rows", in: goldens)
+        let picker = try Self.golden("gui_picker.typical", in: goldens)
+        let preview = try Self.golden("gui_picker_preview.styled_lines", in: goldens)
+        let hiddenAll = try ["gui_which_key_panel.hidden", "gui_minibuffer.hidden", "gui_act_menu.hidden", "gui_picker.hidden", "gui_picker_preview.hidden"]
+            .map { try Self.golden($0, in: goldens) }
+
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.whichKey == nil && empty.minibuffer == nil && empty.actMenu == nil && empty.picker == nil)
+        #expect(empty.pickerPreview == nil && empty.pickerSelection == nil)
+
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([whichKey, minibuffer, menu, picker, preview]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        let firstPicker = try #require(first.picker)
+        #expect(first.whichKey != nil && first.minibuffer != nil && first.actMenu != nil && first.pickerPreview != nil)
+        #expect(!first.hasSameWhichKey(as: empty) && !first.hasSameMinibuffer(as: empty) && !first.hasSameActMenu(as: empty))
+        #expect(!first.hasSamePicker(as: empty) && !first.hasSamePickerPreview(as: nil) && first.hasSamePickerSelection(as: nil))
+
+        // A frame that sends none of them keeps every command.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameWhichKey(as: first) && retained.hasSameMinibuffer(as: first) && retained.hasSameActMenu(as: first))
+        #expect(retained.hasSamePicker(as: first) && retained.hasSamePickerPreview(as: first) && retained.hasSamePickerSelection(as: first))
+
+        // A selection the picker holds moves its row but leaves the picker command; one it does not hold is still a new selection.
+        let other = try #require(firstPicker.items.first { $0.activationID != firstPicker.selectedItemID })
+        #expect(delta(3, [Self.pickerSelectionCmd(generation: firstPicker.activationGeneration, itemID: other.activationID)]).framesCommitted == 1)
+        let selected = rust.chromeSnapshot()
+        #expect(selected.hasSamePicker(as: retained) && !selected.hasSamePickerSelection(as: retained))
+        #expect(selected.pickerSelection == MingaPickerSelection(generation: firstPicker.activationGeneration, selectedItemID: other.activationID))
+        #expect(selected.picker?.selectedItemID == other.activationID)
+        #expect(delta(4, [Self.pickerSelectionCmd(generation: firstPicker.activationGeneration &+ 1, itemID: other.activationID)]).framesCommitted == 1)
+        let stale = rust.chromeSnapshot()
+        #expect(!stale.hasSamePickerSelection(as: selected) && stale.picker == selected.picker)
+
+        // The same bytes sent again are new commands; a new picker command drops the selection.
+        #expect(delta(5, [whichKey, minibuffer, menu, picker, preview]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(!resent.hasSameWhichKey(as: stale) && !resent.hasSameMinibuffer(as: stale) && !resent.hasSameActMenu(as: stale))
+        #expect(!resent.hasSamePicker(as: stale) && !resent.hasSamePickerPreview(as: stale))
+        #expect(resent.pickerSelection == nil && resent.picker == firstPicker && resent.whichKey == first.whichKey)
+
+        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        for (label, bad) in [
+            ("act menu visible 2", Self.actMenuCmd(visible: 2)),
+            ("act menu role 3", Self.actMenuCmd(role: 3)),
+            ("act menu offer 0", Self.actMenuCmd(offerID: 0)),
+            ("act menu with three lead rows", Self.actMenuCmd(leadCount: 3)),
+            ("act menu bound keys 2", Self.actMenuCmd(boundKeys: 2)),
+            ("act menu caret row on a grid column", Self.actMenuCmd(anchorRow: 0xFFFE, anchorColumn: 4)),
+            ("which-key panel visible 2", Self.len32Command(OP_GUI_WHICH_KEY_PANEL, Data([2]))),
+        ] {
+            let status = delta(6, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            let after = rust.chromeSnapshot()
+            #expect(after.hasSameActMenu(as: resent) && after.hasSameWhichKey(as: resent), "\(label): unchanged")
+        }
+        for (label, good) in [
+            ("act menu at a grid point", Self.actMenuCmd(role: 2, boundKeys: 1, anchorRow: 3, anchorColumn: 7, leadCount: 2)),
+            ("act menu at the caret", Self.actMenuCmd(anchorRow: 0xFFFE, anchorColumn: 0xFFFE)),
+        ] {
+            var fresh = MingaCoreSession()
+            #expect(fresh.feedData(Self.packet4(Self.overlayKeyframe([good]))).framesCommitted == 1, "\(label): commits")
+        }
+
+        // Hiding is a new command, and a hidden surface reads as absent.
+        let beforeHide = rust.chromeSnapshot()
+        #expect(delta(6, hiddenAll).framesCommitted == 1)
+        let hidden = rust.chromeSnapshot()
+        #expect(hidden.whichKey == nil && hidden.minibuffer == nil && hidden.actMenu == nil && hidden.picker == nil && hidden.pickerPreview == nil)
+        #expect(!hidden.hasSameWhichKey(as: beforeHide) && !hidden.hasSameMinibuffer(as: beforeHide) && !hidden.hasSameActMenu(as: beforeHide))
+        #expect(!hidden.hasSamePicker(as: beforeHide) && !hidden.hasSamePickerPreview(as: beforeHide))
+
+        // A keyframe starts from empty chrome; earlier snapshots keep what they held, even after their session is gone.
+        rust = MingaCoreSession()
+        #expect(first.picker == firstPicker && first.whichKey != nil && first.actMenu != nil && first.minibuffer != nil)
+    }
+}
+
+// MARK: - Suite 3d: The status bar from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    /// The BEAM's `gui_status_bar` golden fixtures from `test/fixtures/protocol_golden/beam_to_frontend.json`, with the values the BEAM gave its encoder.
+    private static func loadStatusBarGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard fixture["message"] as? String == "gui_status_bar",
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: "gui_status_bar", payload: payload, expected: expected)
+        }
+    }
+
+    private static func expectSegments(_ segments: [MingaModelineSegment], _ expected: [[String: Any]], _ label: String) {
+        #expect(segments.count == expected.count, "\(label) count")
+        for (segment, want) in zip(segments, expected) {
+            #expect(UInt64(segment.fg) == number(want["FG"]) && UInt64(segment.bg) == number(want["BG"])
+                && UInt64(segment.attrs) == number(want["Attrs"]) && UInt64(segment.drop) == number(want["Drop"])
+                && UInt64(segment.flags) == number(want["Flags"]) && UInt64(segment.state) == number(want["State"]),
+                "\(label) scalars")
+            for (actual, key) in [(segment.name, "Name"), (segment.text, "Text"), (segment.target, "Target"), (segment.compact, "Compact"),
+                                  (segment.key, "Key"), (segment.label, "Label"), (segment.icon, "Icon"), (segment.detail, "Detail")] {
+                expectText(actual, want[key], "\(label) \(key)")
+            }
+        }
+    }
+
+    /// Checks every accessor of `bar` against the values the BEAM encoded: a section the fixture lacks reads as zero, empty or absent.
+    private static func expectStatusBar(_ bar: MingaStatusBar?, _ expected: [String: Any], _ label: String) throws {
+        let bar = try #require(bar, "\(label): held")
+        let identity = object(expected["Identity"]) ?? [:]
+        #expect(UInt64(bar.contentKind) == number(identity["ContentKind"]) && UInt64(bar.mode) == number(identity["Mode"])
+            && UInt64(bar.flags) == number(identity["Flags"]), "\(label) identity")
+        let cursor = object(expected["Cursor"]) ?? [:]
+        #expect(UInt64(bar.cursorLine) == number(cursor["Line"]) && UInt64(bar.cursorCol) == number(cursor["Col"])
+            && UInt64(bar.lineCount) == number(cursor["LineCount"]), "\(label) cursor")
+        let diagnostics = object(expected["Diagnostics"]) ?? [:]
+        #expect([bar.errorCount, bar.warningCount, bar.infoCount, bar.hintCount].map(UInt64.init)
+            == ["Errors", "Warnings", "Info", "Hints"].map { number(diagnostics[$0]) }, "\(label) diagnostics")
+        let language = object(expected["Language"]) ?? [:]
+        #expect(UInt64(bar.lspStatus) == number(language["LSPStatus"]) && UInt64(bar.parserStatus) == number(language["ParserStatus"]), "\(label) language")
+        let git = object(expected["Git"]) ?? [:]
+        expectText(bar.gitBranch, git["Branch"], "\(label) branch")
+        #expect([bar.gitAdded, bar.gitModified, bar.gitDeleted].map(UInt64.init)
+            == ["Added", "Modified", "Deleted"].map { number(git[$0]) }, "\(label) git counts")
+        let file = object(expected["File"]) ?? [:]
+        expectText(bar.fileIcon, file["Icon"], "\(label) file icon")
+        #expect(UInt64(bar.fileIconColor) == number(file["IconColor"]), "\(label) file icon color")
+        expectText(bar.filename, file["Filename"], "\(label) filename")
+        expectText(bar.filetype, file["Filetype"], "\(label) filetype")
+        expectText(bar.message, object(expected["Message"])?["Text"], "\(label) message")
+        #expect(UInt64(bar.macroRegister) == number(object(expected["Recording"])?["MacroRegister"]), "\(label) recording")
+        let selection = object(expected["Selection"]) ?? [:]
+        #expect(UInt64(bar.selectionMode) == number(selection["SelectionMode"]) && UInt64(bar.selectionSize) == number(selection["SelectionSize"]), "\(label) selection")
+        expectText(bar.pendingKeys, object(expected["PendingKeys"])?["Keys"], "\(label) pending keys")
+
+        let actions = list(expected["MessageActions"])
+        #expect(bar.messageActions.count == actions.count, "\(label) message actions")
+        for (action, want) in zip(bar.messageActions, actions) {
+            expectText(action.id, want["ID"], "\(label) action id")
+            expectText(action.key, want["Key"], "\(label) action key")
+            expectText(action.label, want["Label"], "\(label) action label")
+        }
+
+        #expect(bar.needsYouCount.map(UInt64.init) == object(expected["NeedsYou"]).map { number($0["NeedsYouCount"]) }, "\(label) needs you")
+        #expect(bar.indent.map { [UInt64($0.type), UInt64($0.size)] }
+            == object(expected["Indent"]).map { [number($0["IndentType"]), number($0["IndentSize"])] }, "\(label) indent")
+        #expect(bar.reviewConflictIndex.map(UInt64.init) == object(expected["ReviewConflict"]).map { number($0["ConflictIndex"]) }, "\(label) conflict")
+
+        if let review = object(expected["Review"]) {
+            let actual = try #require(bar.review, "\(label) review")
+            expectText(actual.path, review["Path"], "\(label) review path")
+            expectText(actual.itemID, review["ItemID"], "\(label) review item")
+            #expect(UInt64(actual.freshness) == number(review["Freshness"]) && UInt64(actual.generation) == number(review["Generation"]), "\(label) review scalars")
+        } else {
+            #expect(bar.review == nil, "\(label) no review")
+        }
+        if let keys = object(expected["ReviewConflictKeys"]) {
+            let actual = try #require(bar.reviewConflictKeys, "\(label) conflict keys")
+            expectText(actual.keepMine, keys["KeepMineKey"], "\(label) keep mine key")
+            expectText(actual.useAgent, keys["UseAgentKey"], "\(label) use agent key")
+        } else {
+            #expect(bar.reviewConflictKeys == nil, "\(label) no conflict keys")
+        }
+        if let modeline = object(expected["Modeline"]) {
+            let actual = try #require(bar.modeline, "\(label) modeline")
+            #expect(UInt64(actual.format) == number(modeline["Format"]), "\(label) modeline format")
+            expectSegments(actual.left, list(modeline["LeftSegments"]), "\(label) left")
+            expectSegments(actual.right, list(modeline["RightSegments"]), "\(label) right")
+        } else {
+            #expect(bar.modeline == nil, "\(label) no modeline")
+        }
+        if let agent = object(expected["Agent"]) {
+            let actual = try #require(bar.agent, "\(label) agent")
+            #expect(UInt64(actual.agentStatus) == number(agent["AgentStatus"]) && UInt64(actual.backgroundCount) == number(agent["BackgroundCount"]), "\(label) agent scalars")
+            expectText(actual.backgroundLabel, agent["BackgroundLabel"], "\(label) background label")
+            expectText(actual.activeToolName, agent["ActiveToolName"], "\(label) active tool")
+            if agent["ModelName"] != nil {
+                let session = try #require(actual.session, "\(label) agent session")
+                expectText(session.modelName, agent["ModelName"], "\(label) model")
+                #expect(UInt64(session.messageCount) == number(agent["MessageCount"]) && UInt64(session.sessionStatus) == number(agent["SessionStatus"]), "\(label) session scalars")
+            } else {
+                #expect(actual.session == nil, "\(label) buffer variant")
+            }
+        } else {
+            #expect(bar.agent == nil, "\(label) no agent")
+        }
+    }
+
+    @Test("Suite 3d: the status bar and its modeline come from the snapshot byte for byte as the BEAM encoded them")
+    func statusBarGoldenParity() throws {
+        let goldens = try Self.loadStatusBarGoldens()
+        #expect(!goldens.isEmpty, "gui_status_bar has golden fixtures")
+        #expect(goldens.contains { $0.expected["Modeline"] != nil && $0.expected["ReviewConflict"] != nil && $0.expected["Agent"] != nil },
+                "one fixture sends every section the snapshot reads")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            try Self.expectStatusBar(rust.chromeSnapshot().statusBar, golden.expected, golden.name)
+        }
+    }
+
+    @Test("Suite 3d: Swift steps over every visible status bar the BEAM encodes by its framing, landing on the next command")
+    func statusBarGoldensStepOverExactly() throws {
+        for golden in try Self.loadStatusBarGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the status bar did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// `gui_status_bar` with the review offer, conflict and key hint sections as given, as the BEAM frames them.
+    private static func statusBarCmd(freshness: UInt8 = 0, generation: UInt32 = 4, itemID: String = "hunk-1", review: Bool = true, conflictIndex: UInt32? = nil) -> Data {
+        var sections: [(UInt8, Data)] = []
+        if review {
+            var body = Data()
+            appendString16(&body, "lib/a.ex")
+            body.append(freshness)
+            appendU32(&body, generation)
+            appendString16(&body, itemID)
+            sections.append((0x10, body))
+        }
+        if let conflictIndex {
+            var body = Data()
+            appendU32(&body, conflictIndex)
+            sections.append((0x11, body))
+        }
+        var data = Data([OP_GUI_STATUS_BAR, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(&data, UInt16(body.count))
+            data.append(body)
+        }
+        return data
+    }
+
+    @Test("Suite 3d: a status bar is applied once, snapshots never change under later frames, and the core refuses what Swift's retired decoder refused")
+    func statusBarIdentityAndRefusalParity() throws {
+        let goldens = try Self.loadStatusBarGoldens()
+        let every = try Self.golden("gui_status_bar.every_section_buffer", in: goldens)
+        let minimal = try Self.golden("gui_status_bar.minimal_buffer", in: goldens)
+
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.statusBar == nil && empty.hasSameStatusBar(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([every]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        let firstBar = try #require(first.statusBar)
+        #expect(!first.hasSameStatusBar(as: empty) && !first.hasSameStatusBar(as: nil))
+
+        // A frame that does not send it keeps the command; the same bytes sent again are a new one; other bytes replace it whole.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameStatusBar(as: first))
+        #expect(delta(3, [every]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(!resent.hasSameStatusBar(as: retained) && resent.statusBar == firstBar)
+        #expect(delta(4, [minimal]).framesCommitted == 1)
+        let replaced = rust.chromeSnapshot()
+        #expect(!replaced.hasSameStatusBar(as: resent) && replaced.statusBar?.modeline == nil && replaced.statusBar?.review == nil)
+
+        // Frames Swift's retired decoder refused: the core refuses each and changes nothing.
+        for (label, bad) in [
+            ("review freshness 2", Self.statusBarCmd(freshness: 2)),
+            ("conflict index 0", Self.statusBarCmd(conflictIndex: 0)),
+            ("conflict without a review", Self.statusBarCmd(review: false, conflictIndex: 1)),
+            ("conflict on generation 0", Self.statusBarCmd(generation: 0, conflictIndex: 1)),
+            ("conflict on an empty item", Self.statusBarCmd(itemID: "", conflictIndex: 1)),
+        ] {
+            let status = delta(5, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(rust.chromeSnapshot().hasSameStatusBar(as: replaced), "\(label): unchanged")
+        }
+        var fresh = MingaCoreSession()
+        #expect(fresh.feedData(Self.packet4(Self.overlayKeyframe([Self.statusBarCmd(freshness: 1, conflictIndex: 3)]))).framesCommitted == 1)
+        #expect(fresh.chromeSnapshot().statusBar?.reviewConflictIndex == 3)
+
+        // A keyframe that sends none leaves none; earlier snapshots keep what they held, even after their session is gone.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 5))).framesCommitted == 1)
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.statusBar == nil && !cleared.hasSameStatusBar(as: replaced))
+        rust = MingaCoreSession()
+        #expect(first.statusBar == firstBar)
     }
 }

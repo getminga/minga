@@ -1559,7 +1559,7 @@ defmodule MingaAgent.Session.ContinuationTest do
     display = [
       {:user, "hello", [%{filename: "missing.png"}]},
       {:assistant, "answer"},
-      {:thinking, "hidden", true}
+      {:thinking, "hidden", true, nil}
     ]
 
     continuation = Continuation.import_legacy(display)

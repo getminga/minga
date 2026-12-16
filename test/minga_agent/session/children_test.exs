@@ -32,16 +32,32 @@ defmodule MingaAgent.Session.ChildrenTest do
     runner = self()
 
     children =
-      Children.event(children, "agent-1", runner, {:settled, :completed, "first answer"}, @now)
+      Children.event(children, "agent-1", runner, {:settled, :completed, "first answer", 1}, @now)
 
     children = Children.event(children, "agent-1", runner, {:steer_missed, "also check x"}, @now)
 
-    assert_received {:"$gen_cast", {:follow_up, "also check x"}}
-    assert {:ok, %Record{status: :running}} = Children.fetch(children, "agent-1")
+    assert_received {:"$gen_cast", {:follow_up, "also check x", rep_seq}}
+    assert rep_seq > 1
+
+    assert {:ok, %Record{status: :running, run_seq: ^rep_seq}} =
+             Children.fetch(children, "agent-1")
+
     assert ChildLedger.running_count(children.ledger) == 1
 
+    # Stale settled event from run 1 cannot settle run 2.
     children =
-      Children.event(children, "agent-1", runner, {:settled, :completed, "second answer"}, @now)
+      Children.event(children, "agent-1", runner, {:settled, :completed, "stale run 1", 1}, @now)
+
+    assert {:ok, %Record{status: :running}} = Children.fetch(children, "agent-1")
+
+    children =
+      Children.event(
+        children,
+        "agent-1",
+        runner,
+        {:settled, :completed, "second answer", rep_seq},
+        @now
+      )
 
     assert {:ok, %Record{status: {:ended, :completed}, output: "second answer", notice: :pending}} =
              Children.fetch(children, "agent-1")
@@ -58,7 +74,10 @@ defmodule MingaAgent.Session.ChildrenTest do
   test "admission past the retained limit evicts an ended, delivered child and ends its session" do
     runners = start_supervised!(DynamicSupervisor)
     children = %{running_child("old") | supervisor: runners}
-    children = Children.event(children, "agent-1", self(), {:settled, :completed, "done"}, @now)
+
+    children =
+      Children.event(children, "agent-1", self(), {:settled, :completed, "done", 1}, @now)
+
     children = Children.mark_delivered(children, ["agent-1"])
 
     # Fill every other slot with children whose results are still owed, so only the old child can make room.
@@ -83,7 +102,7 @@ defmodule MingaAgent.Session.ChildrenTest do
   test "await from an exited caller does not consume pending notices" do
     children =
       running_child("work")
-      |> Children.event("agent-1", self(), {:settled, :completed, "done"}, @now)
+      |> Children.event("agent-1", self(), {:settled, :completed, "done", 1}, @now)
 
     {dead_pid, ref} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^ref, :process, ^dead_pid, :normal}
@@ -98,7 +117,7 @@ defmodule MingaAgent.Session.ChildrenTest do
   test "await preserves pending notices until explicit notice delivery" do
     children =
       running_child("work")
-      |> Children.event("agent-1", self(), {:settled, :completed, "done"}, @now)
+      |> Children.event("agent-1", self(), {:settled, :completed, "done", 1}, @now)
 
     assert {:reply, {:ok, %{records: [%Record{id: "agent-1"}], timed_out?: false}}, still_pending} =
              Children.await(children, {self(), make_ref()}, ["agent-1"], 1_000)
@@ -127,7 +146,9 @@ defmodule MingaAgent.Session.ChildrenTest do
 
     {_started, ledger} = ChildLedger.start_ready(ledger)
     children = %{children | ledger: ledger}
-    children = Children.event(children, "agent-1", self(), {:settled, :completed, "first"}, @now)
+
+    children =
+      Children.event(children, "agent-1", self(), {:settled, :completed, "first", 1}, @now)
 
     assert {:ok, queued} = Children.message(children, "agent-1", "follow-up", @now)
     assert {:ok, %Record{status: :queued, runner: pid}} = Children.fetch(queued, "agent-1")

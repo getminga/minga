@@ -178,21 +178,24 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
 
   def execute_modeline_target(state, :agent_close), do: AgentCommands.scope_close(state)
 
-  def execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point}) do
+  def execute_modeline_target(
+        state,
+        {:next_minga_change, window, buffer, version, sequence, review, point}
+      ) do
     Commands.execute(
       state,
-      {:next_presented_review_change, {window, buffer, version, review, point}}
+      {:next_presented_review_change, {window, buffer, version, sequence, review, point}}
     )
   end
 
   def execute_modeline_target(
         state,
-        {:in_file_review, action, window, buffer, version, review, point}
+        {:in_file_review, action, window, buffer, version, sequence, review, point}
       ) do
     MingaEditor.Shell.Traditional.InFileReview.activate_presented(
       state,
       action,
-      {window, buffer, version, review, point}
+      {window, buffer, version, sequence, review, point}
     )
   end
 
@@ -630,35 +633,40 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
   end
 
   defp dispatch_action(state, {:execute_command, "next_minga_change_at:" <> target}) do
-    with [window_text, owner, version_text, review_text, point_text] <-
-           String.split(target, ":", parts: 5),
+    with [window_text, owner, version_text, sequence_text, review_text, point_text] <-
+           String.split(target, ":", parts: 6),
          {window, ""} <- Integer.parse(window_text),
          {version, ""} when version >= 0 <- Integer.parse(version_text),
+         {sequence, ""} when sequence >= 0 <- Integer.parse(sequence_text),
          {review, ""} when review > 0 <- Integer.parse(review_text),
          {point, ""} when point >= 0 <- Integer.parse(point_text),
          %Window{id: ^window, content: {:buffer, buffer}} <-
            State.active_window_struct(state.workspace),
          :ok <- validate_presented_review_owner(state, buffer, owner) do
-      execute_modeline_target(state, {:next_minga_change, window, buffer, version, review, point})
+      execute_modeline_target(
+        state,
+        {:next_minga_change, window, buffer, version, sequence, review, point}
+      )
     else
       _mismatch -> state
     end
   end
 
   defp dispatch_action(state, {:execute_command, "task_review_selection:" <> target}) do
-    with [command, window, generation, offer, source, source_generation, version] <-
-           String.split(target, ":", parts: 7),
+    with [command, window, generation, offer, source, source_generation, version, sequence] <-
+           String.split(target, ":", parts: 8),
          action when action != nil <- task_review_modeline_command(command),
          {window, ""} when window > 0 <- Integer.parse(window),
          {generation, ""} when generation > 0 <- Integer.parse(generation),
          {offer, ""} when offer > 0 <- Integer.parse(offer),
          {source, ""} when source > 0 <- Integer.parse(source),
          {source_generation, ""} when source_generation > 0 <- Integer.parse(source_generation),
-         {version, ""} when version >= 0 <- Integer.parse(version) do
+         {version, ""} when version >= 0 <- Integer.parse(version),
+         {sequence, ""} when sequence >= 0 <- Integer.parse(sequence) do
       execute_modeline_target(
         state,
         {:task_review_selection, action,
-         {window, generation, offer, source, source_generation, version}}
+         {window, generation, offer, source, source_generation, version, sequence}}
       )
     else
       _mismatch -> state
@@ -1434,13 +1442,18 @@ defmodule MingaEditor.Handlers.GuiActionHandler do
     do: MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, :cursor)
 
   defp drop_files(state, drop_id, {:text, %{window_id: 65_534} = position}, paths) do
-    at =
-      case MingaEditor.Agent.PromptInput.composer_position(state, position) do
-        {:ok, _buffer, at} -> at
-        :error -> :cursor
-      end
+    case MingaEditor.Agent.PromptInput.composer_position(state, position) do
+      {:ok, _buffer, at} ->
+        MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
 
-    MingaEditor.Agent.ImageAttach.drop(state, drop_id, paths, at)
+      :error ->
+        announcement = "The draft position changed. Drop the files again."
+
+        :ok =
+          MingaEditor.Frontend.send_drop_result(state.frontend, drop_id, :refused, announcement)
+
+        MingaEditor.Shell.Traditional.NoticeWorkflow.publish(state, announcement)
+    end
   end
 
   # The answer says what actually opened, so VoiceOver never reports a file the notice says failed.

@@ -61,6 +61,7 @@ defmodule MingaEditor.Agent.DraftSave do
           sending: {reference(), String.t()} | nil,
           queued_raw: String.t() | nil,
           next_input: pos_integer() | nil,
+          submission_revision: {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()} | nil,
           rearm_on_save_failure: boolean(),
           attachments: [DraftSnapshot.attachment()]
         }
@@ -76,6 +77,7 @@ defmodule MingaEditor.Agent.DraftSave do
     :sending,
     :queued_raw,
     :next_input,
+    :submission_revision,
     held_presses: [],
     attachments: [],
     rearm_on_save_failure: false
@@ -581,16 +583,32 @@ defmodule MingaEditor.Agent.DraftSave do
     do: %{save | request: {:ready, revision, marker}, attachments: [], offer: next_offer()}
 
   @doc "Holds one remote submission outstanding without losing any newer composer edit."
-  @spec begin_submission(t(), reference(), marker(), String.t()) :: {:ok, t()} | :pending
+  @spec begin_submission(
+          t(),
+          reference(),
+          marker(),
+          String.t(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()} | nil
+        ) :: {:ok, t()} | :pending
+  def begin_submission(save, ref, marker, id, sync_revision \\ nil)
+
   def begin_submission(
         %__MODULE__{request: {:ready, revision, previous}} = save,
         ref,
         marker,
-        id
+        id,
+        sync_revision
       ),
-      do: {:ok, %{save | request: {:submitting, ref, revision, previous, marker, id}, timer: nil}}
+      do:
+        {:ok,
+         %{
+           save
+           | request: {:submitting, ref, revision, previous, marker, id},
+             submission_revision: sync_revision,
+             timer: nil
+         }}
 
-  def begin_submission(%__MODULE__{}, _ref, _marker, _id), do: :pending
+  def begin_submission(%__MODULE__{}, _ref, _marker, _id, _sync_revision), do: :pending
 
   @doc "Queries the exact previous admission without retrying the prompt."
   @spec check_submission(t(), target(), reference()) :: t()
@@ -618,7 +636,14 @@ defmodule MingaEditor.Agent.DraftSave do
         marker
       ),
       do:
-        {:ok, %{save | request: {:ready, revision, marker}, attachments: [], offer: next_offer()}}
+        {:ok,
+         %{
+           save
+           | request: {:ready, revision, marker},
+             submission_revision: nil,
+             attachments: [],
+             offer: next_offer()
+         }}
 
   def submitted(
         %__MODULE__{request: {:checking_submission, ref, _, _, _}} = save,
@@ -627,7 +652,14 @@ defmodule MingaEditor.Agent.DraftSave do
         marker
       ),
       do:
-        {:ok, %{save | request: {:ready, revision, marker}, attachments: [], offer: next_offer()}}
+        {:ok,
+         %{
+           save
+           | request: {:ready, revision, marker},
+             submission_revision: nil,
+             attachments: [],
+             offer: next_offer()
+         }}
 
   def submitted(%__MODULE__{}, _ref, _revision, _marker), do: :stale
 
@@ -638,7 +670,7 @@ defmodule MingaEditor.Agent.DraftSave do
         ref,
         revision
       ),
-      do: %{save | request: {:ready, revision, nil}}
+      do: %{save | request: {:ready, revision, nil}, submission_revision: nil}
 
   @doc "Returns the attachment offer projected in the composer, if any."
   @spec attachment_offer(t() | nil) :: pos_integer() | nil
@@ -741,7 +773,9 @@ defmodule MingaEditor.Agent.DraftSave do
         ref,
         :retryable
       ),
-      do: {:ok, %{save | request: {:ready, revision, previous}, timer: nil}}
+      do:
+        {:ok,
+         %{save | request: {:ready, revision, previous}, submission_revision: nil, timer: nil}}
 
   def failed(
         %__MODULE__{request: {:submitting, ref, revision, _, marker, id}} = save,
@@ -758,7 +792,8 @@ defmodule MingaEditor.Agent.DraftSave do
       do: {:ok, %{save | request: {:submission_unconfirmed, revision, id, marker}, timer: nil}}
 
   def failed(%__MODULE__{request: {:submitting, ref, _, _, _, _}} = save, ref, :blocked),
-    do: {:ok, %{save | request: :attachment_review_required, timer: nil}}
+    do:
+      {:ok, %{save | request: :attachment_review_required, submission_revision: nil, timer: nil}}
 
   def failed(
         %__MODULE__{request: {:removing, ref, revision, previous, _, _}} = save,

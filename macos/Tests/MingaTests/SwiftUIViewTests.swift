@@ -1675,20 +1675,119 @@ struct AgentChatViewTests {
         #expect(AgentToolCallCard.durationLabel(120_000) == "2 min")
     }
 
-    @Test("Live thinking shows its newest lines and folds to one Thought row")
+    @Test("Live thinking shows its newest lines and folds to Thought with duration when recorded")
     @MainActor func thinkingLiveAndFolded() throws {
         #expect(AgentConversationList.lastLines(of: "one\ntwo\n\nthree\nfour", count: 3) == "two\nthree\nfour")
-        let live = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb\nc\nd", collapsed: false)])
+        #expect(AgentChatView.foldedThoughtLabel(durationMs: 0) == "Thought")
+        #expect(AgentChatView.foldedThoughtLabel(durationMs: 1) == "Thought for <1 s")
+        #expect(AgentChatView.foldedThoughtLabel(durationMs: 999) == "Thought for <1 s")
+        #expect(AgentChatView.foldedThoughtLabel(durationMs: 1_000) == "Thought for 1 s")
+        #expect(AgentChatView.foldedThoughtLabel(durationMs: 6_200) == "Thought for 6 s")
+
+        let live = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb\nc\nd", collapsed: false, durationMs: 0)])
         live.status = .thinking
         let liveStrings = try AgentChatView(state: live, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(liveStrings.contains("Thinking…"))
         #expect(liveStrings.contains("b\nc\nd"))
-        let folded = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb", collapsed: true), .assistant(id: 3, text: "Because.")])
+
+        let folded = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "a\nb", collapsed: true, durationMs: 6_200), .assistant(id: 3, text: "Because.")])
         let foldedStrings = try AgentChatView(state: folded, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(foldedStrings.contains("Thought"))
+        #expect(foldedStrings.contains("Thought for 6 s"))
         #expect(!foldedStrings.contains("a\nb"))
+
+        let subSecond = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "quick", collapsed: true, durationMs: 450), .assistant(id: 3, text: "Done.")])
+        let subSecondStrings = try AgentChatView(state: subSecond, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(subSecondStrings.contains("Thought for <1 s"))
+
+        let legacy = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "old", collapsed: true, durationMs: 0), .assistant(id: 3, text: "Legacy.")])
+        let legacyStrings = try AgentChatView(state: legacy, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(legacyStrings.contains("Thought"))
+
+        let stopped = chatState(messages: [.user(id: 1, text: "why?"), .thinking(id: 2, text: "stopped mid-thought", collapsed: true, durationMs: 4_500)])
+        stopped.status = .idle
+        let stoppedStrings = try AgentChatView(state: stopped, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors()).inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(stoppedStrings.contains("Thought for 4 s"))
+        #expect(!stoppedStrings.contains("Thinking…"))
+
+        let rail = AgentActivityRailView(
+            entries: [
+                .thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100),
+                .toolCall(id: 11, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
+            ],
+            isActivePhase: false,
+            followedByProse: true,
+            animateIncremental: false,
+            sendAction: nil,
+            initialFoldOverride: false,
+            initialShowAllSteps: true
+        )
+        let summaryHeader = AgentActivityRailSummary.compute(
+            entries: [.thinking(id: 10, text: "Checked two edge cases.", collapsed: true, durationMs: 3_100)],
+            toolEntries: [],
+            isWorking: false,
+            liveThinking: false,
+            runningTool: nil,
+            hasFailure: false,
+            hasStopped: false
+        )
+        #expect(summaryHeader.title == "Thought for 3 s")
+
+        let railView = try rail.environment(\.themeColors, ThemeColors()).inspect()
+        let expandedRailStrings = railView.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(expandedRailStrings.contains { $0.contains("Thought for 3 s:") && $0.contains("Checked two edge cases.") })
+
+        // Default folded mixed rail (thinking -> tool -> reply) keeps thinking duration visible without expanding or clicking Show all.
+        let mixedState = chatState(messages: [
+            .user(id: 1, text: "Explain retry.ex"),
+            .thinking(id: 2, text: "Checked backoff cap and jitter.", collapsed: true, durationMs: 3_100),
+            .toolCall(id: 3, name: "read_file", summary: "retry.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read retry.ex", state: 6)),
+            .assistant(id: 4, text: "Done.")
+        ])
+        let mixedStrings = try AgentChatView(state: mixedState, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .findAll(ViewInspectorQuery.text)
+            .compactMap { try? $0.string() }
+        #expect(mixedStrings.contains("Thought for 3 s, read 1 file"))
+
+        let subSecondMixedHeader = AgentActivityRailSummary.compute(
+            entries: [
+                .thinking(id: 1, text: "quick", collapsed: true, durationMs: 450),
+                .toolCall(id: 2, name: "run_command", summary: "mix test", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Ran mix test", state: 6))
+            ],
+            toolEntries: [
+                .toolCall(id: 2, name: "run_command", summary: "mix test", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 120, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Ran mix test", state: 6))
+            ],
+            isWorking: false,
+            liveThinking: false,
+            runningTool: nil,
+            hasFailure: false,
+            hasStopped: false
+        )
+        #expect(subSecondMixedHeader.title == "Thought for <1 s, ran 1 command")
+        #expect(subSecondMixedHeader.trailing == "0.6 s")
+
+        let legacyMixedHeader = AgentActivityRailSummary.compute(
+            entries: [
+                .thinking(id: 1, text: "untimed", collapsed: true, durationMs: 0),
+                .toolCall(id: 2, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 40, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
+            ],
+            toolEntries: [
+                .toolCall(id: 2, name: "read_file", summary: "a.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 40, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read a.ex", state: 6))
+            ],
+            isWorking: false,
+            liveThinking: false,
+            runningTool: nil,
+            hasFailure: false,
+            hasStopped: false
+        )
+        #expect(legacyMixedHeader.title == "Read 1 file")
+        #expect(legacyMixedHeader.trailing == "0.1 s")
     }
 
     @Test("An approval card draws every line of a command: a long or many-line command makes the card taller, and is never cut")

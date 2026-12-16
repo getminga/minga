@@ -370,10 +370,10 @@ defmodule MingaEditor.Renderer.RenderWindow do
     %{window | render_cache: RenderCache.put_lineage(cache, buffer, identity, sequence)}
   end
 
-  @doc "Returns the renderer-consumed version pinned for bounded line fetches."
-  @spec expected_buffer_version(t()) :: non_neg_integer() | nil
-  def expected_buffer_version(%__MODULE__{render_cache: cache}),
-    do: RenderCache.fetch_version(cache)
+  @doc "Returns the renderer-consumed `{version, sequence}` pinned for bounded line fetches."
+  @spec expected_buffer_revision(t()) :: {non_neg_integer(), non_neg_integer()} | nil
+  def expected_buffer_revision(%__MODULE__{render_cache: cache}),
+    do: RenderCache.fetch_revision(cache)
 
   @doc "Returns the producer-owned stable row-slot allocator."
   @spec row_slot_allocator(t()) :: Minga.RenderModel.Window.RowSlotAllocator.t()

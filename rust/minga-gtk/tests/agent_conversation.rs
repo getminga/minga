@@ -291,6 +291,7 @@ fn conversation_exchange_messages() -> Vec<TranscriptMessage> {
             body: MessageBody::Thinking {
                 collapsed: true,
                 text: b"Checking retry.ex for linear backoff calculation.".to_vec(),
+                duration_ms: 0,
             },
         },
         TranscriptMessage {
@@ -529,6 +530,7 @@ fn streaming_and_tool_messages() -> Vec<TranscriptMessage> {
             body: MessageBody::Thinking {
                 collapsed: false,
                 text: b"Line one\nLine two\nLine three\nChecking final jitter bounds.".to_vec(),
+                duration_ms: 0,
             },
         },
     ]
@@ -942,6 +944,7 @@ fn child() {
                         collapsed: true,
                         text: b"Line one\nLine two\nLine three\nChecking final jitter bounds."
                             .to_vec(),
+                        duration_ms: 0,
                     },
                 },
                 TranscriptMessage {

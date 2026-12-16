@@ -1,5 +1,6 @@
 import Foundation
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 
 /// Frontend-local transform captured with the Metal draw that produced a visible editor frame.
@@ -519,6 +520,8 @@ package struct PresentedWindowSurface: Sendable {
     package let gutter: GutterPresentation
     package let paneGeometry: GUIPaneGeometry
     package let indentGuides: IndentGuideData?
+    /// The authorship strands the shared Rust core committed for this pane, borrowed from the chrome snapshot of the frame that published it. Swift no longer decodes them.
+    package let authorship: MingaAuthorship?
 
     /// Whether this pane draws gutter chrome (line numbers, signs or entries); when any pane does, the renderer pads every pane's text by the gutter margins.
     package var hasGutterChrome: Bool {
@@ -526,8 +529,17 @@ package struct PresentedWindowSurface: Sendable {
         return gutter.lineNumberWidth > 0 || gutter.signColWidth > 0 || !gutter.entries.isEmpty
     }
 
-    package init(content: GUIWindowContent, review: Wire.TaskReviewDocument? = nil, residentSemantics: ResidentSemanticStore? = nil, gutter: GutterPresentation, paneGeometry: GUIPaneGeometry, indentGuides: IndentGuideData?) {
-        self.content = content; self.review = review; self.residentSemantics = residentSemantics; self.gutter = gutter; self.paneGeometry = paneGeometry; self.indentGuides = indentGuides
+    package init(content: GUIWindowContent, review: Wire.TaskReviewDocument? = nil, residentSemantics: ResidentSemanticStore? = nil, gutter: GutterPresentation, paneGeometry: GUIPaneGeometry, indentGuides: IndentGuideData?, authorship: MingaAuthorship? = nil) {
+        self.content = content; self.review = review; self.residentSemantics = residentSemantics; self.gutter = gutter; self.paneGeometry = paneGeometry; self.indentGuides = indentGuides; self.authorship = authorship
+    }
+
+    /// This surface with the authorship `chrome` holds for its window. A pane with no gutter draws no strands.
+    package func withAuthorship(from chrome: MingaChromeSnapshot?) -> PresentedWindowSurface {
+        let authorship = gutter.gutter == nil ? nil : chrome?.authorship(windowID: windowId)
+        return PresentedWindowSurface(
+            content: content, review: review, residentSemantics: residentSemantics, gutter: gutter,
+            paneGeometry: paneGeometry, indentGuides: indentGuides, authorship: authorship
+        )
     }
 
     package var windowId: UInt16 { content.windowId }
@@ -610,6 +622,24 @@ package struct CommittedEditorSnapshot {
         self.surfaces = surfaces
         self.activeWindowId = activeWindowId
         self.metadata = metadata
+    }
+
+    /// This snapshot with the window background the core committed alongside it.
+    func withDefaultBackground(_ rgb: UInt32) -> CommittedEditorSnapshot {
+        var state = frameState
+        state.defaultBg = rgb
+        return CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: state, themeColors: themeColors,
+            surfaces: surfaces, activeWindowId: activeWindowId, metadata: metadata
+        )
+    }
+
+    /// This snapshot with the gutter authorship of the core chrome its frame committed.
+    package func withChrome(_ chrome: MingaChromeSnapshot?) -> CommittedEditorSnapshot {
+        CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: frameState, themeColors: themeColors,
+            surfaces: surfaces.map { $0.withAuthorship(from: chrome) }, activeWindowId: activeWindowId, metadata: metadata
+        )
     }
 
     /// Active gutter column count. Derived from the active window's committed

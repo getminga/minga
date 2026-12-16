@@ -1,0 +1,727 @@
+import Foundation
+import MingaCore
+import MingaProtocol
+import MingaRustCore
+import MingaUI
+
+/// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer and the status bar) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+@MainActor
+final class CoreFrameHarness {
+    let core: EditorCoreSession
+    private let recorder: StatusRecorder
+    private let framer: MingaInboundFramer
+
+    /// The opcode of each length-prefixed status packet the core wrote, in order.
+    var statusOpcodes: [UInt8] { recorder.packets.compactMap { $0.count > 4 ? $0[$0.startIndex + 4] : nil } }
+
+    /// `limits` holds the core's framer to other transaction limits than production's, as a test holds Swift's staging to the same ones.
+    init(limits: MingaTransactionLimits? = nil) {
+        framer = limits.map { MingaInboundFramer(maxPacketBytes: Int(UInt32.max), limits: $0) }
+            ?? MingaInboundFramer(maxPacketBytes: Int(UInt32.max))
+        let recorder = StatusRecorder()
+        self.recorder = recorder
+        core = EditorCoreSession { recorder.packets.append($0) }
+    }
+
+    func makeDispatcher(
+        cols: UInt16 = 80, rows: UInt16 = 24,
+        guiState: GUIState,
+        resourcePolicy: FrameResourcePolicy = .default,
+        applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in }
+    ) -> CommandDispatcher {
+        CommandDispatcher(
+            cols: cols, rows: rows, guiState: guiState, resourcePolicy: resourcePolicy,
+            frameAuthority: core, applicationEffectSink: applicationEffectSink
+        )
+    }
+
+    /// Delivers one packet through the dispatcher's production entry point. `rawTail` appends bytes only the core reads (for example an unknown opcode); `swiftFailure` makes Swift's decode of the packet fail; `connectionID` delivers it as from that connection.
+    func send(
+        _ commands: [RenderCommand], to dispatcher: CommandDispatcher,
+        coreOnly: Data = Data(), rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil, connectionID: UInt64? = nil
+    ) {
+        let packet = packet(commands, coreOnly: coreOnly, rawTail: rawTail, swiftFailure: swiftFailure)
+        if let connectionID {
+            dispatcher.dispatch(packet, connectionID: connectionID)
+        } else {
+            dispatcher.dispatch(packet)
+        }
+    }
+
+    /// The packet the reader thread would deliver for a recorded payload: the core frames its bytes and Swift decodes them.
+    func recorded(_ payload: Data) -> InboundPacket {
+        var framed = Data()
+        Self.appendU32(UInt32(payload.count), to: &framed)
+        framed.append(payload)
+        framed.withUnsafeBytes { framer.push($0) }
+        guard case .packet(let bytes, let deliveries) = framer.next() else {
+            preconditionFailure("a whole recorded packet did not frame")
+        }
+        let decoded: DecodedFrameEvent
+        do {
+            decoded = .frame(try decodeFrame(from: bytes))
+        } catch let error as ProtocolDecodeError {
+            decoded = .failure(DecodedFrameFailure(error: error.unwrappedFrameFailure, envelope: error.frameEnvelope))
+        } catch {
+            decoded = .failure(DecodedFrameFailure(error: .malformed, envelope: nil))
+        }
+        return InboundPacket(deliveries: deliveries, decoded: decoded)
+    }
+
+    /// The packet the reader thread would deliver for `commands`.
+    func packet(_ commands: [RenderCommand], coreOnly: Data = Data(), rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
+        var payload = Data()
+        for command in commands {
+            if case .commitFrame = command { payload.append(coreOnly) }
+            payload.append(Self.wire(command))
+        }
+        payload.append(rawTail)
+        var framed = Data()
+        Self.appendU32(UInt32(payload.count), to: &framed)
+        framed.append(payload)
+        framed.withUnsafeBytes { framer.push($0) }
+        guard case .packet(_, let deliveries) = framer.next() else {
+            preconditionFailure("a whole hand-built packet did not frame")
+        }
+        if let swiftFailure {
+            return InboundPacket(deliveries: deliveries, decoded: .failure(swiftFailure))
+        }
+        let decoded = commands.map { command in
+            DecodedCommand(
+                command: command, opcode: 0,
+                resourceWeight: (try? FrameResourceWeight.measuringOwnedPayload(command)) ?? FrameResourceWeight()
+            )
+        }
+        let frame = DecodedFrame(
+            commands: decoded, resourceWeight: .init(),
+            metrics: FrameDecodeMetrics(packetBytes: payload.count, bytesCopied: 0, allocations: 0, decodeDuration: .zero, actorHopCount: 0)
+        )
+        return InboundPacket(deliveries: deliveries, decoded: .frame(frame))
+    }
+
+    /// A packet holding a complete keyframe with the required theme.
+    static func keyframe(frameSeq: UInt32, generation: UInt32 = 1, _ content: [RenderCommand] = []) -> [RenderCommand] {
+        [.beginFrame(frameSeq: frameSeq, baseFrameSeq: 0, generation: generation), .guiTheme(slots: completeTheme())]
+            + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
+    }
+
+    /// A packet holding a complete delta against `base`.
+    static func delta(frameSeq: UInt32, base: UInt32, generation: UInt32 = 1, _ content: [RenderCommand] = []) -> [RenderCommand] {
+        [.beginFrame(frameSeq: frameSeq, baseFrameSeq: base, generation: generation)]
+            + content + [.commitFrame(frameSeq: frameSeq, seq: 0)]
+    }
+
+    static func completeTheme() -> [(UInt8, UInt8, UInt8, UInt8)] {
+        CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
+    }
+
+    private static func wire(_ command: RenderCommand) -> Data {
+        var data = Data()
+        switch command {
+        case .beginFrame(let frameSeq, let base, let generation):
+            data.append(OP_BEGIN_FRAME)
+            appendU32(frameSeq, to: &data)
+            appendU32(base, to: &data)
+            appendU32(generation, to: &data)
+        case .commitFrame(let frameSeq, let seq):
+            data.append(OP_COMMIT_FRAME)
+            appendU32(frameSeq, to: &data)
+            appendU32(seq, to: &data)
+        case .guiTheme(let slots):
+            data.append(OP_GUI_THEME)
+            data.append(UInt8(slots.count))
+            for slot in slots { data.append(contentsOf: [slot.slotId, slot.r, slot.g, slot.b]) }
+        case .setTitle(let title):
+            let bytes = Data(title.utf8)
+            data.append(OP_SET_TITLE)
+            data.append(contentsOf: [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)])
+            data.append(bytes)
+        case .protocolError(let message):
+            let bytes = Data(message.utf8)
+            data.append(OP_PROTOCOL_ERROR)
+            data.append(contentsOf: [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)])
+            data.append(bytes)
+        case .setFont(let family, let size, let ligatures, let weight):
+            let bytes = Data(family.utf8)
+            data.append(OP_SET_FONT)
+            data.append(contentsOf: [UInt8(size >> 8), UInt8(size & 0xFF), weight, ligatures ? 1 : 0])
+            data.append(contentsOf: [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)])
+            data.append(bytes)
+        case .setFontFallback(let families):
+            data.append(OP_SET_FONT_FALLBACK)
+            data.append(UInt8(families.count))
+            for family in families {
+                let bytes = Data(family.utf8)
+                data.append(contentsOf: [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)])
+                data.append(bytes)
+            }
+        case .applicationQuitResponse(let response):
+            let name = Data(response.bufferName.utf8)
+            let detail = Data(response.detail.utf8)
+            var body = Data()
+            appendU32(response.requestID, to: &body)
+            body.append(response.outcome.rawValue)
+            body.append(contentsOf: [UInt8(response.dirtyCount >> 8), UInt8(response.dirtyCount & 0xFF)])
+            body.append(contentsOf: [UInt8(name.count >> 8), UInt8(name.count & 0xFF)])
+            body.append(name)
+            body.append(contentsOf: [UInt8(detail.count >> 8), UInt8(detail.count & 0xFF)])
+            body.append(detail)
+            data.append(OP_APPLICATION_QUIT_RESPONSE)
+            data.append(contentsOf: [UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+            data.append(body)
+        case .setWindowBg(let r, let g, let b):
+            data.append(contentsOf: [OP_SET_WINDOW_BG, r, g, b])
+        case .resetProbe(let epoch):
+            data.append(OP_RESET_PROBE)
+            appendU32(epoch, to: &data)
+        case .clipboardWrite(let target, let text):
+            let bytes = Data(text.utf8)
+            data.append(OP_CLIPBOARD_WRITE)
+            appendU32(UInt32(5 + bytes.count), to: &data)
+            data.append(target)
+            appendU32(UInt32(bytes.count), to: &data)
+            data.append(bytes)
+        default:
+            break
+        }
+        return data
+    }
+
+    static func appendU32(_ value: UInt32, to data: inout Data) {
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+
+    // MARK: - Core-only chrome bytes
+
+    /// `gui_focus_owner` as the BEAM encodes it.
+    static func focusOwner(_ owner: Wire.FocusOwner) -> Data {
+        var body = Data([owner.responder, owner.surface])
+        appendU32(owner.windowID, to: &body)
+        appendU32(owner.generation, to: &body)
+        return length16(OP_GUI_FOCUS_OWNER, body)
+    }
+
+    /// `gui_search_state` as the BEAM encodes it.
+    static func searchState(
+        active: Bool, matchCount: UInt32 = 0, currentIndex: UInt32 = 0, flags: UInt8 = 0,
+        query: String = "", sessionID: UInt32 = 0, acknowledgedEditSeq: UInt32 = 0, status: UInt8 = 0
+    ) -> Data {
+        let queryBytes = Data(query.utf8)
+        var body = Data([active ? 1 : 0])
+        appendU32(matchCount, to: &body)
+        appendU32(currentIndex, to: &body)
+        body.append(flags)
+        body.append(contentsOf: [UInt8(queryBytes.count >> 8), UInt8(queryBytes.count & 0xFF)])
+        body.append(queryBytes)
+        appendU32(sessionID, to: &body)
+        appendU32(acknowledgedEditSeq, to: &body)
+        body.append(status)
+        return length16(OP_GUI_SEARCH_STATE, body)
+    }
+
+    /// One authored region as `gui_gutter` section 0x07 carries it.
+    struct AuthoredRegion {
+        var role: UInt8
+        var unit: UInt64 = 0
+        var firstLine: UInt32
+        var firstColumn: UInt32 = 0
+        var lastLine: UInt32
+    }
+
+    /// A resident `gui_window_content` with `lineCount` plain rows and its `gui_gutter`, which carries authorship when `authorship` is set: `kind` 0 (snapshot), 1 (retain) or 2 (patch). Only the core needs these bytes; Swift gets the window as commands.
+    static func authoredWindow(
+        windowID: UInt16, epoch: UInt32, lineCount: UInt32, includeContent: Bool = true,
+        authorship: (kind: UInt8, base: UInt64, revision: UInt64)?,
+        added: [AuthoredRegion] = [], labels: [(unit: UInt64, label: String)]? = nil
+    ) -> Data {
+        var data = Data()
+        if includeContent {
+            var header = Data()
+            appendU16(windowID, to: &header)
+            header.append(0x01 | 0x02 | 0x04)
+            header.append(contentsOf: [0, 0, 0, 0, 0, 0, 0])
+            appendU32(epoch, to: &header)
+            var rows = Data()
+            appendU32(lineCount, to: &rows)
+            for line in 0..<lineCount {
+                rows.append(0)
+                appendU64(UInt64(line + 1), to: &rows)
+                appendU32(line, to: &rows)
+                appendU32(line + 10, to: &rows)
+                appendU32(1, to: &rows)
+                let text = Data("line \(line)".utf8)
+                appendU32(UInt32(text.count), to: &rows)
+                rows.append(text)
+                rows.append(contentsOf: [0, 0, 0, 0])
+            }
+            var geometry = Data()
+            appendU16(windowID, to: &geometry)
+            for _ in 0..<5 { for value: UInt16 in [0, 0, 80, 24] { appendU16(value, to: &geometry) } }
+            appendU32(0, to: &geometry)
+            for value: UInt16 in [0, 24, 80] { appendU16(value, to: &geometry) }
+            appendU32(lineCount, to: &geometry)
+            appendU32(0, to: &geometry)
+            appendU32(lineCount, to: &geometry)
+            appendU16(4, to: &geometry)
+            appendU16(2, to: &geometry)
+            geometry.append(0)
+            var payload = Data([3])
+            for (id, section) in [(UInt8(0x01), header), (0x02, rows), (0x08, geometry)] {
+                payload.append(id)
+                appendU32(UInt32(section.count), to: &payload)
+                payload.append(section)
+            }
+            data.append(OP_GUI_WINDOW_CONTENT)
+            appendU32(UInt32(payload.count), to: &data)
+            data.append(payload)
+        }
+
+        var sections: [(UInt8, Data)] = []
+        var window = Data()
+        for value: UInt16 in [windowID, 0, 0, 24] { appendU16(value, to: &window) }
+        window.append(1)
+        appendU16(80, to: &window)
+        sections.append((0x01, window))
+        var config = Data()
+        appendU32(0, to: &config)
+        config.append(contentsOf: [0, 4, 2])
+        sections.append((0x02, config))
+        var resident = Data()
+        appendU32(epoch, to: &resident)
+        appendU32(lineCount, to: &resident)
+        resident.append(includeContent ? 0 : 1)
+        sections.append((0x04, resident))
+        if includeContent { sections.append((0x05, Data([0, 0]))) }
+        if let authorship {
+            var header = Data([authorship.kind])
+            appendU64(authorship.base, to: &header)
+            appendU64(authorship.revision, to: &header)
+            sections.append((0x06, header))
+        }
+        if !added.isEmpty {
+            var body = Data()
+            appendU16(UInt16(added.count), to: &body)
+            for region in added {
+                body.append(region.role)
+                appendU64(region.unit, to: &body)
+                appendU32(region.firstLine, to: &body)
+                appendU32(region.firstColumn, to: &body)
+                appendU32(region.lastLine, to: &body)
+            }
+            sections.append((0x07, body))
+        }
+        if let labels {
+            var body = Data()
+            appendU16(UInt16(labels.count), to: &body)
+            for entry in labels {
+                appendU64(entry.unit, to: &body)
+                let text = Data(entry.label.utf8)
+                appendU16(UInt16(text.count), to: &body)
+                body.append(text)
+            }
+            sections.append((0x0D, body))
+        }
+        data.append(contentsOf: [OP_GUI_GUTTER, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(UInt16(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
+    /// `gui_which_key_panel` as the BEAM encodes it; `.hidden` hides the panel.
+    static func whichKey(_ model: Wire.WhichKey) -> Data {
+        var body = Data([model.visible ? 1 : 0])
+        if model.visible {
+            appendString16(model.path, to: &body)
+            body.append(UInt8(model.breadcrumb.count))
+            for crumb in model.breadcrumb {
+                appendString8(crumb.key, to: &body)
+                appendString16(crumb.label, to: &body)
+                appendString16(crumb.path, to: &body)
+            }
+            appendString16(model.count, to: &body)
+            body.append(model.countTone.rawValue)
+            body.append(UInt8(model.hints.count))
+            for hint in model.hints {
+                appendString8(hint.key, to: &body)
+                appendString16(hint.label, to: &body)
+            }
+            appendU16(UInt16(model.entries.count), to: &body)
+            for entry in model.entries {
+                body.append(entry.kind)
+                appendString8(entry.key, to: &body)
+                appendU32(entry.codepoint, to: &body)
+                body.append(entry.modifiers)
+                appendString16(entry.label, to: &body)
+                appendString16(entry.section, to: &body)
+                appendString16(entry.count, to: &body)
+                body.append(entry.countTone.rawValue)
+                appendString8(entry.platformKey, to: &body)
+                appendString8(entry.icon, to: &body)
+            }
+        }
+        return length32(OP_GUI_WHICH_KEY_PANEL, body)
+    }
+
+    /// The picker a `gui_picker` command opens.
+    struct Picker {
+        var selectedIndex: UInt16 = 0
+        var filteredCount: UInt16 = 0
+        var totalCount: UInt16 = 0
+        var title = ""
+        var query = ""
+        var hasPreview = false
+        var items: [Wire.PickerItem] = []
+        var modePrefix = ""
+        var loadStatus: Wire.PickerLoadStatus = .ready
+        var queryGeneration: UInt32 = 0
+        var acknowledgedQueryEditSeq: UInt32 = 0
+        var activationGeneration: UInt32 = 0
+        var listRevision: UInt32 = 0
+        var empty: Wire.EmptyList?
+        var listKeys = false
+        var keys: [Wire.PickerKey] = []
+        var enterSelects = false
+        var hints: [Wire.KeyHint] = []
+        var presentation: Wire.PickerPresentation = .popup
+    }
+
+    /// `gui_picker` as the BEAM encodes it; `nil` closes the picker.
+    static func picker(_ picker: Picker?) -> Data {
+        guard let picker else { return Data([OP_GUI_PICKER, 0]) }
+        var sections: [(UInt8, Data)] = []
+        var header = Data([1])
+        appendU16(picker.selectedIndex, to: &header)
+        appendU16(picker.filteredCount, to: &header)
+        appendU16(picker.totalCount, to: &header)
+        header.append(picker.hasPreview ? 1 : 0)
+        appendString16(picker.title, to: &header)
+        appendU32(picker.activationGeneration, to: &header)
+        appendU32(picker.listRevision, to: &header)
+        header.append(picker.presentation.rawValue)
+        sections.append((0x01, header))
+        var query = Data()
+        appendString16(picker.query, to: &query)
+        appendU32(picker.queryGeneration, to: &query)
+        appendU32(picker.acknowledgedQueryEditSeq, to: &query)
+        sections.append((0x02, query))
+        var items = Data()
+        appendU16(UInt16(picker.items.count), to: &items)
+        for item in picker.items {
+            items.append(contentsOf: [UInt8((item.iconColor >> 16) & 0xFF), UInt8((item.iconColor >> 8) & 0xFF), UInt8(item.iconColor & 0xFF)])
+            items.append(item.flags)
+            appendString16(item.label, to: &items)
+            appendString16(item.description, to: &items)
+            appendString16(item.annotation, to: &items)
+            items.append(UInt8(item.matchPositions.count))
+            for position in item.matchPositions { appendU16(position, to: &items) }
+            appendU32(item.activationID, to: &items)
+            appendString16(item.status, to: &items)
+            items.append(item.statusTone.rawValue)
+            appendString16(item.group, to: &items)
+            appendString16(item.subgroup, to: &items)
+        }
+        sections.append((0x03, items))
+        var prefix = Data()
+        appendString16(picker.modePrefix, to: &prefix)
+        sections.append((0x05, prefix))
+        switch picker.loadStatus {
+        case .ready: sections.append((0x06, Data([0])))
+        case .loading: sections.append((0x06, Data([1])))
+        case .error(let message):
+            var status = Data([2])
+            appendString16(message, to: &status)
+            sections.append((0x06, status))
+        }
+        if let empty = picker.empty {
+            var body = Data()
+            appendString8(empty.glyph, to: &body)
+            appendString16(empty.title, to: &body)
+            appendString16(empty.why, to: &body)
+            body.append(empty.selected)
+            body.append(UInt8(empty.actions.count))
+            for action in empty.actions {
+                appendString8(action.id, to: &body)
+                appendString16(action.key, to: &body)
+                appendString16(action.label, to: &body)
+            }
+            body.append(picker.listKeys ? 1 : 0)
+            appendKeyHints(picker.hints, to: &body)
+            sections.append((0x07, body))
+        } else if !picker.hints.isEmpty {
+            var body = Data()
+            appendKeyHints(picker.hints, to: &body)
+            sections.append((0x0A, body))
+        }
+        var keys = Data()
+        appendU32(UInt32(picker.keys.count), to: &keys)
+        for key in picker.keys {
+            appendU32(key.codepoint, to: &keys)
+            keys.append(key.modifiers)
+            keys.append(key.completesQuery ? 3 : key.delta > 0 ? 1 : key.delta < 0 ? 2 : 0)
+        }
+        sections.append((0x08, keys))
+        sections.append((0x09, Data([picker.enterSelects ? 1 : 0])))
+        var data = Data([OP_GUI_PICKER, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU32(UInt32(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
+    /// `gui_picker_selection` as the BEAM encodes it.
+    static func pickerSelection(generation: UInt32, selectedItemID: UInt32) -> Data {
+        var body = Data()
+        appendU32(generation, to: &body)
+        appendU32(selectedItemID, to: &body)
+        appendU32(0, to: &body)
+        return length16(OP_GUI_PICKER_SELECTION, body)
+    }
+
+    /// `gui_act_menu` as the BEAM encodes it; `nil` hides the menu.
+    static func actMenu(_ menu: Wire.ActMenu?) -> Data {
+        guard let menu else { return length32(OP_GUI_ACT_MENU, Data([0])) }
+        var body = Data([1])
+        appendU64(menu.offerID, to: &body)
+        body.append(contentsOf: [menu.role.rawValue, menu.boundKeys ? 1 : 0])
+        let anchor: (row: UInt16, column: UInt16) = switch menu.anchor {
+        case .centered: (.max, .max)
+        case .caret: (0xFFFE, 0xFFFE)
+        case .grid(let row, let column): (row, column)
+        }
+        appendU16(anchor.row, to: &body)
+        appendU16(anchor.column, to: &body)
+        appendU16(menu.selectedID, to: &body)
+        appendString16(menu.title, to: &body)
+        appendString16(menu.query, to: &body)
+        func append(_ row: Wire.ActMenu.Row) {
+            appendU16(row.id, to: &body)
+            appendString8(row.key, to: &body)
+            appendString16(row.label, to: &body)
+            appendString16(row.hint, to: &body)
+            appendString16(row.detail, to: &body)
+            appendString16(row.section, to: &body)
+            body.append(row.destructive ? 1 : 0)
+        }
+        body.append(UInt8(menu.lead.count))
+        menu.lead.forEach(append)
+        appendU16(UInt16(menu.rows.count), to: &body)
+        menu.rows.forEach(append)
+        return length32(OP_GUI_ACT_MENU, body)
+    }
+
+    /// `gui_minibuffer` as the BEAM encodes it; `nil` hides it.
+    static func minibuffer(
+        mode: UInt8 = 0, cursorPos: UInt16 = 0, prompt: String = ":", input: String = "", context: String = "",
+        selectedIndex: UInt16 = 0, totalCandidates: UInt16 = 0, candidates: [Wire.MinibufferCandidate] = [], generation: UInt32 = 1,
+        visible: Bool = true
+    ) -> Data {
+        guard visible else { return Data([OP_GUI_MINIBUFFER, 0]) }
+        var data = Data([OP_GUI_MINIBUFFER, 1, mode])
+        appendU16(cursorPos, to: &data)
+        appendString8(prompt, to: &data)
+        appendString16(input, to: &data)
+        appendString16(context, to: &data)
+        appendU16(selectedIndex, to: &data)
+        appendU16(UInt16(candidates.count), to: &data)
+        appendU16(totalCandidates, to: &data)
+        for candidate in candidates {
+            data.append(candidate.matchScore)
+            appendString16(candidate.label, to: &data)
+            appendString16(candidate.description, to: &data)
+            appendString16(candidate.annotation, to: &data)
+            data.append(UInt8(candidate.matchPositions.count))
+            for position in candidate.matchPositions { appendU16(position, to: &data) }
+        }
+        appendU32(generation, to: &data)
+        for candidate in candidates { appendString16(candidate.id, to: &data) }
+        return data
+    }
+
+    /// `gui_status_bar` as the BEAM encodes it, carrying everything `update` holds: the modeline in format 4 with its inspection shortcut as the reserved last segment, and the optional sections only when they hold something.
+    static func statusBar(_ update: StatusBarUpdate) -> Data {
+        var sections: [(UInt8, Data)] = []
+        func section(_ id: UInt8, _ build: (inout Data) -> Void) {
+            var body = Data()
+            build(&body)
+            sections.append((id, body))
+        }
+        section(0x01) { $0.append(contentsOf: [update.contentKind.rawValue, update.mode.rawValue, update.flags.rawValue]) }
+        section(0x02) {
+            appendU32(update.cursorLine, to: &$0)
+            appendU32(update.cursorCol, to: &$0)
+            appendU32(update.lineCount, to: &$0)
+        }
+        section(0x03) {
+            for count in [update.errorCount, update.warningCount, update.infoCount, update.hintCount] { appendU16(count, to: &$0) }
+        }
+        section(0x04) { $0.append(contentsOf: [update.lspStatus, update.parserStatus]) }
+        section(0x05) {
+            appendString8(update.gitBranch, to: &$0)
+            for count in [update.gitAdded, update.gitModified, update.gitDeleted] { appendU16(count, to: &$0) }
+        }
+        section(0x06) {
+            appendString8(update.icon, to: &$0)
+            $0.append(contentsOf: [update.iconColorR, update.iconColorG, update.iconColorB])
+            appendString16(update.filename, to: &$0)
+            appendString8(update.filetype, to: &$0)
+        }
+        section(0x07) { appendString16(update.message, to: &$0) }
+        section(0x08) { $0.append(update.macroRecording) }
+        section(0x0A) { $0.append(contentsOf: [update.indent.kind, update.indent.size]) }
+        let inspection = update.modelineInspectionKey.isEmpty ? [] : [Wire.StatusBarSegment(
+            id: 0, kind: "modeline_inspection", text: "", fgColor: 0, bgColor: 0, attrs: 0,
+            command: "inspect_modeline", drop: 1, key: update.modelineInspectionKey
+        )]
+        if update.modelineSegmentsPresent || !update.modelineLeftSegments.isEmpty || !update.modelineRightSegments.isEmpty || !inspection.isEmpty {
+            section(0x0B) { body in
+                let right = update.modelineRightSegments + inspection
+                body.append(4)
+                appendU16(UInt16(update.modelineLeftSegments.count), to: &body)
+                appendU16(UInt16(right.count), to: &body)
+                for segment in update.modelineLeftSegments + right { appendModelineSegment(segment, to: &body) }
+            }
+        }
+        section(0x0C) {
+            $0.append(update.selection.mode)
+            appendU32(update.selection.size, to: &$0)
+        }
+        if !update.pendingKeys.isEmpty { section(0x0E) { appendString16(update.pendingKeys, to: &$0) } }
+        if !update.messageActions.isEmpty {
+            section(0x13) { body in
+                body.append(UInt8(update.messageActions.count))
+                for action in update.messageActions {
+                    appendString8(action.id, to: &body)
+                    appendString16(action.key, to: &body)
+                    appendString16(action.label, to: &body)
+                }
+            }
+        }
+        if update.needsYouCount > 0 { section(0x14) { appendU16(UInt16(update.needsYouCount), to: &$0) } }
+        if let review = update.review {
+            section(0x10) {
+                appendString16(review.path, to: &$0)
+                $0.append(review.freshness.rawValue)
+                appendU32(review.generation, to: &$0)
+                appendString16(review.itemID, to: &$0)
+            }
+            if let conflictIndex = review.conflictIndex {
+                section(0x11) { appendU32(conflictIndex, to: &$0) }
+                section(0x12) {
+                    appendString16(review.keepMineKey, to: &$0)
+                    appendString16(review.useAgentKey, to: &$0)
+                }
+            }
+        }
+        section(0x09) {
+            if update.contentKind == .agent {
+                appendString8(update.modelName, to: &$0)
+                appendU32(update.messageCount, to: &$0)
+                $0.append(update.sessionStatus.rawValue)
+            }
+            $0.append(update.agentStatus.rawValue)
+            appendU16(update.backgroundSubagentCount, to: &$0)
+            appendString16(update.backgroundSubagentLabel, to: &$0)
+            appendString8(update.activeToolName, to: &$0)
+        }
+        var data = Data([OP_GUI_STATUS_BAR, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(UInt16(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
+    private static func appendModelineSegment(_ segment: Wire.StatusBarSegment, to data: inout Data) {
+        appendString8(segment.kind, to: &data)
+        for color in [segment.fgColor, segment.bgColor] {
+            data.append(contentsOf: [UInt8(truncatingIfNeeded: color >> 16), UInt8(truncatingIfNeeded: color >> 8), UInt8(truncatingIfNeeded: color)])
+        }
+        data.append(segment.attrs)
+        appendString16(segment.text, to: &data)
+        appendString16(segment.command, to: &data)
+        let state: UInt8 = switch segment.state {
+        case .working: 1
+        case .needsYou: 2
+        case .waiting: 3
+        case .stopped: 4
+        case .failed: 5
+        case .done: 6
+        case nil: 0
+        }
+        data.append(contentsOf: [segment.drop, segment.compact == nil ? 0 : 0x01, state])
+        appendString16(segment.compact ?? "", to: &data)
+        appendString8(segment.key, to: &data)
+        appendString16(segment.label, to: &data)
+        appendString8(segment.icon, to: &data)
+        appendString16(segment.detail, to: &data)
+    }
+
+    private static func appendKeyHints(_ hints: [Wire.KeyHint], to data: inout Data) {
+        data.append(UInt8(hints.count))
+        for hint in hints {
+            appendString16(hint.keys, to: &data)
+            appendString16(hint.word, to: &data)
+        }
+    }
+
+    private static func appendString8(_ text: String, to data: inout Data) {
+        let bytes = Data(text.utf8)
+        data.append(UInt8(bytes.count))
+        data.append(bytes)
+    }
+
+    private static func appendString16(_ text: String, to data: inout Data) {
+        let bytes = Data(text.utf8)
+        appendU16(UInt16(bytes.count), to: &data)
+        data.append(bytes)
+    }
+
+    private static func length32(_ opcode: UInt8, _ body: Data) -> Data {
+        var data = Data([opcode])
+        appendU32(UInt32(body.count), to: &data)
+        data.append(body)
+        return data
+    }
+
+    /// The chrome a fresh core commits for one keyframe holding `coreOnly`, for renderer tests that draw a hand-built snapshot.
+    static func committedChrome(_ coreOnly: Data) -> MingaChromeSnapshot {
+        var payload = Data()
+        for command in keyframe(frameSeq: 1) {
+            if case .commitFrame = command { payload.append(coreOnly) }
+            payload.append(wire(command))
+        }
+        var framed = Data()
+        appendU32(UInt32(payload.count), to: &framed)
+        framed.append(payload)
+        var session = MingaCoreSession()
+        let status = session.feedData(framed)
+        precondition(status.ok && status.framesCommitted == 1, "the core refused the chrome fixture")
+        return session.chromeSnapshot()
+    }
+
+    static func appendU16(_ value: UInt16, to data: inout Data) {
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+
+    static func appendU64(_ value: UInt64, to data: inout Data) {
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+
+    private static func length16(_ opcode: UInt8, _ body: Data) -> Data {
+        var data = Data([opcode, UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+        data.append(body)
+        return data
+    }
+}
+
+@MainActor
+private final class StatusRecorder {
+    var packets: [Data] = []
+}

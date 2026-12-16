@@ -55,7 +55,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
   test "a collapsed entry reuses its content derivation while equal text under a new ID does not" do
     source =
       Source.new(
-        [{:thinking, "reason", false}, {:assistant, "identical"}],
+        [{:thinking, "reason", false, nil}, {:assistant, "identical"}],
         ~U[2026-01-01 00:00:00Z],
         make_ref()
       )
@@ -79,7 +79,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
 
     assert_receive {:styled, 3, ^syntax}
     refute_received {:styled, _unchanged, ^syntax}
-    assert Index.visible_pair(updated, 1) == {1, {:thinking, "reason", true}}
+    assert Index.visible_pair(updated, 1) == {1, {:thinking, "reason", true, nil}}
     assert_display(updated, next, 0)
   end
 
@@ -192,7 +192,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
         {:assistant, "plain following an unclosed fence\n"}
 
       3 ->
-        {:thinking, "hmm\nmore", true}
+        {:thinking, "hmm\nmore", true, nil}
 
       4 ->
         {:usage, MingaAgent.TurnUsage.new()}
@@ -274,7 +274,7 @@ defmodule MingaEditor.Agent.UIState.TranscriptIndexTest do
 
   defp reference_types({:user, text}), do: Enum.map(String.split(text, "\n"), fn _ -> :text end)
 
-  defp reference_types({:thinking, text, _}),
+  defp reference_types({:thinking, text, _, _}),
     do: Enum.map(String.split(text, "\n"), fn _ -> :thinking end)
 
   defp reference_types({:system, text, _}),

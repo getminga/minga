@@ -15,7 +15,7 @@ use std::time::Instant;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use minga_gtk::editor::{EditorTheme, FontSpec, GridSize};
-use minga_gtk::shell::chrome::{Chrome, Effect, effect_of};
+use minga_gtk::shell::chrome::{Chrome, Effect, MAX_FRAME_COMMANDS, MAX_WINDOW_ROWS, effect_of};
 use minga_gtk::shell::composition::Ime;
 use minga_gtk::shell::intents::IntentSink;
 use minga_gtk::shell::keys::{self, Commit, CommitOwner, KeyRoute};
@@ -31,17 +31,21 @@ use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
 use minga_model::design_tokens::ColorRole;
 use minga_model::model::Theme;
+use minga_wire::Command;
+use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
 use minga_wire::generated::opcodes::PROTOCOL_VERSION;
 use minga_wire::hand::clipboard_write::ClipboardTarget;
 use minga_wire::hand::gui_theme::{GuiTheme, ThemeSlot};
 use minga_wire::outbound::{
     ActMenuAction, ApplicationQuitRequest, Capabilities, CapabilitiesV3, FrontendForeground,
     GuiAction, LogMessage, Outbound, Ready, ReadyBody, Resize, SubagentPeekAction,
-    TasksDrawerInput, TextCommit,
+    TasksDrawerInput, TextCommit, WindowRefMiss,
 };
 
-use crate::overlay::{ErrorOverlay, Notice};
 use crate::window::MingaWindow;
+use minga_gtk::overlay::{
+    ErrorOverlay, Notice, ResyncOverlay, ResyncState, route_overlay_key_press,
+};
 
 /// The app ID. KWin, GNOME Shell and the task switchers match the window to `dev.mingacode.Minga.desktop` and to the icon of the same name by it, and the remapper notes in docs/design/linux.md give it as the window class.
 pub const APP_ID: &str = "dev.mingacode.Minga";
@@ -154,6 +158,8 @@ pub(crate) struct Shell {
     quit: RefCell<QuitHandshake>,
     notifications: RefCell<DesktopNotifications>,
     error: ErrorOverlay,
+    resync: ResyncOverlay,
+    resync_state: Rc<RefCell<ResyncState>>,
     notice: Notice,
     im: gtk::IMMulticontext,
     /// The composition lifecycle on `im`, set once the shell exists.
@@ -261,8 +267,20 @@ impl Shell {
         surfaces.push(Box::new(minibuffer::Minibuffer::new(sink.clone())));
 
         let error = ErrorOverlay::new();
+        let resync_state = Rc::new(RefCell::new(ResyncState::default()));
+        let resync = {
+            let connection = Rc::clone(&connection);
+            let resync_state = Rc::clone(&resync_state);
+            ResyncOverlay::new(move || {
+                if let Some(req) = resync_state.borrow().retry_request()
+                    && let Some(conn) = connection.borrow().as_ref()
+                {
+                    let _ = conn.send(&Outbound::RequestKeyframe(req));
+                }
+            })
+        };
         let notice = Notice::new();
-        let (content, drawers_box) = layout(&surfaces, &tasks_drawer, &error, &notice);
+        let (content, drawers_box) = layout(&surfaces, &tasks_drawer, &resync, &error, &notice);
         window.set_content(&content);
 
         let shell = Rc::new(Shell {
@@ -288,6 +306,8 @@ impl Shell {
             quit: RefCell::new(QuitHandshake::default()),
             notifications: RefCell::new(DesktopNotifications::new()),
             error,
+            resync,
+            resync_state,
             notice,
             im: gtk::IMMulticontext::new(),
             ime: OnceCell::new(),
@@ -383,6 +403,7 @@ impl Shell {
             self.send(&Outbound::Resize(Resize {
                 width: grid.cols,
                 height: grid.rows,
+                text_inset: None,
             }));
             return;
         }
@@ -446,25 +467,81 @@ impl Shell {
 
     /// One item from the connection: the status to queue, and what to do once it is queued.
     fn handle(self: &Rc<Self>, item: Delivery) -> Handled<Box<dyn FnOnce()>> {
-        if self.halted.get() {
-            return Handled::with_effects(None, Box::new(|| {}));
-        }
         if let Delivery::Commands(commands) = &item {
+            if let Some(probe_epoch) = commands.iter().rev().find_map(|cmd| match cmd {
+                Command::ResetProbe(probe) => Some(probe.epoch),
+                _ => None,
+            }) {
+                let remaining: Vec<Effect> = commands
+                    .iter()
+                    .filter(|cmd| !matches!(cmd, Command::ResetProbe(_)))
+                    .filter_map(effect_of)
+                    .collect();
+                apply_reset_probe_state(
+                    &mut self.model.borrow_mut(),
+                    &mut self.resync_state.borrow_mut(),
+                    &self.halted,
+                );
+                let had_retry_focus = self.resync.hide();
+                self.error.hide();
+                self.notice.hide();
+                let grid = self
+                    .editor
+                    .grid()
+                    .unwrap_or(GridSize { cols: 80, rows: 24 });
+                let ready_msg = Outbound::Ready(ready_with_epoch(grid, probe_epoch));
+                let foreground = self.window.widget().is_active();
+                let shell = Rc::clone(self);
+                return Handled::with_effects(
+                    Some(ready_msg),
+                    Box::new(move || {
+                        shell.send(&Outbound::FrontendForeground(FrontendForeground {
+                            foreground,
+                        }));
+                        shell.run_effects(remaining);
+                        shell.present();
+                        if had_retry_focus {
+                            shell.restore_primary_focus();
+                        }
+                    }),
+                );
+            }
+            if self.halted.get() {
+                return Handled::with_effects(None, Box::new(|| {}));
+            }
             // Outside a transaction only the sanctioned out-of-band commands do anything; they run at once.
             let effects: Vec<Effect> = commands.iter().filter_map(effect_of).collect();
             let shell = Rc::clone(self);
             return Handled::with_effects(None, Box::new(move || shell.run_effects(effects)));
+        }
+        if self.halted.get() {
+            return Handled::with_effects(None, Box::new(|| {}));
         }
         if let Delivery::Failed(failure) = &item {
             let msg = format!("{:?}", failure.cause);
             glib::g_warning!("minga", "could not decode from the BEAM: {msg}");
             self.storyboard_stats.borrow_mut().decode_failures.push(msg);
         }
+        if let Some(incoming_gen) = delivery_generation(&item) {
+            self.resync_state
+                .borrow_mut()
+                .observe_generation(incoming_gen);
+        }
+        let keyframe_incoming =
+            matches!(&item, Delivery::Frame(frame) if frame.begin.base_frame_seq == 0);
+        let had_committed = {
+            let model = self.model.borrow();
+            model.committed().identity().is_some() || !model.committed().windows().is_empty()
+        };
         let chrome = self.chrome.borrow().clone();
-        let (status, staged) = self
+        let mut missed_window_ref = None;
+        let (raw_status, staged) = self
             .model
             .borrow_mut()
-            .handle_checked(&item, |next, frame| chrome.stage(next, frame));
+            .handle_checked(&item, |next, frame| {
+                chrome.stage_recording_miss(next, frame, &mut missed_window_ref)
+            });
+        let status = resolve_frame_status(raw_status, missed_window_ref);
         if let Some(Outbound::FrameRejected(rejected)) = &status {
             let message = format!(
                 "minga-gtk rejected frame {} of generation {}: reason {}",
@@ -480,6 +557,49 @@ impl Shell {
                 level: 1,
                 message: message.into_bytes(),
             }));
+        }
+        let resync_outcome = {
+            let mut resync = self.resync_state.borrow_mut();
+            update_resync_state(
+                &mut resync,
+                status.as_ref(),
+                keyframe_incoming && staged.is_some(),
+                had_committed,
+            )
+        };
+        match resync_outcome {
+            ResyncOutcome::Unchanged => {}
+            ResyncOutcome::SyncOverlay => {
+                if !self.halted.get() {
+                    self.error.hide();
+                }
+                self.notice.hide();
+                self.resync.sync(&self.resync_state.borrow());
+            }
+            ResyncOutcome::Cleared => {
+                let had_retry_focus = self.resync.hide();
+                if !self.halted.get() {
+                    self.error.hide();
+                }
+                self.notice.hide();
+                if had_retry_focus {
+                    self.restore_primary_focus();
+                }
+            }
+            ResyncOutcome::TerminalWithCommitted(message) => {
+                let had_retry_focus = self.resync.hide();
+                self.notice.show(message);
+                if had_retry_focus {
+                    self.restore_primary_focus();
+                }
+            }
+            ResyncOutcome::TerminalFirstFrame(message) => {
+                let had_retry_focus = self.resync.hide();
+                self.error.show(message);
+                if had_retry_focus {
+                    self.restore_primary_focus();
+                }
+            }
         }
         let Some(staged) = staged else {
             return Handled::with_effects(status, Box::new(|| {}));
@@ -552,6 +672,7 @@ impl Shell {
                     self.notifications.borrow_mut().set_needs_you_count(count);
                     self.window.set_needs_you_count(count);
                 }
+                Effect::ResetProbe { .. } => {}
                 Effect::Shutdown => self.exit_requested.set(true),
             }
         }
@@ -634,15 +755,21 @@ impl Shell {
             focus_surface,
         ) {
             PickerFocusTransition::GrabQuery => {
-                self.picker.grab_query_focus();
+                if !self.resync.retry_has_focus() {
+                    self.picker.grab_query_focus();
+                }
             }
             PickerFocusTransition::RestoreComposer => {
-                if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                if !self.resync.retry_has_focus()
+                    && let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat())
+                {
                     chat.composer().editor_view().grab_focus();
                 }
             }
             PickerFocusTransition::RestoreEditor => {
-                if let Some(view) = self.editor.active_view() {
+                if !self.resync.retry_has_focus()
+                    && let Some(view) = self.editor.active_view()
+                {
                     view.grab_focus();
                 }
             }
@@ -702,6 +829,18 @@ impl Shell {
     }
 
     /// Selecting text sets the primary selection (`docs/design/linux.md`, "Keys").
+    fn restore_primary_focus(&self) {
+        if self.chrome.borrow().picker_query_owns_focus() {
+            self.picker.grab_query_focus();
+        } else if self.composer_focused() {
+            if let Some(chat) = self.agent_chat.as_ref().and_then(|s| s.as_chat()) {
+                chat.composer().editor_view().grab_focus();
+            }
+        } else if let Some(view) = self.editor.active_view() {
+            view.grab_focus();
+        }
+    }
+
     fn update_primary(&self) {
         let Some(text) = self.editor.active_source().and_then(|s| s.selected_text()) else {
             *self.primary.borrow_mut() = None;
@@ -908,12 +1047,16 @@ impl Shell {
             let Some(shell) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            shell.notice.hide();
-            if shell.halted.get() {
-                return glib::Propagation::Stop;
-            }
-            if shell.picker_owns_query_input() {
-                return glib::Propagation::Proceed;
+            if let Some(propagation) = route_overlay_key_press(
+                shell.halted.get(),
+                shell.picker_owns_query_input(),
+                &shell.notice,
+                &shell.resync,
+                || shell.restore_primary_focus(),
+                keyval,
+                state,
+            ) {
+                return propagation;
             }
             if let Some(event) = controller.current_event()
                 && shell.ime().key_pressed(&event)
@@ -961,6 +1104,7 @@ impl Shell {
         keys.connect_key_released(move |controller, _, _, _| {
             if let Some(shell) = weak.upgrade()
                 && !shell.picker_owns_query_input()
+                && !shell.resync.retry_has_focus()
                 && let Some(event) = controller.current_event()
             {
                 shell.ime().key_released(&event);
@@ -1206,31 +1350,151 @@ fn send_commit(sink: &IntentSink, peek_target: Option<(u16, &[u8])>, routed: Com
 }
 
 /// `ready` with the grid and what this frontend can do: a native GUI with semantic surfaces, on GTK (`docs/PROTOCOL.md`, capability negotiation). It draws no images and reports focus from the window's active state.
+fn gtk_capabilities() -> Capabilities {
+    Capabilities {
+        frontend_type: 1,
+        color_depth: 2,
+        unicode_width: 1,
+        image_support: 0,
+        float_support: 1,
+        text_rendering: 1,
+        semantic_ui: 1,
+        resource_policy_version: 1,
+        max_frame_bytes: minga_wire::MAX_PACKET_BYTES as u32,
+        max_frame_commands: MAX_FRAME_COMMANDS as u32,
+        max_window_rows: MAX_WINDOW_ROWS as u32,
+        v3: Some(CapabilitiesV3 {
+            platform: 2,
+            presentation_boundary: 0,
+            focus_evidence: 1,
+        }),
+    }
+}
+
 fn ready(grid: GridSize) -> Ready {
     Ready {
         width: grid.cols,
         height: grid.rows,
         body: ReadyBody::Versioned {
-            capabilities: Capabilities {
-                frontend_type: 1,
-                color_depth: 2,
-                unicode_width: 1,
-                image_support: 0,
-                float_support: 1,
-                text_rendering: 1,
-                semantic_ui: 1,
-                resource_policy_version: 1,
-                max_frame_bytes: minga_wire::MAX_PACKET_BYTES as u32,
-                max_frame_commands: 0,
-                max_window_rows: 0,
-                v3: Some(CapabilitiesV3 {
-                    platform: 2,
-                    presentation_boundary: 0,
-                    focus_evidence: 1,
-                }),
-            },
+            capabilities: gtk_capabilities(),
             protocol_version: PROTOCOL_VERSION,
+            text_inset: None,
         },
+    }
+}
+
+fn ready_with_epoch(grid: GridSize, conn_epoch: u32) -> Ready {
+    Ready {
+        width: grid.cols,
+        height: grid.rows,
+        body: ReadyBody::VersionedWithEpoch {
+            capabilities: gtk_capabilities(),
+            protocol_version: PROTOCOL_VERSION,
+            text_inset: 0,
+            conn_epoch,
+        },
+    }
+}
+
+fn apply_reset_probe_state(model: &mut Model, resync: &mut ResyncState, halted: &Cell<bool>) {
+    model.reset_connection();
+    resync.clear();
+    halted.set(false);
+}
+
+fn resolve_frame_status(
+    raw_status: Option<Outbound>,
+    missed_window_ref: Option<u16>,
+) -> Option<Outbound> {
+    match (raw_status, missed_window_ref) {
+        (Some(Outbound::FrameRejected(rejected)), Some(window_id))
+            if rejected.reason == FrameRejectionReason::MissingWindowReference.to_wire() =>
+        {
+            Some(Outbound::WindowRefMiss(WindowRefMiss {
+                generation: rejected.generation,
+                frame_seq: rejected.frame_seq,
+                last_applied_frame_seq: rejected.last_applied_frame_seq,
+                window_id,
+            }))
+        }
+        (status, _) => status,
+    }
+}
+
+fn delivery_generation(item: &Delivery) -> Option<u32> {
+    match item {
+        Delivery::Frame(frame) => Some(frame.begin.generation),
+        Delivery::Failed(failure) => failure.begin.as_ref().map(|b| b.generation),
+        Delivery::Commands(_) => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResyncOutcome {
+    Unchanged,
+    SyncOverlay,
+    Cleared,
+    TerminalWithCommitted(&'static str),
+    TerminalFirstFrame(&'static str),
+}
+
+fn update_resync_state(
+    resync: &mut ResyncState,
+    status: Option<&Outbound>,
+    keyframe_committed: bool,
+    had_committed: bool,
+) -> ResyncOutcome {
+    match status {
+        Some(Outbound::FrameApplied(applied)) => {
+            if keyframe_committed || resync.terminal_active() {
+                let was_visible = resync.pending() || resync.terminal_active();
+                resync.clear_pending();
+                let _ = resync.observe_committed(applied.generation, applied.frame_seq);
+                if was_visible {
+                    ResyncOutcome::Cleared
+                } else {
+                    ResyncOutcome::Unchanged
+                }
+            } else {
+                let changed = resync.observe_committed(applied.generation, applied.frame_seq);
+                if resync.pending() && changed {
+                    ResyncOutcome::SyncOverlay
+                } else {
+                    ResyncOutcome::Unchanged
+                }
+            }
+        }
+        Some(Outbound::WindowRefMiss(miss)) => {
+            let changed = resync.observe_committed(miss.generation, miss.last_applied_frame_seq);
+            if resync.pending() && changed {
+                ResyncOutcome::SyncOverlay
+            } else {
+                ResyncOutcome::Unchanged
+            }
+        }
+        Some(Outbound::FrameRejected(rejected)) => {
+            if rejected.disposition == FrameRejectionDisposition::TerminalFrontendFailure.to_wire()
+            {
+                resync.mark_terminal();
+                if had_committed {
+                    ResyncOutcome::TerminalWithCommitted(
+                        "Frame rejected: exceeds frontend resource limits.",
+                    )
+                } else {
+                    ResyncOutcome::TerminalFirstFrame(
+                        "The editor's first frame exceeds the Linux frontend's resource limits.",
+                    )
+                }
+            } else {
+                let reason = FrameRejectionReason::from_wire(rejected.reason).map_or_else(
+                    || format!("reason {}", rejected.reason),
+                    |r| format!("{r:?}"),
+                );
+                resync.mark_pending(rejected.last_applied_frame_seq, rejected.generation, reason);
+                ResyncOutcome::SyncOverlay
+            }
+        }
+        _ => ResyncOutcome::Unchanged,
     }
 }
 
@@ -1238,6 +1502,7 @@ fn ready(grid: GridSize) -> Ready {
 fn layout(
     surfaces: &[Box<dyn Surface>],
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
+    resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
 ) -> (gtk::Widget, gtk::Box) {
@@ -1304,6 +1569,7 @@ fn layout(
     for widget in window_overlays {
         root.add_overlay(&widget);
     }
+    root.add_overlay(&resync.widget());
     root.add_overlay(&notice.widget());
     root.add_overlay(&error.widget());
     (root.upcast(), drawers_box)
@@ -1340,6 +1606,7 @@ fn picker_focus_transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minga_gtk::overlay::{ResyncKeyAction, resync_key_action};
 
     type RecordedKeys = Rc<RefCell<Vec<(char, u8)>>>;
 
@@ -1441,6 +1708,268 @@ mod tests {
         assert_eq!(
             picker_focus_transition(false, true, false, Some(16)),
             PickerFocusTransition::ReleaseQuery
+        );
+    }
+
+    #[test]
+    fn resolve_frame_status_translates_gui_task_review_delta_ref_miss() {
+        let rejected = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 2,
+            frame_seq: 9,
+            last_applied_frame_seq: 8,
+            reason: FrameRejectionReason::MissingWindowReference.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        assert_eq!(
+            resolve_frame_status(Some(rejected.clone()), Some(7)),
+            Some(Outbound::WindowRefMiss(WindowRefMiss {
+                generation: 2,
+                frame_seq: 9,
+                last_applied_frame_seq: 8,
+                window_id: 7,
+            }))
+        );
+        assert_eq!(
+            resolve_frame_status(Some(rejected), None),
+            Some(Outbound::FrameRejected(
+                minga_wire::outbound::FrameRejected {
+                    generation: 2,
+                    frame_seq: 9,
+                    last_applied_frame_seq: 8,
+                    reason: FrameRejectionReason::MissingWindowReference.to_wire(),
+                    disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn resync_state_clears_on_terminal_failure_and_keyframe_commit() {
+        let mut resync = ResyncState::default();
+        let retryable = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 3,
+            frame_seq: 5,
+            last_applied_frame_seq: 4,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&retryable), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        assert!(resync.pending());
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 4,
+                failed_generation: 3,
+            })
+        );
+
+        let ref_miss = Outbound::WindowRefMiss(WindowRefMiss {
+            generation: 3,
+            frame_seq: 6,
+            last_applied_frame_seq: 4,
+            window_id: 7,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&ref_miss), false, true),
+            ResyncOutcome::Unchanged
+        );
+        assert!(resync.pending());
+
+        let terminal = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 3,
+            frame_seq: 7,
+            last_applied_frame_seq: 4,
+            reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+            disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        });
+        assert!(matches!(
+            update_resync_state(&mut resync, Some(&terminal), false, true),
+            ResyncOutcome::TerminalWithCommitted(_)
+        ));
+        assert!(!resync.pending());
+        assert_eq!(resync.retry_request(), None);
+
+        // Re-enter resync and verify same-generation delta commit leaves it open, newer-generation delta advances failed_generation, and clean keyframe clears it.
+        update_resync_state(&mut resync, Some(&retryable), false, true);
+        let same_gen_delta = Outbound::FrameApplied(minga_wire::outbound::FrameApplied {
+            generation: 3,
+            frame_seq: 4,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&same_gen_delta), false, true),
+            ResyncOutcome::Unchanged
+        );
+        assert!(resync.pending());
+
+        let newer_gen_delta = Outbound::FrameApplied(minga_wire::outbound::FrameApplied {
+            generation: 4,
+            frame_seq: 8,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&newer_gen_delta), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        assert!(resync.pending());
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 8,
+                failed_generation: 4,
+            })
+        );
+
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&newer_gen_delta), true, true),
+            ResyncOutcome::Cleared
+        );
+        assert!(!resync.pending());
+    }
+
+    #[test]
+    fn resync_terminal_first_frame_keeps_connection_alive_and_clears_on_recovery() {
+        let mut resync = ResyncState::default();
+        let terminal = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 1,
+            frame_seq: 1,
+            last_applied_frame_seq: 0,
+            reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+            disposition: FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        });
+        assert!(matches!(
+            update_resync_state(&mut resync, Some(&terminal), false, false),
+            ResyncOutcome::TerminalFirstFrame(_)
+        ));
+        assert!(resync.terminal_active());
+
+        let valid_first = Outbound::FrameApplied(minga_wire::outbound::FrameApplied {
+            generation: 2,
+            frame_seq: 2,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&valid_first), true, false),
+            ResyncOutcome::Cleared
+        );
+        assert!(!resync.terminal_active());
+        assert!(!resync.pending());
+    }
+
+    #[test]
+    fn resync_window_ref_miss_advances_retired_generation() {
+        let mut resync = ResyncState::default();
+        let retryable = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 3,
+            frame_seq: 5,
+            last_applied_frame_seq: 4,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        update_resync_state(&mut resync, Some(&retryable), false, true);
+
+        let next_gen_miss = Outbound::WindowRefMiss(WindowRefMiss {
+            generation: 4,
+            frame_seq: 6,
+            last_applied_frame_seq: 4,
+            window_id: 7,
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&next_gen_miss), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 4,
+                failed_generation: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn resync_key_action_routes_tab_return_and_escape_cleanly() {
+        assert_eq!(
+            resync_key_action(false, false, gdk::Key::Tab, gdk::ModifierType::empty()),
+            ResyncKeyAction::None
+        );
+        assert_eq!(
+            resync_key_action(true, false, gdk::Key::Tab, gdk::ModifierType::empty()),
+            ResyncKeyAction::FocusRetry
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::Return, gdk::ModifierType::empty()),
+            ResyncKeyAction::PropagateToRetry
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::space, gdk::ModifierType::empty()),
+            ResyncKeyAction::PropagateToRetry
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::Tab, gdk::ModifierType::empty()),
+            ResyncKeyAction::ReturnToEditor
+        );
+        assert_eq!(
+            resync_key_action(true, true, gdk::Key::Escape, gdk::ModifierType::empty()),
+            ResyncKeyAction::ReturnToEditor
+        );
+        assert_eq!(
+            resync_key_action(
+                true,
+                true,
+                gdk::Key::Return,
+                gdk::ModifierType::CONTROL_MASK
+            ),
+            ResyncKeyAction::None
+        );
+    }
+
+    #[test]
+    fn reset_probe_preserves_pending_quit_handshake() {
+        let mut model = Model::new();
+        let mut resync = ResyncState::default();
+        resync.mark_pending(4, 2, "BaseSequenceMismatch");
+        let halted = Cell::new(true);
+        let mut quit = QuitHandshake::default();
+        assert_eq!(quit.begin(), Some(1));
+
+        apply_reset_probe_state(&mut model, &mut resync, &halted);
+        assert!(!halted.get());
+        assert!(!resync.pending());
+        assert_eq!(quit.begin(), None);
+
+        let response = minga_wire::hand::application_quit_response::ApplicationQuitResponse {
+            request_id: 1,
+            outcome: minga_wire::generated::enums::ApplicationQuitOutcome::Proceeding,
+            dirty_count: 0,
+            buffer_name: Vec::new(),
+            detail: Vec::new(),
+        };
+        assert_eq!(quit.receive_transition(&response), Some(QuitOutcome::Quiet));
+        assert!(quit.proceeding());
+    }
+
+    #[test]
+    fn stalled_replacement_retry_keeps_attributable_request() {
+        let mut resync = ResyncState::default();
+        let rejected = Outbound::FrameRejected(minga_wire::outbound::FrameRejected {
+            generation: 2,
+            frame_seq: 5,
+            last_applied_frame_seq: 1,
+            reason: FrameRejectionReason::BaseSequenceMismatch.to_wire(),
+            disposition: FrameRejectionDisposition::RetryableRecovery.to_wire(),
+        });
+        assert_eq!(
+            update_resync_state(&mut resync, Some(&rejected), false, true),
+            ResyncOutcome::SyncOverlay
+        );
+        // Before any replacement frame reaches GTK, Retry still targets the rejected generation and last good committed frame.
+        assert_eq!(
+            resync.retry_request(),
+            Some(minga_wire::outbound::RequestKeyframe {
+                last_good_frame_seq: 1,
+                failed_generation: 2,
+            })
         );
     }
 }

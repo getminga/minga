@@ -556,7 +556,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
       {1, {:user, "Hello λ"}},
       {2, {:user, "with attachments", [:ignored]}},
       {3, {:assistant, "Hi there"}},
-      {4, {:thinking, "Considering…", true}},
+      {4, {:thinking, "Considering…", true, 4_200}},
       {5, {:tool_call, tool}},
       {6,
        {:tool_call,
@@ -645,8 +645,14 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp body_node({:assistant, text}), do: record(type: u8(0x02), text: str32(text))
 
-  defp body_node({:thinking, text, collapsed}),
-    do: record(type: u8(0x03), collapsed: u8(bool(collapsed)), text: str32(text))
+  defp body_node({:thinking, text, collapsed, duration_ms}),
+    do:
+      record(
+        type: u8(0x03),
+        collapsed: u8(bool(collapsed)),
+        text: str32(text),
+        duration_ms: u32(duration_ms || 0)
+      )
 
   defp body_node({:system, text, level}),
     do: record(type: u8(0x05), level: u8(if(level == :error, do: 1, else: 0)), text: str32(text))
@@ -846,10 +852,16 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp subagent_fixtures do
     pane = %{token: "child-1", title: "Child", state: :working}
-    messages = [{1, {:user, "Child task λ"}}, {2, {:assistant, "On it"}}]
+
+    messages = [
+      {1, {:user, "Child task λ"}},
+      {2, {:thinking, "Considering…", true, 4_200}},
+      {3, {:assistant, "On it"}}
+    ]
+
     peek = %SubagentPeek{pane: pane, transcript: {9, messages, false}}
     {_seed, caches} = SubagentPeekTranscriptEncoder.encode(peek, Caches.new())
-    added = {3, {:system, "done", :info}}
+    added = [{4, {:thinking, "Checking child steps", true, 4_200}}, {5, {:system, "done", :info}}]
 
     [
       Messages.inbound(
@@ -863,11 +875,11 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
         "append",
         encoded(
           SubagentPeekTranscriptEncoder.encode(
-            %{peek | transcript: {9, messages ++ [added], true}},
+            %{peek | transcript: {9, messages ++ added, true}},
             caches
           )
         ),
-        transcript_append(9, true, 0, 2, [added])
+        transcript_append(9, true, 0, 3, added)
       ),
       Messages.inbound(
         "gui_subagent_peek_transcript",

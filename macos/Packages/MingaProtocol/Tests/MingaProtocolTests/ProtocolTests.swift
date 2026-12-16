@@ -105,58 +105,37 @@ private func appendConfigStateValue(_ data: inout Data, _ value: SettingValue) {
 
 @Suite("Protocol Decoder")
 struct ProtocolDecoderTests {
-    @Test("gui_focus_owner round-trips every responder and surface with UInt32 identities")
-    func decodeFocusOwner() throws {
-        #expect(PROTOCOL_VERSION >= 30, "Hover and launchpad owners require the v30 handshake")
-        #expect(OP_GUI_FOCUS_OWNER == 0xAA)
-        for responder in UInt8(0)...3 {
-            for surface in UInt8(0)...Wire.FocusOwner.outputSurface
-                where surface < Wire.FocusOwner.actMenuSurface || responder == 0 {
-                var packet = Data([0xFF, OP_GUI_FOCUS_OWNER, 0, 10, responder, surface])
-                appendWireU32(&packet, 0xA1B2_C3D4)
-                appendWireU32(&packet, 0x1234_5678)
-                packet.append(contentsOf: [OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 0])
-                let (command, consumed) = try decodeCommand(data: packet, offset: 1)
-                #expect(consumed == 13)
-                guard case .guiFocusOwner(let owner) = command else {
-                    Issue.record("Expected gui_focus_owner")
-                    return
-                }
-                #expect(owner.responder == responder)
-                #expect(owner.surface == surface)
-                #expect(owner.windowID == 0xA1B2_C3D4)
-                #expect(owner.generation == 0x1234_5678)
-                let (next, _) = try decodeCommand(data: packet, offset: consumed + 1)
-                guard case .commitFrame(7, _) = next else {
-                    Issue.record("Focus owner consumed the following command")
-                    return
-                }
+    @Test("gui_focus_owner and gui_search_state are stepped over whole and left to the shared Rust core")
+    func coreOwnedCommandsAreSteppedOver() throws {
+        var search = Data([1])
+        appendWireU32(&search, 3)
+        appendWireU32(&search, 1)
+        search.append(0)
+        search.append(contentsOf: [0, 6])
+        search.append(contentsOf: Array("needle".utf8))
+        appendWireU32(&search, 11)
+        appendWireU32(&search, 2)
+        search.append(0)
+        var focus = Data([1, 8])
+        appendWireU32(&focus, 0xA1B2_C3D4)
+        appendWireU32(&focus, 0x1234_5678)
+        for (opcode, body) in [(OP_GUI_FOCUS_OWNER, focus), (OP_GUI_SEARCH_STATE, search)] {
+            var packet = Data([0xFF, opcode, UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+            packet.append(body)
+            packet.append(contentsOf: [OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 0])
+            let (command, consumed) = try decodeCommand(data: packet, offset: 1)
+            #expect(command == nil, "Swift does not decode opcode \(opcode)")
+            #expect(consumed == 3 + body.count)
+            let (next, _) = try decodeCommand(data: packet, offset: consumed + 1)
+            guard case .commitFrame(7, _) = next else {
+                Issue.record("Opcode \(opcode) consumed the following command")
+                return
             }
-        }
-    }
-
-    @Test("gui_focus_owner rejects malformed envelopes, truncation, and unknown enum bytes")
-    func decodeMalformedFocusOwner() {
-        for length in [0, 1, 9, 11] {
-            var packet = Data([OP_GUI_FOCUS_OWNER, 0, UInt8(length)])
-            packet.append(Data(repeating: 0, count: length))
+            // A command cut short of its declared length still breaks the packet.
+            var truncated = Data([opcode, UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+            truncated.append(body.dropLast())
             #expect(throws: ProtocolDecodeError.self) {
-                _ = try decodeCommand(data: packet, offset: 0)
-            }
-        }
-        let complete = Data([OP_GUI_FOCUS_OWNER, 0, 10, 1, 8, 0, 0, 0, 1, 0, 0, 0, 7])
-        for count in 1..<complete.count {
-            #expect(throws: ProtocolDecodeError.self) {
-                _ = try decodeCommand(data: Data(complete.prefix(count)), offset: 0)
-            }
-        }
-        let invalidValues: [(UInt8, UInt8)] = [(4, 0), (0, 20), (1, 16), (2, 17), (3, 18), (1, 19), (255, 255)]
-        for (responder, surface) in invalidValues {
-            var packet = complete
-            packet[3] = responder
-            packet[4] = surface
-            #expect(throws: ProtocolDecodeError.self) {
-                _ = try decodeCommand(data: packet, offset: 0)
+                _ = try decodeCommand(data: truncated, offset: 0)
             }
         }
     }
@@ -390,6 +369,21 @@ struct ProtocolDecoderTests {
         #expect(generation == 9)
     }
 
+    @Test("Decode reset_probe command")
+    func decodeResetProbe() throws {
+        let data = Data([OP_RESET_PROBE, 0, 0, 0, 42])
+        let (cmd, size) = try decodeCommand(data: data, offset: 0)
+        #expect(size == 5)
+        guard case .resetProbe(let epoch) = cmd else {
+            Issue.record("Expected .resetProbe, got \(String(describing: cmd))")
+            return
+        }
+        #expect(epoch == 42)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: Data([OP_RESET_PROBE, 0, 0, 1]), offset: 0)
+        }
+    }
+
     @Test("The retired agent context opcode fails closed")
     func retiredAgentContextOpcodeIsRejected() throws {
         let retiredOpcode: UInt8 = 0x88
@@ -536,8 +530,8 @@ struct ProtocolDecoderTests {
         #expect(files[0].reviewStatus == 1)
     }
 
-    @Test("Visible minibuffer decodes appended generation and candidate identities")
-    func decodeMinibufferIdentityTrailer() throws {
+    @Test("A visible minibuffer is stepped over through its generation and candidate identities, which the core decodes")
+    func stepOverMinibufferIdentityTrailer() throws {
         var data = Data([OP_GUI_MINIBUFFER, 1, 0, 0, 3])
         appendWireString8(&data, "M-x ")
         appendWireString16(&data, "org")
@@ -560,17 +554,8 @@ struct ProtocolDecoderTests {
         let boundary = data.count
         data.append(contentsOf: [OP_GUI_MINIBUFFER, 0])
         let (command, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiMinibuffer(let visible, _, _, _, _, _, let selected, let total, let candidates, let generation) = command else {
-            Issue.record("Expected minibuffer")
-            return
-        }
-        #expect(visible)
+        #expect(command == nil)
         #expect(size == boundary)
-        #expect(generation == 0x0102_0304)
-        #expect(selected == 1)
-        #expect(total == 20)
-        #expect(candidates.map(\.id) == ["id-mode", "id-agenda"])
-        #expect(candidates[1].matchPositions == [0, 2])
         for end in (boundary - 4)..<boundary {
             #expect(throws: ProtocolDecodeError.self) {
                 _ = try decodeCommand(data: Data(data.prefix(end)), offset: 0)

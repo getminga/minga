@@ -2655,6 +2655,26 @@ struct ContentViewTests {
         #expect(resized.textInset == inset)
     }
 
+    @Test("respondToResetProbe sends epoch-tagged ready even when readySent was already true")
+    func respondToResetProbeReannouncesReadyWithEpoch() throws {
+        let gui = GUIState()
+        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        dispatcher.replaceConnection(with: 1)
+        let encoder = SpyEncoder()
+        let view = try makeEditorNSView(gui: gui, dispatcher: dispatcher, encoder: encoder)
+        view.setFrameSize(NSSize(width: 960, height: 640))
+
+        #expect(encoder.readyCalls.count == 1)
+        #expect(encoder.readyCalls[0].connEpoch == nil)
+
+        view.respondToResetProbe(epoch: 88)
+        #expect(encoder.readyCalls.count == 2)
+        #expect(encoder.readyCalls[1].cols == encoder.readyCalls[0].cols)
+        #expect(encoder.readyCalls[1].rows == encoder.readyCalls[0].rows)
+        #expect(encoder.readyCalls[1].textInset == encoder.readyCalls[0].textInset)
+        #expect(encoder.readyCalls[1].connEpoch == 88)
+    }
+
     /// #5436: the text inset follows the gutter margins the committed frame draws, so a frame with no
     /// gutter reports none, and a gutter appearing sends a resize with the inset and an unchanged grid.
     @Test("The text inset follows whether the committed frame draws gutter margins")
@@ -3390,13 +3410,8 @@ struct ContentViewTests {
             writeHandle: replacementOutput.fileHandleForWriting,
             resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
-            consume: { event, deliveredConnectionID in
-                switch event {
-                case .frame(let frame):
-                    dispatcher.dispatch(frame, connectionID: deliveredConnectionID)
-                case .failure(let failure):
-                    dispatcher.decodedFrameFailed(failure, connectionID: deliveredConnectionID)
-                }
+            consume: { packet, deliveredConnectionID in
+                dispatcher.dispatch(packet, connectionID: deliveredConnectionID)
             },
             onTransportFailure: { _ in },
             onInputRejection: { rejections.continuation.yield($0) },

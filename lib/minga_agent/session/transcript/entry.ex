@@ -52,7 +52,8 @@ defmodule MingaAgent.Session.Transcript.Entry do
   @spec freeze(t()) :: TranscriptEntry.t()
   def freeze(%__MODULE__{id: id, message: message}), do: TranscriptEntry.new(id, message)
 
-  defp same_content?({:thinking, text, _}, {:thinking, text, _}), do: true
+  defp same_content?({:thinking, text, _, duration_ms}, {:thinking, text, _, duration_ms}),
+    do: true
 
   defp same_content?({:tool_call, %ToolCall{} = old}, {:tool_call, %ToolCall{} = new}) do
     same_tool_identity?(old, new) and

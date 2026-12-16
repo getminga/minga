@@ -2,7 +2,7 @@ defmodule MingaAgent.Subagent.Runner do
   @moduledoc """
   Drives one child agent for its parent Session.
 
-  The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent (so the editor lists it beneath its parent task), gives it the parent's session-wide tool trust, sends it each prompt the parent asks for, and watches its events. When a request it sent ends, the runner reads the child's final answer and reports it to the parent as `{:child_agent_event, id, runner, {:settled, outcome, text}}`. A `reviewer` child must answer with a valid result; the runner reminds it up to three times and then reports it failed.
+  The runner starts the child's session through `MingaAgent.SessionManager` as a background subagent (so the editor lists it beneath its parent task), gives it the parent's session-wide tool trust, sends it each prompt the parent asks for, and watches its events. When a request it sent ends, the runner reads the child's final answer and reports it to the parent as `{:child_agent_event, id, runner, {:settled, outcome, text, run_seq}}`. A `reviewer` child must answer with a valid result; the runner reminds it up to three times and then reports it failed.
 
   The runner never decides a child's recorded status: `MingaAgent.Session.ChildLedger`, owned by the parent Session, does. The runner lives as long as the child's session. When the parent exits, the runner stops the child's session and exits too.
   """
@@ -37,6 +37,7 @@ defmodule MingaAgent.Subagent.Runner do
           worktree: boolean() | nil,
           prompt: String.t(),
           session_manager: GenServer.server(),
+          run_seq: pos_integer(),
           router_opts: keyword(),
           remote_call_fun: (node(), module(), atom(), list(), timeout() -> term())
         ]
@@ -74,6 +75,7 @@ defmodule MingaAgent.Subagent.Runner do
            session_id: String.t() | nil,
            model: String.t() | nil,
            phase: phase(),
+           run_seq: pos_integer(),
            stop_target: {String.t(), String.t()} | nil,
            last_error: String.t() | nil
          }
@@ -82,10 +84,11 @@ defmodule MingaAgent.Subagent.Runner do
   @spec start_link(opts()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
-  @doc "Sends a follow-up prompt to the child. The parent has already counted it as running."
-  @spec follow_up(pid(), String.t()) :: :ok
-  def follow_up(runner, prompt) when is_pid(runner) and is_binary(prompt),
-    do: GenServer.cast(runner, {:follow_up, prompt})
+  @doc "Sends a follow-up prompt for `run_seq` to the child. The parent has already counted it as running."
+  @spec follow_up(pid(), String.t(), pos_integer()) :: :ok
+  def follow_up(runner, prompt, run_seq)
+      when is_pid(runner) and is_binary(prompt) and is_integer(run_seq) and run_seq >= 1,
+      do: GenServer.cast(runner, {:follow_up, prompt, run_seq})
 
   @doc """
   Adds a message to the child's current request.
@@ -127,6 +130,7 @@ defmodule MingaAgent.Subagent.Runner do
       session_id: nil,
       model: nil,
       phase: :starting,
+      run_seq: Keyword.get(opts, :run_seq, 1),
       stop_target: nil,
       last_error: nil
     }
@@ -142,16 +146,16 @@ defmodule MingaAgent.Subagent.Runner do
         {:noreply, send_prompt(state, state.first_prompt, 0)}
 
       {:error, message} ->
-        report(state, {:settled, :failed, message})
+        report(state, {:settled, :failed, message, state.run_seq})
         {:stop, :normal, state}
     end
   end
 
   @impl GenServer
-  def handle_cast({:follow_up, prompt}, %{phase: :idle} = state),
-    do: {:noreply, send_prompt(state, prompt, 0)}
+  def handle_cast({:follow_up, prompt, run_seq}, %{phase: :idle} = state),
+    do: {:noreply, send_prompt(%{state | run_seq: run_seq}, prompt, 0)}
 
-  def handle_cast({:follow_up, _prompt}, state), do: {:noreply, state}
+  def handle_cast({:follow_up, _prompt, _run_seq}, state), do: {:noreply, state}
 
   # A message for a working child joins its current request; the request's end reports the answer.
   # A child that went idle before the runner saw it starts a new turn with the message instead.
@@ -609,7 +613,7 @@ defmodule MingaAgent.Subagent.Runner do
 
   @spec settle(state(), :completed | :failed | :cancelled, String.t()) :: state()
   defp settle(state, outcome, text) do
-    report(state, {:settled, outcome, text})
+    report(state, {:settled, outcome, text, state.run_seq})
     %{state | phase: :idle}
   end
 

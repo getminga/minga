@@ -34,7 +34,24 @@ fail() {
 download() {
   local url=$1 sha=$2 dest=$3
   curl --fail --silent --show-error --location --retry 3 --output "$dest" "$url"
-  echo "$sha  $dest" | sha256sum --check --quiet || fail "checksum mismatch for $url"
+  local actual
+  if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum "$dest" | cut -d' ' -f1)
+  else
+    actual=$(shasum -a 256 "$dest" | cut -d' ' -f1)
+  fi
+  [ "$actual" = "$sha" ] || fail "checksum mismatch for $url"
+}
+
+# The platform the proof tools are downloaded for: linux-x86_64 (CI), macos-arm64 or macos-x86_64.
+# Aeneas publishes no macOS x86_64 build, so that platform fails where it needs one.
+platform() {
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) echo linux-x86_64 ;;
+    Darwin-arm64) echo macos-arm64 ;;
+    Darwin-x86_64) echo macos-x86_64 ;;
+    *) fail "no pinned proof tools for $(uname -s) $(uname -m)" ;;
+  esac
 }
 
 check_pins() {
@@ -51,7 +68,13 @@ install_elan() {
   if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
     local scratch
     scratch=$(mktemp -d)
-    download "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-x86_64-unknown-linux-gnu.tar.gz" "$ELAN_SHA256" "$scratch/elan.tar.gz"
+    local asset sha
+    case "$(platform)" in
+      linux-x86_64) asset=elan-x86_64-unknown-linux-gnu.tar.gz sha=$ELAN_SHA256 ;;
+      macos-arm64) asset=elan-aarch64-apple-darwin.tar.gz sha=$ELAN_SHA256_MACOS_ARM64 ;;
+      macos-x86_64) asset=elan-x86_64-apple-darwin.tar.gz sha=$ELAN_SHA256_MACOS_X86_64 ;;
+    esac
+    download "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/$asset" "$sha" "$scratch/elan.tar.gz"
     tar -xzf "$scratch/elan.tar.gz" -C "$scratch"
     "$scratch/elan-init" -y --no-modify-path --default-toolchain none
     rm -rf "$scratch"
@@ -63,7 +86,13 @@ install_aeneas() {
   if [ ! -x "$aeneas_dir/aeneas" ]; then
     local scratch
     scratch=$(mktemp -d)
-    download "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_RELEASE/aeneas-linux-x86_64.tar.gz" "$AENEAS_SHA256" "$scratch/aeneas.tar.gz"
+    local asset sha
+    case "$(platform)" in
+      linux-x86_64) asset=aeneas-linux-x86_64.tar.gz sha=$AENEAS_SHA256 ;;
+      macos-arm64) asset=aeneas-macos-aarch64.tar.gz sha=$AENEAS_SHA256_MACOS_ARM64 ;;
+      *) fail "Aeneas $AENEAS_RELEASE has no build for $(platform)" ;;
+    esac
+    download "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_RELEASE/$asset" "$sha" "$scratch/aeneas.tar.gz"
     mkdir -p "$aeneas_dir.partial"
     tar -xzf "$scratch/aeneas.tar.gz" -C "$aeneas_dir.partial"
     rm -rf "$scratch"
@@ -74,6 +103,7 @@ install_aeneas() {
 }
 
 install_anneal() {
+  [ "$(platform)" = linux-x86_64 ] || fail "the pinned Anneal toolchain archive is Linux x86_64 only"
   if [ ! -x "$anneal_root/bin/cargo-anneal" ]; then
     install_rust
     cargo "+$RUST_TOOLCHAIN" install --locked cargo-anneal --version "=$ANNEAL_VERSION" --root "$anneal_root"

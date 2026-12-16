@@ -11,6 +11,8 @@ defmodule Minga.Mode.SubstituteConfirmState do
 
   alias Minga.Editing.Search.Match
 
+  @typep snapshot_identity :: {String.t() | nil, non_neg_integer(), non_neg_integer()}
+
   @enforce_keys [
     :remaining,
     :total,
@@ -30,6 +32,7 @@ defmodule Minga.Mode.SubstituteConfirmState do
     :original_content,
     :buffer,
     :version,
+    :snapshot,
     :count,
     ordinal: 1,
     accepted: []
@@ -45,6 +48,7 @@ defmodule Minga.Mode.SubstituteConfirmState do
           original_content: String.t(),
           buffer: pid(),
           version: non_neg_integer(),
+          snapshot: snapshot_identity() | nil,
           accepted: [Match.t()],
           count: non_neg_integer() | nil
         }
@@ -78,6 +82,11 @@ defmodule Minga.Mode.SubstituteConfirmState do
       version: version
     }
   end
+
+  @doc "Attaches the exact buffer snapshot captured at confirmation start."
+  @spec with_snapshot(t(), snapshot_identity()) :: t()
+  def with_snapshot(%__MODULE__{} = state, {_, _, _} = snapshot),
+    do: %{state | snapshot: snapshot}
 
   @doc "Returns the current offer, or nil when all offers have been consumed."
   @spec current_match(t()) :: Match.t() | nil

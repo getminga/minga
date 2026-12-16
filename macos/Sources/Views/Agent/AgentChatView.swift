@@ -63,6 +63,18 @@ public struct AgentChatView: View {
     }
     public let state: AgentChatState
     private let queueState: AgentQueueState?
+
+    /// Shared header wording for a non-live thinking entry across the standalone thinking block and the activity rail.
+    nonisolated static func foldedThoughtLabel(durationMs: UInt32) -> String {
+        switch durationMs {
+        case 0:
+            return "Thought"
+        case 1..<1_000:
+            return "Thought for <1 s"
+        default:
+            return "Thought for \(durationMs / 1_000) s"
+        }
+    }
     private let peekState: SubagentPeekState?
     /// Drag feedback over the conversation, drawn on top of it.
     private let dropState: ConversationDropState?
@@ -630,9 +642,15 @@ struct AgentConversationList: View {
             assistantMessage { styledAssistantBlock(lines) }
         case .assistantMarkdown(_, let blocks):
             assistantMessage { assistantMarkdownBlock(blocks) }
-        case .thinking(let id, let text, let collapsed):
-            // Thinking is live while it is the newest row of a running turn and has not folded yet.
-            thinkingBlock(id: id, text: text, collapsed: collapsed, live: !collapsed && state.hasActiveTurn && index == state.messages.count - 1)
+        case .thinking(let id, let text, let collapsed, let durationMs):
+            // Thinking is live while it is the newest untimed row of a running turn and has not folded yet.
+            thinkingBlock(
+                id: id,
+                text: text,
+                collapsed: collapsed,
+                durationMs: durationMs,
+                live: !collapsed && durationMs == 0 && state.hasActiveTurn && index == state.messages.count - 1
+            )
         case .toolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
             AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
         case .styledToolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
@@ -813,10 +831,11 @@ struct AgentConversationList: View {
         AgentStyledLine(runs: runs, baseFontSize: baseFontSize, monospaced: monospaced, allowHorizontalScroll: allowHorizontalScroll)
     }
 
-    /// Live thinking shows its last few lines under "Thinking…" as they arrive. When the answer starts the BEAM folds it to
-    /// one "Thought" row, and a click opens or folds it again.
+    /// Live thinking shows its last few lines under "Thinking…" as they arrive. When the answer starts or the turn stops, the
+    /// BEAM folds it to one row showing how long Minga thought, and a click opens or folds it again.
     @ViewBuilder
-    private func thinkingBlock(id: Int, text: String, collapsed: Bool, live: Bool) -> some View {
+    private func thinkingBlock(id: Int, text: String, collapsed: Bool, durationMs: UInt32, live: Bool) -> some View {
+        let foldedLabel = AgentChatView.foldedThoughtLabel(durationMs: durationMs)
         VStack(alignment: .leading, spacing: Spacing.xs) {
             Button {
                 if !live, let messageID = UInt32(exactly: id), messageID != 0 {
@@ -834,7 +853,7 @@ struct AgentConversationList: View {
                         }
                     }
                     .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
-                    Text(live ? "Thinking…" : "Thought")
+                    Text(live ? "Thinking…" : foldedLabel)
                         .font(Typography.font(.emphasis, weight: .medium))
                     Spacer(minLength: 0)
                     if !live {
@@ -849,7 +868,7 @@ struct AgentConversationList: View {
             .buttonStyle(.plain)
             .disabled(live || sendAction == nil)
             .foregroundStyle(theme.roleColor(live ? .minga : .textMuted))
-            .accessibilityLabel(live ? "Thinking" : (collapsed ? "Thought, folded" : "Thought"))
+            .accessibilityLabel(live ? "Thinking" : (collapsed ? "\(foldedLabel), folded" : foldedLabel))
             .accessibilityHint(live ? "" : (collapsed ? "Opens what Minga thought" : "Folds what Minga thought"))
 
             if !collapsed && !text.isEmpty {
@@ -1338,8 +1357,8 @@ enum AgentTranscriptSegmentation {
         switch lastMessage {
         case .assistant, .styledAssistant, .assistantMarkdown, .approvalToolCall:
             return false
-        case .thinking(_, _, let collapsed):
-            return collapsed
+        case .thinking(_, _, let collapsed, let durationMs):
+            return collapsed || durationMs > 0
         case .toolCall(_, _, _, let status, let isError, _, _, _, _, _, _, _, _, let step),
              .styledToolCall(_, _, _, let status, let isError, _, _, _, _, _, _, _, _, let step):
             return AgentToolCallCard.resolvedState(step: step, status: status, isError: isError) != .working

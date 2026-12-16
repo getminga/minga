@@ -98,10 +98,11 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                         "textDocument" => %{"uri" => ^uri},
                         "range" => %{
                           "start" => %{"line" => 0, "character" => 3},
-                          "end" => %{"line" => 1, "character" => 2}
+                          "end" => %{"line" => 1, "character" => 3}
                         }
                       }, ref}
 
+      state = receive_admission(state, ref)
       assert Buffer.cursor(ctx.buffer) == {1, 0}
       :ok = Buffer.move_to(ctx.buffer, {0, 6})
       {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [action()]}})
@@ -122,7 +123,33 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 0, "character" => 3},
-                          "end" => %{"line" => 2, "character" => 1}
+                          "end" => %{"line" => 3, "character" => 0}
+                        }
+                      }, _ref}
+    end
+
+    test "a single selected grapheme is not sent as an empty range", ctx do
+      :ok = Buffer.move_to(ctx.buffer, {0, 2})
+      _state = LspActions.code_action(visual(ctx.state, {0, 2}))
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 0, "character" => 1},
+                          "end" => %{"line" => 0, "character" => 3}
+                        }
+                      }, _ref}
+    end
+
+    test "linewise Visual sends complete rows rather than the two caret columns", ctx do
+      state = visual(ctx.state, {0, 2}, :line)
+      _state = LspActions.code_action(state)
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 0, "character" => 0},
+                          "end" => %{"line" => 1, "character" => 0}
                         }
                       }, _ref}
     end
@@ -147,6 +174,8 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       :ok = WorkspaceLsp.restore_after_capture(ctx.buffer, {0, 6})
 
       state = LspActions.code_action(state)
+      assert_receive {:lsp_response, _, {:error, :stale_document}} = rejection
+      {state, _effects} = LspEventHandler.handle(state, rejection)
 
       assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(ctx.buffer)
       assert restored_sequence > sequence
@@ -168,6 +197,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       :ok = Buffer.move_to(ctx.buffer, {0, 6})
       :ok = WorkspaceLsp.queue_after_capture(ctx.buffer, [{:replace_content, "x", :agent}])
 
+      state = receive_admission(state, ref)
       {state, _effects} = LspEventHandler.handle(state, {:lsp_response, ref, {:ok, [action()]}})
 
       assert Buffer.cursor(ctx.buffer) == {0, 0}
@@ -178,6 +208,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
     test "ignores a held code-action reply after the admitted version is reused", ctx do
       state = LspActions.code_action(ctx.state)
       assert_receive {:workspace_lsp_request, "textDocument/codeAction", _params, ref}
+      state = receive_admission(state, ref)
       {path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
       :ok = Buffer.insert_text(ctx.buffer, "x")
@@ -207,6 +238,8 @@ defmodule MingaEditor.LspActions.CodeActionTest do
         }
       }
 
+      state = receive_admission(state, sel_ref)
+
       {selected, _effects} =
         LspEventHandler.handle(state, {:lsp_response, sel_ref, {:ok, [range]}})
 
@@ -221,7 +254,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 1, "character" => 0},
-                          "end" => %{"line" => 1, "character" => 3}
+                          "end" => %{"line" => 1, "character" => 4}
                         }
                       }, _ref}
 
@@ -261,7 +294,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 1, "character" => 0},
-                          "end" => %{"line" => 1, "character" => 3}
+                          "end" => %{"line" => 1, "character" => 4}
                         }
                       }, _ref}
 
@@ -273,6 +306,13 @@ defmodule MingaEditor.LspActions.CodeActionTest do
       assert NoticeWorkflow.message(rejected) ==
                "Code action request rejected because the document changed"
     end
+  end
+
+  @spec receive_admission(EditorState.t(), reference()) :: EditorState.t()
+  defp receive_admission(state, ref) do
+    assert_receive {:lsp_document_admitted, ^ref, _context} = message
+    {state, _effects} = LspEventHandler.handle(state, message)
+    state
   end
 
   defp next_parser_reply(state) do
@@ -287,12 +327,13 @@ defmodule MingaEditor.LspActions.CodeActionTest do
     end
   end
 
-  @spec visual(EditorState.t(), Buffer.Document.position()) :: EditorState.t()
-  defp visual(state, anchor) do
+  @spec visual(EditorState.t(), Buffer.Document.position(), VisualState.selection_type()) ::
+          EditorState.t()
+  defp visual(state, anchor, type \\ :char) do
     buffer = state.workspace.buffers.active
     cursor = Buffer.cursor(buffer)
     :ok = Buffer.move_to(buffer, anchor)
-    mode = ModeTransitions.adjust(%VisualState{visual_type: :char}, :normal, :visual, state)
+    mode = ModeTransitions.adjust(%VisualState{visual_type: type}, :normal, :visual, state)
     :ok = Buffer.move_to(buffer, cursor)
     editing = VimState.transition(state.workspace.editing, :visual, mode)
     %{state | workspace: SessionState.set_editing(state.workspace, editing)}

@@ -335,7 +335,7 @@ struct EditorCoreLifecycleTests {
 
         init(managed: Bool) {
             let events = Observations()
-            let quit = ApplicationQuitCoordinator(
+            let quit = ApplicationQuitCoordinator(core: EditorCoreSession(),
                 sendRequest: { requestID in
                     events.quitRequests.append(requestID)
                     return true

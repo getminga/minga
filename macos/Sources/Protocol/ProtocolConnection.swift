@@ -12,7 +12,7 @@ let protocolLogger = Logger(subsystem: PortLogger.subsystem, category: "Protocol
 @MainActor
 package final class ProtocolConnection {
     package typealias CurrentConnection = @MainActor (UInt64) -> Bool
-    package typealias Consumer = @MainActor (DecodedFrameEvent, UInt64) -> Void
+    package typealias Consumer = @MainActor (InboundPacket, UInt64) -> Void
     package typealias Decoder = @Sendable (Data) throws -> DecodedFrame
     package typealias EncoderFactory = @MainActor (FileHandle) throws -> ProtocolEncoder
 
@@ -70,11 +70,8 @@ package final class ProtocolConnection {
             input: readHandle,
             maxPayloadLength: resourcePolicy.wire.payloadBytes,
             decoder: decode,
-            handler: { frame in
-                handoff.deliver(frame)
-            },
-            onDecodeFailure: { failure in
-                handoff.deliver(failure)
+            handler: { packet in
+                handoff.deliver(packet)
             },
             onDisconnect: { reason in
                 PortLogger.clearEncoder(encoder)

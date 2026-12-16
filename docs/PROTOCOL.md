@@ -6,13 +6,13 @@ The BEAM editor core and rendering frontends communicate over a binary protocol 
 
 **Shared chrome is delivered as Semantic UI, not cells.** The structured opcodes in GUI_PROTOCOL.md are the canonical contract for shared visible chrome (status bar, file tree, picker, popups, agent surfaces, and so on). Each frontend decodes these semantic models and renders them with its own surface strategy: SwiftUI views, terminal widgets, GTK widgets, web components, or another future client. The cell-grid `draw_text`/`clear`/region commands were retired from the protocol in protocol_version 2; the surviving render-category opcodes carry transport framing, lifecycle control, and other out-of-band frontend state. New shared chrome must be modeled as a `Minga.RenderModel.UI.*` semantic model and encoded by `Minga.Frontend.Adapter.GUI`, never added as ad-hoc cell draws.
 
-Frontend identity is opaque to Minga product behavior. The BEAM may adapt to declared capabilities such as terminal grid versus desktop window, text measurement, color depth, image support, float support, and Semantic UI support, but it must not special-case Swift, Go, GTK, or another implementation name for product features.
+Frontend identity is opaque to Minga product behavior. The BEAM may adapt to declared capabilities such as terminal grid versus desktop window, text measurement, color depth, image support, float support, and Semantic UI support, but it must not special-case Swift, Rust, GTK, or another implementation name for product features.
 
 Stream identity is producer-assigned and carried on the wire, never inferred by the consumer.
 
 ## Required frontend consumers
 
-A message with valid framing must not disappear because a frontend lacks a decoder. `docs/protocol_schema.toml` classifies every `beam_to_frontend` opcode for each frontend that decodes it: the two live frontends (`swift` and `go`) and the Rust wire crate (`rust`) the Linux GTK app is built on. Each frontend appears exactly once: in `consumers`, or in `skip` with a non-empty, one-line reason. Generation rejects missing, duplicate, and unknown frontend names.
+A message with valid framing must not disappear because a frontend lacks a decoder. `docs/protocol_schema.toml` classifies every `beam_to_frontend` opcode for each frontend that decodes it: the native GUI frontends (`swift` and `rust`, the wire crate behind the Linux GTK app), while `skip` entries record omitted or historical targets with a non-empty, one-line reason. Generation rejects missing, duplicate, and unknown frontend names.
 
 For example, font selection belongs to the native GUI, while a terminal controls its own font:
 
@@ -27,7 +27,7 @@ skip = { go = "Terminal controls font selection" }
 framing = "custom"
 ```
 
-Run `mix codegen` after editing the schema and commit the refreshed checked-in sources. It also writes `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift` for local Swift builds. Swift dispatches through `SwiftRequiredOpcode` with an exhaustive switch, so a missing arm fails compilation. The Go guardrail probes every opcode and compares its result with `GoRequiredOpcodes` and `GoSkippedOpcodes`, so a missing arm or a decoded skip fails `go test ./...`. Rust generates `Command` in `rust/minga-wire/src/generated/command.rs` with a variant for every `beam_to_frontend` opcode, so an opcode without a generated decoder or a module under `rust/minga-wire/src/hand/` fails `cargo build`.
+Run `mix protocol.gen` after editing the schema and commit the refreshed checked-in sources. It also writes `macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift` for local Swift builds. Swift dispatches through `SwiftRequiredOpcode` with an exhaustive switch, so a missing arm fails compilation. Rust generates `Command` in `rust/minga-wire/src/generated/command.rs` with a variant for every `beam_to_frontend` opcode, so an opcode without a generated decoder or a module under `rust/minga-wire/src/hand/` fails `cargo build`.
 
 Only declared skips may use a sizing-only path. Unknown opcodes fail decoding instead of silently disappearing. Consumer declarations describe decoder obligations, not runtime capability negotiation. See [Add a render command](https://github.com/getminga/minga/blob/main/docs/recipes/new-render-command.md) for the change workflow.
 
@@ -75,6 +75,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x1A` | application_quit_response | variable | Return the correlated BEAM quit-policy outcome |
 | `0x27` | measure_text | 7 + text_len | Request display width of text |
 | `0x61` | agent_desktop_notification | 18 | Alert that a task needs you, or withdraw that alert |
+| `0x63` | reset_probe | 5 | Probe a frontend connected over surviving pipes with a monotonic BEAM epoch; frontend resets state and sends epoch-tagged `ready` |
 | `0xAE` | gui_agent_queue | variable | Commit the conversation's resident input queue; see [GUI protocol](GUI_PROTOCOL.md#0xae-gui_agent_queue) |
 | `0xAF` | gui_subagent_peek | variable | Commit the parent tool-step offers and optional child split; see [GUI protocol](GUI_PROTOCOL.md#0xaf-gui_subagent_peek) |
 | `0xB0` | gui_subagent_peek_transcript | variable | Commit the selected child's separate resident transcript; see [GUI protocol](GUI_PROTOCOL.md#0xb0-gui_subagent_peek_transcript) |
@@ -123,7 +124,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 |--------|------|------|-------------|
 | `0x01` | key_press | 10 or 18 | A key was pressed with an input correlation sequence and optional composer offer |
 | `0x02` | resize | 5 or 6 | Frontend content grid or text inset changed |
-| `0x03` | ready | 29 or 30 | Frontend is initialized and ready (capability format 2, exact protocol version, optional text inset) |
+| `0x03` | ready | 29, 30, 32, 33, 34, or 37 | Frontend is initialized and ready (capability format 2 or 3, exact protocol version, optional text inset, optional conn_epoch) |
 | `0x04` | mouse_event | 9 | Legacy non-text pointer events and wheel input |
 | `0x1E` | editor_text_event | 39 | Pointer target in an immutable displayed text row |
 | `0x1F` | text_presentation_state | 12 | Ordered active/discarded text presentation lifetime |
@@ -358,20 +359,20 @@ There is no separate keyframe opcode. A keyframe is just a transaction whose `ba
 
 ### Invalidation rules
 
-Four conditions invalidate the in-flight frame. In every case the frontend discards its staged (uncommitted) frame and sends `request_keyframe` with its `last_good_frame_seq`, then resumes only once a fresh keyframe arrives:
+Transaction and lineage failures reject without mutating committed frontend state. Delta misses against retained window or review references (`base_frame_seq > 0`) emit `window_ref_miss` so the BEAM replaces only the affected window, whereas base-0 keyframe reference misses and ordinary transaction invalidations emit `frame_rejected` (`retryable_recovery`), hold the last committed frame, and enter resync until a clean base-0 keyframe commits. Older generations and non-increasing `frame_seq` reject with `non_increasing_frame_seq`; cross-generation deltas or wrong delta bases reject with `base_sequence_mismatch`. Resource-limit rejections (`resource_policy`) emit `frame_rejected` with `terminal_frontend_failure`, clear resync without requesting a retry of the same frame, and keep the last committed frame (or surface a startup error if no frame has committed yet):
 
 1. **Truncation.** The stream ends mid-transaction, or a new `begin_frame` arrives before the open transaction's `commit_frame`. The partial frame is never presented.
 2. **Seq mismatch.** A `commit_frame` whose `frame_seq` does not match the open `begin_frame`'s `frame_seq`, or a `begin_frame` arriving while a transaction is already open.
 3. **In-transaction sizing failure or unknown opcode.** An unsizable or unknown opcode encountered inside an open transaction. Byte boundaries are no longer trustworthy, so the frontend cannot safely continue. This deliberately tightens the reader's normal warn-and-continue policy: outside a transaction the reader may still skip an unknown opcode, but inside one it invalidates.
-4. **Base mismatch.** A delta transaction whose `base_frame_seq` names a frame this client never committed.
+4. **Base mismatch.** A delta transaction whose `base_frame_seq` or `generation` does not match the committed frame, or whose `frame_seq` / `generation` went backwards.
 
 ### request_keyframe flow
 
-After any invalidation the frontend emits a typed rejection status. `window_ref_miss` identifies the affected window so the BEAM can preserve the acknowledged surrounding frame and emit a full replacement only for that window. Transaction-level rejection starts a fresh generation and sends the latest coalesced render intent as a full keyframe (`base_frame_seq == 0`). A manual `request_keyframe` also starts a fresh generation; it never merely repeats the failed generation.
+After a retryable invalidation the frontend emits a typed `frame_rejected` status and enters resync, while a delta missing-window failure emits `window_ref_miss` to identify the affected window so the BEAM can preserve the acknowledged surrounding frame and emit a full replacement only for that window. Transaction-level rejection starts a fresh generation and sends the latest coalesced render intent as a full keyframe (`base_frame_seq == 0`). A manual `request_keyframe` also starts a fresh generation when a frame lease is awaiting acknowledgement and `last_good_frame_seq` falls within `[last_acknowledged_frame_seq, lease.seq)`.
 
-The BEAM keeps one frame credit **per frontend connection**. A Port write consumes the credit but does not advance the delta base. While status is outstanding, newer render requests replace the single pending intent. Only a matching `frame_applied` returns the credit and advances the acknowledged base. Rejected, duplicate, stale, out-of-order, wrong-generation, and inconsistent-last-applied statuses cannot advance the base or clear recovery. Recovery clears only when the requested base-zero keyframe is semantically published and its matching applied status reaches the BEAM. Metal/GPU presentation is deliberately outside this contract.
+The BEAM keeps one frame credit **per frontend connection**. A Port write consumes the credit but does not advance the delta base. While status is outstanding, newer render requests replace the single pending intent. Only a matching `frame_applied` returns the credit and advances the acknowledged base. Status messages (`frame_applied`, `frame_rejected`, `window_ref_miss`, `request_keyframe`) are dropped before the `ready` handshake completes, and rejections/misses must carry `last_applied_frame_seq` inside `[last_acknowledged_frame_seq, lease.seq)`. Terminal `resource_policy` rejections are never automatically retried with an unbacked adapted intent.
 
-These promises, the frontend manager's output back-pressure, and the crashes and reconnects the supervision tree allows are model-checked by the TLA+ model in [`specs/frame-protocol/`](https://github.com/getminga/minga/blob/main/specs/frame-protocol/FrameProtocol.tla). Its header maps each action to the BEAM, Swift and Go code that performs it. Run it with `scripts/tlc frame-protocol`; see [protocol-models.md](https://github.com/getminga/minga/blob/main/docs/agents/protocol-models.md).
+These promises, the frontend manager's output back-pressure, and the crashes and reconnects the supervision tree allows are model-checked by the TLA+ model in [`specs/frame-protocol/`](https://github.com/getminga/minga/blob/main/specs/frame-protocol/FrameProtocol.tla). Its header maps each action to the BEAM, Swift and Rust code that performs it. Run it with `scripts/tlc frame-protocol`; see [protocol-models.md](https://github.com/getminga/minga/blob/main/docs/agents/protocol-models.md).
 
 ---
 
@@ -421,29 +422,30 @@ Total size: 5 bytes, or 6 with `text_inset`.
 
 `width` and `height` are **content cells**, not pixels. Each frontend owns the row-fit calculation. The BEAM performs no pixel or line-spacing arithmetic of its own. Line spacing reaches the GUI only as a draw-time hint (`gui_line_spacing`, 0x92). See [ADR-0001](adr/0001-frontend-owns-row-fit.md).
 
-`text_inset` (protocol_version 105) is the column fit of each editor pane's text area, given as the columns it loses. The macOS frontend draws its gutter margins in points beside every pane's gutter, so it reports those points over the cell width, rounded up. The BEAM wraps, scrolls and moves the cursor within each buffer pane's text width less `text_inset`, so a wrapped row ends inside its pane at any divider position; a pane whose fit the frontend reports itself (Review) is not reduced again. The value depends only on the font, so it is the same for every pane and every split, and a frontend sends a resize when it changes even if the grid does not. A frontend that draws no margin omits the byte, which means 0; the Go TUI does.
+`text_inset` (protocol_version 105) is the column fit of each editor pane's text area, given as the columns it loses. The macOS frontend draws its gutter margins in points beside every pane's gutter, so it reports those points over the cell width, rounded up. The BEAM wraps, scrolls and moves the cursor within each buffer pane's text width less `text_inset`, so a wrapped row ends inside its pane at any divider position; a pane whose fit the frontend reports itself (Review) is not reduced again. The value depends only on the font, so it is the same for every pane and every split, and a frontend sends a resize when it changes even if the grid does not. A frontend that draws no margin omits the byte (or sends 0), which means 0.
 
-The TUI reports the columns beside its locally drawn sidebar and all terminal rows, with a minimum grid size of 1×1. Primary grid cell `(0, 0)` is at the top of the terminal, beside any sidebar. The grid includes the status, minibuffer and timeline rows that the BEAM reserves in semantic layout.
+A terminal client reports the columns beside its locally drawn sidebar and all terminal rows, with a minimum grid size of 1×1. Primary grid cell `(0, 0)` is at the top of the terminal, beside any sidebar. The grid includes the status, minibuffer and timeline rows that the BEAM reserves in semantic layout.
 
 ### `0x03` ready
 
 The frontend has initialized and is ready to receive render commands.
 
-The `width` and `height` fields use the same grid as `resize`. Before any chrome is committed, the Go client reports the terminal’s full width and height.
+The `width` and `height` fields use the same grid as `resize`. Before any chrome is committed, the frontend reports its full available content grid width and height.
 
-**Current format (29 bytes, or 30 with `text_inset`):**
+**Current format (format 2: 29 bytes, 30 with `text_inset`, or 34 with `text_inset` + `conn_epoch`; format 3: 32 bytes, 33 with `text_inset`, or 37 with `text_inset` + `conn_epoch`):**
 ```
 opcode:           u8  = 0x03
 width:            u16           initial content columns available at current presentation metrics
 height:           u16           initial content rows available at current presentation metrics
-caps_version:     u8            capability format version (currently 2)
-caps_len:         u8            length of capability data (currently 20)
+caps_version:     u8            capability format version (2 or 3)
+caps_len:         u8            length of capability data (20 for format 2, 23 for format 3)
 caps_data:        [caps_len]u8  capability fields (see "Capability Negotiation" section)
 protocol_version: u16           exact wire-contract version the frontend was generated against
 text_inset:       u8            optional: the initial text inset, as in `resize`
+conn_epoch:       u32           optional: echoed BEAM `reset_probe` epoch for connected rehandshake
 ```
 
-**Behavior:** Sent exactly once, during startup, after the frontend has set up its rendering surface. The BEAM waits for this event before sending render commands and admits the frontend only when `protocol_version` exactly equals the generated `Minga.Protocol.Opcodes.protocol_version()` value. Short ready packets and extended ready packets without the version tail are decoded only as `protocol_version 0` so the BEAM can send `protocol_error`; they never mark the frontend ready.
+**Behavior:** Sent during startup after the frontend has set up its rendering surface, and re-sent with the echoed `conn_epoch` whenever the frontend receives `reset_probe` (`0x63`) over surviving connected pipes. When a BEAM Manager starts in `:connected` mode, it emits `reset_probe(epoch)` with a fresh positive epoch and waits for a matching epoch-tagged `ready`; duplicate `ready` events while already connected and ready are ignored. The BEAM admits the frontend only when `protocol_version` exactly equals the generated `Minga.Protocol.Opcodes.protocol_version()` value. Short ready packets and extended ready packets without the version tail are decoded only as `protocol_version 0` so the BEAM can send `protocol_error`; they never mark the frontend ready.
 
 ### `0x04` mouse_event
 
@@ -528,7 +530,7 @@ Fixed 12 bytes: `opcode:u8, window_id:u16, presentation_id:u64, state:u8`. State
 
 Stable rejection reasons are: 1 truncation, 2 commit sequence mismatch, 3 non-increasing frame sequence, 4 base sequence mismatch, 5 missing theme, 6 incomplete theme, 7 missing window reference, 8 window epoch mismatch, 9 invalid retained rows, 10 missing font resource, 11 transcript desync, 12 decode failure, 13 out-of-transaction command, 14 invalid row splice, 15 resource policy, and 255 unknown.
 
-Disposition values are generated from the shared schema: 1 retryable recovery, 2 targeted replacement, 3 adapted retry, and 4 terminal frontend failure. Ordinary lineage failures remain retryable. Missing retained references use `window_ref_miss` and stay scoped. Resource-policy rejection defaults terminal. An adapted retry is valid only when the producer has one-shot local evidence bound to the rejected generation and frame, a non-zero advertised dimension (`frame_bytes`, `frame_commands`, or `window_rows`), distinct rejected/adapted values, and a concrete adapted intent distinct from the rejected intent; the evidence is deliberately not sent because detailed resource usage belongs only in privacy-safe telemetry. Terminal failure preserves `last_applied_frame_seq`, cancels outstanding credit, and must not emit or request the unchanged frame again. Current macOS and TUI frontends enforce and advertise only the 64 MiB packet-byte ceiling; command-count and window-row dimensions remain zero (unadvertised) until their hard admission checks exist.
+Disposition values are generated from the shared schema: 1 retryable recovery, 2 targeted replacement, 3 adapted retry, and 4 terminal frontend failure. Ordinary lineage failures remain retryable. Missing retained references on deltas (`base_frame_seq > 0`) use `window_ref_miss` and stay scoped; keyframe reference misses use `frame_rejected` (`missing_window_reference`). Resource-policy rejection is terminal. An adapted retry is valid only when the producer has one-shot local evidence bound to the rejected full frame (`variant == :full`), a non-zero advertised dimension (`frame_bytes`, `frame_commands`, or `window_rows`), distinct rejected/adapted values, and a concrete adapted intent distinct from the rejected intent; adapted frames never chain a second adaptation and terminal failure preserves `last_applied_frame_seq`, cancels outstanding credit, clears resync, and never automatically re-emits the same rejected frame or intent. Both the macOS Swift and Linux GTK frontends enforce the 64 MiB frame-byte ceiling, 131,072 frame commands, and 131,072 rows per window (`FrameResourcePolicy.default` on macOS, `Chrome::stage` and packet caps on Linux GTK); Linux GTK advertises all three dimensions in `ready`, while macOS advertises `max_frame_bytes` (64 MiB) and leaves `max_frame_commands` and `max_window_rows` unadvertised (0).
 
 ### Native application quit (`0x0D`, `0x0E`)
 
@@ -548,7 +550,7 @@ Horizontal pan carries `window_id:u16, delta_columns:i16, input_seq:u32` after t
 
 ## Config Commands (BEAM → Frontend)
 
-Config commands push editor configuration to the frontend. The TUI silently ignores these (terminal fonts are set by the terminal emulator, not the editor). The macOS GUI applies them immediately.
+Config commands push editor configuration to the frontend. Terminal-only frontends may ignore font commands, while the macOS Swift and Linux GTK GUIs apply them immediately.
 
 ### `0x50` set_font
 
@@ -1162,7 +1164,9 @@ Total size: 4 + msg_len bytes.
 
 ## Protocol Version Negotiation
 
-The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `generated.ProtocolVersion` (Go), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (Rust wire). Bump it whenever the wire contract changes incompatibly.
+The schema (`docs/protocol_schema.toml`) carries a `protocol_version` integer. `mix protocol.gen` emits it as a constant on every side: `Minga.Protocol.Opcodes.protocol_version()` (Elixir), `PROTOCOL_VERSION` (Swift), `opcodes::PROTOCOL_VERSION` (`rust/minga-wire/src/generated/opcodes.rs`). Bump it whenever the wire contract changes incompatibly.
+
+Version 115 adds `reset_probe` (`0x63`) for connected-mode BEAM restarts over surviving pipes and appends an optional `conn_epoch: u32` tail on `ready` (`0x03`). The BEAM sends `reset_probe(epoch)` when starting in `:connected` mode, and frontends reset protocol state and respond with epoch-tagged `ready`.
 
 Version 99 (#5394) appends the card's key hint, `key_hint_keys` and `key_hint_action` (`string16` each), to `approval_tool_call` agent chat messages. Both are empty while the card's keys answer it; while the composer has focus they say how to leave it ("esc esc", "answer with keys"), and frontends draw the actions without their keys (see [agent chat messages](GUI_PROTOCOL.md)).
 
@@ -1208,7 +1212,7 @@ A frontend that receives `protocol_error` should display the message as a blocki
 
 Tree-sitter parsing runs in a dedicated `minga-parser` Rust process, separate from the rendering frontend. The rendering frontend handles the surviving render-transport and lifecycle commands (`begin_frame`, `commit_frame`, `set_cursor_shape`, `set_title`, `set_window_bg`, `protocol_error`, `renderer_shutdown`, `application_quit_response`, `gui_request`) plus GUI chrome (`0x70+`). The parser process handles highlight commands (`0x20`-`0x2F`, `0x40` and `0x42`-`0x44`) and sends highlight responses (`0x31`-`0x3F`, `0x41` and `0x45`). Both use the same `{:packet, 4}` framing on their respective stdin/stdout pipes. The BEAM manages both Port processes, routing commands to the appropriate one. (The legacy Zig terminal renderer was removed in #2223.)
 
-This separation means rendering frontends (Swift/Metal, GTK4, Go/Bubble Tea) only need to implement render commands. Tree-sitter parsing is handled by the shared parser process regardless of which frontend is active.
+This separation means rendering frontends (Swift/Metal, Rust/GTK4) only need to implement render commands. Tree-sitter parsing is handled by the shared parser process regardless of which frontend is active.
 
 ---
 

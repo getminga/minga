@@ -195,8 +195,9 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
         notice = editor_state(session.ctx).shell_runtime.state.notice
         cursor = Buffer.cursor(buffer)
         version = Buffer.version(buffer)
+        sequence = Buffer.cursor_context(buffer).sequence
 
-        assert {^buffer, ^version, ^cursor, _tab} = notice.action_source
+        assert {^buffer, {^version, ^sequence}, ^cursor, _tab} = notice.action_source
 
         session =
           case change do
@@ -530,5 +531,41 @@ defmodule MingaEditor.Integration.NoticeActionsTest do
 
     send_keys_sync(editor, "<CR>")
     assert MingaEditor.Handlers.BufferRegistry.buffer_inventory(editor_state(editor)) == []
+  end
+
+  test "empty action and reference offers invalidate when edit plus undo aliases version at a higher sequence" do
+    for scenario <- ["code.actions.none", "code.references.none"] do
+      session = Registry.drive(scenario, rendering: :disabled)
+
+      try do
+        buffer = active_window_buffer(session.ctx)
+        [action] = Session.model(session).ui.status_bar.data.message_actions
+        cursor = Buffer.cursor(buffer)
+        %{version: original_version, sequence: original_sequence} = Buffer.cursor_context(buffer)
+
+        # Edit then undo to return content/cursor/version back to original_version while sequence advances.
+        :ok = Buffer.insert_text(buffer, "x")
+        :ok = Buffer.undo(buffer)
+        :ok = Buffer.move_to(buffer, cursor)
+        session = Session.settle(session)
+
+        %{version: current_version, sequence: current_sequence} = Buffer.cursor_context(buffer)
+        assert current_version == original_version
+        assert current_sequence > original_sequence
+
+        state = editor_state(session.ctx)
+        assert Data.notice_actions(state) == []
+        assert NoticeWorkflow.presented_action(state, action.id) == nil
+
+        clicked = Session.click(session, {:gui_action, {:execute_command, action.id}})
+        refute_receive {:storyboard_lsp_request, ^buffer, "textDocument/definition", _}, 0
+
+        assert editor_state(clicked.ctx).shell_runtime.state
+               |> MingaEditor.Shell.Traditional.State.inline_asks()
+               |> MingaEditor.State.InlineAsk.active(buffer) == nil
+      after
+        Session.stop(session)
+      end
+    end
   end
 end

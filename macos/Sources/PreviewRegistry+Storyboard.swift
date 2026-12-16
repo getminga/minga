@@ -12,6 +12,7 @@
 import AppKit
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 import ScreenCaptureKit
 import os
 import MingaUI
@@ -164,8 +165,12 @@ enum StoryboardCapture {
         window.acceptsMouseMovedEvents = tooltip
 
         var editor: EditorNSView?
+        // The recorded packets replay through the same core the app uses, so the core commits, and produces the effects of, every frame.
+        let framer = RecordedPacketFramer()
+        let core = EditorCoreSession()
         let dispatcher = CommandDispatcher(
             cols: UInt16(transcript.cols), rows: UInt16(transcript.rows), guiState: appState.gui,
+            frameAuthority: core,
             applicationEffectSink: { effect in
                 apply(effect, appState: appState, window: window, editor: editor, renderer: renderer, fontManager: fontManager, scale: scale)
             }
@@ -188,15 +193,43 @@ enum StoryboardCapture {
             appState.editorNSView = nil
         }
 
+        // A recorded transcript is a run the BEAM drove to completion, so every frame in it must settle as applied. A frame the
+        // core refused would otherwise leave an earlier snapshot on screen to be captured as this scenario.
+        var refusals: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { result in
+            if case .applied = result { return }
+            refusals.append(result)
+        }
+        var finalFrame: (generation: UInt32, frameSeq: UInt32)?
         for (index, encoded) in transcript.packets.enumerated() {
             guard let packet = Data(base64Encoded: encoded) else {
                 throw Failure.malformed("\(transcript.scenario): packet \(index) is not base64")
             }
-            do {
-                dispatcher.dispatch(try decodeFrame(from: packet))
-            } catch {
-                throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(error)")
+            let inbound = framer.packet(packet)
+            switch inbound.decoded {
+            case .failure(let failure):
+                throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(failure.error)")
+            case .frame(let frame):
+                for case .beginFrame(let frameSeq, _, let generation) in frame.commands.map(\.command) {
+                    finalFrame = (generation, frameSeq)
+                }
             }
+            dispatcher.dispatch(inbound)
+            if let refusal = refusals.first {
+                throw Failure.rejected("\(transcript.scenario): packet \(index) was not applied: \(refusal)")
+            }
+        }
+        if let disagreement = core.disagreements.first {
+            throw Failure.rejected("\(transcript.scenario): \(EditorCoreSession.disagreementMessage(disagreement))")
+        }
+        guard let finalFrame else {
+            throw Failure.rejected("\(transcript.scenario): the transcript holds no frame")
+        }
+        guard dispatcher.lastCommittedGeneration == finalFrame.generation,
+              dispatcher.lastCommittedFrameSeq == finalFrame.frameSeq else {
+            throw Failure.rejected(
+                "\(transcript.scenario): the last frame (\(finalFrame.generation)/\(finalFrame.frameSeq)) was not the one committed "
+                    + "(\(dispatcher.lastCommittedGeneration)/\(dispatcher.lastCommittedFrameSeq))")
         }
         guard dispatcher.committedEditorSnapshot != nil else {
             throw Failure.rejected("\(transcript.scenario): no editor frame was committed")
@@ -684,7 +717,7 @@ enum StoryboardCapture {
     // Record visible authored marks independently of pixel antialiasing and transient unit IDs.
     private static func authorship(_ snapshot: CommittedEditorSnapshot) -> [[String: Any]] {
         snapshot.surfaces.flatMap { surface -> [[String: Any]] in
-            guard let gutter = surface.gutter.gutter, let authored = gutter.authorship, !authored.isEmpty else {
+            guard let gutter = surface.gutter.gutter, let authored = surface.authorship, !authored.isEmpty else {
                 return []
             }
             var firstSourceRow = true
@@ -692,11 +725,11 @@ enum StoryboardCapture {
                 guard row.showsSourceText else { return nil }
                 let pin = firstSourceRow
                 firstSourceRow = false
-                guard let mark = authored.region(at: row.bufLine, pin: pin, continuation: row.rowType == .wrapContinuation) else {
+                guard let mark = authored.mark(line: row.bufLine, pin: pin, continuation: row.rowType == .wrapContinuation) else {
                     return nil
                 }
                 return ["row": Int(gutter.contentRow) + offset, "column": gutter.contentCol,
-                        "role": mark.region.role.rawValue, "head": mark.head, "shared": mark.shared]
+                        "role": mark.role, "head": mark.isHead, "shared": mark.sharedWithUser]
             }
         }
     }

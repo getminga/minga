@@ -130,6 +130,7 @@ fn immediate_subline_and_anchored_scroll_settles_on_explicit_ack() {
     assert_eq!(batch.buffer_sequence, 5);
     assert_eq!(batch.authoritative_scroll_seq, 2);
     assert_eq!(batch.fold_generation, 2);
+    assert_eq!(batch.content_epoch, 1);
 
     let (px1, _) = vs.local_offset_px(&s1, 0.0, 20.0);
     assert!((px1 - 40.0).abs() < 1e-6);
@@ -696,4 +697,153 @@ fn multi_splice_batch_threads_per_splice_bounds_across_final_newline() {
     let sb2 = source_of(&model_b, 1);
     let _ = vs_b.reconcile(&sb2, sb1.window().scroll_presentation());
     assert_eq!(vs_b.pending().unwrap().anchor_line, 1);
+}
+
+#[test]
+fn buffer_switch_advances_content_epoch_stamped_on_subsequent_scroll_batches() {
+    let lines_a: Vec<&str> = (0..40).map(|_| "buffer a").collect();
+    let mut w1 = resident_window(&lines_a, 5, 3, 1, 0);
+    w1.content_epoch = 11;
+    w1.scroll_presentation.as_mut().unwrap().content_epoch = 11;
+    let mut model = testing::committed(&w1);
+    let s1 = source_of(&model, 1);
+
+    let mut vs = VerticalScrollState::default();
+    let old_batch = vs.prepare_intent(&s1, 1, 2);
+    assert_eq!(old_batch.content_epoch, 11);
+
+    let lines_b: Vec<&str> = (0..30).map(|_| "buffer b").collect();
+    let mut w2 = text_window(1, 29, StoreMode::Resident, &lines_b);
+    w2.scroll_presentation = Some(GuiWindowContentScrollPresentation {
+        window_id: 1,
+        flags: 0x01,
+        anchor_top: 0,
+        anchor_left: 0,
+        anchor_visual_row_offset: 0,
+        visible_start_line: 0,
+        visible_end_line: 10,
+        overscan_start_line: 0,
+        overscan_end_line: 30,
+        content_epoch: 29,
+        layout_generation: 2,
+        scroll_seq: 1,
+        horizontal_pan_ack: 0,
+        horizontal_pan_limit: 0,
+        scroll_ack: 0,
+        authoritative_scroll_seq: 2,
+        fold_generation: 3,
+        buffer_sequence: 0,
+    });
+    apply_frame(
+        &mut model,
+        2,
+        1,
+        vec![minga_reference::generate::full_window(&w2)],
+    );
+    let s2 = source_of(&model, 1);
+
+    let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
+    assert!(outcome.reset_remainder);
+
+    let new_batch = vs.prepare_intent(&s2, 2, 1);
+    assert_eq!(new_batch.content_epoch, 29);
+    assert_eq!(new_batch.authoritative_scroll_seq, 2);
+    assert_eq!(new_batch.fold_generation, 3);
+    assert_eq!(new_batch.anchor_line, 1);
+}
+
+#[test]
+fn pending_matches_preserves_prediction_across_non_reset_content_epoch_bump() {
+    let lines: Vec<&str> = (0..40).map(|_| "line").collect();
+    let mut w1 = resident_window(&lines, 5, 3, 1, 0);
+    w1.content_epoch = 11;
+    w1.scroll_presentation.as_mut().unwrap().content_epoch = 11;
+    let mut model = testing::committed(&w1);
+    let s1 = source_of(&model, 1);
+
+    let mut vs = VerticalScrollState::default();
+    let batch = vs.prepare_intent(&s1, 1, 2);
+    assert_eq!(batch.content_epoch, 11);
+    assert_eq!(vs.pending().unwrap().anchor_line, 7);
+
+    // Non-authoritative content_epoch bump without SCROLL_RESET_REQUIRED keeps pending intact when should_reset is false.
+    let mut w2 = resident_window(&lines, 5, 3, 1, 0);
+    w2.content_epoch = 29;
+    w2.scroll_presentation.as_mut().unwrap().content_epoch = 29;
+    w2.scroll_presentation.as_mut().unwrap().layout_generation = 2;
+    apply_frame(
+        &mut model,
+        2,
+        1,
+        vec![minga_reference::generate::full_window(&w2)],
+    );
+    let s2 = source_of(&model, 1);
+    assert!(!VerticalScrollState::should_reset(
+        s1.window().scroll_presentation(),
+        s2.window().scroll_presentation(),
+    ));
+
+    let outcome = vs.reconcile(&s2, s1.window().scroll_presentation());
+    assert!(!outcome.reset_remainder);
+    assert_eq!(vs.pending().unwrap().anchor_line, 7);
+    assert_eq!(vs.pending_line_offset(&s2), 2);
+}
+
+#[test]
+fn pending_matches_discards_prediction_on_reset_epoch_or_authority_mismatch_without_should_reset() {
+    let lines: Vec<&str> = (0..40).map(|_| "line").collect();
+    let mut w1 = resident_window(&lines, 5, 3, 4, 0);
+    w1.content_epoch = 11;
+    w1.scroll_presentation.as_mut().unwrap().content_epoch = 11;
+    let model1 = testing::committed(&w1);
+    let s1 = source_of(&model1, 1);
+
+    // Arm 1: content_epoch differs and SCROLL_RESET_REQUIRED is set (authority unchanged), with prev_scroll = None so should_reset is false.
+    let mut vs_epoch_reset = VerticalScrollState::default();
+    let _ = vs_epoch_reset.prepare_intent(&s1, 1, 2);
+    let mut w_epoch_reset = resident_window(&lines, 5, 3, 4, 0);
+    w_epoch_reset.content_epoch = 29;
+    {
+        let sp = w_epoch_reset.scroll_presentation.as_mut().unwrap();
+        sp.content_epoch = 29;
+        sp.flags = 0x01; // SCROLL_RESET_REQUIRED
+    }
+    let model_epoch_reset = testing::committed(&w_epoch_reset);
+    let s_epoch_reset = source_of(&model_epoch_reset, 1);
+    assert!(!VerticalScrollState::should_reset(
+        None,
+        s_epoch_reset.window().scroll_presentation(),
+    ));
+    assert_eq!(vs_epoch_reset.pending_line_offset(&s_epoch_reset), 0);
+    let outcome_epoch = vs_epoch_reset.reconcile(&s_epoch_reset, None);
+    assert!(outcome_epoch.reset_remainder);
+    assert!(vs_epoch_reset.pending().is_none());
+
+    // Arm 2: authoritative_scroll_seq differs without SCROLL_RESET_REQUIRED, with prev_scroll = None so should_reset is false.
+    let mut vs_auth_mismatch = VerticalScrollState::default();
+    let _ = vs_auth_mismatch.prepare_intent(&s1, 1, 2);
+    let mut w_auth_mismatch = resident_window(&lines, 5, 3, 5, 0);
+    w_auth_mismatch.content_epoch = 11;
+    w_auth_mismatch
+        .scroll_presentation
+        .as_mut()
+        .unwrap()
+        .content_epoch = 11;
+    let model_auth_mismatch = testing::committed(&w_auth_mismatch);
+    let s_auth_mismatch = source_of(&model_auth_mismatch, 1);
+    assert!(!VerticalScrollState::should_reset(
+        None,
+        s_auth_mismatch.window().scroll_presentation(),
+    ));
+    assert_eq!(vs_auth_mismatch.pending_line_offset(&s_auth_mismatch), 0);
+    let outcome_auth = vs_auth_mismatch.reconcile(&s_auth_mismatch, None);
+    assert!(outcome_auth.reset_remainder);
+    assert!(vs_auth_mismatch.pending().is_none());
+
+    // prepare_intent also rejects stale pending via pending_matches and computes from the new committed rank.
+    let mut vs_prepare = VerticalScrollState::default();
+    let _ = vs_prepare.prepare_intent(&s1, 1, 4);
+    let fresh_batch = vs_prepare.prepare_intent(&s_auth_mismatch, 2, 1);
+    assert_eq!(fresh_batch.authoritative_scroll_seq, 5);
+    assert_eq!(fresh_batch.anchor_line, 6);
 }

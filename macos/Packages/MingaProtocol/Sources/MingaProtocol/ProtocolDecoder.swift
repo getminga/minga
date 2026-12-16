@@ -87,9 +87,6 @@ public struct DropResult: Sendable, Equatable {
     public let announcement: String
 }
 
-// `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
-// MingaProtocol framework. The decoder still constructs it below.
-
 // MARK: - Render command types
 
 /// The BEAM's "a task needs you" alert, or its withdrawal, by the alert's opaque identity.
@@ -120,6 +117,8 @@ public enum RenderCommand: Sendable {
     case presentationTarget(PresentationTarget)
     /// Out-of-band registration for one authenticated local operation.
     case presentationOperation(PresentationOperation)
+    /// Out-of-band handshake probe sent when the BEAM connects over surviving pipes; frontend resets state and answers with epoch-tagged `ready`.
+    case resetProbe(epoch: UInt32)
     case setCursorShape(CursorShape)
     case setTitle(String)
     case setWindowBg(r: UInt8, g: UInt8, b: UInt8)
@@ -146,12 +145,6 @@ public enum RenderCommand: Sendable {
     case guiObservatory(visible: Bool, nodeCount: UInt16, nodes: [Wire.ObservatoryNode])
     case guiCompletion(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, selectedIndex: UInt16, selectedItemID: String, items: [Wire.CompletionItem], documentation: [Wire.HoverLine], totalCount: UInt32, matchedCount: UInt32, incomplete: Bool, generation: UInt32)
     case guiCompletionSelection(generation: UInt32, selectedItemID: String, documentation: [Wire.HoverLine])
-    case guiWhichKey(Wire.WhichKey)
-    case guiStatusBar(StatusBarUpdate)
-    case guiPicker(visible: Bool, selectedIndex: UInt16, filteredCount: UInt16, totalCount: UInt16, title: String, query: String, hasPreview: Bool, items: [Wire.PickerItem], modePrefix: String, loadStatus: Wire.PickerLoadStatus, queryGeneration: UInt32, acknowledgedQueryEditSeq: UInt32, activationGeneration: UInt32, listRevision: UInt32 = 0, empty: Wire.EmptyList? = nil, listKeys: Bool = false, keys: [Wire.PickerKey] = [], enterSelects: Bool = false, hints: [Wire.KeyHint] = [], presentation: Wire.PickerPresentation = .popup)
-    case guiPickerSelection(generation: UInt32, selectedItemID: UInt32)
-    case guiActMenu(Wire.ActMenu?)
-    case guiPickerPreview(visible: Bool, lines: [Wire.PickerPreviewLine])
     case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil, pendingModelChange: String = "", thinkingOptions: [AgentThinkingOption] = [], paneLabel: AgentPaneLabel = .none, modelPill: String = "", paneTarget: AgentPaneTarget? = nil)
     case guiAgentQueue(Wire.AgentQueue?)
     case guiAgentHelp(visible: Bool, groups: [Wire.HelpGroup])
@@ -180,7 +173,6 @@ public enum RenderCommand: Sendable {
     case guiWindowViewportDelta(data: GUIWindowRowsDelta)
     case guiWindowRowsDelta(data: GUIWindowRowsDelta)
     case guiResidentSemantics(data: GUIResidentSemanticsUpdate)
-    case guiMinibuffer(visible: Bool, mode: MinibufferMode, cursorPos: UInt16, prompt: String, input: String, context: String, selectedIndex: UInt16, totalCandidates: UInt16, candidates: [Wire.MinibufferCandidate], generation: UInt32)
     case guiHoverPopup(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, focused: Bool, scrollOffset: UInt16, lines: [Wire.HoverLine])
     case guiHoverAction(Wire.HoverOffer)
     case guiSignatureHelp(visible: Bool, anchorRow: UInt16, anchorCol: UInt16, activeSignature: UInt8, activeParameter: UInt8, signatures: [Wire.Signature])
@@ -189,7 +181,6 @@ public enum RenderCommand: Sendable {
     case guiIndentGuides(data: IndentGuideData)
     case guiLineSpacing(spacing: Float)
     case guiCursorAnimation(enabled: Bool)
-    case guiFocusOwner(Wire.FocusOwner)
     case guiSplitSeparators(borderColor: UInt32, verticals: [Wire.VerticalSeparator], horizontals: [Wire.HorizontalSeparator])
     case guiGitStatus(repoState: UInt8, syncing: Bool, ahead: UInt16, behind: UInt16, branchName: String, entries: [Wire.GitStatusEntry], toast: (message: String, level: UInt8, action: UInt8)?, entryBasePath: String, lastCommitMessage: String, stashCount: UInt16, toastID: UInt64 = 0, panelID: UInt64, commitTargetID: UInt64, empty: Wire.EmptyList? = nil)
     case guiConfigState(Wire.ConfigState)
@@ -199,7 +190,6 @@ public enum RenderCommand: Sendable {
     case guiExtensionOverlay([Wire.ExtensionOverlayEntry])
     case guiExtensionPanel([Wire.ExtensionPanelEntry])
     case guiExtensionRuntime(FrontendExtensionRuntimeMessage)
-    case guiSearchState(active: Bool, matchCount: UInt32, currentIndex: UInt32, flags: UInt8, query: String, sessionID: UInt32, acknowledgedEditSeq: UInt32, status: UInt8)
     case guiSidebars(version: UInt8, activeId: String, sidebars: [Wire.SidebarMetadata])
     /// gui_empty_state (0xA5, payload version 2): the project home, shown while no tab is active.
     /// `visible` false means the home is hidden (payload is a single byte).
@@ -295,16 +285,32 @@ public indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendab
     }
 }
 
+extension RenderCommand {
+    /// The commands whose effect (title, window background, clipboard, font, font fallback, protocol error, quit response, agent desktop notification) the shared Rust core produces. `decodeFrame` sizes and validates them but leaves them out of the frame Swift stages.
+    public var isCoreShellEffect: Bool {
+        switch self {
+        case .setTitle, .setWindowBg, .clipboardWrite, .setFont, .setFontFallback, .protocolError,
+             .applicationQuitResponse, .agentDesktopNotification:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 /// Decodes and validates one complete `{:packet, 4}` payload transactionally.
 ///
 /// Command values are accumulated locally and become observable only after the
 /// final byte succeeds. This prevents partial frame application when a later
 /// command is malformed or unknown.
+///
+/// Shell effects (`RenderCommand.isCoreShellEffect`) are validated but left out of the frame by default, because the app takes them only from the shared Rust core. `includeCoreShellEffects` keeps them for decoder parity tests and harness clients.
 public func decodeFrame(
     from data: Data,
     collectOwnedMetrics: Bool = false,
     policy: FrameResourcePolicy = .default,
-    reservationProbe: FrameResourceUsageBuilder.ReservationProbe? = nil
+    reservationProbe: FrameResourceUsageBuilder.ReservationProbe? = nil,
+    includeCoreShellEffects: Bool = false
 ) throws -> DecodedFrame {
     guard data.count <= policy.wire.payloadBytes else {
         throw ProtocolDecodeError.frameFailure(
@@ -372,7 +378,8 @@ public func decodeFrame(
                         remaining: data.count - commandOffset
                     )
                 }
-                if let command {
+                // Shell effects come only from the shared Rust core (MingaCoreSession effects), so the frame Swift stages never carries them.
+                if let command, includeCoreShellEffects || !command.isCoreShellEffect {
                     if commandOffset == 0,
                        case .beginFrame(let frameSeq, let baseFrameSeq, let generation) = command {
                         envelope = FrameEnvelope(
@@ -412,7 +419,7 @@ public func decodeFrame(
 }
 
 /// Compatibility adapter for tests and harness clients. Delivery is atomic:
-/// handlers run only after the entire packet has decoded successfully.
+/// handlers run only after the entire packet has decoded successfully. It keeps shell effects, so it reports every command on the wire.
 public func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
@@ -430,7 +437,7 @@ public func decodeCommands(from data: Data, handler: (RenderCommand, UInt8) -> V
 
 private func decodeCompatibilityFrame(from data: Data) throws -> DecodedFrame {
     do {
-        return try decodeFrame(from: data)
+        return try decodeFrame(from: data, includeCoreShellEffects: true)
     } catch let error as ProtocolDecodeError {
         throw error.unwrappedFrameFailure
     }
@@ -502,6 +509,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .commitFrame: return try decodeCommitFrameCommand(data: data, rest: rest)
     case .presentationTarget: return try decodePresentationTargetCommand(data: data, rest: rest)
     case .presentationOperation: return try decodePresentationOperationCommand(data: data, rest: rest)
+    case .resetProbe:
+        guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
+        return (.resetProbe(epoch: try readU32(data, rest)), 5)
     case .agentDesktopNotification: return try decodeAgentDesktopNotificationCommand(data: data, rest: rest)
     case .setCursorShape:
         guard data.count >= rest + 1 else { throw ProtocolDecodeError.malformed }
@@ -551,12 +561,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiTheme: return try decodeGUIThemeCommand(data: data, rest: rest)
     case .guiCompletion: return try decodeGUICompletionCommand(data: data, offset: offset, rest: rest)
     case .guiCompletionSelection: return try decodeGUICompletionSelectionCommand(data: data, rest: rest)
-    case .guiWhichKey: return try decodeGUIWhichKeyCommand(data: data, offset: offset, rest: rest)
-    case .guiWhichKeyPanel: return try decodeGUIWhichKeyPanelCommand(data: data, rest: rest)
-    case .guiStatusBar: return try decodeGUIStatusBarCommand(data: data, offset: offset, rest: rest)
-    case .guiPicker: return try decodeGUIPickerCommand(data: data, offset: offset, rest: rest)
-    case .guiPickerSelection: return try decodeGUIPickerSelectionCommand(data: data, rest: rest)
-    case .guiPickerPreview: return try decodeGUIPickerPreviewCommand(data: data, offset: offset, rest: rest)
+    case .guiWhichKey: return (nil, try coreOwnedWhichKeyCommandSize(data: data, rest: rest))
+    case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
+    case .guiPickerPreview: return (nil, try coreOwnedPickerPreviewCommandSize(data: data, rest: rest))
     case .guiAgentChat: return try decodeGUIAgentChatCommand(data: data, offset: offset, rest: rest)
     case .guiAgentHelp: return try decodeGUIAgentHelpCommand(data: data, rest: rest)
     case .guiSurfaceLayout: return try decodeGUISurfaceLayoutCommand(data: data, offset: offset, rest: rest)
@@ -588,7 +595,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiResidentSemantics:
         let (semantics, consumed) = try decodeResidentSemantics(data: data, offset: offset)
         return (.guiResidentSemantics(data: semantics), consumed)
-    case .guiMinibuffer: return try decodeGUIMinibufferCommand(data: data, offset: offset, rest: rest)
+    case .guiMinibuffer: return (nil, try coreOwnedMinibufferCommandSize(data: data, rest: rest))
     case .guiHoverPopup: return try decodeGUIHoverPopupCommand(data: data, offset: offset, rest: rest)
     case .guiHoverAction: return try decodeGUIHoverActionCommand(data: data, rest: rest)
     case .guiSignatureHelp: return try decodeGUISignatureHelpCommand(data: data, offset: offset, rest: rest)
@@ -598,8 +605,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiIndentGuides: return try decodeGUIIndentGuidesCommand(data: data, rest: rest)
     case .guiLineSpacing: return try decodeGUILineSpacingCommand(data: data, rest: rest)
     case .guiCursorAnimation: return try decodeGUICursorAnimationCommand(data: data, rest: rest)
-    case .guiFocusOwner: return try decodeGUIFocusOwnerCommand(data: data, rest: rest)
-    case .guiActMenu: return try decodeGUIActMenuCommand(data: data, rest: rest)
+    // The shared Rust core decodes and retains these; Swift reads them from its chrome snapshot and only steps over them here.
+    case .guiFocusOwner, .guiSearchState: return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
+    case .guiPickerSelection, .guiActMenu, .guiWhichKeyPanel, .guiPicker: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiAgentQueue: return try decodeGUIAgentQueueCommand(data: data, rest: rest)
     case .guiTaskReview: return try decodeGUITaskReviewCommand(data: data, rest: rest)
     case .guiTasksDrawer: return try decodeGUITasksDrawerCommand(data: data, rest: rest)
@@ -610,7 +618,6 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)
     case .guiExtensionPanel: return try decodeGUIExtensionPanelCommand(data: data, rest: rest)
     case .guiExtensionRuntime: return try decodeGUIExtensionRuntimeCommand(data: data, rest: rest)
-    case .guiSearchState: return try decodeGUISearchStateCommand(data: data, rest: rest)
     case .guiSidebars: return try decodeGUISidebarsCommand(data: data, rest: rest)
     case .clipboardWrite:
         // Forward-compatible format: opcode(1) + payload_length(4) + target(1) + text_len(4) + text

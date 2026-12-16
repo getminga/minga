@@ -27,6 +27,7 @@ pub struct PendingVerticalScroll {
     pub buffer_sequence: u64,
     pub authoritative_scroll_seq: u32,
     pub fold_generation: u32,
+    pub content_epoch: u32,
     pub last_committed_anchor_top: u32,
     /// Unacknowledged `(seq, delta_rows)` batches emitted in windowed fallback mode (`target == None`).
     pub windowed_fallback_batches: Vec<(u32, i32)>,
@@ -189,6 +190,13 @@ impl VerticalScrollState {
     ) -> ScrollBatch {
         let window_id = source.window_id();
         let scroll = source.window().scroll_presentation();
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !Self::pending_matches(pending, source))
+        {
+            self.pending = None;
+        }
         let committed_rank = source.committed_rank() as isize;
         let existing_lines = self.pending_line_offset(source);
         let shown_rank = committed_rank + existing_lines;
@@ -220,6 +228,8 @@ impl VerticalScrollState {
             buffer_sequence: scroll.map_or(0, |s| s.buffer_sequence),
             authoritative_scroll_seq: scroll.map_or(0, |s| s.authoritative_scroll_seq),
             fold_generation: scroll.map_or(0, |s| s.fold_generation),
+            content_epoch: scroll
+                .map_or_else(|| source.window().content_epoch(), |s| s.content_epoch),
         };
 
         if let Some((line, offset)) = target {
@@ -230,6 +240,7 @@ impl VerticalScrollState {
                 buffer_sequence: batch.buffer_sequence,
                 authoritative_scroll_seq: batch.authoritative_scroll_seq,
                 fold_generation: batch.fold_generation,
+                content_epoch: batch.content_epoch,
                 last_committed_anchor_top: scroll.map_or(0, |s| s.anchor_top),
                 windowed_fallback_batches: Vec::new(),
             });
@@ -259,12 +270,28 @@ impl VerticalScrollState {
                 buffer_sequence: batch.buffer_sequence,
                 authoritative_scroll_seq: batch.authoritative_scroll_seq,
                 fold_generation: batch.fold_generation,
+                content_epoch: batch.content_epoch,
                 last_committed_anchor_top: anchor_top,
                 windowed_fallback_batches: batches,
             });
         }
 
         batch
+    }
+
+    fn pending_matches(pending: &PendingVerticalScroll, source: &ModelSource) -> bool {
+        let Some(scroll) = source.window().scroll_presentation() else {
+            return false;
+        };
+        if scroll.authoritative_scroll_seq != pending.authoritative_scroll_seq {
+            return false;
+        }
+        if scroll.content_epoch != pending.content_epoch
+            && (scroll.flags & SCROLL_RESET_REQUIRED) != 0
+        {
+            return false;
+        }
+        true
     }
 
     /// Reconciles pending target against a newly committed frame, returning acks and whether remainder should reset.
@@ -303,6 +330,11 @@ impl VerticalScrollState {
         let Some(mut pending) = self.pending.take() else {
             return outcome;
         };
+
+        if !Self::pending_matches(&pending, source) {
+            outcome.reset_remainder = true;
+            return outcome;
+        }
 
         if scroll.scroll_ack >= pending.seq {
             return outcome;
@@ -350,6 +382,9 @@ impl VerticalScrollState {
         let Some(pending) = &self.pending else {
             return 0;
         };
+        if !Self::pending_matches(pending, source) {
+            return 0;
+        }
         let committed = source.committed_rank() as isize;
         if source.window().mode() != StoreMode::Windowed {
             let Some((rank, _)) =

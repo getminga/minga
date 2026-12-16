@@ -261,6 +261,31 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert %{title: ^prompt, first_prompt: ^prompt, message_count: 5, turn_count: 2} =
                Session.metadata(session)
 
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   original
+                   | id: "thinking-duration-record",
+                     messages: [
+                       {:user, "Check timings"},
+                       {:thinking, "Measured reasoning", true, 3_400},
+                       {:assistant, "Done"}
+                     ],
+                     message_ids: [1, 2, 3]
+                 },
+                 dir
+               )
+
+      assert :ok = Session.load_session(session, "thinking-duration-record")
+
+      assert [
+               {:user, "Check timings"},
+               {:thinking, "Measured reasoning", true, 3_400},
+               {:assistant, "Done"}
+             ] = Session.messages(session)
+
+      assert :ok = Session.load_session(session, original.id)
+
       target = Session.editor_snapshot(session).connection.target
       assert {:ok, "Release review"} = Session.rename_conversation(target, "Release review")
       assert Session.metadata(session).title == "Release review"
@@ -677,7 +702,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {thinking_id, {:thinking, _, false}},
+               {thinking_id, {:thinking, _, false, nil}},
                {tool_id, {:tool_call, %{collapsed: false}}},
                {shared_id, {:assistant, "Shared reply"}},
                {notice_id, {:system, "Imported legacy display history." <> _, :info}}
@@ -694,7 +719,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {^thinking_id, {:thinking, _, true}},
+               {^thinking_id, {:thinking, _, true, nil}},
                {^tool_id, {:tool_call, %{collapsed: true}}},
                ^shared_pin,
                {prompt_a, {:user, "Explore A"}},
@@ -714,7 +739,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {^thinking_id, {:thinking, _, true}},
+               {^thinking_id, {:thinking, _, true, nil}},
                {^tool_id, {:tool_call, %{collapsed: true}}},
                ^shared_pin,
                {prompt_b, {:user, "Explore B"}},
@@ -1474,6 +1499,58 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert {:error, :request_active} = Session.branch_at(session, 1)
     assert {:error, :request_active} = Session.switch_branch(session, 1)
     assert Call.state(session).continuation.active_request.request_id == request.request_id
+  end
+
+  test "Session.terminate cancels a pending persistence timer without dropping dirty state", %{
+    tmp_dir: dir
+  } do
+    alias MingaAgent.Session.Persistence
+    alias MingaAgent.Session.ProviderLifecycle
+    alias MingaAgent.Session.SubscriberLifecycle
+
+    session =
+      start_test_session(
+        provider: Minga.Test.StubProvider,
+        provider_opts: [],
+        persist?: true,
+        session_store_dir: dir
+      )
+
+    assert :ok = Call.call(session, {:toggle_pin, 1})
+    live_state = Call.state(session)
+    assert {_live_token, live_timer_ref} = live_state.persistence.timer
+    assert is_integer(Process.read_timer(live_timer_ref))
+    assert :ok = GenServer.stop(session, :normal)
+    assert Process.read_timer(live_timer_ref) == false
+
+    # Install a real timer owned by this test process so Process.read_timer/1 proves Session.terminate/2 cancels it.
+    token = make_ref()
+    timer_ref = Process.send_after(self(), {:save_session, token}, 30_000)
+    {dirty, _prev} = Persistence.changed(live_state.persistence)
+    {:ok, scheduled} = Persistence.scheduled(dirty, token, timer_ref)
+    assert is_integer(Process.read_timer(timer_ref))
+
+    detached_provider =
+      ProviderLifecycle.new(
+        module: Minga.Test.StubProvider,
+        id: "stub",
+        source: :config,
+        provider_opts: [],
+        model_name: "stub",
+        provider_name: "stub"
+      )
+
+    stopped_state = %{
+      live_state
+      | persistence: scheduled,
+        provider: detached_provider,
+        job_owner: nil,
+        subscriber_lifecycle: SubscriberLifecycle.new()
+    }
+
+    assert :ok = Session.terminate(:normal, stopped_state)
+    assert Process.read_timer(timer_ref) == false
+    refute_receive {:save_session, ^token}, 20
   end
 
   test "a seeded finished tool call is the assistant's call and its paired result; a running one is refused" do
@@ -2240,6 +2317,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert before_stop["saved-stop"].status == :complete
       assert is_integer(before_stop["unadmitted-stop"].started_at)
 
+      if interruption == :user_stop do
+        send_provider_event(session, %Event.ThinkingDelta{delta: "thinking after tools"})
+      end
+
       expected_status =
         case interruption do
           :stop ->
@@ -2265,6 +2346,16 @@ defmodule MingaAgent.SessionPersistenceTest do
       stopped = Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
       assert {:ok, saved} = SessionStore.load(record_id, dir, artifact_runtime: runtime)
       assert saved.continuation.tool_checkpoint == nil
+
+      if interruption == :user_stop do
+        assert {:thinking, "thinking after tools", true, duration_ms} =
+                 Enum.find(Session.messages(session), &match?({:thinking, _, _, _}, &1))
+
+        assert is_integer(duration_ms) and duration_ms >= 1
+
+        assert {:thinking, "thinking after tools", true, ^duration_ms} =
+                 Enum.find(saved.messages, &match?({:thinking, _, _, _}, &1))
+      end
 
       results =
         Map.new(

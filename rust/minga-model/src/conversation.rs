@@ -93,14 +93,17 @@ impl HeldTranscript {
     ///
     /// A full replace always fits and seeds the transcript with its epoch, flag and messages (`macos/Sources/Views/Agent/AgentChatState.swift` lines 1044 to 1055). An append must fit (`crate::pure::transcript::append_fits`, lines 1060 to 1066) and then keeps the epoch, takes the update's flag, and cuts and adds as `crate::pure::transcript::append` says (lines 407 to 425 and 1067 to 1082). Only the update's own messages are copied out of the frame.
     fn apply(&self, update: &Transcript) -> Option<HeldTranscript> {
-        let added: Vector<Message> = update.messages.iter().cloned().map(Arc::new).collect();
         match update.update {
-            TranscriptUpdate::FullReplace => Some(HeldTranscript {
-                seeded: true,
-                epoch: update.epoch,
-                truncated: update.truncated,
-                messages: added,
-            }),
+            TranscriptUpdate::FullReplace => {
+                let added: Vector<Message> =
+                    update.messages.iter().cloned().map(Arc::new).collect();
+                Some(HeldTranscript {
+                    seeded: true,
+                    epoch: update.epoch,
+                    truncated: update.truncated,
+                    messages: added,
+                })
+            }
             TranscriptUpdate::Append {
                 trim_front,
                 base_count,
@@ -115,6 +118,8 @@ impl HeldTranscript {
                 ) {
                     return None;
                 }
+                let added: Vector<Message> =
+                    update.messages.iter().cloned().map(Arc::new).collect();
                 Some(HeldTranscript {
                     seeded: true,
                     epoch: self.epoch,

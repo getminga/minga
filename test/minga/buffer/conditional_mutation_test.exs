@@ -201,6 +201,27 @@ defmodule Minga.Buffer.ConditionalMutationTest do
     assert {:ok, 0} = Buffer.version_for_content(buffer, original, nil)
   end
 
+  @tag :tmp_dir
+  test "snapshot_for_content rejects integer version bypass and stale {version, sequence} after undo",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "snapshot_alias.txt")
+    File.write!(path, "original")
+    buffer = start_supervised!({Buffer, file_path: path})
+    original_fp = :crypto.hash(:sha256, "original")
+    {ver0, seq0} = Buffer.sync_revision(buffer)
+
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    {^ver0, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+
+    assert {:error, :stale} = Buffer.snapshot_for_content(buffer, original_fp, ver0)
+    assert {:error, :stale} = Buffer.snapshot_for_content(buffer, original_fp, {ver0, seq0})
+
+    assert {:ok, {^path, ^ver0, ^seq_after}} =
+             Buffer.snapshot_for_content(buffer, original_fp, {ver0, seq_after})
+  end
+
   test "queued conditional mutations have no caller deadline" do
     server = start_supervised!({Buffer, content: "original"})
     ctx = %{server: server, identity: {:buffer, "/queued-buffer"}}

@@ -10,6 +10,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
   alias Minga.Events
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
+  alias Minga.Test.Call
   alias MingaEditor.Input.Ordered
   alias MingaEditor.Layout
   alias MingaEditor.LspActions
@@ -76,6 +77,22 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   @tag :tmp_dir
+  test "Peek Definition marks the bare-CR target line before jumping to it", %{tmp_dir: dir} do
+    {ctx, path, ref} = request(dir, :peek_definition, "textDocument/definition", :utf16, 3)
+    File.write!(path, "a\r😀target\nwrong row\n")
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    popup = MingaEditor.Shell.Runtime.state(editor_state(ctx).shell_runtime).hover_popup
+    assert MingaEditor.HoverPopup.copy_text(popup) =~ "▶    2 │ 😀target"
+    assert active_buffer(ctx) == ctx.buffer
+
+    send_keys_sync(ctx, "<CR>")
+    target = active_buffer(ctx)
+    assert Buffer.file_path(target) == path
+    assert Buffer.cursor(target) == {0, 6}
+  end
+
+  @tag :tmp_dir
   test "Peek Open reports a changed destination without leaving the source", %{tmp_dir: dir} do
     {ctx, path, ref} = request(dir, :peek_definition, "textDocument/definition", :utf16, 3)
     :ok = Events.subscribe(:buffer_opened, ctx.events_registry)
@@ -89,6 +106,18 @@ defmodule MingaEditor.LspActions.NavigationTest do
     assert buffer_cursor(ctx) == {0, 6}
     assert minibuffer(ctx) == "Location target changed"
     refute_received {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}
+  end
+
+  @tag :tmp_dir
+  test "definition resolves a bare-CR destination line and its UTF-16 column", %{tmp_dir: dir} do
+    {ctx, path, ref} = request(dir, :goto_definition, "textDocument/definition", :utf16, 3)
+    File.write!(path, "a\r😀target\nwrong row\n")
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    target = active_buffer(ctx)
+    assert Buffer.file_path(target) == path
+    assert {0, 6} = Buffer.cursor(target)
+    assert %{0 => <<"a\r😀", "target">>} = Buffer.lines_at(target, [0])
   end
 
   @tag :tmp_dir
@@ -188,8 +217,30 @@ defmodule MingaEditor.LspActions.NavigationTest do
       {ctx, _path} = start_navigation(dir)
       {_, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
-      attach_client(ctx, {:ok, :utf16}, fn -> edit_and_restore(ctx.buffer) end)
-      :ok = Minga.API.execute(unquote(command), ctx.editor)
+      attach_client(ctx, {:ok, :utf16})
+      :sys.suspend(SyncServer)
+
+      on_exit(fn ->
+        try do
+          :sys.resume(SyncServer)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      send(
+        ctx.editor,
+        {:minga_input, {:gui_action, {:execute_command, Atom.to_string(unquote(command))}}}
+      )
+
+      GenServer.call(ctx.editor, :api_mode)
+      assert Ordered.waiting?(editor_state(ctx))
+      edit_and_restore(ctx.buffer)
+      :sys.resume(SyncServer)
+
+      wait_until(ctx, fn state -> not Ordered.waiting?(state) end,
+        message: "stale navigation wait never completed"
+      )
 
       assert {_, ^version, current_sequence} = Buffer.file_sync_revision(ctx.buffer)
       assert current_sequence > sequence
@@ -197,7 +248,12 @@ defmodule MingaEditor.LspActions.NavigationTest do
       assert minibuffer(ctx) == "Navigation request rejected because the document changed"
       refute_receive {:navigation_request, unquote(method), _params, _ref}
 
-      assert OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback) == nil
+      if unquote(command) == :find_references do
+        assert %{status: :stale} =
+                 OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback)
+      else
+        assert OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback) == nil
+      end
     end
   end
 
@@ -318,7 +374,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
       :ok = Buffer.move_to(ctx.buffer, {0, 6})
 
       attach_client(ctx, {:ok, :utf16})
-      ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
+      ref = send_backend_request(ctx, &LspActions.goto_definition/1, "textDocument/definition", 3)
       focus_pane(ctx, other)
       assert active_window_id(ctx) == other
 
@@ -349,7 +405,7 @@ defmodule MingaEditor.LspActions.NavigationTest do
     :ok = Buffer.move_to(ctx.buffer, {0, 6})
 
     attach_client(ctx, {:ok, :utf16})
-    ref = send_request(ctx, :goto_definition, "textDocument/definition", 3)
+    ref = send_backend_request(ctx, &LspActions.goto_definition/1, "textDocument/definition", 3)
     send_keys_sync(ctx, "@a")
     assert active_window_id(ctx) == left
     assert buffer_cursor(ctx) == {0, 6}
@@ -950,8 +1006,21 @@ defmodule MingaEditor.LspActions.NavigationTest do
     parent = self()
 
     client =
-      start_supervised!({Task, fn -> serve_requests(parent, ready_encoding, before_reply) end})
+      start_supervised!(
+        {Task,
+         fn ->
+           case ready_encoding do
+             {:ok, encoding} -> Minga.LSP.Client.Metadata.publish(%{}, encoding)
+             _not_ready -> :ok
+           end
 
+           send(parent, {:navigation_client_ready, self()})
+           serve_requests(parent, ready_encoding, before_reply)
+         end},
+        id: {:navigation_client, make_ref()}
+      )
+
+    assert_receive {:navigation_client_ready, ^client}
     register_client(ctx, client)
   end
 
@@ -961,8 +1030,20 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   defp send_request(ctx, command, method, source_col) do
+    send_navigation_request(method, source_col, ctx, fn ->
+      :ok = Minga.API.execute(command, ctx.editor)
+    end)
+  end
+
+  defp send_backend_request(ctx, action_fn, method, source_col) do
+    send_navigation_request(method, source_col, ctx, fn ->
+      Call.replace_state(ctx.editor, action_fn)
+    end)
+  end
+
+  defp send_navigation_request(method, source_col, ctx, trigger_fn) do
     uri = ctx.buffer |> Buffer.file_path() |> SyncServer.path_to_uri()
-    :ok = Minga.API.execute(command, ctx.editor)
+    trigger_fn.()
 
     assert_receive {:navigation_request, ^method,
                     %{
@@ -987,6 +1068,19 @@ defmodule MingaEditor.LspActions.NavigationTest do
       {:"$gen_call", from, :sync_kind} ->
         GenServer.reply(from, :full)
         serve_requests(parent, ready_encoding, before_reply)
+
+      {:"$gen_cast",
+       {:request_document_async, uri, buffer, snapshot, method, params, caller, ref}} ->
+        before_reply.()
+        {:ok, encoding} = ready_encoding
+
+        {context, _documents} =
+          Minga.Test.WorkspaceLsp.publish_document(uri, buffer, snapshot, encoding)
+
+        send(caller, {:lsp_document_admitted, ref, context})
+        send(parent, {:navigation_request, method, params, ref})
+        next_encoding = if encoding == :utf8, do: :utf16, else: :utf8
+        serve_requests(parent, {:ok, next_encoding}, fn -> :ok end)
 
       {:"$gen_call", from,
        {:request_document, uri, buffer, snapshot, method, params, _caller, ref}} ->

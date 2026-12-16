@@ -116,7 +116,8 @@ defmodule MingaAgent.Tools.RetainedSearchIgnoredRootTest do
       root: Path.join(dir, "artifacts"),
       quota: Module.concat(__MODULE__, "Quota#{suffix}"),
       registry: Module.concat(__MODULE__, "Registry#{suffix}"),
-      store_supervisor: Module.concat(__MODULE__, "Stores#{suffix}")
+      store_supervisor: Module.concat(__MODULE__, "Stores#{suffix}"),
+      synchronous: :off
     ]
 
     start_supervised!({ArtifactSupervisor, opts})

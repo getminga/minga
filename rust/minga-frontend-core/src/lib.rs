@@ -14,5 +14,5 @@ pub use chrome::{Chrome, Effect, Gutter, PickerChrome, Staged, WindowChrome, eff
 pub use columns::{Cluster, RowColumns, checked_text, grapheme_width};
 pub use gutter::{GutterLayout, LineNumberStyle};
 pub use keys::{CommitOwner, mods};
-pub use quit::{QuitHandshake, QuitOutcome};
+pub use quit::{QuitHandshake, QuitOutcome, QuitPhase};
 pub use surface::SurfaceKind;

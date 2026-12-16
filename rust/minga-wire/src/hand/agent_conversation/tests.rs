@@ -140,6 +140,8 @@ fn preview_left_out(body: &MessageBody) -> bool {
         MessageBody::StyledToolCall(call)
         | MessageBody::StyledToolCallWithRetainedOutput { call, .. }
         | MessageBody::StyledToolCallWithSource { call, .. } => &call.footer,
+        // A thought cut right after its text is the pre-113 body, which has no duration.
+        MessageBody::Thinking { .. } => return true,
         _ => return false,
     };
     footer.preview_kind == PreviewKind::Args && footer.preview_lines.is_empty()
@@ -278,6 +280,44 @@ fn a_count_larger_than_the_bytes_left_is_refused_before_decoding() {
     // Claim a billion messages in a payload with no room for one.
     command[12..16].copy_from_slice(&1_000_000_000u32.to_be_bytes());
     assert_eq!(decode_error(&command).0, ErrorKind::CountExceedsWindow);
+}
+
+#[test]
+fn a_thinking_body_decodes_with_or_without_its_trailing_duration() {
+    let text = b"hmm";
+    let mut old_body = vec![0x03, 0, 0, 0, 0, 3];
+    old_body.extend_from_slice(text);
+    let mut new_body = old_body.clone();
+    new_body.extend_from_slice(&4200u32.to_be_bytes());
+    for (body, duration_ms) in [(&old_body, 0), (&new_body, 4200)] {
+        let command = transcript_command(&[body]);
+        let (decoded, _) = decode_command(&command, 0).unwrap();
+        let Command::GuiAgentTranscript(transcript) = decoded else {
+            panic!("{decoded:?}")
+        };
+        assert_eq!(
+            transcript.messages[0].body,
+            MessageBody::Thinking {
+                collapsed: false,
+                text: text.to_vec(),
+                duration_ms,
+            }
+        );
+    }
+    // A duration cut short is an error, not an older body.
+    let mut cut = old_body.clone();
+    cut.extend_from_slice(&[0, 0]);
+    assert_eq!(
+        decode_error(&transcript_command(&[&cut])).0,
+        ErrorKind::UnexpectedEnd
+    );
+    // Bytes past the duration are still trailing.
+    let mut extra = new_body.clone();
+    extra.push(0);
+    assert_eq!(
+        decode_error(&transcript_command(&[&extra])).0,
+        ErrorKind::TrailingBytes
+    );
 }
 
 #[test]

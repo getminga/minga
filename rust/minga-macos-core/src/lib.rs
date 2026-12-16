@@ -6,8 +6,11 @@
 
 pub mod encode;
 pub mod ffi;
+pub mod outbound;
+pub mod quit;
 pub mod state;
 pub mod stream;
+pub mod weight;
 
 pub use state::{FeedSummary, FontState, MingaCore, SidecarState};
 pub use stream::{PacketAssembler, StreamError};
@@ -15,19 +18,20 @@ pub use stream::{PacketAssembler, StreamError};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minga_frontend_core::{Effect, QuitPhase};
     use minga_model::pure::theme::REQUIRED_THEME_SLOTS;
     use minga_wire::MAX_PACKET_BYTES;
     use minga_wire::codec::{write_string16, write_u16, write_u32, write_u64};
     use minga_wire::generated::opcodes;
 
-    fn packet4(body: &[u8]) -> Vec<u8> {
+    pub(super) fn packet4(body: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(4 + body.len());
         write_u32(&mut out, body.len() as u32);
         out.extend_from_slice(body);
         out
     }
 
-    fn begin_frame(frame_seq: u32, base_frame_seq: u32, generation: u32) -> Vec<u8> {
+    pub(super) fn begin_frame(frame_seq: u32, base_frame_seq: u32, generation: u32) -> Vec<u8> {
         let mut out = vec![opcodes::BEGIN_FRAME];
         write_u32(&mut out, frame_seq);
         write_u32(&mut out, base_frame_seq);
@@ -35,14 +39,14 @@ mod tests {
         out
     }
 
-    fn commit_frame(frame_seq: u32, input_seq: u32) -> Vec<u8> {
+    pub(super) fn commit_frame(frame_seq: u32, input_seq: u32) -> Vec<u8> {
         let mut out = vec![opcodes::COMMIT_FRAME];
         write_u32(&mut out, frame_seq);
         write_u32(&mut out, input_seq);
         out
     }
 
-    fn full_theme_cmd() -> Vec<u8> {
+    pub(super) fn full_theme_cmd() -> Vec<u8> {
         let mut out = vec![opcodes::GUI_THEME, REQUIRED_THEME_SLOTS.len() as u8];
         for (i, &slot) in REQUIRED_THEME_SLOTS.iter().enumerate() {
             out.push(slot);
@@ -69,7 +73,7 @@ mod tests {
         out
     }
 
-    fn gui_window_content_cmd(
+    pub(super) fn gui_window_content_cmd(
         window_id: u16,
         cursor_row: u16,
         cursor_col: u16,
@@ -360,7 +364,7 @@ mod tests {
         cmd
     }
 
-    fn set_title_cmd(title: &[u8]) -> Vec<u8> {
+    pub(super) fn set_title_cmd(title: &[u8]) -> Vec<u8> {
         let mut cmd = vec![opcodes::SET_TITLE];
         write_u16(&mut cmd, title.len() as u16);
         cmd.extend_from_slice(title);
@@ -421,8 +425,9 @@ mod tests {
     #[test]
     fn chrome_effects_and_quit_handshake_roundtrip_via_core() {
         let mut core = MingaCore::new();
-        assert_eq!(core.quit_begin(), Some(1));
-        assert_eq!(core.quit_begin(), None);
+        assert_eq!(core.quit().begin(false).send_request, Some(1));
+        assert!(core.quit().request_sent(true).pending);
+        assert_eq!(core.quit().begin(false).send_request, None);
 
         let mut kf = Vec::new();
         kf.extend(begin_frame(1, 0, 1));
@@ -441,13 +446,26 @@ mod tests {
         assert_eq!(core.chrome().line_spacing_x100(), 125);
         assert_eq!(core.chrome().cursor_animation(), Some(false));
         assert_eq!(core.chrome().last_input_seq(), 77);
-        assert!(!core.quit_proceeding());
 
-        // Proceeds on matching Proceeding (outcome = 1).
+        // Feeding never moves the quit; the shell applies the response effect on its own thread.
+        assert_eq!(core.quit().phase(), QuitPhase::Awaiting(1));
+        let needs_decision = std::iter::from_fn(|| core.take_effect())
+            .find_map(|effect| match effect {
+                Effect::QuitResponse(response) => Some(response),
+                _ => None,
+            })
+            .expect("the quit response is a committed effect");
+        let released = core.quit().receive(&needs_decision).unwrap();
+        assert_eq!(released.reply_to_host, Some(false));
+
         let mut proceed = Vec::new();
         proceed.extend(quit_response_cmd(1, 1, 0, b"", b""));
         let _ = core.feed_bytes(&packet4(&proceed));
-        assert!(core.quit_proceeding());
+        let Some(Effect::QuitResponse(proceeding)) = core.take_effect() else {
+            panic!("expected the proceeding response");
+        };
+        core.quit().receive(&proceeding).unwrap();
+        assert_eq!(core.quit().phase(), QuitPhase::Proceeding(1));
     }
 
     #[test]
@@ -485,17 +503,178 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stale_quit_response_is_dropped_from_effect_queue() {
-        let mut core = MingaCore::new();
-        assert_eq!(core.quit_begin(), Some(1));
+    /// Appends one more section to a `gui_gutter_cmd` command, bumping its section count.
+    fn with_extra_gutter_section(mut cmd: Vec<u8>, id: u8, body: &[u8]) -> Vec<u8> {
+        cmd[1] += 1;
+        cmd.push(id);
+        write_u16(&mut cmd, body.len() as u16);
+        cmd.extend_from_slice(body);
+        cmd
+    }
 
-        // Wrong request_id=2 Proceeding response must neither transition state nor enter effects.
+    fn label_table(unit: u64, label: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        write_u16(&mut body, 1);
+        write_u64(&mut body, unit);
+        write_u16(&mut body, label.len() as u16);
+        body.extend_from_slice(label);
+        body
+    }
+
+    #[test]
+    fn a_repeated_authorship_header_or_label_table_refuses_the_frame_while_region_chunks_repeat() {
+        let mut core = MingaCore::new();
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(1, 0, 1));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(with_extra_gutter_section(
+            gui_gutter_cmd(1, 1, None, Some((10, &[(0, 42, 0, 0, 0)]))),
+            0x0D,
+            &label_table(42, b"agent"),
+        ));
+        kf.extend(commit_frame(1, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        let _ = core.take_outbound();
+        let committed = |core: &MingaCore| {
+            let authorship = core
+                .chrome()
+                .window(1)
+                .and_then(|w| w.gutter.as_ref())
+                .and_then(|g| g.authorship.clone())
+                .expect("committed authorship");
+            (
+                authorship.revision,
+                authorship.unit_labels.get(&42).cloned(),
+            )
+        };
+        assert_eq!(committed(&core), (10, Some("agent".to_string())));
+
+        let mut header = vec![0];
+        write_u64(&mut header, 0);
+        write_u64(&mut header, 12);
+        let duplicates = [
+            ("authorship header", 0x06, header),
+            ("label table", 0x0D, label_table(42, b"other")),
+        ];
+        for (idx, (name, id, body)) in duplicates.into_iter().enumerate() {
+            let seq = (idx + 2) as u32;
+            let base = gui_gutter_cmd(1, 1, None, Some((11, &[(0, 42, 0, 0, 0)])));
+            let base = with_extra_gutter_section(base, 0x0D, &label_table(42, b"agent"));
+            let mut bad = Vec::new();
+            bad.extend(begin_frame(seq, 1, 1));
+            bad.extend(with_extra_gutter_section(base, id, &body));
+            bad.extend(commit_frame(seq, 0));
+            let summary = core.feed_bytes(&packet4(&bad));
+            assert_eq!(summary.frames_committed, 0, "{name}");
+            assert_eq!(summary.frames_rejected, 1, "{name}");
+            let rejected = core.take_outbound().expect("frame_rejected queued");
+            assert_eq!(rejected[4], opcodes::FRAME_REJECTED, "{name}");
+            assert_eq!(
+                rejected[17],
+                minga_wire::generated::enums::FrameRejectionReason::DecodeFailure.to_wire(),
+                "{name}"
+            );
+            assert_eq!(committed(&core), (10, Some("agent".to_string())), "{name}");
+        }
+
+        // Region chunks are not singletons: a second 0x07 chunk adds its regions.
+        let mut chunk = Vec::new();
+        write_u16(&mut chunk, 1);
+        chunk.push(0);
+        write_u64(&mut chunk, 42);
+        write_u32(&mut chunk, 2);
+        write_u32(&mut chunk, 0);
+        write_u32(&mut chunk, 2);
+        let mut good = Vec::new();
+        good.extend(begin_frame(4, 1, 1));
+        good.extend(with_extra_gutter_section(
+            gui_gutter_cmd(1, 1, None, Some((11, &[(0, 42, 0, 0, 0)]))),
+            0x07,
+            &chunk,
+        ));
+        good.extend(commit_frame(4, 0));
+        assert_eq!(core.feed_bytes(&packet4(&good)).frames_committed, 1);
+        assert_eq!(committed(&core).0, 11);
+    }
+
+    #[test]
+    fn stale_quit_response_changes_nothing_when_applied() {
+        let mut core = MingaCore::new();
+        assert_eq!(core.quit().begin(false).send_request, Some(1));
+        core.quit().request_sent(true);
+
         let stale = quit_response_cmd(2, 1, 0, b"", b"");
         let summary = core.feed_bytes(&packet4(&stale));
         assert!(summary.ok);
-        assert!(!core.quit_proceeding());
-        assert!(core.take_effect().is_none());
+        let Some(Effect::QuitResponse(response)) = core.take_effect() else {
+            panic!("expected the stale response effect");
+        };
+        assert_eq!(core.quit().receive(&response), None);
+        assert_eq!(core.quit().phase(), QuitPhase::Awaiting(1));
+    }
+
+    #[test]
+    fn reset_probe_exits_discard_mode_and_resets_admission_while_keeping_committed_snapshot() {
+        let mut core = MingaCore::new();
+
+        // Commit a keyframe (gen 2, seq 5).
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(5, 0, 2));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(10, 0, b"keep live")]));
+        kf.extend(commit_frame(5, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        let _ = core.take_outbound();
+
+        // Fail inside an open transaction so PacketAssembler enters discarding mode (missing commit_frame).
+        let mut broken = Vec::new();
+        broken.extend(begin_frame(6, 5, 2));
+        broken.push(0x7F); // invalid opcode puts assembler into discarding mode
+        let fail_summary = core.feed_bytes(&packet4(&broken));
+        assert!(fail_summary.ok);
+        assert_eq!(fail_summary.frames_rejected, 1);
+        let _ = core.take_outbound();
+
+        // Send a trailing ResetProbe inside its own packet while discarding: must exit discard mode, preserve rows, reset identity, and emit ResetProbe effect.
+        let mut probe = vec![opcodes::RESET_PROBE];
+        write_u32(&mut probe, 42);
+        let probe_summary = core.feed_bytes(&packet4(&probe));
+        assert!(probe_summary.ok);
+        assert_eq!(probe_summary.last_applied_generation, 0);
+        assert_eq!(probe_summary.last_applied_frame_seq, 0);
+        assert_eq!(
+            core.committed()
+                .window(1)
+                .unwrap()
+                .store()
+                .row(0)
+                .unwrap()
+                .text(),
+            "keep live"
+        );
+        assert_eq!(core.take_effect(), Some(Effect::ResetProbe { epoch: 42 }));
+
+        // Replacement keyframe starting at generation 1, seq 1 is admitted cleanly.
+        let mut next_kf = Vec::new();
+        next_kf.extend(begin_frame(1, 0, 1));
+        next_kf.extend(full_theme_cmd());
+        next_kf.extend(gui_window_content_cmd(1, 0, 0, &[(20, 0, b"replaced")]));
+        next_kf.extend(commit_frame(1, 0));
+        let next_summary = core.feed_bytes(&packet4(&next_kf));
+        assert_eq!(next_summary.frames_committed, 1);
+        assert_eq!(next_summary.last_applied_generation, 1);
+        assert_eq!(next_summary.last_applied_frame_seq, 1);
+        assert_eq!(
+            core.committed()
+                .window(1)
+                .unwrap()
+                .store()
+                .row(0)
+                .unwrap()
+                .text(),
+            "replaced"
+        );
     }
 }
 
@@ -720,17 +899,6 @@ mod ffi_tests {
             assert_eq!(mouse_bytes.len(), 4 + 9);
             minga_core_free_bytes(buf);
 
-            assert!(minga_core_encode_scroll(
-                1, -3, 1, 1, 7, 42, 2, 9, 4, 3, &mut buf
-            ));
-            let scroll_bytes = slice::from_raw_parts(buf.ptr, buf.len);
-            assert_eq!(scroll_bytes[4], opcodes::SCROLL_BATCH);
-            assert_eq!(scroll_bytes.len(), 4 + 33);
-            minga_core_free_bytes(buf);
-            assert!(!minga_core_encode_scroll(
-                1, 1, 9, 0, 0, 0, 0, 0, 0, 0, &mut buf
-            ));
-
             let paste = b"hello paste";
             assert!(minga_core_encode_paste(
                 paste.as_ptr(),
@@ -750,27 +918,52 @@ mod ffi_tests {
             ));
 
             let cmd_name = b"save";
-            let action = MingaGuiAction {
-                action_code: opcodes::GUI_ACTION_EXECUTE_COMMAND,
-                sub_kind: 0,
-                u64_a: 0,
-                u64_b: 0,
-                u32_a: 0,
-                u32_b: 0,
-                i32_a: 0,
-                u16_a: 0,
-                u16_b: 0,
-                u16_c: 0,
-                u8_a: 0,
-                flag_a: false,
-                bytes_a_ptr: cmd_name.as_ptr(),
-                bytes_a_len: cmd_name.len(),
-                bytes_b_ptr: ptr::null(),
-                bytes_b_len: 0,
-                bytes_c_ptr: ptr::null(),
-                bytes_c_len: 0,
+            let empty = MingaBytes {
+                ptr: ptr::null(),
+                len: 0,
             };
-            assert!(minga_core_encode_gui_action(&action, &mut buf));
+            let action = MingaOutboundMessage {
+                opcode: opcodes::GUI_ACTION,
+                action: opcodes::GUI_ACTION_EXECUTE_COMMAND,
+                kind: 0,
+                u8_0: 0,
+                u8_1: 0,
+                u8_2: 0,
+                u8_3: 0,
+                flag_0: false,
+                flag_1: false,
+                flag_2: false,
+                u16_0: 0,
+                u16_1: 0,
+                u16_2: 0,
+                u16_3: 0,
+                i32_0: 0,
+                i32_1: 0,
+                u32_0: 0,
+                u32_1: 0,
+                u32_2: 0,
+                u32_3: 0,
+                u32_4: 0,
+                u32_5: 0,
+                u64_0: 0,
+                u64_1: 0,
+                u64_2: 0,
+                u64_3: 0,
+                bytes_0: MingaBytes {
+                    ptr: cmd_name.as_ptr(),
+                    len: cmd_name.len(),
+                },
+                bytes_1: empty,
+                bytes_2: empty,
+                list_ptr: ptr::null(),
+                list_len: 0,
+            };
+            let unknown = MingaOutboundMessage {
+                opcode: 0xEE,
+                ..action
+            };
+            assert!(!minga_core_encode_outbound(&unknown, &mut buf));
+            assert!(minga_core_encode_outbound(&action, &mut buf));
             let action_bytes = slice::from_raw_parts(buf.ptr, buf.len);
             assert_eq!(
                 action_bytes,
@@ -795,10 +988,41 @@ mod ffi_tests {
             let handle = minga_core_new();
             assert!(!handle.is_null());
 
-            let mut req_id: u32 = 0;
-            assert!(minga_core_quit_begin(handle, &mut req_id));
-            assert_eq!(req_id, 1);
-            assert!(!minga_core_quit_begin(handle, &mut req_id));
+            let mut directives = MingaQuitDirectives::default();
+            assert!(minga_core_quit_event(handle, 0, false, &mut directives));
+            assert!(directives.has_request && directives.request_id == 1 && directives.pending);
+            assert!(minga_core_quit_event(handle, 2, true, &mut directives));
+            assert!(minga_core_quit_event(handle, 0, false, &mut directives));
+            assert!(!directives.has_request && directives.pending);
+            assert!(!minga_core_quit_event(handle, 99, false, &mut directives));
+            let name = b"notes.md";
+            assert!(minga_core_quit_receive(
+                handle,
+                1,
+                3,
+                1,
+                name.as_ptr(),
+                name.len(),
+                ptr::null(),
+                0,
+                &mut directives
+            ));
+            assert_eq!(directives.reply_to_host, 2);
+            let failure = slice::from_raw_parts(directives.failure.ptr, directives.failure.len);
+            assert_eq!(failure, b"Quit was cancelled. notes.md: could not be saved");
+            minga_core_free_quit_directives(directives);
+            let mut ignored = MingaQuitDirectives::default();
+            assert!(!minga_core_quit_receive(
+                handle,
+                1,
+                1,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                &mut ignored
+            ));
 
             let mut frame = build_valid_keyframe().split_off(4);
             // Strip trailing COMMIT_FRAME (9 bytes) so we can append gutter + focus + title before commit.
@@ -880,10 +1104,15 @@ mod ffi_tests {
             assert_eq!(wchrome.sign_col_width, 2);
             assert!(wchrome.has_authorship);
 
+            let snapshot = minga_core_chrome_snapshot(handle);
+            assert!(!snapshot.is_null());
+            let authorship = minga_chrome_snapshot_authorship(snapshot, 1);
+            assert!(!authorship.is_null());
+            assert_eq!(minga_authorship_revision(authorship), 1);
+            assert!(!minga_authorship_is_empty(authorship));
             let mut strand = MingaAuthorshipStrand::default();
-            assert!(minga_core_window_authorship_strand(
-                handle,
-                1,
+            assert!(minga_authorship_mark(
+                authorship,
                 0,
                 false,
                 false,
@@ -892,6 +1121,9 @@ mod ffi_tests {
             assert_eq!(strand.role, 0);
             assert_eq!(strand.unit, 77);
             assert!(strand.is_head);
+            let mut focus = MingaFocusOwner::default();
+            assert!(minga_chrome_snapshot_focus_owner(snapshot, &mut focus));
+            assert_eq!((focus.surface, focus.window_id), (0, 1));
 
             let mut saw_title = false;
             let mut eff = MingaCoreEffect::default();
@@ -905,7 +1137,958 @@ mod ffi_tests {
             }
             assert!(saw_title);
 
+            // The snapshot outlives the session that published it, and its borrows stay valid.
             minga_core_free(handle);
+            assert!(minga_authorship_mark(
+                authorship,
+                0,
+                false,
+                false,
+                &mut strand
+            ));
+            minga_chrome_snapshot_free(snapshot);
         }
+    }
+
+    #[test]
+    fn encode_ready_with_epoch_ffi_matches_epoch_fixture_tail() {
+        let mut buf = MingaByteBuffer::default();
+        // SAFETY: `buf` is valid for writes and freed before leaving this scope.
+        unsafe {
+            assert!(minga_core_encode_ready_with_epoch(
+                80,
+                24,
+                ptr::null(),
+                105,
+                2,
+                77,
+                &mut buf
+            ));
+            let bytes = slice::from_raw_parts(buf.ptr, buf.len);
+            assert_eq!(bytes[4], opcodes::READY);
+            assert_eq!(&bytes[bytes.len() - 7..], &[0, 105, 2, 0, 0, 0, 77]);
+            minga_core_free_bytes(buf);
+        }
+    }
+
+    #[test]
+    fn ffi_overlay_accessors_borrow_from_the_snapshot() {
+        use minga_wire::Command;
+        use minga_wire::encode_command;
+        use minga_wire::generated::messages::{
+            ActMenuRow, GuiActMenu, GuiPicker, GuiPickerHeader, PickerItem,
+        };
+
+        let keyframe = build_valid_keyframe();
+        let body = &keyframe[4..keyframe.len() - 9];
+        let mut frame = body.to_vec();
+        let commands = [
+            Command::GuiActMenu(GuiActMenu {
+                visible: 1,
+                offer_id: 3,
+                anchor_row: 0xFFFF,
+                anchor_column: 0xFFFF,
+                rows: vec![ActMenuRow {
+                    id: 2,
+                    label: b"Keep".to_vec(),
+                    destructive: 1,
+                    ..ActMenuRow::default()
+                }],
+                ..GuiActMenu::default()
+            }),
+            Command::GuiPicker(GuiPicker {
+                header: Some(GuiPickerHeader {
+                    visible: 1,
+                    activation_generation: 4,
+                    ..GuiPickerHeader::default()
+                }),
+                items: Some(vec![
+                    PickerItem {
+                        activation_id: 10,
+                        label: b"a".to_vec(),
+                        ..PickerItem::default()
+                    },
+                    PickerItem {
+                        activation_id: 11,
+                        label: b"b".to_vec(),
+                        match_positions: vec![0],
+                        ..PickerItem::default()
+                    },
+                ]),
+                ..GuiPicker::default()
+            }),
+        ];
+        for command in &commands {
+            encode_command(command, &mut frame).unwrap();
+        }
+        // gui_minibuffer, which minga-wire decodes but does not encode: one candidate with two match positions and its id.
+        frame.extend_from_slice(&[opcodes::GUI_MINIBUFFER, 1, 0, 0xFF, 0xFF]);
+        frame.push(1);
+        frame.push(b':');
+        write_string16(&mut frame, b"").unwrap();
+        write_string16(&mut frame, b"").unwrap();
+        write_u16(&mut frame, 0);
+        write_u16(&mut frame, 1);
+        write_u16(&mut frame, 1);
+        frame.push(9);
+        write_string16(&mut frame, b"write").unwrap();
+        write_string16(&mut frame, b"").unwrap();
+        write_string16(&mut frame, b"").unwrap();
+        frame.push(2);
+        write_u16(&mut frame, 0);
+        write_u16(&mut frame, 2);
+        write_u32(&mut frame, 5);
+        write_string16(&mut frame, b"w").unwrap();
+        // gui_picker_selection: generation 4 selects item 11.
+        frame.push(opcodes::GUI_PICKER_SELECTION);
+        write_u16(&mut frame, 12);
+        write_u32(&mut frame, 4);
+        write_u32(&mut frame, 11);
+        write_u32(&mut frame, 0);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        let packet = packet4(&frame);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_committed, 1);
+            let snapshot = minga_core_chrome_snapshot(handle);
+            let previous = ptr::null();
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            assert!(!minga_chrome_snapshot_which_key(
+                snapshot,
+                &mut MingaWhichKey::default()
+            ));
+            assert!(minga_chrome_snapshot_same_which_key(snapshot, previous));
+
+            let mut minibuffer = MingaMinibuffer::default();
+            assert!(minga_chrome_snapshot_minibuffer(snapshot, &mut minibuffer));
+            assert_eq!(
+                (
+                    text(minibuffer.prompt),
+                    minibuffer.candidate_count,
+                    minibuffer.generation
+                ),
+                (b":".to_vec(), 1, 5)
+            );
+            let mut candidate = MingaMinibufferCandidate::default();
+            assert!(minga_chrome_snapshot_minibuffer_candidate(
+                snapshot,
+                0,
+                &mut candidate
+            ));
+            assert_eq!(text(candidate.id), b"w");
+            assert_eq!(
+                slice::from_raw_parts(candidate.match_positions, candidate.match_position_count),
+                &[0, 2]
+            );
+            assert!(!minga_chrome_snapshot_minibuffer_candidate(
+                snapshot,
+                1,
+                &mut candidate
+            ));
+            assert!(!minga_chrome_snapshot_same_minibuffer(snapshot, previous));
+
+            let mut menu = MingaActMenu::default();
+            assert!(minga_chrome_snapshot_act_menu(snapshot, &mut menu));
+            assert_eq!((menu.offer_id, menu.lead_count, menu.row_count), (3, 0, 1));
+            let mut row = MingaActMenuRow::default();
+            assert!(minga_chrome_snapshot_act_menu_row(
+                snapshot, false, 0, &mut row
+            ));
+            assert_eq!(
+                (row.id, text(row.label), row.destructive),
+                (2, b"Keep".to_vec(), true)
+            );
+            assert!(!minga_chrome_snapshot_act_menu_row(
+                snapshot, true, 0, &mut row
+            ));
+
+            let mut picker = MingaPicker::default();
+            assert!(minga_chrome_snapshot_picker(snapshot, &mut picker));
+            assert_eq!(
+                (
+                    picker.item_count,
+                    picker.selected_index,
+                    picker.selected_item_id
+                ),
+                (2, 1, 11)
+            );
+            let mut item = MingaPickerItem::default();
+            assert!(minga_chrome_snapshot_picker_item(snapshot, 1, &mut item));
+            assert_eq!((item.activation_id, text(item.label)), (11, b"b".to_vec()));
+            let (mut generation, mut selected) = (0, 0);
+            assert!(minga_chrome_snapshot_picker_selection(
+                snapshot,
+                &mut generation,
+                &mut selected
+            ));
+            assert_eq!((generation, selected), (4, 11));
+            assert!(!minga_chrome_snapshot_picker_empty(
+                snapshot,
+                &mut MingaEmptyList::default()
+            ));
+            let mut lines = 0;
+            assert!(!minga_chrome_snapshot_picker_preview(snapshot, &mut lines));
+            assert!(minga_chrome_snapshot_same_picker_preview(
+                snapshot, previous
+            ));
+            assert!(!minga_chrome_snapshot_same_picker(snapshot, previous));
+            assert!(minga_chrome_snapshot_same_picker(snapshot, snapshot));
+
+            minga_chrome_snapshot_free(snapshot);
+        }
+    }
+
+    #[test]
+    fn ffi_status_bar_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::write_string8;
+
+        fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
+            out.push(id);
+            write_u16(out, body.len() as u16);
+            out.extend_from_slice(body);
+        }
+        fn segment(out: &mut Vec<u8>, name: &[u8], text: &[u8], icon: &[u8]) {
+            write_string8(out, name).unwrap();
+            out.extend_from_slice(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 1]);
+            write_string16(out, text).unwrap();
+            write_string16(out, b"goto_line").unwrap();
+            out.extend_from_slice(&[2, 1, 3]);
+            write_string16(out, b"c").unwrap();
+            write_string8(out, b"SPC").unwrap();
+            write_string16(out, b"label").unwrap();
+            write_string8(out, icon).unwrap();
+            write_string16(out, b"detail").unwrap();
+        }
+
+        let keyframe = build_valid_keyframe();
+        let body = &keyframe[4..keyframe.len() - 9];
+        let mut frame = body.to_vec();
+        // gui_status_bar for an agent chat window: identity, an agent section, a format 4 modeline with one segment a side, one next step and a needs-you count.
+        frame.extend_from_slice(&[opcodes::GUI_STATUS_BAR, 5]);
+        section(&mut frame, 0x01, &[1, 2, 0x04]);
+        let mut agent = Vec::new();
+        write_string8(&mut agent, b"model").unwrap();
+        write_u32(&mut agent, 7);
+        agent.extend_from_slice(&[6, 1]);
+        write_u16(&mut agent, 2);
+        write_string16(&mut agent, b"tests").unwrap();
+        write_string8(&mut agent, b"grep").unwrap();
+        section(&mut frame, 0x09, &agent);
+        let mut modeline = vec![4];
+        write_u16(&mut modeline, 1);
+        write_u16(&mut modeline, 1);
+        segment(&mut modeline, b"mode", b"NORMAL", b"");
+        segment(&mut modeline, b"position", b"1:1", b"file");
+        section(&mut frame, 0x0B, &modeline);
+        let mut actions = vec![1];
+        write_string8(&mut actions, b"ask").unwrap();
+        write_string16(&mut actions, b"SPC a ?").unwrap();
+        write_string16(&mut actions, b"ask Minga").unwrap();
+        section(&mut frame, 0x13, &actions);
+        section(&mut frame, 0x14, &[0, 3]);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        let packet = packet4(&frame);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_status_bar(
+                empty,
+                &mut MingaStatusBar::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_committed, 1);
+            let snapshot = minga_core_chrome_snapshot(handle);
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            let mut bar = MingaStatusBar::default();
+            assert!(minga_chrome_snapshot_status_bar(snapshot, &mut bar));
+            assert_eq!((bar.content_kind, bar.mode, bar.flags), (1, 2, 0x04));
+            assert!(bar.has_agent && bar.agent_session);
+            assert_eq!(
+                (
+                    text(bar.model_name),
+                    bar.message_count,
+                    bar.session_status,
+                    bar.agent_status,
+                    bar.background_count,
+                    text(bar.background_label),
+                    text(bar.active_tool_name)
+                ),
+                (
+                    b"model".to_vec(),
+                    7,
+                    6,
+                    1,
+                    2,
+                    b"tests".to_vec(),
+                    b"grep".to_vec()
+                )
+            );
+            assert!(bar.has_modeline);
+            assert_eq!(
+                (
+                    bar.modeline_format,
+                    bar.left_segment_count,
+                    bar.right_segment_count
+                ),
+                (4, 1, 1)
+            );
+            assert_eq!(bar.message_action_count, 1);
+            assert!(bar.has_needs_you && bar.needs_you_count == 3);
+            assert!(!bar.has_indent && !bar.has_review && !bar.has_review_conflict);
+            assert_eq!(bar.message.len, 0);
+
+            let mut segment = MingaModelineSegment::default();
+            assert!(minga_chrome_snapshot_status_bar_segment(
+                snapshot,
+                true,
+                0,
+                &mut segment
+            ));
+            assert_eq!(
+                (
+                    text(segment.name),
+                    segment.fg,
+                    segment.bg,
+                    segment.attrs,
+                    text(segment.text),
+                    text(segment.target)
+                ),
+                (
+                    b"position".to_vec(),
+                    0x112233,
+                    0x445566,
+                    1,
+                    b"1:1".to_vec(),
+                    b"goto_line".to_vec()
+                )
+            );
+            assert_eq!(
+                (
+                    segment.drop,
+                    segment.flags,
+                    segment.state,
+                    text(segment.compact),
+                    text(segment.key),
+                    text(segment.label),
+                    text(segment.icon),
+                    text(segment.detail)
+                ),
+                (
+                    2,
+                    1,
+                    3,
+                    b"c".to_vec(),
+                    b"SPC".to_vec(),
+                    b"label".to_vec(),
+                    b"file".to_vec(),
+                    b"detail".to_vec()
+                )
+            );
+            assert!(minga_chrome_snapshot_status_bar_segment(
+                snapshot,
+                false,
+                0,
+                &mut segment
+            ));
+            assert_eq!(text(segment.name), b"mode");
+            assert!(!minga_chrome_snapshot_status_bar_segment(
+                snapshot,
+                false,
+                1,
+                &mut segment
+            ));
+
+            let mut action = MingaEmptyListAction::default();
+            assert!(minga_chrome_snapshot_status_bar_message_action(
+                snapshot,
+                0,
+                &mut action
+            ));
+            assert_eq!(
+                (text(action.id), text(action.key), text(action.label)),
+                (b"ask".to_vec(), b"SPC a ?".to_vec(), b"ask Minga".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_status_bar_message_action(
+                snapshot,
+                1,
+                &mut action
+            ));
+
+            assert!(!minga_chrome_snapshot_same_status_bar(snapshot, empty));
+            assert!(!minga_chrome_snapshot_same_status_bar(
+                snapshot,
+                ptr::null()
+            ));
+            assert!(minga_chrome_snapshot_same_status_bar(snapshot, snapshot));
+            assert!(minga_chrome_snapshot_same_status_bar(empty, ptr::null()));
+
+            minga_chrome_snapshot_free(snapshot);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::tests::{
+        begin_frame, commit_frame, full_theme_cmd, gui_window_content_cmd, packet4, set_title_cmd,
+    };
+    use super::*;
+    use crate::state::{SettleStep, SettledStatus, Settlement, SwiftInput};
+    use minga_frontend_core::{Effect, QuitPhase};
+    use minga_wire::MAX_PACKET_BYTES;
+    use minga_wire::generated::enums::FrameRejectionReason;
+    use minga_wire::generated::opcodes;
+
+    // --- The shared commit authority: Swift's staged verdict as the extra check ---
+
+    fn keyframe(frame_seq: u32, generation: u32) -> Vec<u8> {
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(frame_seq, 0, generation));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(commit_frame(frame_seq, 0));
+        kf
+    }
+
+    fn deliveries(payload: &[u8]) -> Vec<minga_model::connection::Delivery> {
+        let mut framer = PacketAssembler::default();
+        framer.push(&packet4(payload));
+        framer
+            .next_packet_deliveries()
+            .unwrap()
+            .expect("a whole packet")
+    }
+
+    fn staged(frame_seq: u32, refusal: Option<FrameRejectionReason>) -> SwiftInput {
+        SwiftInput::Staged {
+            generation: 1,
+            frame_seq,
+            refusal,
+        }
+    }
+
+    fn settle(core: &mut MingaCore, input: SwiftInput) -> Settlement {
+        loop {
+            match core.settle_step(input) {
+                SettleStep::Settled(settlement) => return settlement,
+                SettleStep::OutOfBand => continue,
+                SettleStep::Exhausted => panic!("no frame to settle"),
+                SettleStep::Unmatched => panic!("the next frame is newer than the staged one"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_both_validators_accept_commits_and_is_acknowledged_once() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        let settled = settle(&mut core, staged(1, None));
+        assert_eq!(settled.status, SettledStatus::Applied);
+        assert!(settled.paired);
+        assert!(!settled.disagreement);
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+        assert_eq!(
+            core.take_outbound(),
+            Some(packet4(&[opcodes::FRAME_APPLIED, 0, 0, 0, 1, 0, 0, 0, 1]))
+        );
+        assert!(core.take_outbound().is_none());
+    }
+
+    #[test]
+    fn a_swift_only_reference_miss_rejects_as_a_retryable_decode_failure_and_is_a_disagreement() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        let settled = settle(
+            &mut core,
+            staged(1, Some(FrameRejectionReason::MissingWindowReference)),
+        );
+        assert_eq!(
+            settled.status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::DecodeFailure.to_wire(),
+                disposition: 1,
+            }
+        );
+        assert!(settled.disagreement);
+        assert_eq!(settled.core_verdict, Some(None));
+        assert_eq!(core.revision(), 0, "nothing publishes");
+        assert!(core.committed().identity().is_none());
+    }
+
+    #[test]
+    fn swift_resource_policy_is_terminal_every_time_and_not_a_disagreement() {
+        let mut core = MingaCore::new();
+        for frame_seq in [1, 2] {
+            core.receive(deliveries(&keyframe(frame_seq, 1)));
+            let settled = settle(
+                &mut core,
+                staged(frame_seq, Some(FrameRejectionReason::ResourcePolicy)),
+            );
+            assert!(matches!(
+                settled.status,
+                SettledStatus::Rejected { reason, disposition: 4 }
+                    if reason == FrameRejectionReason::ResourcePolicy.to_wire()
+            ));
+            assert!(!settled.disagreement);
+            assert!(
+                core.take_outbound().is_some(),
+                "every terminal rejection is answered"
+            );
+        }
+    }
+
+    #[test]
+    fn an_identity_rejection_is_the_cores_alone() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        settle(&mut core, staged(1, None));
+        let mut delta = Vec::new();
+        delta.extend(begin_frame(2, 99, 1));
+        delta.extend(commit_frame(2, 0));
+        core.receive(deliveries(&delta));
+        let settled = settle(&mut core, staged(2, None));
+        assert!(matches!(
+            settled.status,
+            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::BaseSequenceMismatch.to_wire()
+        ));
+        assert_eq!(settled.core_verdict, None);
+        assert!(!settled.disagreement);
+    }
+
+    #[test]
+    fn commands_outside_a_transaction_queue_effects_and_no_status() {
+        let mut core = MingaCore::new();
+        let mut packet = set_title_cmd(b"notes.md");
+        packet.extend(commit_frame(7, 0));
+        core.receive(deliveries(&packet));
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::OutOfBand
+        );
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+        assert!(
+            core.take_outbound().is_none(),
+            "a stray commit_frame is not answered"
+        );
+        assert!(matches!(core.take_effect(), Some(Effect::Title(title)) if title == "notes.md"));
+    }
+
+    #[test]
+    fn a_frame_swift_did_not_stage_is_rejected_as_a_disagreement() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        let settled = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert!(!settled.paired);
+        assert!(settled.disagreement);
+        assert!(matches!(
+            settled.status,
+            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::DecodeFailure.to_wire()
+        ));
+    }
+
+    #[test]
+    fn a_truncated_frame_is_settled_before_the_frame_swift_staged() {
+        let mut core = MingaCore::new();
+        let mut packet = begin_frame(1, 0, 1);
+        packet.extend(keyframe(2, 1));
+        core.receive(deliveries(&packet));
+        let truncated = settle(&mut core, staged(2, None));
+        assert!(!truncated.paired);
+        assert!(matches!(
+            truncated.status,
+            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::Truncation.to_wire()
+        ));
+        let applied = settle(&mut core, staged(2, None));
+        assert!(applied.paired);
+        assert_eq!(applied.status, SettledStatus::Applied);
+    }
+
+    #[test]
+    fn a_failed_frame_pairs_with_the_frame_swift_staged_for_it() {
+        let mut core = MingaCore::new();
+        let mut packet = begin_frame(5, 0, 1);
+        packet.extend(full_theme_cmd());
+        packet.extend(commit_frame(6, 0));
+        packet.extend(keyframe(7, 1));
+        core.receive(deliveries(&packet));
+        let failed = settle(&mut core, staged(5, None));
+        assert!(
+            failed.paired,
+            "Swift staged frame 5, so the core's failure of frame 5 answers it"
+        );
+        assert_eq!(failed.frame_seq, 5);
+        assert!(matches!(failed.status, SettledStatus::Rejected { .. }));
+        assert!(!failed.disagreement);
+        let applied = settle(&mut core, staged(7, None));
+        assert!(applied.paired);
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert!(!applied.disagreement);
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+    }
+
+    #[test]
+    fn a_review_delta_missing_its_retained_document_is_a_targeted_window_ref_miss() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        assert_eq!(
+            settle(&mut core, staged(1, None)).status,
+            SettledStatus::Applied
+        );
+        core.take_outbound();
+
+        // gui_task_review for window 7 offering on a document the frontend never retained.
+        let mut body = Vec::new();
+        body.extend(7u16.to_be_bytes());
+        body.extend(1u64.to_be_bytes());
+        body.extend(50u64.to_be_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.push(0);
+        body.extend(0u32.to_be_bytes());
+        let mut review = vec![opcodes::GUI_TASK_REVIEW];
+        review.extend((body.len() as u32).to_be_bytes());
+        review.extend(body);
+        let mut delta = begin_frame(2, 1, 1);
+        delta.extend(review);
+        delta.extend(commit_frame(2, 0));
+        core.receive(deliveries(&delta));
+
+        let settled = settle(
+            &mut core,
+            staged(2, Some(FrameRejectionReason::MissingWindowReference)),
+        );
+        assert_eq!(settled.status, SettledStatus::RefMiss { window_id: 7 });
+        assert!(!settled.disagreement);
+        let status = core.take_outbound().expect("the miss is answered");
+        assert_eq!(status[4], opcodes::WINDOW_REF_MISS);
+        assert!(core.take_outbound().is_none());
+    }
+
+    #[test]
+    fn swifts_frame_the_core_abandoned_stops_at_the_next_frame_instead_of_deciding_it() {
+        let mut framer = PacketAssembler::default();
+        let mut core = MingaCore::new();
+        // Packet A: frame 5 opens, then a command only Rust fails to decode.
+        let mut a = begin_frame(5, 0, 1);
+        a.extend(full_theme_cmd());
+        a.push(0xFF);
+        framer.push(&packet4(&a));
+        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
+        let failed = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert_eq!(failed.frame_seq, 5);
+        assert!(!failed.paired);
+        // Packet B: frame 5's commit (which the core discards), then frame 6.
+        let mut b = commit_frame(5, 0);
+        b.extend(keyframe(6, 1));
+        framer.push(&packet4(&b));
+        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
+
+        assert_eq!(core.settle_step(staged(5, None)), SettleStep::Unmatched);
+        let applied = settle(&mut core, staged(6, None));
+        assert!(applied.paired);
+        assert_eq!(applied.frame_seq, 6);
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert!(!applied.disagreement);
+    }
+
+    #[test]
+    fn a_transaction_over_the_resource_limits_is_dropped_by_the_framer_and_refused_terminally() {
+        let limits = weight::TransactionLimits {
+            commands: 2,
+            ..weight::TransactionLimits::DEFAULT
+        };
+        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+        let mut core = MingaCore::new();
+        // The transaction outgrows the limit in its first packet; its commit comes in the next.
+        let mut a = begin_frame(1, 0, 1);
+        for _ in 0..3 {
+            a.extend(full_theme_cmd());
+        }
+        framer.push(&packet4(&a));
+        let packet = framer.next_packet().unwrap().unwrap();
+        assert_eq!(packet.over_budget, vec![(1, 1)]);
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        let refused = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert_eq!(
+            refused.status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+                disposition: 4,
+            }
+        );
+        assert_eq!(
+            core.take_outbound().map(|p| p[4]),
+            Some(opcodes::FRAME_REJECTED)
+        );
+
+        let mut b = commit_frame(1, 0);
+        b.extend(keyframe(2, 1));
+        framer.push(&packet4(&b));
+        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
+        let applied = settle(&mut core, staged(2, None));
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert!(core.take_outbound().is_some());
+        assert!(
+            core.take_outbound().is_none(),
+            "the abandoned frame is answered once"
+        );
+    }
+
+    #[test]
+    fn a_resource_refusal_waiting_when_the_connection_is_replaced_does_not_reach_the_new_one() {
+        let limits = weight::TransactionLimits {
+            commands: 2,
+            ..weight::TransactionLimits::DEFAULT
+        };
+        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+        let mut core = MingaCore::new();
+        let mut a = begin_frame(1, 0, 1);
+        for _ in 0..3 {
+            a.extend(full_theme_cmd());
+        }
+        framer.push(&packet4(&a));
+        let packet = framer.next_packet().unwrap().unwrap();
+        assert_eq!(packet.over_budget, vec![(1, 1)]);
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        // Replaced before the over-limit frame settled.
+        core.replace_connection();
+
+        // The new connection reuses the identity, and its frame fails to decode.
+        let mut fresh = PacketAssembler::new(MAX_PACKET_BYTES);
+        let mut b = begin_frame(1, 0, 1);
+        b.push(0xFF);
+        fresh.push(&packet4(&b));
+        let packet = fresh.next_packet().unwrap().unwrap();
+        assert!(packet.over_budget.is_empty());
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        let refused = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert_eq!(
+            refused.status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::DecodeFailure.to_wire(),
+                disposition: 1,
+            }
+        );
+        assert!(!core.has_pending());
+    }
+
+    /// Settles the frame and returns its status; `framer` must have been fed the packets already.
+    fn settle_framed(framer: &mut PacketAssembler, core: &mut MingaCore) -> Vec<(u32, u32)> {
+        let mut over = Vec::new();
+        while let Some(packet) = framer.next_packet().unwrap() {
+            over.extend(packet.over_budget.iter().copied());
+            core.receive_packet(packet.deliveries, packet.over_budget);
+        }
+        over
+    }
+
+    #[test]
+    fn structural_weight_counts_rows_spans_and_locators_as_swifts_decoder_does() {
+        let content = gui_window_content_cmd(1, 0, 0, &[(1, 0, b"a"), (2, 1, b"b")]);
+        let (command, _) = minga_wire::decode_command(&content, 0).unwrap();
+        let weight = weight::StructuralWeight::of(&command);
+        assert_eq!(
+            weight,
+            weight::StructuralWeight {
+                rows: 2,
+                spans: 1,
+                overlays: 0,
+                splice_entries: 0,
+                locator_entries: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn rows_over_the_structural_limit_across_packets_are_refused_terminally() {
+        // Rows are the only bound this transaction can reach: two commands, a few bytes of text.
+        let frame = |rows_limit: usize| {
+            let limits = weight::TransactionLimits {
+                structural: weight::StructuralWeight {
+                    rows: rows_limit,
+                    ..weight::StructuralWeight::STAGING
+                },
+                ..weight::TransactionLimits::DEFAULT
+            };
+            let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+            let mut core = MingaCore::new();
+            let mut a = begin_frame(1, 0, 1);
+            a.extend(full_theme_cmd());
+            a.extend(gui_window_content_cmd(
+                1,
+                0,
+                0,
+                &[(1, 0, b"a"), (2, 1, b"b")],
+            ));
+            framer.push(&packet4(&a));
+            let mut b = gui_window_content_cmd(2, 0, 0, &[(3, 0, b"c"), (4, 1, b"d")]);
+            b.extend(commit_frame(1, 0));
+            framer.push(&packet4(&b));
+            let over = settle_framed(&mut framer, &mut core);
+            let settled = settle(
+                &mut core,
+                SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+            );
+            (over, settled.status)
+        };
+
+        // Exactly at the limit, the frame is kept and decided on its content.
+        let (over, status) = frame(4);
+        assert!(over.is_empty());
+        assert_ne!(
+            status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+                disposition: 4,
+            }
+        );
+        // One row over, the second packet's rows are never retained and the frame is refused terminally.
+        let (over, status) = frame(3);
+        assert_eq!(over, vec![(1, 1)]);
+        assert_eq!(
+            status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+                disposition: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn a_transaction_over_the_advertised_frame_bytes_is_refused_before_its_next_command_is_decoded()
+    {
+        let mut a = begin_frame(1, 0, 1);
+        a.extend(full_theme_cmd());
+        let mut b = gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]);
+        b.extend(commit_frame(1, 0));
+        let frame_bytes = a.len() + b.len();
+        let run = |wire_bytes: usize| {
+            let limits = weight::TransactionLimits {
+                wire_bytes,
+                ..weight::TransactionLimits::DEFAULT
+            };
+            let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+            let mut core = MingaCore::new();
+            framer.push(&packet4(&a));
+            framer.push(&packet4(&b));
+            let over = settle_framed(&mut framer, &mut core);
+            (over, settle(&mut core, staged(1, None)).status)
+        };
+        // The BEAM sends a frame whose bytes are at most the limit, so one exactly at it applies.
+        assert_eq!(run(frame_bytes), (vec![], SettledStatus::Applied));
+        let (over, status) = run(frame_bytes - 1);
+        assert_eq!(over, vec![(1, 1)]);
+        assert_eq!(
+            status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+                disposition: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn an_over_limit_frame_in_one_packet_pairs_with_swifts_resource_refusal() {
+        let limits = weight::TransactionLimits {
+            commands: 2,
+            ..weight::TransactionLimits::DEFAULT
+        };
+        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+        let mut core = MingaCore::new();
+        let mut a = begin_frame(1, 0, 1);
+        for _ in 0..3 {
+            a.extend(full_theme_cmd());
+        }
+        a.extend(commit_frame(1, 0));
+        framer.push(&packet4(&a));
+        let packet = framer.next_packet().unwrap().unwrap();
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        let refused = settle(
+            &mut core,
+            staged(1, Some(FrameRejectionReason::ResourcePolicy)),
+        );
+        assert!(refused.paired);
+        assert!(!refused.disagreement);
+        assert!(matches!(
+            refused.status,
+            SettledStatus::Rejected { disposition: 4, .. }
+        ));
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+    }
+
+    #[test]
+    fn replacing_the_connection_forgets_frames_but_keeps_the_quit_handshake() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        settle(&mut core, staged(1, None));
+        let request = core.quit().begin(false).send_request.unwrap();
+        core.receive(deliveries(&set_title_cmd(b"pending")));
+        core.replace_connection();
+        assert!(core.committed().identity().is_none());
+        assert!(!core.has_pending());
+        assert!(core.take_outbound().is_none());
+        assert!(core.take_effect().is_none());
+        assert_eq!(core.quit().phase(), QuitPhase::Awaiting(request));
+    }
+
+    #[test]
+    fn the_framer_refuses_a_packet_over_its_limit() {
+        let mut framer = PacketAssembler::new(8);
+        framer.push(&packet4(&[0; 9]));
+        assert_eq!(
+            framer.next_packet().unwrap_err(),
+            StreamError::PacketTooLarge(9)
+        );
+        framer.push(&packet4(&[opcodes::COMMIT_FRAME]));
+        let packet = framer.next_packet().unwrap().unwrap();
+        assert_eq!(framer.payload(packet.payload), &[opcodes::COMMIT_FRAME]);
     }
 }

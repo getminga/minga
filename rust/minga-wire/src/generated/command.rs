@@ -41,6 +41,8 @@ pub enum Command {
     RegisterFont(hand::register_font::RegisterFont),
     /// `agent_desktop_notification` (0x61).
     AgentDesktopNotification(hand::agent_desktop_notification::AgentDesktopNotification),
+    /// `reset_probe` (0x63).
+    ResetProbe(messages::ResetProbe),
     /// `gui_which_key` (0x72).
     GuiWhichKey(hand::gui_which_key::GuiWhichKey),
     /// `gui_completion` (0x73).
@@ -180,6 +182,7 @@ impl Command {
             Command::SetFontFallback(_) => opcodes::SET_FONT_FALLBACK,
             Command::RegisterFont(_) => opcodes::REGISTER_FONT,
             Command::AgentDesktopNotification(_) => opcodes::AGENT_DESKTOP_NOTIFICATION,
+            Command::ResetProbe(_) => opcodes::RESET_PROBE,
             Command::GuiWhichKey(_) => opcodes::GUI_WHICH_KEY,
             Command::GuiCompletion(_) => opcodes::GUI_COMPLETION,
             Command::GuiTheme(_) => opcodes::GUI_THEME,
@@ -260,6 +263,7 @@ impl Command {
             Command::SetFontFallback(_) => "set_font_fallback",
             Command::RegisterFont(_) => "register_font",
             Command::AgentDesktopNotification(_) => "agent_desktop_notification",
+            Command::ResetProbe(_) => "reset_probe",
             Command::GuiWhichKey(_) => "gui_which_key",
             Command::GuiCompletion(_) => "gui_completion",
             Command::GuiTheme(_) => "gui_theme",
@@ -323,6 +327,33 @@ impl Command {
     }
 }
 
+// Expand in the model crate, outside the wire crate's proved decoder and encoder code.
+/// Counts owned text in schema-decoded fields, including nested records and sections. Hand-decoded commands return zero and must be accounted for by their caller.
+#[macro_export]
+macro_rules! schema_text_bytes {
+    ($command:expr) => {
+        match $command {
+            $crate::Command::GuiCompletion(value) => value.items.iter().map(|entry| entry.label.len().saturating_add(entry.detail.len()).saturating_add(entry.id.len()).saturating_add(entry.source.len())).fold(0usize, usize::saturating_add).saturating_add(value.selected_item_id.len()),
+            $crate::Command::GuiPicker(value) => value.header.as_ref().map_or(0, |section| section.title.len()).saturating_add(value.query.as_ref().map_or(0, |section| section.text.len())).saturating_add(value.items.as_ref().map_or(0, |section| section.iter().map(|entry| entry.label.len().saturating_add(entry.description.len()).saturating_add(entry.annotation.len()).saturating_add(entry.status.len()).saturating_add(entry.group.len()).saturating_add(entry.subgroup.len())).fold(0usize, usize::saturating_add))).saturating_add(value.mode_prefix.as_ref().map_or(0, |section| section.text.len())).saturating_add(value.load_status.as_ref().map_or(0, |section| section.message.len())).saturating_add(value.empty.as_ref().map_or(0, |section| section.empty.glyph.len().saturating_add(section.empty.title.len()).saturating_add(section.empty.why.len()).saturating_add(section.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(section.hints.iter().map(|entry| entry.keys.len().saturating_add(entry.word.len())).fold(0usize, usize::saturating_add)))).saturating_add(value.hints.as_ref().map_or(0, |section| section.iter().map(|entry| entry.keys.len().saturating_add(entry.word.len())).fold(0usize, usize::saturating_add))),
+            $crate::Command::GuiGutter(value) => value.entries.as_ref().map_or(0, |section| section.iter().map(|entry| entry.sign_text.len()).fold(0usize, usize::saturating_add)).saturating_add(value.resident_overrides.as_ref().map_or(0, |section| section.iter().map(|entry| entry.sign_text.len()).fold(0usize, usize::saturating_add))).saturating_add(value.cursor_diagnostic.as_ref().map_or(0, |section| section.message.len())).saturating_add(value.authorship_labels.as_ref().map_or(0, |section| section.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add))),
+            $crate::Command::GuiGitStatus(value) => value.branch.len().saturating_add(value.entries.iter().map(|entry| entry.path.len()).fold(0usize, usize::saturating_add)).saturating_add(value.toast.message.len()).saturating_add(value.entry_base_path.len()).saturating_add(value.last_commit_message.len()).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiNotifications(value) => value.notifications.iter().map(|entry| entry.id.len().saturating_add(entry.title.len()).saturating_add(entry.body.len()).saturating_add(entry.source.len()).saturating_add(entry.actions.iter().map(|entry| entry.id.len().saturating_add(entry.label.len()).saturating_add(entry.key.len())).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add),
+            $crate::Command::GuiExtensionOverlay(value) => value.entries.iter().map(|entry| entry.extension.len().saturating_add(entry.overlay_id.len()).saturating_add(entry.content.len())).fold(0usize, usize::saturating_add),
+            $crate::Command::GuiSearchState(value) => value.query.len(),
+            $crate::Command::GuiTasksDrawer(value) => value.name.len().saturating_add(value.title.len()).saturating_add(value.note.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.id.len().saturating_add(entry.title.len()).saturating_add(entry.words.len()).saturating_add(entry.age.len()).saturating_add(entry.detail.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).saturating_add(entry.actions.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.view_title.len()).saturating_add(value.view_lines.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).saturating_add(value.prompt.len()).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiAgentQueue(value) => value.record_id.len().saturating_add(value.title.len()).saturating_add(value.summary.len()).saturating_add(value.removed_note.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.pending.iter().map(|entry| entry.label.len().saturating_add(entry.preview.len()).saturating_add(entry.attachments.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.removed.iter().map(|entry| entry.label.len().saturating_add(entry.preview.len()).saturating_add(entry.attachments.iter().map(|entry| entry.label.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add)).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiSubagentPeek(value) => value.steps.iter().map(|entry| entry.token.len().saturating_add(entry.label.len()).saturating_add(entry.report.len())).fold(0usize, usize::saturating_add).saturating_add(value.panes.iter().map(|entry| entry.token.len().saturating_add(entry.parent.len()).saturating_add(entry.title.len()).saturating_add(entry.elapsed.len()).saturating_add(entry.siblings.iter().map(|entry| entry.token.len().saturating_add(entry.title.len())).fold(0usize, usize::saturating_add)).saturating_add(entry.brief.len()).saturating_add(entry.result.len()).saturating_add(entry.prompt.len()).saturating_add(entry.notice.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiActMenu(value) => value.title.len().saturating_add(value.query.len()).saturating_add(value.lead.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.hint.len()).saturating_add(entry.detail.len()).saturating_add(entry.section.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.hint.len()).saturating_add(entry.detail.len()).saturating_add(entry.section.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiDiagnosticsDrawer(value) => value.title.len().saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.empty.glyph.len()).saturating_add(value.empty.title.len()).saturating_add(value.empty.why.len()).saturating_add(value.empty.actions.iter().map(|entry| entry.id.len().saturating_add(entry.key.len()).saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.message.len().saturating_add(entry.location.len()).saturating_add(entry.producer.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiOutputDrawer(value) => value.title.len().saturating_add(value.query.len()).saturating_add(value.rows.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add)).saturating_add(value.level_label.len()).saturating_add(value.subsystem_label.len()),
+            $crate::Command::GuiQuickfixDrawer(value) => value.title.len().saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.rows.iter().map(|entry| entry.location.len().saturating_add(entry.text.len())).fold(0usize, usize::saturating_add)),
+            $crate::Command::GuiTaskReview(value) => value.nodes.iter().map(|entry| entry.id.len().saturating_add(entry.parent_id.len()).saturating_add(entry.fields.iter().map(|entry| entry.text.len()).fold(0usize, usize::saturating_add))).fold(0usize, usize::saturating_add),
+            $crate::Command::GuiWhichKeyPanel(value) => value.path.len().saturating_add(value.crumbs.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.path.len())).fold(0usize, usize::saturating_add)).saturating_add(value.count.len()).saturating_add(value.hints.iter().map(|entry| entry.key.len().saturating_add(entry.label.len())).fold(0usize, usize::saturating_add)).saturating_add(value.entries.iter().map(|entry| entry.key.len().saturating_add(entry.label.len()).saturating_add(entry.section.len()).saturating_add(entry.count.len()).saturating_add(entry.platform_key.len()).saturating_add(entry.icon.len())).fold(0usize, usize::saturating_add)),
+            _ => 0,
+        }
+    };
+}
+
 fn fail(opcode: u8, offset: usize, kind: ErrorKind) -> DecodeError {
     DecodeError {
         opcode: Some(opcode),
@@ -371,6 +402,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::SET_FONT_FALLBACK => decode_set_font_fallback_command(packet, offset, opcode),
         opcodes::REGISTER_FONT => decode_register_font_command(packet, offset, opcode),
         opcodes::AGENT_DESKTOP_NOTIFICATION => decode_agent_desktop_notification_command(packet, offset, opcode),
+        opcodes::RESET_PROBE => decode_reset_probe_command(packet, offset, opcode),
         opcodes::GUI_WHICH_KEY => decode_gui_which_key_command(packet, offset, opcode),
         opcodes::GUI_COMPLETION => decode_gui_completion_command(packet, offset, opcode),
         opcodes::GUI_THEME => decode_gui_theme_command(packet, offset, opcode),
@@ -658,6 +690,22 @@ fn decode_agent_desktop_notification_command(packet: &[u8], offset: usize, opcod
     };
     match hand::agent_desktop_notification::decode(&mut body) {
         Ok(message) => finish(Command::AgentDesktopNotification(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `reset_probe` command whose opcode byte is at `offset` in `packet`.
+fn decode_reset_probe_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(5)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_reset_probe(&mut body) {
+        Ok(message) => finish(Command::ResetProbe(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
@@ -1747,6 +1795,13 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
     let start = out.len();
     let opcode = command.opcode();
     match command {
+        Command::ResetProbe(message) => {
+            out.push(opcode);
+            if encode::encode_reset_probe(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
         Command::GuiCompletion(message) => {
             out.push(opcode);
             if encode::encode_gui_completion(message, out).is_err() {

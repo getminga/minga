@@ -353,7 +353,16 @@ defmodule MingaEditor.CompletionHandling do
   def handle_resolve_response(state, _raw_item, {:ok, _resolved}), do: state
 
   @spec accept(EditorState.t(), Completion.t()) :: EditorState.t()
-  def accept(state, completion) do
+  def accept(%{workspace: %{buffers: %{active: buffer}}} = state, completion) do
+    if ModalWorkflow.completion_owned_by?(state, buffer) do
+      accept_current(state, completion)
+    else
+      dismiss(state)
+    end
+  end
+
+  @spec accept_current(EditorState.t(), Completion.t()) :: EditorState.t()
+  defp accept_current(state, completion) do
     case Completion.accept(completion) do
       nil ->
         dismiss(state)
@@ -387,13 +396,9 @@ defmodule MingaEditor.CompletionHandling do
 
   @spec dismiss(EditorState.t()) :: EditorState.t()
   def dismiss(%{shell_runtime: %{state: %ShellState{}}} = state) do
-    if ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
-      state
-      |> Map.update!(:lsp, &LSPState.drop_completion_requests/1)
-      |> ModalWorkflow.dismiss()
-    else
-      state
-    end
+    if ModalOverlay.match(state.shell_runtime.state.modal, :completion),
+      do: ModalWorkflow.dismiss(state),
+      else: state
   end
 
   def dismiss(state), do: state
@@ -478,13 +483,13 @@ defmodule MingaEditor.CompletionHandling do
        when is_pid(buf) do
     {trigger_line, trigger_col} = completion.trigger_position
 
-    %CursorContext{line: cursor_line, byte_column: cursor_col, version: version} =
-      Buffer.cursor_context(buf)
+    %CursorContext{line: cursor_line, byte_column: cursor_col} =
+      context = Buffer.cursor_context(buf)
 
     if cursor_line == trigger_line and cursor_col > trigger_col do
       buf
-      |> Buffer.replace_byte_range_if_version(
-        version,
+      |> Buffer.replace_byte_range_if_snapshot(
+        CursorContext.identity(context),
         {trigger_line, trigger_col},
         cursor_col - trigger_col,
         text
@@ -493,6 +498,8 @@ defmodule MingaEditor.CompletionHandling do
     else
       buf |> Buffer.insert_text(text) |> completion_edit_result(state)
     end
+  catch
+    :exit, _reason -> state
   end
 
   defp accept_text(state, _completion, _text), do: state
@@ -507,8 +514,8 @@ defmodule MingaEditor.CompletionHandling do
          %{text_edit: edit, provider_id: provider_id} = item
        )
        when is_pid(buf) do
-    %CursorContext{line: line, line_text: line_text, byte_column: cursor_col, version: version} =
-      Buffer.cursor_context(buf)
+    %CursorContext{line: line, line_text: line_text, byte_column: cursor_col} =
+      context = Buffer.cursor_context(buf)
 
     {{request_line, request_col}, request_text} =
       Map.get(item, :request_origin) || {{line, cursor_col}, line_text}
@@ -519,8 +526,8 @@ defmodule MingaEditor.CompletionHandling do
          {:ok, {start_col, end_col}} <-
            Item.follow_cursor(columns, {request_col, request_text}, {cursor_col, line_text}) do
       buf
-      |> Buffer.replace_byte_range_if_version(
-        version,
+      |> Buffer.replace_byte_range_if_snapshot(
+        CursorContext.identity(context),
         {line, start_col},
         end_col - start_col,
         edit.new_text
@@ -529,6 +536,8 @@ defmodule MingaEditor.CompletionHandling do
     else
       {:error, _reason} = error -> completion_edit_result(error, state)
     end
+  catch
+    :exit, _reason -> state
   end
 
   defp apply_completion_edit(state, _item), do: state
@@ -573,7 +582,7 @@ defmodule MingaEditor.CompletionHandling do
 
   @spec do_update(EditorState.t(), pid(), CursorContext.t(), non_neg_integer()) :: EditorState.t()
   defp do_update(state, buf, context, codepoint) do
-    state = update_filter(state, context)
+    state = state |> ModalWorkflow.reconcile_completion_buffer() |> update_filter(context)
 
     state =
       case config_completion_context(context) do
@@ -821,6 +830,7 @@ defmodule MingaEditor.CompletionHandling do
 
     payload =
       ModalWorkflow.new_completion_payload(active_tab_id,
+        buffer: state.workspace.buffers.active,
         completion: completion,
         trigger: ModalWorkflow.completion_trigger(state)
       )
@@ -908,14 +918,14 @@ defmodule MingaEditor.CompletionHandling do
           CompletionTrigger.response_role(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer(),
           {non_neg_integer(), non_neg_integer()},
           term()
         ) :: EditorState.t()
-  def handle_completion_result(state, role, client, buffer, version, gen, trigger_pos, result) do
+  def handle_completion_result(state, role, client, buffer, snapshot, gen, trigger_pos, result) do
     with %CursorContext{} = context <-
-           legacy_response_context(state, client, buffer, version, gen) do
+           legacy_response_context(state, client, buffer, snapshot, gen) do
       prefix = CompletionTrigger.get_typed_since_trigger(context, trigger_pos)
       editor = self()
       mode = completion_response_mode(role)
@@ -924,7 +934,7 @@ defmodule MingaEditor.CompletionHandling do
         payload =
           legacy_processed_payload(mode, result, {:lsp_client, client}, trigger_pos, prefix)
 
-        send(editor, {:completion_processed, gen, mode, payload, trigger_pos, buffer, version})
+        send(editor, {:completion_processed, gen, mode, payload, trigger_pos, buffer, snapshot})
       end)
     end
 
@@ -939,13 +949,15 @@ defmodule MingaEditor.CompletionHandling do
           EditorState.t(),
           pid(),
           pid(),
-          non_neg_integer(),
+          TextSnapshot.identity(),
           non_neg_integer()
         ) :: CursorContext.t() | nil
-  defp legacy_response_context(state, client, buffer, version, gen) do
+  defp legacy_response_context(state, client, buffer, snapshot, gen) do
     case buffer_value(buffer, &Buffer.cursor_context/1) do
-      %CursorContext{version: ^version} = context ->
-        if legacy_completion_result_current?(state, client, buffer, gen), do: context
+      %CursorContext{} = context ->
+        if CursorContext.identity(context) == snapshot and
+             legacy_completion_result_current?(state, client, buffer, gen),
+           do: context
 
       _ ->
         nil
@@ -1107,7 +1119,7 @@ defmodule MingaEditor.CompletionHandling do
           Completion.t() | [Completion.item()] | :failed,
           CompletionTrigger.position(),
           pid(),
-          non_neg_integer()
+          TextSnapshot.identity()
         ) :: EditorState.t()
   def apply_processed(
         %{shell_runtime: %{state: %ShellState{}}} = state,
@@ -1116,20 +1128,20 @@ defmodule MingaEditor.CompletionHandling do
         payload,
         trigger_pos,
         buffer,
-        version
+        {_, _, _} = snapshot
       ) do
     trigger = ModalWorkflow.completion_trigger(state)
 
     if ModalOverlay.match(state.shell_runtime.state.modal, :completion) and
          CompletionTrigger.generation(trigger) == gen and state.workspace.buffers.active == buffer and
-         buffer_value(buffer, &Buffer.version/1) == version do
+         buffer_value(buffer, &Buffer.file_sync_revision/1) == snapshot do
       apply_legacy_processed(state, mode, payload, trigger_pos)
     else
       state
     end
   end
 
-  def apply_processed(state, _gen, _mode, _payload, _trigger_pos, _buffer, _version), do: state
+  def apply_processed(state, _gen, _mode, _payload, _trigger_pos, _buffer, _snapshot), do: state
 
   @spec apply_matching_completion(
           EditorState.t(),
@@ -1392,29 +1404,32 @@ defmodule MingaEditor.CompletionHandling do
   end
 
   @spec send_signature_help_request(EditorState.t(), pid(), CursorContext.t()) :: EditorState.t()
-  defp send_signature_help_request(state, buf, %CursorContext{file_path: path})
+  defp send_signature_help_request(state, buf, %CursorContext{file_path: path} = context)
        when is_binary(path) do
+    identity = CursorContext.identity(context)
+    cursor = CursorContext.position(context)
+
     with client when is_pid(client) <- lsp_client_for(state, buf),
          %Metadata{encoding: encoding} <- Metadata.get(client),
-         {{active_path, _, _} = identity, cursor, text, [point]} when is_binary(active_path) <-
-           Buffer.cursor_offsets(buf) do
+         {^identity, ^cursor, text, [point]} <- Buffer.cursor_offsets(buf) do
       [position] = TextEdit.positions_at(text, [point], encoding)
 
       params = %{
-        "textDocument" => %{"uri" => SyncServer.path_to_uri(active_path)},
+        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
         "position" => position
       }
 
-      ref = Client.request(client, "textDocument/signatureHelp", params)
+      {ref, worker} =
+        SyncServer.request_document_async(
+          buf,
+          client,
+          identity,
+          "textDocument/signatureHelp",
+          params
+        )
 
-      track_signature_help_request(
-        state,
-        ref,
-        client,
-        buf,
-        identity,
-        cursor
-      )
+      state = track_signature_help_request(state, ref, client, buf, identity, cursor)
+      %{state | lsp: LSPState.track_async_worker(state.lsp, ref, worker)}
     else
       _ -> state
     end

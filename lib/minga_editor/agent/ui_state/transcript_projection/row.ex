@@ -97,6 +97,6 @@ defmodule MingaEditor.Agent.UIState.TranscriptProjection.Row do
   end
 
   defp role({kind, _}) when kind in [:assistant, :tool_call, :usage], do: :turn
-  defp role({:thinking, _, _}), do: :turn
+  defp role({:thinking, _, _, _}), do: :turn
   defp role(_message), do: :system
 end

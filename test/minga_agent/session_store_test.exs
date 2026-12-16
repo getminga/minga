@@ -64,7 +64,7 @@ defmodule MingaAgent.SessionStoreTest do
            started_at: nil,
            duration_ms: 42
          }},
-        {:thinking, "Let me think about this...", true},
+        {:thinking, "Let me think about this...", true, 4_200},
         {:usage, %TurnUsage{input: 100, output: 50, cache_read: 200, cache_write: 0, cost: 0.003}}
       ],
       message_ids: [10, 20, 30, 40, 50, 60],
@@ -1593,6 +1593,55 @@ defmodule MingaAgent.SessionStoreTest do
 
       assert {:error, :legacy_import_required} = SessionStore.load("bad-atoms", dir)
       assert {:error, :invalid_session_record} = SessionStore.load_legacy("bad-atoms", dir)
+    end
+
+    test "round-trips thinking duration_ms, treats absent duration as nil, and rejects invalid values",
+         %{tmp_dir: dir} do
+      data = %{
+        sample_data("thinking-duration")
+        | messages: [
+            {:thinking, "Quick thought", true, 450},
+            {:thinking, "Untimed thought", true, nil}
+          ],
+          message_ids: [1, 2],
+          pinned_ids: MapSet.new()
+      }
+
+      assert :ok = SessionStore.save(data, dir)
+
+      raw =
+        Path.join(SessionStore.sessions_dir(dir), "#{data.id}.json")
+        |> File.read!()
+        |> JSON.decode!()
+
+      [saved_timed, saved_untimed] = raw["messages"]
+      assert saved_timed["duration_ms"] == 450
+      refute Map.has_key?(saved_untimed, "duration_ms")
+
+      assert {:ok, loaded} = SessionStore.load(data.id, dir)
+
+      assert [
+               {:thinking, "Quick thought", true, 450},
+               {:thinking, "Untimed thought", true, nil}
+             ] = loaded.messages
+
+      max_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], 4_294_967_295)
+      max_path = Path.join(SessionStore.sessions_dir(dir), "max-thinking-duration.json")
+      File.write!(max_path, JSON.encode!(Map.put(max_payload, "id", "max-thinking-duration")))
+      assert {:ok, max_loaded} = SessionStore.load("max-thinking-duration", dir)
+
+      assert [
+               {:thinking, "Quick thought", true, 4_294_967_295},
+               {:thinking, "Untimed thought", true, nil}
+             ] = max_loaded.messages
+
+      for {suffix, invalid_ms} <- [{"neg", -5}, {"overflow", 4_294_967_296}] do
+        bad_id = "bad-thinking-duration-#{suffix}"
+        bad_payload = put_in(raw, ["messages", Access.at(0), "duration_ms"], invalid_ms)
+        bad_path = Path.join(SessionStore.sessions_dir(dir), "#{bad_id}.json")
+        File.write!(bad_path, JSON.encode!(Map.put(bad_payload, "id", bad_id)))
+        assert {:error, :invalid_session_record} = SessionStore.load(bad_id, dir)
+      end
     end
 
     test "rejects malformed preview payloads defensively", %{tmp_dir: dir} do

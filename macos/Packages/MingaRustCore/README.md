@@ -2,6 +2,8 @@
 
 Swift 6 package wrapping `rust/minga-macos-core` (`libminga_macos_core.a`) via `CMingaMacosCore`.
 
+The app uses two handles. `MingaInboundFramer` belongs to one connection's reader thread: it frames the BEAM stream, refuses an over-limit length prefix (which ends the connection), and decodes each packet into deliveries. While it holds a transaction open across packets it bounds what it retains (`rust/minga-macos-core/src/weight.rs`): the frame bytes macOS advertises to the BEAM, the command count and text Swift's staging counted, and the rows, spans, overlays, splice entries and row locators of `FrameResourcePolicy.default.staging`, counted as Swift's decoder counts them. A transaction over any of them is dropped and answered once with a terminal `resource_policy` rejection. `MingaCoreSession` is the one session on the main thread: `receive` takes those deliveries, `settleStep` settles them in wire order with Swift's content verdict as an input to each frame's commit, `chromeSnapshot` hands out the chrome the last published frame left as an immutable `MingaChromeSnapshot` (focus owner, search state, authorship, which-key, the minibuffer, the act menu, the picker with its selection and preview, and the status bar with its modeline), `drainEffects` yields the shell effects once, `takeOutbound` yields each core-built status for the writer, and `replaceConnection` resets it for a new connection. `feedBytes` and `feedData` (bytes straight into the session) are only a test seam.
+
 ## Building and Testing
 
 Generate the Swift protocol sources and build the Rust static library before running `swift test` (the differential test suite imports `MingaProtocol`, which requires generated files from `mix protocol.gen`):

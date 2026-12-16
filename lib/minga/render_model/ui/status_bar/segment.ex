@@ -18,13 +18,14 @@ defmodule Minga.RenderModel.UI.StatusBar.Segment do
   @type task_review_selection ::
           {review_window :: non_neg_integer(), document_generation :: pos_integer(),
            offer :: pos_integer(), source_window :: non_neg_integer(),
-           source_generation :: pos_integer(), source_version :: non_neg_integer()}
+           source_generation :: pos_integer(), source_version :: non_neg_integer(),
+           source_sequence :: non_neg_integer()}
 
   @type review_target ::
-          {:next_minga_change, non_neg_integer(), pid(), non_neg_integer(), pos_integer(),
-           non_neg_integer()}
+          {:next_minga_change, non_neg_integer(), pid(), non_neg_integer(), non_neg_integer(),
+           pos_integer(), non_neg_integer()}
           | {:in_file_review, :keep | :reject | :act, non_neg_integer(), pid(), non_neg_integer(),
-             pos_integer(), non_neg_integer()}
+             non_neg_integer(), pos_integer(), non_neg_integer()}
           | {:task_review_selection, :task_review_next | :diagnostics_list,
              task_review_selection()}
 

@@ -23,6 +23,7 @@ use super::{IntentSink, Presented, Surface, SurfaceKind};
 use crate::editor::columns::{RowColumns, checked_text};
 use crate::editor::source::{EditorSource, SelectionKind};
 use crate::editor::{CellMetrics, FontSpec, GridSize};
+use crate::shell::intents::CommittedScrollFences;
 use crate::shell::source::ModelSource;
 use crate::style::{self, Rgb, RoleColors, metrics};
 
@@ -715,6 +716,20 @@ struct ViewState {
     column_width: f64,
     roles: RoleColors,
     scroll_remainder: f64,
+    /// The Review pane's committed scroll fences, which its wheel echoes.
+    scroll_fences: CommittedScrollFences,
+}
+
+/// What one wheel step over the Review pane sends: `None` when no review is open (the event passes on), otherwise the whole rows to scroll, if any, with the pane's committed fences.
+fn review_wheel(st: &mut ViewState, dy: f64) -> Option<Option<(u16, i16, CommittedScrollFences)>> {
+    let window_id = st.review.as_ref().filter(|r| r.generation != 0)?.window_id;
+    st.scroll_remainder += dy * 3.0;
+    let whole = st.scroll_remainder.trunc() as i16;
+    if whole == 0 {
+        return Some(None);
+    }
+    st.scroll_remainder -= f64::from(whole);
+    Some(Some((window_id, whole, st.scroll_fences)))
 }
 
 /// Native GTK4 Task Review surface (`SurfaceKind::TaskReview`).
@@ -800,26 +815,11 @@ impl TaskReviewSurface {
         let state_scroll = Rc::clone(&state);
         let sink_scroll = sink.clone();
         scroll.connect_scroll(move |_, _dx, dy| {
-            let (window_id, rows) = {
-                let mut st = state_scroll.borrow_mut();
-                let Some(window_id) = st
-                    .review
-                    .as_ref()
-                    .filter(|r| r.generation != 0)
-                    .map(|r| r.window_id)
-                else {
-                    return glib::Propagation::Proceed;
-                };
-                let delta = dy * 3.0;
-                st.scroll_remainder += delta;
-                let whole = st.scroll_remainder.trunc() as i16;
-                if whole != 0 {
-                    st.scroll_remainder -= f64::from(whole);
-                }
-                (window_id, whole)
+            let Some(sent) = review_wheel(&mut state_scroll.borrow_mut(), dy) else {
+                return glib::Propagation::Proceed;
             };
-            if rows != 0 {
-                sink_scroll.scroll(window_id, rows);
+            if let Some((window_id, rows, fences)) = sent {
+                sink_scroll.scroll(window_id, rows, fences);
             }
             glib::Propagation::Stop
         });
@@ -1020,6 +1020,8 @@ impl Surface for TaskReviewSurface {
                 clear_box(&self.body_box);
                 let mut st = self.state.borrow_mut();
                 st.review = None;
+                st.scroll_fences = CommittedScrollFences::default();
+                st.scroll_remainder = 0.0;
                 st.selection_visible = false;
                 st.has_bulk_decision = false;
                 st.has_empty_action = false;
@@ -1042,6 +1044,10 @@ impl Surface for TaskReviewSurface {
         }
 
         let window = model.committed.window(review.window_id);
+        let next_fences = window.map(CommittedScrollFences::of).unwrap_or_default();
+        if let Some(scroll) = window.and_then(|w| w.scroll_presentation()) {
+            self.sink.acknowledge_scroll(scroll.scroll_ack);
+        }
         let placement = window
             .and_then(|w| w.geometry())
             .map(|g| g.total_rect.clone());
@@ -1215,7 +1221,14 @@ impl Surface for TaskReviewSurface {
 
         {
             let mut st = self.state.borrow_mut();
+            let window_changed = st.review.as_ref().map(|r| r.window_id) != Some(review.window_id);
+            let auth_jumped =
+                next_fences.authoritative_scroll_seq > st.scroll_fences.authoritative_scroll_seq;
+            if window_changed || auth_jumped {
+                st.scroll_remainder = 0.0;
+            }
             st.review = Some(review.clone());
+            st.scroll_fences = next_fences;
             st.focused = focused;
             st.selection_visible = selection_visible;
             st.has_bulk_decision = has_bulk_decision;
@@ -3215,7 +3228,84 @@ fn clear_box(container: &gtk::Box) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minga_wire::generated::messages::TaskReviewFold;
+    use minga_wire::generated::messages::{GuiWindowContentScrollPresentation, TaskReviewFold};
+    use minga_wire::outbound::{Outbound, ScrollBatch, ScrollDirection};
+
+    /// The Review wheel echoes the committed content epoch and authority, so the BEAM accepts it once the Review buffer has a committed epoch.
+    #[test]
+    fn review_wheel_stamps_the_committed_epoch_and_authority() {
+        let mut neutral = minga_reference::bugs::text_window(
+            4,
+            17,
+            minga_reference::state::StoreMode::Resident,
+            &["a", "b", "c"],
+        );
+        neutral.scroll_presentation = Some(GuiWindowContentScrollPresentation {
+            window_id: 4,
+            visible_end_line: 3,
+            overscan_end_line: 3,
+            layout_generation: 1,
+            content_epoch: 17,
+            authoritative_scroll_seq: 5,
+            fold_generation: 3,
+            buffer_sequence: 9,
+            ..GuiWindowContentScrollPresentation::default()
+        });
+        let model = crate::shell::testing::committed(&neutral);
+        let window = model.committed().window(4).unwrap();
+
+        let mut st = ViewState {
+            review: Some(GuiTaskReview {
+                window_id: 4,
+                generation: 1,
+                ..GuiTaskReview::default()
+            }),
+            scroll_fences: CommittedScrollFences::of(window),
+            ..ViewState::default()
+        };
+        let (window_id, rows, fences) = review_wheel(&mut st, 1.0).unwrap().unwrap();
+
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = Rc::clone(&sent);
+        let sink = IntentSink::new(move |m| {
+            log.borrow_mut().push(m.clone());
+            true
+        });
+        assert!(sink.scroll(window_id, rows, fences));
+        assert_eq!(
+            sent.borrow().as_slice(),
+            &[Outbound::ScrollBatch(ScrollBatch {
+                window_id: 4,
+                flags: 0,
+                delta_rows: 3,
+                direction: ScrollDirection::Down,
+                seq: 1,
+                anchor_line: 0,
+                anchor_offset: 0,
+                buffer_sequence: 9,
+                authoritative_scroll_seq: 5,
+                fold_generation: 3,
+                content_epoch: 17,
+            })]
+        );
+    }
+
+    /// Without a scroll presentation the wheel still names the window's committed content epoch, and with no review open it passes the event on.
+    #[test]
+    fn review_wheel_falls_back_to_the_window_epoch_and_ignores_a_closed_review() {
+        let neutral = minga_reference::bugs::text_window(
+            4,
+            23,
+            minga_reference::state::StoreMode::Resident,
+            &["a"],
+        );
+        let model = crate::shell::testing::committed(&neutral);
+        let fences = CommittedScrollFences::of(model.committed().window(4).unwrap());
+        assert_eq!(fences.content_epoch, 23);
+
+        let mut closed = ViewState::default();
+        assert_eq!(review_wheel(&mut closed, 1.0), None);
+    }
 
     #[test]
     fn compute_fit_reserves_header_and_horizontal_insets() {

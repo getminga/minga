@@ -351,20 +351,9 @@ defmodule Minga.LSP.Client do
     )
   end
 
-  @doc "Returns whether a captured request context still names the client's current snapshot."
+  @doc "Returns whether a captured request context still names the client's published snapshot."
   @spec context_current?(DocumentContext.t()) :: boolean()
-  def context_current?(%DocumentContext{} = context) do
-    validate_document_version(
-      context.client,
-      context.uri,
-      context.lsp_version,
-      context.buffer,
-      context.buffer_revision,
-      context.buffer_sequence
-    ) == :ok
-  catch
-    :exit, _ -> false
-  end
+  defdelegate context_current?(context), to: Metadata
 
   @doc "Queues cancellation of an asynchronous request by the reference returned from `request/3`."
   @spec cancel_request(GenServer.server(), reference()) :: :ok
@@ -571,6 +560,13 @@ defmodule Minga.LSP.Client do
           events_registry: events_registry,
           started_at: System.monotonic_time(:second)
         }
+
+        Metadata.publish_lifecycle(
+          server_config.name,
+          root_path,
+          :starting,
+          state.started_at
+        )
 
         broadcast_status_changed(state, :starting)
         send(self(), :send_initialize)
@@ -830,7 +826,14 @@ defmodule Minga.LSP.Client do
              params,
              {:async, caller, ref}
            ) do
-        {:ok, state, _document} ->
+        {:ok, state, doc} ->
+          baseline = %{
+            document_context(state, doc)
+            | workspace_baselines: state.open_documents,
+              buffer_file_path: snapshot.file_path
+          }
+
+          send(caller, {:lsp_document_admitted, ref, baseline})
           {:noreply, state}
 
         {:error, _reason} = error ->
@@ -1469,9 +1472,11 @@ defmodule Minga.LSP.Client do
 
   @spec close_document(State.t(), String.t()) :: State.t()
   defp close_document(state, uri) do
+    open_documents = Map.delete(state.open_documents, uri)
+    Metadata.publish_open_documents(open_documents)
     send_notification(state, "textDocument/didClose", %{"textDocument" => %{"uri" => uri}})
     Diagnostics.clear(state.diagnostics, {state.server_config.name, self()}, uri)
-    %{state | open_documents: Map.delete(state.open_documents, uri)}
+    %{state | open_documents: open_documents}
   end
 
   @spec send_did_open(
@@ -1484,7 +1489,6 @@ defmodule Minga.LSP.Client do
         ) :: State.t()
   defp send_did_open(state, uri, language_id, text, buffer, snapshot) do
     doc = new_open_document(uri, buffer, snapshot)
-    state = put_open_document(state, doc)
 
     send_notification(state, "textDocument/didOpen", %{
       "textDocument" => %{
@@ -1495,6 +1499,7 @@ defmodule Minga.LSP.Client do
       }
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1505,7 +1510,9 @@ defmodule Minga.LSP.Client do
 
   @spec put_open_document(State.t(), OpenDocument.t()) :: State.t()
   defp put_open_document(state, %OpenDocument{uri: uri} = doc) do
-    %{state | open_documents: Map.put(state.open_documents, uri, doc)}
+    open_documents = Map.put(state.open_documents, uri, doc)
+    Metadata.publish_open_documents(open_documents)
+    %{state | open_documents: open_documents}
   end
 
   @spec queue_document_open(
@@ -1631,8 +1638,11 @@ defmodule Minga.LSP.Client do
   defp synchronize_document(state, uri, buffer, snapshot) do
     with {:ok, doc} <- fetch_open_document(state, uri) do
       case OpenDocument.admit(doc, buffer, snapshot) do
-        {:held, doc} ->
-          {:ok, put_open_document(state, doc), doc}
+        {:held, ^doc} ->
+          {:ok, state, doc}
+
+        {:held, updated} ->
+          {:ok, put_open_document(state, updated), updated}
 
         :behind ->
           state = maybe_send_full_change(state, uri, snapshot.content, buffer, snapshot)
@@ -1671,13 +1681,12 @@ defmodule Minga.LSP.Client do
 
   @spec send_full_change(State.t(), OpenDocument.t(), String.t()) :: State.t()
   defp send_full_change(state, %OpenDocument{} = doc, text) do
-    state = put_open_document(state, doc)
-
     send_notification(state, "textDocument/didChange", %{
       "textDocument" => %{"uri" => doc.uri, "version" => doc.version},
       "contentChanges" => [%{"text" => text}]
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1730,8 +1739,6 @@ defmodule Minga.LSP.Client do
   @spec send_incremental_change(State.t(), OpenDocument.t(), [OpenDocument.change()]) ::
           State.t()
   defp send_incremental_change(state, %OpenDocument{} = doc, changes) do
-    state = put_open_document(state, doc)
-
     content_changes =
       Enum.map(changes, fn {sl, sc, el, ec, text} ->
         %{
@@ -1748,6 +1755,7 @@ defmodule Minga.LSP.Client do
       "contentChanges" => content_changes
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -2117,6 +2125,8 @@ defmodule Minga.LSP.Client do
 
   @spec broadcast_status_changed(State.t(), Minga.Events.LspStatusEvent.status(), term()) :: :ok
   defp broadcast_status_changed(state, status, failure \\ nil) do
+    Metadata.update_status(status)
+
     Minga.Events.LspStatusEvent.publish(
       {state.server_config.name, state.root_path},
       status,

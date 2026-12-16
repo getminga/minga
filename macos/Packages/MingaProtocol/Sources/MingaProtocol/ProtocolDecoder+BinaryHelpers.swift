@@ -1,6 +1,5 @@
 import Foundation
 
-let maximumSearchStatus: UInt8 = 3
 
 struct BoundedSection {
     let id: UInt8
@@ -75,6 +74,23 @@ func readCellRect(_ data: Data, _ offset: Int, _ end: Int) throws -> GUICellRect
         width: try readU16(data, offset + 4),
         height: try readU16(data, offset + 6)
     )
+}
+
+/// The size of a command the shared Rust core owns, framed as `opcode(1) + payload_length(2) + payload`, checked against the packet without reading the payload.
+func coreOwnedLength16CommandSize(data: Data, rest: Int) throws -> Int {
+    guard data.count >= rest + 2 else { throw ProtocolDecodeError.malformed }
+    let payloadLength = Int(try readU16(data, rest))
+    guard data.count >= rest + 2 + payloadLength else { throw ProtocolDecodeError.malformed }
+    return 3 + payloadLength
+}
+
+/// The size of a command the shared Rust core owns whose framing the schema declares, from the generated `commandSize`, so its framing has one source.
+func coreOwnedSchemaCommandSize(data: Data, offset: Int) throws -> Int {
+    switch commandSize(data[offset...]) {
+    case .sized(let size): return size
+    case .incomplete: throw ProtocolDecodeError.insufficientData
+    case .custom, .unknown: throw ProtocolDecodeError.malformed
+    }
 }
 
 func readU16(_ data: Data, _ offset: Int) throws -> UInt16 {

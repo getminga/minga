@@ -657,7 +657,6 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: handle,
             handler: { _ in Issue.record("A closed descriptor delivered a frame") },
-            onDecodeFailure: { _ in Issue.record("A closed descriptor delivered a decode failure") },
             onDisconnect: { _ in disconnected.signal() }
         )
         try handle.close()
@@ -675,7 +674,6 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: pipe.fileHandleForReading,
             handler: { _ in Issue.record("An empty pipe delivered a frame") },
-            onDecodeFailure: { _ in Issue.record("An empty pipe delivered a decode failure") },
             onDisconnect: { _ in disconnected.signal() },
             acquireAdmission: {
                 admitted.signal()
@@ -701,7 +699,6 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: pipe.fileHandleForReading,
             handler: { _ in },
-            onDecodeFailure: { _ in },
             onDisconnect: { _ in }
         )
         reader.stop()
@@ -718,7 +715,6 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: pipe.fileHandleForReading,
             handler: { _ in Issue.record("Stray output delivered a frame") },
-            onDecodeFailure: { _ in Issue.record("Stray output reached the decoder") },
             onDisconnect: { reason in
                 reasons.append(reason)
                 disconnected.signal()
@@ -772,7 +768,6 @@ struct ProtocolReaderTests {
                 )
             },
             handler: { _ in },
-            onDecodeFailure: { _ in disconnected.signal() },
             onDisconnect: { _ in disconnected.signal() }
         )
 
@@ -813,11 +808,10 @@ struct ProtocolReaderTests {
                     )
                 )
             },
-            handler: { frame in
-                capture.append(Data(count: frame.metrics.packetBytes))
-            },
-            onDecodeFailure: { _ in
-                disconnected.signal()
+            handler: { packet in
+                if case .frame(let frame) = packet.decoded {
+                    capture.append(Data(count: frame.metrics.packetBytes))
+                }
             },
             onDisconnect: { _ in
                 disconnected.signal()

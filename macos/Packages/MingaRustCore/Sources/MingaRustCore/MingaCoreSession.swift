@@ -27,6 +27,11 @@ public struct MingaCoreSession: ~Copyable {
         minga_core_free(handle)
     }
 
+    /// Resets admission identity after `reset_probe`, preserving committed snapshots, chrome, and any active quit handshake until a replacement keyframe publishes.
+    public mutating func resetConnection() {
+        minga_core_reset_connection(handle)
+    }
+
     /// Monotonic revision counter incremented on each newly committed frame (0 before the first).
     public var revision: UInt64 {
         minga_core_revision(handle)
@@ -177,7 +182,34 @@ public struct MingaCoreSession: ~Copyable {
         return spans
     }
 
-    /// Feeds raw `{:packet, 4}` stream bytes from BEAM stdout into the core.
+    /// Takes one packet's deliveries from the reader thread; `settleStep(_:)` settles them in wire order.
+    public mutating func receive(_ deliveries: MingaInboundDeliveries) {
+        minga_core_receive(handle, deliveries.take())
+    }
+
+    /// Settles the next waiting delivery. The core alone decides whether a frame commits; `input` is Swift's content verdict for it. The frame's status lands in the outbound queue (`takeOutbound()`) and a committed frame's effects in the effect queue (`takeEffect()`).
+    public mutating func settleStep(_ input: MingaSwiftFrameInput) -> MingaSettleStep {
+        let (mode, generation, frameSeq, verdict): (UInt8, UInt32, UInt32, UInt8)
+        switch input {
+        case .staged(let gen, let seq, let refusal): (mode, generation, frameSeq, verdict) = (0, gen, seq, refusal ?? 0)
+        case .unstaged(let reason): (mode, generation, frameSeq, verdict) = (1, 0, 0, reason)
+        case .coreOnly: (mode, generation, frameSeq, verdict) = (2, 0, 0, 0)
+        }
+        var raw = CMingaMacosCore.MingaSettlement()
+        switch minga_core_settle_step(handle, mode, generation, frameSeq, verdict, &raw) {
+        case 1: return .outOfBand
+        case 2: return .settled(MingaFrameSettlement(raw))
+        case 3: return .unmatched
+        default: return .exhausted
+        }
+    }
+
+    /// A new connection replaced the old one: forgets its frames, chrome, waiting deliveries, statuses and effects, and keeps the quit handshake.
+    public mutating func replaceConnection() {
+        minga_core_replace_connection(handle)
+    }
+
+    /// Test seam: feeds raw `{:packet, 4}` stream bytes and settles every frame with no Swift check. The app frames on its reader thread with `MingaInboundFramer`.
     @discardableResult
     public mutating func feedBytes(_ bytes: UnsafeRawBufferPointer) -> MingaFeedStatus {
         var status = CMingaMacosCore.MingaFeedStatus()
@@ -230,19 +262,12 @@ public struct MingaCoreSession: ~Copyable {
         return MingaWindowChrome(raw)
     }
 
-    /// Resolves the authorship strand on `line` for `windowID`.
-    public borrowing func authorshipStrand(
-        windowID: UInt16,
-        line: UInt32,
-        pin: Bool = false,
-        continuation: Bool = false
-    ) -> MingaAuthorshipStrand? {
-        var raw = CMingaMacosCore.MingaAuthorshipStrand()
-        guard minga_core_window_authorship_strand(handle, windowID, line, pin, continuation, &raw)
-        else {
-            return nil
+    /// The chrome the last published frame left, as an immutable snapshot that later frames never change. Take it at the settlement that publishes the frame, so chrome and windows come from the same frame.
+    public borrowing func chromeSnapshot() -> MingaChromeSnapshot {
+        guard let snapshot = MingaChromeSnapshot(minga_core_chrome_snapshot(handle)) else {
+            preconditionFailure("minga_core_chrome_snapshot returned NULL")
         }
-        return MingaAuthorshipStrand(raw)
+        return snapshot
     }
 
     /// Pops the next queued post-frame or out-of-band effect.
@@ -293,6 +318,8 @@ public struct MingaCoreSession: ~Copyable {
             return .shutdown
         case 9:
             return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
+        case 10:
+            return .resetProbe(epoch: raw.u32_arg)
         default:
             return nil
         }
@@ -307,23 +334,91 @@ public struct MingaCoreSession: ~Copyable {
         return effects
     }
 
-    /// Starts a quit request and returns its correlation ID, or `nil` if one is already active.
-    public mutating func beginQuit() -> UInt32? {
-        var requestID: UInt32 = 0
-        guard minga_core_quit_begin(handle, &requestID) else {
-            return nil
+    // MARK: - Application quit handshake
+
+    /// Quit was chosen. `pending` says whether the host waits (`terminateLater`) or cancels.
+    public mutating func quitBegin(waitingForFirstFrame: Bool) -> MingaQuitDirectives {
+        quitEvent(0, flag: waitingForFirstFrame)
+    }
+
+    /// The first frame arrived; a Quit deferred during startup now asks the core.
+    public mutating func quitStartupDidFinish() -> MingaQuitDirectives { quitEvent(1) }
+
+    /// Reports whether the request named by `requestToSend` was written.
+    public mutating func quitRequestSent(delivered: Bool) -> MingaQuitDirectives { quitEvent(2, flag: delivered) }
+
+    /// The core process ended.
+    public mutating func quitCoreDidExit() -> MingaQuitDirectives { quitEvent(3) }
+
+    /// A new core connection replaced the old one.
+    public mutating func quitReplaceConnection() -> MingaQuitDirectives { quitEvent(4) }
+
+    /// The reader saw the transport close.
+    public mutating func quitTransportDidDisconnect() -> MingaQuitDirectives { quitEvent(5) }
+
+    /// A broken transport did not confirm the quit within its recovery window.
+    public mutating func quitTransportRecoveryDidExpire() -> MingaQuitDirectives { quitEvent(6) }
+
+    /// Startup failed before the first frame.
+    public mutating func quitStartupDidFail() -> MingaQuitDirectives { quitEvent(7) }
+
+    /// Applies one `application_quit_response`, or returns `nil` when it does not match the active request.
+    public mutating func quitReceive(
+        requestID: UInt32,
+        outcome: UInt8,
+        dirtyCount: UInt16,
+        bufferName: String,
+        detail: String
+    ) -> MingaQuitDirectives? {
+        var raw = CMingaMacosCore.MingaQuitDirectives()
+        let name = Array(bufferName.utf8)
+        let detailBytes = Array(detail.utf8)
+        let matched = name.withUnsafeBufferPointer { namePtr in
+            detailBytes.withUnsafeBufferPointer { detailPtr in
+                minga_core_quit_receive(
+                    handle, requestID, outcome, dirtyCount,
+                    namePtr.baseAddress, namePtr.count,
+                    detailPtr.baseAddress, detailPtr.count,
+                    &raw
+                )
+            }
         }
-        return requestID
+        guard matched else { return nil }
+        return Self.directives(raw)
     }
 
-    /// Marks the active quit request as failed to send so the next close attempt can retry.
-    public mutating func markQuitRequestFailed() {
-        minga_core_quit_failed(handle)
+    /// Where the active quit attempt stands.
+    public mutating func quitPhase() -> MingaQuitPhase {
+        var requestID: UInt32 = 0
+        switch minga_core_quit_phase(handle, &requestID) {
+        case 1: return .awaitingStartup
+        case 2: return .awaitingResponse(requestID: requestID)
+        case 3: return .awaitingDecision(requestID: requestID)
+        case 4: return .proceeding(requestID: requestID)
+        default: return .idle
+        }
     }
 
-    /// Whether the BEAM has confirmed that quitting is proceeding.
-    public var isQuitProceeding: Bool {
-        minga_core_quit_proceeding(handle)
+    private mutating func quitEvent(_ event: UInt8, flag: Bool = false) -> MingaQuitDirectives {
+        var raw = CMingaMacosCore.MingaQuitDirectives()
+        guard minga_core_quit_event(handle, event, flag, &raw) else {
+            preconditionFailure("minga_core_quit_event rejected event \(event)")
+        }
+        return Self.directives(raw)
+    }
+
+    private static func directives(_ raw: CMingaMacosCore.MingaQuitDirectives) -> MingaQuitDirectives {
+        defer { minga_core_free_quit_directives(raw) }
+        let failure = raw.failure.len > 0 ? String(decoding: copyBuffer(raw.failure), as: UTF8.self) : nil
+        return MingaQuitDirectives(
+            requestToSend: raw.has_request ? raw.request_id : nil,
+            replyToHost: raw.reply_to_host == 0 ? nil : raw.reply_to_host == 1,
+            quitApplication: raw.quit_application,
+            failure: failure,
+            restoreFocus: raw.restore_focus,
+            pending: raw.pending,
+            disposition: raw.disposition == 0 ? nil : MingaCoreExitDisposition(rawValue: raw.disposition - 1)
+        )
     }
 
     private static func copyBuffer(_ buf: CMingaMacosCore.MingaByteBuffer) -> Data {

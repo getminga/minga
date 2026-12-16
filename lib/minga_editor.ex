@@ -1070,6 +1070,8 @@ defmodule MingaEditor do
     if is_integer(tab_id) do
       case fetch_pane_for_buffer(state, buffer_pid) do
         {:ok, pane_id, window} ->
+          {buffer_revision, buffer_sequence} = Buffer.sync_revision(buffer_pid)
+
           {:ok,
            %ControlCommand{
              kind: :goto_location,
@@ -1077,7 +1079,8 @@ defmodule MingaEditor do
              tab_id: tab_id,
              pane_id: pane_id,
              buffer_id: Control.buffer_id(scope_id, buffer_pid),
-             buffer_revision: Buffer.version(buffer_pid),
+             buffer_revision: buffer_revision,
+             buffer_sequence: buffer_sequence,
              line: line,
              column: column
            }}
@@ -1117,7 +1120,7 @@ defmodule MingaEditor do
         ) :: {:reply, term(), state()}
   defp finish_mcp_open_location(state, caller_pid, canonical_path, buffer_pid, column, wait_for) do
     {new_line, byte_col} = Buffer.cursor(buffer_pid)
-    version = Buffer.version(buffer_pid)
+    {version, _sequence} = Buffer.sync_revision(buffer_pid)
 
     base_result = %{
       "path" => canonical_path,
@@ -1625,6 +1628,41 @@ defmodule MingaEditor do
     {:noreply, state}
   end
 
+  def handle_info(
+        {:minga_input, {:frame_port_admitted, generation, seq}},
+        %{render: %{renderer: renderer}} = state
+      )
+      when is_pid(renderer) do
+    MingaEditor.Renderer.Server.frame_port_admitted(renderer, generation, seq)
+    {:noreply, state}
+  end
+
+  def handle_info({:minga_input, {:frame_port_admitted, _generation, _seq}}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info(
+        {:minga_input, {:frame_write_expired, failed_generation, failed_seq}},
+        %{render: %{renderer: renderer}, frontend: %{backend: backend}} = state
+      )
+      when is_pid(renderer) and backend != :headless do
+    MingaEditor.Renderer.Server.expire_unwritten_frame(renderer, failed_generation, failed_seq)
+    {:noreply, state}
+  end
+
+  def handle_info({:minga_input, {:frame_write_expired, _generation, _seq}}, state) do
+    new_state = %{
+      state
+      | render:
+          MingaEditor.State.Render.accept_correlation(
+            state.render,
+            MingaEditor.State.RenderCorrelation.request_keyframe(state.render.render_correlation)
+          )
+    }
+
+    {:noreply, Renderer.render_or_async(new_state)}
+  end
+
   # ── GUI action events (semantic commands from SwiftUI chrome) ────────────
 
   def handle_info({:minga_input, {:application_quit_request, request_id}}, state) do
@@ -1818,12 +1856,14 @@ defmodule MingaEditor do
   end
 
   def handle_info({:lsp_response, ref, result} = msg, state) do
-    case Input.Ordered.complete(state, {:navigation, ref}, fn state ->
-           LspEventHandler.complete_navigation(state, ref, result)
-         end) do
+    case ordered_lsp_response(state, ref, result) do
       {:handled, state} -> {:noreply, drain_input(state)}
       :unrelated -> {:noreply, state |> LspEventHandler.dispatch(msg) |> observe_input_focus()}
     end
+  end
+
+  def handle_info({:lsp_document_admitted, _ref, _context} = msg, state) do
+    {:noreply, LspEventHandler.dispatch(state, msg)}
   end
 
   # A buffer's process converted a semantic token answer (`MingaEditor.SemanticTokenSync`).
@@ -1840,6 +1880,10 @@ defmodule MingaEditor do
   @lsp_debounce_atoms [:inlay_hint_scroll_debounce, :document_highlight_debounce]
 
   def handle_info(msg, state) when msg in @lsp_debounce_atoms do
+    {:noreply, LspEventHandler.dispatch(state, msg)}
+  end
+
+  def handle_info({:completion_resolve, _session_id, _gen, _provider_id, _item_id} = msg, state) do
     {:noreply, LspEventHandler.dispatch(state, msg)}
   end
 
@@ -2129,16 +2173,15 @@ defmodule MingaEditor do
 
   @toast_duration_ms 3_000
 
-  def handle_info({:timeout, timer, {:mouse_hover_timeout, view}}, state) do
+  def handle_info({:timeout, timer, {:mouse_hover_timeout, observation}}, state) do
     case MouseState.dwell_elapsed(state.workspace.mouse, timer) do
       {:ready, mouse} ->
         workspace = MingaEditor.Session.State.set_mouse(state.workspace, mouse)
         state = %{state | workspace: workspace}
 
-        if CodeHoverWorkflow.dwell_current?(state, view) do
-          {:noreply, state |> CodeHoverWorkflow.open_pointer() |> Renderer.render_or_async()}
-        else
-          {:noreply, state}
+        case CodeHoverWorkflow.open_pointer(state, observation) do
+          ^state -> {:noreply, state}
+          next -> {:noreply, Renderer.render_or_async(next)}
         end
 
       :stale ->
@@ -2184,11 +2227,11 @@ defmodule MingaEditor do
   end
 
   def handle_info(
-        {:completion_processed, gen, mode, payload, trigger_pos, buffer, version},
+        {:completion_processed, gen, mode, payload, trigger_pos, buffer, snapshot},
         state
       ) do
     new_state =
-      CompletionHandling.apply_processed(state, gen, mode, payload, trigger_pos, buffer, version)
+      CompletionHandling.apply_processed(state, gen, mode, payload, trigger_pos, buffer, snapshot)
 
     {:noreply, Renderer.render_or_async(new_state)}
   end
@@ -2252,6 +2295,18 @@ defmodule MingaEditor do
     end
   end
 
+  @spec ordered_lsp_response(state(), reference(), term()) :: {:handled, state()} | :unrelated
+  defp ordered_lsp_response(state, ref, result) do
+    with :unrelated <-
+           Input.Ordered.complete(state, {:navigation, ref}, fn state ->
+             LspEventHandler.complete_navigation(state, ref, result)
+           end) do
+      Input.Ordered.complete(state, {:selection, ref}, fn state ->
+        LspEventHandler.complete_selection(state, ref, result)
+      end)
+    end
+  end
+
   @spec render_handled({:handled, state()} | :unrelated) :: {:handled, state()} | :unrelated
   defp render_handled({:handled, state}), do: {:handled, schedule_render(state, 16)}
   defp render_handled(:unrelated), do: :unrelated
@@ -2301,7 +2356,12 @@ defmodule MingaEditor do
   end
 
   @spec observe_input_focus(state()) :: state()
-  defp observe_input_focus(state), do: state |> Input.Ordered.observe_focus() |> drain_input()
+  defp observe_input_focus(state) do
+    state
+    |> MingaEditor.Shell.Traditional.ModalWorkflow.reconcile_completion_buffer()
+    |> Input.Ordered.observe_focus()
+    |> drain_input()
+  end
 
   @spec drain_input(state()) :: state()
   defp drain_input(%{workspace: %{buffers: %{active: buffer}}} = state) do

@@ -337,6 +337,8 @@ defmodule MingaEditor.LspActions.RenameTest do
       state = submit_command(state, "rename new_name")
 
       refute_received {:workspace_lsp_request, "textDocument/rename", _, _}
+      assert_receive {:lsp_response, _, {:error, :stale_document}} = rejection
+      {state, _effects} = LspEventHandler.handle(state, rejection)
 
       assert %{
                status: :error,
@@ -396,6 +398,7 @@ defmodule MingaEditor.LspActions.RenameTest do
                         "newName" => "new_name"
                       }, ref}
 
+      state = flush_lsp(state)
       assert Buffer.cursor(ctx.buffer) == {0, 0}
 
       {state, _effects} =
@@ -436,6 +439,8 @@ defmodule MingaEditor.LspActions.RenameTest do
       :ok = WorkspaceLsp.restore_after_capture(ctx.buffer, {0, 6})
 
       state = LspActions.rename(ctx.state, "new_name")
+      assert_receive {:lsp_response, _, {:error, :stale_document}} = rejection
+      {state, _effects} = LspEventHandler.handle(state, rejection)
 
       assert {^path, ^version, restored_sequence} = Buffer.file_sync_revision(ctx.buffer)
       assert restored_sequence > sequence
@@ -453,6 +458,7 @@ defmodule MingaEditor.LspActions.RenameTest do
     test "ignores a held rename reply after the admitted version is reused", ctx do
       state = LspActions.rename(ctx.state, "new_name")
       assert_receive {:workspace_lsp_request, "textDocument/rename", _params, ref}
+      state = flush_lsp(state)
       {path, version, sequence} = Buffer.file_sync_revision(ctx.buffer)
 
       :ok = Buffer.insert_text(ctx.buffer, "x")
@@ -512,6 +518,17 @@ defmodule MingaEditor.LspActions.RenameTest do
     state
     |> Editing.update_mode_state(&CommandState.replace_input(&1, input))
     |> KeyDispatch.handle_key(13, 0)
+  end
+
+  @spec flush_lsp(EditorState.t()) :: EditorState.t()
+  defp flush_lsp(state) do
+    receive do
+      {:lsp_document_admitted, _ref, _context} = msg ->
+        {state, _effects} = LspEventHandler.handle(state, msg)
+        flush_lsp(state)
+    after
+      200 -> state
+    end
   end
 
   @spec request_rename_edit(String.t()) :: map()

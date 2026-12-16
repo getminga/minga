@@ -2,23 +2,29 @@
 
 use minga_model::{FrameEnd, Model, Status};
 use minga_reference::bugs::text_window;
-use minga_reference::build::theme;
+use minga_reference::build::{Entry, overlay_delta, theme, viewport_delta};
 use minga_reference::frame::Frame as ReferenceFrame;
-use minga_reference::generate::full_window;
-use minga_reference::state::StoreMode;
+use minga_reference::generate::{full_window, sections_of, viewport_delta_header};
+use minga_reference::state::{InlineObject, StoreMode};
 use minga_wire::generated::encode::{
     encode_gui_gutter_diagnostic_overview_marks, encode_gui_gutter_review_marks,
 };
-use minga_wire::generated::enums::{FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind};
+use minga_wire::generated::enums::{
+    FrameRejectionDisposition, FrameRejectionReason, TaskReviewFieldRole, TaskReviewNodeKind,
+};
 use minga_wire::generated::messages::{
     ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
-    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSubagentPeek, GuiSurfaceLayout,
-    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
-    GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
-    GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon,
-    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
-    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
+    GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
+    GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
+    GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon, PaneFileIdentity,
+    PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField,
+    TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+};
+use minga_wire::hand::agent_conversation::{
+    MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
 };
 use minga_wire::hand::agent_desktop_notification::{AgentDesktopNotification, NotificationKind};
 use minga_wire::hand::gui_agent_chat::{AgentChatSection, GuiAgentChat};
@@ -31,7 +37,7 @@ use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
 };
 use minga_wire::hand::gui_status_bar::{
-    GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou,
+    GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou, ReviewConflict,
 };
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
@@ -803,6 +809,78 @@ fn needs_you_count_tracks_status_bar_section_and_segment_fallback() {
     let staged4 = stage(&mut model, &chrome, &keyframe(4, vec![resident_window(1)])).unwrap();
     assert_eq!(staged4.chrome.needs_you_count(), 0);
     assert_eq!(staged4.effects, vec![Effect::NeedsYouCount(0)]);
+}
+
+#[test]
+fn a_status_bar_is_one_command_until_the_next_one_and_refused_where_the_protocol_does_not_name_it()
+{
+    let mut model = Model::new();
+    let review = |freshness: u8, generation: u32, item_id: &[u8]| GuiStatusBarReview {
+        path: b"lib/a.ex".to_vec(),
+        freshness,
+        generation,
+        item_id: item_id.to_vec(),
+    };
+    let bar = |review: Option<GuiStatusBarReview>, conflict: Option<u32>| {
+        Command::GuiStatusBar(GuiStatusBar {
+            review,
+            review_conflict: conflict.map(|conflict_index| ReviewConflict { conflict_index }),
+            ..GuiStatusBar::default()
+        })
+    };
+
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                bar(Some(review(1, 4, b"hunk")), Some(2)),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!first.same_status_bar_command(&Chrome::default()));
+
+    // A frame that does not send it keeps the very command; one that sends it again, unchanged, holds a new one.
+    let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(kept.same_status_bar_command(&first));
+    let resent = stage(
+        &mut model,
+        &kept,
+        &delta(3, vec![bar(Some(review(1, 4, b"hunk")), Some(2))]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!resent.same_status_bar_command(&kept));
+    assert_eq!(resent.status_bar(), kept.status_bar());
+
+    for (label, refused) in [
+        ("freshness 2", bar(Some(review(2, 4, b"hunk")), None)),
+        ("conflict 0", bar(Some(review(0, 4, b"hunk")), Some(0))),
+        ("conflict without a review", bar(None, Some(1))),
+        (
+            "conflict on generation 0",
+            bar(Some(review(0, 0, b"hunk")), Some(1)),
+        ),
+        ("conflict on no item", bar(Some(review(0, 4, b"")), Some(1))),
+    ] {
+        assert_eq!(
+            stage(&mut model, &resent, &delta(4, vec![refused])).err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "{label}"
+        );
+    }
+
+    // A keyframe that does not send one leaves none.
+    let cleared = stage(&mut model, &resent, &keyframe(4, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(cleared.status_bar().is_none());
+    assert!(!cleared.same_status_bar_command(&resent));
+    assert!(cleared.same_status_bar_command(&Chrome::default()));
 }
 
 #[test]
@@ -1749,5 +1827,780 @@ fn extension_overlay_and_panel_visibility_track_independently() {
     assert_eq!(
         chrome.open_surfaces_mask() & SurfaceKind::Extension.bit(),
         0
+    );
+}
+
+#[test]
+fn gui_task_review_delta_miss_records_window_ref_while_keyframe_does_not() {
+    let mut model = Model::new();
+    let chrome = Chrome::default();
+    let missing_review = GuiTaskReview {
+        window_id: 7,
+        generation: 1,
+        offer: 50,
+        selected_line: 0,
+        closed_groups: Vec::new(),
+        replace_nodes: 0,
+        nodes: Vec::new(),
+    };
+
+    // Base-0 keyframe miss must not record a delta window_ref_miss.
+    let kf = keyframe(
+        1,
+        vec![
+            resident_window(1),
+            Command::GuiTaskReview(missing_review.clone()),
+        ],
+    );
+    let mut kf_miss = None;
+    let kf_end = match kf.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        _ => unreachable!(),
+    };
+    let (kf_status, _) = model.apply_checked(
+        &minga_model::Frame {
+            begin: kf.begin(),
+            commands: kf.commands(),
+            end: kf_end,
+        },
+        |next, frame| chrome.stage_recording_miss(next, frame, &mut kf_miss),
+    );
+    assert_eq!(kf_miss, None);
+    assert!(matches!(kf_status, Some(Status::Rejected(_))));
+
+    // Establish baseline window 1 on frame 1 so frame 2 can run as a delta.
+    let mut active_chrome = Chrome::default();
+    let staged = stage(
+        &mut model,
+        &active_chrome,
+        &keyframe(1, vec![resident_window(1)]),
+    )
+    .unwrap();
+    active_chrome = staged.chrome;
+
+    // Delta miss records the targeted window_id so app.rs emits window_ref_miss.
+    let d = delta(2, vec![Command::GuiTaskReview(missing_review)]);
+    let mut delta_miss = None;
+    let d_end = match d.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        _ => unreachable!(),
+    };
+    let (d_status, _) = model.apply_checked(
+        &minga_model::Frame {
+            begin: d.begin(),
+            commands: d.commands(),
+            end: d_end,
+        },
+        |next, frame| active_chrome.stage_recording_miss(next, frame, &mut delta_miss),
+    );
+    assert_eq!(delta_miss, Some(7));
+    assert!(matches!(d_status, Some(Status::Rejected(_))));
+}
+
+fn stage_with_limits(
+    model: &mut Model,
+    chrome: &Chrome,
+    frame: &ReferenceFrame,
+    limits: super::FrameLimits,
+) -> Result<Staged, (u8, u8)> {
+    let end = match frame.end() {
+        minga_reference::FrameEnd::Commit(commit) => FrameEnd::Commit(commit),
+        other => panic!("tests stage only committed frames, got {other:?}"),
+    };
+    let mut missed = None;
+    let (status, staged) = model.apply_checked(
+        &minga_model::Frame {
+            begin: frame.begin(),
+            commands: frame.commands(),
+            end,
+        },
+        |next, frame| chrome.stage_with_limits(next, frame, limits, &mut missed),
+    );
+    match (status, staged) {
+        (Some(Status::Applied(_)), Some(staged)) => Ok(staged),
+        (Some(Status::Rejected(rejected)), None) => Err((rejected.reason, rejected.disposition)),
+        other => panic!("unexpected outcome {other:?}"),
+    }
+}
+
+#[test]
+fn chrome_resource_budget_rejects_excess_with_resource_policy() {
+    let mut model = Model::new();
+    let chrome = Chrome::default();
+    let frame_ref = keyframe(1, vec![resident_window(1)]);
+    let tight = super::FrameLimits {
+        commands: 1,
+        window_rows: 10,
+        staging_bytes: 1024,
+    };
+    assert_eq!(
+        stage_with_limits(&mut model, &chrome, &frame_ref, tight).err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+}
+
+#[test]
+fn chrome_resource_budget_enforces_window_row_limit() {
+    let mut model = Model::new();
+    let chrome = Chrome::default();
+    let frame_ref = keyframe(1, vec![resident_window(1)]);
+    let tight = super::FrameLimits {
+        commands: 16,
+        window_rows: 2,
+        staging_bytes: 4096,
+    };
+    assert_eq!(
+        stage_with_limits(&mut model, &chrome, &frame_ref, tight).err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+}
+
+#[test]
+fn chrome_resource_budget_counts_inline_labels_and_skips_retained_rows_on_cursor_delta() {
+    let mut win = text_window(1, 4, StoreMode::Resident, &["alpha", "beta", "gamma"]);
+    win.rows[0].inline_objects.push(InlineObject {
+        start_col: 0,
+        end_col: 1,
+        kind: 1,
+        object_id: 9,
+        label: vec![b'L'; 40],
+        accessibility_label: vec![b'A'; 40],
+    });
+    let content_cmd = full_window(&win);
+
+    // Inline labels + row text (14 + 80 = 94 bytes) exceed a 64-byte staging budget.
+    let mut rejected_model = Model::new();
+    let rejected = stage_with_limits(
+        &mut rejected_model,
+        &Chrome::default(),
+        &keyframe(1, vec![content_cmd.clone()]),
+        super::FrameLimits {
+            commands: 16,
+            window_rows: 64,
+            staging_bytes: 64,
+        },
+    );
+    assert_eq!(
+        rejected.err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+
+    // Stage cleanly under a generous initial limit, then issue both a cursor-only overlay delta
+    // and a ref-only viewport delta with a 16-byte limit smaller than the retained 94-byte window.
+    let mut model = Model::new();
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![content_cmd]),
+    )
+    .unwrap();
+    win.cursor.row = 2;
+    let overlay_cmd = overlay_delta(win.window_id, win.content_epoch, win.cursor, None, None);
+    let overlay_result = stage_with_limits(
+        &mut model,
+        &staged.chrome,
+        &delta(2, vec![overlay_cmd]),
+        super::FrameLimits {
+            commands: 16,
+            window_rows: 64,
+            staging_bytes: 16,
+        },
+    );
+    assert!(
+        overlay_result.is_ok(),
+        "cursor-only overlay delta must not re-bill retained rows: {}",
+        overlay_result
+            .err()
+            .map_or_else(String::new, |e| format!("{e:?}"))
+    );
+    let chrome_after_overlay = overlay_result.unwrap().chrome;
+
+    win.cursor.col = 3;
+    let delta_header = viewport_delta_header(&win);
+    let refs: Vec<Entry> = win.rows.iter().map(Entry::to).collect();
+    let ref_only_cmd = viewport_delta(Some(&delta_header), Some(&refs), &sections_of(&win));
+    let delta_result = stage_with_limits(
+        &mut model,
+        &chrome_after_overlay,
+        &delta(3, vec![ref_only_cmd]),
+        super::FrameLimits {
+            commands: 16,
+            window_rows: 64,
+            staging_bytes: 16,
+        },
+    );
+    assert!(
+        delta_result.is_ok(),
+        "ref-only viewport delta must not re-bill retained rows: {}",
+        delta_result
+            .err()
+            .map_or_else(String::new, |e| format!("{e:?}"))
+    );
+}
+
+#[test]
+fn chrome_resource_budget_counts_agent_and_peek_transcripts() {
+    let big_transcript = |epoch: u32| Transcript {
+        epoch,
+        truncated: false,
+        update: TranscriptUpdate::FullReplace,
+        messages: vec![TranscriptMessage {
+            id: 1,
+            body: MessageBody::User {
+                text: vec![b'x'; 200],
+            },
+        }],
+    };
+    let tight = super::FrameLimits {
+        commands: 16,
+        window_rows: 64,
+        staging_bytes: 100,
+    };
+
+    let mut agent_model = Model::new();
+    assert_eq!(
+        stage_with_limits(
+            &mut agent_model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiAgentTranscript(big_transcript(1)),
+                ],
+            ),
+            tight,
+        )
+        .err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+
+    let mut peek_model = Model::new();
+    let peek = GuiSubagentPeek {
+        parent_window_id: 1,
+        steps: Vec::new(),
+        panes: vec![SubagentPeekPane {
+            window_id: 2,
+            token: b"sub-1".to_vec(),
+            title: b"Auditor".to_vec(),
+            ..SubagentPeekPane::default()
+        }],
+    };
+    assert_eq!(
+        stage_with_limits(
+            &mut peek_model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiSubagentPeek(peek),
+                    Command::GuiSubagentPeekTranscript(big_transcript(1)),
+                ],
+            ),
+            tight,
+        )
+        .err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+}
+
+#[test]
+fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
+    let review_node = |id: &[u8], body: &[u8]| TaskReviewNode {
+        id: id.to_vec(),
+        parent_id: Vec::new(),
+        kind: TaskReviewNodeKind::Change,
+        line: 1,
+        flags: 0,
+        fields: vec![TaskReviewField {
+            role: TaskReviewFieldRole::Current,
+            state: 0,
+            action: 1,
+            first_byte: 0,
+            last_byte: body.len() as u32,
+            text: body.to_vec(),
+        }],
+    };
+    let nodes_cmd = Command::GuiTaskReview(GuiTaskReview {
+        window_id: 1,
+        generation: 7,
+        offer: 11,
+        selected_line: 0,
+        closed_groups: Vec::new(),
+        replace_nodes: 1,
+        nodes: vec![
+            review_node(b"n-1", &[b'R'; 60]),
+            review_node(b"n-2", &[b'S'; 60]),
+        ],
+    });
+
+    // Exceeding node count fails before staging.
+    let mut over_count_model = Model::new();
+    assert_eq!(
+        stage_with_limits(
+            &mut over_count_model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), nodes_cmd.clone()]),
+            super::FrameLimits {
+                commands: 16,
+                window_rows: 1,
+                staging_bytes: 4096,
+            },
+        )
+        .err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+
+    // Commit initial review under generous limits, then verify replace_nodes == 0 accounts for cloning prev.nodes.
+    let mut model = Model::new();
+    let seeded = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), nodes_cmd]),
+    )
+    .unwrap();
+    let retain_cmd = Command::GuiTaskReview(GuiTaskReview {
+        window_id: 1,
+        generation: 7,
+        offer: 12,
+        selected_line: 1,
+        closed_groups: Vec::new(),
+        replace_nodes: 0,
+        nodes: Vec::new(),
+    });
+    assert_eq!(
+        stage_with_limits(
+            &mut model,
+            &seeded.chrome,
+            &delta(2, vec![retain_cmd.clone()]),
+            super::FrameLimits {
+                commands: 16,
+                window_rows: 64,
+                staging_bytes: 80,
+            },
+        )
+        .err(),
+        Some((
+            FrameRejectionReason::ResourcePolicy.to_wire(),
+            FrameRejectionDisposition::TerminalFrontendFailure.to_wire(),
+        ))
+    );
+    assert!(
+        stage_with_limits(
+            &mut model,
+            &seeded.chrome,
+            &delta(2, vec![retain_cmd]),
+            super::FrameLimits {
+                commands: 16,
+                window_rows: 64,
+                staging_bytes: 256,
+            },
+        )
+        .is_ok()
+    );
+}
+
+fn focus(responder: u8, surface: u8) -> Command {
+    Command::GuiFocusOwner(GuiFocusOwner {
+        responder,
+        surface,
+        window_id: 1,
+        generation: 0,
+    })
+}
+
+fn search(status: u8) -> Command {
+    Command::GuiSearchState(GuiSearchState {
+        active: 1,
+        match_count: 3,
+        current_index: 1,
+        query: "needle".into(),
+        session_id: 2,
+        status,
+        ..GuiSearchState::default()
+    })
+}
+
+#[test]
+fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
+    for (responder, surface) in [(4, 0), (0, 20), (1, 16), (2, 19)] {
+        let mut model = Model::new();
+        let refused = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), focus(responder, surface)]),
+        );
+        assert_eq!(
+            refused.err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "responder {responder} surface {surface}"
+        );
+    }
+    for (responder, surface) in [(3, 15), (0, 16), (0, 19)] {
+        let mut model = Model::new();
+        let staged = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), focus(responder, surface)]),
+        )
+        .expect("a named owner commits");
+        assert_eq!(staged.chrome.focus().map(|f| f.surface), Some(surface));
+    }
+}
+
+#[test]
+fn a_search_status_the_protocol_does_not_name_refuses_the_frame() {
+    let mut model = Model::new();
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), search(4)]),
+    );
+    assert_eq!(refused.err(), Some(FrameRejectionReason::DecodeFailure));
+
+    // The query is UTF-8 text, as `docs/GUI_PROTOCOL.md` names it.
+    let invalid_query = Command::GuiSearchState(GuiSearchState {
+        query: vec![b'a', 0xFF],
+        ..GuiSearchState::default()
+    });
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), invalid_query]),
+    );
+    assert_eq!(refused.err(), Some(FrameRejectionReason::DecodeFailure));
+}
+
+#[test]
+fn a_retained_focus_or_search_state_is_the_same_command_until_a_frame_sends_it_again() {
+    let mut model = Model::new();
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), focus(0, 0), search(0)]),
+    )
+    .unwrap();
+    assert!(!first.chrome.same_focus_command(&Chrome::default()));
+    assert!(!first.chrome.same_search_state_command(&Chrome::default()));
+
+    let retained = stage(&mut model, &first.chrome, &delta(2, vec![])).unwrap();
+    assert!(retained.chrome.same_focus_command(&first.chrome));
+    assert!(retained.chrome.same_search_state_command(&first.chrome));
+
+    // The same values sent again are a new command, which a shell applies again.
+    let resent = stage(
+        &mut model,
+        &retained.chrome,
+        &delta(3, vec![focus(0, 0), search(0)]),
+    )
+    .unwrap();
+    assert_eq!(resent.chrome.focus(), retained.chrome.focus());
+    assert!(!resent.chrome.same_focus_command(&retained.chrome));
+    assert!(!resent.chrome.same_search_state_command(&retained.chrome));
+}
+
+#[test]
+fn a_malformed_unit_label_refuses_the_frame_as_a_decode_failure_and_keeps_the_committed_authorship()
+{
+    use minga_wire::generated::messages::GutterAuthoredLabel;
+    let labelled = |kind: u8, revision: u64, labels: Vec<(u64, &[u8])>| {
+        let Command::GuiGutter(mut gutter) = authored_gutter(kind, revision) else {
+            unreachable!()
+        };
+        if kind == 2
+            && let Some(header) = gutter.authorship.as_mut()
+        {
+            header.base_revision = 1;
+        }
+        gutter.authorship_labels = Some(
+            labels
+                .into_iter()
+                .map(|(unit, label)| GutterAuthoredLabel {
+                    unit,
+                    label: label.to_vec(),
+                })
+                .collect(),
+        );
+        Command::GuiGutter(gutter)
+    };
+    let committed_label = |chrome: &Chrome| {
+        chrome
+            .window(1)
+            .and_then(|w| w.gutter.as_ref())
+            .and_then(|g| g.authorship.as_ref())
+            .and_then(|a| a.unit_labels.get(&7).cloned())
+    };
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), labelled(0, 1, vec![(7, b"agent")])],
+        ),
+    )
+    .unwrap();
+    assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
+
+    for labels in [
+        vec![(0, b"none" as &[u8])],
+        vec![(7, b"")],
+        vec![(7, b"\xFF\xFE")],
+        vec![(7, b"a"), (7, b"b")],
+    ] {
+        let refused = publish(
+            &mut model,
+            &mut chrome,
+            &delta(2, vec![labelled(2, 2, labels)]),
+        );
+        assert_eq!(refused, Err(FrameRejectionReason::DecodeFailure));
+        assert_eq!(model.committed().last_applied_frame_seq(), 1);
+        assert_eq!(authorship_revision(&chrome), Some(1));
+        assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
+    }
+}
+
+fn shown_act_menu() -> GuiActMenu {
+    GuiActMenu {
+        visible: 1,
+        offer_id: 9,
+        role: 2,
+        bound_keys: 0,
+        anchor_row: 0xFFFE,
+        anchor_column: 0xFFFE,
+        lead: vec![ActMenuRow::default(), ActMenuRow::default()],
+        ..GuiActMenu::default()
+    }
+}
+
+#[test]
+fn an_act_menu_the_protocol_does_not_name_refuses_the_frame() {
+    let refused = [
+        GuiActMenu {
+            visible: 2,
+            ..GuiActMenu::default()
+        },
+        GuiActMenu {
+            role: 3,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            offer_id: 0,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            lead: vec![ActMenuRow::default(); 3],
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            bound_keys: 2,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            anchor_row: 0xFFFE,
+            anchor_column: 4,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            anchor_row: 4,
+            anchor_column: 0xFFFF,
+            ..shown_act_menu()
+        },
+    ];
+    for menu in refused {
+        let mut model = Model::new();
+        let staged = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), Command::GuiActMenu(menu.clone())],
+            ),
+        );
+        assert_eq!(
+            staged.err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "{menu:?}"
+        );
+    }
+    let accepted = [
+        shown_act_menu(),
+        GuiActMenu {
+            anchor_row: 0xFFFF,
+            anchor_column: 0xFFFF,
+            bound_keys: 1,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            anchor_row: 12,
+            anchor_column: 40,
+            ..shown_act_menu()
+        },
+        // A hidden menu carries nothing else to check.
+        GuiActMenu::default(),
+    ];
+    for menu in accepted {
+        let mut model = Model::new();
+        let staged = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), Command::GuiActMenu(menu.clone())],
+            ),
+        );
+        assert!(staged.is_ok(), "{menu:?}");
+    }
+}
+
+#[test]
+fn a_which_key_panel_visible_byte_above_one_refuses_the_frame() {
+    let mut model = Model::new();
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                    visible: 2,
+                    ..GuiWhichKeyPanel::default()
+                }),
+            ],
+        ),
+    );
+    assert_eq!(staged.err(), Some(FrameRejectionReason::DecodeFailure));
+}
+
+#[test]
+fn overlay_commands_keep_their_identity_until_a_frame_sends_them_again() {
+    let mut model = Model::new();
+    let picker = Command::GuiPicker(GuiPicker {
+        header: Some(GuiPickerHeader {
+            visible: 1,
+            activation_generation: 7,
+            ..GuiPickerHeader::default()
+        }),
+        items: Some(vec![
+            PickerItem {
+                activation_id: 1,
+                ..PickerItem::default()
+            },
+            PickerItem {
+                activation_id: 2,
+                ..PickerItem::default()
+            },
+        ]),
+        ..GuiPicker::default()
+    });
+    let selection = |selected_item_id: u32| {
+        Command::GuiPickerSelection(GuiPickerSelection {
+            activation_generation: 7,
+            selected_item_id,
+            reserved_zero: 0,
+        })
+    };
+    let overlays = || {
+        vec![
+            Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 1,
+                ..GuiWhichKeyPanel::default()
+            }),
+            Command::GuiMinibuffer(GuiMinibuffer::Visible(MinibufferPanel::default())),
+            Command::GuiActMenu(shown_act_menu()),
+            Command::GuiPickerPreview(GuiPickerPreview::Visible(Vec::new())),
+        ]
+    };
+    let mut first = vec![resident_window(1), picker.clone()];
+    first.extend(overlays());
+    let first = stage(&mut model, &Chrome::default(), &keyframe(1, first))
+        .unwrap()
+        .chrome;
+    let empty = Chrome::default();
+    assert!(!first.same_which_key_command(&empty));
+    assert!(!first.same_minibuffer_command(&empty));
+    assert!(!first.same_act_menu_command(&empty));
+    assert!(!first.same_picker_command(&empty));
+    assert!(!first.same_picker_preview_command(&empty));
+    assert!(first.same_picker_selection_command(&empty));
+    assert_eq!(first.picker_selection(), None);
+
+    // A frame that sends none of them keeps every one.
+    let retained = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(retained.same_which_key_command(&first));
+    assert!(retained.same_minibuffer_command(&first));
+    assert!(retained.same_act_menu_command(&first));
+    assert!(retained.same_picker_command(&first));
+    assert!(retained.same_picker_preview_command(&first));
+
+    // A selection is its own command: merged into the picker, it leaves the picker command as it was.
+    let selected = stage(&mut model, &retained, &delta(3, vec![selection(2)]))
+        .unwrap()
+        .chrome;
+    assert!(selected.same_picker_command(&retained));
+    assert!(!selected.same_picker_selection_command(&retained));
+    assert_eq!(selected.picker().unwrap().selected_item_id, 2);
+    assert_eq!(
+        selected.picker_selection().map(|s| s.selected_item_id),
+        Some(2)
+    );
+
+    // One the picker does not hold is still sent, but changes no row.
+    let unknown = stage(&mut model, &selected, &delta(4, vec![selection(9)]))
+        .unwrap()
+        .chrome;
+    assert!(!unknown.same_picker_selection_command(&selected));
+    assert_eq!(unknown.picker().unwrap().selected_item_id, 2);
+
+    // The same values sent again are new commands; a new picker command drops the selection.
+    let mut again = vec![picker];
+    again.extend(overlays());
+    let resent = stage(&mut model, &unknown, &delta(5, again))
+        .unwrap()
+        .chrome;
+    assert!(!resent.same_which_key_command(&unknown));
+    assert!(!resent.same_minibuffer_command(&unknown));
+    assert!(!resent.same_act_menu_command(&unknown));
+    assert!(!resent.same_picker_command(&unknown));
+    assert!(!resent.same_picker_preview_command(&unknown));
+    assert_eq!(resent.picker_selection(), None);
+
+    // Hiding is a change; a closed picker holds no command, selection or preview.
+    let hidden = stage(
+        &mut model,
+        &resent,
+        &delta(
+            6,
+            vec![Command::GuiPicker(GuiPicker::default()), selection(1)],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!hidden.same_picker_command(&resent));
+    assert!(hidden.picker().is_none() && hidden.picker_preview().is_none());
+    assert_eq!(
+        hidden.picker_selection().map(|s| s.selected_item_id),
+        Some(1)
     );
 }

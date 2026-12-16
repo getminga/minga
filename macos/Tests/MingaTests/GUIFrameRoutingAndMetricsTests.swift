@@ -72,10 +72,7 @@ struct GUIFrameRoutingTests {
             ("completion", .guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: []), .editorOverlay),
             ("completion selection", .guiCompletionSelection(generation: 1, selectedItemID: "item", documentation: docLines("docs")), .editorOverlay),
             ("hover", .guiHoverPopup(visible: false, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, lines: []), .editorOverlay),
-            ("picker selection", .guiPickerSelection(generation: 1, selectedItemID: 2), .windowOverlay),
-            ("act menu", .guiActMenu(nil), .windowOverlay),
             ("sidebar", .guiFileTree(version: 1, treeFlags: 0, treeState: 0, selectedId: "", treeWidth: 0, rootPath: "", errorReason: "", entries: []), .shell),
-            ("status", .guiStatusBar(status()), [.shell, .editor]),
             ("independent agent help", .guiAgentHelp(visible: true, groups: []), .editor),
             ("output drawer inset", .guiOutputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)), [.shell, .windowOverlay]),
             ("extension panels", .guiExtensionPanel([]), [.shell, .windowOverlay]),
@@ -87,41 +84,6 @@ struct GUIFrameRoutingTests {
         for (name, command, expected) in cases {
             #expect(GUIFrameImpact.impact(for: command) == expected, Comment(rawValue: name))
         }
-    }
-
-    private func status() -> StatusBarUpdate {
-        StatusBarUpdate(
-            contentKind: 0,
-            mode: 0,
-            cursorLine: 1,
-            cursorCol: 1,
-            lineCount: 1,
-            flags: 0,
-            lspStatus: 0,
-            gitBranch: "",
-            message: "",
-            filetype: "",
-            errorCount: 0,
-            warningCount: 0,
-            modelName: "",
-            messageCount: 0,
-            sessionStatus: 0,
-            infoCount: 0,
-            hintCount: 0,
-            macroRecording: 0,
-            parserStatus: 0,
-            agentStatus: 0,
-            gitAdded: 0,
-            gitModified: 0,
-            gitDeleted: 0,
-            icon: "",
-            iconColorR: 0,
-            iconColorG: 0,
-            iconColorB: 0,
-            filename: "",
-            backgroundSubagentCount: 0,
-            backgroundSubagentLabel: ""
-        )
     }
 }
 

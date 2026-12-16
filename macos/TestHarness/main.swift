@@ -169,126 +169,8 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         return ["type": "gui_menu_bar", "items": decoded]
 
-    case .guiWhichKey(let model):
-        let entries = model.entries.map { e -> [String: Any] in
-            ["kind": Int(e.kind), "key": e.key, "codepoint": Int(e.codepoint), "modifiers": Int(e.modifiers), "label": e.label,
-             "section": e.section, "count": e.count, "count_tone": Int(e.countTone.rawValue), "platform_key": e.platformKey,
-             "icon": e.icon]
-        }
-        let crumbs = model.breadcrumb.map { ["key": $0.key, "label": $0.label, "path": $0.path] }
-        let hints = model.hints.map { ["key": $0.key, "label": $0.label] }
-        return ["type": "gui_which_key", "visible": model.visible, "path": model.path, "breadcrumb": crumbs,
-                "count": model.count, "count_tone": Int(model.countTone.rawValue), "hints": hints, "entries": entries]
-
-    case .guiStatusBar(let update):
-        var result: [String: Any] = [:]
-        result["type"] = "gui_status_bar"
-        result["content_kind"] = Int(update.contentKind.rawValue)
-        result["mode"] = Int(update.mode.rawValue)
-        result["cursor_line"] = Int(update.cursorLine)
-        result["cursor_col"] = Int(update.cursorCol)
-        result["line_count"] = Int(update.lineCount)
-        result["flags"] = Int(update.flags.rawValue)
-        result["safe_mode"] = update.safeMode
-        result["lsp_status"] = Int(update.lspStatus)
-        result["git_branch"] = update.gitBranch
-        result["message"] = update.message
-        result["message_actions"] = update.messageActions.map { ["id": $0.id, "key": $0.key, "label": $0.label] }
-        result["filetype"] = update.filetype
-        result["error_count"] = Int(update.errorCount)
-        result["warning_count"] = Int(update.warningCount)
-        result["model_name"] = update.modelName
-        result["message_count"] = Int(update.messageCount)
-        result["session_status"] = Int(update.sessionStatus.rawValue)
-        result["info_count"] = Int(update.infoCount)
-        result["hint_count"] = Int(update.hintCount)
-        result["macro_recording"] = Int(update.macroRecording)
-        result["parser_status"] = Int(update.parserStatus)
-        result["agent_status"] = Int(update.agentStatus.rawValue)
-        result["active_tool_name"] = update.activeToolName
-        result["git_added"] = Int(update.gitAdded)
-        result["git_modified"] = Int(update.gitModified)
-        result["git_deleted"] = Int(update.gitDeleted)
-        result["icon"] = update.icon
-        result["icon_color_r"] = Int(update.iconColorR)
-        result["icon_color_g"] = Int(update.iconColorG)
-        result["icon_color_b"] = Int(update.iconColorB)
-        result["filename"] = update.filename
-        result["background_subagent_count"] = Int(update.backgroundSubagentCount)
-        result["background_subagent_label"] = update.backgroundSubagentLabel
-        result["indent_type"] = Int(update.indent.kind)
-        result["indent_size"] = Int(update.indent.size)
-        result["modeline_left_segments"] = statusBarSegmentsToJSON(update.modelineLeftSegments)
-        result["modeline_right_segments"] = statusBarSegmentsToJSON(update.modelineRightSegments)
-        result["selection_mode"] = Int(update.selection.mode)
-        result["selection_size"] = Int(update.selection.size)
-        if let review = update.review {
-            result["review"] = [
-                "path": review.path, "freshness": Int(review.freshness.rawValue),
-                "generation": Int(review.generation), "item_id": review.itemID,
-                "conflict_index": Int(review.conflictIndex ?? 0),
-                "keep_mine_key": review.keepMineKey, "use_agent_key": review.useAgentKey
-            ]
-        }
-        return result
-
-    case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints, let presentation):
-        let itemArray = items.map { i -> [String: Any] in
-            ["label": i.label, "description": i.description, "icon_color": Int(i.iconColor), "annotation": i.annotation, "flags": Int(i.flags), "match_positions": i.matchPositions.map { Int($0) }, "activation_id": Int(i.activationID), "status": i.status, "status_tone": Int(i.statusTone.rawValue), "group": i.group, "subgroup": i.subgroup]
-        }
-        var result: [String: Any] = ["type": "gui_picker", "visible": visible]
-        result["selected_index"] = Int(selectedIndex)
-        result["filtered_count"] = Int(filteredCount)
-        result["total_count"] = Int(totalCount)
-        result["title"] = title
-        result["query"] = query
-        result["query_generation"] = Int(queryGeneration)
-        result["acknowledged_query_edit_seq"] = Int(acknowledgedQueryEditSeq)
-        result["activation_generation"] = Int(activationGeneration)
-        result["list_revision"] = Int(listRevision)
-        result["presentation"] = Int(presentation.rawValue)
-        result["mode_prefix"] = modePrefix
-        result["has_preview"] = hasPreview
-        result["items"] = itemArray
-        result["keys"] = keys.map { ["codepoint": Int($0.codepoint), "modifiers": Int($0.modifiers), "delta": $0.delta] }
-        result["enter_selects"] = enterSelects
-        switch loadStatus {
-        case .ready: result["load_status"] = "ready"
-        case .loading: result["load_status"] = "loading"
-        case .error(let msg): result["load_status"] = "error"; result["load_status_error"] = msg
-        }
-        if let empty { result["empty"] = emptyListJSON(empty) }
-        result["list_keys"] = listKeys
-        result["hints"] = hints.map { ["keys": $0.keys, "word": $0.word] }
-        return result
-
-    case .guiActMenu(let menu):
-        guard let menu else { return ["type": "gui_act_menu", "visible": false] }
-        let anchor: (UInt16, UInt16) = switch menu.anchor {
-        case .centered: (.max, .max)
-        case .caret: (0xFFFE, 0xFFFE)
-        case .grid(let row, let column): (row, column)
-        }
-        func row(_ row: Wire.ActMenu.Row) -> [String: Any] {
-            ["id": Int(row.id), "key": row.key, "label": row.label, "hint": row.hint,
-             "detail": row.detail, "section": row.section, "destructive": row.destructive]
-        }
-        return ["type": "gui_act_menu", "visible": true, "offer_id": jsonUInt64(menu.offerID),
-                "bound_keys": menu.boundKeys,
-                "role": Int(menu.role.rawValue), "anchor_row": Int(anchor.0), "anchor_column": Int(anchor.1),
-                "selected": Int(menu.selectedID), "title": menu.title, "query": menu.query,
-                "lead": menu.lead.map(row), "rows": menu.rows.map(row)]
-
     case .guiFileLocationAction(let action):
         return ["type": "gui_file_location_action", "kind": Int(action.kind.rawValue), "path": action.path]
-
-    case .guiPickerPreview(let visible, let lines):
-        let lineArray = lines.map { segments -> [[String: Any]] in
-            segments.map { seg in
-                ["text": seg.text, "fg_color": Int(seg.fgColor), "bold": seg.bold]
-            }
-        }
-        return ["type": "gui_picker_preview", "visible": visible, "lines": lineArray]
 
     case .guiTaskReview(let review):
         return [
@@ -599,13 +481,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         return result
 
-    case .guiFocusOwner(let owner):
-        return [
-            "type": "gui_focus_owner", "responder": Int(owner.responder),
-            "surface": Int(owner.surface), "window_id": Int(owner.windowID),
-            "generation": Int(owner.generation)
-        ]
-
     case .guiResidentSemantics(let update):
         var result: [String: Any] = [
             "type": "gui_resident_semantics", "version": Int(update.version),
@@ -667,25 +542,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
     case .guiWindowRowsDelta(let delta):
         return windowRowsDeltaResult(type: "gui_window_rows_delta", delta: delta)
 
-    case .guiMinibuffer(let visible, let mode, let cursorPos, let prompt,
-                         let input, let context, let selectedIndex,
-                         let totalCandidates, let candidates, let generation):
-        var result: [String: Any] = [:]
-        result["type"] = "gui_minibuffer"
-        result["visible"] = visible
-        result["mode"] = Int(mode.rawValue)
-        result["cursor_pos"] = Int(cursorPos)
-        result["prompt"] = prompt
-        result["input"] = input
-        result["context"] = context
-        result["selected_index"] = Int(selectedIndex)
-        result["total_candidates"] = Int(totalCandidates)
-        result["generation"] = Int(generation)
-        result["candidates"] = candidates.map { c in
-            ["id": c.id, "match_score": Int(c.matchScore), "label": c.label, "description": c.description] as [String: Any]
-        }
-        return result
-
     case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
         return [
             "type": "gui_edit_timeline",
@@ -733,27 +589,6 @@ func emptyListJSON(_ empty: Wire.EmptyList) -> [String: Any] {
     let actions: [[String: Any]] = empty.actions.map { ["id": $0.id, "key": $0.key, "label": $0.label] }
     return ["glyph": empty.glyph, "title": empty.title, "why": empty.why, "selected": Int(empty.selected), "actions": actions]
 }
-
-func statusBarSegmentsToJSON(_ segments: [Wire.StatusBarSegment]) -> [[String: Any]] {
-    return segments.map { segment in
-        [
-            "name": segment.kind,
-            "text": segment.text,
-            "fg_color": Int(segment.fgColor),
-            "bg_color": Int(segment.bgColor),
-            "attrs": Int(segment.attrs),
-            "command": segment.command,
-            "drop": Int(segment.drop),
-            "compact": segment.compact as Any? ?? NSNull(),
-            "state": segment.state?.rawValue as Any? ?? NSNull(),
-            "key": segment.key,
-            "label": segment.label,
-            "icon": segment.icon,
-            "detail": segment.detail
-        ]
-    }
-}
-
 
 // MARK: - Main loop
 
@@ -804,7 +639,7 @@ func runDecodeBenchmark() throws {
 
     for size in sizes {
         let decodedFrame = try decodeFrame(from: makeDecodeBenchmarkPacket(size: size), collectOwnedMetrics: true)
-        let handoff = ProtocolEventHandoff(consume: { _ in })
+        let handoff = ProtocolHandoff<DecodedFrame>(consume: { _ in })
         let frame = handoff.deliver(decodedFrame)
         let nanoseconds = decodeBenchmarkNanoseconds(frame.metrics.decodeDuration)
         if baselineNanoseconds == 0 { baselineNanoseconds = max(nanoseconds, 1_000) }

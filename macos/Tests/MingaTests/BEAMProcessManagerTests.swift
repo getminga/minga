@@ -518,7 +518,7 @@ struct BEAMProcessManagerTerminationTests {
         let manager = BEAMProcessManager()
         var replies: [Bool] = []
         var recoveryPresented = false
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { _ in },
@@ -546,7 +546,7 @@ struct BEAMProcessManagerTerminationTests {
     @MainActor func earlyNonzeroExitWaitsForApproval() {
         let manager = BEAMProcessManager()
         var replies: [Bool] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { _ in },

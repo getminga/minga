@@ -8,7 +8,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use minga_model::limits::{
+    FrameLimits, checked_budget_add, command_staged_bytes, task_review_nodes_staged_bytes,
+};
 use minga_model::{Committed, Frame, FrameEnd};
+pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::generated::messages::{
@@ -26,13 +30,14 @@ use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
+use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
 use minga_wire::hand::set_font::SetFont;
 use minga_wire::hand::window_rows::WindowSections;
 
-use crate::authorship::Authorship;
+use crate::authorship::{Authorship, AuthorshipError};
 use crate::columns::checked_text;
 use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
@@ -90,7 +95,7 @@ pub struct PickerChrome {
 #[derive(Clone, Debug, Default)]
 pub struct Chrome {
     windows: BTreeMap<u16, WindowChrome>,
-    focus: Option<GuiFocusOwner>,
+    focus: Option<Arc<GuiFocusOwner>>,
     cursor_animation: Option<bool>,
     /// Line spacing times 100.
     line_spacing: Option<u16>,
@@ -104,6 +109,10 @@ pub struct Chrome {
     which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
     minibuffer: Option<Arc<MinibufferPanel>>,
     picker: Option<Arc<PickerChrome>>,
+    /// Identifies the `gui_picker` command `picker` came from: a selection merged into the picker keeps it, a new picker command replaces it.
+    picker_command: Option<Arc<()>>,
+    /// The `gui_picker_selection` the BEAM sent since the last picker command, whether or not it named a row the picker holds.
+    picker_selection: Option<Arc<GuiPickerSelection>>,
     picker_preview: Option<Arc<Vec<PreviewLine>>>,
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
@@ -132,6 +141,9 @@ pub enum Effect {
     QuitResponse(ApplicationQuitResponse),
     AgentDesktopNotification(AgentDesktopNotification),
     NeedsYouCount(u16),
+    ResetProbe {
+        epoch: u32,
+    },
     Shutdown,
 }
 
@@ -148,7 +160,59 @@ impl Chrome {
     }
 
     pub fn focus(&self) -> Option<&GuiFocusOwner> {
-        self.focus.as_ref()
+        self.focus.as_deref()
+    }
+
+    /// Whether `self` and `other` hold the very focus owner one frame committed: a later frame that names the owner again, even unchanged, holds a new one.
+    pub fn same_focus_command(&self, other: &Chrome) -> bool {
+        same_arc(self.focus.as_ref(), other.focus.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very search state one frame committed: a later frame that sends it again, even unchanged, holds a new one.
+    pub fn same_search_state_command(&self, other: &Chrome) -> bool {
+        same_arc(self.search_state.as_ref(), other.search_state.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very which-key panel one frame committed (either encoding), so no frame between them sent it again or hid it.
+    pub fn same_which_key_command(&self, other: &Chrome) -> bool {
+        same_arc(self.which_key.as_ref(), other.which_key.as_ref())
+            && same_arc(
+                self.which_key_panel.as_ref(),
+                other.which_key_panel.as_ref(),
+            )
+    }
+
+    /// Whether `self` and `other` hold the very minibuffer one frame committed.
+    pub fn same_minibuffer_command(&self, other: &Chrome) -> bool {
+        same_arc(self.minibuffer.as_ref(), other.minibuffer.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very act menu one frame committed.
+    pub fn same_act_menu_command(&self, other: &Chrome) -> bool {
+        same_arc(self.act_menu.as_ref(), other.act_menu.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the picker of the very same `gui_picker` command. A selection merged into it since does not make it a new command.
+    pub fn same_picker_command(&self, other: &Chrome) -> bool {
+        same_arc(self.picker_command.as_ref(), other.picker_command.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very `gui_picker_selection` one frame sent.
+    pub fn same_picker_selection_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.picker_selection.as_ref(),
+            other.picker_selection.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very picker preview one frame committed.
+    pub fn same_picker_preview_command(&self, other: &Chrome) -> bool {
+        same_arc(self.picker_preview.as_ref(), other.picker_preview.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very status bar one frame committed: a later frame that sends it again, even unchanged, holds a new one.
+    pub fn same_status_bar_command(&self, other: &Chrome) -> bool {
+        same_arc(self.status_bar.as_ref(), other.status_bar.as_ref())
     }
 
     pub fn cursor_animation(&self) -> Option<bool> {
@@ -200,6 +264,11 @@ impl Chrome {
 
     pub fn picker(&self) -> Option<&PickerChrome> {
         self.picker.as_deref()
+    }
+
+    /// The `gui_picker_selection` sent since the last picker command, as sent.
+    pub fn picker_selection(&self) -> Option<&GuiPickerSelection> {
+        self.picker_selection.as_deref()
     }
 
     pub fn picker_preview(&self) -> Option<&[PreviewLine]> {
@@ -281,7 +350,7 @@ impl Chrome {
 
     /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
     pub fn commit_owner(&self) -> CommitOwner {
-        match self.focus.as_ref() {
+        match self.focus.as_deref() {
             None => CommitOwner::Unknown,
             Some(focus) if focus.surface == 0 => {
                 let window_id = u16::try_from(focus.window_id).ok();
@@ -351,6 +420,28 @@ impl Chrome {
         next: &Committed,
         frame: &Frame<'_>,
     ) -> Result<Staged, FrameRejectionReason> {
+        let mut ignored_miss = None;
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, &mut ignored_miss)
+    }
+
+    /// Stages `frame` beside `next` and records the window identifier of any delta `gui_task_review` reference miss.
+    pub fn stage_recording_miss(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+        missed_window_ref: &mut Option<u16>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        self.stage_with_limits(next, frame, FrameLimits::DEFAULT, missed_window_ref)
+    }
+
+    fn stage_with_limits(
+        &self,
+        next: &Committed,
+        frame: &Frame<'_>,
+        limits: FrameLimits,
+        missed_window_ref: &mut Option<u16>,
+    ) -> Result<Staged, FrameRejectionReason> {
+        precheck_frame_limits(self.task_review.as_deref(), next, frame, limits)?;
         let keyframe = frame.is_keyframe();
         let previous_needs_you = self.needs_you_count();
         let mut chrome = if keyframe {
@@ -396,7 +487,10 @@ impl Chrome {
                         .or_default()
                         .presentation_id = Some(presentation.presentation_id);
                 }
-                Command::GuiFocusOwner(owner) => chrome.focus = Some(owner.clone()),
+                Command::GuiFocusOwner(owner) => {
+                    check_focus_owner(owner)?;
+                    chrome.focus = Some(Arc::new(owner.clone()));
+                }
                 Command::GuiCursorAnimation(animation) => {
                     chrome.cursor_animation = Some(animation.enabled)
                 }
@@ -404,9 +498,15 @@ impl Chrome {
                     chrome.line_spacing = Some(spacing.spacing_x100)
                 }
                 Command::GuiStatusBar(bar) => {
+                    check_status_bar(bar)?;
                     chrome.status_bar = Some(Arc::new(bar.clone()));
                 }
                 Command::GuiSearchState(search) => {
+                    if search.status > MAX_SEARCH_STATUS
+                        || std::str::from_utf8(&search.query).is_err()
+                    {
+                        return Err(FrameRejectionReason::DecodeFailure);
+                    }
                     chrome.search_state = Some(Arc::new(search.clone()));
                 }
                 Command::GuiWhichKey(which_key) => match which_key {
@@ -421,6 +521,9 @@ impl Chrome {
                     }
                 },
                 Command::GuiWhichKeyPanel(panel) => {
+                    if panel.visible > 1 {
+                        return Err(FrameRejectionReason::DecodeFailure);
+                    }
                     if panel.visible == 0 {
                         chrome.open.insert(SurfaceKind::WhichKey, false);
                         chrome.which_key_panel = None;
@@ -442,9 +545,11 @@ impl Chrome {
                 },
                 Command::GuiPicker(picker) => {
                     let open = picker.header.as_ref().is_some_and(|h| h.visible != 0);
+                    chrome.picker_selection = None;
                     if !open {
                         chrome.open.insert(SurfaceKind::Picker, false);
                         chrome.picker = None;
+                        chrome.picker_command = None;
                         chrome.picker_preview = None;
                     } else {
                         let mut header = picker.header.clone().unwrap_or_default();
@@ -482,9 +587,11 @@ impl Chrome {
                             hints,
                             selected_item_id,
                         }));
+                        chrome.picker_command = Some(Arc::new(()));
                     }
                 }
                 Command::GuiPickerSelection(selection) => {
+                    chrome.picker_selection = Some(Arc::new(selection.clone()));
                     if let Some(current) = chrome.picker.as_deref()
                         && selection.activation_generation != 0
                         && selection.activation_generation == current.header.activation_generation
@@ -513,6 +620,7 @@ impl Chrome {
                     chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
                 }
                 Command::GuiActMenu(menu) => {
+                    check_act_menu(menu)?;
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
@@ -548,15 +656,16 @@ impl Chrome {
                         chrome.open.insert(SurfaceKind::TaskReview, true);
                         chrome.task_review = Some(Arc::new(review.clone()));
                     } else {
-                        let prev = chrome
-                            .task_review
-                            .as_ref()
-                            .filter(|prev| {
-                                prev.window_id == review.window_id
-                                    && prev.generation == review.generation
-                                    && review.nodes.is_empty()
-                            })
-                            .ok_or(FrameRejectionReason::MissingWindowReference)?;
+                        let Some(prev) = chrome.task_review.as_ref().filter(|prev| {
+                            prev.window_id == review.window_id
+                                && prev.generation == review.generation
+                                && review.nodes.is_empty()
+                        }) else {
+                            if !keyframe {
+                                *missed_window_ref = Some(review.window_id);
+                            }
+                            return Err(FrameRejectionReason::MissingWindowReference);
+                        };
                         let mut merged = review.clone();
                         merged.nodes = prev.nodes.clone();
                         merged.replace_nodes = 1;
@@ -650,6 +759,147 @@ impl Chrome {
     }
 }
 
+fn precheck_frame_limits(
+    previous_review: Option<&GuiTaskReview>,
+    next: &Committed,
+    frame: &Frame<'_>,
+    limits: FrameLimits,
+) -> Result<(), FrameRejectionReason> {
+    if frame.commands.len() > limits.commands {
+        return Err(FrameRejectionReason::ResourcePolicy);
+    }
+    for window in next.windows().values() {
+        if window.store().len() > limits.window_rows {
+            return Err(FrameRejectionReason::ResourcePolicy);
+        }
+    }
+    let mut active_review = if frame.is_keyframe() {
+        None
+    } else {
+        previous_review.map(|review| {
+            (
+                review.window_id,
+                review.generation,
+                review.nodes.len(),
+                task_review_nodes_staged_bytes(&review.nodes),
+            )
+        })
+    };
+    let mut staged_bytes: usize = 0;
+    for command in frame.commands {
+        let mut cmd_bytes = command_staged_bytes(command);
+        if let Command::GuiTaskReview(review) = command {
+            if review.generation == 0 {
+                active_review = None;
+            } else if review.replace_nodes != 0 {
+                if review.nodes.len() > limits.window_rows {
+                    return Err(FrameRejectionReason::ResourcePolicy);
+                }
+                active_review = Some((
+                    review.window_id,
+                    review.generation,
+                    review.nodes.len(),
+                    cmd_bytes,
+                ));
+            } else if review.nodes.is_empty()
+                && let Some((window_id, generation, count, bytes)) = active_review
+                && window_id == review.window_id
+                && generation == review.generation
+            {
+                if count > limits.window_rows {
+                    return Err(FrameRejectionReason::ResourcePolicy);
+                }
+                cmd_bytes = cmd_bytes.saturating_add(bytes);
+            }
+        }
+        staged_bytes = checked_budget_add(staged_bytes, cmd_bytes, limits.staging_bytes)?;
+    }
+    Ok(())
+}
+
+/// The largest `gui_focus_owner` responder: `3`, the inline edit field.
+const MAX_FOCUS_RESPONDER: u8 = 3;
+/// The largest `gui_focus_owner` surface the protocol names (`19`, quickfix).
+const MAX_FOCUS_SURFACE: u8 = 19;
+/// The first surface (`16`, the act menu) that only the editor view responder may own.
+const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
+/// The largest `gui_search_state` status: `3`, failed.
+const MAX_SEARCH_STATUS: u8 = 3;
+
+/// Refuses a focus owner the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAA): an unknown responder or surface, or a surface from the act menu on owned by anything but the editor view.
+fn check_focus_owner(owner: &GuiFocusOwner) -> Result<(), FrameRejectionReason> {
+    let known = owner.responder <= MAX_FOCUS_RESPONDER && owner.surface <= MAX_FOCUS_SURFACE;
+    let editor_view_only = owner.surface >= FIRST_EDITOR_VIEW_SURFACE && owner.responder != 0;
+    if known && !editor_view_only {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// The largest `gui_act_menu` role: `2`, failure.
+const MAX_ACT_MENU_ROLE: u8 = 2;
+/// The most rows an act menu leads with (`docs/GUI_PROTOCOL.md`, 0xB1): macOS always refused more, so the shared core keeps the cap for every frontend.
+const MAX_ACT_MENU_LEAD: usize = 2;
+/// The anchor row and column that place the menu at the caret; `0xFFFF` for both centres it.
+const ACT_MENU_CARET_ANCHOR: u16 = 0xFFFE;
+
+/// Refuses an act menu the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xB1): `visible` or `bound_keys` other than 0 or 1, and for a shown menu an unknown role, offer 0, more than two lead rows, or a reserved anchor value on only one axis.
+fn check_act_menu(menu: &GuiActMenu) -> Result<(), FrameRejectionReason> {
+    if menu.visible > 1 {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    if menu.visible == 0 {
+        return Ok(());
+    }
+    let grid =
+        menu.anchor_row < ACT_MENU_CARET_ANCHOR && menu.anchor_column < ACT_MENU_CARET_ANCHOR;
+    let named = menu.role <= MAX_ACT_MENU_ROLE
+        && menu.offer_id != 0
+        && menu.lead.len() <= MAX_ACT_MENU_LEAD
+        && menu.bound_keys <= 1
+        && (grid || menu.anchor_row == menu.anchor_column);
+    if named {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// The largest `gui_status_bar` review freshness: `1`, stale.
+const MAX_REVIEW_FRESHNESS: u8 = 1;
+
+/// Refuses a status bar the protocol does not name (`docs/GUI_PROTOCOL.md`, 0x76): a review freshness other than current or stale, and a conflict (`0x11`) whose index is 0 or that comes without a review offer naming a generation and an item.
+fn check_status_bar(bar: &GuiStatusBar) -> Result<(), FrameRejectionReason> {
+    if bar
+        .review
+        .as_ref()
+        .is_some_and(|review| review.freshness > MAX_REVIEW_FRESHNESS)
+    {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    let Some(conflict) = bar.review_conflict else {
+        return Ok(());
+    };
+    let offered = bar
+        .review
+        .as_ref()
+        .is_some_and(|review| review.generation != 0 && !review.item_id.is_empty());
+    if conflict.conflict_index != 0 && offered {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The effect of a command that is not frame state, or `None` for one that is.
 pub fn effect_of(command: &Command) -> Option<Effect> {
     let effect = match command {
@@ -677,6 +927,7 @@ pub fn effect_of(command: &Command) -> Option<Effect> {
         Command::AgentDesktopNotification(notification) => {
             Effect::AgentDesktopNotification(notification.clone())
         }
+        Command::ResetProbe(probe) => Effect::ResetProbe { epoch: probe.epoch },
         Command::RendererShutdown(_) => Effect::Shutdown,
         _ => return None,
     };
@@ -781,7 +1032,10 @@ fn stage_gutter(
         }
     };
     let authorship = Authorship::resolve(previous.and_then(|p| p.authorship.as_deref()), gutter)
-        .map_err(|_| INVALID_ROWS)?
+        .map_err(|error| match error {
+            AuthorshipError::BadLabel => FrameRejectionReason::DecodeFailure,
+            _ => INVALID_ROWS,
+        })?
         .map(Arc::new);
     let overview_revision = match (
         &gutter.diagnostic_overview,

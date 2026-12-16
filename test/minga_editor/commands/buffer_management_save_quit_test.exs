@@ -9,6 +9,8 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   alias Minga.Config.Options
   alias Minga.Frontend.WaitRequestCompletion
   alias Minga.Frontend.WaitRequests
+  alias Minga.LSP.DocumentContext
+  alias Minga.LSP.SyncServer
   alias Minga.Session.ControllableSwapBackend
   alias Minga.Session.Swap
   alias Minga.Test.Call
@@ -41,7 +43,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     :ok
   end
 
-  setup do
+  setup %{tmp_dir: root} do
     previous_shutdown_fn = Application.get_env(:minga, :shutdown_fn)
     test_pid = self()
 
@@ -55,9 +57,24 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         # credo:disable-for-next-line Minga.Credo.NoGlobalStateInTestCheck
         shutdown_fn -> Application.put_env(:minga, :shutdown_fn, shutdown_fn)
       end
+
+      cleanup_tmp_buffers(root)
     end)
 
     :ok
+  end
+
+  @spec cleanup_tmp_buffers(String.t()) :: :ok
+  defp cleanup_tmp_buffers(root) do
+    prefix = Path.expand(root) <> "/"
+
+    Minga.Buffer.Registry
+    |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.each(fn {path, pid} ->
+      if is_binary(path) and String.starts_with?(path, prefix) do
+        DynamicSupervisor.terminate_child(Minga.Buffer.Supervisor, pid)
+      end
+    end)
   end
 
   test "failed :wq keeps the window open and preserves the save notice" do
@@ -195,8 +212,50 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert File.read!(path) == "file"
     refute_received {:shutdown, 0}
 
+    admit_format(ctx, buffer, client, ref)
     send(ctx.editor, {:lsp_format_timeout, ref})
     Call.state(ctx.editor)
+
+    assert_receive {:shutdown, 0}
+    assert File.read!(path) == " editedfile"
+  end
+
+  test "a stalled formatter that has not admitted :wq cannot save or close after the format timer",
+       %{tmp_dir: root} do
+    path = Path.join(root, "lsp-unadmitted-timeout.txt")
+    File.write!(path, "file")
+    ctx = start_editor("file", file_path: path)
+    client = fake_lsp_client(self())
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    {:ok, _} = BufferProcess.set_option(ctx.buffer, :format_on_save, true)
+    :ok = Buffer.insert_text(ctx.buffer, " edited")
+    send_ex_sync(ctx, "wq")
+    assert_receive {:format_request, ref, _worker}
+
+    send(ctx.editor, {:lsp_format_timeout, ref})
+    assert_receive {:cancel_request, ^ref}
+    assert active_buffer(ctx) == ctx.buffer
+    assert File.read!(path) == "file"
+    assert Buffer.dirty?(ctx.buffer)
+    refute_received {:shutdown, 0}
+  end
+
+  test "a client exit after admitting :wq keeps the admitted formatter-failure policy",
+       %{tmp_dir: root} do
+    path = Path.join(root, "lsp-admitted-client-exit.txt")
+    File.write!(path, "file")
+    ctx = start_editor("file", file_path: path)
+    client = fake_lsp_client(self())
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    {:ok, _} = BufferProcess.set_option(ctx.buffer, :format_on_save, true)
+    :ok = Buffer.insert_text(ctx.buffer, " edited")
+    send_ex_sync(ctx, "wq")
+    assert_receive {:format_request, ref, worker}
+    send(client, {:admit_format_and_exit, worker, ref, format_context(ctx.buffer, client)})
 
     assert_receive {:shutdown, 0}
     assert File.read!(path) == " editedfile"
@@ -254,6 +313,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert File.read!(first_path) == "first"
     assert {:split, _, _, _, _} = editor_state(ctx).workspace.windows.tree
 
+    admit_format(ctx, first_buffer, client, ref)
     send(ctx.editor, {:lsp_format_timeout, ref})
     Call.state(ctx.editor)
 
@@ -290,6 +350,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     run_command(ctx, "window_left")
     assert active_buffer(ctx) == c_buffer
 
+    admit_format(ctx, first_buffer, client, ref)
     send(ctx.editor, {:lsp_format_timeout, ref})
     Call.state(ctx.editor)
 
@@ -320,6 +381,7 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert_receive {:format_request, ref, _caller}
     open_conversation(ctx, "task-b")
     chat = active_window_id(ctx)
+    admit_format(ctx, first_buffer, client, ref)
     send(ctx.editor, {:lsp_format_timeout, ref})
     Call.state(ctx.editor)
 
@@ -1417,14 +1479,27 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
   end
 
   defp fake_lsp_client(parent) do
-    start_supervised!(
-      {Task, fn -> fake_lsp_client_loop(parent) end},
-      id: {:fake_lsp_client, make_ref()}
-    )
+    client =
+      start_supervised!(
+        {Task,
+         fn ->
+           Minga.LSP.Client.Metadata.publish(%{"documentFormattingProvider" => true}, :utf16)
+           send(parent, {:fake_lsp_client_ready, self()})
+           fake_lsp_client_loop(parent)
+         end},
+        id: {:fake_lsp_client, make_ref()}
+      )
+
+    receive do
+      {:fake_lsp_client_ready, ^client} -> client
+    end
   end
 
   defp fake_lsp_client_loop(parent) do
     receive do
+      {:admit_format_and_exit, worker, ref, context} ->
+        send(worker, {:lsp_document_admitted, ref, context})
+
       {:"$gen_call", from, :capabilities} ->
         GenServer.reply(from, %{"documentFormattingProvider" => true})
         fake_lsp_client_loop(parent)
@@ -1439,6 +1514,12 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
 
       {:"$gen_cast", {:cancel_request, ref}} ->
         send(parent, {:cancel_request, ref})
+        fake_lsp_client_loop(parent)
+
+      {:"$gen_cast",
+       {:request_document_async, _uri, _buffer, _snapshot, "textDocument/formatting", _params,
+        caller, ref}} ->
+        send(parent, {:format_request, ref, caller})
         fake_lsp_client_loop(parent)
 
       {:"$gen_call", from,
@@ -1458,6 +1539,25 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
         GenServer.reply(from, {:ok, ref, context})
         fake_lsp_client_loop(parent)
     end
+  end
+
+  defp admit_format(ctx, buffer, client, ref) do
+    send(ctx.editor, {:lsp_document_admitted, ref, format_context(buffer, client)})
+  end
+
+  defp format_context(buffer, client) do
+    {path, version, sequence} = Buffer.file_sync_revision(buffer)
+
+    %DocumentContext{
+      client: client,
+      buffer: buffer,
+      uri: SyncServer.path_to_uri(path),
+      buffer_file_path: path,
+      buffer_revision: version,
+      buffer_sequence: sequence,
+      lsp_version: sequence + 1,
+      encoding: :utf16
+    }
   end
 
   defp state_notice_message(state) do

@@ -86,6 +86,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
   defp finished_steps do
     [
       {:user, "Show the plan limit and when it resets instead of \"rate limited\"."},
+      {:thinking, "Checking where 429 usage_limit_reached is handled.", true, 4_200},
       {:assistant,
        "A 429 with usage_limit_reached is its own case. I'll carry the plan, window and reset time on the error."},
       {:tool_call, tool_call("t1", "read_file", %{"path" => "lib/native.ex"}, :complete)},
@@ -1901,9 +1902,14 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
          minibuffer_prompt: prompt
        })
        when is_binary(prompt) do
+    # `N` in a mounted Review rejects what is still pending there.
     prompt == @review_prompt or
       Regex.match?(
         ~r/\ASave \d+ files?, then reject \d+ changes? in \d+ files? from .+\? Your edits stay\.\z/,
+        prompt
+      ) or
+      Regex.match?(
+        ~r/\AReject remaining \d+ changes? in \d+ files?\? Your edits stay\.\z/,
         prompt
       )
   end

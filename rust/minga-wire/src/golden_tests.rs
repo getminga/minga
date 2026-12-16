@@ -18,16 +18,12 @@ pub(crate) const NOT_DECODED_YET: &[&str] = &[
     // END NOT_DECODED_YET
 ];
 
-/// Fixtures whose wire bytes already decode whole (e.g. an unknown optional section is skipped), so decoder cut tests still exercise all 15 row fixtures, while their `expected` map awaits a hand decoder update for section `0x13` (`file_icon`).
+/// Fixtures whose wire bytes already decode whole (so decoder cut and corruption tests exercise every body), while their hand golden conversion does not yet produce every value their `expected` map holds. They must fail value comparison; the test fails when one starts passing, so the change that completes the conversion removes it from this list.
 pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[];
 
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[
     // BEGIN NOT_ENCODED_YET
-    "resize.text_inset",
-    "ready.caps_v2_text_inset",
-    "scroll_batch.anchored_down",
-    "scroll_batch.unanchored_up_negative_delta",
     // END NOT_ENCODED_YET
 ];
 
@@ -114,6 +110,7 @@ fn hand_golden(command: &Command) -> Option<GoldenValue> {
         Command::GuiPicker(m) => Some(golden::golden_gui_picker(m)),
         Command::GuiGutter(m) => Some(golden::golden_gui_gutter(m)),
         Command::GuiSurfaceLayout(m) => Some(golden::golden_gui_surface_layout(m)),
+        Command::ResetProbe(m) => Some(golden::golden_reset_probe(m)),
     }
 }
 

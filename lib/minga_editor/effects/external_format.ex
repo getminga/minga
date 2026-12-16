@@ -224,8 +224,8 @@ defmodule MingaEditor.Effects.ExternalFormat do
   end
 
   defp admit_worker_result(
-         %{identity: identity, continuation: {:save_after_format, _buf, version, _action}},
-         %{identity: {_, version, _} = identity}
+         %{identity: identity, continuation: {:save_after_format, _buf, identity, _action}},
+         %{identity: identity}
        ),
        do: :ok
 

@@ -1859,165 +1859,6 @@ public enum Wire {
         }
     }
 
-    public enum AuthoredGutterRole: UInt8, Sendable {
-        case pending, deletion, kept, you, shared
-    }
-
-    public struct AuthoredGutterRegion: Hashable, Sendable {
-        public let role: AuthoredGutterRole
-        public let unit: UInt64
-        public let firstLine: UInt32
-        public let firstColumn: UInt32
-        public let lastLine: UInt32
-
-        public init(role: AuthoredGutterRole, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32) {
-            self.role = role
-            self.unit = unit
-            self.firstLine = firstLine
-            self.firstColumn = firstColumn
-            self.lastLine = lastLine
-        }
-
-        fileprivate static func precedes(_ first: Self, _ second: Self) -> Bool {
-            (first.firstLine, first.firstColumn, first.role.rawValue, first.unit, first.lastLine) <
-                (second.firstLine, second.firstColumn, second.role.rawValue, second.unit, second.lastLine)
-        }
-    }
-
-    public struct GutterAuthorship: Sendable {
-        fileprivate struct IndexedRegion: Sendable {
-            let region: AuthoredGutterRegion
-            let maxLast: UInt32
-        }
-
-        public let revision: UInt64
-        fileprivate let index: [IndexedRegion]
-        public let unitLabels: [UInt64: String]
-
-        public var isEmpty: Bool { index.isEmpty }
-
-        public func unitLabel(for unit: UInt64) -> String? {
-            guard unit != 0 else { return nil }
-            return unitLabels[unit]
-        }
-
-        /// Returns the committed strand on a source line, not the visual row index.
-        public func region(at line: UInt32, pin: Bool, continuation: Bool) -> (region: AuthoredGutterRegion, head: Bool, shared: Bool)? {
-            var low = 0
-            var high = index.count
-            while low < high {
-                let mid = low + (high - low) / 2
-                if index[mid].maxLast < line {
-                    low = mid + 1
-                } else {
-                    high = mid
-                }
-            }
-            var best: AuthoredGutterRegion?
-            var priority = 0
-            var you = false
-            for entry in index[low...] {
-                let region = entry.region
-                if region.firstLine > line { break }
-                if region.lastLine < line || (continuation && region.role == .deletion) { continue }
-                let rank: Int
-                switch region.role {
-                case .you:
-                    you = true
-                    rank = 1
-                case .kept:
-                    rank = 2
-                case .shared:
-                    you = true
-                    rank = 3
-                case .pending, .deletion:
-                    if region.firstLine == line && !continuation { rank = 6 }
-                    else { rank = pin ? 5 : 4 }
-                }
-                if rank > priority {
-                    best = region
-                    priority = rank
-                }
-            }
-            guard let best else { return nil }
-            return (best, priority >= 5, you && priority >= 3)
-        }
-    }
-
-    public enum GutterAuthorshipUpdate: Sendable {
-        public enum LabelsUpdate: Sendable, Equatable {
-            case retain
-            case replace([UInt64: String])
-        }
-
-        case snapshot(revision: UInt64, regions: [AuthoredGutterRegion], unitLabels: [UInt64: String] = [:])
-        case retain(revision: UInt64)
-        case patch(base: UInt64, revision: UInt64, added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion], labelsUpdate: LabelsUpdate = .retain)
-
-        func resolved(reusing previous: GutterAuthorship?, sourceLineCount: UInt32?) -> GutterAuthorship? {
-            switch self {
-            case .snapshot(let revision, let added, let unitLabels):
-                return replacing(revision: revision, previous: [], added: added, removed: [], unitLabels: unitLabels, sourceLineCount: sourceLineCount)
-            case .retain(let revision):
-                guard let previous, previous.revision == revision,
-                      Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
-                return previous
-            case .patch(let base, let revision, let added, let removed, let labelsUpdate):
-                guard let previous, previous.revision == base else { return nil }
-                let nextLabels: [UInt64: String]
-                switch labelsUpdate {
-                case .retain:
-                    nextLabels = previous.unitLabels
-                case .replace(let labels):
-                    nextLabels = labels
-                }
-                if added.isEmpty && removed.isEmpty {
-                    guard Self.fits(previous.index.last?.maxLast, sourceLineCount) else { return nil }
-                    return GutterAuthorship(revision: revision, index: previous.index, unitLabels: nextLabels)
-                }
-                return replacing(revision: revision, previous: previous.index, added: added,
-                                 removed: removed, unitLabels: nextLabels, sourceLineCount: sourceLineCount)
-            }
-        }
-
-        private static func fits(_ lastLine: UInt32?, _ sourceLineCount: UInt32?) -> Bool {
-            guard let lastLine, let sourceLineCount else { return true }
-            return lastLine < sourceLineCount
-        }
-
-        private func replacing(
-            revision: UInt64, previous: [GutterAuthorship.IndexedRegion],
-            added: [AuthoredGutterRegion], removed: [AuthoredGutterRegion],
-            unitLabels: [UInt64: String], sourceLineCount: UInt32?
-        ) -> GutterAuthorship? {
-            guard removed.count <= previous.count else { return nil }
-            var removals = Set(removed)
-            guard removals.count == removed.count else { return nil }
-            let additions = added.sorted(by: AuthoredGutterRegion.precedes)
-            var index: [GutterAuthorship.IndexedRegion] = []
-            index.reserveCapacity(previous.count - removed.count + added.count)
-            var next = 0
-            func append(_ region: AuthoredGutterRegion) -> Bool {
-                guard Self.fits(region.lastLine, sourceLineCount), index.last?.region != region else { return false }
-                let maxLast = max(region.lastLine, index.last?.maxLast ?? 0)
-                index.append(.init(region: region, maxLast: maxLast))
-                return true
-            }
-            for entry in previous where removals.remove(entry.region) == nil {
-                while next < additions.count && AuthoredGutterRegion.precedes(additions[next], entry.region) {
-                    guard append(additions[next]) else { return nil }
-                    next += 1
-                }
-                guard append(entry.region) else { return nil }
-            }
-            guard removals.isEmpty else { return nil }
-            for region in additions[next...] {
-                guard append(region) else { return nil }
-            }
-            return GutterAuthorship(revision: revision, index: index, unitLabels: unitLabels)
-        }
-    }
-
     /// One scrollbar overview mark: a source line where a diagnostic starts and the most severe severity there.
     public struct DiagnosticOverviewMark: Sendable, Equatable {
         public let line: UInt32
@@ -2077,7 +1918,6 @@ public enum Wire {
         public let lineNumberWidth: UInt8
         public let signColWidth: UInt8
         public let entries: GutterEntries
-        public let authorship: GutterAuthorship?
         /// The document's diagnostics for the scrollbar overview, or nil when it has none.
         public let diagnosticOverview: DiagnosticOverview?
         public let reviewMarks: [UInt64: GutterReviewMark]
@@ -2094,7 +1934,7 @@ public enum Wire {
         }
 
         /// Creates resolved gutter state from an immutable entry collection.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: GutterEntries, authorship: GutterAuthorship? = nil, cursorDiagnostic: String? = nil, diagnosticOverview: DiagnosticOverview? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
+        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entries: GutterEntries, cursorDiagnostic: String? = nil, diagnosticOverview: DiagnosticOverview? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
             self.windowId = windowId
             self.contentRow = contentRow
             self.contentCol = contentCol
@@ -2107,7 +1947,6 @@ public enum Wire {
             self.lineNumberWidth = lineNumberWidth
             self.signColWidth = signColWidth
             self.entries = entries
-            self.authorship = authorship
             self.diagnosticOverview = diagnosticOverview
             self.reviewMarks = reviewMarks
         }
@@ -2136,13 +1975,12 @@ public enum Wire {
         public let lineNumberWidth: UInt8
         public let signColWidth: UInt8
         public let entryUpdate: GutterEntryUpdate
-        public let authorshipUpdate: GutterAuthorshipUpdate?
         public let diagnosticOverviewUpdate: DiagnosticOverviewUpdate?
         /// Complete visual-mark replacement, independent of resident entry retention.
         public let reviewMarks: [UInt64: GutterReviewMark]
 
         /// Creates one unresolved gutter transition from decoded wire fields.
-        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, authorshipUpdate: GutterAuthorshipUpdate? = nil, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
+        public init(windowId: UInt16, contentRow: UInt16, contentCol: UInt16, contentHeight: UInt16, isActive: Bool, contentWidth: UInt16, cursorLine: UInt32, lineNumberStyle: LineNumberStyle, lineNumberWidth: UInt8, signColWidth: UInt8, entryUpdate: GutterEntryUpdate, cursorDiagnostic: String? = nil, diagnosticOverviewUpdate: DiagnosticOverviewUpdate? = nil, reviewMarks: [UInt64: GutterReviewMark] = [:]) {
             self.windowId = windowId
             self.contentRow = contentRow
             self.contentCol = contentCol
@@ -2155,7 +1993,6 @@ public enum Wire {
             self.lineNumberWidth = lineNumberWidth
             self.signColWidth = signColWidth
             self.entryUpdate = entryUpdate
-            self.authorshipUpdate = authorshipUpdate
             self.diagnosticOverviewUpdate = diagnosticOverviewUpdate
             self.reviewMarks = reviewMarks
         }
@@ -2169,7 +2006,6 @@ public enum Wire {
                 cursorLine: gutter.cursorLine, lineNumberStyle: gutter.lineNumberStyle,
                 lineNumberWidth: gutter.lineNumberWidth, signColWidth: gutter.signColWidth,
                 entryUpdate: .replace(gutter.entries),
-                authorshipUpdate: gutter.authorship.map { .snapshot(revision: $0.revision, regions: $0.index.map(\.region), unitLabels: $0.unitLabels) },
                 cursorDiagnostic: gutter.cursorDiagnostic,
                 diagnosticOverviewUpdate: gutter.diagnosticOverview.map { .replace($0) },
                 reviewMarks: gutter.reviewMarks
@@ -2195,20 +2031,6 @@ public enum Wire {
                 entries = previousEntries
             }
 
-            let authorship: GutterAuthorship?
-            if let authorshipUpdate {
-                let identity = entries.residentIdentity
-                let sameSource = identity != nil && previous?.windowId == windowId &&
-                    identity?.contentEpoch == previous?.entries.residentIdentity?.contentEpoch
-                guard let resolved = authorshipUpdate.resolved(
-                    reusing: sameSource ? previous?.authorship : nil,
-                    sourceLineCount: identity?.lineCount
-                ) else { return nil }
-                authorship = resolved
-            } else {
-                authorship = nil
-            }
-
             // A retained overview names the revision this window already committed; anything else rejects the frame.
             let diagnosticOverview: DiagnosticOverview?
             switch diagnosticOverviewUpdate {
@@ -2227,7 +2049,7 @@ public enum Wire {
                 contentHeight: contentHeight, isActive: isActive, contentWidth: contentWidth,
                 cursorLine: cursorLine, lineNumberStyle: lineNumberStyle,
                 lineNumberWidth: lineNumberWidth, signColWidth: signColWidth,
-                entries: entries, authorship: authorship, cursorDiagnostic: cursorDiagnostic,
+                entries: entries, cursorDiagnostic: cursorDiagnostic,
                 diagnosticOverview: diagnosticOverview, reviewMarks: reviewMarks
             )
         }
@@ -2474,7 +2296,7 @@ public enum Wire {
         case styledAssistant(lines: [[StyledTextRun]])
         /// Assistant message with BEAM-authored semantic markdown blocks.
         case assistantMarkdown(blocks: [AgentMarkdownBlock])
-        case thinking(text: String, collapsed: Bool)
+        case thinking(text: String, collapsed: Bool, durationMs: UInt32 = 0)
         case toolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, result: String, previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())
         /// Tool call with pre-styled result runs from tree-sitter.
         case styledToolCall(name: String, summary: String, status: UInt8, isError: Bool, collapsed: Bool, autoApprovedScope: UInt8, durationMs: UInt32, resultLines: [[StyledTextRun]], previewKind: UInt8, previewLines: [String], step: ToolStep = ToolStep())

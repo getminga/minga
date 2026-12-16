@@ -1093,6 +1093,78 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
 
   # ── Command ───────────────────────────────────────────────────────────────
 
+  # Generated commands count text from the schema. Hand-written commands keep their own accounting.
+  defp command_text_bytes(model, op) do
+    name = op["name"]
+
+    count =
+      case model.cf_by_opcode[name] do
+        nil ->
+          opcode_sections(model, name)
+          |> Enum.flat_map(&section_text_bytes(&1, model.smap))
+
+        record ->
+          record_text_bytes(all_fields(record), "value", model.smap)
+      end
+
+    case count do
+      [] ->
+        []
+
+      terms ->
+        "            $crate::Command::#{pascal(name)}(value) => #{sum_text_bytes(terms)},\n"
+    end
+  end
+
+  defp section_text_bytes(section, structures) do
+    terms =
+      if counted_section?(section),
+        do: text_bytes(counted_section_field(section), "section", structures),
+        else: record_text_bytes(all_fields(section), "section", structures)
+
+    case terms do
+      [] ->
+        []
+
+      terms ->
+        [
+          "value.#{field_ident(section["name"])}.as_ref().map_or(0, |section| #{sum_text_bytes(terms)})"
+        ]
+    end
+  end
+
+  defp counted_section_field(section),
+    do: %{"type" => "counted_array", "element" => section["element"]}
+
+  defp record_text_bytes(fields, value, structures) do
+    Enum.flat_map(fields, fn field ->
+      text_bytes(field, "#{value}.#{field_ident(field["name"])}", structures)
+    end)
+  end
+
+  defp text_bytes(%{"type" => t}, value, _structures) when is_map_key(@string_header_sizes, t),
+    do: ["#{value}.len()"]
+
+  defp text_bytes(%{"type" => "struct", "element" => element}, value, structures),
+    do: record_text_bytes(all_fields(Map.fetch!(structures, element)), value, structures)
+
+  defp text_bytes(%{"type" => "counted_array", "element" => element}, value, structures) do
+    case text_bytes(element_field(element), "entry", structures) do
+      [] ->
+        []
+
+      terms ->
+        [
+          "#{value}.iter().map(|entry| #{sum_text_bytes(terms)}).fold(0usize, usize::saturating_add)"
+        ]
+    end
+  end
+
+  defp text_bytes(_field, _value, _structures), do: []
+
+  defp sum_text_bytes([first | rest]),
+    do: Enum.reduce(rest, first, fn term, total -> "#{total}.saturating_add(#{term})" end)
+
   defp command_file(model) do
     custom_ops = Enum.filter(model.b2f, &(framing(&1) == :custom))
 
@@ -1123,6 +1195,11 @@ defmodule Minga.Mix.ProtocolGenerator.Rust do
         &"            Command::#{pascal(&1["name"])}(_) => \"#{&1["name"]}\",\n"
       ),
       "        }\n    }\n}\n\n",
+      "// Expand in the model crate, outside the wire crate's proved decoder and encoder code.\n",
+      "/// Counts owned text in schema-decoded fields, including nested records and sections. Hand-decoded commands return zero and must be accounted for by their caller.\n",
+      "#[macro_export]\nmacro_rules! schema_text_bytes {\n    ($command:expr) => {\n        match $command {\n",
+      Enum.map(generated_ops(model), &command_text_bytes(model, &1)),
+      "            _ => 0,\n        }\n    };\n}\n\n",
       "fn fail(opcode: u8, offset: usize, kind: ErrorKind) -> DecodeError {\n    DecodeError {\n        opcode: Some(opcode),\n        offset,\n        kind,\n    }\n}\n\n",
       "fn finish(command: Command, opcode: u8, body: &Cursor<'_>) -> Result<(Command, usize), DecodeError> {\n",
       "    if body.pos == body.bytes.len() {\n        Ok((command, body.pos))\n    } else {\n        Err(fail(opcode, body.pos, ErrorKind::TrailingBytes))\n    }\n}\n\n",

@@ -179,6 +179,37 @@ defmodule MingaEditor.Agent.PromptInputTest do
            ) == 1
   end
 
+  test "Send and Queue reject a presentation after edit+undo aliases Buffer.version" do
+    {state, _regular} = prompt_state("draft to send")
+    {state, _runtime, _connection, ui} = with_send_owner(state)
+    {state, _output, _model, _lease, _registry} = present(state, 20, 201)
+    buffer = ui.panel.prompt_buffer
+    {version, seq0} = Buffer.sync_revision(buffer)
+
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    {^version, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+
+    dispatch = fn accepted ->
+      send(self(), :dispatched)
+      accepted
+    end
+
+    rejected_send = PromptInput.submit_displayed(state, 201, nil, dispatch)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_send) ==
+             "The draft changed. Review it and send again."
+
+    rejected_queue = PromptInput.queue_displayed(state, 201, nil, dispatch)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_queue) ==
+             "The draft changed. Review it and send again."
+
+    refute_receive :dispatched
+  end
+
   test "a late parent IME commit can neither refocus a transcript nor write into a different pane" do
     {state, _regular} = prompt_state("parent draft")
     {state, _runtime, _connection, _ui} = with_send_owner(state)
@@ -235,6 +266,36 @@ defmodule MingaEditor.Agent.PromptInputTest do
     end
 
     accepted = GuiActionHandler.dispatch(state, {:agent_composer_submit, 201, offer})
+    assert PromptBuffer.input_text(accepted.workspace.agent_ui) == ""
+  end
+
+  test "native Send and Queue reject an earlier presentation even when undo restores its draft version" do
+    {state, _regular} = prompt_state("/help")
+    {state, _runtime, _connection, ui} = with_send_owner(state)
+    {state, _output, _model, _lease, _registry} = present(state, 20, 201)
+    buffer = ui.panel.prompt_buffer
+    offer = DraftSave.attachment_offer(ui.draft_save)
+    version = Buffer.version(buffer)
+
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == version
+
+    for action <- [
+          {:agent_composer_submit, 201, offer},
+          {:agent_composer_queue, 201, offer, :steering, {"fixture-agent", "request", 1}}
+        ] do
+      rejected = GuiActionHandler.dispatch(state, action)
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected) ==
+               "The draft changed. Review it and send again."
+
+      assert Buffer.content(buffer) == "/help"
+    end
+
+    {fresh, _, _, _, _} = present(state, 20, 202)
+    accepted = GuiActionHandler.dispatch(fresh, {:agent_composer_submit, 202, offer})
     assert PromptBuffer.input_text(accepted.workspace.agent_ui) == ""
   end
 
@@ -760,6 +821,11 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert seq2 > seq1
 
     assert PromptInput.composer_position(state, position) == :error
+
+    refused = GuiActionHandler.dispatch(state, {:drop_files, 1, {:text, position}, ["image.png"]})
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+             "The draft position changed. Drop the files again."
 
     {fresh_state, _fresh_output, fresh_model, _fresh_lease, _fresh_registry} =
       present(state, 20, 402)

@@ -68,6 +68,8 @@ defmodule MingaEditor.Frontend.Manager do
           | {:command_observer, ([binary()] -> term())}
           | {:output_retry_ms, pos_integer()}
           | {:output_failure_ms, non_neg_integer()}
+          | {:frame_ack_timeout_ms, pos_integer()}
+          | {:conn_epoch, pos_integer()}
           | {:tty_path, String.t() | nil}
           | {:renderer_env, (-> [{charlist(), charlist()}])}
           | {:renderer_exit_timeout_ms, non_neg_integer()}
@@ -135,6 +137,13 @@ defmodule MingaEditor.Frontend.Manager do
   def reserve_recovery_context(server \\ __MODULE__),
     do: GenServer.call(server, :reserve_recovery_context)
 
+  @doc "Reports that an acknowledged frame lease timed out before its frontend result arrived."
+  @spec report_frame_timeout(GenServer.server(), non_neg_integer(), non_neg_integer()) :: :ok
+  def report_frame_timeout(server \\ __MODULE__, generation, frame_seq)
+      when is_integer(generation) and generation >= 0 and is_integer(frame_seq) and frame_seq >= 0 do
+    GenServer.cast(server, {:report_frame_timeout, generation, frame_seq})
+  end
+
   @doc "Subscribes the calling process to receive input events."
   @impl MingaEditor.Frontend.Adapter
   @spec subscribe(GenServer.server()) :: :ok
@@ -192,9 +201,11 @@ defmodule MingaEditor.Frontend.Manager do
       command_observer: Keyword.get(opts, :command_observer),
       output_retry_ms: Keyword.get(opts, :output_retry_ms, 2),
       output_failure_ms: Keyword.get(opts, :output_failure_ms, 50),
+      frame_ack_timeout_ms: Keyword.get(opts, :frame_ack_timeout_ms, 5_000),
       renderer_exit_timeout_ms:
         Keyword.get(opts, :renderer_exit_timeout_ms, @renderer_exit_timeout_ms),
-      renderer_env: Keyword.get(opts, :renderer_env, &TerminalOverrides.launch_env/0)
+      renderer_env: Keyword.get(opts, :renderer_env, &TerminalOverrides.launch_env/0),
+      conn_epoch: Keyword.get(opts, :conn_epoch, 0)
     }
 
     result = {:ok, start_port(state, port_opener)}
@@ -279,41 +290,17 @@ defmodule MingaEditor.Frontend.Manager do
   end
 
   @impl true
+  @spec handle_cast(term(), state()) :: {:noreply, state()}
+  def handle_cast({:report_frame_timeout, generation, frame_seq}, state) do
+    {:noreply, OutputHandler.report_frame_timeout(state, generation, frame_seq)}
+  end
+
+  @impl true
   @spec handle_info(term(), state()) :: {:noreply, state()} | {:stop, term(), state()}
   def handle_info({port, {:data, data}}, %{port: port} = state) do
     case data |> Protocol.decode_event() |> with_text_inset() do
-      {:ok, {:ready, width, height, caps, protocol_version, text_inset}} ->
-        handle_ready(state, {width, height, text_inset}, caps, protocol_version)
-
-      {:ok, {:capabilities_updated, caps}} ->
-        new_state = %{state | capabilities: caps}
-        broadcast(new_state.subscribers, {:minga_input, {:capabilities_updated, caps}})
-        {:noreply, new_state}
-
-      {:ok, {:frontend_foreground, status}} ->
-        new_state = %{state | foreground: status}
-        broadcast(new_state.subscribers, {:minga_input, {:frontend_foreground, status}})
-        {:noreply, new_state}
-
-      {:ok, {:terminal_report, report}} ->
-        new_state = %{state | terminal_report: report}
-        broadcast(new_state.subscribers, {:minga_input, {:terminal_report, report}})
-        {:noreply, new_state}
-
-      {:ok, {:resize, width, height, text_inset}} ->
-        {:noreply, resize(state, width, height, text_inset)}
-
-      {:ok, {:frame_applied, generation, frame_seq} = event} ->
-        {:noreply, OutputHandler.frame_applied(state, event, generation, frame_seq)}
-
-      {:ok, {:log_message, level, text}} ->
-        subsystem = if state.capabilities.frontend_type == :native_gui, do: :gui, else: :port
-        log_renderer_message(level, subsystem, text)
-        {:noreply, state}
-
       {:ok, event} ->
-        broadcast(state.subscribers, {:minga_input, event})
-        {:noreply, state}
+        handle_decoded_event(event, state)
 
       {:error, reason} ->
         Minga.Log.warning(
@@ -336,6 +323,10 @@ defmodule MingaEditor.Frontend.Manager do
 
   def handle_info({:retry_frontend_output, token}, state) do
     {:noreply, OutputHandler.retry(state, token)}
+  end
+
+  def handle_info({:in_flight_frame_timeout, token, generation, frame_seq}, state) do
+    {:noreply, OutputHandler.in_flight_timeout(state, token, generation, frame_seq)}
   end
 
   def handle_info({port, {:exit_status, 0}}, %{port: port} = state) do
@@ -391,10 +382,18 @@ defmodule MingaEditor.Frontend.Manager do
   # process, so it has nothing to stop.
   @spec stop_renderer(state()) :: :ok
   # A frontend that draws no gutter margins sends ready and resize without a text inset, which means 0.
-  @spec with_text_inset({:ok, Protocol.input_event()} | {:error, term()}) ::
-          {:ok, Protocol.input_event()} | {:error, term()}
+  @spec with_text_inset({:ok, Protocol.input_event()} | {:error, :malformed | :unknown_opcode}) ::
+          {:ok, term()} | {:error, :malformed | :unknown_opcode}
   defp with_text_inset({:ok, {:ready, width, height, caps, protocol_version}}),
-    do: {:ok, {:ready, width, height, caps, protocol_version, 0}}
+    do: {:ok, {:ready, width, height, caps, protocol_version, 0, nil}}
+
+  defp with_text_inset({:ok, {:ready, width, height, caps, protocol_version, text_inset}}),
+    do: {:ok, {:ready, width, height, caps, protocol_version, text_inset, nil}}
+
+  defp with_text_inset(
+         {:ok, {:ready, width, height, caps, protocol_version, text_inset, conn_epoch}}
+       ),
+       do: {:ok, {:ready, width, height, caps, protocol_version, text_inset, conn_epoch}}
 
   defp with_text_inset({:ok, {:resize, width, height}}), do: {:ok, {:resize, width, height, 0}}
   defp with_text_inset(decoded), do: decoded
@@ -440,8 +439,22 @@ defmodule MingaEditor.Frontend.Manager do
     # framing used in spawn mode. Stdout is not the protocol, because Mix,
     # Hex, extensions and the VM itself can print to it at any time, and one
     # stray byte there would be read as a frame length.
+    epoch = if state.conn_epoch > 0, do: state.conn_epoch, else: next_conn_epoch()
     port = port_opener.({:fd, 0, 0}, [:binary, {:packet, 4}, :eof])
-    %{state | port: port}
+
+    probed_state = %{
+      state
+      | port: port,
+        ready: false,
+        conn_epoch: epoch,
+        pending_probe: :sent,
+        pending_probe_epoch: epoch
+    }
+
+    {_admission, updated_state} =
+      OutputHandler.write_control(probed_state, Protocol.encode_reset_probe(epoch))
+
+    updated_state
   end
 
   defp start_port(state, port_opener) do
@@ -518,33 +531,138 @@ defmodule MingaEditor.Frontend.Manager do
   # does NOT mark it ready. This way the BEAM never streams frames the frontend
   # cannot decode (silent desync); the frontend displays the error and the
   # operator rebuilds it with `mix protocol.gen`.
+  @spec handle_decoded_event(term(), state()) :: {:noreply, state()}
+  defp handle_decoded_event(
+         {:ready, width, height, caps, protocol_version, text_inset, event_epoch},
+         state
+       ) do
+    handle_ready(state, {width, height, text_inset}, caps, protocol_version, event_epoch)
+  end
+
+  defp handle_decoded_event({:capabilities_updated, caps}, state) do
+    new_state = %{state | capabilities: caps}
+    broadcast(new_state.subscribers, {:minga_input, {:capabilities_updated, caps}})
+    {:noreply, new_state}
+  end
+
+  defp handle_decoded_event({:frontend_foreground, status}, state) do
+    new_state = %{state | foreground: status}
+    broadcast(new_state.subscribers, {:minga_input, {:frontend_foreground, status}})
+    {:noreply, new_state}
+  end
+
+  defp handle_decoded_event({:terminal_report, report}, state) do
+    new_state = %{state | terminal_report: report}
+    broadcast(new_state.subscribers, {:minga_input, {:terminal_report, report}})
+    {:noreply, new_state}
+  end
+
+  defp handle_decoded_event({:resize, width, height, text_inset}, state) do
+    {:noreply, resize(state, width, height, text_inset)}
+  end
+
+  defp handle_decoded_event(
+         {:frame_applied, generation, frame_seq} = event,
+         %{ready: true} = state
+       ) do
+    {:noreply, OutputHandler.frame_applied(state, event, generation, frame_seq)}
+  end
+
+  defp handle_decoded_event({:frame_applied, _generation, _frame_seq}, state) do
+    {:noreply, state}
+  end
+
+  defp handle_decoded_event(
+         {:frame_rejected, generation, frame_seq, last_applied, _reason, disposition} = event,
+         %{ready: true} = state
+       ) do
+    {:noreply,
+     OutputHandler.frame_rejected(
+       state,
+       event,
+       generation,
+       frame_seq,
+       last_applied,
+       disposition
+     )}
+  end
+
+  defp handle_decoded_event({:frame_rejected, _, _, _, _, _}, state),
+    do: {:noreply, state}
+
+  defp handle_decoded_event(
+         {:window_ref_miss, generation, frame_seq, last_applied, _window_id} = event,
+         %{ready: true} = state
+       ) do
+    {:noreply, OutputHandler.window_ref_miss(state, event, generation, frame_seq, last_applied)}
+  end
+
+  defp handle_decoded_event({:window_ref_miss, _, _, _, _}, state),
+    do: {:noreply, state}
+
+  defp handle_decoded_event(
+         {:request_keyframe, last_applied, failed_generation} = event,
+         %{ready: true} = state
+       ) do
+    {:noreply, OutputHandler.request_keyframe(state, event, failed_generation, last_applied)}
+  end
+
+  defp handle_decoded_event({:request_keyframe, _, _}, state),
+    do: {:noreply, state}
+
+  defp handle_decoded_event({:log_message, level, text}, state) do
+    subsystem = if state.capabilities.frontend_type == :native_gui, do: :gui, else: :port
+    log_renderer_message(level, subsystem, text)
+    {:noreply, state}
+  end
+
+  defp handle_decoded_event(event, state) do
+    broadcast(state.subscribers, {:minga_input, event})
+    {:noreply, state}
+  end
+
   @spec handle_ready(
           state(),
           {pos_integer(), pos_integer(), Protocol.text_inset()},
           MingaEditor.Frontend.Capabilities.t(),
-          non_neg_integer()
+          non_neg_integer(),
+          non_neg_integer() | nil
         ) :: {:noreply, state()}
-  defp handle_ready(state, {width, height, text_inset}, caps, protocol_version) do
+  defp handle_ready(state, {width, height, text_inset}, caps, protocol_version, event_epoch) do
     expected = Minga.Protocol.Opcodes.protocol_version()
 
-    case protocol_version do
-      ^expected ->
+    cond do
+      protocol_version != expected ->
+        reject_protocol_mismatch(state, expected, protocol_version)
+
+      is_integer(state.pending_probe_epoch) and event_epoch != state.pending_probe_epoch ->
+        {:noreply, state}
+
+      state.ready ->
+        {:noreply, state}
+
+      true ->
         # A ready starts a connection: what the last one said about its place and its terminal no longer holds.
-        new_state = %{
-          state
-          | ready: true,
-            terminal_size: {width, height},
-            text_inset: text_inset,
-            capabilities: caps,
-            foreground: nil,
-            terminal_report: nil
-        }
+        cleared_state = OutputHandler.clear_in_flight_timer(state)
+
+        new_state =
+          %{
+            cleared_state
+            | ready: true,
+              pending_probe: :none,
+              pending_probe_epoch: nil,
+              terminal_size: {width, height},
+              text_inset: text_inset,
+              capabilities: caps,
+              foreground: nil,
+              terminal_report: nil,
+              output_pressure:
+                OutputPressure.reset_connection_state(cleared_state.output_pressure)
+          }
+          |> OutputHandler.drain()
 
         broadcast(new_state.subscribers, {:minga_input, {:ready, width, height, text_inset}})
         {:noreply, new_state}
-
-      other ->
-        reject_protocol_mismatch(state, expected, other)
     end
   end
 
@@ -585,8 +703,14 @@ defmodule MingaEditor.Frontend.Manager do
     output_pressure = OutputPressure.revoke_frames(state.output_pressure)
     state = %{state | ready: false, output_pressure: output_pressure}
 
-    {_admission, state} = OutputHandler.write_control(state, command)
-    {:noreply, state}
+    {_admission, updated_state} = OutputHandler.write_control(state, command)
+    {:noreply, updated_state}
+  end
+
+  @spec next_conn_epoch() :: pos_integer()
+  defp next_conn_epoch do
+    seq = System.unique_integer([:monotonic, :positive])
+    rem(seq - 1, 0xFFFF_FFFF) + 1
   end
 
   @spec broadcast([pid()], term()) :: :ok

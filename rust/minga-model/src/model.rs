@@ -137,6 +137,11 @@ impl Model {
         &self.committed
     }
 
+    /// Resets the committed admission identity after a connection-reset handshake (`reset_probe`) while keeping committed content visible until the replacement keyframe publishes.
+    pub fn reset_connection(&mut self) {
+        self.committed.identity = None;
+    }
+
     /// Applies one frame whole or not at all and returns the status to send for it, or `None` for a frame from an older generation. The committed model changes only in `publish`, and `frame_applied` comes only from a published frame.
     pub fn apply(&mut self, incoming: &Frame<'_>) -> Option<Status> {
         self.apply_checked(incoming, |_, _| Ok(())).0
@@ -160,6 +165,17 @@ impl Model {
         };
         let answer = self.publish(incoming, last_applied, decision, checked);
         (answer, kept)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_with_limits(
+        &mut self,
+        incoming: &Frame<'_>,
+        limits: crate::limits::FrameLimits,
+    ) -> Option<Status> {
+        let last_applied = self.committed.last_applied_frame_seq();
+        let decision = crate::frame::validate_with_limits(&self.committed, incoming, limits);
+        self.publish(incoming, last_applied, decision, Ok(()))
     }
 
     /// Settles a frame once `validate` has decided it and the caller's check has run: it decides what the frame publishes and the status to send, and it is the one place the committed model changes. It takes plain values and no closure, so everything `apply_checked` does after the check is this one function. `last_applied_frame_seq` is the committed model's before the frame, and `checked` is the check's outcome: `Err(reason)` when it refused, and `Ok(())` when it passed or did not run, as for every decision but `Decision::Publish`.

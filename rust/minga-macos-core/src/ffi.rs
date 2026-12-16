@@ -9,20 +9,34 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
+use std::sync::Arc;
 
+use minga_frontend_core::authorship::Authorship;
 use minga_frontend_core::columns::checked_text;
-use minga_frontend_core::{CommitOwner, Effect};
+use minga_frontend_core::{Chrome, CommitOwner, Effect, QuitPhase};
 use minga_model::pure::rows::StoreMode;
 use minga_model::window::Window;
+use minga_wire::generated::enums::ApplicationQuitOutcome;
 use minga_wire::generated::messages::Rect;
 use minga_wire::generated::opcodes;
+use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 
 use crate::encode::{
-    GuiActionArgs, default_macos_capabilities, encode_gui_action_packet4, encode_key_packet4,
-    encode_mouse_packet4, encode_paste_packet4, encode_ready_packet4, encode_resize_packet4,
-    encode_scroll_packet4, make_capabilities,
+    default_macos_capabilities, encode_key_packet4, encode_mouse_packet4, encode_packet4,
+    encode_paste_packet4, encode_ready_packet4, encode_ready_with_epoch_packet4,
+    encode_resize_packet4, frame_packet4, make_capabilities,
 };
-use crate::state::MingaCore;
+use crate::outbound::{OutboundSlots, build as build_outbound};
+use crate::quit::QuitDirectives;
+use crate::state::{MingaCore, SettleStep, SettledStatus, Settlement, SwiftInput};
+use crate::stream::{PacketAssembler, StreamError};
+use minga_model::connection::Delivery;
+use minga_wire::generated::enums::FrameRejectionReason;
+
+mod overlays;
+pub use overlays::*;
+mod status_bar;
+pub use status_bar::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);
@@ -287,28 +301,49 @@ pub struct MingaCapabilities {
     pub focus_evidence: u8,
 }
 
-/// Trivial C-ABI descriptor for encoding `gui_action` (0x07).
+/// A borrowed byte slice passed into an encoder. `ptr` may be NULL only when `len` is 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MingaGuiAction {
-    pub action_code: u8,
-    pub sub_kind: u8,
-    pub u64_a: u64,
-    pub u64_b: u64,
-    pub u32_a: u32,
-    pub u32_b: u32,
-    pub i32_a: i32,
-    pub u16_a: u16,
-    pub u16_b: u16,
-    pub u16_c: u16,
-    pub u8_a: u8,
-    pub flag_a: bool,
-    pub bytes_a_ptr: *const u8,
-    pub bytes_a_len: usize,
-    pub bytes_b_ptr: *const u8,
-    pub bytes_b_len: usize,
-    pub bytes_c_ptr: *const u8,
-    pub bytes_c_len: usize,
+pub struct MingaBytes {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+/// C-ABI descriptor for one frontend-to-BEAM message, read by `crate::outbound::build`, which documents which slot holds which field for every message.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaOutboundMessage {
+    pub opcode: u8,
+    pub action: u8,
+    pub kind: u8,
+    pub u8_0: u8,
+    pub u8_1: u8,
+    pub u8_2: u8,
+    pub u8_3: u8,
+    pub flag_0: bool,
+    pub flag_1: bool,
+    pub flag_2: bool,
+    pub u16_0: u16,
+    pub u16_1: u16,
+    pub u16_2: u16,
+    pub u16_3: u16,
+    pub i32_0: i32,
+    pub i32_1: i32,
+    pub u32_0: u32,
+    pub u32_1: u32,
+    pub u32_2: u32,
+    pub u32_3: u32,
+    pub u32_4: u32,
+    pub u32_5: u32,
+    pub u64_0: u64,
+    pub u64_1: u64,
+    pub u64_2: u64,
+    pub u64_3: u64,
+    pub bytes_0: MingaBytes,
+    pub bytes_1: MingaBytes,
+    pub bytes_2: MingaBytes,
+    pub list_ptr: *const MingaBytes,
+    pub list_len: usize,
 }
 
 fn into_byte_buffer(mut vec: Vec<u8>) -> MingaByteBuffer {
@@ -455,6 +490,21 @@ pub unsafe extern "C" fn minga_core_free(handle: *mut MingaCoreHandle) {
     }));
 }
 
+/// Resets admission identity after `reset_probe`, preserving committed content, chrome, and any active quit handshake until replacement publishes.
+///
+/// # Safety
+/// If `handle` is non-null, it must have been created by `minga_core_new` and not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_reset_connection(handle: *mut MingaCoreHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        unsafe { &mut *handle }.0.reset_connection();
+    }));
+}
+
 /// Returns the wire protocol version compiled into `minga-wire`.
 #[unsafe(no_mangle)]
 pub extern "C" fn minga_core_protocol_version() -> u16 {
@@ -538,6 +588,430 @@ pub unsafe extern "C" fn minga_core_feed_bytes(
         summary.ok
     }))
     .unwrap_or(false)
+}
+
+/// Opaque reader-thread framer for one connection: splits the BEAM's `{:packet, 4}` stream and decodes each packet into deliveries.
+pub struct MingaInboundFramer(PacketAssembler);
+
+/// Opaque deliveries decoded from one packet, owned by whoever holds the pointer until `minga_core_receive` takes them.
+pub struct MingaDeliveries(Vec<Delivery>, Vec<(u32, u32)>);
+
+/// One frame the core settled; see [`crate::state::Settlement`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaSettlement {
+    /// 0 dropped (no status sent), 1 `frame_applied`, 2 `frame_rejected`, 3 `window_ref_miss`.
+    pub status: u8,
+    pub paired: bool,
+    pub generation: u32,
+    pub frame_seq: u32,
+    pub base_frame_seq: u32,
+    pub last_applied_frame_seq: u32,
+    pub reason: u8,
+    pub disposition: u8,
+    pub window_id: u16,
+    pub disagreement: bool,
+    pub has_core_verdict: bool,
+    /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
+    pub core_verdict: u8,
+    pub has_swift_verdict: bool,
+    /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
+    pub swift_verdict: u8,
+}
+
+fn verdict_byte(verdict: Option<Option<FrameRejectionReason>>) -> (bool, u8) {
+    match verdict {
+        None => (false, 0),
+        Some(None) => (true, 0),
+        Some(Some(reason)) => (true, reason.to_wire()),
+    }
+}
+
+impl From<Settlement> for MingaSettlement {
+    fn from(settlement: Settlement) -> Self {
+        let (status, reason, disposition, window_id) = match settlement.status {
+            SettledStatus::Dropped => (0, 0, 0, 0),
+            SettledStatus::Applied => (1, 0, 0, 0),
+            SettledStatus::Rejected {
+                reason,
+                disposition,
+            } => (2, reason, disposition, 0),
+            SettledStatus::RefMiss { window_id } => (3, 0, 0, window_id),
+        };
+        let (has_core_verdict, core_verdict) = verdict_byte(settlement.core_verdict);
+        let (has_swift_verdict, swift_verdict) = verdict_byte(settlement.swift_verdict);
+        Self {
+            status,
+            paired: settlement.paired,
+            generation: settlement.generation,
+            frame_seq: settlement.frame_seq,
+            base_frame_seq: settlement.base_frame_seq,
+            last_applied_frame_seq: settlement.last_applied_frame_seq,
+            reason,
+            disposition,
+            window_id,
+            disagreement: settlement.disagreement,
+            has_core_verdict,
+            core_verdict,
+            has_swift_verdict,
+            swift_verdict,
+        }
+    }
+}
+
+/// Creates a framer that refuses packets longer than `max_packet_bytes` (capped at the wire maximum).
+#[unsafe(no_mangle)]
+pub extern "C" fn minga_framer_new(max_packet_bytes: usize) -> *mut MingaInboundFramer {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MingaInboundFramer(PacketAssembler::new(
+            max_packet_bytes,
+        ))))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// The ceilings an open transaction may grow to while a framer retains it (`crate::weight::TransactionLimits`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaTransactionLimits {
+    pub commands: u64,
+    pub staged_bytes: u64,
+    pub wire_bytes: u64,
+    pub rows: u64,
+    pub spans: u64,
+    pub overlays: u64,
+    pub splice_entries: u64,
+    pub locator_entries: u64,
+}
+
+/// The structural dimensions Swift's decoder charges, as `MingaTransactionLimits` names them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaStructuralWeight {
+    pub rows: u64,
+    pub spans: u64,
+    pub overlays: u64,
+    pub splice_entries: u64,
+    pub locator_entries: u64,
+}
+
+impl From<crate::weight::TransactionLimits> for MingaTransactionLimits {
+    fn from(limits: crate::weight::TransactionLimits) -> Self {
+        let s = limits.structural;
+        Self {
+            commands: limits.commands as u64,
+            staged_bytes: limits.staged_bytes as u64,
+            wire_bytes: limits.wire_bytes as u64,
+            rows: s.rows as u64,
+            spans: s.spans as u64,
+            overlays: s.overlays as u64,
+            splice_entries: s.splice_entries as u64,
+            locator_entries: s.locator_entries as u64,
+        }
+    }
+}
+
+impl From<MingaTransactionLimits> for crate::weight::TransactionLimits {
+    fn from(limits: MingaTransactionLimits) -> Self {
+        let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+        Self {
+            commands: size(limits.commands),
+            staged_bytes: size(limits.staged_bytes),
+            wire_bytes: size(limits.wire_bytes),
+            structural: crate::weight::StructuralWeight {
+                rows: size(limits.rows),
+                spans: size(limits.spans),
+                overlays: size(limits.overlays),
+                splice_entries: size(limits.splice_entries),
+                locator_entries: size(limits.locator_entries),
+            },
+        }
+    }
+}
+
+/// Writes the production transaction limits to `out`. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `out` must be valid for one write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_transaction_limits_default(out: *mut MingaTransactionLimits) {
+    if !out.is_null() {
+        // SAFETY: the caller guarantees `out` is valid for one write.
+        unsafe { out.write(crate::weight::TransactionLimits::DEFAULT.into()) };
+    }
+}
+
+/// Creates a framer like `minga_framer_new` whose open transactions may grow only to `*limits`. Tests use it to hold the framer and Swift's staging to the same limits; NULL `limits` means the production ones.
+///
+/// # Safety
+/// If non-null, `limits` must be valid for one read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_new_with_limits(
+    max_packet_bytes: usize,
+    limits: *const MingaTransactionLimits,
+) -> *mut MingaInboundFramer {
+    let limits = if limits.is_null() {
+        crate::weight::TransactionLimits::DEFAULT
+    } else {
+        // SAFETY: the caller guarantees a non-null `limits` is valid for one read.
+        unsafe { limits.read() }.into()
+    };
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MingaInboundFramer(PacketAssembler::with_limits(
+            max_packet_bytes,
+            limits,
+        ))))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Test seam: sums the structural weight of every command in one packet payload into `out`. Returns false, writing nothing, when the payload does not decode.
+///
+/// # Safety
+/// `bytes` must be valid for `len` reads (or `len` 0), and a non-null `out` valid for one write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_structural_weight(
+    bytes: *const u8,
+    len: usize,
+    out: *mut MingaStructuralWeight,
+) -> bool {
+    if out.is_null() || (bytes.is_null() && len > 0) {
+        return false;
+    }
+    let payload: &[u8] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller guarantees `bytes` is valid for `len` reads.
+        unsafe { slice::from_raw_parts(bytes, len) }
+    };
+    let weight = catch_unwind(|| {
+        let mut total = crate::weight::StructuralWeight::default();
+        let mut pos = 0;
+        while pos < payload.len() {
+            let span = minga_wire::next_command(payload, pos).ok()?;
+            if span.name().is_some() {
+                let (command, _) = minga_wire::decode_command(payload, span.start).ok()?;
+                let w = crate::weight::StructuralWeight::of(&command);
+                total.rows += w.rows;
+                total.spans += w.spans;
+                total.overlays += w.overlays;
+                total.splice_entries += w.splice_entries;
+                total.locator_entries += w.locator_entries;
+            }
+            pos = span.end;
+        }
+        Some(total)
+    })
+    .ok()
+    .flatten();
+    let Some(w) = weight else { return false };
+    // SAFETY: `out` is non-null and the caller guarantees it is valid for one write.
+    unsafe {
+        out.write(MingaStructuralWeight {
+            rows: w.rows as u64,
+            spans: w.spans as u64,
+            overlays: w.overlays as u64,
+            splice_entries: w.splice_entries as u64,
+            locator_entries: w.locator_entries as u64,
+        })
+    };
+    true
+}
+
+/// Frees a framer. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `framer` must come from `minga_framer_new` and not have been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_free(framer: *mut MingaInboundFramer) {
+    if framer.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `framer` came from `Box::into_raw` in `minga_framer_new` and is non-null.
+        drop(unsafe { Box::from_raw(framer) });
+    }));
+}
+
+/// Appends bytes read from the BEAM. A payload pointer from `minga_framer_next_packet` stops being valid.
+///
+/// # Safety
+/// `framer` must be valid; `ptr` must be valid for `len` bytes when `len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_push(
+    framer: *mut MingaInboundFramer,
+    ptr: *const u8,
+    len: usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if framer.is_null() {
+            return false;
+        }
+        // SAFETY: `bytes_from_raw` checks `len == 0` / null and borrows only for this call.
+        let Some(bytes) = (unsafe { bytes_from_raw(ptr, len) }) else {
+            return false;
+        };
+        // SAFETY: `framer` is non-null and exclusively owned by this call.
+        unsafe { &mut *framer }.0.push(bytes);
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Takes the next complete packet. Returns 0 when more bytes are needed, 1 for a packet, and 2 when a length prefix is over the limit (written to `out_declared_len`); after 2 the connection must end.
+///
+/// For a packet, `out_payload`/`out_payload_len` borrow its payload from the framer until the next `minga_framer_push` or `minga_framer_free`, and `out_deliveries` receives an owned handle for `minga_core_receive` or `minga_deliveries_free`.
+///
+/// # Safety
+/// Every pointer must be valid and writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_next_packet(
+    framer: *mut MingaInboundFramer,
+    out_payload: *mut *const u8,
+    out_payload_len: *mut usize,
+    out_deliveries: *mut *mut MingaDeliveries,
+    out_declared_len: *mut u32,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if framer.is_null()
+            || out_payload.is_null()
+            || out_payload_len.is_null()
+            || out_deliveries.is_null()
+            || out_declared_len.is_null()
+        {
+            return 0;
+        }
+        // SAFETY: `framer` is non-null and exclusively owned by this call.
+        let assembler = &mut unsafe { &mut *framer }.0;
+        match assembler.next_packet() {
+            Ok(None) => 0,
+            Ok(Some(packet)) => {
+                let payload = assembler.payload(packet.payload);
+                // SAFETY: every out pointer was checked non-null.
+                unsafe {
+                    *out_payload = payload.as_ptr();
+                    *out_payload_len = payload.len();
+                    *out_deliveries = Box::into_raw(Box::new(MingaDeliveries(
+                        packet.deliveries,
+                        packet.over_budget,
+                    )));
+                }
+                1
+            }
+            Err(StreamError::PacketTooLarge(declared)) => {
+                // SAFETY: `out_declared_len` was checked non-null.
+                unsafe { *out_declared_len = declared };
+                2
+            }
+        }
+    }))
+    .unwrap_or(0)
+}
+
+/// Frees deliveries that were never received. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `deliveries` must come from `minga_framer_next_packet` and not have been freed or received.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_deliveries_free(deliveries: *mut MingaDeliveries) {
+    if deliveries.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `deliveries` came from `Box::into_raw` and is non-null.
+        drop(unsafe { Box::from_raw(deliveries) });
+    }));
+}
+
+/// Takes ownership of one packet's deliveries; they wait for `minga_core_settle_step`. Frees `deliveries` even when `handle` is NULL.
+///
+/// # Safety
+/// `handle` must be valid or NULL; `deliveries`, if non-null, must come from `minga_framer_next_packet` and not have been freed or received.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_receive(
+    handle: *mut MingaCoreHandle,
+    deliveries: *mut MingaDeliveries,
+) {
+    if deliveries.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `deliveries` came from `Box::into_raw` and ownership moves here.
+        let owned = unsafe { Box::from_raw(deliveries) };
+        if handle.is_null() {
+            return;
+        }
+        // SAFETY: `handle` is non-null and exclusively owned by this call.
+        let MingaDeliveries(deliveries, over_budget) = *owned;
+        unsafe { &mut *handle }
+            .0
+            .receive_packet(deliveries, over_budget);
+    }));
+}
+
+/// Settles the next waiting delivery. `swift_mode` 0 means Swift staged the frame `swift_frame_seq` with `swift_verdict` (0 accepted, otherwise a `FrameRejectionReason` wire byte); 1 means Swift staged nothing for the rest of the packet, for reason `swift_verdict`; 2 settles with no Swift check.
+///
+/// Returns 0 when nothing is waiting, 1 when out-of-band commands queued their effects, 2 when a frame was settled into `out`, and 255 for invalid arguments.
+///
+/// # Safety
+/// `handle` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_settle_step(
+    handle: *mut MingaCoreHandle,
+    swift_mode: u8,
+    swift_generation: u32,
+    swift_frame_seq: u32,
+    swift_verdict: u8,
+    out: *mut MingaSettlement,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out.is_null() {
+            return 255;
+        }
+        let reason =
+            |raw: u8| FrameRejectionReason::from_wire(raw).unwrap_or(FrameRejectionReason::Unknown);
+        let input = match swift_mode {
+            0 => SwiftInput::Staged {
+                generation: swift_generation,
+                frame_seq: swift_frame_seq,
+                refusal: (swift_verdict != 0).then(|| reason(swift_verdict)),
+            },
+            1 => SwiftInput::Unstaged(if swift_verdict == 0 {
+                FrameRejectionReason::DecodeFailure
+            } else {
+                reason(swift_verdict)
+            }),
+            2 => SwiftInput::CoreOnly,
+            _ => return 255,
+        };
+        // SAFETY: `handle` is non-null and exclusively owned by this call.
+        match unsafe { &mut *handle }.0.settle_step(input) {
+            SettleStep::Exhausted => 0,
+            SettleStep::OutOfBand => 1,
+            SettleStep::Settled(settlement) => {
+                // SAFETY: `out` was checked non-null.
+                unsafe { *out = settlement.into() };
+                2
+            }
+            SettleStep::Unmatched => 3,
+        }
+    }))
+    .unwrap_or(255)
+}
+
+/// A new connection replaced the old one: drops its committed frames, chrome, waiting deliveries, statuses and effects. The quit handshake is untouched.
+///
+/// # Safety
+/// If non-null, `handle` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_replace_connection(handle: *mut MingaCoreHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `handle` is non-null and exclusively owned by this call.
+        unsafe { &mut *handle }.0.replace_connection();
+    }));
 }
 
 /// Returns the monotonic committed revision.
@@ -1028,39 +1502,269 @@ pub unsafe extern "C" fn minga_core_window_chrome(
     .unwrap_or(false)
 }
 
-/// Resolves the authorship strand at `buf_line` for `window_id`.
+/// The chrome one published frame left, shared with the session that published it (`MingaCore::chrome_snapshot`). It never changes: later frames replace the session's chrome, not this one. Every pointer an accessor returns borrows from it and stays valid until `minga_chrome_snapshot_free`.
+pub struct MingaChromeSnapshot(Arc<Chrome>);
+
+/// The committed `gui_focus_owner` (0xAA).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MingaFocusOwner {
+    pub responder: u8,
+    pub surface: u8,
+    pub window_id: u32,
+    pub generation: u32,
+}
+
+/// The committed `gui_search_state`. `query_ptr` borrows the query's bytes from the snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaSearchState {
+    pub active: bool,
+    pub match_count: u32,
+    pub current_index: u32,
+    pub flags: u8,
+    pub query_ptr: *const u8,
+    pub query_len: usize,
+    pub session_id: u32,
+    pub acknowledged_edit_seq: u32,
+    pub status: u8,
+}
+
+impl Default for MingaSearchState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            match_count: 0,
+            current_index: 0,
+            flags: 0,
+            query_ptr: ptr::null(),
+            query_len: 0,
+            session_id: 0,
+            acknowledged_edit_seq: 0,
+            status: 0,
+        }
+    }
+}
+
+/// Borrows the chrome behind a snapshot pointer, or `None` for NULL.
 ///
 /// # Safety
-/// `handle` and `out_strand` (when non-null) must point to valid memory.
+/// `snapshot`, when non-null, must come from `minga_core_chrome_snapshot` and not yet be freed.
+unsafe fn snapshot_chrome<'a>(snapshot: *const MingaChromeSnapshot) -> Option<&'a Chrome> {
+    // SAFETY: the caller guarantees a live snapshot or NULL.
+    unsafe { snapshot.as_ref() }.map(|s| s.0.as_ref())
+}
+
+/// Returns the chrome the session's last published frame left, as a new snapshot the caller owns and frees with `minga_chrome_snapshot_free`. NULL when `handle` is NULL.
+///
+/// # Safety
+/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_window_authorship_strand(
+pub unsafe extern "C" fn minga_core_chrome_snapshot(
     handle: *const MingaCoreHandle,
-    window_id: u16,
-    buf_line: u32,
-    pin: bool,
-    continuation: bool,
-    out_strand: *mut MingaAuthorshipStrand,
-) -> bool {
+) -> *mut MingaChromeSnapshot {
     catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() || out_strand.is_null() {
-            return false;
+        if handle.is_null() {
+            return ptr::null_mut();
         }
         // SAFETY: `handle` is non-null and shared for the duration of this call.
         let core = &unsafe { &*handle }.0;
-        let Some(authorship) = core
-            .chrome()
-            .window(window_id)
-            .and_then(|w| w.gutter.as_deref())
-            .and_then(|g| g.authorship.as_deref())
+        Box::into_raw(Box::new(MingaChromeSnapshot(core.chrome_snapshot())))
+    }))
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Frees a snapshot. Safe with NULL.
+///
+/// # Safety
+/// If `snapshot` is non-null, it must come from `minga_core_chrome_snapshot` and not yet be freed. No pointer borrowed from it may be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_free(snapshot: *mut MingaChromeSnapshot) {
+    if snapshot.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: allocated by `Box::into_raw` in `minga_core_chrome_snapshot` and non-null.
+        drop(unsafe { Box::from_raw(snapshot) });
+    }));
+}
+
+/// Writes the snapshot's focus owner. Returns false when no frame since the last keyframe named one.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_focus_owner(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaFocusOwner,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees a live snapshot or NULL.
+        let Some(owner) = unsafe { snapshot_chrome(snapshot) }.and_then(Chrome::focus) else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = MingaFocusOwner {
+                responder: owner.responder,
+                surface: owner.surface,
+                window_id: owner.window_id,
+                generation: owner.generation,
+            };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Whether `snapshot` holds the very focus owner command `previous` holds, so no frame between them named the owner again. A NULL `previous` stands for the empty chrome before any frame.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_focus_owner(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees live snapshots or NULL.
+        let (Some(current), previous) = (unsafe { snapshot_chrome(snapshot) }, unsafe {
+            snapshot_chrome(previous)
+        }) else {
+            return false;
+        };
+        current.same_focus_command(previous.unwrap_or(&Chrome::default()))
+    }))
+    .unwrap_or(false)
+}
+
+/// Writes the snapshot's search state, borrowing its query bytes from the snapshot. Returns false when no frame since the last keyframe sent one.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_search_state(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaSearchState,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees a live snapshot or NULL.
+        let Some(search) = unsafe { snapshot_chrome(snapshot) }.and_then(Chrome::search_state)
         else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = MingaSearchState {
+                active: search.active != 0,
+                match_count: search.match_count,
+                current_index: search.current_index,
+                flags: search.flags,
+                query_ptr: search.query.as_ptr(),
+                query_len: search.query.len(),
+                session_id: search.session_id,
+                acknowledged_edit_seq: search.acknowledged_edit_seq,
+                status: search.status,
+            };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Whether `snapshot` holds the very search state command `previous` holds, so no frame between them sent it again. A NULL `previous` stands for the empty chrome before any frame.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_search_state(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees live snapshots or NULL.
+        let (Some(current), previous) = (unsafe { snapshot_chrome(snapshot) }, unsafe {
+            snapshot_chrome(previous)
+        }) else {
+            return false;
+        };
+        current.same_search_state_command(previous.unwrap_or(&Chrome::default()))
+    }))
+    .unwrap_or(false)
+}
+
+/// Borrows `window_id`'s committed authorship from the snapshot, or returns NULL when its gutter carries none. The pointer is valid until the snapshot is freed.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_authorship(
+    snapshot: *const MingaChromeSnapshot,
+    window_id: u16,
+) -> *const Authorship {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees a live snapshot or NULL.
+        unsafe { snapshot_chrome(snapshot) }
+            .and_then(|chrome| chrome.window(window_id))
+            .and_then(|window| window.gutter.as_deref())
+            .and_then(|gutter| gutter.authorship.as_deref())
+            .map_or(ptr::null(), ptr::from_ref)
+    }))
+    .unwrap_or(ptr::null())
+}
+
+/// The authorship's revision, which a later retain or patch names. 0 for NULL.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_revision(authorship: *const Authorship) -> u64 {
+    // SAFETY: the caller guarantees NULL or a live borrow.
+    unsafe { authorship.as_ref() }.map_or(0, |a| a.revision)
+}
+
+/// Whether the authorship has no regions. True for NULL.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_is_empty(authorship: *const Authorship) -> bool {
+    // SAFETY: the caller guarantees NULL or a live borrow.
+    unsafe { authorship.as_ref() }.is_none_or(Authorship::is_empty)
+}
+
+/// Resolves the strand on source line `buf_line`. `pin` is true for the first source row a pane shows, `continuation` for a wrapped row's later part. Returns false when no strand covers the line.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_mark(
+    authorship: *const Authorship,
+    buf_line: u32,
+    pin: bool,
+    continuation: bool,
+    out: *mut MingaAuthorshipStrand,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees NULL or a live borrow.
+        let Some(authorship) = (unsafe { authorship.as_ref() }) else {
             return false;
         };
         let Some(mark) = authorship.mark(buf_line, pin, continuation) else {
             return false;
         };
-        // SAFETY: `out_strand` was checked non-null.
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null.
         unsafe {
-            *out_strand = MingaAuthorshipStrand {
+            *out = MingaAuthorshipStrand {
                 role: mark.region.role as u8,
                 unit: mark.region.unit,
                 first_line: mark.region.first_line,
@@ -1069,6 +1773,36 @@ pub unsafe extern "C" fn minga_core_window_authorship_strand(
                 is_head: mark.head,
                 shared_with_user: mark.shared,
             };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Borrows the label of authored unit `unit` (section 0x0D) into `out_ptr` and `out_len`. Returns false for unit 0 or a unit with no label.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot; `out_ptr` and `out_len` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_unit_label(
+    authorship: *const Authorship,
+    unit: u64,
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if unit == 0 || out_ptr.is_null() || out_len.is_null() {
+            return false;
+        }
+        // SAFETY: the caller guarantees NULL or a live borrow.
+        let Some(label) = (unsafe { authorship.as_ref() }).and_then(|a| a.unit_labels.get(&unit))
+        else {
+            return false;
+        };
+        // SAFETY: both outputs were checked non-null.
+        unsafe {
+            *out_ptr = label.as_ptr();
+            *out_len = label.len();
         }
         true
     }))
@@ -1151,6 +1885,11 @@ pub unsafe extern "C" fn minga_core_take_effect(
                 u32_arg: u32::from(count),
                 ..MingaCoreEffect::default()
             },
+            Effect::ResetProbe { epoch } => MingaCoreEffect {
+                kind: 10,
+                u32_arg: epoch,
+                ..MingaCoreEffect::default()
+            },
         };
         // SAFETY: `out_effect` was checked non-null.
         unsafe { *out_effect = ffi_effect };
@@ -1172,60 +1911,168 @@ pub unsafe extern "C" fn minga_core_free_effect(effect: MingaCoreEffect) {
     }
 }
 
-/// Begins a quit handshake, writing the request ID to `out_request_id`.
+/// What the shell does after one quit transition; see [`crate::quit::QuitDirectives`].
+///
+/// `reply_to_host` is 0 for no reply, 1 to terminate, and 2 to cancel or release the waiting host. `disposition` is 0 when the transition settles no core exit, otherwise 1 + [`CoreExitDisposition`]. Free with `minga_core_free_quit_directives`.
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct MingaQuitDirectives {
+    pub has_request: bool,
+    pub request_id: u32,
+    pub reply_to_host: u8,
+    pub quit_application: bool,
+    pub restore_focus: bool,
+    pub pending: bool,
+    pub disposition: u8,
+    pub failure: MingaByteBuffer,
+}
+
+impl From<QuitDirectives> for MingaQuitDirectives {
+    fn from(d: QuitDirectives) -> MingaQuitDirectives {
+        MingaQuitDirectives {
+            has_request: d.send_request.is_some(),
+            request_id: d.send_request.unwrap_or(0),
+            reply_to_host: match d.reply_to_host {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+            quit_application: d.quit_application,
+            restore_focus: d.restore_focus,
+            pending: d.pending,
+            disposition: d.disposition.map_or(0, |disposition| disposition as u8 + 1),
+            failure: d.failure.map_or_else(MingaByteBuffer::default, |text| {
+                into_byte_buffer(text.into_bytes())
+            }),
+        }
+    }
+}
+
+/// Reports one host lifecycle event to the quit handshake and writes what the shell does next.
+///
+/// Events: 0 Quit chosen (`flag` = waiting for the first frame), 1 startup finished, 2 request written (`flag` = delivered), 3 core exited, 4 connection replaced, 5 transport closed, 6 transport recovery expired, 7 startup failed. Returns false for an unknown event or null pointers.
 ///
 /// # Safety
-/// `handle` and `out_request_id` (when non-null) must point to valid memory.
+/// `handle` and `out` (when non-null) must point to valid memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_quit_begin(
+pub unsafe extern "C" fn minga_core_quit_event(
     handle: *mut MingaCoreHandle,
-    out_request_id: *mut u32,
+    event: u8,
+    flag: bool,
+    out: *mut MingaQuitDirectives,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() || out_request_id.is_null() {
+        if handle.is_null() || out.is_null() {
             return false;
         }
         // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
-        let core = &mut unsafe { &mut *handle }.0;
-        let Some(request_id) = core.quit_begin() else {
-            return false;
+        let quit = unsafe { &mut *handle }.0.quit();
+        let directives = match event {
+            0 => quit.begin(flag),
+            1 => quit.startup_did_finish(),
+            2 => quit.request_sent(flag),
+            3 => quit.core_did_exit(),
+            4 => quit.replace_connection(),
+            5 => quit.transport_did_disconnect(),
+            6 => quit.transport_recovery_did_expire(),
+            7 => quit.startup_did_fail(),
+            _ => return false,
         };
-        // SAFETY: `out_request_id` was checked non-null.
-        unsafe { *out_request_id = request_id };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = directives.into() };
         true
     }))
     .unwrap_or(false)
 }
 
-/// Marks the active quit request as failed to send so future close requests can retry.
+/// Applies one `application_quit_response` effect. Returns false, writing nothing, when the response does not match the active request or a pointer is invalid.
 ///
 /// # Safety
-/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
+/// `handle` and `out` must be valid; `buffer_name` and `detail` must be valid for their lengths during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_quit_failed(handle: *mut MingaCoreHandle) {
-    if handle.is_null() {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
-        unsafe { &mut *handle }.0.quit_failed();
-    }));
-}
-
-/// Returns whether the BEAM confirmed that quitting is proceeding.
-///
-/// # Safety
-/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_quit_proceeding(handle: *const MingaCoreHandle) -> bool {
+pub unsafe extern "C" fn minga_core_quit_receive(
+    handle: *mut MingaCoreHandle,
+    request_id: u32,
+    outcome: u8,
+    dirty_count: u16,
+    buffer_name: *const u8,
+    buffer_name_len: usize,
+    detail: *const u8,
+    detail_len: usize,
+    out: *mut MingaQuitDirectives,
+) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() {
+        if handle.is_null() || out.is_null() {
             return false;
         }
-        // SAFETY: `handle` is non-null and shared for the duration of this call.
-        unsafe { &*handle }.0.quit_proceeding()
+        let Some(outcome) = ApplicationQuitOutcome::from_wire(outcome) else {
+            return false;
+        };
+        // SAFETY: Caller guarantees both byte ranges are valid for the duration of this call.
+        let (Some(buffer_name), Some(detail)) = (
+            unsafe { bytes_from_raw(buffer_name, buffer_name_len) },
+            unsafe { bytes_from_raw(detail, detail_len) },
+        ) else {
+            return false;
+        };
+        let response = ApplicationQuitResponse {
+            request_id,
+            outcome,
+            dirty_count,
+            buffer_name: buffer_name.to_vec(),
+            detail: detail.to_vec(),
+        };
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        let Some(directives) = unsafe { &mut *handle }.0.quit().receive(&response) else {
+            return false;
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = directives.into() };
+        true
     }))
     .unwrap_or(false)
+}
+
+/// Writes the active quit attempt's request id (0 when none) and returns its phase: 0 idle, 1 waiting for startup, 2 awaiting the core's answer, 3 the core's prompt is asking, 4 proceeding. Returns 0 for null pointers.
+///
+/// # Safety
+/// `handle` and `out_request_id` (when non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_quit_phase(
+    handle: *mut MingaCoreHandle,
+    out_request_id: *mut u32,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_request_id.is_null() {
+            return 0;
+        }
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        let quit = unsafe { &mut *handle }.0.quit();
+        let (phase, request_id) = if quit.awaiting_startup() {
+            (1, 0)
+        } else {
+            match quit.phase() {
+                QuitPhase::Idle => (0, 0),
+                QuitPhase::Awaiting(id) => (2, id),
+                QuitPhase::Deciding(id) => (3, id),
+                QuitPhase::Proceeding(id) => (4, id),
+            }
+        };
+        // SAFETY: `out_request_id` was checked non-null.
+        unsafe { *out_request_id = request_id };
+        phase
+    }))
+    .unwrap_or(0)
+}
+
+/// Frees the failure text owned by a `MingaQuitDirectives`.
+///
+/// # Safety
+/// `directives.failure` must have come from this library and not yet been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_free_quit_directives(directives: MingaQuitDirectives) {
+    // SAFETY: Caller guarantees the buffer came from this library and is not double-freed.
+    unsafe { minga_core_free_bytes(directives.failure) };
 }
 
 /// Pops the next queued `{:packet, 4}` outbound packet into `out_buf`.
@@ -1280,6 +2127,40 @@ fn write_encoded(out_buf: *mut MingaByteBuffer, encoded: Option<Vec<u8>>) -> boo
     true
 }
 
+/// Converts an optional C `MingaCapabilities` pointer into wire `Capabilities`.
+///
+/// # Safety
+/// If `caps` is non-null, it must point to a valid `MingaCapabilities`.
+unsafe fn capabilities_from_ffi(
+    caps: *const MingaCapabilities,
+) -> minga_wire::outbound::Capabilities {
+    if caps.is_null() {
+        default_macos_capabilities()
+    } else {
+        // SAFETY: `caps` was checked non-null and points to a valid `MingaCapabilities`.
+        let c = unsafe { &*caps };
+        let v3 = if c.has_v3 {
+            Some((c.platform, c.presentation_boundary, c.focus_evidence))
+        } else {
+            None
+        };
+        make_capabilities(
+            c.frontend_type,
+            c.color_depth,
+            c.unicode_width,
+            c.image_support,
+            c.float_support,
+            c.text_rendering,
+            c.semantic_ui,
+            c.resource_policy_version,
+            c.max_frame_bytes,
+            c.max_frame_commands,
+            c.max_window_rows,
+            v3,
+        )
+    }
+}
+
 /// Encodes a `{:packet, 4}`-framed `ready` message.
 ///
 /// # Safety
@@ -1293,34 +2174,43 @@ pub unsafe extern "C" fn minga_core_encode_ready(
     out_buf: *mut MingaByteBuffer,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        let capabilities = if caps.is_null() {
-            default_macos_capabilities()
-        } else {
-            // SAFETY: `caps` was checked non-null and points to a valid `MingaCapabilities`.
-            let c = unsafe { &*caps };
-            let v3 = if c.has_v3 {
-                Some((c.platform, c.presentation_boundary, c.focus_evidence))
-            } else {
-                None
-            };
-            make_capabilities(
-                c.frontend_type,
-                c.color_depth,
-                c.unicode_width,
-                c.image_support,
-                c.float_support,
-                c.text_rendering,
-                c.semantic_ui,
-                c.resource_policy_version,
-                c.max_frame_bytes,
-                c.max_frame_commands,
-                c.max_window_rows,
-                v3,
-            )
-        };
+        // SAFETY: Caller upholds `caps` validity when non-null.
+        let capabilities = unsafe { capabilities_from_ffi(caps) };
         write_encoded(
             out_buf,
             encode_ready_packet4(width, height, capabilities, protocol_version),
+        )
+    }))
+    .unwrap_or(false)
+}
+
+/// Encodes a `{:packet, 4}`-framed `ready` message with `text_inset` and echoed `conn_epoch`.
+///
+/// # Safety
+/// `caps` (if non-null) and `out_buf` (if non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_encode_ready_with_epoch(
+    width: u16,
+    height: u16,
+    caps: *const MingaCapabilities,
+    protocol_version: u16,
+    text_inset: u8,
+    conn_epoch: u32,
+    out_buf: *mut MingaByteBuffer,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller upholds `caps` validity when non-null.
+        let capabilities = unsafe { capabilities_from_ffi(caps) };
+        write_encoded(
+            out_buf,
+            encode_ready_with_epoch_packet4(
+                width,
+                height,
+                capabilities,
+                protocol_version,
+                text_inset,
+                conn_epoch,
+            ),
         )
     }))
     .unwrap_or(false)
@@ -1386,45 +2276,6 @@ pub unsafe extern "C" fn minga_core_encode_mouse(
     .unwrap_or(false)
 }
 
-/// Encodes a `{:packet, 4}`-framed `scroll_batch` message.
-///
-/// # Safety
-/// `out_buf` (if non-null) must point to valid memory.
-#[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn minga_core_encode_scroll(
-    window_id: u16,
-    delta_rows: i16,
-    direction: u8,
-    flags: u8,
-    seq: u32,
-    anchor_line: u32,
-    anchor_offset: u16,
-    buffer_sequence: u64,
-    authoritative_scroll_seq: u32,
-    fold_generation: u32,
-    out_buf: *mut MingaByteBuffer,
-) -> bool {
-    catch_unwind(AssertUnwindSafe(|| {
-        write_encoded(
-            out_buf,
-            encode_scroll_packet4(
-                window_id,
-                delta_rows,
-                direction,
-                flags,
-                seq,
-                anchor_line,
-                anchor_offset,
-                buffer_sequence,
-                authoritative_scroll_seq,
-                fold_generation,
-            ),
-        )
-    }))
-    .unwrap_or(false)
-}
-
 /// Encodes a `{:packet, 4}`-framed `paste_event` message.
 ///
 /// # Safety
@@ -1445,47 +2296,86 @@ pub unsafe extern "C" fn minga_core_encode_paste(
     .unwrap_or(false)
 }
 
-/// Encodes a `{:packet, 4}`-framed `gui_action` message.
+/// Encodes one `{:packet, 4}`-framed frontend-to-BEAM message from a `MingaOutboundMessage` descriptor.
+///
+/// Returns `false` when the descriptor names no message this frontend sends, holds a value outside a closed vocabulary, or a field does not fit its wire format.
 ///
 /// # Safety
-/// `action` (if non-null), its referenced byte slices, and `out_buf` (if non-null) must point to valid memory.
+/// `message` (if non-null), every byte slice it references, the `list_len` `MingaBytes` at `list_ptr`, and `out_buf` (if non-null) must point to valid memory for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_encode_gui_action(
-    action: *const MingaGuiAction,
+pub unsafe extern "C" fn minga_core_encode_outbound(
+    message: *const MingaOutboundMessage,
     out_buf: *mut MingaByteBuffer,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if action.is_null() {
+        if message.is_null() {
             return false;
         }
-        // SAFETY: `action` was checked non-null and points to a valid `MingaGuiAction`.
-        let a = unsafe { &*action };
-        // SAFETY: Each `bytes_from_raw` validates null/length invariants for the duration of this call.
-        let (Some(bytes_a), Some(bytes_b), Some(bytes_c)) = (
-            unsafe { bytes_from_raw(a.bytes_a_ptr, a.bytes_a_len) },
-            unsafe { bytes_from_raw(a.bytes_b_ptr, a.bytes_b_len) },
-            unsafe { bytes_from_raw(a.bytes_c_ptr, a.bytes_c_len) },
+        // SAFETY: `message` was checked non-null and the caller guarantees it points to a valid descriptor.
+        let m = unsafe { &*message };
+        // SAFETY: Each `bytes_from_raw` validates the null/length invariant for the duration of this call.
+        let (Some(bytes_0), Some(bytes_1), Some(bytes_2)) = (
+            unsafe { bytes_from_raw(m.bytes_0.ptr, m.bytes_0.len) },
+            unsafe { bytes_from_raw(m.bytes_1.ptr, m.bytes_1.len) },
+            unsafe { bytes_from_raw(m.bytes_2.ptr, m.bytes_2.len) },
         ) else {
             return false;
         };
-        let args = GuiActionArgs {
-            action_code: a.action_code,
-            sub_kind: a.sub_kind,
-            u64_a: a.u64_a,
-            u64_b: a.u64_b,
-            u32_a: a.u32_a,
-            u32_b: a.u32_b,
-            i32_a: a.i32_a,
-            u16_a: a.u16_a,
-            u16_b: a.u16_b,
-            u16_c: a.u16_c,
-            u8_a: a.u8_a,
-            flag_a: a.flag_a,
-            bytes_a,
-            bytes_b,
-            bytes_c,
+        let list = if m.list_len == 0 {
+            Vec::new()
+        } else {
+            if m.list_ptr.is_null() {
+                return false;
+            }
+            // SAFETY: `list_ptr` is non-null and the caller guarantees `list_len` valid `MingaBytes` entries.
+            let entries = unsafe { slice::from_raw_parts(m.list_ptr, m.list_len) };
+            let mut list = Vec::with_capacity(entries.len());
+            for entry in entries {
+                // SAFETY: The caller guarantees each entry references valid memory for its length.
+                let Some(item) = (unsafe { bytes_from_raw(entry.ptr, entry.len) }) else {
+                    return false;
+                };
+                list.push(item);
+            }
+            list
         };
-        write_encoded(out_buf, encode_gui_action_packet4(&args))
+        let slots = OutboundSlots {
+            opcode: m.opcode,
+            action: m.action,
+            kind: m.kind,
+            u8s: [m.u8_0, m.u8_1, m.u8_2, m.u8_3],
+            flags: [m.flag_0, m.flag_1, m.flag_2],
+            u16s: [m.u16_0, m.u16_1, m.u16_2, m.u16_3],
+            i32s: [m.i32_0, m.i32_1],
+            u32s: [m.u32_0, m.u32_1, m.u32_2, m.u32_3, m.u32_4, m.u32_5],
+            u64s: [m.u64_0, m.u64_1, m.u64_2, m.u64_3],
+            bytes: [bytes_0, bytes_1, bytes_2],
+            list,
+        };
+        write_encoded(
+            out_buf,
+            build_outbound(&slots).as_ref().and_then(encode_packet4),
+        )
+    }))
+    .unwrap_or(false)
+}
+
+/// Frames an already encoded payload as one `{:packet, 4}` packet. Returns `false` when the payload is empty or larger than the protocol's packet limit.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes when `len > 0`, and `out_buf` (if non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_frame_packet(
+    ptr: *const u8,
+    len: usize,
+    out_buf: *mut MingaByteBuffer,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `bytes_from_raw` validates the null/length invariant for the duration of this call.
+        let Some(payload) = (unsafe { bytes_from_raw(ptr, len) }) else {
+            return false;
+        };
+        write_encoded(out_buf, frame_packet4(payload))
     }))
     .unwrap_or(false)
 }

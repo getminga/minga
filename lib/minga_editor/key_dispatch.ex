@@ -67,7 +67,12 @@ defmodule MingaEditor.KeyDispatch do
              :insert_newline,
              :insert_line_below,
              :insert_line_above,
-             :reindent_visual_selection
+             :reindent_visual_selection,
+             :goto_definition,
+             :peek_definition,
+             :find_references,
+             :goto_type_definition,
+             :goto_implementation
            ],
       do: true
 
@@ -381,7 +386,7 @@ defmodule MingaEditor.KeyDispatch do
          else: state
 
     case Ordered.waiting_for(state) do
-      {:parser, _} ->
+      key when is_tuple(key) and elem(key, 0) in [:parser, :selection] ->
         Ordered.on_settle(state, fn
           state, :resume -> run_commands(state, rest, source, finish)
           state, :abort -> finish.(state, :abort)
@@ -474,7 +479,7 @@ defmodule MingaEditor.KeyDispatch do
         ) :: EditorState.t()
   defp settle_after_advice(state, after_advice, entry_key) do
     case Ordered.waiting_for(state) do
-      {:parser, _} = key when key != entry_key ->
+      key when is_tuple(key) and elem(key, 0) in [:parser, :selection] and key != entry_key ->
         Ordered.after_replay(state, fn
           state, :resume -> after_advice.(state)
           state, :abort -> state

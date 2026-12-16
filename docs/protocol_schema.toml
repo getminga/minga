@@ -155,7 +155,9 @@ version = "2.0.0"
 # protocol_version 111 (#5571) adds gui_action pane_row_fit (0x86) so native GUI frontends report body row capacity under the 32 pt split pane header rail, gui_agent_chat section 0x18 (pane_target) for clicking an unfocused conversation header to focus it, and section 0x13 (file_icon) on gui_window_content / deltas so split file headers share Devicon parity with the status bar.
 # protocol_version 112 (#5760) upgrades scroll_batch (0x09) to fixed:33 carrying versioned, authority- and fold-generation-fenced anchor intents and appends scroll_ack(u32), authoritative_scroll_seq(u32), fold_generation(u32), and buffer_sequence(u64) to gui_window_content scroll_presentation (0x0A).
 # protocol_version 113 appends content_epoch(u32) to scroll_batch (0x09), upgrading it to fixed:37 so same-pane buffer switches reject wheels from the prior epoch.
-protocol_version = 113
+# protocol_version 114 (#5494) appends u32 duration_ms to gui_agent_transcript thinking entries (0x03) so folded thoughts report how long Minga thought.
+# protocol_version 115 adds reset_probe (0x63) and epoch-tagged ready rehandshake so connected-mode BEAM Manager restarts re-synchronize surviving frontend pipes deterministically.
+protocol_version = 115
 description = "Minga port protocol opcode registry"
 
 # Directions:
@@ -514,6 +516,19 @@ value = 0x18
 direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
+
+# reset_probe notifies a connected-mode frontend over surviving pipes that a new
+# BEAM Manager generation is starting at `epoch`. The frontend resets its frame
+# state and answers with an epoch-tagged `ready` carrying the same epoch.
+# fixed:5 = opcode(1) + epoch(u32).
+[[opcodes]]
+category = "render"
+name = "reset_probe"
+value = 0x63
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Terminal TUI always restarts via spawned port and never reuses pipes" }
+framing = "fixed:5"
 
 # Frontend configuration commands.
 [[opcodes]]
@@ -4116,3 +4131,7 @@ fields = [
   { name = "flags", type = "u8" },
   { name = "status", type = "u8" },
 ]
+
+[[command_fields]]
+opcode = "reset_probe"
+fields = [{ name = "epoch", type = "u32" }]

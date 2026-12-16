@@ -48,8 +48,12 @@ pub enum MessageBody {
     User { text: Vec<u8> },
     /// 0x02.
     Assistant { text: Vec<u8> },
-    /// 0x03.
-    Thinking { collapsed: bool, text: Vec<u8> },
+    /// 0x03. `duration_ms` is how long the model thought (protocol 114); an older body without it decodes as 0.
+    Thinking {
+        collapsed: bool,
+        text: Vec<u8>,
+        duration_ms: u32,
+    },
     /// 0x04.
     ToolCall(ToolCall),
     /// 0x05.
@@ -602,8 +606,25 @@ fn read_thinking(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match cursor.read_string32() {
-        Ok(text) => Ok(MessageBody::Thinking { collapsed, text }),
+    let text = match cursor.read_string32() {
+        Ok(text) => text,
+        Err(e) => return Err(e),
+    };
+    // A u32 `duration_ms` follows the text. A body that stops after the text is the older shape and decodes with a duration of 0, so the decoder accepts both.
+    if cursor.is_at_end() {
+        return Ok(MessageBody::Thinking {
+            collapsed,
+            text,
+            duration_ms: 0,
+        });
+    }
+    // Explicit `match` rather than `?`, like the rest of this file: the Aeneas totality proof cannot split the `?` desugaring.
+    match cursor.read_u32() {
+        Ok(duration_ms) => Ok(MessageBody::Thinking {
+            collapsed,
+            text,
+            duration_ms,
+        }),
         Err(e) => Err(e),
     }
 }
@@ -1282,9 +1303,14 @@ pub(crate) mod golden {
             | MessageBody::UserSentNow { text } => {
                 fields.push(("Text", bytes(text)));
             }
-            MessageBody::Thinking { collapsed, text } => {
+            MessageBody::Thinking {
+                collapsed,
+                text,
+                duration_ms,
+            } => {
                 fields.push(("Collapsed", flag(*collapsed)));
                 fields.push(("Text", bytes(text)));
+                fields.push(("DurationMs", int(*duration_ms)));
             }
             MessageBody::ToolCall(call) => tool_call(&mut fields, call),
             MessageBody::System { level, text } => {

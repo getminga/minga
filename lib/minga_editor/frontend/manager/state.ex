@@ -15,6 +15,7 @@ defmodule MingaEditor.Frontend.Manager.State do
   - `:connected` — BEAM is the child; the GUI parent already set up stdin/stdout pipes. Port.Manager connects to fd 0/1 instead of spawning.
   """
   @type port_mode :: :spawn | :connected
+  @type pending_probe :: :none | :due | :sent
   @type port_commander :: (port(), iodata(), [:nosuspend] -> boolean())
 
   @enforce_keys [:renderer_path, :output_pressure, :port_commander]
@@ -23,6 +24,9 @@ defmodule MingaEditor.Frontend.Manager.State do
             renderer_path: "",
             port_mode: :spawn,
             ready: false,
+            conn_epoch: 0,
+            pending_probe: :none,
+            pending_probe_epoch: nil,
             terminal_size: nil,
             text_inset: 0,
             capabilities: %Capabilities{},
@@ -35,6 +39,8 @@ defmodule MingaEditor.Frontend.Manager.State do
             command_observer: nil,
             output_retry_ms: 2,
             output_failure_ms: 50,
+            frame_ack_timeout_ms: 5_000,
+            in_flight_timer_ref: nil,
             renderer_exit_timeout_ms: 2_000,
             renderer_env: &MingaEditor.Frontend.TerminalOverrides.launch_env/0
 
@@ -44,6 +50,9 @@ defmodule MingaEditor.Frontend.Manager.State do
           renderer_path: String.t(),
           port_mode: port_mode(),
           ready: boolean(),
+          conn_epoch: non_neg_integer(),
+          pending_probe: pending_probe(),
+          pending_probe_epoch: pos_integer() | nil,
           terminal_size: {width :: pos_integer(), height :: pos_integer()} | nil,
           text_inset: MingaEditor.Frontend.Protocol.text_inset(),
           capabilities: Capabilities.t(),
@@ -56,6 +65,8 @@ defmodule MingaEditor.Frontend.Manager.State do
           command_observer: ([binary()] -> term()) | nil,
           output_retry_ms: pos_integer(),
           output_failure_ms: non_neg_integer(),
+          frame_ack_timeout_ms: pos_integer(),
+          in_flight_timer_ref: reference() | nil,
           renderer_exit_timeout_ms: non_neg_integer(),
           renderer_env: (-> [{charlist(), charlist()}])
         }

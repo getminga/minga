@@ -539,7 +539,7 @@ Per row:
   + consequence(string16) + section(string16) + destructive(1)
 ```
 
-`role` is 0 neutral, 1 Minga, or 2 failure. `selected` is zero when no row is selected. The anchor is a grid point from the click; `0xFFFE` in both fields follows the committed caret, and `0xFFFF` in both fields centers the menu. Row IDs belong to this offer only. On activation, return the offer ID and action ID exactly as displayed. The BEAM rejects an old offer or an action no longer in its filtered rows.
+`role` is 0 neutral, 1 Minga, or 2 failure. `selected` is zero when no row is selected. The anchor is a grid point from the click; `0xFFFE` in both fields follows the committed caret, and `0xFFFF` in both fields centers the menu. A visible menu leads with at most two rows (`lead_count` is 0, 1 or 2), and its `offer_id` is never 0. A frontend refuses the frame that carries a menu breaking these rules, or one whose `visible` or `bound_keys` is above 1, whose role is unknown, or whose anchor puts `0xFFFE` or `0xFFFF` in only one field. Row IDs belong to this offer only. On activation, return the offer ID and action ID exactly as displayed. The BEAM rejects an old offer or an action no longer in its filtered rows.
 
 When `bound_keys` is 1, key and pointer choices must name the displayed menu's offer. They mark `target_visible` only if the complete request title was displayed; the BEAM permits filtering and navigation but does not answer the request without that mark. Composed or pasted text names the originating offer and filters without choosing an action.
 
@@ -771,6 +771,9 @@ Structured gutter data for line numbers, signs, and authorship. Each editor pane
 | 0x0A | Diagnostic overview | revision:u64, retain:u8; present only when the document has diagnostics (protocol_version 74) |
 | 0x0B | Diagnostic overview marks | mark_count:u16 + marks, each line:u32 + severity:u8, repeated as needed |
 | 0x0C | Selected Review row marks | mark_count:u16 + marks, each visual row_id:u64 + kind:u8 (1 removed, 2 added), repeated as needed |
+| 0x0D | Authorship labels | label_count:u16 + labels, each unit:u64 + label:string16 |
+
+A section marked "repeated as needed" is a chunk, and each copy adds its entries after the ones before it. Any other section that a command sends more than once takes its last copy, and the frontend checks and commits the command as read that way, so a repeat is never a decode failure (`rust/reference/README.md`, "Repeated gutter sections").
 
 ```
 opcode(1) + window_id(2) + content_row(2) + content_col(2) + content_height(2) + is_active(1) + content_width(2)
@@ -1293,7 +1296,7 @@ Typed body payloads:
 ```
 0x01 (user):      type(1) + text_len(4) + text
 0x02 (assistant): type(1) + text_len(4) + text
-0x03 (thinking):  type(1) + collapsed(1) + text_len(4) + text
+0x03 (thinking):  type(1) + collapsed(1) + text_len(4) + text + duration_ms(4)
 0x04 (tool_call): type(1) + status(1) + error(1) + collapsed(1) + duration_ms(4) + name_len(2) + name + summary_len(2) + summary + state(1) + step_len(2) + step + result_len(4) + result + auto_approved(1) + optional tool_preview_payload
 0x05 (system):    type(1) + level(1) + text_len(4) + text
 0x06 (usage):     type(1) + input(4) + output(4) + cache_read(4) + cache_write(4) + cost_micros(4)
@@ -1308,6 +1311,8 @@ Typed body payloads:
 0x0F (styled_tool_call_with_source): type(1) + source_offer(16) + source_label(string16) + retained_output_present(1: 0/1) + retained_output_offer(16 if present) + fields from `0x08` after its type byte.
 0x10 (user_sent_now): type(1) + text_len(4) + text. Your message sent into a working turn, which Minga read after a step (protocol 109, #5433). Same layout as `0x01`; frontends draw it inside Minga's reply, under a "You ↑ sent now" line, not as a new turn of yours.
 ```
+
+For `thinking` (`0x03`, duration added in protocol 114 for #5494), `duration_ms` is the big-endian `u32` number of milliseconds the thought remained live before folding. `0` means unrecorded (live or legacy session without timing), `1..999` renders as `"Thought for <1 s"`, and `>= 1000` renders as `"Thought for N s"` where `N` is whole seconds (`duration_ms / 1000`). While thinking is still live and `duration_ms == 0`, frontends continue to draw `"Thinking…"`.
 
 For `0x0D`, draw the stopped step and the action even when the card is collapsed. The BEAM supplies the full reason in `step`. Keep the action readable when the pane narrows and omit an empty key hint. Activating the action sends the exact message ID and offer from the displayed row; the frontend does not choose or grant folder access.
 

@@ -294,6 +294,7 @@ pub fn body(kind: u8, variant: u64) -> MessageBody {
         0x03 => MessageBody::Thinking {
             collapsed: variant.is_multiple_of(2),
             text: text(variant),
+            duration_ms: (variant % 10_000) as u32,
         },
         0x04 => MessageBody::ToolCall(tool_call(variant)),
         0x05 => MessageBody::System {

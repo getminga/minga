@@ -822,6 +822,7 @@ mod tests {
             body: MessageBody::Thinking {
                 collapsed,
                 text: text.as_bytes().to_vec(),
+                duration_ms: 0,
             },
         })
     }

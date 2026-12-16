@@ -355,15 +355,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         resident_build_state
       )
 
-    doc_highlights =
-      build_window_highlights(
-        state,
-        scroll,
-        row_store_mode,
-        viewport_bottom,
-        visual_entries,
-        wrapped_coordinates?
-      )
+    doc_highlights = build_window_highlights(state, scroll, row_store_mode, visual_entries)
 
     # Line annotations in display coordinates
     annotations =
@@ -580,6 +572,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         RendererWindow.text_presentation(scroll.window),
         buffer,
         scroll.snapshot.version,
+        scroll.snapshot.change_sequence,
         page.wrap_basis
       )
 
@@ -5125,11 +5118,9 @@ defmodule MingaEditor.RenderModel.Window.Builder do
           state(),
           WindowScroll.t(),
           :windowed | {:resident, non_neg_integer()},
-          non_neg_integer(),
-          [visual_row_entry()],
-          boolean()
+          [visual_row_entry()]
         ) :: [DocumentHighlight.t()]
-  defp build_window_highlights(state, scroll, mode, bottom, entries, wrapped?) do
+  defp build_window_highlights(state, scroll, mode, entries) do
     hover = build_hover_highlights(state, scroll, entries)
 
     case mode do
@@ -5137,54 +5128,29 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         hover
 
       :windowed ->
-        highlights = state.workspace.document_highlights
-        build_document_highlights(highlights, scroll.viewport, bottom, entries, wrapped?) ++ hover
+        case scroll.window.content do
+          {:buffer, buffer} ->
+            state.workspace.document_highlights
+            |> Minga.LSP.DocumentHighlight.for_snapshot(buffer, scroll.snapshot)
+            |> build_document_highlights(entries)
+            |> Kernel.++(hover)
+
+          _other ->
+            hover
+        end
     end
   end
 
   @spec build_document_highlights(
-          [Minga.LSP.DocumentHighlight.t()] | nil,
-          Viewport.t(),
-          non_neg_integer(),
-          [visual_row_entry()],
-          boolean()
+          [Minga.LSP.DocumentHighlight.t()],
+          [visual_row_entry()]
         ) :: [DocumentHighlight.t()]
-  defp build_document_highlights(nil, _viewport, _bottom, _visual_entries, _wrapped?), do: []
-  defp build_document_highlights([], _viewport, _bottom, _visual_entries, _wrapped?), do: []
-
-  defp build_document_highlights(highlights, viewport, viewport_bottom, _visual_entries, false) do
-    highlights
-    |> Enum.filter(fn hl ->
-      hl.start_line < viewport_bottom and hl.end_line >= viewport.top
-    end)
-    |> Enum.map(fn hl ->
-      %DocumentHighlight{
-        start_row: hl.start_line - viewport.top,
-        start_col: hl.start_col,
-        end_row: hl.end_line - viewport.top,
-        end_col: hl.end_col,
-        kind: hl.kind
-      }
-    end)
-  end
-
-  defp build_document_highlights(highlights, _viewport, _viewport_bottom, visual_entries, true) do
+  defp build_document_highlights(highlights, visual_entries) do
     Enum.flat_map(highlights, fn hl ->
-      project_range(
-        hl.start_line,
-        hl.start_col,
-        hl.end_line,
-        hl.end_col,
+      project_highlight(
         visual_entries,
-        fn start_row, start_col, end_row, end_col ->
-          %DocumentHighlight{
-            start_row: start_row,
-            start_col: start_col,
-            end_row: end_row,
-            end_col: end_col,
-            kind: hl.kind
-          }
-        end
+        {{hl.start_line, hl.start_col}, {hl.end_line, hl.end_col}},
+        hl.kind
       )
     end)
   end
@@ -5221,15 +5187,18 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         []
 
       _ ->
-        project_hover_highlights(entries, range)
+        project_highlight(entries, range, :hover)
     end
   end
 
   defp build_hover_highlights(_state, _scroll, _entries), do: []
 
-  @spec project_hover_highlights([visual_row_entry()], HoverPopup.code_range()) ::
-          [DocumentHighlight.t()]
-  defp project_hover_highlights(entries, {{start_line, start_byte}, {end_line, end_byte}}) do
+  @spec project_highlight(
+          [visual_row_entry()],
+          HoverPopup.code_range(),
+          Minga.LSP.DocumentHighlight.kind() | :hover
+        ) :: [DocumentHighlight.t()]
+  defp project_highlight(entries, {{start_line, start_byte}, {end_line, end_byte}}, kind) do
     entries
     |> visual_entries_for_line_range(start_line, end_line)
     |> Enum.flat_map(fn entry ->
@@ -5241,7 +5210,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
           end_row: entry.display_row,
           start_col: col,
           end_col: stop,
-          kind: :hover
+          kind: kind
         }
       end)
     end)
@@ -5434,55 +5403,6 @@ defmodule MingaEditor.RenderModel.Window.Builder do
     Enum.find(visual_entries, &source_selection_entry?(&1, line, line))
   end
 
-  @spec project_range(
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer(),
-          [visual_row_entry()],
-          (non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer() -> term())
-        ) :: [term()]
-  defp project_range(start_line, start_col, end_line, end_col, visual_entries, build_range) do
-    visual_entries
-    |> visual_entries_for_line_range(start_line, end_line)
-    |> Enum.flat_map(
-      &project_entry_range(&1, start_line, start_col, end_line, end_col, build_range)
-    )
-  end
-
-  @spec project_entry_range(
-          visual_row_entry(),
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer(),
-          non_neg_integer(),
-          (non_neg_integer(), non_neg_integer(), non_neg_integer(), non_neg_integer() -> term())
-        ) :: [term()]
-  defp project_entry_range(entry, start_line, start_col, end_line, end_col, build_range) do
-    range_start =
-      if entry.buf_line == start_line,
-        do: max(start_col, entry.source_start_col),
-        else: entry.source_start_col
-
-    range_end =
-      if entry.buf_line == end_line,
-        do: min(end_col, entry.source_end_col),
-        else: entry.source_end_col
-
-    if range_end > range_start do
-      [
-        build_range.(
-          entry.display_row,
-          visual_col_for_source_col(entry, range_start),
-          entry.display_row,
-          visual_col_for_source_col(entry, range_end)
-        )
-      ]
-    else
-      []
-    end
-  end
-
   @spec project_byte_range(
           non_neg_integer(),
           non_neg_integer(),
@@ -5567,15 +5487,6 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         ) :: non_neg_integer()
   defp visual_col_for_source_byte(entry, source_byte, affinity) do
     VisualRow.display_col(entry, source_byte, affinity)
-  end
-
-  @spec visual_col_for_source_col(visual_row_entry(), non_neg_integer()) :: non_neg_integer()
-  defp visual_col_for_source_col(entry, source_col) do
-    source_col
-    |> min(entry.source_end_col)
-    |> max(entry.source_start_col)
-    |> Kernel.-(entry.source_start_col)
-    |> Kernel.+(entry.indent_width)
   end
 
   @spec utf16_at_display_col(String.t(), non_neg_integer()) :: non_neg_integer()

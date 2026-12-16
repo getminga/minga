@@ -316,6 +316,7 @@ impl Candidate {
 /// - The four window commands do what `crate::window` says, and then the pairing rules of `Candidate::after_window_content` and `Candidate::after_row_delta` record the `gui_resident_semantics` the frame now owes.
 /// - `gui_resident_semantics` does what `Candidate::stage_semantics` says.
 /// - `gui_gutter`, `gui_indent_guides` and `gui_text_presentation` are not modelled beyond the window they name, which `finish` requires the frame to hold.
+///   A gutter that repeats a section is not refused for it: it means what `crate::gutter::meaning` says (`README.md`, "Repeated gutter sections").
 /// - `gui_agent_transcript` does to the main transcript what `crate::conversation::apply_transcript` says, against the transcript as the frame has staged it so far. An update that does not fit is `transcript_desync`.
 /// - `gui_subagent_peek` does what `crate::conversation::apply_peek` says: a pane with another token, or no pane, drops the child transcript.
 /// - `gui_subagent_peek_transcript` does what `crate::conversation::apply_peek_transcript` says, against the peek as staged so far. An update that does not fit, or that arrives with no pane open, is `transcript_desync`.

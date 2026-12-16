@@ -31,11 +31,21 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   @typedoc "Retry timer identity installed by the Session process."
   @type retry_timer :: {timer_ref :: reference(), token :: reference()}
 
+  @typedoc "Reason the provider entered the stopping phase while awaiting process DOWN."
+  @type stopping_reason :: :stop | :failure
+
+  @typedoc "Process attachment generation used to fence delayed health check replies."
+  @type generation :: non_neg_integer()
+
+  @typedoc "Process identity accepted by generation-fenced retry resets."
+  @type process_identity :: {pid(), pos_integer()}
+
   @typedoc "Current provider lifecycle phase with phase-specific state."
   @type phase ::
           {:stopped, CodeLease.t() | nil, retry_state()}
           | {:starting, CodeLease.t() | nil, retry_state()}
           | {:running, pid(), reference(), CodeLease.t() | nil, retry_state()}
+          | {:stopping, pid(), reference(), CodeLease.t() | nil, stopping_reason(), retry_state()}
           | {:retrying, retry_state(), retry_timer() | nil}
           | {:terminal_failure, retry_state()}
 
@@ -51,7 +61,8 @@ defmodule MingaAgent.Session.ProviderLifecycle do
           queued_thinking_level: String.t() | nil,
           provider_name: String.t(),
           restart_policy: restart_policy(),
-          phase: phase()
+          phase: phase(),
+          generation: generation()
         }
 
   @enforce_keys [
@@ -75,7 +86,8 @@ defmodule MingaAgent.Session.ProviderLifecycle do
     thinking_levels: [],
     queued_thinking_level: nil,
     opts: [],
-    restart_policy: %{}
+    restart_policy: %{},
+    generation: 0
   ]
 
   @doc "Builds the initial lifecycle value from resolved provider configuration."
@@ -104,16 +116,27 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   def pid(%__MODULE__{phase: {:running, pid, _monitor_ref, _lease, _retry}}), do: pid
   def pid(%__MODULE__{}), do: nil
 
-  @doc "Returns the active provider monitor reference, or nil when no provider is attached."
+  @doc "Returns the active provider monitor reference, or nil when no process is monitored."
   @spec monitor_ref(t()) :: reference() | nil
   def monitor_ref(%__MODULE__{phase: {:running, _pid, monitor_ref, _lease, _retry}}),
     do: monitor_ref
 
+  def monitor_ref(%__MODULE__{phase: {:stopping, _pid, monitor_ref, _lease, _reason, _retry}}),
+    do: monitor_ref
+
   def monitor_ref(%__MODULE__{}), do: nil
 
-  @doc "Returns the active provider code lease, or nil when no provider is attached."
+  @doc "Returns the attachment generation counter for the lifecycle."
+  @spec generation(t()) :: generation()
+  def generation(%__MODULE__{generation: generation}), do: generation
+
+  @doc "Returns the active provider code lease, or nil when no provider holds one."
   @spec lease(t()) :: CodeLease.t() | nil
   def lease(%__MODULE__{phase: {:running, _pid, _monitor_ref, lease, _retry}}), do: lease
+
+  def lease(%__MODULE__{phase: {:stopping, _pid, _monitor_ref, lease, _reason, _retry}}),
+    do: lease
+
   def lease(%__MODULE__{phase: {:stopped, lease, _retry}}), do: lease
   def lease(%__MODULE__{phase: {:starting, lease, _retry}}), do: lease
   def lease(%__MODULE__{}), do: nil
@@ -128,10 +151,11 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   def retry_attempts(%__MODULE__{} = lifecycle), do: retry_state(lifecycle).attempts
 
   @doc "Returns the current lifecycle phase name."
-  @spec phase(t()) :: :stopped | :starting | :running | :retrying | :terminal_failure
+  @spec phase(t()) :: :stopped | :starting | :running | :stopping | :retrying | :terminal_failure
   def phase(%__MODULE__{phase: {phase, _retry}}), do: phase
   def phase(%__MODULE__{phase: {phase, _retry, _timer}}), do: phase
   def phase(%__MODULE__{phase: {phase, _pid, _monitor_ref, _lease, _retry}}), do: phase
+  def phase(%__MODULE__{phase: {phase, _pid, _monitor_ref, _lease, _reason, _retry}}), do: phase
 
   @doc "Returns the most recent provider failure reason."
   @spec failure_reason(t()) :: term()
@@ -155,23 +179,31 @@ defmodule MingaAgent.Session.ProviderLifecycle do
 
   def install_lease(%__MODULE__{} = lifecycle, %CodeLease{}), do: {:invalid_phase, lifecycle}
 
-  @doc "Attaches a started provider process and its Session-owned monitor."
+  @doc "Attaches a started provider process and its Session-owned monitor, advancing the generation."
   @spec attach(t(), pid(), reference()) :: {:ok, t()} | {:invalid_phase, t()}
   def attach(
-        %__MODULE__{phase: {:starting, lease, current_retry}} = lifecycle,
+        %__MODULE__{phase: {:starting, lease, current_retry}, generation: gen} = lifecycle,
         pid,
         monitor_ref
       )
       when is_pid(pid) and is_reference(monitor_ref) do
-    {:ok, %{lifecycle | phase: {:running, pid, monitor_ref, lease, current_retry}}}
+    {:ok,
+     %{
+       lifecycle
+       | phase: {:running, pid, monitor_ref, lease, current_retry},
+         generation: gen + 1
+     }}
   end
 
   def attach(%__MODULE__{} = lifecycle, pid, monitor_ref)
       when is_pid(pid) and is_reference(monitor_ref),
       do: {:invalid_phase, lifecycle}
 
-  @doc "Records startup or attached-provider failure and returns its lease for ordered release."
-  @spec failure(t(), term()) :: {:failed, t(), CodeLease.t() | nil} | {:invalid_phase, t()}
+  @doc "Records startup or attached-provider failure. Starting clears its lease directly; running retains its lease in `:stopping` until process DOWN arrives."
+  @spec failure(t(), term()) ::
+          {:failed, t(), CodeLease.t() | nil}
+          | {:stopping, t(), reference() | nil}
+          | {:invalid_phase, t()}
   def failure(%__MODULE__{phase: {:starting, lease, current_retry}} = lifecycle, reason) do
     retry = %{current_retry | failure_reason: reason}
     next = %{lifecycle | phase: {:stopped, nil, retry}}
@@ -179,12 +211,12 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   end
 
   def failure(
-        %__MODULE__{phase: {:running, _pid, _monitor_ref, lease, current_retry}} = lifecycle,
+        %__MODULE__{phase: {:running, pid, monitor_ref, lease, current_retry}} = lifecycle,
         reason
       ) do
     retry = %{current_retry | failure_reason: reason, health_timer: nil}
-    next = %{lifecycle | phase: {:stopped, nil, retry}}
-    {:failed, next, lease}
+    next = %{lifecycle | phase: {:stopping, pid, monitor_ref, lease, :failure, retry}}
+    {:stopping, next, current_retry.health_timer}
   end
 
   def failure(%__MODULE__{} = lifecycle, _reason), do: {:invalid_phase, lifecycle}
@@ -240,18 +272,18 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   def health_timer(%__MODULE__{phase: {:running, _, _, _, retry}}), do: retry.health_timer
   def health_timer(%__MODULE__{}), do: nil
 
-  @doc "Consumes the current health timer and identifies the process whose liveness must be verified."
-  @spec health_check_due(t(), reference()) :: {:check, pid(), t()} | :stale
+  @doc "Consumes the current health timer and identifies the process and generation whose liveness must be verified."
+  @spec health_check_due(t(), reference()) :: {:check, pid(), pos_integer(), t()} | :stale
   def health_check_due(
         %__MODULE__{
-          phase: {:running, pid, monitor_ref, lease, %{health_timer: timer_ref} = retry}
-        } =
-          lifecycle,
+          phase: {:running, pid, monitor_ref, lease, %{health_timer: timer_ref} = retry},
+          generation: gen
+        } = lifecycle,
         timer_ref
       )
-      when is_reference(timer_ref) do
+      when is_reference(timer_ref) and gen > 0 do
     next = %{lifecycle | phase: {:running, pid, monitor_ref, lease, %{retry | health_timer: nil}}}
-    {:check, pid, next}
+    {:check, pid, gen, next}
   end
 
   def health_check_due(%__MODULE__{}, _timer_ref), do: :stale
@@ -281,12 +313,16 @@ defmodule MingaAgent.Session.ProviderLifecycle do
 
   def retry_due(%__MODULE__{} = lifecycle, _token), do: {:stale, lifecycle}
 
-  @doc "Clears the failure sequence on explicit Retry or after a verified health milestone while preserving a starting lease."
-  @spec reset_retry(t()) :: {:reset, t(), retry_timer() | reference() | nil}
-  def reset_retry(%__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}} = lifecycle) do
-    next = %{lifecycle | phase: {:running, pid, monitor_ref, lease, initial_retry_state()}}
-    {:reset, next, retry.health_timer}
-  end
+  @doc "Clears the failure sequence for detached explicit resets while rejecting unfenced running or stopping resets."
+  @spec reset_retry(t()) ::
+          {:reset, t(), retry_timer() | nil} | {:stale, t()}
+  def reset_retry(%__MODULE__{phase: {:running, _pid, _monitor_ref, _lease, _retry}} = lifecycle),
+    do: {:stale, lifecycle}
+
+  def reset_retry(
+        %__MODULE__{phase: {:stopping, _pid, _monitor_ref, _lease, _reason, _retry}} = lifecycle
+      ),
+      do: {:stale, lifecycle}
 
   def reset_retry(%__MODULE__{phase: {:starting, lease, _retry}} = lifecycle) do
     next = %{lifecycle | phase: {:starting, lease, initial_retry_state()}}
@@ -297,6 +333,20 @@ defmodule MingaAgent.Session.ProviderLifecycle do
     next = %{lifecycle | phase: {:stopped, nil, initial_retry_state()}}
     {:reset, next, retry_timer(lifecycle)}
   end
+
+  @doc "Clears the retry budget when the given `{pid, generation}` matches the currently running provider."
+  @spec reset_retry(t(), process_identity()) :: {:reset, t(), reference() | nil} | {:stale, t()}
+  def reset_retry(
+        %__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}, generation: gen} =
+          lifecycle,
+        {pid, gen}
+      )
+      when is_pid(pid) and is_integer(gen) and gen > 0 do
+    next = %{lifecycle | phase: {:running, pid, monitor_ref, lease, initial_retry_state()}}
+    {:reset, next, retry.health_timer}
+  end
+
+  def reset_retry(%__MODULE__{} = lifecycle, _identity), do: {:stale, lifecycle}
 
   @doc "Replaces the model configuration while preserving process and retry identity."
   @spec replace(t(), String.t(), String.t(), keyword()) :: t()
@@ -337,19 +387,78 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   def put_thinking_level(%__MODULE__{opts: opts} = lifecycle, level) when is_binary(level),
     do: %{lifecycle | opts: Keyword.put(opts, :thinking_level, level)}
 
-  @doc "Stops the lifecycle and clears attached process, lease, retry, and failure state."
+  @doc "Begins stopping an attached provider without releasing its lease until process DOWN arrives, or clears detached phases directly."
   @spec stop(t()) ::
-          {:stop_provider, t(), pid(), reference(), CodeLease.t() | nil, reference() | nil}
+          {:stop_provider, t(), pid(), reference(), reference() | nil}
           | {:stop_detached, t(), CodeLease.t() | nil, retry_timer() | nil}
   def stop(%__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}} = lifecycle) do
-    next = %{lifecycle | phase: {:stopped, nil, initial_retry_state()}}
-    {:stop_provider, next, pid, monitor_ref, lease, retry.health_timer}
+    next = %{
+      lifecycle
+      | phase: {:stopping, pid, monitor_ref, lease, :stop, %{retry | health_timer: nil}}
+    }
+
+    {:stop_provider, next, pid, monitor_ref, retry.health_timer}
+  end
+
+  def stop(%__MODULE__{phase: {:stopping, pid, monitor_ref, lease, _reason, retry}} = lifecycle) do
+    next = %{
+      lifecycle
+      | phase: {:stopping, pid, monitor_ref, lease, :stop, %{retry | health_timer: nil}}
+    }
+
+    {:stop_provider, next, pid, monitor_ref, nil}
   end
 
   def stop(%__MODULE__{} = lifecycle) do
     next = %{lifecycle | phase: {:stopped, nil, initial_retry_state()}}
     {:stop_detached, next, lease(lifecycle), retry_timer(lifecycle)}
   end
+
+  @doc "Settles a running or stopping provider once process DOWN arrives for its exact pid and monitor reference, returning any lease and health timer to release."
+  @spec process_down(t(), pid(), reference(), term()) ::
+          {:failed, t(), CodeLease.t() | nil, reference() | nil}
+          | {:stopped, t(), CodeLease.t() | nil, reference() | nil}
+          | {:stale, t()}
+  def process_down(lifecycle, pid, monitor_ref, reason \\ :crashed)
+
+  def process_down(
+        %__MODULE__{phase: {:running, pid, monitor_ref, lease, current_retry}} = lifecycle,
+        pid,
+        monitor_ref,
+        reason
+      )
+      when is_pid(pid) and is_reference(monitor_ref) do
+    retry = %{current_retry | failure_reason: reason, health_timer: nil}
+    next = %{lifecycle | phase: {:stopped, nil, retry}}
+    {:failed, next, lease, current_retry.health_timer}
+  end
+
+  def process_down(
+        %__MODULE__{phase: {:stopping, pid, monitor_ref, lease, :failure, current_retry}} =
+          lifecycle,
+        pid,
+        monitor_ref,
+        _reason
+      )
+      when is_pid(pid) and is_reference(monitor_ref) do
+    next = %{lifecycle | phase: {:stopped, nil, %{current_retry | health_timer: nil}}}
+    {:failed, next, lease, nil}
+  end
+
+  def process_down(
+        %__MODULE__{phase: {:stopping, pid, monitor_ref, lease, :stop, _current_retry}} =
+          lifecycle,
+        pid,
+        monitor_ref,
+        _reason
+      )
+      when is_pid(pid) and is_reference(monitor_ref) do
+    next = %{lifecycle | phase: {:stopped, nil, initial_retry_state()}}
+    {:stopped, next, lease, nil}
+  end
+
+  def process_down(%__MODULE__{} = lifecycle, _pid, _monitor_ref, _reason),
+    do: {:stale, lifecycle}
 
   @doc "Returns true when automatic retries are exhausted."
   @spec terminal_failure?(t()) :: boolean()
@@ -365,6 +474,10 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   defp retry_state(%__MODULE__{phase: {:stopped, _lease, retry}}), do: retry
   defp retry_state(%__MODULE__{phase: {:starting, _lease, retry}}), do: retry
   defp retry_state(%__MODULE__{phase: {:running, _pid, _monitor_ref, _lease, retry}}), do: retry
+
+  defp retry_state(%__MODULE__{phase: {:stopping, _pid, _monitor_ref, _lease, _reason, retry}}),
+    do: retry
+
   defp retry_state(%__MODULE__{phase: {:retrying, retry, _timer}}), do: retry
   defp retry_state(%__MODULE__{phase: {:terminal_failure, retry}}), do: retry
 

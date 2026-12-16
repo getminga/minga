@@ -2,6 +2,7 @@ import Foundation
 import QuartzCore
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 import Testing
 
@@ -14,7 +15,8 @@ func rendererSnapshot(
     windowContents: [UInt16: GUIWindowContent],
     windowGutters: [UInt16: Wire.WindowGutter] = [:],
     windowIndentGuides: [UInt16: IndentGuideData] = [:],
-    metadata: EditorSnapshotMetadata = .empty
+    metadata: EditorSnapshotMetadata = .empty,
+    chrome: MingaChromeSnapshot? = nil
 ) -> CommittedEditorSnapshot {
     let normalizedContents = Dictionary(uniqueKeysWithValues: windowContents.map { windowId, content in
         (windowId, normalizedRendererContent(content, gutters: windowGutters, frameState: frameState))
@@ -31,7 +33,7 @@ func rendererSnapshot(
         metadata: metadata
     ) {
     case .success(let snapshot):
-        return snapshot
+        return chrome.map { snapshot.withChrome($0) } ?? snapshot
     case .failure(let rejection):
         let message = "Invalid renderer snapshot fixture: \(String(describing: rejection.logDescription))"
         Issue.record(Comment(rawValue: message))
@@ -179,7 +181,7 @@ extension CoreTextMetalRenderer {
 
         let gutterTextures = gutters.values.reduce(0 as Int) { total, gutter in
             guard let slice = visibleSlices[gutter.windowId] else { return total }
-            return total + gutterTextureDemand(gutter, slice: slice)
+            return total + gutterTextureDemand(gutter, authorship: nil, slice: slice)
         }
 
         let demand = bufferRows + lineAnnotations + gutterTextures

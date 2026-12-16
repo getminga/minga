@@ -242,7 +242,7 @@ typedef struct MingaAuthorshipStrand {
  * Release buffers with `minga_core_free_effect`.
  */
 typedef struct MingaCoreEffect {
-    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount. */
+    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe. */
     uint8_t kind;
     uint32_t u32_arg;
     uint32_t u32_aux;
@@ -272,31 +272,36 @@ typedef struct MingaCapabilities {
 } MingaCapabilities;
 
 /**
- * Trivial C-ABI descriptor for encoding `gui_action` (0x07) payloads.
- *
- * Set `action_code` to one of the `GUI_ACTION_*` wire codes (`docs/protocol_schema.toml`)
- * and populate the relevant typed fields for that action.
+ * A borrowed byte slice passed into an encoder. `ptr` may be NULL only when `len` is 0.
  */
-typedef struct MingaGuiAction {
-    uint8_t action_code;
-    uint8_t sub_kind;
-    uint64_t u64_a;
-    uint64_t u64_b;
-    uint32_t u32_a;
-    uint32_t u32_b;
-    int32_t i32_a;
-    uint16_t u16_a;
-    uint16_t u16_b;
-    uint16_t u16_c;
-    uint8_t u8_a;
-    bool flag_a;
-    const uint8_t *bytes_a_ptr;
-    size_t bytes_a_len;
-    const uint8_t *bytes_b_ptr;
-    size_t bytes_b_len;
-    const uint8_t *bytes_c_ptr;
-    size_t bytes_c_len;
-} MingaGuiAction;
+typedef struct MingaBytes {
+    const uint8_t *ptr;
+    size_t len;
+} MingaBytes;
+
+/**
+ * C-ABI descriptor for one frontend-to-BEAM message.
+ *
+ * `opcode` names the `frontend_to_beam` message, `action` the `gui_action` code when
+ * `opcode` is 0x07, and `kind` the variant where a message has several. Each field sits in a
+ * numbered slot of its type; `rust/minga-macos-core/src/outbound.rs` documents the slots of
+ * every message. Unused slots are zero or empty. The Rust core owns the field order, widths,
+ * length prefixes and framing.
+ */
+typedef struct MingaOutboundMessage {
+    uint8_t opcode;
+    uint8_t action;
+    uint8_t kind;
+    uint8_t u8_0, u8_1, u8_2, u8_3;
+    bool flag_0, flag_1, flag_2;
+    uint16_t u16_0, u16_1, u16_2, u16_3;
+    int32_t i32_0, i32_1;
+    uint32_t u32_0, u32_1, u32_2, u32_3, u32_4, u32_5;
+    uint64_t u64_0, u64_1, u64_2, u64_3;
+    MingaBytes bytes_0, bytes_1, bytes_2;
+    const MingaBytes *list_ptr;
+    size_t list_len;
+} MingaOutboundMessage;
 
 /* --- Session lifecycle --- */
 
@@ -305,6 +310,9 @@ MingaCoreHandle *minga_core_new(void);
 
 /** Frees a session handle created by `minga_core_new`. Safe to call with NULL. */
 void minga_core_free(MingaCoreHandle *handle);
+
+/** Resets admission identity and quit handshake after `reset_probe` while preserving committed content until replacement publishes. */
+void minga_core_reset_connection(MingaCoreHandle *handle);
 
 /* --- Protocol constants --- */
 
@@ -317,7 +325,135 @@ MingaCapabilities minga_core_default_macos_capabilities(void);
 /* --- Inbound {:packet, 4} stream ingestion --- */
 
 /**
- * Feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the core.
+ * Reader-thread framer for one connection. It splits the BEAM's `{:packet, 4}`
+ * stream and decodes each packet into deliveries. Confine each framer to one
+ * thread; a new connection gets a new framer.
+ */
+typedef struct MingaInboundFramer MingaInboundFramer;
+
+/** Deliveries decoded from one packet, owned until `minga_core_receive` or `minga_deliveries_free`. */
+typedef struct MingaDeliveries MingaDeliveries;
+
+/** One frame the core settled through `minga_core_settle_step`. */
+typedef struct MingaSettlement {
+    /** 0 dropped (no status sent), 1 frame_applied, 2 frame_rejected, 3 window_ref_miss. */
+    uint8_t status;
+    /** True when this settles the frame Swift named in `minga_core_settle_step`. */
+    bool paired;
+    uint32_t generation;
+    uint32_t frame_seq;
+    uint32_t base_frame_seq;
+    uint32_t last_applied_frame_seq;
+    /** FrameRejectionReason wire byte for status 2. */
+    uint8_t reason;
+    /** FrameRejectionDisposition wire byte for status 2. */
+    uint8_t disposition;
+    /** The missed window for status 3. */
+    uint16_t window_id;
+    /** Both validators reached a content verdict and disagreed; the frame was rejected. */
+    bool disagreement;
+    /** The core reached a content verdict (false when the frame's identity decided it). */
+    bool has_core_verdict;
+    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
+    uint8_t core_verdict;
+    bool has_swift_verdict;
+    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
+    uint8_t swift_verdict;
+} MingaSettlement;
+
+/** Creates a framer refusing packets longer than `max_packet_bytes` (capped at the wire maximum). */
+MingaInboundFramer *minga_framer_new(size_t max_packet_bytes);
+
+/** The ceilings an open transaction may grow to while a framer retains it. */
+typedef struct MingaTransactionLimits {
+    uint64_t commands;
+    uint64_t staged_bytes;
+    /** Encoded bytes from begin_frame through the latest command, against the advertised frame byte limit. */
+    uint64_t wire_bytes;
+    uint64_t rows;
+    uint64_t spans;
+    uint64_t overlays;
+    uint64_t splice_entries;
+    uint64_t locator_entries;
+} MingaTransactionLimits;
+
+/** The structural dimensions Swift's decoder charges. */
+typedef struct MingaStructuralWeight {
+    uint64_t rows;
+    uint64_t spans;
+    uint64_t overlays;
+    uint64_t splice_entries;
+    uint64_t locator_entries;
+} MingaStructuralWeight;
+
+/** Writes the production transaction limits to `out`. Safe with NULL. */
+void minga_transaction_limits_default(MingaTransactionLimits *out);
+
+/** Creates a framer whose open transactions may grow only to `*limits` (NULL: the production limits). Tests use it to hold the framer and Swift's staging to the same limits. */
+MingaInboundFramer *minga_framer_new_with_limits(size_t max_packet_bytes, const MingaTransactionLimits *limits);
+
+/** Test seam: sums the structural weight of every command in one packet payload. Returns false when the payload does not decode. */
+bool minga_structural_weight(const uint8_t *bytes, size_t len, MingaStructuralWeight *out);
+
+/** Frees a framer. Safe with NULL. */
+void minga_framer_free(MingaInboundFramer *framer);
+
+/** Appends bytes read from the BEAM. Invalidates any payload pointer the framer returned. */
+bool minga_framer_push(MingaInboundFramer *framer, const uint8_t *ptr, size_t len);
+
+/**
+ * Takes the next complete packet. Returns 0 when more bytes are needed, 1 for a
+ * packet, and 2 when a length prefix is over the limit (written to
+ * `out_declared_len`); after 2 the connection must end.
+ *
+ * For a packet, `out_payload` borrows its payload until the next
+ * `minga_framer_push` or `minga_framer_free`, and `out_deliveries` receives an
+ * owned handle.
+ */
+uint8_t minga_framer_next_packet(
+    MingaInboundFramer *framer,
+    const uint8_t **out_payload,
+    size_t *out_payload_len,
+    MingaDeliveries **out_deliveries,
+    uint32_t *out_declared_len
+);
+
+/** Frees deliveries that were never received. Safe with NULL. */
+void minga_deliveries_free(MingaDeliveries *deliveries);
+
+/** Takes ownership of one packet's deliveries; they wait for `minga_core_settle_step`. */
+void minga_core_receive(MingaCoreHandle *handle, MingaDeliveries *deliveries);
+
+/**
+ * Settles the next waiting delivery: the core alone decides whether a frame
+ * commits and queues its status and effects.
+ *
+ * `swift_mode` 0: Swift staged frame (`swift_generation`, `swift_frame_seq`)
+ * with `swift_verdict` (0 accepted, otherwise a FrameRejectionReason wire
+ * byte). 1: Swift staged nothing for the rest of the packet, for reason
+ * `swift_verdict`. 2: no Swift check.
+ *
+ * Returns 0 when nothing is waiting, 1 when out-of-band commands queued their
+ * effects, 2 when a frame was settled into `out`, 3 when the next waiting frame
+ * is newer than the one Swift staged (nothing consumed; the core has no frame
+ * for Swift's), 255 on invalid arguments.
+ */
+uint8_t minga_core_settle_step(
+    MingaCoreHandle *handle,
+    uint8_t swift_mode,
+    uint32_t swift_generation,
+    uint32_t swift_frame_seq,
+    uint8_t swift_verdict,
+    MingaSettlement *out
+);
+
+/** Drops the replaced connection's committed frames, chrome, deliveries, statuses and effects; keeps the quit handshake. */
+void minga_core_replace_connection(MingaCoreHandle *handle);
+
+/**
+ * Test seam: feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the
+ * core and settles every frame with no Swift check. The app frames on its
+ * reader thread and settles with `minga_core_settle_step`.
  *
  * Buffers partial packets across calls, decodes complete packets, applies frame
  * transactions atomically through `minga_model::Model`, increments the monotonic
@@ -417,15 +553,368 @@ bool minga_core_window_chrome(
     MingaWindowChromeMeta *out_meta
 );
 
-/** Resolves the authorship strand at `buf_line` for `window_id`. Returns false if no strand covers that line. */
-bool minga_core_window_authorship_strand(
-    const MingaCoreHandle *handle,
-    uint16_t window_id,
+/* --- Chrome snapshots --- */
+
+/**
+ * The chrome one published frame left, shared with the session that published it. It never changes: later
+ * frames replace the session's chrome, not this one. Every pointer an accessor returns borrows from it and
+ * stays valid until `minga_chrome_snapshot_free`, even after the session is freed.
+ */
+typedef struct MingaChromeSnapshot MingaChromeSnapshot;
+
+/** One window's committed authorship, borrowed from a `MingaChromeSnapshot`. */
+typedef struct MingaAuthorship MingaAuthorship;
+
+/** The committed `gui_focus_owner` (0xAA). */
+typedef struct MingaFocusOwner {
+    uint8_t responder;
+    uint8_t surface;
+    uint32_t window_id;
+    uint32_t generation;
+} MingaFocusOwner;
+
+/** The committed `gui_search_state`. `query_ptr` borrows the query's UTF-8 bytes from the snapshot. */
+typedef struct MingaSearchState {
+    bool active;
+    uint32_t match_count;
+    uint32_t current_index;
+    uint8_t flags;
+    const uint8_t *query_ptr;
+    size_t query_len;
+    uint32_t session_id;
+    uint32_t acknowledged_edit_seq;
+    uint8_t status;
+} MingaSearchState;
+
+/** Returns the chrome the session's last published frame left as a new snapshot the caller frees with `minga_chrome_snapshot_free`. NULL when `handle` is NULL. */
+MingaChromeSnapshot *minga_core_chrome_snapshot(const MingaCoreHandle *handle);
+
+/** Frees a snapshot. Safe with NULL. No pointer borrowed from it may be used afterwards. */
+void minga_chrome_snapshot_free(MingaChromeSnapshot *snapshot);
+
+/** Writes the focus owner. Returns false when no frame since the last keyframe named one. */
+bool minga_chrome_snapshot_focus_owner(const MingaChromeSnapshot *snapshot, MingaFocusOwner *out);
+
+/** Whether `snapshot` holds the very focus owner command `previous` holds (no frame between them named it again). NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_focus_owner(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** Writes the search state, borrowing its query from the snapshot. Returns false when no frame since the last keyframe sent one. */
+bool minga_chrome_snapshot_search_state(const MingaChromeSnapshot *snapshot, MingaSearchState *out);
+
+/** Whether `snapshot` holds the very search state command `previous` holds (no frame between them sent it again). NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_search_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** Borrows `window_id`'s committed authorship, or NULL when its gutter carries none. */
+const MingaAuthorship *minga_chrome_snapshot_authorship(const MingaChromeSnapshot *snapshot, uint16_t window_id);
+
+/** The authorship's revision. 0 for NULL. */
+uint64_t minga_authorship_revision(const MingaAuthorship *authorship);
+
+/** Whether the authorship has no regions. True for NULL. */
+bool minga_authorship_is_empty(const MingaAuthorship *authorship);
+
+/** Resolves the strand on source line `buf_line` (`pin`: the first source row a pane shows; `continuation`: a wrapped row's later part). Returns false when no strand covers it. */
+bool minga_authorship_mark(
+    const MingaAuthorship *authorship,
     uint32_t buf_line,
     bool pin,
     bool continuation,
     MingaAuthorshipStrand *out_strand
 );
+
+/** Borrows the label of authored unit `unit`. Returns false for unit 0 or a unit with no label. */
+bool minga_authorship_unit_label(const MingaAuthorship *authorship, uint64_t unit, const uint8_t **out_ptr, size_t *out_len);
+
+/* --- Chrome snapshots: keyboard overlays ---
+ *
+ * Each surface has a header accessor that writes its scalars and child counts, indexed child accessors
+ * for its rows, and a `same_*` check: whether `snapshot` holds the very command `previous` holds, so no
+ * frame between them sent it again (NULL `previous` is the empty chrome). Every `MingaBytes` and
+ * `match_positions` pointer borrows from the snapshot until `minga_chrome_snapshot_free`; strings are the
+ * BEAM's bytes, unchecked. A header accessor returns false while its surface is hidden.
+ */
+
+/** The open which-key panel. From `gui_which_key_panel` (0xB8) when held, otherwise `gui_which_key` (0x72). */
+typedef struct MingaWhichKey {
+    MingaBytes path;
+    MingaBytes count;
+    uint8_t count_tone;
+    size_t crumb_count;
+    size_t hint_count;
+    size_t entry_count;
+} MingaWhichKey;
+
+typedef struct MingaWhichKeyCrumb {
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes path;
+} MingaWhichKeyCrumb;
+
+typedef struct MingaWhichKeyHint {
+    MingaBytes key;
+    MingaBytes label;
+} MingaWhichKeyHint;
+
+/** One which-key row. `icon` is empty when only `gui_which_key` was sent. */
+typedef struct MingaWhichKeyEntry {
+    uint8_t kind;
+    MingaBytes key;
+    uint32_t codepoint;
+    uint8_t modifiers;
+    MingaBytes label;
+    MingaBytes section;
+    MingaBytes count;
+    uint8_t count_tone;
+    MingaBytes platform_key;
+    MingaBytes icon;
+} MingaWhichKeyEntry;
+
+bool minga_chrome_snapshot_which_key(const MingaChromeSnapshot *snapshot, MingaWhichKey *out);
+bool minga_chrome_snapshot_which_key_crumb(const MingaChromeSnapshot *snapshot, size_t index, MingaWhichKeyCrumb *out);
+bool minga_chrome_snapshot_which_key_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaWhichKeyHint *out);
+bool minga_chrome_snapshot_which_key_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaWhichKeyEntry *out);
+bool minga_chrome_snapshot_same_which_key(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open minibuffer (`gui_minibuffer`, 0x7F). `mode` is its wire byte. */
+typedef struct MingaMinibuffer {
+    uint8_t mode;
+    uint16_t cursor_pos;
+    MingaBytes prompt;
+    MingaBytes input;
+    MingaBytes context;
+    uint16_t selected_index;
+    uint16_t total_candidates;
+    size_t candidate_count;
+    uint32_t generation;
+} MingaMinibuffer;
+
+/** One minibuffer candidate with its id. `match_positions` borrows `match_position_count` values. */
+typedef struct MingaMinibufferCandidate {
+    uint8_t match_score;
+    MingaBytes label;
+    MingaBytes description;
+    MingaBytes annotation;
+    const uint16_t *match_positions;
+    size_t match_position_count;
+    MingaBytes id;
+} MingaMinibufferCandidate;
+
+bool minga_chrome_snapshot_minibuffer(const MingaChromeSnapshot *snapshot, MingaMinibuffer *out);
+bool minga_chrome_snapshot_minibuffer_candidate(const MingaChromeSnapshot *snapshot, size_t index, MingaMinibufferCandidate *out);
+bool minga_chrome_snapshot_same_minibuffer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open act menu (`gui_act_menu`, 0xB1). */
+typedef struct MingaActMenu {
+    uint64_t offer_id;
+    uint8_t role;
+    bool bound_keys;
+    uint16_t anchor_row;
+    uint16_t anchor_column;
+    uint16_t selected;
+    MingaBytes title;
+    MingaBytes query;
+    size_t lead_count;
+    size_t row_count;
+} MingaActMenu;
+
+typedef struct MingaActMenuRow {
+    uint16_t id;
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes hint;
+    MingaBytes detail;
+    MingaBytes section;
+    bool destructive;
+} MingaActMenuRow;
+
+bool minga_chrome_snapshot_act_menu(const MingaChromeSnapshot *snapshot, MingaActMenu *out);
+/** Writes row `index` of the lead rows when `lead`, otherwise of the other rows. */
+bool minga_chrome_snapshot_act_menu_row(const MingaChromeSnapshot *snapshot, bool lead, size_t index, MingaActMenuRow *out);
+bool minga_chrome_snapshot_same_act_menu(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open picker (`gui_picker`, 0x77). `selected_index` and `selected_item_id` include a selection merged since its command. */
+typedef struct MingaPicker {
+    uint16_t selected_index;
+    uint16_t filtered_count;
+    uint16_t total_count;
+    bool has_preview;
+    MingaBytes title;
+    uint32_t activation_generation;
+    uint32_t list_revision;
+    uint8_t presentation;
+    MingaBytes query;
+    uint32_t query_generation;
+    uint32_t acknowledged_query_edit_seq;
+    MingaBytes mode_prefix;
+    uint8_t load_status;
+    MingaBytes load_message;
+    bool has_empty;
+    bool list_keys;
+    bool enter_selects;
+    size_t item_count;
+    size_t key_count;
+    size_t hint_count;
+    uint32_t selected_item_id;
+} MingaPicker;
+
+/** One picker row. `match_positions` borrows `match_position_count` values. */
+typedef struct MingaPickerItem {
+    uint32_t icon_color;
+    uint8_t flags;
+    MingaBytes label;
+    MingaBytes description;
+    MingaBytes annotation;
+    const uint16_t *match_positions;
+    size_t match_position_count;
+    uint32_t activation_id;
+    MingaBytes status;
+    uint8_t status_tone;
+    MingaBytes group;
+    MingaBytes subgroup;
+} MingaPickerItem;
+
+/** One key the BEAM resolved in the picker's scope. `preview` is its `picker_key_preview` byte. */
+typedef struct MingaPickerKey {
+    uint32_t codepoint;
+    uint8_t modifiers;
+    uint8_t preview;
+} MingaPickerKey;
+
+typedef struct MingaKeyHint {
+    MingaBytes keys;
+    MingaBytes word;
+} MingaKeyHint;
+
+typedef struct MingaEmptyList {
+    MingaBytes glyph;
+    MingaBytes title;
+    MingaBytes why;
+    uint8_t selected;
+    size_t action_count;
+} MingaEmptyList;
+
+typedef struct MingaEmptyListAction {
+    MingaBytes id;
+    MingaBytes key;
+    MingaBytes label;
+} MingaEmptyListAction;
+
+bool minga_chrome_snapshot_picker(const MingaChromeSnapshot *snapshot, MingaPicker *out);
+bool minga_chrome_snapshot_picker_item(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerItem *out);
+bool minga_chrome_snapshot_picker_key(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerKey *out);
+bool minga_chrome_snapshot_picker_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaKeyHint *out);
+/** Writes the picker's empty state. Returns false when the picker is closed or offers results. */
+bool minga_chrome_snapshot_picker_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_picker_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+/** Whether both hold the picker of the very same `gui_picker` command; a selection merged since does not count. */
+bool minga_chrome_snapshot_same_picker(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the `gui_picker_selection` sent since the last picker command, as sent. Returns false when none was. */
+bool minga_chrome_snapshot_picker_selection(const MingaChromeSnapshot *snapshot, uint32_t *out_generation, uint32_t *out_selected_item_id);
+bool minga_chrome_snapshot_same_picker_selection(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** One styled segment of a picker preview line (`gui_picker_preview`, 0x7D). `flags` bit 0 is bold. */
+typedef struct MingaPreviewSegment {
+    uint32_t fg;
+    uint8_t flags;
+    MingaBytes text;
+} MingaPreviewSegment;
+
+/** Writes how many lines the shown preview has. Returns false when the preview is hidden. */
+bool minga_chrome_snapshot_picker_preview(const MingaChromeSnapshot *snapshot, size_t *out_line_count);
+/** How many segments preview line `line` has; 0 when there is no such line. */
+size_t minga_chrome_snapshot_picker_preview_segment_count(const MingaChromeSnapshot *snapshot, size_t line);
+bool minga_chrome_snapshot_picker_preview_segment(const MingaChromeSnapshot *snapshot, size_t line, size_t segment, MingaPreviewSegment *out);
+bool minga_chrome_snapshot_same_picker_preview(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/**
+ * The committed status bar (`gui_status_bar`, 0x76). A section the BEAM did not send reads as zero and empty, except where a `has_*` flag says whether it was sent.
+ * `agent_session` is true for the agent chat variant of section 0x09, which alone carries `model_name`, `message_count` and `session_status`.
+ * The modeline (0x0B, format 3 or 4) has `left_segment_count` then `right_segment_count` segments, read with `minga_chrome_snapshot_status_bar_segment`.
+ * Every `MingaBytes` borrows from the snapshot until `minga_chrome_snapshot_free`.
+ */
+typedef struct MingaStatusBar {
+    uint8_t content_kind;
+    uint8_t mode;
+    uint8_t flags;
+    uint32_t cursor_line;
+    uint32_t cursor_col;
+    uint32_t line_count;
+    uint16_t error_count;
+    uint16_t warning_count;
+    uint16_t info_count;
+    uint16_t hint_count;
+    uint8_t lsp_status;
+    uint8_t parser_status;
+    MingaBytes git_branch;
+    uint16_t git_added;
+    uint16_t git_modified;
+    uint16_t git_deleted;
+    MingaBytes file_icon;
+    uint32_t file_icon_color;
+    MingaBytes filename;
+    MingaBytes filetype;
+    MingaBytes message;
+    size_t message_action_count;
+    uint8_t macro_register;
+    bool has_agent;
+    bool agent_session;
+    MingaBytes model_name;
+    uint32_t message_count;
+    uint8_t session_status;
+    uint8_t agent_status;
+    uint16_t background_count;
+    MingaBytes background_label;
+    MingaBytes active_tool_name;
+    bool has_indent;
+    uint8_t indent_type;
+    uint8_t indent_size;
+    bool has_modeline;
+    uint8_t modeline_format;
+    size_t left_segment_count;
+    size_t right_segment_count;
+    uint8_t selection_mode;
+    uint32_t selection_size;
+    MingaBytes pending_keys;
+    bool has_review;
+    MingaBytes review_path;
+    uint8_t review_freshness;
+    uint32_t review_generation;
+    MingaBytes review_item_id;
+    bool has_review_conflict;
+    uint32_t review_conflict_index;
+    bool has_review_conflict_keys;
+    MingaBytes keep_mine_key;
+    MingaBytes use_agent_key;
+    bool has_needs_you;
+    uint16_t needs_you_count;
+} MingaStatusBar;
+
+/** One modeline segment. `fg` and `bg` are 24-bit RGB; `flags` bit 0 says it has a compact form; `icon` and `detail` are empty in format 3. */
+typedef struct MingaModelineSegment {
+    MingaBytes name;
+    uint32_t fg;
+    uint32_t bg;
+    uint8_t attrs;
+    MingaBytes text;
+    MingaBytes target;
+    uint8_t drop;
+    uint8_t flags;
+    uint8_t state;
+    MingaBytes compact;
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes icon;
+    MingaBytes detail;
+} MingaModelineSegment;
+
+/** Writes the committed status bar. Returns false when no frame since the last keyframe sent one. */
+bool minga_chrome_snapshot_status_bar(const MingaChromeSnapshot *snapshot, MingaStatusBar *out);
+/** Writes modeline segment `index` of the right cluster when `right`, else of the left one. Returns false when there is no such segment. */
+bool minga_chrome_snapshot_status_bar_segment(const MingaChromeSnapshot *snapshot, bool right, size_t index, MingaModelineSegment *out);
+/** Writes the echo-line notice's next step `index` (section 0x13). Returns false when there is no such step. */
+bool minga_chrome_snapshot_status_bar_message_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+/** Whether both hold the very status bar one frame sent; a later frame that sends it again, even unchanged, holds a new one. NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_status_bar(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
@@ -433,14 +922,46 @@ bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect
 /** Frees buffers owned by a `MingaCoreEffect`. Safe on empty/zero structs. */
 void minga_core_free_effect(MingaCoreEffect effect);
 
-/** Begins a quit handshake, writing the request ID to `out_request_id`. Returns false if one is already active. */
-bool minga_core_quit_begin(MingaCoreHandle *handle, uint32_t *out_request_id);
+/**
+ * What the shell does after one application quit transition, in order: send the request, reply to the waiting host or quit the application, present `failure`, restore focus.
+ * `reply_to_host`: 0 none, 1 terminate, 2 cancel or release. `disposition`: 0 none, 1 no pending quit, 2 approved termination, 3 cancelled termination, 4 awaiting confirmation.
+ * Free with `minga_core_free_quit_directives`.
+ */
+typedef struct MingaQuitDirectives {
+    bool has_request;
+    uint32_t request_id;
+    uint8_t reply_to_host;
+    bool quit_application;
+    bool restore_focus;
+    bool pending;
+    uint8_t disposition;
+    MingaByteBuffer failure;
+} MingaQuitDirectives;
 
-/** Marks the active quit request as failed to send so the next close attempt can retry. */
-void minga_core_quit_failed(MingaCoreHandle *handle);
+/**
+ * Reports one host lifecycle event to the quit handshake. Events: 0 Quit chosen (`flag` = waiting for the first frame), 1 startup finished, 2 request written (`flag` = delivered), 3 core exited, 4 connection replaced, 5 transport closed, 6 transport recovery expired, 7 startup failed.
+ * Returns false for an unknown event or null pointers.
+ */
+bool minga_core_quit_event(MingaCoreHandle *handle, uint8_t event, bool flag, MingaQuitDirectives *out);
 
-/** Returns true if the BEAM has confirmed quit is proceeding. */
-bool minga_core_quit_proceeding(const MingaCoreHandle *handle);
+/** Applies one application_quit_response. Returns false, writing nothing, when it does not match the active request. */
+bool minga_core_quit_receive(
+    MingaCoreHandle *handle,
+    uint32_t request_id,
+    uint8_t outcome,
+    uint16_t dirty_count,
+    const uint8_t *buffer_name,
+    size_t buffer_name_len,
+    const uint8_t *detail,
+    size_t detail_len,
+    MingaQuitDirectives *out
+);
+
+/** Writes the active quit request id (0 when none) and returns the phase: 0 idle, 1 waiting for startup, 2 awaiting the answer, 3 the core's prompt is asking, 4 proceeding. */
+uint8_t minga_core_quit_phase(MingaCoreHandle *handle, uint32_t *out_request_id);
+
+/** Frees the failure text owned by a MingaQuitDirectives. */
+void minga_core_free_quit_directives(MingaQuitDirectives directives);
 
 /* --- Outbound queue & packet4 encoders --- */
 
@@ -461,6 +982,17 @@ bool minga_core_encode_ready(
     uint16_t height,
     const MingaCapabilities *caps,
     uint16_t protocol_version,
+    MingaByteBuffer *out_buf
+);
+
+/** Encodes a `{:packet, 4}`-framed `ready` (0x03) packet with `text_inset` and echoed `conn_epoch`. */
+bool minga_core_encode_ready_with_epoch(
+    uint16_t width,
+    uint16_t height,
+    const MingaCapabilities *caps,
+    uint16_t protocol_version,
+    uint8_t text_inset,
+    uint32_t conn_epoch,
     MingaByteBuffer *out_buf
 );
 
@@ -491,21 +1023,6 @@ bool minga_core_encode_mouse(
     MingaByteBuffer *out_buf
 );
 
-/** Encodes a `{:packet, 4}`-framed `scroll_batch` (0x09) packet (`direction`: 0 = down, 1 = up). */
-bool minga_core_encode_scroll(
-    uint16_t window_id,
-    int16_t delta_rows,
-    uint8_t direction,
-    uint8_t flags,
-    uint32_t seq,
-    uint32_t anchor_line,
-    uint16_t anchor_offset,
-    uint64_t buffer_sequence,
-    uint32_t authoritative_scroll_seq,
-    uint32_t fold_generation,
-    MingaByteBuffer *out_buf
-);
-
 /** Encodes a `{:packet, 4}`-framed `paste_event` (0x06) packet. Fails if `text_len > 65535`. */
 bool minga_core_encode_paste(
     const uint8_t *text_ptr,
@@ -513,9 +1030,20 @@ bool minga_core_encode_paste(
     MingaByteBuffer *out_buf
 );
 
-/** Encodes a `{:packet, 4}`-framed `gui_action` (0x07) packet from a `MingaGuiAction` descriptor. */
-bool minga_core_encode_gui_action(
-    const MingaGuiAction *action,
+/**
+ * Encodes one `{:packet, 4}`-framed frontend-to-BEAM message from a `MingaOutboundMessage`.
+ * Returns false when the descriptor names no message this frontend sends, holds a value outside a
+ * closed vocabulary, or a field does not fit its wire format.
+ */
+bool minga_core_encode_outbound(
+    const MingaOutboundMessage *message,
+    MingaByteBuffer *out_buf
+);
+
+/** Frames an already encoded payload as one `{:packet, 4}` packet. Returns false for an empty or oversized payload. */
+bool minga_core_frame_packet(
+    const uint8_t *ptr,
+    size_t len,
     MingaByteBuffer *out_buf
 );
 

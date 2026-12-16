@@ -81,6 +81,10 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
                      {_severity, line, _token, _message} <- records,
                      do: line
 
+  # The open file's diagnostic lines once `code.diagnostics.list` adds its rows.
+  @list_lines @in_file_lines ++
+                for({_severity, line, _token, _message} <- @list_extra_diagnostics, do: line)
+
   @doc "Every `code` entry."
   @spec entries() :: [Entry.t()]
   def entries do
@@ -342,6 +346,19 @@ defmodule Minga.Test.Storyboard.Scenarios.Code do
          } = model
        )
        when line in @in_file_lines,
+       do: Edit.home?(model)
+
+  # Opening a row of `code.diagnostics.list` lands on that diagnostic with the list's larger seed still published.
+  defp in_file_diagnostics?(
+         %Model{
+           ui: %{
+             status_bar: %{
+               data: %{cursor: %{line: line}, diagnostics: %{counts: {3, 5, 2, 0}}}
+             }
+           }
+         } = model
+       )
+       when line in @list_lines,
        do: Edit.home?(model)
 
   defp in_file_diagnostics?(_model), do: false

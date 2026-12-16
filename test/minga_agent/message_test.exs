@@ -27,17 +27,20 @@ defmodule MingaAgent.MessageTest do
   describe "thinking/1" do
     test "creates a thinking message" do
       msg = Message.thinking("reasoning...")
-      assert {:thinking, "reasoning...", false} = msg
+      assert {:thinking, "reasoning...", false, nil} = msg
     end
 
     test "creates an empty thinking message by default" do
       msg = Message.thinking()
-      assert {:thinking, "", false} = msg
+      assert {:thinking, "", false, nil} = msg
     end
 
-    test "creates a collapsed thinking message" do
+    test "creates a collapsed thinking message with optional duration" do
       msg = Message.thinking("done", true)
-      assert {:thinking, "done", true} = msg
+      assert {:thinking, "done", true, nil} = msg
+
+      timed = Message.thinking("done", true, 4_200)
+      assert {:thinking, "done", true, 4_200} = timed
     end
   end
 
@@ -73,7 +76,8 @@ defmodule MingaAgent.MessageTest do
     end
 
     test "extracts text from thinking message" do
-      assert Message.text({:thinking, "reasoning", false}) == "reasoning"
+      assert Message.text({:thinking, "reasoning", false, nil}) == "reasoning"
+      assert Message.text({:thinking, "reasoning", true, 1_500}) == "reasoning"
     end
 
     test "extracts text from tool call" do

@@ -318,7 +318,7 @@ defmodule MingaEditor.Renderer.SubmissionTest do
 
     Server.frame_status(
       renderer,
-      {:frame_rejected, generation, 1, 0, :unsupported, :terminal_frontend_failure}
+      {:frame_rejected, generation, 1, 0, :resource_policy, :adapted_retry}
     )
 
     assert_receive {:presented, 2, ^generation, false, ["function"]}

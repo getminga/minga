@@ -73,30 +73,31 @@ defmodule MingaAgent.Session.TranscriptTest do
 
     folded =
       Transcript.new([], @now, make_ref())
-      |> Transcript.append_stream_tail(:thinking, "plan")
-      |> Transcript.append(tool)
+      |> Transcript.append_stream_tail(:thinking, "plan", 1_000)
+      |> Transcript.append(tool, 7_200)
 
-    assert [{:thinking, "plan", true}, ^tool] = Transcript.messages(folded)
+    assert [{:thinking, "plan", true, 6_200}, ^tool] = Transcript.messages(folded)
 
     open =
       Transcript.new([], @now, make_ref())
-      |> Transcript.append_stream_tail(:thinking, "plan")
-      |> Transcript.append({:thinking, "more", false})
+      |> Transcript.append_stream_tail(:thinking, "plan", 1_000)
+      |> Transcript.append({:thinking, "more", false, nil}, 2_000)
 
-    assert [{:thinking, "plan", false}, {:thinking, "more", false}] = Transcript.messages(open)
+    assert [{:thinking, "plan", false, nil}, {:thinking, "more", false, nil}] =
+             Transcript.messages(open)
   end
 
   test "streaming replaces the matching tail without changing its identity, and live thinking folds when the answer starts" do
     transcript =
       Transcript.new([{:system, "started", :info}], @now, make_ref())
-      |> Transcript.append_stream_tail(:thinking, ["plan"])
-      |> Transcript.append_stream_tail(:thinking, [" more"])
-      |> Transcript.append_stream_tail(:assistant, ["answer"])
-      |> Transcript.append_stream_tail(:assistant, [" continued"])
+      |> Transcript.append_stream_tail(:thinking, ["plan"], 1_000)
+      |> Transcript.append_stream_tail(:thinking, [" more"], 2_500)
+      |> Transcript.append_stream_tail(:assistant, ["answer"], 4_200)
+      |> Transcript.append_stream_tail(:assistant, [" continued"], 4_500)
 
     assert Transcript.messages_with_ids(transcript) == [
              {1, {:system, "started", :info}},
-             {2, {:thinking, "plan more", true}},
+             {2, {:thinking, "plan more", true, 3_200}},
              {3, {:assistant, "answer continued"}}
            ]
 
@@ -104,11 +105,76 @@ defmodule MingaAgent.Session.TranscriptTest do
     assert Transcript.revision(transcript) == 5
   end
 
+  test "sub-second thinking records at least 1 ms, collapse_thinking times live tail, and toggling collapse keeps duration" do
+    sub_second =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "quick", 5_000)
+      |> Transcript.append_stream_tail(:assistant, "done", 5_000)
+
+    assert [{:thinking, "quick", true, 1}, {:assistant, "done"}] = Transcript.messages(sub_second)
+
+    stopped =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "still thinking", 10_000)
+      |> Transcript.collapse_thinking(14_500)
+
+    assert [{:thinking, "still thinking", true, 4_500}] = Transcript.messages(stopped)
+
+    reopened = Transcript.toggle_message_collapse(stopped, 1)
+    assert [{:thinking, "still thinking", false, 4_500}] = Transcript.messages(reopened)
+
+    recollapsed = Transcript.collapse_thinking(reopened, 99_000)
+    assert [{:thinking, "still thinking", true, 4_500}] = Transcript.messages(recollapsed)
+  end
+
+  test "collapse_thinking times only the entry owning the clock and still times a manually folded live thought" do
+    # Expand an untimed legacy thought, start a new live thought, then stop:
+    # only the new live thought receives the elapsed duration.
+    legacy_expanded =
+      Transcript.new([{:thinking, "legacy", true, nil}, {:user, "next"}], @now, make_ref())
+      |> Transcript.toggle_message_collapse(1)
+      |> Transcript.append_stream_tail(:thinking, "new live", 1_000)
+      |> Transcript.collapse_thinking(5_500)
+
+    assert [
+             {:thinking, "legacy", true, nil},
+             {:user, "next"},
+             {:thinking, "new live", true, 4_500}
+           ] = Transcript.messages(legacy_expanded)
+
+    # Fold the active live thought before Stop: it still receives the elapsed duration.
+    folded_before_stop =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "live", 1_000)
+      |> Transcript.toggle_message_collapse(1)
+      |> Transcript.collapse_thinking(5_500)
+
+    assert [{:thinking, "live", true, 4_500}] = Transcript.messages(folded_before_stop)
+
+    # Fold the live thought mid-stream, receive more chunks, then transition to assistant:
+    # the live entry still records its elapsed duration.
+    folded_mid_stream =
+      Transcript.new([], @now, make_ref())
+      |> Transcript.append_stream_tail(:thinking, "part 1", 1_000)
+      |> Transcript.toggle_message_collapse(1)
+      |> Transcript.append_stream_tail(:thinking, " part 2", 2_000)
+      |> Transcript.append_stream_tail(:assistant, "answer", 4_200)
+
+    assert [
+             {:thinking, "part 1 part 2", true, 3_200},
+             {:assistant, "answer"}
+           ] = Transcript.messages(folded_mid_stream)
+  end
+
   test "message transforms preserve identity and advance revisions only when content changes" do
     tool_call = %ToolCall{id: "tool-1", name: "shell", status: :running, collapsed: true}
 
     transcript =
-      Transcript.new([{:thinking, "reason", false}, {:tool_call, tool_call}], @now, make_ref())
+      Transcript.new(
+        [{:thinking, "reason", false, nil}, {:tool_call, tool_call}],
+        @now,
+        make_ref()
+      )
 
     original_ids = entry_ids(transcript)
     original_revision = Transcript.revision(transcript)
@@ -124,7 +190,7 @@ defmodule MingaAgent.Session.TranscriptTest do
     assert entry_ids(changed) == original_ids
     assert Transcript.revision(changed) == original_revision + 2
 
-    assert [{:thinking, "reason", true}, {:tool_call, %{collapsed: false}}] =
+    assert [{:thinking, "reason", true, nil}, {:tool_call, %{collapsed: false}}] =
              Transcript.messages(changed)
   end
 
@@ -133,7 +199,7 @@ defmodule MingaAgent.Session.TranscriptTest do
 
     transcript =
       Transcript.new(
-        [{:user, "u"}, {:tool_call, tool}, {:thinking, "t", false}, {:assistant, "a"}],
+        [{:user, "u"}, {:tool_call, tool}, {:thinking, "t", false, 2_000}, {:assistant, "a"}],
         @now,
         make_ref()
       )
@@ -146,7 +212,7 @@ defmodule MingaAgent.Session.TranscriptTest do
 
     thinking_toggled = Transcript.toggle_message_collapse(tool_toggled, 3)
 
-    assert {:thinking, "t", true} = Enum.at(Transcript.messages(thinking_toggled), 2)
+    assert {:thinking, "t", true, 2_000} = Enum.at(Transcript.messages(thinking_toggled), 2)
 
     for id <- [999, 0, 1] do
       unchanged = Transcript.toggle_message_collapse(transcript, id)
@@ -471,8 +537,8 @@ defmodule MingaAgent.Session.TranscriptTest do
   end
 
   test "native restore preserves explicit identity when a shared message's presentation differs" do
-    expanded = {:thinking, "reason", false}
-    collapsed = {:thinking, "reason", true}
+    expanded = {:thinking, "reason", false, nil}
+    collapsed = {:thinking, "reason", true, nil}
     transcript = Transcript.new([expanded], @now, make_ref())
     assert {:ok, fork, snapshot} = Transcript.branch_at(transcript, 0, @later)
     fork = Transcript.toggle_message_collapse(fork, 1)

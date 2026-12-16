@@ -152,18 +152,36 @@ defmodule MingaEditor.GuiSearchWorkflow do
   @spec replace(state(), String.t()) :: state()
   def replace(%EditorState{workspace: %{buffers: %{active: buffer}}} = state, replacement)
       when is_pid(buffer) and is_binary(replacement) do
-    with {version, _sequence} = revision <- current_revision(buffer),
+    with %TextSnapshot{version: version, sequence: sequence} = snapshot <-
+           Buffer.text_snapshot(buffer),
          {:ok, generation} <-
-           Search.ready_gui_generation(state.workspace.search, buffer, revision),
+           Search.ready_gui_generation(state.workspace.search, buffer, {version, sequence}),
          {:ok, %{line: line, col: col, length: length}} <-
            IndexOwner.match_at(generation, Buffer.cursor(buffer)),
-         {:ok, new_version} <-
-           Buffer.replace_byte_range_if_version(buffer, version, {line, col}, length, replacement) do
-      finish_replace(state, buffer, generation, line, col, length, replacement, new_version)
+         {:ok, {_path, new_version, new_seq}} <-
+           Buffer.replace_byte_range_if_snapshot(
+             buffer,
+             TextSnapshot.identity(snapshot),
+             {line, col},
+             length,
+             replacement
+           ) do
+      finish_replace(
+        state,
+        buffer,
+        generation,
+        line,
+        col,
+        length,
+        replacement,
+        {new_version, new_seq}
+      )
     else
       {:error, :read_only} -> NoticeWorkflow.publish(state, "Buffer is read-only")
       _reason -> stale_match(state)
     end
+  catch
+    :exit, _reason -> stale_match(state)
   end
 
   def replace(%EditorState{} = state, _replacement), do: state
@@ -253,7 +271,7 @@ defmodule MingaEditor.GuiSearchWorkflow do
     {first_line, last_line} = EditDelta.affected_line_range([delta])
     count = last_line - first_line + 1
 
-    case Buffer.render_lines(buffer, version, first_line, count) do
+    case Buffer.render_lines(buffer, {version, sequence}, first_line, count) do
       {:ok,
        %RenderSnapshot{
          version: ^version,
@@ -294,7 +312,7 @@ defmodule MingaEditor.GuiSearchWorkflow do
           non_neg_integer(),
           non_neg_integer(),
           String.t(),
-          non_neg_integer()
+          {non_neg_integer(), non_neg_integer()}
         ) :: state()
   defp finish_replace(
          state,
@@ -304,11 +322,9 @@ defmodule MingaEditor.GuiSearchWorkflow do
          col,
          old_length,
          replacement,
-         version
+         {version, sequence} = revision
        ) do
-    {_version, sequence} = Buffer.sync_revision(buffer)
-
-    case Buffer.render_lines(buffer, version, line, 1) do
+    case Buffer.render_lines(buffer, revision, line, 1) do
       {:ok,
        %RenderSnapshot{
          version: ^version,

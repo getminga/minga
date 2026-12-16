@@ -347,10 +347,12 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
 
   defp start_store(root, opts \\ []) do
     limits = Keyword.get(opts, :limits, [])
+    synchronous = Keyword.get(opts, :synchronous, :off)
 
     quota =
       start_supervised!(
-        Supervisor.child_spec({ArtifactQuota, root: root, limits: limits},
+        Supervisor.child_spec(
+          {ArtifactQuota, root: root, limits: limits, synchronous: synchronous},
           id: {:quota, make_ref()},
           restart: :temporary
         )
@@ -358,7 +360,9 @@ defmodule MingaAgent.Tools.RetainedShellProcessTest do
 
     start_supervised!(
       Supervisor.child_spec(
-        {ArtifactStore, [root: root, quota: quota, session_id: "retained-shell"] ++ opts},
+        {ArtifactStore,
+         [root: root, quota: quota, session_id: "retained-shell", synchronous: synchronous] ++
+           opts},
         id: {:store, make_ref()},
         restart: :temporary
       )

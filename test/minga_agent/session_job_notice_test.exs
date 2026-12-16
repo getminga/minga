@@ -442,7 +442,8 @@ defmodule MingaAgent.SessionJobNoticeTest do
       root: root,
       quota: Module.concat(__MODULE__, "ArtifactQuota#{suffix}"),
       registry: Module.concat(__MODULE__, "ArtifactRegistry#{suffix}"),
-      store_supervisor: Module.concat(__MODULE__, "ArtifactStores#{suffix}")
+      store_supervisor: Module.concat(__MODULE__, "ArtifactStores#{suffix}"),
+      synchronous: :off
     ]
 
     start_supervised!(
