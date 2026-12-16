@@ -216,7 +216,6 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
     let mut close_input_when_written = false;
     let mut output_drained = args.len() == 1;
     let mut child_exited = false;
-    let mut reaped_status: Option<sys::WaitStatus> = None;
     #[cfg(target_os = "linux")]
     let pidfd = sys::linux::pidfd_open(pid).ok();
 
@@ -264,7 +263,10 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
                 ControlRequest::None => {}
                 ControlRequest::Cancel => {
                     sys::kill_process_group(pid, libc::SIGTERM);
-                    reaped_status = wait_for_group_exit_or_grace(pid, shell_kill_grace_ms())?;
+                    let grace_ms = shell_kill_grace_ms();
+                    if grace_ms > 0 {
+                        sys::sleep_ms(grace_ms)?;
+                    }
                     sys::kill_process_group(pid, libc::SIGKILL);
                     break;
                 }
@@ -292,10 +294,7 @@ fn run_owned_shell(args: &[OsString], with_input: bool) -> io::Result<u8> {
     let _ = guard.disarm();
     // Kill orphaned background children remaining in the process group before reaping the leader.
     sys::kill_process_group(pid, libc::SIGKILL);
-    let status = match reaped_status {
-        Some(status) => status,
-        None => sys::waitpid_blocking(pid)?.1,
-    };
+    let (_, status) = sys::waitpid_blocking(pid)?;
     Ok(status.shell_exit_code())
 }
 
@@ -307,44 +306,6 @@ fn parse_shell_kill_grace_ms(raw: Option<&str>) -> i32 {
     match raw.and_then(|value| value.trim().parse::<i32>().ok()) {
         Some(ms) if (0..=SHELL_KILL_GRACE_MS).contains(&ms) => ms,
         _ => SHELL_KILL_GRACE_MS,
-    }
-}
-
-fn process_group_alive(pgid: libc::pid_t) -> bool {
-    if pgid <= 0 {
-        return false;
-    }
-    match sys::kill(-pgid, 0) {
-        Ok(()) => true,
-        Err(err) => err.raw_os_error() != Some(libc::ESRCH),
-    }
-}
-
-fn wait_for_group_exit_or_grace(
-    pid: libc::pid_t,
-    grace_ms: i32,
-) -> io::Result<Option<sys::WaitStatus>> {
-    if grace_ms <= 0 {
-        return Ok(None);
-    }
-    let deadline = Instant::now() + Duration::from_millis(grace_ms as u64);
-    let mut reaped = None;
-    loop {
-        if reaped.is_none()
-            && let Some((_, status)) = sys::waitpid_nohang(pid)?
-        {
-            reaped = Some(status);
-        }
-        if reaped.is_some() && !process_group_alive(pid) {
-            return Ok(reaped);
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(reaped);
-        }
-        let remaining_ms = deadline.saturating_duration_since(now).as_millis();
-        let step_ms = remaining_ms.clamp(1, 10) as i32;
-        sys::sleep_ms(step_ms)?;
     }
 }
 
@@ -707,63 +668,5 @@ mod tests {
         assert_eq!(parse_shell_kill_grace_ms(Some("5000")), SHELL_KILL_GRACE_MS);
         assert_eq!(parse_shell_kill_grace_ms(Some("-1")), SHELL_KILL_GRACE_MS);
         assert_eq!(parse_shell_kill_grace_ms(Some("abc")), SHELL_KILL_GRACE_MS);
-    }
-
-    #[test]
-    fn wait_for_group_exit_or_grace_waits_for_descendant_cleanup_after_leader_exits() {
-        use std::fs;
-        use std::os::unix::process::CommandExt;
-        use std::process::Command;
-
-        let dir =
-            std::env::temp_dir().join(format!("minga-hook-runner-grace-test-{}", process::id()));
-        let _ = fs::create_dir_all(&dir);
-        let ready = dir.join("ready");
-        let cleaned = dir.join("cleaned");
-        let _ = fs::remove_file(&ready);
-        let _ = fs::remove_file(&cleaned);
-
-        // Descendant traps TERM, waits 80ms, writes `cleaned`, and exits.
-        // Leader exits immediately on TERM so leader exit precedes descendant exit.
-        let script = format!(
-            "(trap 'sleep 0.08; printf ok > \"{}\"; exit 0' TERM; printf ready > \"{}\"; while true; do sleep 0.01; done) & exec sleep 30",
-            cleaned.display(),
-            ready.display()
-        );
-
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg(script);
-        #[allow(unsafe_code)]
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setpgid(0, 0) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-
-        let mut child = cmd.spawn().expect("spawn test process group");
-        let pid = child.id() as libc::pid_t;
-
-        let ready_deadline = Instant::now() + Duration::from_secs(2);
-        while !ready.exists() && Instant::now() < ready_deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(ready.exists(), "descendant did not become ready");
-
-        sys::kill_process_group(pid, libc::SIGTERM);
-        let reaped =
-            wait_for_group_exit_or_grace(pid, SHELL_KILL_GRACE_MS).expect("grace wait failed");
-        sys::kill_process_group(pid, libc::SIGKILL);
-        if reaped.is_none() {
-            let _ = child.wait();
-        } else {
-            let _ = child.try_wait();
-        }
-
-        let contents = fs::read_to_string(&cleaned).unwrap_or_default();
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(contents, "ok");
     }
 }
