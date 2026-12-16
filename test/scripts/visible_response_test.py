@@ -78,6 +78,17 @@ class VisibleResponseTest(unittest.TestCase):
         self.assertEqual((visible["sample"], visible["status"]), (1, "unsettled"))
         self.assertNotIn("settled_ms", visible)
 
+    def test_unreadable_digits_do_not_prove_a_scroll_reversal_or_a_settled_tail(self):
+        frames = [dict(id=i, time=1 + .016 * i, top=top) for i, top in enumerate([0, 1, None, 1, 1, 1])]
+        def score(tail):
+            return response.observe(1.01, frames[0], tail, lambda f: response.matches(f, {"top": 1}), 16)
+        visible = score(frames[1:])
+        self.assertEqual(visible["missing_samples"], [2])
+        self.assertEqual((visible["status"], visible["sample"], visible["settled_sample"]), ("matched", 1, 3))
+        clipped = score(frames[1:3])
+        self.assertEqual(clipped["status"], "missing")
+        self.assertNotIn("settled_ms", clipped)
+
     def test_wrong_range_during_a_drag_is_not_counted_as_an_unobserved_step(self):
         action = {"case": "drag", "run": 1, "from": {"row": 2, "col": 4}, "to": {"col": 8}, "steps": 2}
         events = {1: dict(sent=1), 2: dict(sent=1.012)}
@@ -106,7 +117,24 @@ class PixelProbeTest(unittest.TestCase):
         self.line[4:17, (5, 9, 13), 4:] = 230
         self.line[4:17, 30, 2:6] = 230
         response.Pixels.pill(self.window)[:] = [140, 170, 238]
-        self.probe = response.Pixels(self.window, dict(origin=[80, 35], cell=[8, 20], width=960, cols=106, rows=30))
+        self.geometry = dict(origin=[80, 35], cell=[8, 20], width=960, cols=106, rows=30)
+        self.probe = response.Pixels(self.window, self.geometry)
+
+    def test_all_scroll_rows_must_match_at_one_shared_vertical_offset(self):
+        # The first seven markers only fit if each row can slide independently. The second
+        # group is the actual viewport and its single shared one-pixel offset is unambiguous.
+        def marker(row, offset):
+            y = 35 + row * 20
+            self.window[y:y + 20, 10:44] = 48
+            self.window[y + 8 + offset:y + 11 + offset, 10:44] = 250
+
+        for row in range(1, 8):
+            marker(row, 2 if row % 2 else -2)
+            marker(row + 8, 0)
+        probe = response.Pixels(self.window, self.geometry)
+        for row in range(1, 8):
+            marker(row, 1)
+        self.assertEqual(probe.rank(self.window), 8)
 
     def test_darker_or_faint_drawer_does_not_count_as_closed(self):
         tray = response.Pixels.tray(self.window)

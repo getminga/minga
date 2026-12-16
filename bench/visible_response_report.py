@@ -84,8 +84,12 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
     """The upper end is an observed match. Neither the lower end nor a midpoint is a presentation timestamp."""
     if before is None or not frames:
         return {"status": "missing"}
-    if matches(before):
+    initial = matches(before)
+    if initial is None:
+        return {"status": "missing", "missing_samples": [before["id"]]}
+    if initial:
         return {"status": "already_matching"}
+    missing = []
     first = None
     last_wrong = before
     regression = recovery = None
@@ -93,10 +97,16 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
     distinct = 0
     previous_time = None
     for frame in frames:
-        if matches(frame):
+        match = matches(frame)
+        if match is None:
+            # An unreadable row is neither evidence against the target nor proof of stability.
+            missing.append(frame["id"])
+            stable = None
+            distinct = 0
+        elif match:
             if first is None:
                 first = frame
-            if regression and stable is None:
+            if regression and recovery is None:
                 recovery = frame
             if stable is None or not frame.get("same_as_previous", True):
                 stable = frame
@@ -112,10 +122,14 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
             distinct = 0
         previous_time = frame["time"]
     if first is None:
+        if missing:
+            return {"status": "missing", "missing_samples": missing}
         return {"status": "superseded" if superseded else "wrong", "last_sample": frames[-1]["id"]}
     result = dict(status="matched",
                   sample=first["id"], previous_sample=last_wrong["id"], time=first["time"],
                   lower_ms=delta(start, max(last_wrong["time"], start)), upper_ms=delta(start, first["time"]))
+    if missing:
+        result["missing_samples"] = missing
     if period:
         result["missed_refreshes"] = [max(0, math.ceil(result[k] / period) - 1) for k in ("lower_ms", "upper_ms")]
     if require_final:
@@ -124,7 +138,7 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
             if stable:
                 result["recovered_sample"] = recovery["id"]
         elif distinct < 3:
-            result["status"] = "unsettled"
+            result["status"] = "missing" if stable is None else "unsettled"
         if distinct >= 3:
             result.update(settled_sample=stable["id"], settled_ms=delta(start, stable["time"]))
     return result
@@ -150,7 +164,7 @@ def near(rgb, color, tolerance=6):
 class Pixels:
     """Fixed Frappé fixture. Calibrate against the untouched window, never the end of a measured action."""
 
-    def __init__(self, first, window):
+    def __init__(self, first, window, *, wrapped=False):
         x, y = window["origin"]
         cw, rh = window["cell"]
         self.x = round(x)
@@ -169,8 +183,9 @@ class Pixels:
         self.accent = first[self.rows[0], self.cols[0]].astype(int)
         self.normal = self.pill(first).astype(int)
         self.drawer = self.tray(first).astype(int)
-        # Seven visible rows, identified by the actual digits in the gutter and the text, not just their backgrounds.
-        self.digit_cols = np.r_[10:44, self.x + np.arange(13, 26)]
+        # Include the full gutter of both fixtures and the last two digits of each text label.
+        end = len("row_00000" if wrapped else "000")
+        self.digit_cols = np.r_[10:54, round(x + (end - 2) * cw):round(x + end * cw)]
         self.starts = self.y + np.rint(np.arange(18) * rh).astype(int)
         self.reference = self.digits(first, self.starts[np.arange(10)[:, None] + np.arange(1, 8)])
         self.glyph = self.tile(first, 0, "000 one two three four five six".index("x"))
@@ -202,9 +217,9 @@ class Pixels:
         return image[ys[..., None], self.digit_cols, 1].astype(np.float32)
 
     def rank(self, image):
-        # Compare each row at nearby vertical offsets: precise scrolling and pixel snapping move the baseline.
+        # All seven rows move together. Pick one vertical offset for the whole viewport.
         current = self.digits(image, self.starts[1:8] + np.arange(-4, 4)[:, None])
-        errors = np.abs(self.reference[:, None] - current).mean((3, 4)).min(1).mean(1)
+        errors = np.abs(self.reference[:, None] - current).mean((2, 3, 4)).min(1)
         best = int(np.argmin(errors))
         return best if errors[best] < 8 and np.partition(errors, 1)[1] > errors[best] + 2 else None
 
@@ -273,6 +288,8 @@ def requests(action):
 
 
 def matches(frame, target):
+    if "top" in target and frame["top"] is None:
+        return None
     if "range" in target:
         row, left, right = target["range"]
         # The block cursor obscures the final selected character.
@@ -453,7 +470,7 @@ def reduce_run(folder):
         first = bisect_left(times, inputs[0, 0]["sent"]) - 1
         if first < 0:
             raise ValueError("No window sample preceding the first input")
-        pixels = Pixels(images[first], window)
+        pixels = Pixels(images[first], window, wrapped=folder.name == "wrapped")
         summary["capture_interval_ms"] = stats(np.diff(times) * 1000)
         summary["capture_status"] = dict(Counter(e["status"] for e in events if e["kind"] == "pixels"))
     samples, groups, drag_stages, control = [], [], [], []
