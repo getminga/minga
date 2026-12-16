@@ -802,8 +802,8 @@ package final class CommandDispatcher {
                     // The chrome the core committed with the frame: gutter authorship it draws, and the focus owner and search state it publishes.
                     let chrome = frameAuthority.chromeSnapshot()
                     // A theme the frame sent, which the core checked and committed, repaints everything.
-                    if let chrome, !chrome.hasSameTheme(as: committedChrome), let theme = chrome.theme {
-                        transaction = transaction.withTheme(theme.map(\.components))
+                    if let chrome, !chrome.hasSameTheme(as: committedChrome), let slots = PreparedThemeUpdate.projectedSlots(from: chrome) {
+                        transaction = transaction.withTheme(slots)
                     }
                     transaction = transaction.withChrome(chrome, review: taskReviewDocument(from: chrome))
                     publishApplied(transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq)
@@ -2334,48 +2334,33 @@ private extension Wire.ObservatoryNode {
 // MARK: - List drawers from the chrome snapshot
 
 extension CommandDispatcher {
-    /// Applies the shell chrome the core committed: notifications, the edit timeline, the project home, settings and the menu bar, each only when a frame sent it again. Notifications, the timeline and the home clear when a keyframe leaves them out; settings and the menu bar keep their last value.
+    /// Applies the shell chrome the core committed: notifications, the edit timeline, the project home, settings and the menu bar, each only when a frame sent it again. Notifications, the timeline and the home clear when a keyframe leaves them out; settings and the menu bar keep their last value. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyShellChrome(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameNotifications(as: committedChrome) {
-            guiState.notificationCenterState.update(rawNotifications: (chrome.notifications ?? []).map(Wire.EditorNotification.init))
+            guiState.notificationCenterState.update(rawNotifications: Wire.EditorNotification.projected(from: chrome))
             impact.formUnion(.windowOverlay)
         }
         if !chrome.hasSameEditTimeline(as: committedChrome) {
-            if let timeline = chrome.editTimeline {
-                guiState.editTimelineState.update(
-                    visible: timeline.visible, viewingIndex: timeline.viewingIndex,
-                    wireEntries: timeline.entries.map {
-                        Wire.TimelineEntry(entryID: $0.entryID, index: $0.index, toolName: $0.toolName, timestampDelta: $0.timestampDelta)
-                    },
-                    wireFiles: timeline.files.map {
-                        Wire.TimelineFile(path: $0.path, entryCount: $0.entryCount, linesAdded: $0.linesAdded, linesRemoved: $0.linesRemoved, reviewStatus: $0.reviewStatus)
-                    },
-                    generation: timeline.generation
-                )
-            } else {
-                guiState.editTimelineState.update(visible: false, viewingIndex: 0xFFFF, wireEntries: [], wireFiles: [], generation: 0)
-            }
+            let timeline = EditTimelineProjection.projected(from: chrome)
+            guiState.editTimelineState.update(
+                visible: timeline.visible, viewingIndex: timeline.viewingIndex,
+                wireEntries: timeline.entries, wireFiles: timeline.files, generation: timeline.generation
+            )
             impact.formUnion(.shell)
         }
         if !chrome.hasSameEmptyState(as: committedChrome) {
-            if let home = chrome.emptyState {
-                guiState.emptyStateState.update(
-                    header: Wire.EmptyStateHeader(title: home.title, path: home.path, status: home.status, note: home.note),
-                    focusedId: home.focusedID,
-                    sections: home.sections.map(Wire.EmptyStateSection.init)
-                )
+            if let home = EmptyStateProjection.projected(from: chrome) {
+                guiState.emptyStateState.update(header: home.header, focusedId: home.focusedID, sections: home.sections)
             } else {
                 guiState.emptyStateState.hide()
             }
             impact.formUnion([.shell, .editor])
         }
-        if !chrome.hasSameConfigState(as: committedChrome), let config = chrome.configState {
-            guiState.settingsState.apply(configState: Wire.ConfigState(config))
+        if !chrome.hasSameConfigState(as: committedChrome), let config = Wire.ConfigState.projected(from: chrome) {
+            guiState.settingsState.apply(configState: config)
         }
-        if !chrome.hasSameMenuBar(as: committedChrome), let items = chrome.menuBar {
-            guiState.menuBarState.update(items.map {
-                Wire.MenuBarItem(path: $0.path, label: $0.label, section: $0.section, kind: $0.kind, command: $0.command, platformKey: $0.platformKey)
-            })
+        if !chrome.hasSameMenuBar(as: committedChrome), let items = Wire.MenuBarItem.projected(from: chrome) {
+            guiState.menuBarState.update(items)
         }
     }
 
@@ -2488,6 +2473,79 @@ private extension OutputDrawerState.Presentation {
             resumeGeneration: drawer.resumeGeneration, scrollSequence: drawer.scrollSequence,
             levelLabel: drawer.levelLabel, subsystemLabel: drawer.subsystemLabel, filtersChanged: drawer.filtersChanged
         )
+    }
+}
+
+extension Wire.EditorNotification {
+    /// The notification cards `chrome` holds, or none when a keyframe left them out.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.EditorNotification] {
+        (chrome.notifications ?? []).map(Wire.EditorNotification.init)
+    }
+}
+
+/// The edit timeline a chrome snapshot holds, as `EditTimelineState` takes it.
+struct EditTimelineProjection: Sendable {
+    let visible: Bool
+    let viewingIndex: UInt16
+    let entries: [Wire.TimelineEntry]
+    let files: [Wire.TimelineFile]
+    let generation: UInt32
+
+    /// The timeline `chrome` holds, or the hidden timeline when a keyframe left it out.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EditTimelineProjection {
+        guard let timeline = chrome.editTimeline else {
+            return EditTimelineProjection(visible: false, viewingIndex: 0xFFFF, entries: [], files: [], generation: 0)
+        }
+        return EditTimelineProjection(
+            visible: timeline.visible, viewingIndex: timeline.viewingIndex,
+            entries: timeline.entries.map {
+                Wire.TimelineEntry(entryID: $0.entryID, index: $0.index, toolName: $0.toolName, timestampDelta: $0.timestampDelta)
+            },
+            files: timeline.files.map {
+                Wire.TimelineFile(path: $0.path, entryCount: $0.entryCount, linesAdded: $0.linesAdded, linesRemoved: $0.linesRemoved, reviewStatus: $0.reviewStatus)
+            },
+            generation: timeline.generation
+        )
+    }
+}
+
+/// The visible project home a chrome snapshot holds, as `EmptyStateState` takes it.
+struct EmptyStateProjection: Sendable {
+    let header: Wire.EmptyStateHeader
+    let focusedID: String
+    let sections: [Wire.EmptyStateSection]
+
+    /// The home `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> EmptyStateProjection? {
+        chrome.emptyState.map { home in
+            EmptyStateProjection(
+                header: Wire.EmptyStateHeader(title: home.title, path: home.path, status: home.status, note: home.note),
+                focusedID: home.focusedID, sections: home.sections.map(Wire.EmptyStateSection.init)
+            )
+        }
+    }
+}
+
+extension Wire.ConfigState {
+    /// The settings `chrome` holds, or nil when no frame has sent them.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.ConfigState? {
+        chrome.configState.map(Wire.ConfigState.init)
+    }
+}
+
+extension Wire.MenuBarItem {
+    /// The menu bar `chrome` holds, or nil when no frame has sent it.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.MenuBarItem]? {
+        chrome.menuBar?.map {
+            Wire.MenuBarItem(path: $0.path, label: $0.label, section: $0.section, kind: $0.kind, command: $0.command, platformKey: $0.platformKey)
+        }
+    }
+}
+
+extension PreparedThemeUpdate {
+    /// The theme slots `chrome` holds, or nil when no frame has sent a theme.
+    nonisolated static func projectedSlots(from chrome: MingaChromeSnapshot) -> [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)]? {
+        chrome.theme?.map(\.components)
     }
 }
 
