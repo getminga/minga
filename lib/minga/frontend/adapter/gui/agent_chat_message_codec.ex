@@ -52,7 +52,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   def resident_entry({id, body}) when is_integer(id),
     do: {id, encode_message_body(body), body_details(id, body)}
 
-  def resident_entry(body), do: resident_entry({0, body})
+  def resident_entry(body), do: {0, encode_message_body(body), nil}
 
   @spec footer_fields(AgentChat.reply_footer() | nil) :: {byte(), String.t(), String.t()}
   defp footer_fields(nil), do: {0, "", ""}

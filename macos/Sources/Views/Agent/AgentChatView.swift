@@ -428,10 +428,9 @@ struct AgentConversationList: View {
                 bottomTrailingRadius: placement.closes ? ConversationMetrics.cardRadius : 0,
                 topTrailingRadius: placement.opens ? ConversationMetrics.cardRadius : 0
             )
-            let presentation = segment.turnPresentation(in: messages)
             let baseRow = VStack(alignment: .leading, spacing: ConversationMetrics.turnSpeakerGap) {
                 if placement.opens {
-                    turnSpeaker(placement.speaker, timestamp: presentation.timestamp)
+                    turnSpeaker(placement.speaker, timestamp: segment.timestamp)
                 }
                 switch segment.kind {
                 case .message(let offset):
@@ -457,7 +456,7 @@ struct AgentConversationList: View {
                         sendAction: nil
                     )
                 }
-                if let footer = presentation.footer {
+                if let footer = segment.footer {
                     AgentReplyFooterView(footer: footer, state: state, sendAction: sendAction)
                         .padding(.top, Spacing.xs)
                 }
@@ -1254,35 +1253,8 @@ struct AgentTranscriptSegment: Identifiable {
     let kind: Kind
     let placement: AgentTurnPlacement
 
-    /// Only the opening row supplies a timestamp and only the closing reply segment can supply a footer.
-    func turnPresentation(in messages: AgentTranscriptMessages) -> (timestamp: String?, footer: Wire.AgentReplyFooter?) {
-        let showsFooter = placement.closes && placement.speaker == .minga
-        guard placement.opens || showsFooter else { return (nil, nil) }
-
-        switch kind {
-        case .message(let offset):
-            let timestamp = placement.opens ? messages.presentation(at: offset)?.timestamp : nil
-            let footer = showsFooter ? closingFooter(endingAt: offset, in: messages) : nil
-            return (timestamp, footer)
-        case .rail(let range, _, _):
-            let timestamp = placement.opens ? messages.presentation(at: range.lowerBound)?.timestamp : nil
-            // A rail can swallow the footer's row without that row being the rail's last entry.
-            let footer = showsFooter ? range.reversed().lazy.compactMap { messages.presentation(at: $0)?.footer }.first : nil
-            return (timestamp, footer)
-        case .milestoneGroup, .workingPlaceholder:
-            return (nil, nil)
-        }
-    }
-
-    /// Accounting rows belong to the same box but do not own the completed reply.
-    private func closingFooter(endingAt offset: Int, in messages: AgentTranscriptMessages) -> Wire.AgentReplyFooter? {
-        var index = offset
-        while case .usage = messages[index] {
-            guard !placement.opens, index > messages.startIndex else { return nil }
-            index -= 1
-        }
-        return messages.presentation(at: index)?.footer
-    }
+    let timestamp: String?
+    let footer: Wire.AgentReplyFooter?
 }
 
 /// Groups contiguous non-prose activity (`Thought` and `Tool` steps) between narrative replies into
@@ -1297,7 +1269,9 @@ enum AgentTranscriptSegmentation {
     private struct RawSegment {
         let id: AgentTranscriptSegment.ID
         let speaker: AgentTurnPlacement.Speaker
-        var kind: AgentTranscriptSegment.Kind
+        let kind: AgentTranscriptSegment.Kind
+        var timestamp: String? = nil
+        var footer: Wire.AgentReplyFooter? = nil
     }
 
     @MainActor
@@ -1312,6 +1286,8 @@ enum AgentTranscriptSegmentation {
 
         var railStartOffset: Int?
         var railFirstID: Int?
+        var railTimestamp: String?
+        var railFooter: Wire.AgentReplyFooter?
         var milestoneFirstID: Int?
         var milestoneLabels: [String] = []
         var lastMessage: ChatMessageEntry?
@@ -1321,10 +1297,14 @@ enum AgentTranscriptSegmentation {
             raw.append(RawSegment(
                 id: .rail(firstID),
                 speaker: .minga,
-                kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse)
+                kind: .rail(range: start..<endOffset, isActivePhase: isActivePhase, followedByProse: followedByProse),
+                timestamp: railTimestamp,
+                footer: railFooter
             ))
             railStartOffset = nil
             railFirstID = nil
+            railTimestamp = nil
+            railFooter = nil
         }
 
         func flushMilestones() {
@@ -1339,7 +1319,8 @@ enum AgentTranscriptSegmentation {
         }
 
         var offset = 0
-        for msg in messages {
+        var rows = messages.makeIterator()
+        while let (msg, presentation) = rows.nextWithPresentation() {
             lastMessage = msg
             if case .user(let id, let text) = msg {
                 activeUserID = id
@@ -1363,7 +1344,9 @@ enum AgentTranscriptSegmentation {
                 if railStartOffset == nil {
                     railStartOffset = offset
                     railFirstID = msg.id
+                    railTimestamp = presentation?.timestamp
                 }
+                if let footer = presentation?.footer { railFooter = footer }
             } else {
                 let isProse = isNarrativeProse(msg)
                 flushRail(endingAt: offset, followedByProse: isProse, isActivePhase: false)
@@ -1389,7 +1372,9 @@ enum AgentTranscriptSegmentation {
                     raw.append(RawSegment(
                         id: .message(msg.id),
                         speaker: speaker,
-                        kind: .message(offset: offset)
+                        kind: .message(offset: offset),
+                        timestamp: presentation?.timestamp,
+                        footer: presentation?.footer
                     ))
                 }
             }
@@ -1412,6 +1397,7 @@ enum AgentTranscriptSegmentation {
         var segments: [AgentTranscriptSegment] = []
         segments.reserveCapacity(raw.count)
         var hasSpokenMingaSinceLastYou = false
+        var replyFooter: Wire.AgentReplyFooter?
 
         for index in raw.indices {
             let item = raw[index]
@@ -1449,7 +1435,15 @@ enum AgentTranscriptSegmentation {
                 )
             }
 
-            segments.append(AgentTranscriptSegment(id: item.id, kind: item.kind, placement: placement))
+            if let footer = item.footer { replyFooter = footer }
+            segments.append(AgentTranscriptSegment(
+                id: item.id,
+                kind: item.kind,
+                placement: placement,
+                timestamp: placement.opens ? item.timestamp : nil,
+                footer: item.speaker == .minga && placement.closes ? replyFooter : nil
+            ))
+            if placement.closes { replyFooter = nil }
         }
 
         return Result(segments: segments, activeUserID: activeUserID, activeUserText: activeUserText)

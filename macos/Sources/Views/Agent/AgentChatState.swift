@@ -224,6 +224,11 @@ public struct AgentTranscriptMessages: BidirectionalCollection {
         public mutating func next() -> ChatMessageEntry? {
             cursor.next()?.message
         }
+
+        mutating func nextWithPresentation() -> (ChatMessageEntry, Wire.AgentTurnPresentation?)? {
+            guard let entry = cursor.next() else { return nil }
+            return (entry.message, entry.presentation)
+        }
     }
 
     fileprivate let root: AgentTranscriptNode?
@@ -240,11 +245,6 @@ public struct AgentTranscriptMessages: BidirectionalCollection {
     public subscript(index: Int) -> ChatMessageEntry {
         let slot = leafSlot(at: index)
         return slot.leaf.entries[slot.position].message
-    }
-
-    func presentation(at index: Int) -> Wire.AgentTurnPresentation? {
-        let slot = leafSlot(at: index)
-        return slot.leaf.entries[slot.position].presentation
     }
 
     /// Stable message identity at `index`, read in place without copying the message payload.

@@ -1225,7 +1225,7 @@ struct AgentChatViewTests {
             .init(beamId: 1, content: .user(text: "Inspect the retry delay"),
                   presentation: .init(timestamp: "8:55 PM", footer: nil)),
             .init(beamId: 2, content: .thinking(text: "Read the retry path", collapsed: true),
-                  presentation: .init(timestamp: "8:56 PM", footer: .waiting(label: "Superseded approval notice"))),
+                  presentation: .init(timestamp: "8:56 PM", footer: nil)),
             .init(beamId: 3, content: .thinking(text: "Check the tests", collapsed: true),
                   presentation: .init(timestamp: "8:57 PM", footer: nil)),
             .init(beamId: 4, content: .assistant(text: "The retries have no cap."),
@@ -1237,7 +1237,6 @@ struct AgentChatViewTests {
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.filter { $0.hasSuffix(" PM") } == ["8:55 PM", "8:56 PM"])
-        #expect(!strings.contains("Superseded approval notice"))
     }
 
     @Test("A closing activity rail shows its last annotated footer and reviews changes even without a bound key")
@@ -1291,11 +1290,11 @@ struct AgentChatViewTests {
         #expect(strings.contains("SPC c r"))
 
         let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
-        let footers = segments.compactMap { $0.turnPresentation(in: state.messages).footer }
+        let footers = segments.compactMap(\.footer)
         #expect(footers == [.changed(label: "1 file changed", duration: "12 s")])
     }
 
-    @Test("A pending approval shows the needs-you footer, not a review action")
+    @Test("The needs-you footer stays below later steps in the same tool batch")
     @MainActor func approvalWaitingFooter() throws {
         let state = chatState()
         state.status = .approvalWaiting
@@ -1306,8 +1305,16 @@ struct AgentChatViewTests {
                       name: "edit", summary: "Update retry delay", toolCallId: "call", sessionId: "session",
                       requestId: "request", previewKind: 0, previewLines: [], offer: Self.standardApprovalOffer
                   ),
-                  presentation: .init(timestamp: nil, footer: .waiting(label: "Waiting for you")))
+                  presentation: .init(timestamp: nil, footer: .waiting(label: "Waiting for you"))),
+            .init(beamId: 3, content: .toolCall(
+                name: "read_file", summary: "Verify the edit", status: 0, isError: false, collapsed: true,
+                autoApprovedScope: 0, durationMs: 0, result: "", previewKind: 0, previewLines: []
+            ))
         ])
+
+        let segments = AgentTranscriptSegmentation.build(state.messages, peekState: nil, showWorkingTail: false).segments
+        #expect(segments.compactMap(\.footer) == [.waiting(label: "Waiting for you")])
+        #expect(segments.last?.footer == .waiting(label: "Waiting for you"))
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
