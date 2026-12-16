@@ -61,9 +61,6 @@ defmodule MingaEditor.State.Tab.Context do
   @typedoc "Legacy map persisted or built before tab contexts became typed structs."
   @type legacy :: map()
 
-  @typedoc "A document highlight range from the LSP server."
-  @type document_highlight :: Minga.LSP.DocumentHighlight.t()
-
   @type t :: %__MODULE__{
           version: pos_integer(),
           present_fields: [field_name()],
@@ -75,7 +72,7 @@ defmodule MingaEditor.State.Tab.Context do
           search: Search.t() | nil,
           editing: VimState.t() | nil,
           feature_state: FeatureState.t() | nil,
-          document_highlights: [document_highlight()] | nil
+          document_highlights: MingaEditor.Session.State.document_highlights()
         }
 
   defstruct version: @version,
@@ -392,7 +389,11 @@ defmodule MingaEditor.State.Tab.Context do
   defp valid_field?(:editing, %VimState{}), do: true
   defp valid_field?(:feature_state, %FeatureState{}), do: true
   defp valid_field?(:document_highlights, nil), do: true
-  defp valid_field?(:document_highlights, value) when is_list(value), do: true
+
+  defp valid_field?(:document_highlights, {buffer, {_, _, _}, ranges})
+       when is_pid(buffer) and is_list(ranges),
+       do: true
+
   defp valid_field?(_field, _value), do: false
 
   @spec fetch_version(map()) :: pos_integer()

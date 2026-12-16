@@ -132,7 +132,7 @@ defmodule MingaEditor.Handlers.FileEventHandler do
         updated -> {updated, effects}
       end
 
-    case CodeHoverWorkflow.source_edited(state, buffer, event.version) do
+    case CodeHoverWorkflow.source_edited(state, buffer, event.sequence) do
       {:dismissed, state} when effects == [] -> {state, [{:render, 16}]}
       {:dismissed, state} -> {state, effects}
       :unchanged -> {state, effects}

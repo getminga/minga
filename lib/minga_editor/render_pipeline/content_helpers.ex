@@ -16,6 +16,7 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
   alias Minga.Core.Decorations
   alias Minga.Core.Face
   alias Minga.Core.Unicode
+  alias Minga.LSP.DocumentHighlight
   alias MingaEditor.DisplayMap
   alias MingaEditor.InlineAsk.Render, as: InlineAskRender
   alias MingaEditor.InlineEdit.Render, as: InlineEditRender
@@ -39,22 +40,16 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
 
   # Everything a composed row is painted from. A resident unwrapped store follows virtual lines and fold regions with
   # row splices, so its key reads only the decorations that paint rows in place.
-  @spec composition_key(state(), tuple(), boolean(), non_neg_integer(), non_neg_integer()) ::
+  @spec composition_key(state(), tuple(), tuple(), non_neg_integer(), non_neg_integer()) ::
           tuple()
-  defp composition_key(state, decoration_key, is_active, cursor_line, change_sequence) do
+  defp composition_key(state, decoration_key, overlays, cursor_line, change_sequence) do
     {
       decoration_key,
       SearchHighlight.composition_key(state, cursor_line, change_sequence),
       state.intent.frame.theme,
-      active_composition(state.workspace, is_active)
+      overlays
     }
   end
-
-  @spec active_composition(map(), boolean()) :: tuple() | nil
-  defp active_composition(workspace, true),
-    do: {workspace.document_highlights, workspace.cmd_hover_link}
-
-  defp active_composition(_workspace, false), do: nil
 
   @doc """
   Builds the per-frame render context for a window.
@@ -97,12 +92,14 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
       end
 
     frame = state.intent.frame
+    highlights = highlights_for_window(state.workspace.document_highlights, window, params)
+    overlays = {highlights, if(is_active, do: state.workspace.cmd_hover_link)}
 
     composition_key =
       composition_key(
         state,
         Decorations.text_composition_key(decorations),
-        is_active,
+        overlays,
         elem(cursor, 0),
         change_sequence
       )
@@ -111,7 +108,7 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
       composition_key(
         state,
         Decorations.paint_composition_key(decorations),
-        is_active,
+        overlays,
         elem(cursor, 0),
         change_sequence
       )
@@ -140,16 +137,12 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
       )
 
     {decorations, doc_highlight_cache} =
-      if is_active do
-        merge_document_highlight_decorations(
-          decorations,
-          state.workspace.document_highlights,
-          frame.theme,
-          state.caches.doc_highlight_cache
-        )
-      else
-        {decorations, state.caches.doc_highlight_cache}
-      end
+      merge_document_highlight_decorations(
+        decorations,
+        highlights,
+        frame.theme,
+        state.caches.doc_highlight_cache
+      )
 
     {decorations, cmd_hover_link_cache} =
       if is_active do
@@ -340,17 +333,25 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
 
   # Merges LSP document highlights into decorations with caching.
   # Returns {merged_decorations, updated_cache}.
+  @spec highlights_for_window(DocumentHighlight.offer() | nil, window(), map()) ::
+          [DocumentHighlight.t()]
+  defp highlights_for_window(nil, _window, _params), do: []
+
+  defp highlights_for_window(offer, %{content: {:buffer, buffer}}, %{snapshot: snapshot}),
+    do: DocumentHighlight.for_snapshot(offer, buffer, snapshot)
+
+  defp highlights_for_window(_offer, _window, _params), do: []
+
   @spec merge_document_highlight_decorations(
           Decorations.t(),
-          [Minga.LSP.DocumentHighlight.t()] | nil,
+          [DocumentHighlight.t()],
           MingaEditor.UI.Theme.t(),
           term()
         ) :: {Decorations.t(), term()}
-  defp merge_document_highlight_decorations(decs, nil, _theme, cache), do: {decs, cache}
   defp merge_document_highlight_decorations(decs, [], _theme, cache), do: {decs, cache}
 
   defp merge_document_highlight_decorations(decs, highlights, theme, cached) do
-    fingerprint = {highlights, decs.version, document_highlight_colors(theme)}
+    fingerprint = {highlights, decs, document_highlight_colors(theme)}
 
     case cached do
       {^fingerprint, cached_decs} ->
@@ -379,8 +380,8 @@ defmodule MingaEditor.RenderPipeline.ContentHelpers do
         Decorations.highlight_group(
           acc,
           :document_highlight,
-          {hl.start_line, hl.start_col},
-          {hl.end_line, hl.end_col},
+          {hl.start_line, hl.start_grapheme},
+          {hl.end_line, hl.end_grapheme},
           style: style,
           priority: -15
         )

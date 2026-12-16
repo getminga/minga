@@ -42,6 +42,7 @@ defmodule Minga.Buffer.Process do
     SaveIntent,
     Selection,
     Syntax,
+    TextSnapshot,
     UndoHistory,
     UndoPatch
   }
@@ -1260,15 +1261,16 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, :cursor)
   end
 
-  @doc "Captures text and sorted byte offsets for the caret and optional revision-bound anchor."
+  @doc "Captures text with its caret byte offset or the half-open bounds of a revision-bound selection."
   @spec cursor_offsets(
           GenServer.server(),
-          {Minga.Buffer.TextSnapshot.identity(), Document.position()} | nil
+          {TextSnapshot.identity(), Selection.kind(), Document.position()} | nil
         ) ::
-          {Minga.Buffer.TextSnapshot.identity(), Document.position(), {binary(), binary()},
-           [non_neg_integer()]}
+          {TextSnapshot.identity(), Document.position(), {binary(), binary()},
+           nonempty_list(non_neg_integer())}
           | :stale
-  def cursor_offsets(server, anchor \\ nil), do: GenServer.call(server, {:cursor_offsets, anchor})
+  def cursor_offsets(server, selection \\ nil),
+    do: GenServer.call(server, {:cursor_offsets, selection})
 
   @doc "Sets a local named mark at the current document cursor."
   @spec set_local_mark(GenServer.server(), String.t()) :: :ok
@@ -3786,34 +3788,28 @@ defmodule Minga.Buffer.Process do
     {:reply, Document.cursor(state.document), state}
   end
 
-  def handle_call({:cursor_offsets, anchor}, _from, state) do
+  def handle_call({:cursor_offsets, selection}, _from, state) do
     identity = file_snapshot_identity(state)
     document = state.document
-    point = Document.cursor_offset(document)
+    cursor = Document.cursor(document)
 
-    points =
-      case anchor do
-        nil ->
-          [point]
+    case selection do
+      nil ->
+        {:reply,
+         {identity, cursor, {document.before, document.after},
+          [Document.cursor_offset(document)]}, state}
 
-        {^identity, {line, _} = position} when line < document.line_count ->
-          case Document.position_to_offset(document, position) do
-            other when other < point -> [other, point]
-            other when other > point -> [point, other]
-            _same -> [point]
+      {^identity, kind, {line, _} = anchor} when line < document.line_count ->
+        %{span: %{start: first, stop: last}} =
+          case kind do
+            :characterwise -> Selection.characterwise(document, anchor, cursor)
+            :linewise -> Selection.linewise(document, line, elem(cursor, 0))
           end
 
-        _stale ->
-          :stale
-      end
+        {:reply, {identity, cursor, {document.before, document.after}, [first, last]}, state}
 
-    case points do
-      :stale ->
+      _stale ->
         {:reply, :stale, state}
-
-      [_ | _] ->
-        {:reply, {identity, Document.cursor(document), {document.before, document.after}, points},
-         state}
     end
   end
 

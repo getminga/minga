@@ -212,7 +212,7 @@ defmodule Minga.LSP.SyncServer do
 
         result =
           with {:ok, uri, snapshot} <-
-                 prepare_document_request(server, buffer, client, identity, params),
+                 prepare_document_request(server, buffer, client, identity, method, params),
                :ok <- before_document_dispatch(caller_monitor, client_monitor) do
             Client.request_document_async(
               client,
@@ -241,10 +241,17 @@ defmodule Minga.LSP.SyncServer do
     :ok
   end
 
-  @spec prepare_document_request(GenServer.server(), pid(), pid(), TextSnapshot.identity(), map()) ::
+  @spec prepare_document_request(
+          GenServer.server(),
+          pid(),
+          pid(),
+          TextSnapshot.identity(),
+          String.t(),
+          map()
+        ) ::
           {:ok, String.t(), TextSnapshot.t()} | {:error, atom()}
-  defp prepare_document_request(server, buffer, client, identity, params) do
-    GenServer.call(server, {:prepare_document_request, buffer, client, identity, params})
+  defp prepare_document_request(server, buffer, client, identity, method, params) do
+    GenServer.call(server, {:prepare_document_request, buffer, client, identity, method, params})
   catch
     :exit, {:timeout, {GenServer, :call, _args}} -> {:error, :sync_timeout}
     :exit, {_reason, {GenServer, :call, _args}} -> {:error, :sync_unavailable}
@@ -386,7 +393,7 @@ defmodule Minga.LSP.SyncServer do
 
     reply =
       with {:ok, uri, snapshot} <-
-             document_request_snapshot(state, buffer, client, identity, params) do
+             document_request_snapshot(state, buffer, client, identity, method, params) do
         Client.request_document(client, uri, buffer, snapshot, method, params, response_to)
       end
 
@@ -395,20 +402,31 @@ defmodule Minga.LSP.SyncServer do
     :exit, _ -> {:reply, {:error, :client_unavailable}, state}
   end
 
-  def handle_call({:prepare_document_request, buffer, client, identity, params}, _from, state) do
+  def handle_call(
+        {:prepare_document_request, buffer, client, identity, method, params},
+        _from,
+        state
+      ) do
     state = flush_did_change(state, buffer)
-    {:reply, document_request_snapshot(state, buffer, client, identity, params), state}
+    {:reply, document_request_snapshot(state, buffer, client, identity, method, params), state}
   end
 
-  @spec document_request_snapshot(state(), pid(), pid(), TextSnapshot.identity(), map()) ::
+  @spec document_request_snapshot(
+          state(),
+          pid(),
+          pid(),
+          TextSnapshot.identity(),
+          String.t(),
+          map()
+        ) ::
           {:ok, String.t(), TextSnapshot.t()} | {:error, atom()}
-  defp document_request_snapshot(state, buffer, client, identity, params) do
+  defp document_request_snapshot(state, buffer, client, identity, method, params) do
     with :ok <- require_attached_client(state, buffer, client),
          %TextSnapshot{file_path: path} = snapshot when is_binary(path) <-
            safe_text_snapshot(buffer),
          ^identity <- TextSnapshot.identity(snapshot),
          uri = path_to_uri(path),
-         :ok <- require_request_uri(params, uri) do
+         :ok <- require_request_uri(method, params, uri) do
       {:ok, uri, snapshot}
     else
       {:error, _reason} = error -> error
@@ -417,9 +435,17 @@ defmodule Minga.LSP.SyncServer do
     end
   end
 
-  @spec require_request_uri(map(), String.t()) :: :ok | {:error, :stale_document}
-  defp require_request_uri(%{"textDocument" => %{"uri" => uri}}, uri), do: :ok
-  defp require_request_uri(_params, _uri), do: {:error, :stale_document}
+  @spec require_request_uri(String.t(), map(), String.t()) :: :ok | {:error, :stale_document}
+  defp require_request_uri(_method, %{"textDocument" => %{"uri" => uri}}, uri), do: :ok
+
+  # A hierarchy continuation sends back a server-issued item. Its URI can be a
+  # different file; admission fences the origin that produced the item, not the item URI.
+  defp require_request_uri(method, %{"item" => %{"uri" => item_uri}}, _origin_uri)
+       when method in ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"] and
+              is_binary(item_uri),
+       do: :ok
+
+  defp require_request_uri(_method, _params, _uri), do: {:error, :stale_document}
 
   @spec require_attached_client(state(), pid(), pid()) :: :ok | {:error, :client_replaced}
   defp require_attached_client(state, buffer, client) do

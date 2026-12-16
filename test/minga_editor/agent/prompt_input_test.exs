@@ -238,6 +238,36 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert PromptBuffer.input_text(accepted.workspace.agent_ui) == ""
   end
 
+  test "native Send and Queue reject an earlier presentation even when undo restores its draft version" do
+    {state, _regular} = prompt_state("/help")
+    {state, _runtime, _connection, ui} = with_send_owner(state)
+    {state, _output, _model, _lease, _registry} = present(state, 20, 201)
+    buffer = ui.panel.prompt_buffer
+    offer = DraftSave.attachment_offer(ui.draft_save)
+    version = Buffer.version(buffer)
+
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == version
+
+    for action <- [
+          {:agent_composer_submit, 201, offer},
+          {:agent_composer_queue, 201, offer, :steering, {"fixture-agent", "request", 1}}
+        ] do
+      rejected = GuiActionHandler.dispatch(state, action)
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected) ==
+               "The draft changed. Review it and send again."
+
+      assert Buffer.content(buffer) == "/help"
+    end
+
+    {fresh, _, _, _, _} = present(state, 20, 202)
+    accepted = GuiActionHandler.dispatch(fresh, {:agent_composer_submit, 202, offer})
+    assert PromptBuffer.input_text(accepted.workspace.agent_ui) == ""
+  end
+
   test "native Insert and Send accept a fresh receipt but not A after B or after a PID replacement" do
     {a, _source} = prompt_state("/help", rendering: :disabled)
     {a, _runtime, snapshot, a_ui} = with_send_owner(a)
@@ -760,6 +790,11 @@ defmodule MingaEditor.Agent.PromptInputTest do
     assert seq2 > seq1
 
     assert PromptInput.composer_position(state, position) == :error
+
+    refused = GuiActionHandler.dispatch(state, {:drop_files, 1, {:text, position}, ["image.png"]})
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+             "The draft position changed. Drop the files again."
 
     {fresh_state, _fresh_output, fresh_model, _fresh_lease, _fresh_registry} =
       present(state, 20, 402)

@@ -219,7 +219,7 @@ defmodule MingaEditor.LspActions do
         references_without_server(state)
 
       client ->
-        case admit_navigation(buf, client, "textDocument/references") do
+        case admit_position_request(buf, client, "textDocument/references") do
           {:ok, ref, document, cursor} ->
             {operation_feedback, operation} =
               OperationFeedback.start(
@@ -262,7 +262,7 @@ defmodule MingaEditor.LspActions do
         state
 
       client ->
-        if supports_capability?(client, "documentHighlightProvider") do
+        if match?(%Metadata{document_highlight?: true}, Metadata.get(client)) do
           send_lsp_request(
             state,
             client,
@@ -309,14 +309,14 @@ defmodule MingaEditor.LspActions do
   @spec clear_document_highlights(state()) :: state()
   def clear_document_highlights(
         %{workspace: %{document_highlights: nil}, lsp: %{highlight_debounce_timer: nil}} = state
-      ) do
-    state
-  end
+      ),
+      do: cancel_document_attempt(state, :document_highlight)
 
   def clear_document_highlights(state) do
     state
     |> cancel_highlight_timer()
-    |> then(&set_document_highlights(&1, nil))
+    |> cancel_document_attempt(:document_highlight)
+    |> set_document_highlights(nil)
   end
 
   @spec cancel_highlight_timer(state()) :: state()
@@ -347,9 +347,14 @@ defmodule MingaEditor.LspActions do
       case state.workspace.editing do
         %{
           mode: :visual,
-          mode_state: %VisualState{anchor_source: {^buf, identity}, visual_anchor: anchor}
+          mode_state: %VisualState{
+            anchor_source: {^buf, identity},
+            visual_anchor: anchor,
+            visual_type: type
+          }
         } ->
-          Buffer.cursor_offsets(buf, {identity, anchor})
+          kind = if type == :line, do: :linewise, else: :characterwise
+          Buffer.cursor_offsets(buf, {identity, kind, anchor})
 
         %{mode: :visual} ->
           :stale
@@ -747,7 +752,8 @@ defmodule MingaEditor.LspActions do
               source: selection_source(state),
               mode: Minga.Editing.mode(state),
               visual: visual_selection(state),
-              cursor: cursor
+              cursor: cursor,
+              sent_position: lsp_position
             }
 
             %{state | lsp: LSPState.track_selection_request(state.lsp, ref, origin)}
@@ -876,20 +882,25 @@ defmodule MingaEditor.LspActions do
   defp expand_selection(%{lsp: %{selection_chain: %{ranges: ranges, index: idx}}} = state) do
     next = Enum.at(ranges, idx + 1)
 
-    cond do
-      not on_selection_step?(state, Enum.at(ranges, idx)) ->
-        start_selection_chain(%{state | lsp: LSPState.clear_selection_ranges(state.lsp)})
+    if next != nil and on_selection_step?(state, Enum.at(ranges, idx)) do
+      cursor = Buffer.cursor(state.workspace.buffers.active)
 
-      next != nil and encloses_selection?(state, next) ->
+      if encloses_selection?(state, next, cursor) do
         state = %{state | lsp: LSPState.expand_selection(state.lsp)}
-        apply_selection_range(state, next)
-
-      true ->
-        start_selection_chain(%{state | lsp: LSPState.clear_selection_ranges(state.lsp)})
+        apply_selection_range(state, next, cursor)
+      else
+        restart_selection_chain(state)
+      end
+    else
+      restart_selection_chain(state)
     end
   end
 
   defp expand_selection(state), do: start_selection_chain(state)
+
+  @spec restart_selection_chain(state()) :: state()
+  defp restart_selection_chain(state),
+    do: start_selection_chain(%{state | lsp: LSPState.clear_selection_ranges(state.lsp)})
 
   @doc """
   Shrinks the smart selection to the previous (narrower) range.
@@ -904,8 +915,9 @@ defmodule MingaEditor.LspActions do
   defp shrink_selection(%{lsp: %{selection_chain: %{ranges: ranges, index: idx}}} = state)
        when idx > 0 do
     if on_selection_step?(state, Enum.at(ranges, idx)) do
+      cursor = Buffer.cursor(state.workspace.buffers.active)
       state = %{state | lsp: LSPState.shrink_selection(state.lsp)}
-      apply_selection_range(state, Enum.at(ranges, idx - 1))
+      apply_selection_range(state, Enum.at(ranges, idx - 1), cursor)
     else
       shrink_selection(%{state | lsp: LSPState.clear_selection_ranges(state.lsp)})
     end
@@ -999,16 +1011,13 @@ defmodule MingaEditor.LspActions do
   end
 
   # The next step must still cover what is selected now; a selection grown by hand past it starts a new chain.
-  @spec encloses_selection?(state(), map()) :: boolean()
-  defp encloses_selection?(%{workspace: %{buffers: %{active: buf}}} = state, range)
-       when is_pid(buf) do
-    {sel_start, sel_end} = current_selection(state, Buffer.cursor(buf))
+  @spec encloses_selection?(state(), SyntaxSelection.range(), Buffer.position()) :: boolean()
+  defp encloses_selection?(state, range, cursor) do
+    {sel_start, sel_end} = current_selection(state, cursor)
 
     {range.start_line, range.start_col} <= sel_start and
       {range.end_line, range.end_col} >= sel_end
   end
-
-  defp encloses_selection?(_state, _range), do: true
 
   # A chain's owner is checked separately; its next step must still start at the current anchor.
   @spec on_selection_step?(state(), map() | nil) :: boolean()
@@ -1447,27 +1456,28 @@ defmodule MingaEditor.LspActions do
   Stores the highlight ranges in `state.workspace.document_highlights` for the
   render pipeline to consume.
   """
-  @spec handle_document_highlight_response(state(), {:ok, term()} | {:error, term()}) :: state()
-  def handle_document_highlight_response(state, {:error, _error}) do
-    %{state | workspace: MingaEditor.Session.State.set_document_highlights(state.workspace, nil)}
-  end
+  @spec handle_document_highlight_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          LSPState.positioned_origin()
+        ) :: state()
+  def handle_document_highlight_response(state, {:ok, [_ | _] = highlights}, origin) do
+    {doc, identity} = Buffer.snapshot_with_revision(origin.buffer)
 
-  def handle_document_highlight_response(state, {:ok, nil}) do
-    %{state | workspace: MingaEditor.Session.State.set_document_highlights(state.workspace, nil)}
-  end
-
-  def handle_document_highlight_response(state, {:ok, []}) do
-    %{state | workspace: MingaEditor.Session.State.set_document_highlights(state.workspace, nil)}
-  end
-
-  def handle_document_highlight_response(state, {:ok, highlights}) when is_list(highlights) do
-    parsed = Enum.map(highlights, &DocumentHighlight.from_lsp/1)
-
-    %{
+    if identity == origin.identity do
+      case DocumentHighlight.from_lsp(highlights, doc, origin.encoding) do
+        [] -> set_document_highlights(state, nil)
+        ranges -> set_document_highlights(state, {origin.buffer, identity, ranges})
+      end
+    else
       state
-      | workspace: MingaEditor.Session.State.set_document_highlights(state.workspace, parsed)
-    }
+    end
+  catch
+    :exit, _gone -> state
   end
+
+  def handle_document_highlight_response(state, _empty_or_failed, _document),
+    do: set_document_highlights(state, nil)
 
   # ── Code action response ──────────────────────────────────────────────────
 
@@ -1857,7 +1867,7 @@ defmodule MingaEditor.LspActions do
     if selection_origin_current?(state, origin) and
          document.client in SyncServer.clients_for_buffer(document.buffer) and
          Client.context_current?(document) do
-      apply_selection_range_response(state, response, document, origin.cursor)
+      apply_selection_range_response(state, response, origin)
     else
       state
     end
@@ -1866,25 +1876,24 @@ defmodule MingaEditor.LspActions do
   @spec apply_selection_range_response(
           state(),
           {:ok, term()} | {:error, term()},
-          DocumentContext.t(),
-          Buffer.position()
+          LSPState.selection_origin()
         ) :: state()
-  defp apply_selection_range_response(state, {:error, error}, _document, _cursor) do
+  defp apply_selection_range_response(state, {:error, error}, _origin) do
     Log.debug(:lsp, "Selection range request failed: #{inspect(error)}")
     NoticeWorkflow.publish_failure(state, "Selection range request failed")
   end
 
-  defp apply_selection_range_response(state, {:ok, nil}, _document, _cursor) do
+  defp apply_selection_range_response(state, {:ok, nil}, _origin) do
     NoticeWorkflow.publish(state, "No selection ranges available")
   end
 
-  defp apply_selection_range_response(state, {:ok, []}, _document, _cursor) do
+  defp apply_selection_range_response(state, {:ok, []}, _origin) do
     NoticeWorkflow.publish(state, "No selection ranges available")
   end
 
-  defp apply_selection_range_response(state, {:ok, [range]}, document, cursor)
-       when is_map(range) do
-    decoded = decode_selection_from_document(range, document, cursor)
+  defp apply_selection_range_response(state, {:ok, [range]}, origin) when is_map(range) do
+    %{document: document, cursor: cursor, sent_position: position} = origin
+    decoded = decode_selection_from_document(range, document, position)
 
     case decoded do
       {:ok, []} ->
@@ -1893,74 +1902,78 @@ defmodule MingaEditor.LspActions do
           "No selection ranges available"
         )
 
-      {:ok, [_ | _] = ranges} ->
-        install_selection_chain(state, ranges, DocumentContext.identity(document))
+      {:ok, [first | _] = ranges} ->
+        snapshot = DocumentContext.identity(document)
+
+        case Buffer.move_to_if_snapshot(
+               document.buffer,
+               snapshot,
+               {first.end_line, first.end_col},
+               cursor
+             ) do
+          {:ok, _position} ->
+            state
+            |> enter_range_visual(first, {document.buffer, snapshot})
+            |> put_selection_chain(ranges, snapshot)
+
+          {:error, _reason} ->
+            state
+        end
 
       :error ->
         NoticeWorkflow.publish(state, "Invalid selection ranges")
     end
   end
 
-  defp apply_selection_range_response(state, {:ok, _invalid_shape}, _document, _cursor),
+  defp apply_selection_range_response(state, {:ok, _invalid_shape}, _origin),
     do: NoticeWorkflow.publish(state, "Invalid selection ranges")
 
   # ── Call hierarchy response ───────────────────────────────────────────────
 
-  @doc "Handles a textDocument/prepareCallHierarchy response."
-  @spec handle_prepare_call_hierarchy_response(state(), {:ok, term()} | {:error, term()}) ::
-          state()
-  def handle_prepare_call_hierarchy_response(state, {:error, error}) do
+  @doc "Continues a prepared call hierarchy on the same client and exact source observation."
+  @spec handle_prepare_hierarchy_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          :prepare_call_hierarchy | :prepare_outgoing_hierarchy,
+          LSPState.positioned_origin()
+        ) :: state()
+  def handle_prepare_hierarchy_response(state, {:error, error}, _kind, _origin) do
     Log.debug(:lsp, "Call hierarchy request failed: #{inspect(error)}")
     NoticeWorkflow.publish_failure(state, "Call hierarchy request failed")
   end
 
-  def handle_prepare_call_hierarchy_response(state, {:ok, nil}) do
-    NoticeWorkflow.publish(state, "No call hierarchy available")
+  def handle_prepare_hierarchy_response(state, {:ok, [item | _]}, kind, origin) do
+    {method, response_kind} =
+      case kind do
+        :prepare_call_hierarchy -> {"callHierarchy/incomingCalls", :incoming_calls}
+        :prepare_outgoing_hierarchy -> {"callHierarchy/outgoingCalls", :outgoing_calls}
+      end
+
+    queue_positioned_request(state, origin, method, %{"item" => item}, response_kind)
   end
 
-  def handle_prepare_call_hierarchy_response(state, {:ok, []}) do
-    NoticeWorkflow.publish(state, "No call hierarchy available")
-  end
-
-  def handle_prepare_call_hierarchy_response(state, {:ok, [item | _]}) do
-    request_incoming_calls(state, item)
-  end
-
-  @doc "Handles a prepareCallHierarchy response for outgoing calls."
-  @spec handle_prepare_outgoing_hierarchy_response(state(), {:ok, term()} | {:error, term()}) ::
-          state()
-  def handle_prepare_outgoing_hierarchy_response(state, {:error, error}) do
-    Log.debug(:lsp, "Call hierarchy request failed: #{inspect(error)}")
-    NoticeWorkflow.publish_failure(state, "Call hierarchy request failed")
-  end
-
-  def handle_prepare_outgoing_hierarchy_response(state, {:ok, nil}) do
-    NoticeWorkflow.publish(state, "No call hierarchy available")
-  end
-
-  def handle_prepare_outgoing_hierarchy_response(state, {:ok, []}) do
-    NoticeWorkflow.publish(state, "No call hierarchy available")
-  end
-
-  def handle_prepare_outgoing_hierarchy_response(state, {:ok, [item | _]}) do
-    request_outgoing_calls(state, item)
-  end
+  def handle_prepare_hierarchy_response(state, {:ok, _empty}, _kind, _origin),
+    do: NoticeWorkflow.publish(state, "No call hierarchy available")
 
   @doc "Handles a callHierarchy/incomingCalls response."
-  @spec handle_incoming_calls_response(state(), {:ok, term()} | {:error, term()}) :: state()
-  def handle_incoming_calls_response(state, {:error, _}) do
+  @spec handle_incoming_calls_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          PositionEncoding.encoding()
+        ) :: state()
+  def handle_incoming_calls_response(state, {:error, _}, _encoding) do
     NoticeWorkflow.publish_failure(state, "Failed to fetch incoming calls")
   end
 
-  def handle_incoming_calls_response(state, {:ok, nil}) do
+  def handle_incoming_calls_response(state, {:ok, nil}, _encoding) do
     NoticeWorkflow.publish(state, "No incoming calls")
   end
 
-  def handle_incoming_calls_response(state, {:ok, []}) do
+  def handle_incoming_calls_response(state, {:ok, []}, _encoding) do
     NoticeWorkflow.publish(state, "No incoming calls")
   end
 
-  def handle_incoming_calls_response(state, {:ok, calls}) when is_list(calls) do
+  def handle_incoming_calls_response(state, {:ok, calls}, encoding) when is_list(calls) do
     items =
       Enum.map(calls, fn call ->
         from = call["from"]
@@ -1971,27 +1984,31 @@ defmodule MingaEditor.LspActions do
         name = from["name"]
         detail = Map.get(from, "detail", "")
         label = if detail != "", do: "#{name} (#{detail})", else: name
-        {path, line, col, label}
+        {path, line, col, label, %{lsp_encoding: encoding}}
       end)
 
     PickerUI.open(state, LocationSource, %{locations: items, title: "Incoming Calls"})
   end
 
   @doc "Handles a callHierarchy/outgoingCalls response."
-  @spec handle_outgoing_calls_response(state(), {:ok, term()} | {:error, term()}) :: state()
-  def handle_outgoing_calls_response(state, {:error, _}) do
+  @spec handle_outgoing_calls_response(
+          state(),
+          {:ok, term()} | {:error, term()},
+          PositionEncoding.encoding()
+        ) :: state()
+  def handle_outgoing_calls_response(state, {:error, _}, _encoding) do
     NoticeWorkflow.publish_failure(state, "Failed to fetch outgoing calls")
   end
 
-  def handle_outgoing_calls_response(state, {:ok, nil}) do
+  def handle_outgoing_calls_response(state, {:ok, nil}, _encoding) do
     NoticeWorkflow.publish(state, "No outgoing calls")
   end
 
-  def handle_outgoing_calls_response(state, {:ok, []}) do
+  def handle_outgoing_calls_response(state, {:ok, []}, _encoding) do
     NoticeWorkflow.publish(state, "No outgoing calls")
   end
 
-  def handle_outgoing_calls_response(state, {:ok, calls}) when is_list(calls) do
+  def handle_outgoing_calls_response(state, {:ok, calls}, encoding) when is_list(calls) do
     items =
       Enum.map(calls, fn call ->
         to = call["to"]
@@ -2002,7 +2019,7 @@ defmodule MingaEditor.LspActions do
         name = to["name"]
         detail = Map.get(to, "detail", "")
         label = if detail != "", do: "#{name} (#{detail})", else: name
-        {path, line, col, label}
+        {path, line, col, label, %{lsp_encoding: encoding}}
       end)
 
     PickerUI.open(state, LocationSource, %{locations: items, title: "Outgoing Calls"})
@@ -2644,7 +2661,7 @@ defmodule MingaEditor.LspActions do
   @spec send_navigation_request(state(), pid(), pid(), String.t(), LSPState.navigation_kind()) ::
           state()
   defp send_navigation_request(state, client, buffer, method, kind) do
-    case admit_navigation(buffer, client, method) do
+    case admit_position_request(buffer, client, method) do
       {:ok, ref, document, cursor} ->
         track_navigation(state, ref, kind, document, cursor)
 
@@ -2653,9 +2670,9 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  @spec admit_navigation(pid(), pid(), String.t()) ::
+  @spec admit_position_request(pid(), pid(), String.t()) ::
           {:ok, reference(), DocumentContext.t(), Buffer.Document.position()} | {:error, atom()}
-  defp admit_navigation(buffer, client, method) do
+  defp admit_position_request(buffer, client, method) do
     with {{path, _, _} = identity, cursor, text, [point]} when is_binary(path) <-
            Buffer.cursor_offsets(buffer),
          {:ok, encoding} <- Client.ready_encoding(client) do
@@ -2741,43 +2758,71 @@ defmodule MingaEditor.LspActions do
           pid(),
           pid(),
           String.t(),
-          LSPState.current_origin_response_kind()
+          LSPState.positioned_response_kind()
         ) :: state()
-  defp send_lsp_request(state, client, buffer_pid, method, kind) do
-    case Buffer.cursor_offsets(buffer_pid) do
-      {{nil, _, _}, _cursor, _text, _points} ->
-        NoticeWorkflow.publish(state, "Buffer has no file path")
+  defp send_lsp_request(state, client, buffer, method, kind) do
+    with %Metadata{encoding: encoding} <- Metadata.get(client),
+         {{path, _, _} = identity, cursor, text, [point]} when is_binary(path) <-
+           Buffer.cursor_offsets(buffer) do
+      [position] = TextEdit.positions_at(text, [point], encoding)
 
-      {{path, version, _seq}, cursor, text, [point]} when is_binary(path) ->
-        uri = SyncServer.path_to_uri(path)
-        [position] = TextEdit.positions_at(text, [point], client_encoding(client))
+      params = %{
+        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
+        "position" => position
+      }
 
-        params = %{
-          "textDocument" => %{"uri" => uri},
-          "position" => position
-        }
+      origin = %{
+        client: client,
+        buffer: buffer,
+        identity: identity,
+        encoding: encoding,
+        tab_id: active_tab_id(state),
+        cursor: cursor
+      }
 
-        ref = Client.request(client, method, params)
-
-        track_response_request(
-          state,
-          ref,
-          kind,
-          client,
-          buffer_pid,
-          version,
-          active_tab_id(state),
-          cursor
-        )
+      queue_positioned_request(state, origin, method, params, kind)
+    else
+      _unavailable when kind == :document_highlight -> state
+      nil -> navigation_request_rejected(state, :client_not_ready)
+      {{nil, _, _}, _, _, _} -> navigation_request_rejected(state, :no_file_path)
     end
   end
 
-  @spec client_encoding(pid()) :: PositionEncoding.encoding()
-  defp client_encoding(client) do
-    case Metadata.get(client) do
-      %Metadata{encoding: encoding} -> encoding
-      nil -> Client.encoding(client)
-    end
+  @spec queue_positioned_request(
+          state(),
+          LSPState.positioned_origin(),
+          String.t(),
+          map(),
+          LSPState.positioned_response_kind()
+        ) :: state()
+  defp queue_positioned_request(state, origin, method, params, kind) do
+    {ref, worker} =
+      SyncServer.request_document_async(
+        origin.buffer,
+        origin.client,
+        origin.identity,
+        method,
+        params
+      )
+
+    track_document_attempt(state, ref, worker, {:positioned_response, kind, origin})
+  end
+
+  @doc "Registers an async document attempt and cancels any older attempt in its scope."
+  @spec track_document_attempt(state(), reference(), pid(), LSPState.attempt_response()) ::
+          state()
+  def track_document_attempt(state, ref, worker, response) do
+    {lsp, previous} = LSPState.track_document_attempt(state.lsp, ref, worker, response)
+    if previous, do: SyncServer.cancel_document_request(previous)
+    %{state | lsp: lsp}
+  end
+
+  @doc "Retires the outstanding document attempt for a dismissed surface."
+  @spec cancel_document_attempt(state(), LSPState.attempt_scope()) :: state()
+  def cancel_document_attempt(state, scope) do
+    {lsp, worker} = LSPState.drop_document_attempt(state.lsp, scope)
+    if worker, do: SyncServer.cancel_document_request(worker)
+    %{state | lsp: lsp}
   end
 
   defp track_inlay_hint_request(
@@ -2914,7 +2959,7 @@ defmodule MingaEditor.LspActions do
     end
   end
 
-  @spec set_document_highlights(state(), [DocumentHighlight.t()] | nil) :: state()
+  @spec set_document_highlights(state(), DocumentHighlight.offer() | nil) :: state()
   defp set_document_highlights(state, highlights) do
     %{
       state
@@ -2953,15 +2998,18 @@ defmodule MingaEditor.LspActions do
   @spec peek_definition_markdown(String.t(), String.t(), non_neg_integer(), non_neg_integer()) ::
           String.t()
   defp peek_definition_markdown(path, content, line, col) do
-    lines = String.split(content, "\n", trim: false)
+    lines = TextEdit.index_lines(content)
     start_line = max(line - 7, 0)
-    end_line = min(line + 7, max(Enum.count(lines) - 1, 0))
+    end_line = min(line + 7, tuple_size(lines) - 1)
 
     preview =
-      lines
-      |> Enum.slice(start_line, end_line - start_line + 1)
-      |> Enum.with_index(start_line + 1)
-      |> Enum.map_join("\n", fn {text, number} -> format_peek_line(text, number, line + 1) end)
+      if start_line <= end_line do
+        Enum.map_join(start_line..end_line, "\n", fn index ->
+          format_peek_line(elem(lines, index).text, index + 1, line + 1)
+        end)
+      else
+        ""
+      end
 
     "### #{path}:#{line + 1}:#{col + 1}\n\n```\n#{preview}\n```"
   end
@@ -3028,10 +3076,8 @@ defmodule MingaEditor.LspActions do
   defp read_line_content(path, line) do
     case File.read(path) do
       {:ok, content} ->
-        content
-        |> String.split("\n")
-        |> Enum.at(line, "")
-        |> String.trim()
+        lines = TextEdit.index_lines(content)
+        if line < tuple_size(lines), do: String.trim(elem(lines, line).text), else: ""
 
       {:error, _} ->
         ""
@@ -3207,22 +3253,17 @@ defmodule MingaEditor.LspActions do
   defp symbol_kind_name(26), do: "TypeParameter"
   defp symbol_kind_name(_), do: "Symbol"
 
-  @spec decode_selection_from_document(term(), DocumentContext.t(), Buffer.position()) ::
+  @spec decode_selection_from_document(term(), DocumentContext.t(), map()) ::
           {:ok, [SyntaxSelection.range()]} | :error
-  defp decode_selection_from_document(range, %DocumentContext{} = document, cursor) do
-    snapshot = Buffer.text_snapshot(document.buffer)
+  defp decode_selection_from_document(range, %DocumentContext{} = document, sent_position) do
+    {doc, identity} = Buffer.snapshot_with_revision(document.buffer)
 
-    if TextSnapshot.identity(snapshot) == DocumentContext.identity(document) do
-      doc = Document.new(snapshot.content)
-      indexed = TextEdit.index_lines(snapshot.content)
-      cursor_offset = Position.point_for(doc, cursor)
+    if identity == DocumentContext.identity(document) do
+      source = {doc, TextEdit.index_lines(Document.content(doc))}
 
-      decode_selection_chain(
-        range,
-        {doc, indexed},
-        document.encoding,
-        {cursor_offset, cursor_offset}
-      )
+      with {:ok, cursor_offset, _} <- selection_offset(source, sent_position, document.encoding) do
+        decode_selection_chain(range, source, document.encoding, {cursor_offset, cursor_offset})
+      end
     else
       :error
     end
@@ -3329,12 +3370,6 @@ defmodule MingaEditor.LspActions do
 
   defp inclusive_selection_end(_source, _ending), do: :error
 
-  @spec install_selection_chain(state(), [SyntaxSelection.range()], TextSnapshot.identity()) ::
-          state()
-  defp install_selection_chain(state, [first | _] = ranges, snapshot) do
-    state |> put_selection_chain(ranges, snapshot) |> apply_selection_range(first)
-  end
-
   @spec put_selection_chain(state(), [SyntaxSelection.range()], TextSnapshot.identity()) ::
           state()
   defp put_selection_chain(state, ranges, snapshot) do
@@ -3342,16 +3377,15 @@ defmodule MingaEditor.LspActions do
     %{state | lsp: lsp}
   end
 
-  @spec apply_selection_range(state(), SyntaxSelection.range()) :: state()
-  defp apply_selection_range(%{lsp: %{selection_chain: %{snapshot: snapshot}}} = state, range),
-    do: apply_selection_range(state, range, snapshot)
-
-  @spec apply_selection_range(state(), SyntaxSelection.range(), TextSnapshot.identity()) ::
-          state()
-  defp apply_selection_range(state, range, snapshot) do
+  @spec apply_selection_range(state(), SyntaxSelection.range(), Buffer.position()) :: state()
+  defp apply_selection_range(
+         %{lsp: %{selection_chain: %{snapshot: snapshot}}} = state,
+         range,
+         cursor
+       ) do
     buffer = state.workspace.buffers.active
 
-    case Buffer.move_to_if_snapshot(buffer, snapshot, {range.end_line, range.end_col}) do
+    case Buffer.move_to_if_snapshot(buffer, snapshot, {range.end_line, range.end_col}, cursor) do
       {:ok, _position} -> enter_range_visual(state, range, {buffer, snapshot})
       {:error, _reason} -> %{state | lsp: LSPState.clear_selection_ranges(state.lsp)}
     end
@@ -3364,38 +3398,6 @@ defmodule MingaEditor.LspActions do
 
     vim = VimState.transition(state.workspace.editing, :visual, visual_state)
     %{state | workspace: MingaEditor.Session.State.set_editing(state.workspace, vim)}
-  end
-
-  @spec request_incoming_calls(state(), map()) :: state()
-  defp request_incoming_calls(state, item) do
-    buf = state.workspace.buffers.active
-
-    case lsp_client_for(state, buf) do
-      nil ->
-        NoticeWorkflow.publish(state, "No language server")
-
-      client ->
-        params = %{"item" => item}
-        ref = Client.request(client, "callHierarchy/incomingCalls", params)
-
-        track_response_request(state, ref, :incoming_calls, client, buf, nil)
-    end
-  end
-
-  @spec request_outgoing_calls(state(), map()) :: state()
-  defp request_outgoing_calls(state, item) do
-    buf = state.workspace.buffers.active
-
-    case lsp_client_for(state, buf) do
-      nil ->
-        NoticeWorkflow.publish(state, "No language server")
-
-      client ->
-        params = %{"item" => item}
-        ref = Client.request(client, "callHierarchy/outgoingCalls", params)
-
-        track_response_request(state, ref, :outgoing_calls, client, buf, nil)
-    end
   end
 
   @spec extract_inlay_label(term()) :: String.t()

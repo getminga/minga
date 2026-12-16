@@ -76,6 +76,22 @@ defmodule MingaEditor.LspActions.NavigationTest do
   end
 
   @tag :tmp_dir
+  test "Peek Definition marks the bare-CR target line before jumping to it", %{tmp_dir: dir} do
+    {ctx, path, ref} = request(dir, :peek_definition, "textDocument/definition", :utf16, 3)
+    File.write!(path, "a\r😀target\nwrong row\n")
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    popup = MingaEditor.Shell.Runtime.state(editor_state(ctx).shell_runtime).hover_popup
+    assert MingaEditor.HoverPopup.copy_text(popup) =~ "▶    2 │ 😀target"
+    assert active_buffer(ctx) == ctx.buffer
+
+    send_keys_sync(ctx, "<CR>")
+    target = active_buffer(ctx)
+    assert Buffer.file_path(target) == path
+    assert Buffer.cursor(target) == {0, 6}
+  end
+
+  @tag :tmp_dir
   test "Peek Open reports a changed destination without leaving the source", %{tmp_dir: dir} do
     {ctx, path, ref} = request(dir, :peek_definition, "textDocument/definition", :utf16, 3)
     :ok = Events.subscribe(:buffer_opened, ctx.events_registry)
@@ -89,6 +105,18 @@ defmodule MingaEditor.LspActions.NavigationTest do
     assert buffer_cursor(ctx) == {0, 6}
     assert minibuffer(ctx) == "Location target changed"
     refute_received {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^path}}
+  end
+
+  @tag :tmp_dir
+  test "definition resolves a bare-CR destination line and its UTF-16 column", %{tmp_dir: dir} do
+    {ctx, path, ref} = request(dir, :goto_definition, "textDocument/definition", :utf16, 3)
+    File.write!(path, "a\r😀target\nwrong row\n")
+    send(ctx.editor, {:lsp_response, ref, {:ok, location(path, 1, 2)}})
+
+    target = active_buffer(ctx)
+    assert Buffer.file_path(target) == path
+    assert {0, 6} = Buffer.cursor(target)
+    assert %{0 => <<"a\r😀", "target">>} = Buffer.lines_at(target, [0])
   end
 
   @tag :tmp_dir

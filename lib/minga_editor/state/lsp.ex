@@ -28,16 +28,16 @@ defmodule MingaEditor.State.LSP do
           | :implementation
           | {:references, MingaEditor.State.Operation.id()}
   @type current_origin_response_kind ::
-          :document_highlight
-          | :code_action
-          | :document_symbol
+          :document_symbol
           | :workspace_symbol
+          | :code_lens
+          | :code_lens_resolve
+  @type positioned_response_kind ::
+          :document_highlight
           | :prepare_call_hierarchy
           | :prepare_outgoing_hierarchy
           | :incoming_calls
           | :outgoing_calls
-          | :code_lens
-          | :code_lens_resolve
   @type pending_request :: PendingRequests.request()
   @type selection_origin :: PendingRequests.selection_origin()
   @type selection_source :: PendingRequests.selection_source()
@@ -434,10 +434,22 @@ defmodule MingaEditor.State.LSP do
     )
   end
 
-  @doc "Tracks a hover reply for the popup workflow to admit using its actual request ref."
-  @spec track_hover_request(t(), reference(), pid()) :: t()
-  def track_hover_request(%__MODULE__{} = lsp, ref, client) do
-    accept_pending(lsp, PendingRequests.track_hover(lsp.pending_requests, ref, client))
+  @type positioned_origin :: PendingRequests.positioned_origin()
+  @type attempt_scope :: PendingRequests.attempt_scope()
+  @type attempt_response :: PendingRequests.attempt_response()
+
+  @spec track_document_attempt(t(), reference(), pid(), attempt_response()) :: {t(), pid() | nil}
+  def track_document_attempt(%__MODULE__{} = lsp, ref, worker, response) do
+    {pending, previous} =
+      PendingRequests.track_document_attempt(lsp.pending_requests, ref, worker, response)
+
+    {%{lsp | pending_requests: pending}, previous}
+  end
+
+  @spec drop_document_attempt(t(), attempt_scope()) :: {t(), pid() | nil}
+  def drop_document_attempt(%__MODULE__{} = lsp, scope) do
+    {pending, worker} = PendingRequests.drop_document_attempt(lsp.pending_requests, scope)
+    {%{lsp | pending_requests: pending}, worker}
   end
 
   # ── Semantic token requests ──────────────────────────────────────────────

@@ -4,13 +4,20 @@ defmodule Minga.LSP.Client.Metadata do
   alias Minga.LSP.PositionEncoding
 
   @enforce_keys [:encoding]
-  defstruct [:encoding, completion_triggers: [], signature_triggers: [], selection_range?: false]
+  defstruct [
+    :encoding,
+    completion_triggers: [],
+    signature_triggers: [],
+    selection_range?: false,
+    document_highlight?: false
+  ]
 
   @type t :: %__MODULE__{
           encoding: PositionEncoding.encoding(),
           completion_triggers: [String.t()],
           signature_triggers: [String.t()],
-          selection_range?: boolean()
+          selection_range?: boolean(),
+          document_highlight?: boolean()
         }
 
   @doc "Starts the shared registry. Supervise it before starting any LSP clients."
@@ -24,7 +31,8 @@ defmodule Minga.LSP.Client.Metadata do
       encoding: encoding,
       completion_triggers: triggers(capabilities, "completionProvider"),
       signature_triggers: triggers(capabilities, "signatureHelpProvider"),
-      selection_range?: provider?(Map.get(capabilities, "selectionRangeProvider"))
+      selection_range?: provider?(Map.get(capabilities, "selectionRangeProvider")),
+      document_highlight?: provider?(Map.get(capabilities, "documentHighlightProvider"))
     }
 
     {:ok, _owner} = Registry.register(__MODULE__, self(), metadata)

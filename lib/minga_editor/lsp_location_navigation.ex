@@ -2,7 +2,9 @@ defmodule MingaEditor.LspLocationNavigation do
   @moduledoc "Moves to a file location before presenting it as a completed jump."
 
   alias Minga.Buffer
+  alias Minga.Buffer.{Document, Position}
   alias Minga.Core.PositionEncoding
+  alias Minga.LSP.TextEdit
   alias MingaEditor.BufferActivation
   alias MingaEditor.Editing
   alias MingaEditor.Handlers.BufferRegistry
@@ -87,29 +89,38 @@ defmodule MingaEditor.LspLocationNavigation do
   @spec move_to_location(pid(), Buffer.position(), check() | nil) :: :ok | {:error, term()}
   defp move_to_location(buffer, position, nil), do: Buffer.move_to(buffer, position)
 
-  defp move_to_location(buffer, {line, column}, check) do
-    with %{lines: [text], version: version} <- Buffer.render_snapshot(buffer, line, 1),
-         {:ok, byte_column} <- checked_byte_column(text, column, check),
-         {:ok, _position} <- Buffer.move_to_if_version(buffer, version, {line, byte_column}) do
+  defp move_to_location(buffer, position, check) do
+    {doc, identity} = Buffer.snapshot_with_revision(buffer)
+
+    with {:ok, target} <- checked_position(doc, position, check),
+         {:ok, _position} <- Buffer.move_to_if_snapshot(buffer, identity, target) do
       :ok
-    else
-      %{lines: []} -> {:error, :line_out_of_range}
-      {:error, _reason} = error -> error
     end
   catch
     :exit, reason -> {:error, reason}
   end
 
-  @spec checked_byte_column(String.t(), non_neg_integer(), check()) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  defp checked_byte_column(text, column, {:matching_line, text}),
-    do: PositionEncoding.exact_byte_column(text, column, :utf8)
+  @spec checked_position(Document.t(), Buffer.position(), check()) ::
+          {:ok, Buffer.position()} | {:error, term()}
+  defp checked_position(doc, {line, column} = position, {:matching_line, expected}) do
+    case Document.line_at(doc, line) do
+      ^expected ->
+        with {:ok, _byte} <- PositionEncoding.exact_byte_column(expected, column, :utf8),
+             do: {:ok, position}
 
-  defp checked_byte_column(_text, _column, {:matching_line, _expected}),
-    do: {:error, :target_changed}
+      _changed ->
+        {:error, :target_changed}
+    end
+  end
 
-  defp checked_byte_column(text, column, encoding),
-    do: PositionEncoding.exact_byte_column(text, column, encoding)
+  defp checked_position(doc, {line, column}, encoding) do
+    indexed = TextEdit.index_lines(Document.content(doc))
+
+    case TextEdit.exact_external_offset(indexed, line, column, encoding) do
+      {:ok, offset, _byte_col} -> {:ok, Position.from_point(doc, offset)}
+      :error -> {:error, :position_out_of_range}
+    end
+  end
 
   @spec present(State.t(), pid()) :: State.t()
   defp present(state, buffer) do

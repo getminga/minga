@@ -565,9 +565,12 @@ defmodule MingaEditor.Input.ActMenuTest do
         MingaEditor.State.Mouse.set_hover(state.workspace.mouse, row, col)
       )
 
+    state = %{state | workspace: workspace}
+    observation = CodeHoverWorkflow.pointer_observation(state, row, col, nil)
+
     for {cursor, key} <- [{{0, 0}, ""}, {{2, 0}, "g."}] do
       :ok = Buffer.move_to(buffer, cursor)
-      hovered = CodeHoverWorkflow.open_pointer(%{state | workspace: workspace})
+      hovered = CodeHoverWorkflow.open_pointer(state, observation)
       popup = MingaEditor.Shell.Runtime.state(hovered.shell_runtime).hover_popup
       assert %{code_source: %{position: {2, 0}, actions_key: ^key}} = popup
 

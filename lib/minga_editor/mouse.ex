@@ -196,8 +196,8 @@ defmodule MingaEditor.Mouse do
   end
 
   # A click on a closed fold's capsule opens the fold whose header it is: the window's closed fold on that line, else
-  # the closed decoration region that starts there. The header line is checked against the buffer's current version,
-  # so a stale presentation never toggles a moved line. Only the first press of a click series opens the fold; the
+  # the closed decoration region that starts there. The pane and exact text revision must still own the target.
+  # Only the first press of a click series opens the fold; the
   # rest of a double or triple click on the capsule, or on the header the opened fold leaves there, does nothing.
   @spec press_fold_capsule(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp press_fold_capsule(
@@ -205,8 +205,9 @@ defmodule MingaEditor.Mouse do
          %TextEvent{click_count: click_count},
          %TextTarget{window_id: window_id, buffer: buffer, line: line} = target
        ) do
-    with {:ok, _position} <- validate_target(target),
-         %Window{fold_map: fold_map} <- Map.get(state.workspace.windows.map, window_id) do
+    with %Window{content: {:buffer, ^buffer}, fold_map: fold_map} <-
+           Map.get(state.workspace.windows.map, window_id),
+         {:ok, _position} <- validate_target(target) do
       {press, mouse} =
         MouseState.press_fold_capsule(
           state.workspace.mouse,
@@ -498,17 +499,30 @@ defmodule MingaEditor.Mouse do
   # Focus has restored the clicked pane's caret; move and bind provenance atomically.
   @spec shift_selection_and_move(state(), text_target(), text_position()) ::
           {:ok, VisualState.t()} | {:error, atom()}
-  defp shift_selection_and_move(original, target, position) do
-    if Editing.mode(original) == :visual and selection_source_matches?(original, target) do
-      visual = original.workspace.editing.mode_state
-
-      with {:ok, _moved} <- move_target(target, position) do
-        {:ok, VisualState.new(:char, visual.visual_anchor, visual.anchor_source)}
+  defp shift_selection_and_move(
+         %{
+           workspace: %{
+             editing: %{
+               mode: :visual,
+               mode_state: %VisualState{anchor_source: {buffer, snapshot} = source} = visual
+             }
+           }
+         } = original,
+         target,
+         position
+       ) do
+    if buffer == target_buffer(target) and target_matches_snapshot?(target, snapshot) and
+         selection_source_matches?(original, target) do
+      with {:ok, _moved} <- Buffer.move_to_if_snapshot(buffer, snapshot, position) do
+        {:ok, VisualState.new(:char, visual.visual_anchor, source)}
       end
     else
       shift_new_selection(target, position)
     end
   end
+
+  defp shift_selection_and_move(_original, target, position),
+    do: shift_new_selection(target, position)
 
   @spec shift_new_selection(text_target(), text_position()) ::
           {:ok, VisualState.t()} | {:error, atom()}
@@ -706,7 +720,7 @@ defmodule MingaEditor.Mouse do
   @spec track_text_hover(state(), TextEvent.t(), TextTarget.t()) :: state()
   defp track_text_hover(state, %TextEvent{mods: 0, anchor: {row, col}} = event, target)
        when target.window_id != 65_534 do
-    if within_hover_approach?(state, target.window_id, row, col) do
+    if within_hover_approach?(state, event) do
       state
     else
       state
@@ -721,14 +735,13 @@ defmodule MingaEditor.Mouse do
   # The popup surface already owns motion inside its frame. Keep one cell
   # around the source so the pointer can cross the placement gap without
   # arming another dwell.
-  @spec within_hover_approach?(state(), Window.id(), non_neg_integer(), non_neg_integer()) ::
-          boolean()
+  @spec within_hover_approach?(state(), TextEvent.t()) :: boolean()
   defp within_hover_approach?(
          %{
            shell_runtime: %{
              state: %{
                hover_popup: %{
-                 code_source: %{trigger: :pointer, window: window},
+                 code_source: %{trigger: :pointer, window: window} = source,
                  focused: false,
                  content_lines: [_ | _],
                  anchor_row: anchor_row,
@@ -737,14 +750,22 @@ defmodule MingaEditor.Mouse do
              }
            }
          },
-         window,
-         row,
-         col
+         %TextEvent{window_id: window, anchor: {row, col}} = event
        ) do
-    abs(row - anchor_row) <= 1 and abs(col - anchor_col) <= 1
+    abs(row - anchor_row) <= 1 and abs(col - anchor_col) <= 1 and
+      not replaced_hover_target?(source, event)
   end
 
-  defp within_hover_approach?(_state, _window, _row, _col), do: false
+  defp within_hover_approach?(_state, _event), do: false
+
+  @spec replaced_hover_target?(MingaEditor.HoverPopup.code_source(), TextEvent.t()) :: boolean()
+  defp replaced_hover_target?(
+         %{anchor: anchor, native_hit: original},
+         %TextEvent{anchor: anchor} = event
+       ),
+       do: not TextEvent.same_hit?(original, event)
+
+  defp replaced_hover_target?(_source, _event), do: false
 
   @spec dismiss_moved_hover(state()) :: state()
   defp dismiss_moved_hover(
@@ -1512,16 +1533,21 @@ defmodule MingaEditor.Mouse do
 
     mouse =
       if schedule? do
-        case CodeHoverWorkflow.dwell_view(state, row, col, Keyword.get(opts, :text_event)) do
+        case CodeHoverWorkflow.pointer_observation(
+               state,
+               row,
+               col,
+               Keyword.get(opts, :text_event)
+             ) do
           nil ->
             mouse
 
-          view ->
+          observation ->
             timer =
               :erlang.start_timer(
                 Config.get(:hover_delay_ms),
                 self(),
-                {:mouse_hover_timeout, view}
+                {:mouse_hover_timeout, observation}
               )
 
             MouseState.accept_hover_timer(mouse, timer)

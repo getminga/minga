@@ -15,6 +15,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
             format_by_buffer: %{},
             newest_formats: [],
             workspace_admissions: %{},
+            document_attempts: %{},
             selection_ref: nil,
             next_workspace_generation: 1
 
@@ -30,12 +31,27 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           document: Minga.LSP.DocumentContext.t(),
           source: selection_source(),
           cursor: position(),
+          sent_position: %{String.t() => non_neg_integer()},
           mode: atom(),
           visual: {position(), Minga.Mode.VisualState.selection_type()} | nil
         }
+  @type attempt_scope :: :hover | :document_highlight | :call_hierarchy
+  @type positioned_origin :: %{
+          client: pid(),
+          buffer: pid(),
+          identity: TextSnapshot.identity(),
+          encoding: Minga.LSP.PositionEncoding.encoding(),
+          tab_id: MingaEditor.State.Tab.id() | nil,
+          cursor: position()
+        }
+  @type attempt_response ::
+          {:hover, pid(), Minga.LSP.PositionEncoding.encoding()}
+          | {:positioned_response, MingaEditor.State.LSP.positioned_response_kind(),
+             positioned_origin()}
   @type request ::
           {:response, MingaEditor.State.LSP.current_origin_response_kind(), pid(), pid(),
            non_neg_integer(), MingaEditor.State.Tab.id() | nil, position() | nil}
+          | {:document_attempt, attempt_scope(), pid(), attempt_response()}
           | {:navigation, MingaEditor.State.LSP.navigation_kind(), DocumentContext.t(),
              MingaEditor.State.Tab.id() | nil, position(),
              MingaEditor.Input.Ordered.focus_stamp()}
@@ -52,7 +68,6 @@ defmodule MingaEditor.State.LSP.PendingRequests do
              non_neg_integer(), non_neg_integer(), position()}
           | {:completion_resolve, pid(), pid(), TextSnapshot.identity(), non_neg_integer(), map()}
           | {:signature_help, pid(), pid(), TextSnapshot.identity(), position()}
-          | {:hover, pid()}
           | {:workspace_operation, :rename, MingaEditor.State.Operation.id(),
              MingaEditor.State.Tab.id() | nil, Minga.LSP.DocumentContext.t()}
           | {:workspace_response, :code_action, workspace_generation(),
@@ -65,6 +80,7 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           newest_formats: [reference()],
           selection_ref: reference() | nil,
           workspace_admissions: %{workspace_key() => {workspace_generation(), reference() | nil}},
+          document_attempts: %{attempt_scope() => reference()},
           next_workspace_generation: workspace_generation()
         }
 
@@ -176,27 +192,11 @@ defmodule MingaEditor.State.LSP.PendingRequests do
              kind in [
                :document_symbol,
                :workspace_symbol,
-               :incoming_calls,
-               :outgoing_calls,
                :code_lens,
                :code_lens_resolve
              ] and
              version >= 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) do
     track_request(pending, ref, {:response, kind, client, buffer, version, tab_id, nil})
-  end
-
-  def track_response(%__MODULE__{} = pending, ref, kind, client, buffer, version, tab_id, cursor)
-      when is_reference(ref) and is_pid(client) and is_pid(buffer) and is_integer(version) and
-             kind in [
-               :hover,
-               :document_highlight,
-               :code_action,
-               :prepare_call_hierarchy,
-               :prepare_outgoing_hierarchy
-             ] and
-             version >= 0 and (is_nil(tab_id) or (is_integer(tab_id) and tab_id > 0)) and
-             valid_cursor_guard(cursor) do
-    track_request(pending, ref, {:response, kind, client, buffer, version, tab_id, cursor})
   end
 
   @spec track_navigation(
@@ -329,10 +329,33 @@ defmodule MingaEditor.State.LSP.PendingRequests do
     )
   end
 
-  @spec track_hover(t(), reference(), pid()) :: {:ok, t()} | {:error, :duplicate_ref}
-  def track_hover(%__MODULE__{} = pending, ref, client)
-      when is_reference(ref) and is_pid(client) do
-    track_request(pending, ref, {:hover, client})
+  @doc "Installs the newest attempt in its scope and returns any displaced worker."
+  @spec track_document_attempt(t(), reference(), pid(), attempt_response()) :: {t(), pid() | nil}
+  def track_document_attempt(%__MODULE__{} = pending, ref, worker, response)
+      when is_reference(ref) and is_pid(worker) do
+    scope = attempt_scope(response)
+    {pending, replaced_worker} = drop_document_attempt(pending, scope)
+    {:ok, pending} = track_request(pending, ref, {:document_attempt, scope, worker, response})
+
+    {%{pending | document_attempts: Map.put(pending.document_attempts, scope, ref)},
+     replaced_worker}
+  end
+
+  @spec attempt_scope(attempt_response()) :: attempt_scope()
+  defp attempt_scope({:hover, _, _}), do: :hover
+  defp attempt_scope({:positioned_response, :document_highlight, _}), do: :document_highlight
+  defp attempt_scope({:positioned_response, _kind, _}), do: :call_hierarchy
+
+  @spec drop_document_attempt(t(), attempt_scope()) :: {t(), pid() | nil}
+  def drop_document_attempt(%__MODULE__{} = pending, scope) do
+    case Map.fetch(pending.document_attempts, scope) do
+      {:ok, ref} ->
+        {:ok, {:document_attempt, ^scope, worker, _response}, pending} = take(pending, ref)
+        {pending, worker}
+
+      :error ->
+        {pending, nil}
+    end
   end
 
   @spec track_workspace_operation(
@@ -380,6 +403,10 @@ defmodule MingaEditor.State.LSP.PendingRequests do
 
       {{:selection_range, _origin} = request, by_ref} ->
         {:ok, request, %{pending | by_ref: by_ref, selection_ref: nil}}
+
+      {{:document_attempt, scope, _worker, _response} = request, by_ref} ->
+        attempts = Map.delete(pending.document_attempts, scope)
+        {:ok, request, %{pending | by_ref: by_ref, document_attempts: attempts}}
 
       {request, by_ref} ->
         {:ok, request, %{pending | by_ref: by_ref}}

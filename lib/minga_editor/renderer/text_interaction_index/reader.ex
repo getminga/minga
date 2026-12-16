@@ -69,12 +69,22 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
   @doc "Resolves the exact active source lease without inventing a row hit."
   @spec source(t(), pos_integer(), pos_integer()) ::
           {:ok, {pid(), non_neg_integer()}} | {:error, :inactive | :unavailable}
-  def source(%__MODULE__{table: table}, window_id, presentation_id) do
-    with {:ok, ^presentation_id} <- read(table, {:active, window_id}),
-         {:ok, {buffer, version, _source_sequence, _rows, _scroll_request, _settled_scroll_seq}} <-
+  def source(%__MODULE__{} = reader, window_id, presentation_id) do
+    with {:ok, {buffer, {version, _sequence}}} <-
+           active_revision(reader, window_id, presentation_id) do
+      {:ok, {buffer, version}}
+    end
+  end
+
+  @spec active_revision(t(), pos_integer(), pos_integer()) ::
+          {:ok, {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}}
+          | {:error, :inactive | :unavailable}
+  defp active_revision(%__MODULE__{table: table}, window_id, presentation_id) do
+    with :ok <- active_still_exact(table, window_id, presentation_id),
+         {:ok, {buffer, version, sequence, _rows, _scroll_request, _settled_scroll_seq}} <-
            read(table, {:lease, window_id, presentation_id}),
          :ok <- active_still_exact(table, window_id, presentation_id) do
-      {:ok, {buffer, version}}
+      {:ok, {buffer, {version, sequence}}}
     else
       {:error, :unavailable} -> {:error, :unavailable}
       _ -> {:error, :inactive}
@@ -97,12 +107,14 @@ defmodule MingaEditor.Renderer.TextInteractionIndex.Reader do
 
   @doc "Resolves the owner and revision of the exact active composer presentation."
   @spec prompt_source(t(), pos_integer(), pos_integer()) ::
-          {:ok, {pid(), non_neg_integer(), PromptInput.submission_owner()}}
+          {:ok,
+           {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+            PromptInput.submission_owner()}}
           | {:error, :inactive | :unavailable}
   def prompt_source(%__MODULE__{table: table} = reader, window_id, presentation_id) do
     with {:ok, owner} <- read(table, {:prompt_owner, window_id, presentation_id}),
-         {:ok, {buffer, version}} <- source(reader, window_id, presentation_id) do
-      {:ok, {buffer, version, owner}}
+         {:ok, {buffer, revision}} <- active_revision(reader, window_id, presentation_id) do
+      {:ok, {buffer, revision, owner}}
     else
       :error -> {:error, :inactive}
       {:error, _reason} = error -> error

@@ -98,7 +98,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                         "textDocument" => %{"uri" => ^uri},
                         "range" => %{
                           "start" => %{"line" => 0, "character" => 3},
-                          "end" => %{"line" => 1, "character" => 2}
+                          "end" => %{"line" => 1, "character" => 3}
                         }
                       }, ref}
 
@@ -122,7 +122,33 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 0, "character" => 3},
-                          "end" => %{"line" => 2, "character" => 1}
+                          "end" => %{"line" => 3, "character" => 0}
+                        }
+                      }, _ref}
+    end
+
+    test "a single selected grapheme is not sent as an empty range", ctx do
+      :ok = Buffer.move_to(ctx.buffer, {0, 2})
+      _state = LspActions.code_action(visual(ctx.state, {0, 2}))
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 0, "character" => 1},
+                          "end" => %{"line" => 0, "character" => 3}
+                        }
+                      }, _ref}
+    end
+
+    test "linewise Visual sends complete rows rather than the two caret columns", ctx do
+      state = visual(ctx.state, {0, 2}, :line)
+      _state = LspActions.code_action(state)
+
+      assert_receive {:workspace_lsp_request, "textDocument/codeAction",
+                      %{
+                        "range" => %{
+                          "start" => %{"line" => 0, "character" => 0},
+                          "end" => %{"line" => 1, "character" => 0}
                         }
                       }, _ref}
     end
@@ -221,7 +247,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 1, "character" => 0},
-                          "end" => %{"line" => 1, "character" => 3}
+                          "end" => %{"line" => 1, "character" => 4}
                         }
                       }, _ref}
 
@@ -261,7 +287,7 @@ defmodule MingaEditor.LspActions.CodeActionTest do
                       %{
                         "range" => %{
                           "start" => %{"line" => 1, "character" => 0},
-                          "end" => %{"line" => 1, "character" => 3}
+                          "end" => %{"line" => 1, "character" => 4}
                         }
                       }, _ref}
 
@@ -287,12 +313,13 @@ defmodule MingaEditor.LspActions.CodeActionTest do
     end
   end
 
-  @spec visual(EditorState.t(), Buffer.Document.position()) :: EditorState.t()
-  defp visual(state, anchor) do
+  @spec visual(EditorState.t(), Buffer.Document.position(), VisualState.selection_type()) ::
+          EditorState.t()
+  defp visual(state, anchor, type \\ :char) do
     buffer = state.workspace.buffers.active
     cursor = Buffer.cursor(buffer)
     :ok = Buffer.move_to(buffer, anchor)
-    mode = ModeTransitions.adjust(%VisualState{visual_type: :char}, :normal, :visual, state)
+    mode = ModeTransitions.adjust(%VisualState{visual_type: type}, :normal, :visual, state)
     :ok = Buffer.move_to(buffer, cursor)
     editing = VimState.transition(state.workspace.editing, :visual, mode)
     %{state | workspace: SessionState.set_editing(state.workspace, editing)}

@@ -1392,20 +1392,29 @@ defmodule MingaEditor.CompletionHandling do
   end
 
   @spec send_signature_help_request(EditorState.t(), pid(), CursorContext.t()) :: EditorState.t()
-  defp send_signature_help_request(state, buf, %CursorContext{file_path: path})
+  defp send_signature_help_request(state, buf, %CursorContext{file_path: path} = context)
        when is_binary(path) do
+    identity = CursorContext.identity(context)
+    cursor = CursorContext.position(context)
+
     with client when is_pid(client) <- lsp_client_for(state, buf),
          %Metadata{encoding: encoding} <- Metadata.get(client),
-         {{active_path, _, _} = identity, cursor, text, [point]} when is_binary(active_path) <-
-           Buffer.cursor_offsets(buf) do
+         {^identity, ^cursor, text, [point]} <- Buffer.cursor_offsets(buf) do
       [position] = TextEdit.positions_at(text, [point], encoding)
 
       params = %{
-        "textDocument" => %{"uri" => SyncServer.path_to_uri(active_path)},
+        "textDocument" => %{"uri" => SyncServer.path_to_uri(path)},
         "position" => position
       }
 
-      ref = Client.request(client, "textDocument/signatureHelp", params)
+      {ref, _worker} =
+        SyncServer.request_document_async(
+          buf,
+          client,
+          identity,
+          "textDocument/signatureHelp",
+          params
+        )
 
       track_signature_help_request(
         state,

@@ -71,8 +71,6 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     for kind <- [
           :document_symbol,
           :workspace_symbol,
-          :incoming_calls,
-          :outgoing_calls,
           :code_lens,
           :code_lens_resolve
         ] do
@@ -198,7 +196,9 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
              generation
            )
 
-    assert {:ok, pending} = PendingRequests.track_hover(pending, ref, client)
+    worker = spawn_process()
+    response = {:hover, client, :utf16}
+    assert {pending, nil} = PendingRequests.track_document_attempt(pending, ref, worker, response)
 
     assert {:ok, newer} =
              PendingRequests.track_workspace_response(
@@ -213,7 +213,8 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     retired = PendingRequests.retire_buffer(pending, buffer)
 
     for state <- [newer, retired] do
-      assert PendingRequests.fetch(state, ref) == {:ok, {:hover, client}}
+      assert PendingRequests.fetch(state, ref) ==
+               {:ok, {:document_attempt, :hover, worker, response}}
 
       refute PendingRequests.workspace_generation_current?(
                state,
@@ -355,7 +356,7 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.newest_format(pending) == format
   end
 
-  test "current-origin response rejects invalid version and cursor" do
+  test "version-only responses reject invalid versions and viewport coordinates" do
     client = spawn_process()
     buffer = spawn_process()
 
@@ -363,25 +364,12 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
       PendingRequests.track_response(
         PendingRequests.new(),
         make_ref(),
-        :document_highlight,
+        :code_lens,
         client,
         buffer,
         -1,
         nil,
-        {0, 0}
-      )
-    end
-
-    assert_raise FunctionClauseError, fn ->
-      PendingRequests.track_response(
-        PendingRequests.new(),
-        make_ref(),
-        :document_highlight,
-        client,
-        buffer,
-        0,
-        nil,
-        {-1, 0}
+        nil
       )
     end
 
@@ -532,14 +520,25 @@ defmodule MingaEditor.State.LSP.PendingRequestsTest do
     assert PendingRequests.fetch_format(pending, format.ref) == {:ok, format}
   end
 
-  test "hover requests preserve identity exactly" do
-    hover_ref = make_ref()
-    client = spawn_process()
+  test "a newer hover retires the previous reference and returns its worker for cancellation" do
+    old_ref = make_ref()
+    new_ref = make_ref()
+    old_worker = spawn_process()
+    new_worker = spawn_process()
+    response = {:hover, spawn_process(), :utf16}
 
-    assert {:ok, pending} =
-             PendingRequests.track_hover(PendingRequests.new(), hover_ref, client)
+    {pending, nil} =
+      PendingRequests.track_document_attempt(PendingRequests.new(), old_ref, old_worker, response)
 
-    assert PendingRequests.fetch(pending, hover_ref) == {:ok, {:hover, client}}
+    assert {pending, ^old_worker} =
+             PendingRequests.track_document_attempt(pending, new_ref, new_worker, response)
+
+    assert PendingRequests.take(pending, old_ref) == :error
+
+    assert {:ok, {:document_attempt, :hover, ^new_worker, ^response}, pending} =
+             PendingRequests.take(pending, new_ref)
+
+    assert {^pending, nil} = PendingRequests.drop_document_attempt(pending, :hover)
   end
 
   defp operation(buffer, ref) do
