@@ -5,7 +5,8 @@ defmodule MingaEditor.State.ModalOverlay.Completion do
   The completion menu is logically per-tab: it tracks the cursor position of
   the buffer that triggered it. The `owner` field carries the tab identifier
   so the tab-switch hook (`MingaEditor.Shell.Traditional.ModalWorkflow.dismiss_if_stale/1`) can auto-dismiss
-  completion that no longer belongs to the active tab.
+  completion that no longer belongs to the active tab. The originating
+  `buffer` also fences acceptance and retirement within that tab.
 
   ## Trigger lifecycle
 
@@ -42,6 +43,7 @@ defmodule MingaEditor.State.ModalOverlay.Completion do
           completion: completion_or_nil(),
           trigger: CompletionTrigger.t(),
           owner: owner(),
+          buffer: pid() | nil,
           opened_at: integer(),
           presentation_generation: pos_integer()
         }
@@ -49,6 +51,7 @@ defmodule MingaEditor.State.ModalOverlay.Completion do
   @enforce_keys [:owner]
   defstruct [
     :owner,
+    :buffer,
     completion: nil,
     trigger: nil,
     opened_at: 0,
@@ -70,6 +73,7 @@ defmodule MingaEditor.State.ModalOverlay.Completion do
       completion: Keyword.get(opts, :completion),
       trigger: trigger,
       owner: owner,
+      buffer: Keyword.get(opts, :buffer),
       opened_at: Keyword.get(opts, :opened_at, 0),
       presentation_generation: Keyword.get(opts, :presentation_generation, 1)
     }

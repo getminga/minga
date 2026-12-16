@@ -53,6 +53,49 @@ defmodule Minga.Buffer.ProcessTest do
     assert Buffer.cursor(buffer) == {0, 5}
   end
 
+  test "snapshot-conditional line, operator, and text-object edits reject same-version restored states" do
+    buffer = start_supervised!({BufferProcess, content: "def foo do\n  :ok\nend\n"})
+    {path, version, seq0} = snap0 = Buffer.file_sync_revision(buffer)
+
+    assert :ok = Buffer.move_to(buffer, {0, 0})
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    assert {^path, ^version, seq2} = snap2 = Buffer.file_sync_revision(buffer)
+    assert seq2 > seq0
+
+    assert {:error, :stale} = Buffer.replace_lines_if_snapshot(buffer, snap0, 1, 1, "    :ok")
+
+    assert {:error, :stale} =
+             Buffer.apply_operator_range_if_snapshot(buffer, snap0, :delete, {0, 0}, {0, 2})
+
+    assert {:error, :stale} =
+             Buffer.apply_text_object_at_snapshot(
+               buffer,
+               snap0,
+               :delete,
+               {:charwise, {0, 0}, {0, 2}}
+             )
+
+    assert Buffer.content(buffer) == "def foo do\n  :ok\nend\n"
+
+    assert {:ok, {^path, _v, seq3}} =
+             Buffer.replace_lines_if_snapshot(buffer, snap2, 1, 1, "    :ok")
+
+    assert seq3 > seq2
+    snap3 = Buffer.file_sync_revision(buffer)
+
+    assert {:ok, "def", snap4} =
+             Buffer.apply_operator_range_if_snapshot(buffer, snap3, :delete, {0, 0}, {0, 2})
+
+    assert {:operated, :charwise, " ", _range} =
+             Buffer.apply_text_object_at_snapshot(
+               buffer,
+               snap4,
+               :delete,
+               {:charwise, {0, 0}, {0, 0}}
+             )
+  end
+
   test "scratch save confirmation clears only the confirmed revision and preserves undo" do
     buffer = start_supervised!({BufferProcess, buffer_type: :nofile, read_only: false})
     :ok = Buffer.insert_text(buffer, "first")

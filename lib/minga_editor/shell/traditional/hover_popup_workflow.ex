@@ -128,6 +128,24 @@ defmodule MingaEditor.Shell.Traditional.HoverPopupWorkflow do
 
   def dismiss(state), do: state
 
+  @doc "Dismisses visible or still-loading code hover owned by a retired buffer."
+  @spec retire_buffer(EditorState.t(), pid()) :: EditorState.t()
+  def retire_buffer(
+        %{shell_runtime: %{state: %ShellState{hover_popup: %{code_source: %{buffer: buffer}}}}} =
+          state,
+        buffer
+      ),
+      do: dismiss(state)
+
+  def retire_buffer(
+        %{shell_runtime: %{state: %ShellState{pending_hover: %{code_source: %{buffer: buffer}}}}} =
+          state,
+        buffer
+      ),
+      do: dismiss(state)
+
+  def retire_buffer(state, _buffer), do: state
+
   @doc "Copies the focused document through the editor's yank and clipboard owner."
   @spec copy(EditorState.t()) :: EditorState.t()
   def copy(%{shell_runtime: %{state: %{hover_popup: %HoverPopup{focused: true} = popup}}} = state) do

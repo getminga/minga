@@ -25,8 +25,10 @@ defmodule Minga.Mode.CommandState do
           rename_target: rename_target() | nil
         }
 
-  @typedoc "The buffer and text version that supplied the inclusive Visual line bounds."
-  @type visual_lines :: {pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()}
+  @typedoc "The buffer and text revision that supplied the inclusive Visual line bounds."
+  @type visual_lines ::
+          {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, non_neg_integer(),
+           non_neg_integer()}
 
   @typedoc "The exact document revision and LSP position shown by the rename prompt."
   @type rename_target :: %{
@@ -41,9 +43,14 @@ defmodule Minga.Mode.CommandState do
   def new(input \\ "") when is_binary(input), do: replace_input(%__MODULE__{}, input)
 
   @doc "Opens the Ex prompt on the exact lines offered by the active Visual selection."
-  @spec for_visual(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) :: t()
-  def for_visual(buffer, version, anchor, cursor) do
-    %__MODULE__{visual_lines: {buffer, version, min(anchor, cursor), max(anchor, cursor)}}
+  @spec for_visual(
+          pid(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: t()
+  def for_visual(buffer, {_version, _sequence} = revision, anchor, cursor) do
+    %__MODULE__{visual_lines: {buffer, revision, min(anchor, cursor), max(anchor, cursor)}}
     |> replace_input("'<,'>")
   end
 

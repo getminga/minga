@@ -20,6 +20,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
     :pane_id,
     :buffer_id,
     :buffer_revision,
+    :buffer_sequence,
     :line,
     :column,
     :picker_generation,
@@ -36,6 +37,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
           pane_id: pos_integer() | nil,
           buffer_id: non_neg_integer() | nil,
           buffer_revision: non_neg_integer() | nil,
+          buffer_sequence: non_neg_integer() | nil,
           line: pos_integer() | nil,
           column: non_neg_integer() | nil,
           picker_generation: pos_integer() | nil,
@@ -94,17 +96,26 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
              "pane_id",
              "buffer_id",
              "buffer_revision",
+             "buffer_sequence",
              "line",
              "column"
            ]) do
-      build(:goto_location, app, core, token,
+      fields = [
         tab_id: tab_id,
         pane_id: pane_id,
         buffer_id: buffer_id,
         buffer_revision: revision,
         line: line,
         column: column
-      )
+      ]
+
+      fields =
+        case Map.fetch(command, "buffer_sequence") do
+          {:ok, sequence} -> [{:buffer_sequence, sequence} | fields]
+          :error -> fields
+        end
+
+      build(:goto_location, app, core, token, fields)
     end
   end
 
@@ -136,7 +147,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
   defp validate_keys(command, operation_fields) do
     allowed = @transport_fields ++ @identity_fields ++ operation_fields
 
-    if Enum.all?(Map.keys(command), &(&1 in allowed)),
+    if Map.get(command, "version", 1) === 1 and Enum.all?(Map.keys(command), &(&1 in allowed)),
       do: :ok,
       else: {:error, :invalid_navigation_request}
   end
@@ -195,8 +206,9 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
        when name in [:tab_id, :pane_id, :line, :picker_generation, :activation_id],
        do: parse_positive(value)
 
-  defp parse_field(name, value) when name in [:buffer_id, :buffer_revision, :column],
-    do: parse_u64(value)
+  defp parse_field(name, value)
+       when name in [:buffer_id, :buffer_revision, :buffer_sequence, :column],
+       do: parse_u64(value)
 
   defp parse_field(_name, _value), do: {:error, :invalid_navigation_request}
 

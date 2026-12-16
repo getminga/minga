@@ -68,12 +68,20 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
                @request_timeout
              ) do
           {:ok, symbols} when is_list(symbols) ->
-            encoding = Client.encoding(client)
+            encoding = client_encoding(client)
             Enum.map(symbols, &format_symbol(&1, encoding))
 
           _ ->
             []
         end
+    end
+  end
+
+  @spec client_encoding(pid()) :: PositionEncoding.encoding()
+  defp client_encoding(client) do
+    case Client.Metadata.get(client) do
+      %Client.Metadata{encoding: enc} -> enc
+      nil -> :utf16
     end
   end
 
@@ -84,10 +92,10 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSource do
     state = open_or_switch_to_file(state, path)
 
     with buf when is_pid(buf) <- state.workspace.buffers.active,
-         %{file_path: ^path, lines: [text], version: version} <-
+         %{file_path: ^path, lines: [text], version: version, change_sequence: sequence} <-
            Buffer.render_snapshot(buf, line, 1),
          {:ok, byte_col} <- PositionEncoding.exact_byte_column(text, col, encoding) do
-      Buffer.move_to_if_version(buf, version, {line, byte_col})
+      Buffer.move_to_if_snapshot(buf, {path, version, sequence}, {line, byte_col})
     end
 
     state

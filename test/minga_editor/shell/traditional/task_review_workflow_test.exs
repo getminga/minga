@@ -1212,7 +1212,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflowTest do
         data: modeline_data(state).common.status
       })
 
-    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){5}\d+/, packet)
+    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){6}\d+/, packet)
     target
   end
 

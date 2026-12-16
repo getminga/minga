@@ -203,7 +203,7 @@ defmodule MingaEditor.FocusOwnerTest do
     send_keys_sync(ctx, "i")
     state = editor_state(ctx)
 
-    # This is the payload shape ModalOverlay.put_completion_trigger/4 creates
+    # This is the pending payload shape ModalOverlay.put_completion_trigger/4 creates
     # while a provider request is pending. Use its public payload/workflow
     # constructors rather than writing the lifecycle tag directly.
     payload = ModalWorkflow.new_completion_payload(nil)

@@ -122,7 +122,9 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   @spec current_source(EditorState.t()) :: Notice.action_source() | nil
   def current_source(%{workspace: %{buffers: %{active: buffer}}} = state) when is_pid(buffer) do
     context = Buffer.cursor_context(buffer)
-    {buffer, context.version, CursorContext.position(context), active_tab_id(state)}
+
+    {buffer, {context.version, context.sequence}, CursorContext.position(context),
+     active_tab_id(state)}
   end
 
   def current_source(%EditorState{}), do: nil
@@ -133,11 +135,13 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
 
   def source_current?(
         %{workspace: %{buffers: %{active: buffer}}} = state,
-        {buffer, version, cursor, _tab_id} = source
+        {buffer, {version, sequence}, cursor, _tab_id} = source
       ) do
     if source_identity_current?(state, source) do
       context = Buffer.cursor_context(buffer)
-      context.version == version and CursorContext.position(context) == cursor
+
+      context.version == version and context.sequence == sequence and
+        CursorContext.position(context) == cursor
     else
       false
     end
@@ -172,17 +176,27 @@ defmodule MingaEditor.Shell.Traditional.NoticeWorkflow do
   def reconcile_source(state), do: state
 
   @doc "Retires a notice when a buffer change advances past its captured revision."
-  @spec source_edited(EditorState.t(), pid(), non_neg_integer() | nil) :: EditorState.t()
+  @spec source_edited(
+          EditorState.t(),
+          pid(),
+          {non_neg_integer() | nil, Minga.Buffer.ChangeLog.sequence() | nil}
+        ) :: EditorState.t()
   def source_edited(
-        %{shell_runtime: %{state: %{notice: %Notice{action_source: {buffer, shown, _, _}}}}} =
-          state,
+        %{
+          shell_runtime: %{
+            state: %{
+              notice: %Notice{action_source: {buffer, {shown_version, shown_sequence}, _, _}}
+            }
+          }
+        } = state,
         buffer,
-        version
+        {version, sequence}
       )
-      when is_integer(version) and version > shown,
+      when (is_integer(sequence) and sequence > shown_sequence) or
+             (is_nil(sequence) and is_integer(version) and version > shown_version),
       do: dismiss(state)
 
-  def source_edited(state, _buffer, _version), do: state
+  def source_edited(state, _buffer, _revision), do: state
 
   @spec active_tab_id(EditorState.t()) :: MingaEditor.State.Tab.id() | nil
   defp active_tab_id(state) do

@@ -185,10 +185,11 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
   } do
     item = CompletionItem.from_fields(:test, %{label: "candidate"})
     completion = Completion.new([item], {0, 0})
-    payload = CompletionPayload.new(1, completion: completion)
+    state = base_state(table)
+    payload = completion_payload(state, completion)
     generation = CompletionPayload.presentation_generation(payload)
 
-    state = table |> base_state() |> ModalWorkflow.open({:completion, payload})
+    state = ModalWorkflow.open(state, {:completion, payload})
     original_text = Minga.Buffer.content(state.workspace.buffers.active)
 
     stale =
@@ -421,8 +422,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     completion =
       Completion.new([CompletionItem.from_fields(:test, %{label: "candidate"})], {0, 0})
 
-    modal =
-      ModalWorkflow.open(state, {:completion, CompletionPayload.new(1, completion: completion)})
+    modal = ModalWorkflow.open(state, {:completion, completion_payload(state, completion)})
 
     assert GuiActionHandler.dispatch(modal, action) == modal
 
@@ -1231,8 +1231,9 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     active = CompletionItem.from_fields(:test, %{label: "active"})
     target = CompletionItem.from_fields(:test, %{label: "target"})
     completion = Completion.new([active, target], {0, 0})
-    payload = CompletionPayload.new(1, completion: completion)
-    state = table |> base_state() |> ModalWorkflow.open({:completion, payload})
+    state = base_state(table)
+    payload = completion_payload(state, completion)
+    state = ModalWorkflow.open(state, {:completion, payload})
 
     result =
       GuiActionHandler.dispatch(
@@ -1248,6 +1249,13 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     assert Minga.Buffer.content(result.workspace.buffers.active) =~ "target"
     refute Minga.Buffer.content(result.workspace.buffers.active) =~ "active"
     assert ModalWorkflow.completion(result) == nil
+  end
+
+  defp completion_payload(state, completion) do
+    ModalWorkflow.new_completion_payload(1,
+      buffer: state.workspace.buffers.active,
+      completion: completion
+    )
   end
 
   test "command completion accepts a named nonselected label and invalidates the old offer", %{
@@ -1333,7 +1341,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     tree_generation = FileTreeState.presentation_generation(trees.workspace.file_tree)
     item = CompletionItem.from_fields(:test, %{label: "candidate"})
     completion = Completion.new([item], {0, 0})
-    payload = CompletionPayload.new(1, completion: completion)
+    payload = completion_payload(state, completion)
     completions = ModalWorkflow.open(state, {:completion, payload})
     commands = command_target_state(state)
     command_payload = ModalWorkflow.command_completion(commands)

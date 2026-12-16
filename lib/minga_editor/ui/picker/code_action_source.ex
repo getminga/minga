@@ -220,7 +220,7 @@ defmodule MingaEditor.UI.Picker.CodeActionSource do
          Minga.Buffer.sync_revision(context.buffer) ==
            {context.buffer_revision, context.buffer_sequence} and
          generation_current?(state, context, generation) and
-         Client.context_current?(context) do
+         Client.Metadata.context_current?(context) do
       :ok
     else
       {:error, :stale_code_action}

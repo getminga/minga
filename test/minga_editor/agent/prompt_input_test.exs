@@ -179,6 +179,37 @@ defmodule MingaEditor.Agent.PromptInputTest do
            ) == 1
   end
 
+  test "Send and Queue reject a presentation after edit+undo aliases Buffer.version" do
+    {state, _regular} = prompt_state("draft to send")
+    {state, _runtime, _connection, ui} = with_send_owner(state)
+    {state, _output, _model, _lease, _registry} = present(state, 20, 201)
+    buffer = ui.panel.prompt_buffer
+    {version, seq0} = Buffer.sync_revision(buffer)
+
+    :ok = Buffer.break_undo_coalescing(buffer)
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    {^version, seq_after} = Buffer.sync_revision(buffer)
+    assert seq_after > seq0
+
+    dispatch = fn accepted ->
+      send(self(), :dispatched)
+      accepted
+    end
+
+    rejected_send = PromptInput.submit_displayed(state, 201, nil, dispatch)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_send) ==
+             "The draft changed. Review it and send again."
+
+    rejected_queue = PromptInput.queue_displayed(state, 201, nil, dispatch)
+
+    assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(rejected_queue) ==
+             "The draft changed. Review it and send again."
+
+    refute_receive :dispatched
+  end
+
   test "a late parent IME commit can neither refocus a transcript nor write into a different pane" do
     {state, _regular} = prompt_state("parent draft")
     {state, _runtime, _connection, _ui} = with_send_owner(state)

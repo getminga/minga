@@ -193,17 +193,18 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @spec move_presented(
           State.t(),
           {:next_presented_review_change,
-           {non_neg_integer(), pid(), non_neg_integer(), pos_integer(), non_neg_integer()}}
+           {non_neg_integer(), pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(),
+            pos_integer(), non_neg_integer()}}
         ) :: State.t()
   def move_presented(
         state,
-        {:next_presented_review_change, {window, buffer, version, review, point}}
+        {:next_presented_review_change, {window, buffer, version, sequence, review, point}}
       ) do
     case SessionState.active_window_struct(state.workspace) do
       %MingaEditor.Window{id: ^window, content: {:buffer, ^buffer}} ->
         MingaEditor.Commands.Movement.execute(
           state,
-          {:next_minga_change, buffer, version, review, point}
+          {:next_minga_change, buffer, version, sequence, review, point}
         )
 
       _changed ->
@@ -215,13 +216,14 @@ defmodule MingaEditor.Shell.Traditional.InFileReview do
   @spec activate_presented(
           State.t(),
           :keep | :reject | :act,
-          {non_neg_integer(), pid(), non_neg_integer(), pos_integer(), non_neg_integer()}
+          {non_neg_integer(), pid(), non_neg_integer(), Minga.Buffer.ChangeLog.sequence(),
+           pos_integer(), non_neg_integer()}
         ) :: State.t()
-  def activate_presented(state, action, {window, buffer, version, revision, point}) do
+  def activate_presented(state, action, {window, buffer, version, sequence, revision, point}) do
     with %{editing: %{mode: :normal}, buffers: %{active: ^buffer}} <- state.workspace,
          %MingaEditor.Window{id: ^window, content: {:buffer, ^buffer}} <-
            SessionState.active_window_struct(state.workspace) do
-      selection = {:presented_cursor, version, revision, point}
+      selection = {:presented_cursor, version, sequence, revision, point}
 
       case action do
         :keep ->

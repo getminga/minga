@@ -51,7 +51,7 @@ defmodule MingaEditor.Commands.BufferManagementRangeTest do
 
   test "a stale Visual sort or a read-only file reports refusal instead of sorting" do
     buffer = start_buffer("pear\napple\n")
-    visual = Minga.Mode.CommandState.for_visual(buffer, Buffer.version(buffer), 0, 1)
+    visual = Minga.Mode.CommandState.for_visual(buffer, Buffer.sync_revision(buffer), 0, 1)
 
     state =
       MingaEditor.CommandStateHelpers.command_state(buffer, mode: :command, mode_state: visual)

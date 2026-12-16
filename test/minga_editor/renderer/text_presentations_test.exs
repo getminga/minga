@@ -269,19 +269,44 @@ defmodule MingaEditor.Renderer.TextPresentationsTest do
     registry = TextPresentations.new()
     reader = TextPresentations.reader(registry)
     registry = TextPresentations.acknowledge_output(registry, frame.(gutter))
-    assert Reader.gutter_source(reader, 1, 10) == {:ok, first}
+    assert Reader.gutter_source(reader, 1, 10) == {:ok, first, {2, 0}}
     assert Reader.gutter_source(reader, 2, 10) == :stale
 
     registry = TextPresentations.commit_local_output(registry, frame.(changed))
     assert Reader.gutter_source(reader, 1, 11) == :stale
-    assert Reader.gutter_source(reader, 1, 10) == {:ok, first}
+    assert Reader.gutter_source(reader, 1, 10) == {:ok, first, {2, 0}}
 
     registry = TextPresentations.acknowledge_output(registry, frame.(changed))
     assert Reader.gutter_source(reader, 1, 10) == :stale
-    assert Reader.gutter_source(reader, 1, 11) == {:ok, next}
+    assert Reader.gutter_source(reader, 1, 11) == {:ok, next, {2, 0}}
 
     TextPresentations.acknowledge_output(registry, output_without_windows())
     assert Reader.gutter_source(reader, 1, 11) == :stale
+  end
+
+  test "matching_mixed_wrap and matching_wrap_counts reject stale source_sequence on aliased version" do
+    basis = {:wrap, 80}
+    sources = %{0 => {"line", 0, 1, 0, []}}
+    builds = %{0 => :built}
+
+    presentation =
+      TextPresentation.new(
+        1,
+        self(),
+        2,
+        {:wrapped_windowed, basis, %{0 => 1}, {:mixed_layout, sources, builds, :id}},
+        {:windowed, {}},
+        11,
+        5
+      )
+
+    assert {^sources, ^builds} =
+             TextPresentation.matching_mixed_wrap(presentation, self(), 2, 5, basis)
+
+    assert {%{}, %{}} = TextPresentation.matching_mixed_wrap(presentation, self(), 2, 7, basis)
+    assert {%{}, %{}} = TextPresentation.matching_mixed_wrap(presentation, self(), 2, nil, basis)
+    assert %{0 => 1} = TextPresentation.matching_wrap_counts(presentation, self(), 2, 5, basis)
+    assert %{} == TextPresentation.matching_wrap_counts(presentation, self(), 2, 7, basis)
   end
 
   test "shared child graphs reclaim fully after both release orders" do

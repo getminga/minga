@@ -13,7 +13,8 @@ defmodule MingaEditor.Shell.Traditional.Notice do
   @type id :: non_neg_integer()
   @typedoc "The buffer revision, cursor and tab that a source-local recovery action was offered for."
   @type action_source ::
-          {pid(), non_neg_integer(), Minga.Buffer.position(), MingaEditor.State.Tab.id() | nil}
+          {pid(), {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, Minga.Buffer.position(),
+           MingaEditor.State.Tab.id() | nil}
   @typedoc "A notice's message, and the next steps it names (`docs/design/anatomy.md`, \"Notice\")."
   @type t :: %__MODULE__{
           id: id(),

@@ -269,7 +269,8 @@ defmodule Minga.Buffer.AuthorshipTest do
     assert {{@task, @minga, _, :kept}, nil} =
              BufferProcess.hover_attribution_at(buffer, {0, 0}, version)
 
-    assert :stale == Minga.Buffer.review_offer_current(buffer, version, first)
+    assert :stale ==
+             Minga.Buffer.review_offer_current(buffer, Minga.Buffer.sync_revision(buffer), first)
 
     assert {nil, {_, @task, {:removed_bytes, 4}, {[1], 1}, :gap}} =
              BufferProcess.hover_attribution_at(buffer, {4, 0}, version)

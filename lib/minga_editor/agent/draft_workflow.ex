@@ -2002,7 +2002,13 @@ defmodule MingaEditor.Agent.DraftWorkflow do
          ref = make_ref(),
          id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false),
          {:ok, pending} <-
-           DraftSave.begin_submission(save, ref, Buffer.inspection_marker(buffer), id),
+           DraftSave.begin_submission(
+             save,
+             ref,
+             Buffer.inspection_marker(buffer),
+             id,
+             Buffer.sync_revision(buffer)
+           ),
          :ok <- request(state, target, {owner, ref}, {:submit, revision, id, shown, content}) do
       Workflow.install_agent_ui(state, UIState.project_draft_save(ui, pending))
     else
@@ -2214,21 +2220,21 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp apply_result(
          ui,
-         %DraftSave{request: {:submitting, ref, _, _, {version, _}, _}} = save,
+         %DraftSave{request: {:submitting, ref, _, _, _, _}} = save,
          owner,
          ref,
          {:ok, revision}
        ),
-       do: settle_submission(ui, save, owner, ref, revision, version, :restored)
+       do: settle_submission(ui, save, owner, ref, revision, :restored)
 
   defp apply_result(
          ui,
-         %DraftSave{request: {:submitting, ref, _, _, {version, _}, _}} = save,
+         %DraftSave{request: {:submitting, ref, _, _, _, _}} = save,
          owner,
          ref,
          {:accepted, revision, _reason}
        ),
-       do: settle_submission(ui, save, owner, ref, revision, version, :submitted_offline)
+       do: settle_submission(ui, save, owner, ref, revision, :submitted_offline)
 
   defp apply_result(
          ui,
@@ -2244,12 +2250,12 @@ defmodule MingaEditor.Agent.DraftWorkflow do
 
   defp apply_result(
          ui,
-         %DraftSave{request: {:checking_submission, ref, _, _, {version, _}}} = save,
+         %DraftSave{request: {:checking_submission, ref, _, _, _}} = save,
          owner,
          ref,
          {:admitted, revision}
        ),
-       do: settle_submission(ui, save, owner, ref, revision, version, :submission_recovered)
+       do: settle_submission(ui, save, owner, ref, revision, :submission_recovered)
 
   defp apply_result(
          ui,
@@ -2337,21 +2343,19 @@ defmodule MingaEditor.Agent.DraftWorkflow do
           Conversation.id(),
           reference(),
           DraftSave.revision(),
-          non_neg_integer(),
           atom()
         ) ::
           {atom(), UIState.t()}
   defp settle_submission(
          ui,
-         %DraftSave{buffer: buffer} = save,
+         %DraftSave{buffer: buffer, submission_revision: submission_revision} = save,
          owner,
          ref,
          revision,
-         version,
          outcome
        ) do
     {ui, marker} =
-      if Buffer.version(buffer) == version do
+      if submission_revision != nil and Buffer.sync_revision(buffer) == submission_revision do
         cleared = PromptBuffer.clear_input_and_scroll(ui)
         {cleared, Buffer.inspection_marker(buffer)}
       else
