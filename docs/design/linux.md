@@ -45,7 +45,9 @@ The same rule as macOS (`Batch8_windows_focus_lost`): the cursor turns hollow an
 
 ## In-app popups
 
-While GTK shows a placeholder instead of the full popup, click ✕ to dismiss a floating popup or the newest dismissible notification. The close button does not move focus. Press Esc to close hover, signature help, or completion. Esc in Normal mode still dismisses the newest error card; dismissing it does not clear the underlying problem.
+In-app notifications appear at the lower right, above the modeline or an open bottom drawer. The newest three show their details and actions. Click ✕ to dismiss just that card without moving focus, or press Esc in Normal mode to dismiss the newest error. The card leaves as soon as the editor confirms dismissal, so it does not cover the next card. The error stays in Messages, and dismissing the card does not clear an ongoing problem.
+
+While a floating popup still uses a placeholder, click ✕ to close it. Press Esc to close hover, signature help, or completion.
 
 ## Minga needs you, in the background
 

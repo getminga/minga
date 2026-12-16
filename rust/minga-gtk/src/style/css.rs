@@ -48,6 +48,7 @@ pub fn rules() -> String {
     css.push_str(&window_frame());
     css.push_str(&modeline());
     css.push_str(&shell());
+    css.push_str(&notifications());
     css.push_str(&which_key());
     css.push_str(&minibuffer());
     css.push_str(&picker());
@@ -87,6 +88,53 @@ image {{ -gtk-icon-size: 16px; }}
 box, grid, overlay, scrolledwindow, viewport {{ background-color: transparent; }}
 /* GTK marks every ancestor of the focus widget focus-visible too, so only the widget that has focus draws the ring. */
 *:focus:focus-visible {{ outline: 2px solid @minga_focus; outline-offset: -2px; }}
+"
+    )
+}
+
+fn notifications() -> String {
+    let (lg, md, xs, hairline) = (spacing::LG, spacing::MD, spacing::XS, spacing::HAIRLINE);
+    let (card_radius, action_radius) = (radius::LG, radius::SM);
+    format!(
+        "
+.minga-notification {{
+  padding: {lg}px;
+  color: @minga_text;
+  background: @minga_surface_raised;
+  border: 1px solid alpha(currentColor, 0.58);
+  border-radius: {card_radius}px;
+}}
+@keyframes minga-notification-fade {{
+  from {{ opacity: 0; }}
+  to {{ opacity: 1; }}
+}}
+.minga-notification-enter {{ animation: minga-notification-fade 160ms ease-out; }}
+.minga-notification:hover.minga-notification-opens-messages {{
+  background: mix(@minga_surface_raised, @minga_text, 0.06);
+}}
+.minga-notification:backdrop {{ border-color: alpha(currentColor, 0.35); }}
+.minga-notification-error {{ color: @minga_failure; }}
+.minga-notification-warning {{ color: @minga_warning; }}
+.minga-notification-success {{ color: @minga_done; }}
+.minga-notification-progress {{ color: @minga_focus; }}
+.minga-notification-info {{ color: @minga_text_muted; }}
+.minga-notification-content {{ color: @minga_text; }}
+.minga-notification-title {{ font-weight: 600; }}
+.minga-notification-close {{ padding: {hairline}px {xs}px; color: @minga_text_muted; }}
+button.minga-notification-action {{
+  padding: {hairline}px {md}px;
+  border-radius: {action_radius}px;
+  color: @minga_focus;
+  background: alpha(@minga_focus, 0.14);
+}}
+button.minga-notification-action:hover {{ background: alpha(@minga_focus, 0.24); }}
+button.minga-notification-more {{
+  padding: {xs}px {md}px;
+  border: 1px solid @minga_border;
+  border-radius: {card_radius}px;
+  background: @minga_surface_raised;
+}}
+button.minga-notification-more:hover {{ background: mix(@minga_surface_raised, @minga_text, 0.08); }}
 "
     )
 }

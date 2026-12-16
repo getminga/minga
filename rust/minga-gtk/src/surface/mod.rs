@@ -16,6 +16,7 @@ pub mod fallback;
 pub mod file_tree;
 pub mod minibuffer;
 pub mod modeline;
+pub mod notifications;
 pub mod output_drawer;
 pub mod pane_header;
 pub mod panels;
@@ -92,7 +93,8 @@ impl SurfacePlacement for SurfaceKind {
             K::AgentQueue | K::Extension => over(A::End, A::Fill),
             K::DiagnosticsDrawer | K::QuickfixDrawer | K::Minibuffer => over(A::Fill, A::End),
             K::TasksDrawer | K::OutputDrawer => Placement::Drawer,
-            K::Notifications => over(A::End, A::Start),
+            // Notifications supply a clamped rectangle to the overlay itself.
+            K::Notifications => over(A::Fill, A::Fill),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
                 over(A::Center, A::Start)
             }

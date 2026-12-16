@@ -3144,7 +3144,7 @@ exits = [
   { key = "SPC b m", click = "the card, or its Messages action", to = "files.messages", note = "opens on that error's row; the card closes" },
   { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
 ]
-notes = "A circled X identifies the error without relying on colour and is separate from the plain X that dismisses the card. Every card names its next action (flow invariant 4) and ends with Messages. It has no timer, never takes focus or bare keys, and retires itself when the problem is fixed. The same failure updates its card (×N, now). macOS shows three cards and the TUI one; the rest fold into +N more. GTK's placeholder has a ✕ for the newest dismissible notification. Confirmations and empty answers stay in the echo line."
+notes = "A circled X identifies the error without relying on colour and is separate from the plain X that dismisses the card. Every card names its next action (flow invariant 4) and ends with Messages. It has no timer, never takes focus or bare keys, and retires itself when the problem is fixed. The same failure updates its card (×N, now). macOS and GTK show three cards and the TUI one; the rest fold into +N more. Confirmations and empty answers stay in the echo line."
 
 [[scenario]]
 id = "errors.protocol_error"

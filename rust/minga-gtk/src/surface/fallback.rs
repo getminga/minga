@@ -102,10 +102,7 @@ impl Fallback {
 
 /// The fallback's title: the surface, and that it is open.
 pub fn title(kind: SurfaceKind) -> String {
-    match kind {
-        SurfaceKind::Notifications => "Notifications are open".to_owned(),
-        _ => format!("{} is open", kind.name()),
-    }
+    format!("{} is open", kind.name())
 }
 
 /// A surface that is not drawn yet: its fallback card, shown while the BEAM says it is open.

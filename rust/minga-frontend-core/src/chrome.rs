@@ -544,8 +544,8 @@ impl Chrome {
         self.act_menu.as_deref()
     }
 
-    /// The in-app notifications the BEAM committed, oldest first.
-    pub fn notifications(&self) -> &[NotificationCard] {
+    /// The in-app notifications the BEAM committed, oldest first. Deltas without notifications keep the same snapshot.
+    pub fn notifications(&self) -> &Arc<[NotificationCard]> {
         &self.notifications
     }
 
