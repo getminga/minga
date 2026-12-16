@@ -12,11 +12,8 @@ import Testing
 ///
 /// Main thread: each packet is dispatched twice in fresh dispatchers: once with `LocalPreviewFrameAuthority` (Swift staging, freeze and publish only, the pre-#5802 cost) and once with `EditorCoreSession` (the same work plus the core's receive, commit decision and status). Framing and both decodes happen on the reader thread in the app, so they are done before the timed dispatch in both modes.
 ///
-/// Off by default. `scripts/bench_core_settle_cost` builds with optimization and runs it; set `MINGA_FRAME_STAGING_CAPTURES` to a directory written by `bench/frame_staging_capture.exs` to add the scroll, typing and agent-stream workloads to the conformance corpus.
-@Suite(
-    "Core settle cost benchmark", .serialized,
-    .enabled(if: ProcessInfo.processInfo.environment["MINGA_CORE_SETTLE_BENCH"] != nil)
-)
+/// The ordinary unit run replays the conformance corpus once to keep the measurement working, and reports nothing: a skipped test fails that run. `scripts/bench_core_settle_cost` sets `MINGA_CORE_SETTLE_BENCH`, builds with optimization and runs the full measurement; set `MINGA_FRAME_STAGING_CAPTURES` to a directory written by `bench/frame_staging_capture.exs` to add the scroll, typing and agent-stream workloads to the conformance corpus.
+@Suite("Core settle cost benchmark", .serialized)
 @MainActor
 struct CoreSettleCostBenchmark {
     private struct Workload {
@@ -33,6 +30,8 @@ struct CoreSettleCostBenchmark {
         var wall: [Double] = []
     }
 
+    private static let measuring = ProcessInfo.processInfo.environment["MINGA_CORE_SETTLE_BENCH"] != nil
+
     private static func corpusWorkload() throws -> Workload {
         let replays = try conformanceSwiftEntries.filter { $0.category != "pixels" }.map { entry in
             try ConformanceCorpus.loadSteps(entry.file).flatMap { step -> [Data] in
@@ -46,11 +45,11 @@ struct CoreSettleCostBenchmark {
                 return packets
             }
         }
-        return Workload(name: "conformance-corpus", replays: replays, measureFrom: 0, rounds: 40)
+        return Workload(name: "conformance-corpus", replays: replays, measureFrom: 0, rounds: measuring ? 40 : 1)
     }
 
     private static func captureWorkloads() throws -> [Workload] {
-        guard let directory = ProcessInfo.processInfo.environment["MINGA_FRAME_STAGING_CAPTURES"] else { return [] }
+        guard measuring, let directory = ProcessInfo.processInfo.environment["MINGA_FRAME_STAGING_CAPTURES"] else { return [] }
         let root = URL(fileURLWithPath: directory, isDirectory: true)
         return try ["scroll", "typing", "agent_stream"].compactMap { name in
             let packetsURL = root.appendingPathComponent("\(name).packets")
@@ -170,10 +169,12 @@ struct CoreSettleCostBenchmark {
                 }
             }
             try #require(!swiftOnly.cpu.isEmpty && swiftOnly.cpu.count == withCore.cpu.count)
+            try #require(!readerMain.isEmpty && readerMain.count == readerHead.count)
             lines.append(Self.line(workload.name, "reader-thread cpu", swift: readerMain, core: readerHead))
             lines.append(Self.line(workload.name, "main-thread cpu", swift: swiftOnly.cpu, core: withCore.cpu))
             lines.append(Self.line(workload.name, "main-thread wall", swift: swiftOnly.wall, core: withCore.wall))
         }
+        guard Self.measuring else { return }
         let report = lines.joined(separator: "\n")
         print("CORE_SETTLE_COST\n\(report)")
         if let output = ProcessInfo.processInfo.environment["MINGA_CORE_SETTLE_BENCH_OUTPUT"] {
