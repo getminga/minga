@@ -19,10 +19,10 @@ package final class ProtocolConnection {
     package let connectionID: UInt64
     package let encoder: ProtocolEncoder
 
-    private let readHandle: FileHandle
-    /// Captured while open, because `FileHandle.fileDescriptor` raises after a close. The connection owns the handle, so nothing closes it before `stop()`.
-    private let readDescriptor: Int32
+    /// Owned by the encoder until its disconnect completes; the read handle belongs to the reader, which closes it after its loop.
     private let writeHandle: FileHandle
+    /// Captured while open, because `FileHandle.fileDescriptor` raises after a close. Stays valid until this connection closes `writeHandle`.
+    private let writeDescriptor: Int32
     private let reader: ProtocolReader
     private let handoff: ProtocolEventHandoff
     private var started = false
@@ -43,10 +43,8 @@ package final class ProtocolConnection {
         encoderFactory: EncoderFactory? = nil
     ) throws {
         self.connectionID = connectionID
-        self.readHandle = readHandle
-        let readDescriptor = readHandle.fileDescriptor
-        self.readDescriptor = readDescriptor
         self.writeHandle = writeHandle
+        self.writeDescriptor = writeHandle.fileDescriptor
 
         let encoder: ProtocolEncoder
         if let encoderFactory {
@@ -152,19 +150,17 @@ package final class ProtocolConnection {
         stopped = true
         PortLogger.clearEncoder(encoder)
         handoff.cancel()
+        // Wakes a waiting read; the reader closes the read handle itself once it has left its loop, so its descriptor number cannot be reused under it.
         reader.stop()
-        let readHandle = readHandle
-        let readDescriptor = readDescriptor
         let writeHandle = writeHandle
+        let writeDescriptor = writeDescriptor
         encoder.disconnect(reason: .expectedTeardown) {
-            // On the connected-mode socket, closing one of two descriptors signals nothing, and a close alone may not wake a reader blocked on the other. A pipe has no shutdown; ENOTSOCK leaves it to the close below.
-            _ = Darwin.shutdown(readDescriptor, SHUT_RDWR)
-            for handle in [writeHandle, readHandle] {
-                do {
-                    try handle.close()
-                } catch {
-                    PortLogger.report(.warning, "Failed to close retired protocol pipe", to: protocolLogger, privateDetail: error.localizedDescription)
-                }
+            // On the connected-mode socket the read and write handles are duplicates of one socket, and the core sees end of input only when the socket shuts down, not when one duplicate closes. Shut it down through the write descriptor, which this connection still owns here. A pipe has no shutdown (ENOTSOCK); closing its write end is the end of input.
+            _ = Darwin.shutdown(writeDescriptor, SHUT_RDWR)
+            do {
+                try writeHandle.close()
+            } catch {
+                PortLogger.report(.warning, "Failed to close retired protocol pipe", to: protocolLogger, privateDetail: error.localizedDescription)
             }
         }
     }
@@ -182,4 +178,7 @@ package final class ProtocolConnection {
     }
 
     package var isStoppedForTesting: Bool { stopped }
+
+    /// True once the reader has left its loop and closed its input.
+    package var isReaderClosedForTesting: Bool { reader.isClosedForTesting }
 }

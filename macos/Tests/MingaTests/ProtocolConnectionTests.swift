@@ -32,6 +32,36 @@ private final class DecodeThreadCapture: @unchecked Sendable {
     }
 }
 
+/// Counts the payloads a retired reader decodes, and holds the first one until released.
+private final class HeldDecoder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var payloads: [Data] = []
+    private let entered = DispatchSemaphore(value: 0)
+    private let release = DispatchSemaphore(value: 0)
+
+    func waitUntilHeld() -> Bool { entered.wait(timeout: .now() + 5) == .success }
+
+    func releaseHeld() { release.signal() }
+
+    func decode(_ data: Data) throws -> DecodedFrame {
+        lock.lock()
+        payloads.append(data)
+        let first = payloads.count == 1
+        lock.unlock()
+        if first {
+            entered.signal()
+            release.wait()
+        }
+        return try decodeFrame(from: data)
+    }
+
+    func snapshot() -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        return payloads
+    }
+}
+
 @Suite("ProtocolReader decode isolation")
 struct ProtocolReaderDecodeIsolationTests {
     @Test("binary decoding executes off main before the actor handoff")
@@ -510,5 +540,71 @@ struct ProtocolConnectionTests {
         replacementInput.fileHandleForWriting.closeFile()
         oldOutput.fileHandleForReading.closeFile()
         disconnects.continuation.finish()
+    }
+
+    @Test("a retired reader that is still unwinding keeps its descriptor and never reads the replacement's bytes", .timeLimit(.minutes(1)))
+    @MainActor func retiredReaderUnwindsWithoutTouchingReplacement() async throws {
+        let oldSocket = try ProtocolSocketPair.make()
+        let oldDescriptor = oldSocket.readHandle.fileDescriptor
+        let held = HeldDecoder()
+        var currentConnectionID: UInt64 = 1
+        let oldConnection = try ProtocolConnection(
+            connectionID: 1,
+            readHandle: oldSocket.readHandle,
+            writeHandle: oldSocket.writeHandle,
+            resourcePolicy: .default,
+            isCurrent: { $0 == currentConnectionID },
+            consume: { _, _ in },
+            onTransportFailure: { _ in },
+            onInputRejection: { _ in },
+            onReaderDisconnect: { _, _, _ in },
+            decoder: { try held.decode($0) }
+        )
+        oldConnection.start()
+        // A second frame waits behind the held one; a reader that kept reading after retirement would decode it.
+        var oldPackets = framed(Data([OP_SET_WINDOW_BG, 1, 2, 3]))
+        oldPackets.append(framed(Data([OP_SET_WINDOW_BG, 4, 5, 6])))
+        try oldSocket.coreEnd.write(contentsOf: oldPackets)
+        #expect(held.waitUntilHeld())
+
+        oldConnection.stop()
+        // The old reader is still inside its decoder, so it still owns its descriptor and the replacement cannot be given that number.
+        #expect(!oldConnection.isReaderClosedForTesting)
+        #expect(fcntl(oldDescriptor, F_GETFD) != -1)
+
+        currentConnectionID = 2
+        let replacementSocket = try ProtocolSocketPair.make()
+        #expect(replacementSocket.readHandle.fileDescriptor != oldDescriptor)
+        let received = AsyncStream.makeStream(of: UInt8.self, bufferingPolicy: .unbounded)
+        let replacement = try ProtocolConnection(
+            connectionID: 2,
+            readHandle: replacementSocket.readHandle,
+            writeHandle: replacementSocket.writeHandle,
+            resourcePolicy: .default,
+            isCurrent: { $0 == currentConnectionID },
+            consume: { event, _ in
+                if case .frame(let frame) = event { received.continuation.yield(frame.commands[0].opcode) }
+            },
+            onTransportFailure: { _ in },
+            onInputRejection: { _ in },
+            onReaderDisconnect: { _, _, _ in }
+        )
+        replacement.start()
+
+        held.releaseHeld()
+        while !oldConnection.isReaderClosedForTesting { await Task.yield() }
+
+        // Written after the old reader closed its descriptor, so a new socket may now reuse the old number; only the replacement reads it.
+        try replacementSocket.coreEnd.write(contentsOf: framed(Data([OP_SET_TITLE, 0, 1, 0x78])))
+        var iterator = received.stream.makeAsyncIterator()
+        #expect(await iterator.next() == OP_SET_TITLE)
+        #expect(held.snapshot() == [Data([OP_SET_WINDOW_BG, 1, 2, 3])])
+        // Retirement ended the old core's stream even though the reader closed its own descriptor later.
+        #expect(try oldSocket.coreEnd.readToEnd() == nil)
+
+        replacement.stop()
+        try oldSocket.coreEnd.close()
+        try replacementSocket.coreEnd.close()
+        received.continuation.finish()
     }
 }

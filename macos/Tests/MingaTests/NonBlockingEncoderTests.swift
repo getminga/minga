@@ -666,6 +666,50 @@ struct ProtocolReaderTests {
         #expect(disconnected.wait(timeout: .now() + 2) == .success)
     }
 
+    @Test("stop wakes a reader waiting on an open pipe, and the reader then closes its own input", .timeLimit(.minutes(1)))
+    func stopWakesReaderOnPipe() throws {
+        let pipe = Pipe()
+        defer { pipe.fileHandleForWriting.closeFile() }
+        let disconnected = DispatchSemaphore(value: 0)
+        let admitted = DispatchSemaphore(value: 0)
+        let reader = ProtocolReader(
+            input: pipe.fileHandleForReading,
+            handler: { _ in Issue.record("An empty pipe delivered a frame") },
+            onDecodeFailure: { _ in Issue.record("An empty pipe delivered a decode failure") },
+            onDisconnect: { _ in disconnected.signal() },
+            acquireAdmission: {
+                admitted.signal()
+                return true
+            }
+        )
+        // Some bytes of a header, so the reader waits in the middle of a frame when it is stopped.
+        try pipe.fileHandleForWriting.write(contentsOf: Data([0, 0]))
+        reader.start()
+        // Admission comes right before the read, so the reader is reading, not yet checking whether it runs.
+        #expect(admitted.wait(timeout: .now() + 5) == .success)
+
+        reader.stop()
+        // The write end stays open: a pipe has no shutdown, so only the reader's own wakeup can end the wait.
+        #expect(disconnected.wait(timeout: .now() + 5) == .success)
+        while !reader.isClosedForTesting { Thread.sleep(forTimeInterval: 0.001) }
+    }
+
+    @Test("a reader stopped before it starts closes its input at once")
+    func stopBeforeStartClosesInput() {
+        let pipe = Pipe()
+        defer { pipe.fileHandleForWriting.closeFile() }
+        let reader = ProtocolReader(
+            input: pipe.fileHandleForReading,
+            handler: { _ in },
+            onDecodeFailure: { _ in },
+            onDisconnect: { _ in }
+        )
+        reader.stop()
+        #expect(reader.isClosedForTesting)
+        reader.start()
+        #expect(reader.isClosedForTesting)
+    }
+
     @Test("stray text instead of a frame disconnects with a printable preview of the bytes")
     func strayOutputDisconnectsWithPreview() throws {
         let pipe = Pipe()

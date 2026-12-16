@@ -23,12 +23,14 @@ package enum ProtocolReaderDisconnect: Equatable, Sendable {
 ///
 /// Defaults to stdin (BEAM is parent, spawned us). In bundle mode, the
 /// BEAMProcessManager passes its end of the protocol socket instead.
+///
+/// The reader owns its input once constructed: it closes the handle itself, after its thread has left the read loop (or in `stop()` when the thread never started). Nothing else may close the input, because a descriptor number closed under a waiting reader can be reused by a replacement connection, and the old reader would then consume the new connection's bytes. `stop()` wakes a waiting reader through a private wake pipe, which works the same for a socket and a pipe.
 package final class ProtocolReader: @unchecked Sendable {
-    // @unchecked: `thread` is a mutable var, written only by start() after the `running` Mutex admits it, and never read.
+    // @unchecked: `thread` is a mutable var, written only by start() after the `state` Mutex admits it, and never read.
     private static let defaultMaxPayloadLength = FrameResourcePolicy.default.wire.payloadBytes
 
     private var thread: Thread?
-    /// Held so the handle stays open while the thread reads its descriptor.
+    /// Owned: closed only by `closeOwnedDescriptors()`.
     private let input: FileHandle
     /// Captured at construction, while the handle is open, because `FileHandle.fileDescriptor` raises after a close.
     /// Reads use it directly: FileHandle reads fail on a nonblocking descriptor and wait for a full count.
@@ -40,7 +42,18 @@ package final class ProtocolReader: @unchecked Sendable {
     private let acquireAdmission: @Sendable () -> Bool
     private let cancelAdmission: @Sendable () -> Void
     private let maxPayloadLength: Int
-    private let running = Mutex(false)
+    /// Read end and write end of the wake pipe; -1 when it could not be created, which leaves only end of input to stop a waiting read.
+    private let wakeRead: Int32
+    private let wakeWrite: Int32
+
+    private struct Lifecycle {
+        var running = false
+        var started = false
+        /// The input and the wake pipe are closed; the wake pipe must not be written.
+        var closed = false
+    }
+
+    private let state = Mutex(Lifecycle())
 
     /// Creates a reader that decodes complete packets on its background thread.
     /// Only one immutable `DecodedFrame` is delivered for each successful packet.
@@ -63,16 +76,36 @@ package final class ProtocolReader: @unchecked Sendable {
         self.onDisconnect = onDisconnect
         self.acquireAdmission = acquireAdmission
         self.cancelAdmission = cancelAdmission
+        var wake: [Int32] = [-1, -1]
+        if pipe(&wake) == 0 {
+            for descriptor in wake {
+                _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
+                _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+            }
+        } else {
+            PortLogger.report(.warning, "Protocol reader could not create its wake pipe; stopping waits for end of input", to: protocolLogger)
+        }
+        wakeRead = wake[0]
+        wakeWrite = wake[1]
+    }
+
+    deinit {
+        state.withLock { lifecycle in
+            guard !lifecycle.closed else { return }
+            lifecycle.closed = true
+            closeWakePipe()
+        }
     }
 
     /// Start reading on a background thread.
     package func start() {
-        let alreadyRunning = running.withLock { val -> Bool in
-            if val { return true }
-            val = true
-            return false
+        let admitted = state.withLock { lifecycle -> Bool in
+            guard !lifecycle.started, !lifecycle.closed else { return false }
+            lifecycle.started = true
+            lifecycle.running = true
+            return true
         }
-        guard !alreadyRunning else { return }
+        guard admitted else { return }
 
         let t = Thread { [weak self] in
             self?.readLoop()
@@ -83,12 +116,26 @@ package final class ProtocolReader: @unchecked Sendable {
         t.start()
     }
 
-    /// Stop the reader. A read already waiting returns when bytes arrive or the input is shut down or closed;
-    /// no read starts after this.
+    /// Stop the reader. A waiting read returns at once and the thread closes the input when it leaves its loop; a reader that never started closes it here.
     package func stop() {
-        running.withLock { $0 = false }
+        let closeNow = state.withLock { lifecycle -> Bool in
+            lifecycle.running = false
+            guard !lifecycle.closed else { return false }
+            if lifecycle.started {
+                // The byte stays unread, so every later wait also returns at once.
+                var byte: UInt8 = 1
+                _ = Darwin.write(wakeWrite, &byte, 1)
+                return false
+            }
+            lifecycle.closed = true
+            return true
+        }
         cancelAdmission()
+        if closeNow { closeOwnedDescriptors() }
     }
+
+    /// True once the input is closed; tests use it to tell when a stopped reader has finished unwinding.
+    package var isClosedForTesting: Bool { state.withLock { $0.closed } }
 
     // MARK: - Private
 
@@ -106,37 +153,59 @@ package final class ProtocolReader: @unchecked Sendable {
         return data
     }
 
-    /// Returns at least one byte, or 0 at end of stream, after retirement, or when `timeout` (milliseconds, -1 for none) passes first.
+    /// Returns at least one byte, or 0 at end of stream, after `stop()`, or when `timeout` (milliseconds, -1 for none) passes first.
     ///
-    /// The descriptor may be nonblocking: on the connected-mode socket the reader and the encoder use duplicates of one open socket, so the encoder's `O_NONBLOCK` applies here too. EAGAIN waits for readability instead of failing.
+    /// Waits in `poll` on the input and the wake pipe before every read, so a blocking pipe and a nonblocking socket behave the same. On the connected-mode socket the input is nonblocking, because the reader and the encoder use duplicates of one open socket and share the encoder's `O_NONBLOCK`.
     private func readAvailable(into pointer: UnsafeMutableRawPointer, count: Int, timeout: Int32) throws -> Int {
         while true {
-            // Retirement shuts the transport down and then closes it; never read a descriptor number that may already be reused.
-            guard running.withLock({ $0 }) else { return 0 }
+            var waits = [
+                pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0),
+                pollfd(fd: wakeRead, events: Int16(POLLIN), revents: 0)
+            ]
+            let ready = poll(&waits, 2, timeout)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            if ready == 0 || waits[1].revents != 0 { return 0 }
             let result = Darwin.read(descriptor, pointer, count)
             if result >= 0 { return result }
             let error = errno
-            switch error {
-            case EINTR:
-                continue
-            case EAGAIN:
-                var readable = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-                let ready = poll(&readable, 1, timeout)
-                if ready == 0 { return 0 }
-                if ready < 0, errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            default:
-                throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
-            }
+            if error == EINTR || error == EAGAIN { continue }
+            throw POSIXError(POSIXErrorCode(rawValue: error) ?? .EIO)
         }
     }
 
     /// Reads whatever follows an invalid header for the diagnostic, waiting briefly but never for a full buffer.
     private func peekAvailable(upTo limit: Int) -> Data {
-        var readable = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-        guard poll(&readable, 1, 50) == 1 else { return Data() }
         var bytes = Data(count: limit)
-        let count = (try? bytes.withUnsafeMutableBytes { try readAvailable(into: $0.baseAddress!, count: limit, timeout: 0) }) ?? 0
+        let count = (try? bytes.withUnsafeMutableBytes { try readAvailable(into: $0.baseAddress!, count: limit, timeout: 50) }) ?? 0
         return bytes.prefix(count)
+    }
+
+    /// Closes the input and the wake pipe exactly once, after no read can start.
+    private func closeAfterLoop() {
+        let closeNow = state.withLock { lifecycle -> Bool in
+            guard !lifecycle.closed else { return false }
+            lifecycle.closed = true
+            return true
+        }
+        if closeNow { closeOwnedDescriptors() }
+    }
+
+    private func closeOwnedDescriptors() {
+        closeWakePipe()
+        do {
+            try input.close()
+        } catch {
+            PortLogger.report(.warning, "Failed to close retired protocol input", to: protocolLogger, privateDetail: error.localizedDescription)
+        }
+    }
+
+    private func closeWakePipe() {
+        for descriptor in [wakeRead, wakeWrite] where descriptor >= 0 {
+            Darwin.close(descriptor)
+        }
     }
 
     static let previewByteLimit = 64
@@ -159,7 +228,8 @@ package final class ProtocolReader: @unchecked Sendable {
     }
 
     private func readLoop() {
-        while running.withLock({ $0 }) {
+        defer { closeAfterLoop() }
+        while state.withLock({ $0.running }) {
             // FileHandle returns autoreleased NSData; drain each packet so read buffers do not live until this thread exits.
             guard autoreleasepool(invoking: readPacket) else { return }
         }
@@ -227,7 +297,7 @@ package final class ProtocolReader: @unchecked Sendable {
         readError: (any Error)? = nil
     ) -> Bool {
         // Intentional retirement can close the descriptor while the blocking read unwinds.
-        let reportReadError = readError != nil && running.withLock { $0 }
+        let reportReadError = readError != nil && state.withLock { $0.running }
         cancelAdmission()
         onDisconnect(reason)
         if let message {
