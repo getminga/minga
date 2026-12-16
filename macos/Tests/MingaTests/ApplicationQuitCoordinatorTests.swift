@@ -8,7 +8,7 @@ struct ApplicationQuitCoordinatorTests {
     @MainActor func cleanQuitWaitsForCoreExit() {
         var requests: [UInt32] = []
         var replies: [Bool] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { requests.append($0); return true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { _ in },
@@ -31,7 +31,7 @@ struct ApplicationQuitCoordinatorTests {
         var replies: [Bool] = []
         var quits = 0
         var focusRestores = 0
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { requests.append($0); return true },
             replyToAppKit: { replies.append($0) },
             quitApplication: { quits += 1 },
@@ -61,7 +61,7 @@ struct ApplicationQuitCoordinatorTests {
     @MainActor func needsDecisionThenApprovalQuitsTheApp() {
         var replies: [Bool] = []
         var quits = 0
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             quitApplication: { quits += 1 },
@@ -86,7 +86,7 @@ struct ApplicationQuitCoordinatorTests {
         var requests: [UInt32] = []
         var replies: [Bool] = []
         var quits = 0
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { requests.append($0); return true },
             replyToAppKit: { replies.append($0) },
             quitApplication: { quits += 1 },
@@ -114,7 +114,7 @@ struct ApplicationQuitCoordinatorTests {
         var replies: [Bool] = []
         var quits = 0
         var failures: [String] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { requests.append($0); return true },
             replyToAppKit: { replies.append($0) },
             quitApplication: { quits += 1 },
@@ -143,7 +143,7 @@ struct ApplicationQuitCoordinatorTests {
         var replies: [Bool] = []
         var quits = 0
         var failures: [String] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             quitApplication: { quits += 1 },
@@ -183,7 +183,7 @@ struct ApplicationQuitCoordinatorTests {
         var replies: [Bool] = []
         var failures: [String] = []
         var focusRestores = 0
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { failures.append($0) },
@@ -208,7 +208,7 @@ struct ApplicationQuitCoordinatorTests {
     @MainActor func communicationFailureCancels() {
         var replies: [Bool] = []
         var failures: [String] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in false },
             replyToAppKit: { replies.append($0) },
             presentFailure: { failures.append($0) },
@@ -225,7 +225,7 @@ struct ApplicationQuitCoordinatorTests {
     @Test("connection replacement while proceeding cancels exactly once")
     @MainActor func proceedingConnectionReplacementCancelsOnce() {
         var replies: [Bool] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: { replies.append($0) },
             presentFailure: { _ in },
@@ -330,7 +330,7 @@ struct ApplicationQuitCoordinatorTests {
         replies: @escaping (Bool) -> Void,
         failures: @escaping (String) -> Void = { _ in }
     ) -> ApplicationQuitCoordinator {
-        ApplicationQuitCoordinator(
+        ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in true },
             replyToAppKit: replies,
             presentFailure: failures,
@@ -341,7 +341,7 @@ struct ApplicationQuitCoordinatorTests {
     @Test("delegate maps immediate send rejection directly to terminateCancel")
     @MainActor func delegateImmediateRejectionOrdering() {
         var events: [String] = []
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in events.append("send"); return false },
             replyToAppKit: { _ in events.append("appkit-reply") },
             presentFailure: { _ in events.append("failure") },
@@ -358,7 +358,7 @@ struct ApplicationQuitCoordinatorTests {
     @Test("delegate returns terminateNow for an already exited core")
     @MainActor func delegateAlreadyExitedCore() {
         var requests = 0
-        let coordinator = ApplicationQuitCoordinator(
+        let coordinator = ApplicationQuitCoordinator(core: EditorCoreSession(),
             sendRequest: { _ in requests += 1; return true },
             replyToAppKit: { _ in },
             presentFailure: { _ in },

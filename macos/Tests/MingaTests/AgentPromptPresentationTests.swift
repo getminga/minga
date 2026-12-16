@@ -113,27 +113,32 @@ struct AgentPromptPresentationTests {
         )
     }
 
-    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil) throws -> CommittedEditorSnapshot {
-        dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
+    private func commit(_ content: GUIWindowContent, dispatcher: CommandDispatcher, frame: UInt32 = 1, alongside source: GUIWindowContent? = nil, gutter: Wire.WindowGutter? = nil, conversationRect: GUICellRect? = nil, through harness: CoreFrameHarness? = nil) throws -> CommittedEditorSnapshot {
+        var commands: [RenderCommand] = [.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1)]
         if frame == 1 {
-            dispatcher.dispatch(.guiTheme(slots: PreviewFixtures.themeSlots))
+            commands.append(.guiTheme(slots: PreviewFixtures.themeSlots))
         }
-        dispatcher.dispatch(.guiLineSpacing(spacing: 1.25))
+        commands.append(.guiLineSpacing(spacing: 1.25))
         if let source {
-            dispatcher.dispatch(.guiWindowContent(data: source))
-            dispatcher.dispatch(.guiTextPresentation(windowID: source.windowId, presentationID: 39))
+            commands.append(.guiWindowContent(data: source))
+            commands.append(.guiTextPresentation(windowID: source.windowId, presentationID: 39))
         }
-        if let gutter { dispatcher.dispatch(.guiGutter(data: gutter)) }
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiTextPresentation(windowID: 65534, presentationID: generation + UInt64(frame - 1)))
-        dispatcher.dispatch(.guiAgentChat(
+        if let gutter { commands.append(.guiGutter(data: gutter)) }
+        commands.append(.guiWindowContent(data: content))
+        commands.append(.guiTextPresentation(windowID: 65534, presentationID: generation + UInt64(frame - 1)))
+        commands.append(.guiAgentChat(
             visible: true, status: .idle, model: "test", thinkingLevel: "medium", prompt: "read-only metadata",
             promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0, promptMode: .insert,
             promptVisibleRows: UInt8(content.paneGeometry?.viewport.rows ?? 1), promptCompletion: nil,
             pendingToolName: nil, pendingToolSummary: ""
         ))
-        if let conversationRect { dispatcher.dispatch(.guiConversationRect(conversationRect)) }
-        dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+        if let conversationRect { commands.append(.guiConversationRect(conversationRect)) }
+        commands.append(.commitFrame(frameSeq: frame, seq: 0))
+        if let harness {
+            harness.send(commands, to: dispatcher)
+        } else {
+            for command in commands { dispatcher.dispatch(command) }
+        }
         let snapshot = try #require(dispatcher.committedEditorSnapshot)
         try #require(snapshot.frameSeq == frame, "The fixture must publish the requested frame, not retain an older accepted snapshot")
         return snapshot
@@ -473,7 +478,8 @@ struct AgentPromptPresentationTests {
         _ = NSApplication.shared
         let gui = GUIState()
         weak var editorReference: EditorNSView?
-        let dispatcher = CommandDispatcher(
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(
             cols: 102, rows: 27, guiState: gui,
             applicationEffectSink: { effect in
                 switch effect {
@@ -510,16 +516,15 @@ struct AgentPromptPresentationTests {
         // The later row-fit report makes the unchanged pane the bottom-most one.
         let rect = GUICellRect(row: 7, col: 31, width: 71, height: 15)
         _ = try commit(content(["canonical ", "continuation"]), dispatcher: dispatcher,
-                       alongside: content(["source"], sourceRow: 0, windowID: 1), conversationRect: rect)
+                       alongside: content(["source"], sourceRow: 0, windowID: 1), conversationRect: rect,
+                       through: harness)
         let vertical = Wire.VerticalSeparator(col: rect.col - 1, startRow: rect.row, endRow: rect.row + rect.height - 1)
         let horizontal = Wire.HorizontalSeparator(row: rect.row - 1, col: 0, width: 102)
         func separators(verticals: [Wire.VerticalSeparator]) -> RenderCommand {
             .guiSplitSeparators(borderColor: 0x808080, verticals: verticals, horizontals: [horizontal])
         }
-        func publish(_ frame: UInt32, _ command: RenderCommand) throws -> CommittedEditorSnapshot {
-            dispatcher.dispatch(.beginFrame(frameSeq: frame, baseFrameSeq: frame - 1, generation: 1))
-            dispatcher.dispatch(command)
-            dispatcher.dispatch(.commitFrame(frameSeq: frame, seq: 0))
+        func publish(_ frame: UInt32, _ commands: RenderCommand...) throws -> CommittedEditorSnapshot {
+            harness.send(CoreFrameHarness.delta(frameSeq: frame, base: frame - 1, commands), to: dispatcher)
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             try #require(snapshot.frameSeq == frame)
             dispatcher.promoteVisibleEditorSnapshot(snapshot)
@@ -632,9 +637,9 @@ struct AgentPromptPresentationTests {
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 6)
         try await check(pitch: CGFloat(font.cellHeight) * 1.5, reachesBottom: true, hasLeftDivider: true)
 
-        // The staged set_font effect applies after the editor snapshot freezes.
+        // The core's set_font effect applies after the frame's editor snapshot publishes.
         // Returning to the previous font still fits the same grid.
-        _ = try publish(7, .setFont(family: "Menlo", size: 13, ligatures: true, weight: 2))
+        _ = try publish(7, .setFont(family: "Menlo", size: 13, ligatures: true, weight: 2), separators(verticals: [vertical]))
         try #require(editor.reportedGrid == grid)
         #expect(spy.resizeCalls.count == resizeCount)
         #expect(gui.agentChatState.conversationPaneGeometry?.cellWidth == font.cellWidth)

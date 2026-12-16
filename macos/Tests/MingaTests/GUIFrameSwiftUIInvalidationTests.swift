@@ -435,7 +435,9 @@ struct GUIFrameSwiftUIInvalidationTests {
                 "rejectedPicker"
             )
         )
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        dispatcher.dispatch(.guiTheme(slots: []))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         expectValues(baseline, recorder: recorder)
@@ -451,7 +453,7 @@ struct GUIFrameSwiftUIInvalidationTests {
                 "resourceRejectedPicker"
             )
         )
-        dispatcher.resourcePolicyRejected()
+        dispatcher.finishPacket(swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         expectValues(baseline, recorder: recorder)
@@ -825,7 +827,7 @@ struct GUIFrameSwiftUIInvalidationTests {
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
         expectUnchangedCounts(baselineCounts, recorder: recorder)
 
-        dispatcher.resourcePolicyRejected()
+        dispatcher.finishPacket(swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         #expect(recorder.installedMenuAndTree()?.menu == "old.ex")
@@ -839,25 +841,15 @@ struct GUIFrameSwiftUIInvalidationTests {
             selectedFile: "new.ex",
             generation: 2
         )
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        dispatcher.dispatch(.guiTheme(slots: []))
+        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         #expect(recorder.installedMenuAndTree()?.menu == "old.ex")
         #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
 
-        stageCanonicalShellFrame(
-            dispatcher,
-            frameSeq: 4,
-            baseFrameSeq: 1,
-            files: newFiles,
-            selectedFile: "new.ex",
-            generation: 1
-        )
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
-        hostingView.layoutSubtreeIfNeeded()
-        await Task.yield()
-        #expect(recorder.installedMenuAndTree()?.menu == "old.ex")
-        #expect(recorder.installedMenuAndTree()?.tree == "old.ex")
+        // A stale-generation frame is the shared core's to discard (CommandDispatcherStagingTests.onlyKeyframeStartsNewGeneration); this preview dispatcher has no core.
 
         var priorFrameSeq: UInt32 = 1
         var frameSeq: UInt32 = 5

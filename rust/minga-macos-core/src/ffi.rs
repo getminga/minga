@@ -26,7 +26,10 @@ use crate::encode::{
 };
 use crate::outbound::{OutboundSlots, build as build_outbound};
 use crate::quit::QuitDirectives;
-use crate::state::MingaCore;
+use crate::state::{MingaCore, SettleStep, SettledStatus, Settlement, SwiftInput};
+use crate::stream::{PacketAssembler, StreamError};
+use minga_model::connection::Delivery;
+use minga_wire::generated::enums::FrameRejectionReason;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);
@@ -578,6 +581,430 @@ pub unsafe extern "C" fn minga_core_feed_bytes(
         summary.ok
     }))
     .unwrap_or(false)
+}
+
+/// Opaque reader-thread framer for one connection: splits the BEAM's `{:packet, 4}` stream and decodes each packet into deliveries.
+pub struct MingaInboundFramer(PacketAssembler);
+
+/// Opaque deliveries decoded from one packet, owned by whoever holds the pointer until `minga_core_receive` takes them.
+pub struct MingaDeliveries(Vec<Delivery>, Vec<(u32, u32)>);
+
+/// One frame the core settled; see [`crate::state::Settlement`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaSettlement {
+    /// 0 dropped (no status sent), 1 `frame_applied`, 2 `frame_rejected`, 3 `window_ref_miss`.
+    pub status: u8,
+    pub paired: bool,
+    pub generation: u32,
+    pub frame_seq: u32,
+    pub base_frame_seq: u32,
+    pub last_applied_frame_seq: u32,
+    pub reason: u8,
+    pub disposition: u8,
+    pub window_id: u16,
+    pub disagreement: bool,
+    pub has_core_verdict: bool,
+    /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
+    pub core_verdict: u8,
+    pub has_swift_verdict: bool,
+    /// 0 accepted, otherwise a `FrameRejectionReason` wire byte.
+    pub swift_verdict: u8,
+}
+
+fn verdict_byte(verdict: Option<Option<FrameRejectionReason>>) -> (bool, u8) {
+    match verdict {
+        None => (false, 0),
+        Some(None) => (true, 0),
+        Some(Some(reason)) => (true, reason.to_wire()),
+    }
+}
+
+impl From<Settlement> for MingaSettlement {
+    fn from(settlement: Settlement) -> Self {
+        let (status, reason, disposition, window_id) = match settlement.status {
+            SettledStatus::Dropped => (0, 0, 0, 0),
+            SettledStatus::Applied => (1, 0, 0, 0),
+            SettledStatus::Rejected {
+                reason,
+                disposition,
+            } => (2, reason, disposition, 0),
+            SettledStatus::RefMiss { window_id } => (3, 0, 0, window_id),
+        };
+        let (has_core_verdict, core_verdict) = verdict_byte(settlement.core_verdict);
+        let (has_swift_verdict, swift_verdict) = verdict_byte(settlement.swift_verdict);
+        Self {
+            status,
+            paired: settlement.paired,
+            generation: settlement.generation,
+            frame_seq: settlement.frame_seq,
+            base_frame_seq: settlement.base_frame_seq,
+            last_applied_frame_seq: settlement.last_applied_frame_seq,
+            reason,
+            disposition,
+            window_id,
+            disagreement: settlement.disagreement,
+            has_core_verdict,
+            core_verdict,
+            has_swift_verdict,
+            swift_verdict,
+        }
+    }
+}
+
+/// Creates a framer that refuses packets longer than `max_packet_bytes` (capped at the wire maximum).
+#[unsafe(no_mangle)]
+pub extern "C" fn minga_framer_new(max_packet_bytes: usize) -> *mut MingaInboundFramer {
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MingaInboundFramer(PacketAssembler::new(
+            max_packet_bytes,
+        ))))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// The ceilings an open transaction may grow to while a framer retains it (`crate::weight::TransactionLimits`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaTransactionLimits {
+    pub commands: u64,
+    pub staged_bytes: u64,
+    pub wire_bytes: u64,
+    pub rows: u64,
+    pub spans: u64,
+    pub overlays: u64,
+    pub splice_entries: u64,
+    pub locator_entries: u64,
+}
+
+/// The structural dimensions Swift's decoder charges, as `MingaTransactionLimits` names them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MingaStructuralWeight {
+    pub rows: u64,
+    pub spans: u64,
+    pub overlays: u64,
+    pub splice_entries: u64,
+    pub locator_entries: u64,
+}
+
+impl From<crate::weight::TransactionLimits> for MingaTransactionLimits {
+    fn from(limits: crate::weight::TransactionLimits) -> Self {
+        let s = limits.structural;
+        Self {
+            commands: limits.commands as u64,
+            staged_bytes: limits.staged_bytes as u64,
+            wire_bytes: limits.wire_bytes as u64,
+            rows: s.rows as u64,
+            spans: s.spans as u64,
+            overlays: s.overlays as u64,
+            splice_entries: s.splice_entries as u64,
+            locator_entries: s.locator_entries as u64,
+        }
+    }
+}
+
+impl From<MingaTransactionLimits> for crate::weight::TransactionLimits {
+    fn from(limits: MingaTransactionLimits) -> Self {
+        let size = |v: u64| usize::try_from(v).unwrap_or(usize::MAX);
+        Self {
+            commands: size(limits.commands),
+            staged_bytes: size(limits.staged_bytes),
+            wire_bytes: size(limits.wire_bytes),
+            structural: crate::weight::StructuralWeight {
+                rows: size(limits.rows),
+                spans: size(limits.spans),
+                overlays: size(limits.overlays),
+                splice_entries: size(limits.splice_entries),
+                locator_entries: size(limits.locator_entries),
+            },
+        }
+    }
+}
+
+/// Writes the production transaction limits to `out`. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `out` must be valid for one write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_transaction_limits_default(out: *mut MingaTransactionLimits) {
+    if !out.is_null() {
+        // SAFETY: the caller guarantees `out` is valid for one write.
+        unsafe { out.write(crate::weight::TransactionLimits::DEFAULT.into()) };
+    }
+}
+
+/// Creates a framer like `minga_framer_new` whose open transactions may grow only to `*limits`. Tests use it to hold the framer and Swift's staging to the same limits; NULL `limits` means the production ones.
+///
+/// # Safety
+/// If non-null, `limits` must be valid for one read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_new_with_limits(
+    max_packet_bytes: usize,
+    limits: *const MingaTransactionLimits,
+) -> *mut MingaInboundFramer {
+    let limits = if limits.is_null() {
+        crate::weight::TransactionLimits::DEFAULT
+    } else {
+        // SAFETY: the caller guarantees a non-null `limits` is valid for one read.
+        unsafe { limits.read() }.into()
+    };
+    catch_unwind(|| {
+        Box::into_raw(Box::new(MingaInboundFramer(PacketAssembler::with_limits(
+            max_packet_bytes,
+            limits,
+        ))))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Test seam: sums the structural weight of every command in one packet payload into `out`. Returns false, writing nothing, when the payload does not decode.
+///
+/// # Safety
+/// `bytes` must be valid for `len` reads (or `len` 0), and a non-null `out` valid for one write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_structural_weight(
+    bytes: *const u8,
+    len: usize,
+    out: *mut MingaStructuralWeight,
+) -> bool {
+    if out.is_null() || (bytes.is_null() && len > 0) {
+        return false;
+    }
+    let payload: &[u8] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller guarantees `bytes` is valid for `len` reads.
+        unsafe { slice::from_raw_parts(bytes, len) }
+    };
+    let weight = catch_unwind(|| {
+        let mut total = crate::weight::StructuralWeight::default();
+        let mut pos = 0;
+        while pos < payload.len() {
+            let span = minga_wire::next_command(payload, pos).ok()?;
+            if span.name().is_some() {
+                let (command, _) = minga_wire::decode_command(payload, span.start).ok()?;
+                let w = crate::weight::StructuralWeight::of(&command);
+                total.rows += w.rows;
+                total.spans += w.spans;
+                total.overlays += w.overlays;
+                total.splice_entries += w.splice_entries;
+                total.locator_entries += w.locator_entries;
+            }
+            pos = span.end;
+        }
+        Some(total)
+    })
+    .ok()
+    .flatten();
+    let Some(w) = weight else { return false };
+    // SAFETY: `out` is non-null and the caller guarantees it is valid for one write.
+    unsafe {
+        out.write(MingaStructuralWeight {
+            rows: w.rows as u64,
+            spans: w.spans as u64,
+            overlays: w.overlays as u64,
+            splice_entries: w.splice_entries as u64,
+            locator_entries: w.locator_entries as u64,
+        })
+    };
+    true
+}
+
+/// Frees a framer. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `framer` must come from `minga_framer_new` and not have been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_free(framer: *mut MingaInboundFramer) {
+    if framer.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `framer` came from `Box::into_raw` in `minga_framer_new` and is non-null.
+        drop(unsafe { Box::from_raw(framer) });
+    }));
+}
+
+/// Appends bytes read from the BEAM. A payload pointer from `minga_framer_next_packet` stops being valid.
+///
+/// # Safety
+/// `framer` must be valid; `ptr` must be valid for `len` bytes when `len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_push(
+    framer: *mut MingaInboundFramer,
+    ptr: *const u8,
+    len: usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if framer.is_null() {
+            return false;
+        }
+        // SAFETY: `bytes_from_raw` checks `len == 0` / null and borrows only for this call.
+        let Some(bytes) = (unsafe { bytes_from_raw(ptr, len) }) else {
+            return false;
+        };
+        // SAFETY: `framer` is non-null and exclusively owned by this call.
+        unsafe { &mut *framer }.0.push(bytes);
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Takes the next complete packet. Returns 0 when more bytes are needed, 1 for a packet, and 2 when a length prefix is over the limit (written to `out_declared_len`); after 2 the connection must end.
+///
+/// For a packet, `out_payload`/`out_payload_len` borrow its payload from the framer until the next `minga_framer_push` or `minga_framer_free`, and `out_deliveries` receives an owned handle for `minga_core_receive` or `minga_deliveries_free`.
+///
+/// # Safety
+/// Every pointer must be valid and writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_framer_next_packet(
+    framer: *mut MingaInboundFramer,
+    out_payload: *mut *const u8,
+    out_payload_len: *mut usize,
+    out_deliveries: *mut *mut MingaDeliveries,
+    out_declared_len: *mut u32,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if framer.is_null()
+            || out_payload.is_null()
+            || out_payload_len.is_null()
+            || out_deliveries.is_null()
+            || out_declared_len.is_null()
+        {
+            return 0;
+        }
+        // SAFETY: `framer` is non-null and exclusively owned by this call.
+        let assembler = &mut unsafe { &mut *framer }.0;
+        match assembler.next_packet() {
+            Ok(None) => 0,
+            Ok(Some(packet)) => {
+                let payload = assembler.payload(packet.payload);
+                // SAFETY: every out pointer was checked non-null.
+                unsafe {
+                    *out_payload = payload.as_ptr();
+                    *out_payload_len = payload.len();
+                    *out_deliveries = Box::into_raw(Box::new(MingaDeliveries(
+                        packet.deliveries,
+                        packet.over_budget,
+                    )));
+                }
+                1
+            }
+            Err(StreamError::PacketTooLarge(declared)) => {
+                // SAFETY: `out_declared_len` was checked non-null.
+                unsafe { *out_declared_len = declared };
+                2
+            }
+        }
+    }))
+    .unwrap_or(0)
+}
+
+/// Frees deliveries that were never received. Safe with NULL.
+///
+/// # Safety
+/// If non-null, `deliveries` must come from `minga_framer_next_packet` and not have been freed or received.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_deliveries_free(deliveries: *mut MingaDeliveries) {
+    if deliveries.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `deliveries` came from `Box::into_raw` and is non-null.
+        drop(unsafe { Box::from_raw(deliveries) });
+    }));
+}
+
+/// Takes ownership of one packet's deliveries; they wait for `minga_core_settle_step`. Frees `deliveries` even when `handle` is NULL.
+///
+/// # Safety
+/// `handle` must be valid or NULL; `deliveries`, if non-null, must come from `minga_framer_next_packet` and not have been freed or received.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_receive(
+    handle: *mut MingaCoreHandle,
+    deliveries: *mut MingaDeliveries,
+) {
+    if deliveries.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `deliveries` came from `Box::into_raw` and ownership moves here.
+        let owned = unsafe { Box::from_raw(deliveries) };
+        if handle.is_null() {
+            return;
+        }
+        // SAFETY: `handle` is non-null and exclusively owned by this call.
+        let MingaDeliveries(deliveries, over_budget) = *owned;
+        unsafe { &mut *handle }
+            .0
+            .receive_packet(deliveries, over_budget);
+    }));
+}
+
+/// Settles the next waiting delivery. `swift_mode` 0 means Swift staged the frame `swift_frame_seq` with `swift_verdict` (0 accepted, otherwise a `FrameRejectionReason` wire byte); 1 means Swift staged nothing for the rest of the packet, for reason `swift_verdict`; 2 settles with no Swift check.
+///
+/// Returns 0 when nothing is waiting, 1 when out-of-band commands queued their effects, 2 when a frame was settled into `out`, and 255 for invalid arguments.
+///
+/// # Safety
+/// `handle` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_settle_step(
+    handle: *mut MingaCoreHandle,
+    swift_mode: u8,
+    swift_generation: u32,
+    swift_frame_seq: u32,
+    swift_verdict: u8,
+    out: *mut MingaSettlement,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out.is_null() {
+            return 255;
+        }
+        let reason =
+            |raw: u8| FrameRejectionReason::from_wire(raw).unwrap_or(FrameRejectionReason::Unknown);
+        let input = match swift_mode {
+            0 => SwiftInput::Staged {
+                generation: swift_generation,
+                frame_seq: swift_frame_seq,
+                refusal: (swift_verdict != 0).then(|| reason(swift_verdict)),
+            },
+            1 => SwiftInput::Unstaged(if swift_verdict == 0 {
+                FrameRejectionReason::DecodeFailure
+            } else {
+                reason(swift_verdict)
+            }),
+            2 => SwiftInput::CoreOnly,
+            _ => return 255,
+        };
+        // SAFETY: `handle` is non-null and exclusively owned by this call.
+        match unsafe { &mut *handle }.0.settle_step(input) {
+            SettleStep::Exhausted => 0,
+            SettleStep::OutOfBand => 1,
+            SettleStep::Settled(settlement) => {
+                // SAFETY: `out` was checked non-null.
+                unsafe { *out = settlement.into() };
+                2
+            }
+            SettleStep::Unmatched => 3,
+        }
+    }))
+    .unwrap_or(255)
+}
+
+/// A new connection replaced the old one: drops its committed frames, chrome, waiting deliveries, statuses and effects. The quit handshake is untouched.
+///
+/// # Safety
+/// If non-null, `handle` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_replace_connection(handle: *mut MingaCoreHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `handle` is non-null and exclusively owned by this call.
+        unsafe { &mut *handle }.0.replace_connection();
+    }));
 }
 
 /// Returns the monotonic committed revision.

@@ -1,19 +1,26 @@
-/// Capacity-one, ordered delivery of decoded protocol events to the main actor.
+/// Capacity-one, ordered delivery of inbound packets to the main actor.
 
 import Foundation
 import MingaProtocol
 
-/// A single-producer/single-consumer admission handoff. The producer must own the sole slot before reading a payload. Admission stays reserved until consumption returns, so nested modal loops cannot reorder events and payload memory cannot accumulate behind the main actor.
-package final class ProtocolEventHandoff: @unchecked Sendable {
+/// An event the reader hands to the main actor, which records the actor hop it is about to make.
+package protocol ProtocolHandoffEvent: Sendable {
+    func recordingActorHop() -> Self
+}
+
+extension DecodedFrame: ProtocolHandoffEvent {}
+
+/// A single-producer/single-consumer admission handoff. The app hands `InboundPacket`s (`ProtocolEventHandoff`); it is generic so the protocol test harness can drive it with decoded frames without linking the Rust core. The producer must own the sole slot before reading a payload. Admission stays reserved until consumption returns, so nested modal loops cannot reorder events and payload memory cannot accumulate behind the main actor.
+package final class ProtocolHandoff<Event: ProtocolHandoffEvent>: @unchecked Sendable {
     // @unchecked: admission state is guarded by the NSCondition `condition`, which must wait (Mutex cannot), so the compiler cannot verify it.
     package let connectionID: UInt64
-    private let consume: @MainActor @Sendable (DecodedFrameEvent) -> Void
+    private let consume: @MainActor @Sendable (Event) -> Void
     private let condition = NSCondition()
     private var slotOccupied = false
     private var blockedAdmissionCount = 0
     private var cancelled = false
 
-    package init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (DecodedFrameEvent) -> Void) {
+    package init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (Event) -> Void) {
         self.connectionID = connectionID
         self.consume = consume
     }
@@ -45,18 +52,15 @@ package final class ProtocolEventHandoff: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Hands one packet to the main actor. Admission is released only after `consume` returns, so the core's commit, Swift's publication and the frame's effects all happen before the reader may read the next packet.
     @discardableResult
-    package func deliver(_ frame: DecodedFrame) -> DecodedFrame {
-        let deliveredFrame = frame.recordingActorHop()
-        deliverEvent(.frame(deliveredFrame))
-        return deliveredFrame
+    package func deliver(_ event: Event) -> Event {
+        let delivered = event.recordingActorHop()
+        deliverEvent(delivered)
+        return delivered
     }
 
-    package func deliver(_ failure: DecodedFrameFailure) {
-        deliverEvent(.failure(failure))
-    }
-
-    private func deliverEvent(_ event: DecodedFrameEvent) {
+    private func deliverEvent(_ event: Event) {
         MainRunLoopAction { [self] in
             condition.lock()
             let shouldDeliver = !cancelled

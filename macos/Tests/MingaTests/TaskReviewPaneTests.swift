@@ -115,7 +115,9 @@ struct TaskReviewPaneTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiTaskReview(update(offer: 202, replace: false)))
         #expect(gui.taskReviewPaneState.panes.first?.document.offer == 101)
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        dispatcher.dispatch(.guiTheme(slots: []))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(gui.taskReviewPaneState.panes.first?.document.offer == 101)
     }
 

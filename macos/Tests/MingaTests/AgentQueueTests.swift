@@ -83,7 +83,9 @@ struct AgentQueueTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiAgentQueue(nil))
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        dispatcher.dispatch(.guiTheme(slots: []))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(gui.agentQueueState.snapshot == queue)
         dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
         dispatcher.dispatch(.guiTheme(slots: slots))

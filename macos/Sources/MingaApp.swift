@@ -807,10 +807,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         self.recoveryManager = recovery
 
+        // The one shared Rust core session: it decides and answers every frame, produces the shell effects, and runs the quit handshake.
+        let core = EditorCoreSession { [weak self] status in
+            self?.encoder?.sendCoreStatus(status)
+        }
+
         // Command dispatcher.
         let disp = CommandDispatcher(
             cols: cols, rows: rows, guiState: appState.gui,
             resourcePolicy: frameResourcePolicy,
+            frameAuthority: core,
             applicationEffectSink: { [weak self] effect in
                 self?.handleApplicationCommitEffect(effect)
             }
@@ -831,6 +837,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.dispatcher = disp
 
         let quitCoordinator = ApplicationQuitCoordinator(
+            core: core,
             sendRequest: { [weak self] requestID in
                 self?.encoder?.send(.applicationQuitRequest(requestID: requestID)).wasAccepted ?? false
             },
@@ -915,16 +922,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         disp.onFramePresented = { [weak recovery] in
             recovery?.onRenderReceived()
         }
-        // #2739 status is emitted at semantic publication/rejection, never from
-        // the old replay loop and never delayed until Metal presentation.
+        // The core writes every frame status at semantic publication or rejection, never delayed until Metal presentation; this only observes it.
         disp.onTransactionResult = { [weak self] result in
-            guard let self, let encoder = self.encoder else { return }
-            encoder.send(result.outboundAction)
+            guard let self else { return }
             if case .applied = result, self.coreConnectionIsLive {
                 self.protocolConnection?.startLogging()
             }
             if !self.appState.hasReceivedFirstFrame,
-               case .rejected(_, _, _, .resourcePolicy) = result {
+               case .rejected(_, _, _, GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue, _) = result {
                 self.presentStartupFailure("The editor’s first frame exceeds the macOS frontend’s resource limits.", canRetry: false)
             }
         }
@@ -1564,14 +1569,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isCurrent: { [weak self] candidate in
                 self?.outboundConnectionState.isCurrent(candidate) == true
             },
-            consume: { [weak self] event, eventConnectionID in
-                guard let self else { return }
-                switch event {
-                case .frame(let frame):
-                    self.handleDecodedFrame(frame, connectionID: eventConnectionID)
-                case .failure(let failure):
-                    self.handleProtocolDecodeFailure(failure, connectionID: eventConnectionID)
-                }
+            consume: { [weak self] packet, eventConnectionID in
+                self?.handleInboundPacket(packet, connectionID: eventConnectionID)
             },
             onTransportFailure: { [weak self] report in
                 self?.handleOutboundTransportFailure(report, connectionID: connectionID)
@@ -1598,27 +1597,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return connection
     }
 
-    private func handleDecodedFrame(_ frame: DecodedFrame, connectionID: UInt64) {
-        os_signpost(
-            .event,
-            log: protocolLog,
-            name: "ProtocolPayloadDelivered",
-            "bytes=%{public}d hops=%{public}d",
-            frame.metrics.packetBytes,
-            frame.metrics.actorHopCount
-        )
+    private func handleInboundPacket(_ packet: InboundPacket, connectionID: UInt64) {
+        if case .frame(let frame) = packet.decoded {
+            os_signpost(
+                .event,
+                log: protocolLog,
+                name: "ProtocolPayloadDelivered",
+                "bytes=%{public}d hops=%{public}d",
+                frame.metrics.packetBytes,
+                frame.metrics.actorHopCount
+            )
+        }
         guard let dispatcher else { return }
-        dispatcher.dispatch(frame, connectionID: connectionID)
+        dispatcher.dispatch(packet, connectionID: connectionID)
         if !appState.hasReceivedFirstFrame, let message = appState.gui.protocolErrorState.message {
             coreLifecycle?.abandonStartup()
             beamManager?.abortStartup()
             presentStartupFailure(message, canRetry: false)
         }
-    }
-
-    private func handleProtocolDecodeFailure(_ failure: DecodedFrameFailure, connectionID: UInt64) {
-        // The packet is transactional: no command from it crossed actor isolation.
-        dispatcher?.decodedFrameFailed(failure, connectionID: connectionID)
     }
 
     private func handleOutboundInputRejection(_ rejection: OutboundInputRejection, connectionID: UInt64) {
@@ -1667,6 +1663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func retireProtocolConnection() {
         coreConnectionIsLive = false
+        dispatcher?.retireConnection()
         desktopAgentNotifications?.retireConnection()
         outboundConnectionState.retire()
         recoveryManager?.transportDidReconnect()

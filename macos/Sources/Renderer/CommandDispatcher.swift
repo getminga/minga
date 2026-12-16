@@ -9,17 +9,21 @@
 /// Every BEAM frame is bracketed by `begin_frame` and `commit_frame`. Between
 /// the two, commands compile into typed domain updates in a value-semantic
 /// `PreparedFrameTransactionBuilder`; presented state remains untouched.
-/// Window deltas and resource references resolve while staging. Commit validates
-/// ordering and freezes the builder before entering one focused GUI publication
-/// boundary, so an invalid frame cannot partially publish.
+/// Window deltas and resource references resolve while staging. At commit the
+/// builder freezes, and its content-only verdict goes to the `FrameCommitAuthority`
+/// (the shared Rust core, `EditorCoreSession`), which alone decides whether the
+/// frame commits, checks its identity, and answers the BEAM. The frozen
+/// transaction publishes in one focused GUI publication boundary only when the
+/// core applied the frame, so an invalid frame cannot partially publish.
 ///
-/// Rejection (truncation via double-begin, seq mismatch, base mismatch, or a
-/// decode failure surfaced while a transaction is open) discards the builder
-/// and requests a fresh keyframe via `onRequestKeyframe`. A subtle
-/// resync-pending hint (`GUIState.resyncState`) is raised until the next clean
-/// commit lands.
+/// A rejection from the core discards the transaction and, when the core asks
+/// for recovery, raises a subtle resync-pending hint (`GUIState.resyncState`)
+/// until a keyframe commits. Shell effects (title, window background,
+/// clipboard, fonts, protocol errors, quit responses, desktop notifications)
+/// come only from the core's effect queue, drained once after each settlement.
 
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 import Foundation
 import AppKit
@@ -30,18 +34,6 @@ private enum FileTreeNavigationCodepoints {
     static let upKey: UInt32 = 107
     static let downArrow: UInt32 = 57353
     static let upArrow: UInt32 = 57352
-}
-
-private struct TerminalRejectionSignature: Equatable {
-    let generation: UInt32
-    let frameSeq: UInt32
-    let lastGoodFrameSeq: UInt32
-    let reason: UInt8
-}
-
-private struct CorrelatedFailureIdentity: Equatable {
-    let generation: UInt32
-    let frameSeq: UInt32
 }
 
 private enum CompletionNavigationCodepoints {
@@ -81,12 +73,8 @@ package enum ApplicationCommitEffect: Equatable {
 
 private enum CommitEffect {
     case application(ApplicationCommitEffect)
-    case clipboardWrite(target: UInt8, text: String)
     case extensionRuntime(FrontendExtensionRuntimeMessage)
-    case applicationQuitResponse(ApplicationQuitResponse)
-    case debugLog(String)
     case warningLog(String)
-    case errorLog(String)
 }
 
 /// Dispatches render commands to FrameState (metadata) and GUIState (chrome).
@@ -109,11 +97,9 @@ package final class CommandDispatcher {
     /// frame-transaction model in #2219 child D).
     package var onFramePresented: (() -> Void)?
 
-    /// Called on any frame-transaction invalidation (#2219 child D). The
-    /// parameter is `last_good_frame_seq`: the most recent frame_seq this
-    /// dispatcher committed cleanly, or 0 if it has none. The app wires this to
-    /// `ProtocolEncoder.send(.requestKeyframe(...))` so the BEAM re-sends the next
-    /// frame as a full keyframe.
+    /// Called when the core rejects a frame for recovery and no keyframe is already awaited. The
+    /// parameter is `last_good_frame_seq`, the core's committed frame_seq (0 for none). A test seam:
+    /// production recovery is driven by the core's `frame_rejected` status.
     package var onRequestKeyframe: ((UInt32) -> Void)?
 
     /// Delivers the BEAM-owned result for one correlated AppKit quit request.
@@ -390,7 +376,8 @@ package final class CommandDispatcher {
     /// base_frame_seq and BEAM-owned generation of the open transaction.
     private var openBaseFrameSeq: UInt32 = 0
     private var openGeneration: UInt32 = 0
-    private var openGenerationIsStale = false
+    /// Swift's verdict on a frame its decoder broke, until the core settles that frame or the next begin_frame.
+    private var swiftFailureReason: UInt8?
 
     /// Value-semantic builder for the open frame. Commands are classified and
     /// window deltas are resolved during staging; commit only freezes and publishes.
@@ -402,8 +389,15 @@ package final class CommandDispatcher {
     /// Font resources known to the publisher. Font id 0 is the primary font.
     private var registeredFontIds: Set<UInt8> = [0]
 
-    /// Typed result boundary consumed by the frame acknowledgement work in #2739.
+    /// Reports how the core settled each frame, after Swift published or rejected it. The core has already queued the status; this only observes it.
     package var onTransactionResult: ((FrameTransactionResult) -> Void)?
+
+    /// Decides every frame's commit and status. `EditorCoreSession` (the shared Rust core) on a live connection; previews and tests of hand-built commands use `LocalPreviewFrameAuthority`. The initializer has no default, so a call site cannot bypass the core by forgetting to choose.
+    package let frameAuthority: FrameCommitAuthority
+
+    /// Changes whenever the connection is retired or replaced, so a delivery in progress can tell that what is left of it belongs to a connection that is gone.
+    private var deliveryEpoch: UInt64 = 0
+    private var connectionRetired = false
 
     /// Number of focused publication-boundary entries, exposed for instrumentation.
     package private(set) var publicationCount = 0
@@ -414,27 +408,21 @@ package final class CommandDispatcher {
     /// Transcript accounting work performed by the most recently published frame.
     package private(set) var lastTranscriptAccountingCounters: AgentTranscriptAccountingCounters?
 
-    /// frame_seq of the last transaction this dispatcher committed cleanly.
-    /// Doubles as the delta base validator and the `last_good_frame_seq` carried
-    /// by `request_keyframe` on invalidation. 0 until the first clean commit.
-    package private(set) var lastCommittedFrameSeq: UInt32 = 0
-    package private(set) var lastCommittedGeneration: UInt32 = 0
-    /// The input correlation sequence the last cleanly committed frame echoed (0 for none). A frame that echoes an `input_barrier` sequence reflects every event sent before that barrier.
+    /// The frame_seq the core last committed (0 for none), read from the core, never tracked here.
+    package var lastCommittedFrameSeq: UInt32 { frameAuthority.committedFrame?.frameSeq ?? 0 }
+    /// The generation the core last committed (0 for none).
+    package var lastCommittedGeneration: UInt32 { frameAuthority.committedFrame?.generation ?? 0 }
+    /// Swift's content verdict on the last frame it froze, with its detail (nil when the frame passed). The core's status carries only the reason byte; this keeps the detail for logs and tests.
+    package private(set) var lastStagingRefusal: PreparedFrameRejection?
+    /// The input correlation sequence the last published frame echoed (0 for none). A frame that echoes an `input_barrier` sequence reflects every event sent before that barrier.
     private(set) var lastCommittedInputSeq: UInt32 = 0
-    private var lastTerminalRejection: TerminalRejectionSignature?
-    private var lastCorrelatedFailure: CorrelatedFailureIdentity?
 
-    /// True once at least one frame has committed, so `lastCommittedFrameSeq == 0`
-    /// can still be told apart from "never committed" when validating a base.
-    private var hasCommitted = false
-
-    /// Resync is complete only when a requested base-0 keyframe commits cleanly.
-    /// A keyframe that fails while staged must trigger one fresh request, while stale
-    /// delta frames arriving before that keyframe remain debounced.
+    /// Resync is complete only when a keyframe commits after a recovery rejection.
+    /// A keyframe the core rejects triggers one fresh request, while delta frames
+    /// rejected before that keyframe stay debounced.
     private enum ResyncRecoveryState: Equatable {
         case clean
         case awaitingKeyframe
-        case keyframeInFlight
     }
     private var resyncRecoveryState: ResyncRecoveryState = .clean
 
@@ -455,8 +443,10 @@ package final class CommandDispatcher {
     package init(
         cols: UInt16, rows: UInt16, guiState: GUIState,
         resourcePolicy: FrameResourcePolicy = .default,
+        frameAuthority: FrameCommitAuthority,
         applicationEffectSink: @escaping ApplicationEffectSink
     ) {
+        self.frameAuthority = frameAuthority
         self.frameState = FrameState(cols: cols, rows: rows)
         self.guiState = guiState
         self.resourcePolicy = resourcePolicy
@@ -466,6 +456,8 @@ package final class CommandDispatcher {
     /// Installs a replacement BEAM connection and clears every identity-bound protocol authority.
     package func replaceConnection(with connectionID: UInt64) {
         guard self.connectionID != connectionID else { return }
+        deliveryEpoch &+= 1
+        connectionRetired = false
 
         latency.replaceConnection()
         guiState.presentationMetrics.replaceConnection()
@@ -498,17 +490,15 @@ package final class CommandDispatcher {
         openFrameSeq = nil
         openBaseFrameSeq = 0
         openGeneration = 0
-        openGenerationIsStale = false
         endStageInterval()
         transactionBuilder = nil
         registeredFontIds = [0]
         lastPublicationOperationCounts = nil
         lastTranscriptAccountingCounters = nil
-        lastCommittedFrameSeq = 0
-        lastCommittedGeneration = 0
-        lastTerminalRejection = nil
-        lastCorrelatedFailure = nil
-        hasCommitted = false
+        lastCommittedInputSeq = 0
+        swiftFailureReason = nil
+        lastStagingRefusal = nil
+        frameAuthority.replaceConnection()
         resyncRecoveryState = .clean
 
         fontManager?.resetProtocolRegistrations()
@@ -518,28 +508,46 @@ package final class CommandDispatcher {
         applicationEffectSink(.documentEditedChanged(false))
     }
 
+    /// The transport was retired with no replacement yet: the packet being dispatched, and any still queued, belong to a connection that is gone. Its rest must not run, and nothing it settles may be written.
+    package func retireConnection() {
+        deliveryEpoch &+= 1
+        connectionRetired = true
+    }
+
     /// Returns true when a queued delivery or asynchronous callback belongs to the live connection.
     func isCurrentConnection(_ connectionID: UInt64) -> Bool {
         self.connectionID == connectionID
     }
 
-    /// Entry point from the protocol reader. Routes a decoded command through the
-    /// frame-transaction state machine: frame markers open/close transactions,
-    /// transaction-scoped commands compile into the prepared builder, and explicitly
-    /// sanctioned out-of-band commands apply immediately (or stage if inside a
-    /// transaction). Everything else outside a transaction triggers active
-    /// recovery: invalidation and a keyframe request.
-    ///
-    /// This is the negative-guard pattern from Go's model.go (applyCommands,
-    /// lines 444-459): give known out-of-band commands explicit match arms so
-    /// any new BEAM out-of-band command without a match arm defaults to
-    /// active recovery rather than silent drop. Contrast the old positive-allowlist
-    /// design where a missing entry caused an unnecessary keyframe request with no
-    /// application of the command.
+    /// Entry point from the protocol reader: one packet, as the core's deliveries and Swift's decode. Swift stages the decoded commands; at each `commit_frame` the core settles the frame with Swift's verdict, and at the end of the packet it settles whatever is left in wire order. All of it happens in this one call, before the reader may read the next packet.
+    package func dispatch(_ packet: InboundPacket) {
+        let connection = deliveryEpoch
+        frameAuthority.receive(packet.deliveries)
+        switch packet.decoded {
+        case .frame(let frame):
+            dispatch(frame)
+            // A callback retired or replaced the connection mid-packet; the rest of the packet belongs to the old one.
+            guard deliveryEpoch == connection else { return }
+            finishPacket()
+        case .failure(let failure):
+            finishPacket(swiftFailure: failure)
+        }
+    }
+
+    /// Dispatches one queued packet only when its handoff belongs to the live connection.
+    package func dispatch(_ packet: InboundPacket, connectionID: UInt64) {
+        guard isCurrentConnection(connectionID), !connectionRetired else { return }
+        dispatch(packet)
+    }
+
     /// Stages every immutable command from one decoded packet through the same
     /// prepared-transaction builder. Packet decoding itself remains off-main.
+    /// The core's deliveries for the packet must already be received, and
+    /// `finishPacket` settles what the commands left.
     package func dispatch(_ frame: DecodedFrame) {
+        let connection = deliveryEpoch
         for decoded in frame.commands {
+            guard deliveryEpoch == connection else { break }
             dispatch(
                 decoded.command, opcode: decoded.opcode,
                 resourceWeight: decoded.resourceWeight
@@ -548,10 +556,17 @@ package final class CommandDispatcher {
         endStageInterval()
     }
 
-    /// Dispatches one queued packet only when its handoff belongs to the live connection.
-    package func dispatch(_ frame: DecodedFrame, connectionID: UInt64) {
-        guard isCurrentConnection(connectionID) else { return }
-        dispatch(frame)
+    /// Settles every delivery of the packet that Swift's commands did not reach: out-of-band commands, failed transactions, and any frame Swift could not stage. When Swift's decoder failed, its open transaction is discarded and the failure is its verdict on every frame left.
+    package func finishPacket(swiftFailure: DecodedFrameFailure? = nil) {
+        if let swiftFailure {
+            PortLogger.error("Protocol decode error: \(swiftFailure.error)")
+            discardOpenTransaction()
+            // The failure is Swift's verdict on the frame it broke, even when that frame's commit arrives in a later packet; the next begin_frame forgets it.
+            swiftFailureReason = swiftFailure.error.isResourceFailure
+                ? GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
+                : GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
+        }
+        settle(.unstaged(reason: swiftFailureReason ?? GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue), staged: nil)
     }
 
     package func dispatch(_ command: RenderCommand, opcode: UInt8? = nil) {
@@ -566,6 +581,10 @@ package final class CommandDispatcher {
         _ command: RenderCommand, opcode: UInt8?,
         resourceWeight: FrameResourceWeight
     ) {
+        if command.isCoreShellEffect {
+            // The core's effect queue is the only source of shell effects; the decoder never stages these.
+            return
+        }
         switch command {
         case .beginFrame(let frameSeq, let baseFrameSeq, let generation):
             beginTransaction(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation)
@@ -573,26 +592,23 @@ package final class CommandDispatcher {
         case .commitFrame(let frameSeq, let seq):
             commitTransaction(frameSeq: frameSeq, inputSeq: seq)
 
-        // Sanctioned out-of-band commands: the BEAM legitimately emits these
-        // outside a begin/commit bracket. If one arrives inside an open
-        // transaction it compiles for atomic publication; outside one it applies
-        // immediately. Mirrors Go's explicit match arms at model.go:444-450.
-        //
-        // setTitle / setWindowBg / setLinkCursor / clipboardWrite: post-commit
-        //   side-channels.
-        // protocolError: handshake rejection, always pre-transaction.
-        // setFont / setFontFallback / registerFont: startup
-        //   config emitted before the first frame (equivalent to Go's CommandNoop
-        //   for font commands, but Swift actually applies them).
-        case .setTitle, .setWindowBg, .setLinkCursor, .protocolError,
-             .setFont, .setFontFallback, .registerFont, .clipboardWrite:
+        // Out-of-band commands the core has no effect for: Swift acts on its own
+        // decoded copy. Inside an open transaction they stage for atomic
+        // publication; outside one they apply at once. None is ever answered with
+        // a status.
+        case .setLinkCursor, .registerFont:
             if openFrameSeq != nil {
                 stageInOpenTransaction(command, resourceWeight: resourceWeight)
             } else {
                 applyLocal(command)
             }
 
-        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction, .guiDropResult, .resetProbe:
+        case .resetProbe:
+            // The core abandons an open transaction at a reset probe, so Swift drops its builder too: the frame's commit is no longer a frame either side can settle.
+            discardOpenTransaction()
+            applyLocal(command)
+
+        case .guiFileLocationAction, .guiDropResult:
             applyLocal(command)
 
         case .guiRequest(let request):
@@ -607,30 +623,19 @@ package final class CommandDispatcher {
                 openPresentationTarget = target
                 stageInOpenTransaction(command, resourceWeight: resourceWeight)
             } else {
-                reject(
-                    .outOfTransactionCommand(opcode: opcode),
-                    frameSeq: nil,
-                    logReason: "presentation_target outside a transaction",
-                    sourceOpcode: opcode
-                )
+                PortLogger.warn("presentation_target outside a transaction was ignored")
             }
 
         default:
             if openFrameSeq != nil {
                 // Inside a transaction: compile into typed domain updates.
                 stageInOpenTransaction(command, resourceWeight: resourceWeight)
-            } else {
-                // A command arrived with no open transaction and no sanctioned
-                // out-of-band match above. Either a new BEAM out-of-band command
-                // was added to the protocol without a corresponding explicit arm
-                // here, or the byte stream is desynced. Active recovery: discard
-                // staged state and request a keyframe. Mirrors Go model.go:454-456.
-                reject(
-                    .outOfTransactionCommand(opcode: opcode),
-                    frameSeq: nil,
-                    logReason: "out-of-transaction command",
-                    sourceOpcode: opcode
-                )
+            } else if swiftFailureReason == nil {
+                // The core sends no status for commands outside a transaction, so
+                // Swift drops them too; the next frame carries the state. Commands
+                // after a broken frame are dropped quietly up to the next begin_frame.
+                let opcodeContext = opcode.map { String(format: " (opcode 0x%02X)", $0) } ?? ""
+                PortLogger.warn("Out-of-transaction command\(opcodeContext) was ignored")
             }
         }
     }
@@ -657,21 +662,16 @@ package final class CommandDispatcher {
     }
 
     /// Opens a frame transaction. A second `begin_frame` before its matching
-    /// `commit_frame` is truncation: the prior frame never closed, so its staged
-    /// commands are discarded and we resync before opening the new transaction.
+    /// `commit_frame` truncates the open one: Swift discards what it staged, and
+    /// the core answers the truncated frame when it settles the packet.
     private func beginTransaction(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) {
-        if let openFrameSeq {
-            // Double-begin = truncation of the previous frame.
-            reject(
-                .beginWhileOpen(openFrameSeq: openFrameSeq, incomingFrameSeq: frameSeq),
-                frameSeq: openFrameSeq,
-                logReason: "begin_frame while a transaction was open"
-            )
+        if openFrameSeq != nil {
+            discardOpenTransaction()
         }
+        swiftFailureReason = nil
         openFrameSeq = frameSeq
         openBaseFrameSeq = baseFrameSeq
         openGeneration = generation
-        openGenerationIsStale = hasCommitted && generation < lastCommittedGeneration
         openPresentationTarget = nil
         // Seed the builder from the prior committed editor snapshot — the single
         // semantic authority — never from the resident-window backing or mutable
@@ -695,88 +695,124 @@ package final class CommandDispatcher {
             stagingLimit: resourcePolicy.staging.weight,
             residentLimit: resourcePolicy.resident.weightPerWindow
         )
-        if baseFrameSeq == 0 && resyncRecoveryState == .awaitingKeyframe {
-            resyncRecoveryState = .keyframeInFlight
+    }
+
+    /// Drops the open transaction without publishing anything. The core decides and answers the frame.
+    private func discardOpenTransaction() {
+        endStageInterval()
+        if openFrameSeq != nil {
+            operationReadiness.reject(target: openPresentationTarget)
+        }
+        openFrameSeq = nil
+        openBaseFrameSeq = 0
+        transactionBuilder = nil
+        openPresentationTarget = nil
+    }
+
+    /// Freezes the open transaction into Swift's content verdict and has the core settle the frame with it. The frozen transaction publishes only when the core applied the frame. A `commit_frame` with no open transaction is the core's to ignore.
+    private func commitTransaction(frameSeq: UInt32, inputSeq: UInt32) {
+        endStageInterval()
+        guard let open = openFrameSeq, let transactionBuilder else {
+            if swiftFailureReason == nil {
+                PortLogger.warn("commit_frame \(frameSeq) with no open transaction was ignored")
+            }
+            return
+        }
+        let staged = StagedFrameIdentity(generation: openGeneration, frameSeq: open, baseFrameSeq: openBaseFrameSeq)
+        let target = openPresentationTarget
+        openFrameSeq = nil
+        self.transactionBuilder = nil
+        openPresentationTarget = nil
+
+        let freezeInterval = frameTransactionSignposter.beginInterval("FrameFreeze", id: .exclusive, "frame=\(open, privacy: .public)")
+        let frozen = transactionBuilder.freeze(requiredThemeSlots: Self.requiredThemeSlots, frameState: frameState, themeColors: guiState.themeColors)
+        frameTransactionSignposter.endInterval("FrameFreeze", freezeInterval)
+        let pending: PendingFrame
+        switch frozen {
+        case .success(let transaction):
+            pending = PendingFrame(staged: staged, inputSeq: inputSeq, target: target, transaction: transaction, refusal: nil)
+        case .failure(let rejection):
+            pending = PendingFrame(staged: staged, inputSeq: inputSeq, target: target, transaction: nil, refusal: rejection)
+        }
+        lastStagingRefusal = pending.refusal
+        settle(.staged(generation: staged.generation, frameSeq: open, refusal: pending.refusal?.wireCode), staged: pending)
+    }
+
+    /// A frame Swift staged, waiting for the core to settle it.
+    private struct PendingFrame {
+        let staged: StagedFrameIdentity
+        let inputSeq: UInt32
+        let target: PresentationTarget?
+        var transaction: PreparedFrameTransaction?
+        let refusal: PreparedFrameRejection?
+    }
+
+    /// Settles the core's waiting deliveries in wire order until it settles `pending` (or, for an unstaged input, until none is left). After each settlement Swift publishes or rejects, the core's statuses are written, and the effects it queued run once.
+    private func settle(_ input: MingaSwiftFrameInput, staged staging: PendingFrame?) {
+        var pending = staging
+        // An effect or callback can run a nested run loop (a modal alert) that retires or replaces the connection. Everything after that belongs to the old connection and must not run or be answered.
+        let connection = deliveryEpoch
+        while true {
+            switch frameAuthority.step(input, staged: pending?.staged) {
+            case .exhausted, .unmatched:
+                if let pending {
+                    PortLogger.error("The core had no frame for staged frame \(pending.staged.frameSeq); it was discarded")
+                    operationReadiness.reject(target: pending.target)
+                }
+                return
+            case .outOfBand:
+                let effects = frameAuthority.takeEffects()
+                // A background set before the frame in wire order is the background the frame draws on, even though Swift froze the frame before the core settled the commands ahead of it.
+                if let rgb = effects.lastWindowBackground, let transaction = pending?.transaction {
+                    pending?.transaction = transaction.withDefaultBackground(rgb)
+                }
+                for effect in effects {
+                    apply(effect)
+                    guard deliveryEpoch == connection else { return }
+                }
+            case .settled(let settlement):
+                let mine = settlement.paired ? pending : nil
+                if mine == nil {
+                    swiftFailureReason = nil
+                    // The core decided the frame Swift still has open without it (its own decoder failed there), so Swift's builder can never be settled: retire it, and its commit becomes a stray the core ignores.
+                    if openFrameSeq == settlement.frameSeq, openGeneration == settlement.generation {
+                        discardOpenTransaction()
+                    }
+                }
+                // The frame's own effects, queued as the core committed it.
+                let effects = frameAuthority.takeEffects()
+                if settlement.status == .applied, let mine, var transaction = mine.transaction {
+                    // A background committed with the frame is part of what the frame draws.
+                    if let rgb = effects.lastWindowBackground {
+                        frameState.defaultBg = rgb
+                        transaction = transaction.withDefaultBackground(rgb)
+                    }
+                    publishApplied(transaction, settlement: settlement, inputSeq: mine.inputSeq)
+                } else {
+                    settled(settlement, frame: mine)
+                }
+                guard deliveryEpoch == connection else { return }
+                for effect in effects {
+                    apply(effect)
+                    guard deliveryEpoch == connection else { return }
+                }
+                // The status leaves the session only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
+                frameAuthority.acknowledge()
+                if mine != nil { return }
+            }
         }
     }
 
-    /// Closes, freezes, and publishes the open transaction. Validation completes
-    /// before `publish(_:)` is entered, so a rejected frame has no observable writes.
-    private func commitTransaction(frameSeq: UInt32, inputSeq: UInt32) {
-        endStageInterval()
-        if openGenerationIsStale {
-            openFrameSeq = nil
-            transactionBuilder = nil
-            openGenerationIsStale = false
-            return
-        }
-        guard let open = openFrameSeq else {
-            reject(
-                .commitWithoutBegin(frameSeq: frameSeq),
-                frameSeq: frameSeq,
-                logReason: "commit_frame with no open transaction"
-            )
-            return
-        }
-        guard frameSeq == open else {
-            reject(
-                .commitSequenceMismatch(openFrameSeq: open, commitFrameSeq: frameSeq),
-                frameSeq: open,
-                logReason: "commit_frame seq \(frameSeq) != open begin seq \(open)"
-            )
-            return
-        }
-        guard !hasCommitted || frameSeq > lastCommittedFrameSeq else {
-            reject(
-                .frameSequenceNotIncreasing(lastFrameSeq: lastCommittedFrameSeq, incomingFrameSeq: frameSeq),
-                frameSeq: frameSeq,
-                logReason: "frame_seq \(frameSeq) is not newer than \(lastCommittedFrameSeq)"
-            )
-            return
-        }
-
-        let baseValid = openBaseFrameSeq == 0 ||
-            (hasCommitted && openBaseFrameSeq == lastCommittedFrameSeq &&
-             openGeneration == lastCommittedGeneration)
-        guard baseValid else {
-            let rejection = PreparedFrameRejection.baseSequenceMismatch(
-                expectedGeneration: lastCommittedGeneration, expectedFrameSeq: lastCommittedFrameSeq,
-                actualGeneration: openGeneration, actualBaseFrameSeq: openBaseFrameSeq
-            )
-            reject(rejection, frameSeq: frameSeq, logReason: rejection.logDescription)
-            return
-        }
-        guard let transactionBuilder else {
-            reject(.decodeFailure(frameSeq: frameSeq), frameSeq: frameSeq, logReason: "missing frame builder")
-            return
-        }
-
-        let freezeInterval = frameTransactionSignposter.beginInterval("FrameFreeze", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-        let frozen = transactionBuilder.freeze(requiredThemeSlots: Self.requiredThemeSlots, frameState: frameState, themeColors: guiState.themeColors)
-        frameTransactionSignposter.endInterval("FrameFreeze", freezeInterval)
-        switch frozen {
-        case .failure(let rejection):
-            reject(rejection, frameSeq: frameSeq, logReason: rejection.logDescription)
-            return
-        case .success(let transaction):
-            let clearsResync = openBaseFrameSeq == 0 && resyncRecoveryState == .keyframeInFlight
-            if clearsResync { resyncRecoveryState = .clean }
-
-            // Install committed identity before semantic state. Any later callback
-            // must observe this same transaction.
-            lastCommittedFrameSeq = frameSeq
-            lastCommittedGeneration = openGeneration
-            lastCommittedInputSeq = inputSeq
-            hasCommitted = true
-            lastTerminalRejection = nil
-            openFrameSeq = nil
-            self.transactionBuilder = nil
-            let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-            publish(transaction, clearsResync: clearsResync)
-            guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
-            frameTransactionSignposter.endInterval("FramePublish", publishInterval)
-            openPresentationTarget = nil
-        }
+    /// Publishes the frozen transaction of a frame the core applied.
+    private func publishApplied(_ transaction: PreparedFrameTransaction, settlement: MingaFrameSettlement, inputSeq: UInt32) {
+        let frameSeq = settlement.frameSeq
+        let clearsResync = settlement.baseFrameSeq == 0 && resyncRecoveryState == .awaitingKeyframe
+        if clearsResync { resyncRecoveryState = .clean }
+        lastCommittedInputSeq = inputSeq
+        let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
+        publish(transaction, clearsResync: clearsResync)
+        guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
+        frameTransactionSignposter.endInterval("FramePublish", publishInterval)
 
         os_signpost(.event, log: renderLog, name: "SemanticApply", "frame=%{public}u input=%{public}u", frameSeq, inputSeq)
         if pendingPresentationInputSeq != 0, pendingPresentationInputSeq != inputSeq {
@@ -784,7 +820,7 @@ package final class CommandDispatcher {
         }
         latency.markApplied(seq: inputSeq)
         pendingPresentationInputSeq = inputSeq
-        onTransactionResult?(.applied(generation: openGeneration, frameSeq: frameSeq))
+        onTransactionResult?(.applied(generation: settlement.generation, frameSeq: frameSeq))
         if let firstRender = onFirstRender {
             firstRender()
             onFirstRender = nil
@@ -971,175 +1007,106 @@ package final class CommandDispatcher {
         guiState.windowContents = contents
     }
 
-    /// Rejects one frame, leaves the last-good publication untouched, and emits
-    /// exactly one typed result for the acknowledgement layer in #2739.
-    private func reject(
-        _ rejection: PreparedFrameRejection,
-        frameSeq: UInt32?,
-        logReason: String,
-        generation: UInt32? = nil,
-        sourceOpcode: UInt8? = nil
-    ) {
-        let opcodeContext = sourceOpcode.map { String(format: ", opcode=0x%02X", $0) } ?? ""
-        let rejectedGeneration = generation ?? openGeneration
-        let rejectedFrameSeq = frameSeq ?? 0
-        let rejectedPresentationTarget = openPresentationTarget
-        endStageInterval()
-        openFrameSeq = nil
-        openBaseFrameSeq = 0
-        transactionBuilder = nil
-        openGenerationIsStale = false
-        openPresentationTarget = nil
-        operationReadiness.reject(target: rejectedPresentationTarget)
-
-        if case .missingWindowReference(let windowId) = rejection {
-            // A row/window reference miss has a targeted BEAM recovery path. Keep
-            // unrelated committed surfaces live and do not enter global base-zero
-            // resync; the replacement window arrives on the acknowledged base.
-            PortLogger.warn("Frame transaction missed window \(windowId) (\(logReason)\(opcodeContext)); awaiting targeted replacement")
+    /// Carries out a settlement that published nothing: a rejection, a reference miss, or a frame the core dropped. The last-good publication stays; the core has already queued the status.
+    private func settled(_ settlement: MingaFrameSettlement, frame: PendingFrame?) {
+        if let frame {
+            operationReadiness.reject(target: frame.target)
+        }
+        let lastGood = settlement.lastAppliedFrameSeq
+        switch settlement.status {
+        case .applied:
+            // Only a frame Swift staged can be applied, so this is a frame Swift has nothing to publish for.
+            PortLogger.error("The core applied frame \(settlement.frameSeq) that Swift did not stage")
+        case .dropped:
+            break
+        case .windowRefMiss(let windowID):
+            // A reference miss has a targeted BEAM recovery path: keep unrelated surfaces live and do not enter global resync.
+            PortLogger.warn("Frame \(settlement.frameSeq) missed window \(windowID); awaiting targeted replacement")
             onTransactionResult?(.windowRefMiss(
-                generation: openGeneration,
-                frameSeq: rejectedFrameSeq,
-                lastAppliedFrameSeq: lastCommittedFrameSeq,
-                windowId: windowId
+                generation: settlement.generation, frameSeq: settlement.frameSeq,
+                lastAppliedFrameSeq: lastGood, windowId: windowID
             ))
-            return
-        }
-
-        let terminal = rejection.disposition == .terminalFrontendFailure
-        let terminalSignature = TerminalRejectionSignature(
-            generation: rejectedGeneration,
-            frameSeq: rejectedFrameSeq,
-            lastGoodFrameSeq: lastCommittedFrameSeq,
-            reason: rejection.wireCode
-        )
-        guard !terminal || lastTerminalRejection != terminalSignature else { return }
-        if terminal { lastTerminalRejection = terminalSignature }
-
-        if terminal {
-            resyncRecoveryState = .clean
-            if guiState.resyncState.pending {
-                guiState.resyncState.clear()
-            }
-            PortLogger.error("Frame transaction terminally rejected (\(logReason)\(opcodeContext)); preserving last-good frame \(lastCommittedFrameSeq)")
-        } else {
-            let shouldRequestKeyframe = resyncRecoveryState != .awaitingKeyframe
-            resyncRecoveryState = .awaitingKeyframe
-            PortLogger.warn("Frame transaction rejected (\(logReason)\(opcodeContext)); awaiting BEAM recovery from \(lastCommittedFrameSeq)")
-            guiState.resyncState.markPending(
-                lastGoodFrameSeq: lastCommittedFrameSeq,
-                generation: rejectedGeneration,
-                rejection: rejection.logDescription
+        case .rejected(let reason, let disposition):
+            let description = frame?.refusal?.logDescription
+                ?? GeneratedProtocol.FrameRejectionReason(rawValue: reason).map { "\($0)" }
+                ?? "reason \(reason)"
+            let result = FrameTransactionResult.rejected(
+                generation: settlement.generation, frameSeq: settlement.frameSeq,
+                lastAppliedFrameSeq: lastGood, reason: reason, disposition: disposition
             )
-            if shouldRequestKeyframe {
-                // Compatibility/test seam only. Production recovery is driven by the
-                // typed onTransactionResult status wired in MingaApp.
-                onRequestKeyframe?(lastCommittedFrameSeq)
+            if result.isTerminalRejection {
+                resyncRecoveryState = .clean
+                if guiState.resyncState.pending {
+                    guiState.resyncState.clear()
+                }
+                PortLogger.error("Frame \(settlement.frameSeq) terminally rejected (\(description)); preserving last-good frame \(lastGood)")
+            } else {
+                let shouldRequestKeyframe = resyncRecoveryState != .awaitingKeyframe || settlement.baseFrameSeq == 0
+                resyncRecoveryState = .awaitingKeyframe
+                PortLogger.warn("Frame \(settlement.frameSeq) rejected (\(description)); awaiting BEAM recovery from \(lastGood)")
+                guiState.resyncState.markPending(
+                    lastGoodFrameSeq: lastGood,
+                    generation: settlement.generation,
+                    rejection: description
+                )
+                if shouldRequestKeyframe {
+                    onRequestKeyframe?(lastGood)
+                }
             }
+            onTransactionResult?(result)
         }
-        onTransactionResult?(.rejected(
-            generation: rejectedGeneration,
-            frameSeq: rejectedFrameSeq,
-            lastAppliedFrameSeq: lastCommittedFrameSeq,
-            reason: rejection
-        ))
     }
 
-    /// Classifies one packet failure. A trustworthy leading frame envelope is
-    /// sufficient to reject the decoded packet without partially dispatching its
-    /// begin-frame command or requiring a main-actor transaction to be open.
-    package func decodedFrameFailed(_ failure: DecodedFrameFailure) {
-        if failure.error.isResourceFailure {
-            if let envelope = failure.envelope {
-                resourcePolicyRejected(envelope: envelope)
-            } else if !resourcePolicyRejected() {
-                PortLogger.error("Protocol resource error outside a frame: \(failure.error)")
+    /// Runs the shell effects the core queued, in order, each once.
+    private func applyCoreEffects() {
+        for effect in frameAuthority.takeEffects() {
+            apply(effect)
+        }
+    }
+
+    private func apply(_ effect: MingaCoreEffect) {
+        switch effect {
+        case .title(let title):
+            applicationEffectSink(.titleChanged(title))
+        case .windowBackground(let rgb):
+            frameState.defaultBg = rgb
+            let (r, g, b) = (UInt8(truncatingIfNeeded: rgb >> 16), UInt8(truncatingIfNeeded: rgb >> 8), UInt8(truncatingIfNeeded: rgb))
+            applicationEffectSink(.windowBackgroundChanged(red: r, green: g, blue: b))
+            PortLogger.debug("Window bg received: r=\(r) g=\(g) b=\(b)")
+        case .clipboard(let target, let text):
+            handleClipboardWrite(target: target, text: text)
+        case .font(let family, let size, let weight, let ligatures):
+            applicationEffectSink(.fontChanged(family: family, size: size, ligatures: ligatures, weight: weight))
+        case .fontFallback(let families):
+            fontManager?.setFallbackFonts(families)
+        case .protocolError(let message):
+            // The BEAM rejected this frontend's handshake protocol_version, so ready will never be reached.
+            guiState.protocolErrorState.present(message: message)
+            PortLogger.error("Protocol error from BEAM: \(message)")
+        case .quitResponse(let requestID, let outcome, let dirtyCount, let bufferName, let detail):
+            guard let outcome = ApplicationQuitResponse.Outcome(rawValue: outcome) else { return }
+            onApplicationQuitResponse?(ApplicationQuitResponse(
+                requestID: requestID, outcome: outcome, dirtyCount: dirtyCount,
+                bufferName: bufferName, detail: detail
+            ))
+        case .agentDesktopNotification(let kind, let identity):
+            guard identity.count == 16 else { return }
+            let id = identity.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+            switch kind {
+            case 1: applicationEffectSink(.agentDesktopNotification(.needsYou(id)))
+            case 2: applicationEffectSink(.agentDesktopNotification(.withdrawn(id)))
+            default: break // Terminal-only delivery, never a native notification.
             }
-            return
+        case .shutdown:
+            // renderer_shutdown restores a terminal; a native window has nothing to restore.
+            PortLogger.debug("renderer_shutdown received")
+        case .needsYouCount:
+            // The Dock badge still follows Swift's committed status bar (`needsYouCountChanged`) until chrome reads from the core.
+            break
+        case .resetProbe:
+            // The core has already reset its admission identity; the macOS frontend does not answer the probe yet, as on main.
+            break
         }
-        PortLogger.error("Protocol decode error: \(failure.error)")
-        if let envelope = failure.envelope {
-            decodeFailed(envelope: envelope)
-        } else {
-            decodeFailed()
-        }
-    }
-
-    /// Applies one queued decode failure only when it belongs to the live connection.
-    package func decodedFrameFailed(_ failure: DecodedFrameFailure, connectionID: UInt64) {
-        guard isCurrentConnection(connectionID) else { return }
-        decodedFrameFailed(failure)
-    }
-
-    /// Surfaced by the protocol reader when `decodeCommands` throws mid-stream.
-    /// Per the AC-1 consult, a sizing failure or unknown opcode INSIDE an open
-    /// transaction tightens the reader's usual warn-and-continue policy: the byte
-    /// boundaries are no longer trustworthy, so we invalidate and resync. Outside
-    /// a transaction there is nothing staged to discard, so the reader keeps its
-    /// existing log-and-continue behavior.
-    package func decodeFailed() {
-        guard let openFrameSeq else { return }
-        reject(
-            .decodeFailure(frameSeq: openFrameSeq),
-            frameSeq: openFrameSeq,
-            logReason: "decode failure inside an open transaction"
-        )
-    }
-
-    /// Publishes a correlated retryable result when whole-packet decoding fails
-    /// after a valid leading begin-frame command. The packet never mutates staged,
-    /// committed, or visible state.
-    private func decodeFailed(envelope: FrameEnvelope) {
-        guard admitCorrelatedFailure(envelope) else { return }
-        reject(
-            .decodeFailure(frameSeq: envelope.frameSeq),
-            frameSeq: envelope.frameSeq,
-            logReason: "correlated packet decode failure",
-            generation: envelope.generation
-        )
-    }
-
-    /// Rejects the open frame under the deterministic hard resource policy.
-    /// The last-good semantic publication remains active and no keyframe is requested.
-    @discardableResult
-    package func resourcePolicyRejected() -> Bool {
-        guard let openFrameSeq else { return false }
-        reject(
-            .resourcePolicy,
-            frameSeq: openFrameSeq,
-            logReason: "frontend resource policy exceeded"
-        )
-        return true
-    }
-
-    /// Publishes a correlated terminal result when decode failed before the
-    /// transaction crossed actor isolation. Last-good semantic state is untouched.
-    package func resourcePolicyRejected(envelope: FrameEnvelope) {
-        guard admitCorrelatedFailure(envelope) else { return }
-        reject(
-            .resourcePolicy,
-            frameSeq: envelope.frameSeq,
-            logReason: "frontend decode resource policy exceeded",
-            generation: envelope.generation
-        )
-    }
-
-    private func admitCorrelatedFailure(_ envelope: FrameEnvelope) -> Bool {
-        if hasCommitted {
-            if envelope.generation < lastCommittedGeneration { return false }
-            if envelope.generation == lastCommittedGeneration,
-               envelope.frameSeq <= lastCommittedFrameSeq { return false }
-        }
-        if let lastCorrelatedFailure {
-            if envelope.generation < lastCorrelatedFailure.generation { return false }
-            if envelope.generation == lastCorrelatedFailure.generation,
-               envelope.frameSeq <= lastCorrelatedFailure.frameSeq { return false }
-        }
-        lastCorrelatedFailure = CorrelatedFailureIdentity(
-            generation: envelope.generation,
-            frameSeq: envelope.frameSeq
-        )
-        return true
     }
 
     /// Test seam: apply a single command directly to the presented state,
@@ -1256,30 +1223,13 @@ package final class CommandDispatcher {
             // here means a routing bug.
             PortLogger.warn("Frame marker reached apply(_:); transaction routing bug")
 
-        case .setTitle(let title):
-            effects.append(.application(.titleChanged(title)))
-
-        case .setWindowBg(let r, let g, let b):
-            let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            frameState.defaultBg = rgb
-            effects.append(.application(.windowBackgroundChanged(red: r, green: g, blue: b)))
-            effects.append(.debugLog("Window bg received: r=\(r) g=\(g) b=\(b)"))
+        case .setTitle, .setWindowBg, .protocolError, .applicationQuitResponse,
+             .agentDesktopNotification, .setFont, .setFontFallback, .clipboardWrite:
+            // Shell effects come only from the core's effect queue (`apply(_: MingaCoreEffect)`); they are never staged.
+            break
 
         case .setLinkCursor(let active):
             effects.append(.application(.linkCursorChanged(active)))
-
-        case .protocolError(let message):
-            // The BEAM rejected this frontend's handshake protocol_version, so
-            // we will never reach ready. Latch the blocking overlay during state
-            // installation and defer the port log until the frame is complete.
-            guiState.protocolErrorState.present(message: message)
-            effects.append(.errorLog("Protocol error from BEAM: \(message)"))
-
-        case .applicationQuitResponse(let response):
-            effects.append(.applicationQuitResponse(response))
-
-        case .agentDesktopNotification(let notification):
-            effects.append(.application(.agentDesktopNotification(notification)))
 
         case .guiFileLocationAction(let action):
             effects.append(.application(.nativeFileLocationAction(action)))
@@ -1289,14 +1239,6 @@ package final class CommandDispatcher {
 
         case .guiRequest:
             break
-
-        case .setFont(let family, let size, let ligatures, let weight):
-            effects.append(.application(.fontChanged(
-                family: family, size: size, ligatures: ligatures, weight: weight
-            )))
-
-        case .setFontFallback(let families):
-            fontManager?.setFallbackFonts(families)
 
         case .registerFont(let id, let family):
             fontManager?.registerFont(id: id, name: family)
@@ -1374,9 +1316,6 @@ package final class CommandDispatcher {
             // The policy owns the observable mirror as well as the native effect.
             // Delivery occurs only after this frame has passed atomic validation.
             effects.append(.application(.focusOwnerChanged(owner)))
-
-        case .clipboardWrite(let target, let text):
-            effects.append(.clipboardWrite(target: target, text: text))
 
         case .guiObservatory(let visible, _, let nodes):
             if visible {
@@ -1668,18 +1607,10 @@ package final class CommandDispatcher {
             switch effect {
             case .application(let applicationEffect):
                 applicationEffectSink(applicationEffect)
-            case .clipboardWrite(let target, let text):
-                handleClipboardWrite(target: target, text: text)
             case .extensionRuntime(let message):
                 guiState.frontendExtensions.dispatch(message)
-            case .applicationQuitResponse(let response):
-                onApplicationQuitResponse?(response)
-            case .debugLog(let message):
-                PortLogger.debug(message)
             case .warningLog(let message):
                 PortLogger.warn(message)
-            case .errorLog(let message):
-                PortLogger.error(message)
             }
         }
     }
@@ -1697,4 +1628,14 @@ package final class CommandDispatcher {
         pasteboard.setString(text, forType: .string)
     }
 
+}
+
+private extension Array where Element == MingaCoreEffect {
+    /// The last window background among these effects.
+    var lastWindowBackground: UInt32? {
+        for effect in reversed() {
+            if case .windowBackground(let rgb) = effect { return rgb }
+        }
+        return nil
+    }
 }

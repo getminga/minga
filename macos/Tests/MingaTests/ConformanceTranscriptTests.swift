@@ -79,8 +79,10 @@ struct ConformanceTranscriptTests {
                 injectedColOffset.removeValue(forKey: window)
             }
         }
+        // Every frame settles through the shared Rust core, the production commit authority.
+        var harness = CoreFrameHarness()
         var dispatcher = Self.makeDispatcher(
-            gui: gui, focusPolicy: focusPolicy, applicationEffectSink: applicationEffectSink)
+            harness: harness, gui: gui, focusPolicy: focusPolicy, applicationEffectSink: applicationEffectSink)
         dispatcher.onTransactionResult = { result in
             transactionResult = result
             outboundActions.append(result.outboundAction)
@@ -99,8 +101,9 @@ struct ConformanceTranscriptTests {
                     focusPolicy = entry.category == "focus"
                         ? EditorFocusPolicy(editorView: NSView(), focusOwnerState: gui.focusOwnerState)
                         : nil
+                    harness = CoreFrameHarness()
                     dispatcher = Self.makeDispatcher(
-                        gui: gui, focusPolicy: focusPolicy, applicationEffectSink: applicationEffectSink)
+                        harness: harness, gui: gui, focusPolicy: focusPolicy, applicationEffectSink: applicationEffectSink)
                     injectedRowOffset.removeAll()
                     injectedColOffset.removeAll()
                     pendingWheel = nil
@@ -117,10 +120,14 @@ struct ConformanceTranscriptTests {
                 transactionResult = nil
                 let actionsBefore = outboundActions.count
                 let payload = try Self.payload(step, index: i, name: entry.name)
-                let decoded = try decodeFrame(from: payload)
+                let packet = harness.recorded(payload)
+                guard case .frame(let decoded) = packet.decoded else {
+                    throw ConformanceError.badPayload("\(entry.name) step \(i): Swift could not decode the frame")
+                }
                 if let wheel = pendingWheel {
-                    // Dispatch the staged body, deliver the wheel against committed
-                    // rows, then dispatch the commit through the same production entry.
+                    // Stage the body, deliver the wheel against committed rows, then
+                    // commit, all within the one packet the core settles.
+                    dispatcher.frameAuthority.receive(packet.deliveries)
                     let staged = DecodedFrame(commands: Array(decoded.commands.dropLast()),
                                               metrics: decoded.metrics)
                     let commit = DecodedFrame(commands: Array(decoded.commands.suffix(1)),
@@ -130,15 +137,16 @@ struct ConformanceTranscriptTests {
                         gui: gui, window: wheel.window, current: injectedRowOffset[wheel.window] ?? 0,
                         delta: wheel.delta)
                     dispatcher.dispatch(commit)
+                    dispatcher.finishPacket()
                     pendingWheel = nil
                 } else {
-                    dispatcher.dispatch(decoded)
+                    dispatcher.dispatch(packet)
                 }
                 for encoded in step["after_commands_base64"] as? [String] ?? [] {
                     guard let bytes = Data(base64Encoded: encoded) else {
                         throw ConformanceError.badPayload("\(entry.name) side channel")
                     }
-                    dispatcher.dispatch(try decodeFrame(from: bytes))
+                    dispatcher.dispatch(harness.recorded(bytes))
                 }
                 guard let expect = step["expect"] as? [String: Any] else {
                     Issue.record("\(entry.name) step \(i): missing framed expectations")
@@ -235,12 +243,10 @@ struct ConformanceTranscriptTests {
                 }
                 let commands = try Self.decodeCommands(step, index: i, name: entry.name)
                 transactionResult = nil
-                for command in commands {
-                    if focus != nil {
-                        dispatcher.dispatch(command)
-                    } else {
-                        dispatcher.applyForTesting(command)
-                    }
+                if focus != nil {
+                    dispatcher.dispatch(harness.recorded(try Self.payload(step, index: i, name: entry.name)))
+                } else {
+                    for command in commands { dispatcher.applyForTesting(command) }
                 }
                 if focus != nil {
                     switch transactionResult {
@@ -260,7 +266,7 @@ struct ConformanceTranscriptTests {
 
             case "production_fixture":
                 try Self.assertProductionFixture(
-                    step, index: i, name: entry.name, dispatcher: dispatcher, gui: gui
+                    step, index: i, name: entry.name, harness: harness, dispatcher: dispatcher, gui: gui
                 )
 
             case "inject_offset":
@@ -423,13 +429,13 @@ struct ConformanceTranscriptTests {
 
     @MainActor
     private static func makeDispatcher(
-        gui: GUIState, focusPolicy: EditorFocusPolicy?,
+        harness: CoreFrameHarness, gui: GUIState, focusPolicy: EditorFocusPolicy?,
         applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink
     ) -> CommandDispatcher {
-        CommandDispatcher(cols: 80, rows: 24, guiState: gui, applicationEffectSink: { effect in
+        harness.makeDispatcher(guiState: gui) { effect in
             if case .focusOwnerChanged(let owner) = effect { focusPolicy?.focusOwnerDidChange(owner) }
             applicationEffectSink(effect)
-        })
+        }
     }
 
     @MainActor
@@ -723,7 +729,7 @@ struct ConformanceTranscriptTests {
     @MainActor
     static func assertProductionFixture(
         _ step: [String: Any], index: Int, name: String,
-        dispatcher: CommandDispatcher, gui: GUIState
+        harness: CoreFrameHarness, dispatcher: CommandDispatcher, gui: GUIState
     ) throws {
         guard let fixture = step["fixture"] as? [String: Any],
               let operations = step["operations"] as? [[String: Any]] else {
@@ -792,10 +798,12 @@ struct ConformanceTranscriptTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             paneGeometry: paneGeometry
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: generation))
-        dispatcher.dispatch(.guiTheme(slots: theme))
-        dispatcher.dispatch(.guiWindowContent(data: epochContent))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: generation),
+            .guiTheme(slots: theme),
+            .guiWindowContent(data: epochContent),
+            .commitFrame(frameSeq: 1, seq: 0),
+        ], to: dispatcher)
         let keyframePublication = dispatcher.publicationCount
 
         let ordinaryDelta = GUIWindowRowsDelta(
@@ -807,9 +815,11 @@ struct ConformanceTranscriptTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: nil, cursorline: nil
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: generation))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: ordinaryDelta))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: generation),
+            .guiWindowRowsDelta(data: ordinaryDelta),
+            .commitFrame(frameSeq: 2, seq: 0),
+        ], to: dispatcher)
 
         let structuralDelta = GUIWindowRowsDelta(
             windowId: 1, contentEpoch: epoch, cursorVisible: true,
@@ -820,9 +830,11 @@ struct ConformanceTranscriptTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: nil, cursorline: nil
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: generation))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: structuralDelta))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: generation),
+            .guiWindowRowsDelta(data: structuralDelta),
+            .commitFrame(frameSeq: 3, seq: 0),
+        ], to: dispatcher)
 
         let retainedIndex = editIndex + 1
         let retainedDelta = GUIWindowRowsDelta(
@@ -835,9 +847,11 @@ struct ConformanceTranscriptTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: nil, cursorline: nil
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: generation))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: retainedDelta))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: generation),
+            .guiWindowRowsDelta(data: retainedDelta),
+            .commitFrame(frameSeq: 4, seq: 0),
+        ], to: dispatcher)
         #expect(gui.windowContents[1]?.rowStore.count == rowCount + 1)
         let committedPublication = dispatcher.publicationCount
         #expect(committedPublication == keyframePublication + 3)
@@ -849,31 +863,37 @@ struct ConformanceTranscriptTests {
             selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
             lineAnnotations: [], paneGeometry: nil, cursorline: nil
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: generation))
-        dispatcher.dispatch(.guiWindowRowsDelta(data: missing))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 5, baseFrameSeq: 4, generation: generation),
+            .guiWindowRowsDelta(data: missing),
+            .commitFrame(frameSeq: 5, seq: 0),
+        ], to: dispatcher)
         let referenceMissStatus = results.last.map(Self.productionStatus) ?? .unknown
 
         let staleOverlay = GUIWindowOverlayDelta(
             windowId: 1, contentEpoch: staleEpoch, cursorVisible: true,
             cursorRow: 0, cursorCol: 0, cursorShape: .block, cursorline: nil
         )
-        dispatcher.dispatch(.beginFrame(frameSeq: 6, baseFrameSeq: 4, generation: generation))
-        dispatcher.dispatch(.guiWindowOverlayDelta(data: staleOverlay))
-        dispatcher.dispatch(.commitFrame(frameSeq: 6, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 6, baseFrameSeq: 4, generation: generation),
+            .guiWindowOverlayDelta(data: staleOverlay),
+            .commitFrame(frameSeq: 6, seq: 0),
+        ], to: dispatcher)
         let staleEpochStatus: ProductionCorpusStatus =
             dispatcher.publicationCount == committedPublication ? .staleDiscarded : .accepted
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 7, baseFrameSeq: 4, generation: staleGeneration))
-        dispatcher.dispatch(.guiWindowContent(data: try GUIWindowContent(
-            windowId: 1, fullRefresh: true, contentEpoch: epoch,
-            cursorRow: 0, cursorCol: 0, cursorShape: .block,
-            rows: [GUIVisualRow(kind: .normal, rowId: 999, bufLine: 0,
-                                contentHash: 999, text: "must-not-publish", spans: [])],
-            selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
-            paneGeometry: paneGeometry
-        )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 7, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 7, baseFrameSeq: 4, generation: staleGeneration),
+            .guiWindowContent(data: try GUIWindowContent(
+                windowId: 1, fullRefresh: true, contentEpoch: epoch,
+                cursorRow: 0, cursorCol: 0, cursorShape: .block,
+                rows: [GUIVisualRow(kind: .normal, rowId: 999, bufLine: 0,
+                                    contentHash: 999, text: "must-not-publish", spans: [])],
+                selection: nil, searchMatches: [], diagnosticUnderlines: [], documentHighlights: [],
+                paneGeometry: paneGeometry
+            )),
+            .commitFrame(frameSeq: 7, seq: 0),
+        ], to: dispatcher)
         let staleGenerationStatus: ProductionCorpusStatus =
             dispatcher.publicationCount == committedPublication
                 && dispatcher.lastCommittedGeneration == generation ? .staleDiscarded : .accepted
@@ -888,10 +908,12 @@ struct ConformanceTranscriptTests {
         #expect(delta.fullResets == expectedCount("reset_full_recovery", "full_resets", operations))
         #expect(store.count == rowCount)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: generation))
-        dispatcher.dispatch(.guiTheme(slots: theme))
-        dispatcher.dispatch(.guiWindowContent(data: epochContent))
-        dispatcher.dispatch(.commitFrame(frameSeq: 8, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: generation),
+            .guiTheme(slots: theme),
+            .guiWindowContent(data: epochContent),
+            .commitFrame(frameSeq: 8, seq: 0),
+        ], to: dispatcher)
         #expect(gui.windowContents[1]?.rowStore.count == rowCount)
     }
 
@@ -914,10 +936,12 @@ struct ConformanceTranscriptTests {
         )
     }
 
+    /// The fixture's hand-built content reaches only Swift, so a reference miss is Swift's verdict alone, which the core answers as a retryable rejection rather than a targeted miss; both ask the BEAM to recover.
     private static func productionStatus(_ result: FrameTransactionResult) -> ProductionCorpusStatus {
         switch result {
         case .applied: .accepted
         case .windowRefMiss: .recoveryRequired
+        case .rejected(_, _, _, _, GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue): .recoveryRequired
         case .rejected: .staleDiscarded
         }
     }

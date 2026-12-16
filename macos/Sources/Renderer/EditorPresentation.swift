@@ -612,6 +612,16 @@ package struct CommittedEditorSnapshot {
         self.metadata = metadata
     }
 
+    /// This snapshot with the window background the core committed alongside it.
+    func withDefaultBackground(_ rgb: UInt32) -> CommittedEditorSnapshot {
+        var state = frameState
+        state.defaultBg = rgb
+        return CommittedEditorSnapshot(
+            generation: generation, frameSeq: frameSeq, frameState: state, themeColors: themeColors,
+            surfaces: surfaces, activeWindowId: activeWindowId, metadata: metadata
+        )
+    }
+
     /// Active gutter column count. Derived from the active window's committed
     /// gutter, matching the value AC6 removed from mutable `FrameState`.
     package var gutterCol: UInt16 { metadata.gutterCol }
