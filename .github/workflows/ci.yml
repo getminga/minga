@@ -108,12 +108,34 @@ jobs:
           import os
           import subprocess
           import sys
+          import tomllib
 
           sys.path.insert(0, os.path.join(os.getcwd(), "scripts"))
           import aeneas_results
 
           # fnmatch's "*" also matches "/", so "dir/**" covers every file below dir.
           ALWAYS = [".github/workflows/ci.yml", ".github/workflows/elixir-suite.yml", ".tool-versions", ".xcodegen-version", "mix.exs", "mix.lock"]
+
+          # Every input of the macOS core static library that the app links: the minga-macos-core crate, each crate it links through path dependencies, on any target (read from the manifests, so a new dependency is covered without editing this list), and the workspace files every crate builds with.
+          def macos_core_inputs():
+              crates, pending = set(), ["rust/minga-macos-core"]
+              while pending:
+                  crate = os.path.normpath(pending.pop())
+                  if crate in crates:
+                      continue
+                  crates.add(crate)
+                  with open(os.path.join(crate, "Cargo.toml"), "rb") as handle:
+                      manifest = tomllib.load(handle)
+                  # Dev-dependencies are left out: tests build them, the linked library does not.
+                  sections = [manifest] + list(manifest.get("target", {}).values())
+                  for section in sections:
+                      for table in ("dependencies", "build-dependencies"):
+                          for dependency in section.get(table, {}).values():
+                              if isinstance(dependency, dict) and "path" in dependency:
+                                  pending.append(os.path.join(crate, dependency["path"]))
+              return ["rust/Cargo.toml", "rust/Cargo.lock", "rust/rust-toolchain.toml", "rust/.cargo/**"] + sorted(f"{crate}/**" for crate in crates)
+
+          MACOS_CORE = macos_core_inputs()
 
           GTK = ALWAYS + [
               ".github/docker/gtk4-ci/**", "bin/**", "Makefile",
@@ -138,9 +160,7 @@ jobs:
               ".github/actions/setup-macos-beam/**",
               ".github/actions/swift-correctness/**",
               ".github/actions/swift-integration/**",
-              "rust/Cargo.toml",
-              "rust/Cargo.lock",
-              "rust/rust-toolchain.toml",
+              *MACOS_CORE,
               "rust/minga-helpers/**",
               "lib/minga/lsp/**",
               "test/scripts/lsp_process_cleanup_test.py",
@@ -258,6 +278,7 @@ jobs:
               "rust/minga-wire/**",
               "rust/minga-model/**",
               "rust/minga-frontend-core/**",
+              "rust/minga-macos-core/**",
               "rust/minga-gtk/**",
               "macos/Resources/bin/minga*",
               "test/scripts/release_erts_producer_test.py",
@@ -340,12 +361,13 @@ jobs:
               "test/fixtures/protocol_golden/**", "test/conformance/corpus/**",
           ]
 
-          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, and native Elixir/macOS helpers come from rust/minga-helpers.
+          # A pull request is Rust-only when every changed path is on this list, and then only the Rust, spec and TLA+ jobs run. Any other path, this workflow included, runs everything. The exceptions are Rust paths another job reads: elixir-conformance checks generated Rust against `mix codegen`, the Elixir suite checks the theme role fixture against the themes, native Elixir/macOS helpers come from rust/minga-helpers, and the macOS app links the core static library, so every MACOS_CORE input runs the macOS checks, which need elixir-conformance.
           RUST_ONLY = ["rust/**"]
           RUST_ONLY_EXCEPT = [
               "rust/*/src/generated/**",
               "rust/*/fixtures/**",
               "rust/minga-helpers/**",
+              *MACOS_CORE,
               "rust/minga-parser/**",
               "rust/minga-parser-core/**",
               "rust/minga-treesitter-sys/**",
@@ -503,6 +525,9 @@ jobs:
 
       - name: Check the drive server's checkout resolution
         run: python3 -m unittest discover -s test/scripts -p minga_drive_test.py
+
+      - name: Check changed-path classification
+        run: python3 -m unittest discover -s test/scripts -p ci_classify_test.py
 
       - name: Check native result classification and document types
         run: |

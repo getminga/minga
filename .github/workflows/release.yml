@@ -415,7 +415,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: &release-swiftpm-path source/macos/.build/app-assembly/SourcePackages
-          key: &release-swiftpm-key release-swiftpm-v1-${{ runner.arch }}-${{ hashFiles('source/macos/project.yml', 'source/macos/Packages/MingaProtocol/Package.swift', 'source/macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          key: &release-swiftpm-key release-swiftpm-v1-${{ runner.arch }}-${{ hashFiles('source/macos/project.yml', 'source/macos/Packages/MingaProtocol/Package.swift', 'source/macos/Packages/MingaRustCore/Package.swift', 'source/macos/Minga.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: release-swiftpm-v1-${{ runner.arch }}-
       - name: Configure Xcode compiler cache
         if: matrix.gui
@@ -425,6 +425,7 @@ jobs:
           mkdir -p "$root/swift-compiler-cas"
           cat > "$root/release-swift-cache.xcconfig" <<EOF
           MINGA_APP_PROTOCOL_PREGENERATED = 1
+          MINGA_RUST_CORE_PREBUILT = 1
           COMPILATION_CACHE_ENABLE_CACHING = YES
           COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS = YES
           COMPILATION_CACHE_CAS_PATH = $root/swift-compiler-cas
@@ -435,6 +436,9 @@ jobs:
       - name: Install pinned XcodeGen
         if: matrix.gui
         run: '"$GITHUB_WORKSPACE/trusted/scripts/install_xcodegen" "$CANDIDATE_ROOT/xcodegen" >> "$GITHUB_PATH"'
+      - name: Prebuild Rust macOS core static library
+        if: matrix.gui
+        run: (cd rust && cargo build --locked --release -p minga-macos-core)
       - name: Assemble authoritative plain-release app product
         if: matrix.gui
         env:

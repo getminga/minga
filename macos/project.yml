@@ -22,6 +22,8 @@ packages:
     from: "0.10.5"
   MingaProtocol:
     path: Packages/MingaProtocol
+  MingaRustCore:
+    path: Packages/MingaRustCore
 
 aggregateTargets:
   MingaProtocolCodegen:
@@ -59,6 +61,30 @@ aggregateTargets:
           - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolConsumers.generated.swift
           - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolCommandSize.generated.swift
           - $(SRCROOT)/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolSemanticDecode.generated.swift
+  MingaRustCoreBuild:
+    platform: macOS
+    buildScripts:
+      - name: Build Rust macOS core static library
+        script: |
+          cd "${SRCROOT}/.."
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/opt/homebrew/bin:$PATH"
+          if [ "${MINGA_RUST_CORE_PREBUILT:-0}" = "1" ]; then
+            if [ -s "rust/target/release/libminga_macos_core.a" ] || [ -s "rust/target/debug/libminga_macos_core.a" ]; then
+              exit 0
+            fi
+            echo "error: missing prebuilt Rust core static library (rust/target/release/libminga_macos_core.a or rust/target/debug/libminga_macos_core.a)"
+            exit 1
+          fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            if [ -s "rust/target/release/libminga_macos_core.a" ] || [ -s "rust/target/debug/libminga_macos_core.a" ]; then
+              echo "warning: cargo not found; reusing existing libminga_macos_core.a"
+              exit 0
+            fi
+            echo "error: cargo is required to build libminga_macos_core.a. Install Rust, then run: (cd rust && cargo build --locked --release -p minga-macos-core)"
+            exit 1
+          fi
+          (cd rust && cargo build --locked --release -p minga-macos-core)
+        basedOnDependencyAnalysis: false
 
 targets:
 
@@ -183,7 +209,9 @@ targets:
         OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:
       - target: MingaProtocolCodegen
+      - target: MingaRustCoreBuild
       - package: MingaProtocol
+      - package: MingaRustCore
       - target: MingaUI
 
   MingaIPC:

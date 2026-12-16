@@ -1,0 +1,109 @@
+"""Runs the CI workflow's "Classify changed paths" step against handwritten pull requests.
+
+Each test commits a change on top of this checkout's HEAD, builds the two-parent merge commit a pull request run checks out, and runs the step's script there, so the decisions come from the real workflow and the real crate manifests.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+WORKFLOW = os.path.join(ROOT, ".github", "workflows", "ci.yml")
+GIT_ENV = {
+    "GIT_AUTHOR_NAME": "CI classify test",
+    "GIT_AUTHOR_EMAIL": "ci-classify@example.invalid",
+    "GIT_COMMITTER_NAME": "CI classify test",
+    "GIT_COMMITTER_EMAIL": "ci-classify@example.invalid",
+}
+
+
+def classify_script():
+    with open(WORKFLOW) as handle:
+        lines = handle.read().splitlines()
+    start = lines.index("      - name: Classify changed paths")
+    opening = next(index for index in range(start, len(lines)) if lines[index].strip() == "python3 - <<'PY'")
+    closing = next(index for index in range(opening + 1, len(lines)) if lines[index].strip() == "PY")
+    return textwrap.dedent("\n".join(lines[opening + 1 : closing])) + "\n"
+
+
+class ClassifyChangedPathsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.script = classify_script()
+        cls.scratch = tempfile.TemporaryDirectory()
+        cls.worktree = os.path.join(cls.scratch.name, "checkout")
+        cls.git_root("worktree", "add", "--quiet", "--detach", cls.worktree, "HEAD")
+        cls.base = cls.git(cls.worktree, "rev-parse", "HEAD")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.git_root("worktree", "remove", "--force", cls.worktree)
+        cls.scratch.cleanup()
+
+    @staticmethod
+    def git(cwd, *args):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, env={**os.environ, **GIT_ENV}
+        ).stdout.strip()
+
+    @classmethod
+    def git_root(cls, *args):
+        return cls.git(ROOT, *args)
+
+    def setUp(self):
+        self.git(self.worktree, "checkout", "--quiet", "--detach", self.base)
+
+    def classify(self, *paths):
+        for path in paths:
+            with open(os.path.join(self.worktree, path), "a") as handle:
+                handle.write("\n// ci classify test\n" if path.endswith(".rs") else "\n# ci classify test\n")
+        self.git(self.worktree, "add", "--", *paths)
+        self.git(self.worktree, "commit", "--quiet", "--no-verify", "--no-gpg-sign", "-m", "pull request change")
+        head = self.git(self.worktree, "rev-parse", "HEAD")
+        tree = self.git(self.worktree, "rev-parse", "HEAD^{tree}")
+        merge = self.git(self.worktree, "commit-tree", tree, "-p", self.base, "-p", head, "-m", "merge")
+        self.git(self.worktree, "checkout", "--quiet", "--detach", merge)
+
+        output = os.path.join(self.scratch.name, "github_output")
+        open(output, "w").close()
+        subprocess.run(
+            [sys.executable, "-"],
+            input=self.script,
+            cwd=self.worktree,
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "EVENT_NAME": "pull_request", "GITHUB_OUTPUT": output},
+        )
+        with open(output) as handle:
+            return dict(line.split("=", 1) for line in handle.read().splitlines() if "=" in line)
+
+    def assert_runs_macos_checks(self, decisions):
+        self.assertEqual(decisions["rust_only"], "false")
+        self.assertEqual(decisions["swift"], "true")
+
+    def test_a_change_to_a_crate_the_macos_core_links_directly_runs_the_macos_checks(self):
+        self.assert_runs_macos_checks(self.classify("rust/minga-wire/src/lib.rs"))
+
+    def test_a_change_to_another_linked_crate_runs_the_macos_checks(self):
+        self.assert_runs_macos_checks(self.classify("rust/minga-frontend-core/Cargo.toml"))
+
+    def test_a_workspace_lock_change_runs_the_macos_checks(self):
+        self.assert_runs_macos_checks(self.classify("rust/Cargo.lock"))
+
+    def assert_stays_rust_only(self, decisions):
+        self.assertEqual(decisions["rust_only"], "true")
+        self.assertEqual(decisions["swift"], "false")
+
+    def test_a_crate_the_macos_core_does_not_link_stays_rust_only(self):
+        self.assert_stays_rust_only(self.classify("rust/minga-mcp/Cargo.toml"))
+
+    def test_a_crate_the_linked_crates_use_only_in_their_tests_stays_rust_only(self):
+        self.assert_stays_rust_only(self.classify("rust/reference/Cargo.toml"))
+
+
+if __name__ == "__main__":
+    unittest.main()
