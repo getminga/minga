@@ -1714,7 +1714,7 @@ defmodule Minga.Buffer do
   @spec changes_since(t(), ChangeLog.sequence()) :: ChangeLog.sequence_changes()
   defdelegate changes_since(server, sequence), to: BufferProcess
 
-  @doc "Returns sequence-qualified bounded changes (`{delta, old_last, new_last}`) without advancing a cursor."
+  @doc "Returns sequence-qualified changes with line bounds and edit sources without advancing a cursor."
   @spec bounded_changes_since(t(), ChangeLog.sequence()) ::
           ChangeLog.sequence_bounded_changes()
   defdelegate bounded_changes_since(server, sequence), to: BufferProcess

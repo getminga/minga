@@ -283,7 +283,7 @@ defmodule MingaEditor.State.Windows do
       for {id, %Window{content: {:buffer, ^buffer}} = window} <- windows,
           reduce: {windows, false} do
         {map, moved?} ->
-          mode = if(id == active and event.source == :user, do: :reveal, else: :move)
+          mode = Window.fold_edit_mode(id == active, event.source)
           bounds = {event.old_last_text_line, event.new_last_text_line}
 
           already_seen? =

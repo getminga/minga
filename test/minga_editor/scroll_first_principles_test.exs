@@ -344,7 +344,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
         line_count: 2,
         change_sequence: 12,
         changes: {:ok, [del_b, add_c]},
-        scroll_bounds: [{1, 0}, {0, 1}],
+        bounded_deltas: [{del_b, 1, 0, :user}, {add_c, 0, 1, :user}],
         snapshot: nil,
         review_lease: nil,
         review_damage: :reset_required,
@@ -382,6 +382,7 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
         line_count: 30,
         change_sequence: 11,
         changes: {:ok, [delta]},
+        bounded_deltas: [{delta, nil, nil, :user}],
         snapshot: nil,
         review_lease: nil,
         review_damage: :reset_required,
@@ -626,6 +627,68 @@ defmodule MingaEditor.ScrollFirstPrinciplesTest do
       assert after_ev2.map[win2_id].viewport.top == 32
       assert after_ev2.map[win2_id].cursor == {37, 0}
     end
+  end
+
+  test "renderer catch-up grows the LSP-edited fold and reveals the user-edited fold" do
+    {state, buffer} = build_state(lines_doc(80), width: 40, height: 24)
+    windows = state.workspace.windows
+    id = windows.active
+
+    window =
+      windows
+      |> Windows.active_struct()
+      |> Window.sync_anchor_sequence(0)
+      |> Window.fold_all([FoldRange.new!(10, 19), FoldRange.new!(30, 39)])
+
+    # The cursor has moved since scrolling away, so this frame reanchors and may be rebased on receipt.
+    window = %{
+      window
+      | viewport: Viewport.put_top(window.viewport, 30),
+        scroll_detach_cursor: {0, 1}
+    }
+
+    windows = Windows.replace_window(windows, id, window)
+    state = %{state | workspace: SessionState.set_windows(state.workspace, windows)}
+
+    :ok =
+      Minga.Events.subscribe(:buffer_changed, registry: state.extension_surfaces.events_registry)
+
+    :ok = BufferProcess.apply_edit(buffer, 15, 0, 15, 0, "external\n", {:lsp, :test})
+    :ok = BufferProcess.apply_edit(buffer, 36, 0, 36, 0, "typed\n", :user)
+    :ok = BufferProcess.move_to(buffer, {0, 0})
+
+    {state, revision} = EditorState.submit_render_intent(state)
+    intent = MingaEditor.RenderPipeline.Intent.from_editor_state(state, revision)
+    {_renderer, input} = BufferChanges.prepare(RendererState.new([]), intent)
+    output = RenderPipeline.run(input)
+    receipt = RenderReceipt.from_output(output, 1, 0, revision)
+    expected = [FoldRange.new!(10, 20)]
+
+    assert output.windows.map[id].fold_map.folds == expected
+    assert receipt.window_observations[id].cursor_follow_reanchored?
+
+    # An edit the frame did not see still has to grow the fold when installing its receipt.
+    :ok = BufferProcess.apply_edit(buffer, 16, 0, 16, 0, "external again\n", {:lsp, :test})
+    :ok = BufferProcess.move_to(buffer, {0, 0})
+    revisions = RenderReceipt.read_buffer_revisions(receipt, %{id => window.anchor_sequence})
+    {state, :applied} = EditorState.integrate_renderer_receipt(state, receipt, revisions)
+    after_receipt = [FoldRange.new!(10, 21)]
+    assert state.workspace.windows.map[id].fold_map.folds == after_receipt
+
+    assert_receive {:minga_event, :buffer_changed,
+                    %BufferChangedEvent{buffer: ^buffer, source: {:lsp, :test}} = external}
+
+    assert_receive {:minga_event, :buffer_changed,
+                    %BufferChangedEvent{buffer: ^buffer, source: :user} = user}
+
+    assert_receive {:minga_event, :buffer_changed,
+                    %BufferChangedEvent{buffer: ^buffer, source: {:lsp, :test}} = later_external}
+
+    {windows, _moved?} = Windows.apply_buffer_change(state.workspace.windows, external)
+    {windows, _moved?} = Windows.apply_buffer_change(windows, user)
+    {windows, _moved?} = Windows.apply_buffer_change(windows, later_external)
+
+    assert windows.map[id].fold_map.folds == after_receipt
   end
 
   describe "5760-reattach-clobbers-wheel (NoBackstep & Observe rebase)" do

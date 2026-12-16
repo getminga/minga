@@ -106,26 +106,47 @@ defmodule MingaEditor.FoldedResidenceTest do
     assert screen_row(ctx, 0) =~ "on top"
   end
 
-  test "a change among the lines a fold hides keeps them hidden and changes nothing else on screen" do
-    ctx = start_folded()
-    buffer = editor_state(ctx).workspace.buffers.active
-    before = screen_rows(ctx)
+  for {ordering, label} <- [{:key_first, "before"}, {:notification_first, "after"}] do
+    test "an external insertion keeps a fold closed when movement runs #{label} the edit notification" do
+      ctx = start_folded()
+      await_input(ctx)
+      before = screen_text(ctx)
 
-    # Another writer adds a line inside the fold. The fold stays closed and now covers one more line.
-    lines = String.split(buffer_content(ctx), "\n")
-    changed = Enum.join(List.insert_at(lines, 20, "added inside"), "\n")
-    :ok = BufferProcess.replace_content(buffer, changed, :lsp)
-    send_keys_sync(ctx, "lh")
+      changed =
+        ctx
+        |> buffer_content()
+        |> String.split("\n")
+        |> List.insert_at(20, "added inside")
+        |> Enum.join("\n")
 
-    window = frontend_window(ctx)
-    assert length(window.rows) == @lines + 1
-    assert Enum.sum_by(window.rows, & &1.source_lines) == @lines + 1
+      # Queue both messages while the editor is paused, so the key always sees the new text.
+      timeout = Minga.Test.Call.timeout()
+      :ok = :sys.suspend(ctx.editor, timeout)
 
-    header = Enum.find_index(screen_rows(ctx), &(&1 =~ ~r/line 10  ⋯\s*$/))
-    assert header != nil
-    assert screen_row(ctx, header + 1) =~ "line 31"
-    refute Enum.any?(screen_rows(ctx), &(&1 =~ "added inside"))
-    assert Enum.take(screen_rows(ctx), header) == Enum.take(before, header)
+      try do
+        if unquote(ordering) == :key_first,
+          do: send(ctx.editor, {:minga_input, {:key_press, ?l, 0}})
+
+        :ok = BufferProcess.replace_content(ctx.buffer, changed, :lsp)
+        # The buffer handles its deferred broadcast before answering this call.
+        _ = BufferProcess.sync_revision(ctx.buffer)
+
+        if unquote(ordering) == :notification_first,
+          do: send(ctx.editor, {:minga_input, {:key_press, ?l, 0}})
+      after
+        :ok = :sys.resume(ctx.editor, timeout)
+      end
+
+      await_input(ctx)
+      # Read the live grid after the input barrier, not a frame captured during setup.
+      rows = HeadlessPort.get_screen_text(ctx.port)
+      header = Enum.find_index(rows, &(&1 =~ ~r/line 10  ⋯\s*$/))
+      assert is_integer(header), inspect(rows)
+      assert Enum.at(rows, header + 1) =~ ~r/line 31\s*$/
+      refute Enum.any?(rows, &(&1 =~ "added inside"))
+      assert Enum.take(rows, header) == Enum.take(before, header)
+      assert buffer_cursor(ctx) == {0, 1}
+    end
   end
 
   test "the caret sits in the right column on a line below the fold" do

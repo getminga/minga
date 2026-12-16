@@ -587,7 +587,6 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
        )
        when is_integer(seen) and is_integer(cur_seq) and cur_seq > seen do
     buffer = buffer_pid(window)
-    mode = if is_active, do: :reveal, else: :move
     history = Map.get(state.edit_histories, buffer)
 
     changes =
@@ -605,7 +604,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     Window.step_changes(
       window,
       changes,
-      mode,
+      is_active,
       cur_seq,
       RenderSnapshot.last_text_line(snapshot),
       not is_active

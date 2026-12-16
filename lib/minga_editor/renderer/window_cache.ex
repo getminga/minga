@@ -1112,17 +1112,21 @@ defmodule MingaEditor.Renderer.WindowCache do
     # `EditDelta.shift_line/2` and only clamp against `final_last` if provided at the end.
     unbounded? =
       Enum.any?(deltas, fn
-        {_delta, old_last, new_last} when is_integer(old_last) and is_integer(new_last) -> false
-        _ -> true
+        {_delta, old_last, new_last, _source}
+        when is_integer(old_last) and is_integer(new_last) ->
+          false
+
+        _ ->
+          true
       end)
 
     rebased =
       Enum.reduce(deltas, line, fn
-        {%EditDelta{} = delta, old_last, new_last}, acc
+        {%EditDelta{} = delta, old_last, new_last, _source}, acc
         when is_integer(old_last) and is_integer(new_last) ->
           EditDelta.shift_scroll_line(acc, delta, old_last, new_last)
 
-        {%EditDelta{} = delta, _old_last, _new_last}, acc ->
+        {%EditDelta{} = delta, _old_last, _new_last, _source}, acc ->
           EditDelta.shift_line(acc, delta)
 
         %EditDelta{} = delta, acc ->
