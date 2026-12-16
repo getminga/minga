@@ -187,10 +187,14 @@ defmodule Minga.Parser.InFlight do
   @spec watchdog(t()) :: {barrier_id(), reference()} | nil
   def watchdog(%__MODULE__{watchdog: watchdog}), do: watchdog
 
-  @doc "Returns whether a stall timeout for `barrier_id` belongs to the head unit."
-  @spec stalled?(t(), barrier_id()) :: boolean()
-  def stalled?(%__MODULE__{watchdog: {barrier_id, _ref}} = in_flight, barrier_id),
+  @doc """
+  Returns whether a stall timeout from timer `timer_ref` for `barrier_id` belongs to the head unit.
+
+  Barrier IDs start again at 1 in a restarted parser, and re-arming the timer for a reported unit keeps its barrier, so a timer that fired before it was cancelled can name the barrier of live work. Only the timer this record is watching counts.
+  """
+  @spec stalled?(t(), barrier_id(), reference()) :: boolean()
+  def stalled?(%__MODULE__{watchdog: {barrier_id, timer_ref}} = in_flight, barrier_id, timer_ref),
     do: match?({^barrier_id, _owner}, head(in_flight))
 
-  def stalled?(%__MODULE__{}, _barrier_id), do: false
+  def stalled?(%__MODULE__{}, _barrier_id, _timer_ref), do: false
 end

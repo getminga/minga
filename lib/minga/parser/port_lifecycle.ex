@@ -223,7 +223,8 @@ defmodule Minga.Parser.PortLifecycle do
     case {InFlight.watchdog(in_flight), InFlight.head(in_flight)} do
       {nil, {barrier_id, _owner}} ->
         timeout = InFlight.head_stall_ms(in_flight)
-        timer_ref = Process.send_after(self(), {:parser_stalled, barrier_id}, timeout)
+        # The timeout message carries its timer, so one from a cancelled timer is told apart from the live one.
+        timer_ref = :erlang.start_timer(timeout, self(), {:parser_stalled, barrier_id})
         InFlight.watch(in_flight, barrier_id, timer_ref)
 
       _watched_or_idle ->
