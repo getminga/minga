@@ -297,6 +297,7 @@ defmodule Minga.Protocol.Opcodes do
   @spec gui_which_key_panel() :: non_neg_integer()
   def gui_which_key_panel, do: 0xB8
 
+
   # GUI action sub-opcodes (Frontend to BEAM)
   @spec gui_action_toggle_panel() :: non_neg_integer()
   def gui_action_toggle_panel, do: 0x07
@@ -476,4 +477,5 @@ defmodule Minga.Protocol.Opcodes do
   def gui_action_agent_open_transcript_source, do: 0x81
   @spec gui_action_pane_row_fit() :: non_neg_integer()
   def gui_action_pane_row_fit, do: 0x86
+
 end
