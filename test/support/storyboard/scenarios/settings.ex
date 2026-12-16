@@ -12,6 +12,17 @@ defmodule Minga.Test.Storyboard.Scenarios.Settings do
   @spec entries() :: [Entry.t()]
   def entries do
     [
+      Entry.pending("settings.extensions", 5792, "the extensions list in config order"),
+      Entry.pending(
+        "settings.extensions.installing",
+        5792,
+        "the extensions list shows each install's live stage"
+      ),
+      Entry.pending(
+        "settings.extensions.install_output",
+        5792,
+        "Show output opens the installer's output for one extension"
+      ),
       Entry.built("settings.extensions.none",
         reach: "1 SPC h e l",
         recognize: &Model.empty_picker?(&1, ~r/extensions/i, ~r/^No extensions/),

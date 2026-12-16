@@ -38,6 +38,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Edit do
   @spec entries() :: [Entry.t()]
   def entries do
     [
+      Entry.pending(
+        "edit.modeline.extensions_installing",
+        5792,
+        "the modeline counts extensions installing in the background"
+      ),
       Entry.built("edit.plain",
         reach: "1",
         recognize: &plain?/1,

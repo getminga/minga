@@ -61,6 +61,8 @@ Keys are chords and mnemonics, not shortcuts. This is [principle 11](principles.
 | `SPC c j` | (retired; duplicate of document symbols) | shipped, retired (107) |
 | `SPC s q` | Quickfix group: open the list (`:copen`), with `:cdo` / `:cfdo` listed as hints in which-key | new |
 | `SPC h a` | Apropos (Doom): commands and options in one search | shipped; was a duplicate of `SPC h c` (86) |
+| `SPC h e r` | Retry the failed extension install on the newest error card; a click on a card's Retry retries that card's extension | new (#5792) |
+| `SPC h e o` | Show install output: the newest failed install's output, or the running install's when none failed | new (#5792) |
 | `SPC h m` | Inspect modeline: read complete facts and their keys, select with Tab and activate with Enter in the focused hover, even in Visual mode | shipped |
 | `SPC o s` | Find a registered sidebar; selecting the active one closes it | shipped |
 | `SPC o t` | Toggle the terminal drawer (Doom) | new |

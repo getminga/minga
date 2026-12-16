@@ -322,7 +322,7 @@ On macOS, every entry row is a single full-row soft pill button (`26 pt` tall, `
 
 The modeline height is a frame metric owned by the status bar. Primary text, the file name and needs-you, uses `emphasis` (13 pt) semibold. Every other word uses `body` (12 pt): the other items, the file's folder, the echo text and the More control; the mode pill uses `body` semibold. The bar is set apart from the editor by its surface fill, with no rule above it. The left cluster starts at the leading inset and the right cluster (MCP, filetype, position) is right-aligned at the trailing inset. Truncation follows [surfaces.md](surfaces.md#modeline) and never changes the gaps.
 
-Every item except the mode pill and the position has an icon before its words, so it can be told apart at a glance: a state's mark for needs-you and Minga, and otherwise the icon the BEAM names (a document for the file, a pencil for Minga's edit, a branch for git, a cross and a triangle for errors and warnings, a plug for MCP, code brackets for the filetype). Error and warning icons take their role colour; other icons are muted so the words lead. The words say what the item is, without shorthand:
+Every item except the mode pill and the position has an icon before its words, so it can be told apart at a glance: a state's mark for needs-you and Minga, and otherwise the icon the BEAM names (a document for the file, a pencil for Minga's edit, a branch for git, a cross and a triangle for errors and warnings, a plug for MCP, a puzzle piece for extensions installing, code brackets for the filetype). Error and warning icons take their role colour; other icons are muted so the words lead. The words say what the item is, without shorthand:
 
 | Item | Reads |
 |---|---|
@@ -330,6 +330,7 @@ Every item except the mode pill and the position has an icon before its words, s
 | Minga's edit | `Minga's edit 1 of 2` |
 | Git | the branch, `main`; the count of changed lines is in its tooltip |
 | Diagnostics | the error icon and count, then the warning icon and count |
+| Installing | `Installing 3 extensions` or `Installing 1 extension`, and `Installing 3` when the window narrows; absent while nothing installs |
 | MCP | `MCP on · 1 client`, `MCP on · 2 clients` or `MCP on · no clients`, and `MCP on` when the window narrows; absent while the server is off |
 | Position | `Ln 240, Col 31` |
 

@@ -12,6 +12,11 @@ defmodule Minga.Test.Storyboard.Scenarios.Errors do
   def entries do
     [
       Entry.pending(
+        "errors.extension_install_failed",
+        5792,
+        "a failed background install becomes an error card with Retry and Show output"
+      ),
+      Entry.pending(
         "errors.crash_reconnect",
         4027,
         "no surface ticket names the crash notice yet; the epic owns it"
