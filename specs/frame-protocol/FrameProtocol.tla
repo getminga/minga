@@ -120,8 +120,9 @@
 (***************************************************************************)
 \* macOS commit authority (#5802, Option A). This is what lets one ClientApply and one ClientAcknowledge step stand for the macOS code once the shared core decides commit.
 \* 1. The commit decision and the status come only from Model::handle_checked in the MingaCore session. Swift's verdict is an input to its check closure, so a frame commits only when Rust's validate, Chrome::stage and Swift's content check all accept it, and any disagreement rejects it.
-\* 2. Rust's committed model, Swift's frozen transaction and the effects of a committed frame publish in the same main-thread turn, and reader admission is released only after that turn. So no later frame can be read, let alone applied, against a half-published state, which is why ClientApply is one atomic step here. The status may be queued inside that turn because the next frame still waits for admission (AckAfterPublish).
-\* 3. One packet can carry several deliveries (a run of out-of-transaction commands, then a frame). The main thread handles them in wire order within one admission and queues their statuses in that order, which is the same as consecutive ClientApply steps with the reader held back.
+\* 2. Rust's committed model, Swift's frozen transaction and the effects of a committed frame publish in the same main-thread turn, and reader admission is released only after that turn, so no later frame can be read, let alone applied, against a half-published state. That is why ClientApply is one atomic step here.
+\*    Rust may build the status early, but it stays private to the session (cPendingAck) until Swift has published or rejected and the frame's effects have run. Only then is it handed to the writer queue (ClientAcknowledge appends to cOut), because the writer (ProtocolEncoder) drains on its own queue and the BEAM would otherwise advance its base on a frame Swift has not published (AckAfterPublish). Holding reader admission alone does not prevent that.
+\* 3. One packet can carry several deliveries (a run of out-of-transaction commands, then a frame). The main thread handles them in wire order within one admission and hands their statuses to the writer in that order, each after its own publication, which is the same as consecutive ClientApply steps with the reader held back.
 \* 4. Every frame of the current connection epoch is answered with exactly one status for its own identity, including a repeated terminal rejection: Model::publish and frame::status keep no record of earlier rejections, so nothing is suppressed. Swift's lastTerminalRejection goes away with #5802. The model needs no suppression: IdentityMovesForward and the FIFO pipe mean the frontend never decides the same identity twice in one epoch, and Progress and TerminalFailureStopsUnchangedRetry hold with one status per frame. StatusPerItem checks this rule.
 \* 5. Commands outside a transaction (Delivery::Commands, the "control" item here) apply their effects through effect_of and send no status. The core ignores a command it has no effect for; Swift may still act on its own decoded copy of such a command (a file dialog request, a presentation operation), but never by sending a status. This differs from Swift before #5802, which answered an unsanctioned out-of-transaction command (presentation_target or any other frame-only opcode) with frame_rejected out_of_transaction_command, a commit_frame with no open frame with frame_rejected commit_sequence_mismatch, and both with a local resync. The shared core's behaviour wins, so no status is sent for them. A decode failure outside a transaction is likewise unanswered, and a failed transaction produces no further rejections: Assembler::fail skips the rest of the packet that failed, and in later packets Assembler::discard drops commands until whichever comes first, the failed frame's own commit_frame (which it consumes) or the next begin_frame. Commands after that commit_frame come out as Delivery::Commands and apply their effects.
 \* 6. A length prefix over MAX_PACKET_BYTES (stream.rs StreamError::PacketTooLarge) ends the connection, as Swift's ProtocolReader and the GTK reader do today; it is a TransportReconnect here, never a status. The framer belongs to its connection, so a reconnect starts a new one (ConnectionOwned).
@@ -987,12 +988,21 @@ ResourceDisp(faultKind) ==
 EqualSeqAllowed(item) ==
     AllowEqualSeqRepublish /\ fHas /\ item.g = fGen /\ item.s = fSeq
 
+\* A frame from a generation older than the committed one is dropped with no status, as the shared core does (rust/minga-model/src/pure/admission.rs admit, Admission::Drop; frame.rs status returns None).
+\* The ordered BEAM producer never sends one inside an epoch (IdentityMovesForward), so the must-pass configs never reach this branch; it is modeled so the model's frontend matches the code on every path.
+OlderGeneration(item) ==
+    CheckMonotonicSeq /\ fHas /\ item.g < fGen
+
 SeqRejected(item) ==
     CheckMonotonicSeq /\ fHas /\ (item.g < fGen \/ item.s <= fSeq) /\ ~EqualSeqAllowed(item)
 
 ApplyFrameOutcome(item, faultKind) ==
     IF item.connEpoch # fConnEpoch
     THEN \* Frame from an expired connection epoch dropped before apply
+         /\ cPendingAck' = NoStatus
+         /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
+    ELSE IF OlderGeneration(item)
+    THEN \* Older generation dropped unanswered (Admission::Drop)
          /\ cPendingAck' = NoStatus
          /\ UNCHANGED <<frontendStateVars, fResync, fFailedGen>>
     ELSE IF SeqRejected(item)
@@ -1040,6 +1050,7 @@ ClientApply(faultKind) ==
        THEN faults' = faults
        ELSE /\ cSlot.kind = "frame"
             /\ cSlot.connEpoch = fConnEpoch
+            /\ ~OlderGeneration(cSlot)
             /\ ~SeqRejected(cSlot)
             /\ faults < MaxFaults
             /\ (faultKind = "kf_ref_miss" => cSlot.kf)
@@ -1756,11 +1767,11 @@ MonotonicCommitSeq ==
     ]_vars
 
 \* The status rule of the shared core (Model::handle_checked, frame::status), which decides every frame on both frontends once #5802 lands.
-\* A frame of the current epoch gets exactly one status, for its own identity, whatever earlier frames were answered: a repeated terminal rejection is sent again, never suppressed.
-\* A probe gets its Ready. Commands outside a transaction (a control item, Delivery::Commands) and a frame from an expired epoch get no status.
+\* A frame of the current epoch that is not from an older generation gets exactly one status, for its own identity, whatever earlier frames were answered: a repeated terminal rejection is sent again, never suppressed.
+\* A probe gets its Ready. Commands outside a transaction (a control item, Delivery::Commands), a frame from an expired epoch, and a frame from a generation older than the committed one (Admission::Drop) get no status.
 StatusPerItem ==
     [][ (slotOwner = "slot" /\ slotOwner' = "main")
-        => CASE cSlot.kind = "frame" /\ cSlot.connEpoch = fConnEpoch ->
+        => CASE cSlot.kind = "frame" /\ cSlot.connEpoch = fConnEpoch /\ ~OlderGeneration(cSlot) ->
                     /\ cPendingAck'.kind \in {"applied", "rejected", "ref_miss"}
                     /\ cPendingAck'.g = cSlot.g
                     /\ cPendingAck'.s = cSlot.s
