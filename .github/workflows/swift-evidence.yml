@@ -49,7 +49,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: rust/target/release/libminga_macos_core.a
-          key: swift-rust-macos-core-v1-${{ runner.arch }}-${{ hashFiles('rust/minga-wire/**', 'rust/minga-model/**', 'rust/minga-frontend-core/**', 'rust/minga-macos-core/**', 'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/**') }}
+          key: swift-rust-macos-core-v1-${{ runner.arch }}-${{ hashFiles('rust/**', '!rust/target/**') }}
 
       - name: Build the Rust macOS core static library
         if: steps.rust-macos-core.outputs.cache-hit != 'true'
