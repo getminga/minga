@@ -56,7 +56,7 @@ Each state is a token too: a word, a shape, a colour role, a TUI glyph and a Voi
 | needs_you | Needs you | halo dot | needs_you | `◉` |
 | waiting | Waiting | hollow dot | waiting | `○` |
 | stopped | Stopped | hollow dot | waiting | `○` |
-| failed | Failed | diamond | failure | `◆` |
+| failed | Failed | circled X | failure | `⊗` |
 | done | Done | solid dot | done | `●` |
 
 ### Conflicts fixed

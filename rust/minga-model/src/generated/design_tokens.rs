@@ -132,7 +132,7 @@ pub enum StateShape {
     Orbit,
     HaloDot,
     HollowDot,
-    Diamond,
+    CircledCross,
     SolidDot,
 }
 
@@ -170,7 +170,7 @@ impl SpineState {
             SpineState::NeedsYou => StateToken { id: "needs_you", word: "Needs you", shape: StateShape::HaloDot, role: ColorRole::NeedsYou, glyph: "◉", frames: &["◉"], accessibility_label: "Minga needs you" },
             SpineState::Waiting => StateToken { id: "waiting", word: "Waiting", shape: StateShape::HollowDot, role: ColorRole::Waiting, glyph: "○", frames: &["○"], accessibility_label: "Minga is waiting" },
             SpineState::Stopped => StateToken { id: "stopped", word: "Stopped", shape: StateShape::HollowDot, role: ColorRole::Waiting, glyph: "○", frames: &["○"], accessibility_label: "Minga stopped" },
-            SpineState::Failed => StateToken { id: "failed", word: "Failed", shape: StateShape::Diamond, role: ColorRole::Failure, glyph: "◆", frames: &["◆"], accessibility_label: "Minga failed" },
+            SpineState::Failed => StateToken { id: "failed", word: "Failed", shape: StateShape::CircledCross, role: ColorRole::Failure, glyph: "⊗", frames: &["⊗"], accessibility_label: "Minga failed" },
             SpineState::Done => StateToken { id: "done", word: "Done", shape: StateShape::SolidDot, role: ColorRole::Done, glyph: "●", frames: &["●"], accessibility_label: "Minga is done" },
         }
     }

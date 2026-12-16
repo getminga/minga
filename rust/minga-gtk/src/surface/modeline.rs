@@ -996,15 +996,9 @@ fn build_state_mark(state: SpineState) -> gtk::DrawingArea {
                 cr.arc(cx, cy, half - 0.75, 0.0, TAU);
                 let _ = cr.stroke();
             }
-            StateShape::Diamond => {
-                let side = STATE_MARK_SIZE - 2.0 * f64::from(spacing::PIXEL);
-                let _ = cr.save();
-                cr.translate(cx, cy);
-                cr.rotate(PI / 4.0);
-                cr.rectangle(-side / 2.0, -side / 2.0, side, side);
+            StateShape::CircledCross => {
                 cr.set_source_rgba(r, g, b, a);
-                let _ = cr.fill();
-                let _ = cr.restore();
+                style::stroke_failure_mark(cr, cx, cy, half);
             }
             StateShape::SolidDot => {
                 cr.set_source_rgba(r, g, b, a);

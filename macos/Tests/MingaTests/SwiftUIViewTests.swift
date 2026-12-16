@@ -991,7 +991,7 @@ struct StatusBarViewViewTests {
     @Test("An empty state's glyph is drawn in the role of the state whose shape it is")
     @MainActor func emptyStateGlyphRole() {
         #expect(EmptyListHeader.glyphState("●") == .done)
-        #expect(EmptyListHeader.glyphState("◆") == .failed)
+        #expect(EmptyListHeader.glyphState("⊗") == .failed)
         #expect(EmptyListHeader.glyphState("") == nil)
         #expect(EmptyListHeader.glyphState("★") == nil)
     }

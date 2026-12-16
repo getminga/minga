@@ -644,8 +644,6 @@ fn build_step_lead(
         .build();
     let mark: gtk::Widget = if inside_rail && state == SpineState::Done {
         build_rail_check_mark(true).upcast()
-    } else if inside_rail && state == SpineState::Failed {
-        build_rail_xmark().upcast()
     } else {
         build_state_mark(state, MARK_SIZE_PX).upcast()
     };
@@ -869,38 +867,6 @@ pub fn build_rail_check_mark(muted: bool) -> gtk::DrawingArea {
         cr.move_to(2.4, 6.2);
         cr.line_to(4.8, 8.6);
         cr.line_to(9.6, 3.6);
-        let _ = cr.stroke();
-        let _ = cr.restore();
-    });
-    area
-}
-
-/// Crisp vector xmark inside a 12x12 box for failed rail steps and rail headers.
-pub fn build_rail_xmark() -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder()
-        .content_width(MARK_SIZE_PX)
-        .content_height(MARK_SIZE_PX)
-        .valign(gtk::Align::Center)
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .css_classes(["minga-role-failure"])
-        .build();
-    area.set_draw_func(|widget, cr, width, height| {
-        let rgba = widget.color();
-        cr.set_source_rgba(
-            f64::from(rgba.red()),
-            f64::from(rgba.green()),
-            f64::from(rgba.blue()),
-            f64::from(rgba.alpha()),
-        );
-        let _ = cr.save();
-        cr.scale(f64::from(width) / 12.0, f64::from(height) / 12.0);
-        cr.set_line_width(1.5);
-        cr.set_line_cap(cairo::LineCap::Round);
-        cr.set_line_join(cairo::LineJoin::Round);
-        cr.move_to(3.0, 3.0);
-        cr.line_to(9.0, 9.0);
-        cr.move_to(9.0, 3.0);
-        cr.line_to(3.0, 9.0);
         let _ = cr.stroke();
         let _ = cr.restore();
     });

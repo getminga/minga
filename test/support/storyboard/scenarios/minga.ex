@@ -984,7 +984,7 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
               drawer = model.ui.tasks_drawer
               assert drawer.name == "*minga-output*"
               assert model.ui.status_bar.data.file.name == drawer.name
-              assert drawer.view_title =~ "◆ Failed"
+              assert drawer.view_title =~ "⊗ Failed"
               assert drawer.view_title =~ "test/ledger/search/project_search_test.exs:3"
 
               assert "$ shell: mix test test/ledger/search/project_search_test.exs" in drawer.view_lines
