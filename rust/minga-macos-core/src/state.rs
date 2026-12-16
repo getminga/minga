@@ -123,7 +123,7 @@ pub enum SettleStep {
 pub struct MingaCore {
     /// Frames the stream for the `feed_bytes` test seam only; the app frames on its reader thread.
     assembler: PacketAssembler,
-    pending: VecDeque<Delivery>,
+    pending: VecDeque<Pending>,
     model: Model,
     chrome: Chrome,
     quit: ApplicationQuit,
@@ -131,8 +131,14 @@ pub struct MingaCore {
     revision: u64,
     outbound: VecDeque<Vec<u8>>,
     effects: VecDeque<Effect>,
-    /// Transactions the framer abandoned for growing past the frame resource limits, by `(generation, frame_seq)`, until their failure is settled.
-    over_budget: Vec<(u32, u32)>,
+}
+
+/// A delivery waiting to be settled. The refusal reason the framer decided travels with the delivery it belongs to, so replacing the connection drops both together.
+#[derive(Debug)]
+struct Pending {
+    delivery: Delivery,
+    /// The framer abandoned this transaction for growing past the frame resource limits.
+    over_budget: bool,
 }
 
 /// Whether a rejection reason is about the frame's identity, which only the core decides, rather than its content.
@@ -241,13 +247,20 @@ impl MingaCore {
 
     /// Takes one packet's deliveries from the reader thread, to be settled in order by [`Self::settle_step`].
     pub fn receive(&mut self, deliveries: Vec<Delivery>) {
-        self.pending.extend(deliveries);
+        self.receive_packet(deliveries, Vec::new());
     }
 
     /// [`Self::receive`] for a packet that also abandoned transactions over the resource limits (`Packet::over_budget`).
     pub fn receive_packet(&mut self, deliveries: Vec<Delivery>, over_budget: Vec<(u32, u32)>) {
-        self.over_budget.extend(over_budget);
-        self.receive(deliveries);
+        // The framer reports a transaction over the limits in the packet whose bytes pushed it over, together with that transaction's failed delivery.
+        self.pending.extend(deliveries.into_iter().map(|delivery| {
+            let over_budget = matches!(&delivery, Delivery::Failed(failure)
+                if failure.begin.as_ref().is_some_and(|b| over_budget.contains(&(b.generation, b.frame_seq))));
+            Pending {
+                delivery,
+                over_budget,
+            }
+        }));
     }
 
     /// Whether deliveries are waiting to be settled.
@@ -266,7 +279,7 @@ impl MingaCore {
         } = swift
         {
             // A truncated transaction is always settled first: Swift drops its builder at the `begin_frame` that truncates it, so it can never be the frame Swift staged, whatever its identity.
-            let next = match self.pending.front() {
+            let next = match self.pending.front().map(|p| &p.delivery) {
                 Some(Delivery::Frame(frame)) => Some(&frame.begin),
                 Some(Delivery::Failed(failure)) if failure.cause != FailureCause::Truncated => {
                     failure.begin.as_ref()
@@ -280,7 +293,11 @@ impl MingaCore {
                 return SettleStep::Unmatched;
             }
         }
-        let Some(delivery) = self.pending.pop_front() else {
+        let Some(Pending {
+            delivery,
+            over_budget,
+        }) = self.pending.pop_front()
+        else {
             return SettleStep::Exhausted;
         };
         match &delivery {
@@ -299,14 +316,6 @@ impl MingaCore {
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let begin = failure.begin.as_ref();
                 let identity = begin.map(|b| (b.generation, b.frame_seq));
-                let over_budget =
-                    match identity.and_then(|id| self.over_budget.iter().position(|x| *x == id)) {
-                        Some(index) => {
-                            self.over_budget.swap_remove(index);
-                            true
-                        }
-                        None => false,
-                    };
                 let mut status = self.model.handle(&delivery);
                 // A transaction the framer abandoned for size is refused under the resource policy, terminally, as Swift's staging refused it before the core assembled frames.
                 if over_budget && let Some(Outbound::FrameRejected(rejected)) = &mut status {

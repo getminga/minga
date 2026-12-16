@@ -1385,6 +1385,47 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_resource_refusal_waiting_when_the_connection_is_replaced_does_not_reach_the_new_one() {
+        let limits = minga_model::FrameLimits {
+            commands: 2,
+            ..minga_model::FrameLimits::DEFAULT
+        };
+        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+        let mut core = MingaCore::new();
+        let mut a = begin_frame(1, 0, 1);
+        for _ in 0..3 {
+            a.extend(full_theme_cmd());
+        }
+        framer.push(&packet4(&a));
+        let packet = framer.next_packet().unwrap().unwrap();
+        assert_eq!(packet.over_budget, vec![(1, 1)]);
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        // Replaced before the over-limit frame settled.
+        core.replace_connection();
+
+        // The new connection reuses the identity, and its frame fails to decode.
+        let mut fresh = PacketAssembler::new(MAX_PACKET_BYTES);
+        let mut b = begin_frame(1, 0, 1);
+        b.push(0xFF);
+        fresh.push(&packet4(&b));
+        let packet = fresh.next_packet().unwrap().unwrap();
+        assert!(packet.over_budget.is_empty());
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        let refused = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert_eq!(
+            refused.status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::DecodeFailure.to_wire(),
+                disposition: 1,
+            }
+        );
+        assert!(!core.has_pending());
+    }
+
+    #[test]
     fn an_over_limit_frame_in_one_packet_pairs_with_swifts_resource_refusal() {
         let limits = minga_model::FrameLimits {
             commands: 2,
