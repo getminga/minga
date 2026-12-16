@@ -33,6 +33,7 @@ defmodule MingaEditor.CompletionAsyncTest do
   defp open_completion_modal(state, completion, gen) do
     owner = state.shell_runtime.state.tab_bar.active_id
     trigger = %CompletionTrigger{gen: gen, phase: {:pending, {0, 0}}}
+
     payload =
       CompletionPayload.new(owner,
         buffer: state.workspace.buffers.active,

@@ -285,12 +285,11 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     {state, retired_operations, leftover_workers} = EditorState.retire_buffer(state, buffer)
     cancel_retired_requests(retired_operations, leftover_workers)
 
-    state =
-      state
-      |> retire_modal_effects_for_buffer(buffer)
-      |> initialize_retargeted_panes(retargeted)
-      |> settle_retired_operations(retired_operations)
-      |> ModalWorkflow.dismiss_if_stale()
+    state
+    |> retire_modal_effects_for_buffer(buffer)
+    |> initialize_retargeted_panes(retargeted)
+    |> settle_retired_operations(retired_operations)
+    |> ModalWorkflow.dismiss_if_stale()
   end
 
   @spec retire_modal_effects_for_buffer(state(), pid()) :: state()

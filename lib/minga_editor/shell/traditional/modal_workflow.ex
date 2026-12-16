@@ -56,7 +56,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   @doc "Transitions to an exact modal value, preserving conflict stickiness and mode preconditions."
   @spec transition(EditorState.t(), ModalOverlay.active()) :: EditorState.t()
   def transition(
-        %EditorState{shell_runtime: %Runtime{state: %ShellState{modal: previous}}} = state,
+        %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
         modal
       ) do
     previous = state.shell_runtime.state.modal

@@ -528,12 +528,24 @@ defmodule MingaEditor.PickerUI do
           {:ok, state(), PromptPayload.t() | nil} | {:error, :modal_busy}
   defp admit_picker_open(state, context) do
     return_prompt = task_return_prompt(state, context)
-    state = if return_prompt, do: ModalWorkflow.close(state), else: state
+    state = release_modal_for_picker(state, return_prompt)
 
     with :ok <- ModalWorkflow.admit_open(state, :picker) do
       {:ok, state, return_prompt}
     end
   end
+
+  @spec release_modal_for_picker(state(), PromptPayload.t() | nil) :: state()
+  defp release_modal_for_picker(state, %PromptPayload{}), do: ModalWorkflow.close(state)
+
+  defp release_modal_for_picker(
+         %{session: %{pending_quit: nil}, shell_runtime: %{state: %{modal: {:completion, _}}}} =
+           state,
+         nil
+       ),
+       do: ModalWorkflow.dismiss(state)
+
+  defp release_modal_for_picker(state, nil), do: state
 
   @spec task_return_prompt(state(), map() | nil) :: PromptPayload.t() | nil
   defp task_return_prompt(

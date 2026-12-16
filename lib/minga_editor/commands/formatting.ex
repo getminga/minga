@@ -26,6 +26,7 @@ defmodule MingaEditor.Commands.Formatting do
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Session, as: SessionState
   alias Minga.Tool.Recipe.Registry, as: RecipeRegistry
+  alias Minga.LSP.Client
   alias Minga.LSP.Client.Metadata
   alias Minga.LSP.DocumentContext
   alias Minga.LSP.SyncServer
@@ -345,7 +346,11 @@ defmodule MingaEditor.Commands.Formatting do
 
   defp retire_quit_lsp_operation(operation, lsp) do
     {worker, lsp} = LSPState.take_async_worker(lsp, operation.ref)
-    if is_pid(worker), do: SyncServer.cancel_document_request(worker)
+
+    if is_pid(worker),
+      do: SyncServer.cancel_document_request(worker),
+      else: Client.cancel_request(operation.client, operation.ref)
+
     FormatLifecycle.cancel(operation)
     lsp
   end
@@ -393,7 +398,9 @@ defmodule MingaEditor.Commands.Formatting do
              track_quit_external_format(state, continuation, scheduler_request_id, operation_id)}
 
           {:error, reason} ->
-            state = finish_format_setup_failure(state, operation_id, "Format rejected: #{reason}")
+            state =
+              finish_format_setup_failure(state, operation_id, "Format not scheduled: #{reason}")
+
             {:failed, {:scheduling_rejected, reason}, state}
         end
 

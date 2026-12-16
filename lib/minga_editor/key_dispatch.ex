@@ -1017,7 +1017,7 @@ defmodule MingaEditor.KeyDispatch do
   defp fetch_visual_leader_trie(%{workspace: %{buffers: %{active: buffer}}} = state)
        when is_pid(buffer) do
     root = fetch_leader_trie(state)
-    version = Buffer.version(buffer)
+    revision = Buffer.sync_revision(buffer)
 
     Enum.reduce(root.children, Bindings.new(), fn {group_key, group}, acc ->
       Enum.reduce(group.children, acc, fn
@@ -1026,7 +1026,7 @@ defmodule MingaEditor.KeyDispatch do
           Bindings.bind(
             acc,
             [group_key, key],
-            {:review_visual, buffer, version, command},
+            {:review_visual, buffer, revision, command},
             description
           )
 

@@ -280,25 +280,30 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         if is_pid(worker), do: SyncServer.cancel_document_request(worker)
         state = %{state | lsp: LSPState.drop_format(lsp, ref)}
         FormatLifecycle.cancel(operation)
-
-        if BufferManagement.format_continuation_current?(state, operation.continuation) do
-          state =
-            if operation.admitted? do
-              state
-              |> NoticeWorkflow.publish("Format timed out [r to retry]")
-              |> continue_format_save(operation, {:failed, :timeout})
-            else
-              reject_format(state, operation, :timeout)
-            end
-
-          {state, [:render_now]}
-        else
-          {state, []}
-        end
+        timeout_current_format(state, operation)
     end
   end
 
   def handle(state, _msg), do: {state, []}
+
+  @spec timeout_current_format(EditorState.t(), MingaEditor.State.LSP.FormatOperation.t()) ::
+          {EditorState.t(), [lsp_effect()]}
+  defp timeout_current_format(state, operation) do
+    if BufferManagement.format_continuation_current?(state, operation.continuation) do
+      state =
+        if operation.admitted? do
+          state
+          |> NoticeWorkflow.publish("Format timed out [r to retry]")
+          |> continue_format_save(operation, {:failed, :timeout})
+        else
+          reject_format(state, operation, :timeout)
+        end
+
+      {state, [:render_now]}
+    else
+      {state, []}
+    end
+  end
 
   @spec completion_event_admitted?(EditorState.t()) :: boolean()
   defp completion_event_admitted?(

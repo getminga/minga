@@ -130,7 +130,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflowTest do
               :primary,
               self(),
               self(),
-              1,
+              {"/tmp/a.ex", 1, 0},
               1,
               {0, 0}
             )

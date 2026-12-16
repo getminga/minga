@@ -193,6 +193,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
       state
       |> then(&%{&1 | workspace: SessionState.transition_mode(&1.workspace, :insert)})
       |> ModalWorkflow.open({:completion, payload})
+
     original_text = Minga.Buffer.content(state.workspace.buffers.active)
 
     stale =
@@ -1354,6 +1355,7 @@ defmodule MingaEditor.Handlers.GuiActionHandlerTest do
     completions =
       %{state | workspace: SessionState.transition_mode(state.workspace, :insert)}
       |> ModalWorkflow.open({:completion, payload})
+
     commands = command_target_state(state)
     command_payload = ModalWorkflow.command_completion(commands)
 
