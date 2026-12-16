@@ -2144,11 +2144,12 @@ fn chrome_resource_budget_counts_agent_and_peek_transcripts() {
 
 #[test]
 fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
-    let review_node = |id: &[u8], body: &[u8]| TaskReviewNode {
+    // Each node sits on its own line, because the core refuses two review nodes on one line.
+    let review_node = |line: u32, id: &[u8], body: &[u8]| TaskReviewNode {
         id: id.to_vec(),
         parent_id: Vec::new(),
         kind: TaskReviewNodeKind::Change,
-        line: 1,
+        line,
         flags: 0,
         fields: vec![TaskReviewField {
             role: TaskReviewFieldRole::Current,
@@ -2167,8 +2168,8 @@ fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
         closed_groups: Vec::new(),
         replace_nodes: 1,
         nodes: vec![
-            review_node(b"n-1", &[b'R'; 60]),
-            review_node(b"n-2", &[b'S'; 60]),
+            review_node(1, b"n-1", &[b'R'; 60]),
+            review_node(2, b"n-2", &[b'S'; 60]),
         ],
     });
 
