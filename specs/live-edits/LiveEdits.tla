@@ -1126,6 +1126,7 @@ NeedCrashFlush(f) ==
 
 \* Orderly buffer termination (GenServer.stop or BEAM terminate/2): flushes uncommitted clean checkpoints or dirty/saved swap unless swap I/O fails.
 OrderlyTerminate(f) ==
+    /\ f \in AtomFiles
     /\ cnt.closes < MaxClose
     /\ buf[f].open /\ ~Busy(buf[f])
     /\ LET b == buf[f]
@@ -1195,7 +1196,7 @@ Restart ==
     /\ (cnt.crashes > 0 \/ cnt.closes > 0)
     /\ LET openAu == [f \in Files |-> OpenAuth(rec[f], disk[f])]
            target == [f \in Files |-> [committed |-> Cp(openAu[f]), pending |-> NoCp, dirty |-> NoCp]]
-           needTakeover == {f \in Files : CommitOnOpen /\ rec[f] # target[f]}
+           needTakeover == {f \in AtomFiles : CommitOnOpen /\ rec[f] # target[f]}
        IN \E failSet \in SUBSET needTakeover :
             /\ cnt.fails + Cardinality(failSet) <= MaxFail
             /\ cnt' = [cnt EXCEPT !.fails = @ + Cardinality(failSet)]
@@ -1208,6 +1209,7 @@ Restart ==
     /\ UNCHANGED <<cfg, disk, editor, task, req, typed, g>>
 
 Reopen(f) ==
+    /\ f \in AtomFiles
     /\ ~buf[f].open /\ (\E x \in Files : buf[x].open)
     /\ cnt.closes > 0
     /\ LET openAu == OpenAuth(rec[f], disk[f])
