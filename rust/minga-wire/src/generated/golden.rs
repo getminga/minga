@@ -1445,6 +1445,12 @@ pub fn golden_gui_file_tree_prefix(value: &GuiFileTreePrefix) -> GoldenValue {
     ])
 }
 
+pub fn golden_reset_probe(value: &ResetProbe) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Epoch", GoldenValue::Int(u64::from(value.epoch))),
+    ])
+}
+
 /// The golden value of a whole `gui_picker` command: its sections that were sent, keyed by section name.
 pub fn golden_gui_picker(value: &GuiPicker) -> GoldenValue {
     let mut fields = Vec::new();
@@ -1654,6 +1660,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiWindowViewportDeltaReviewFrame" => decode_gui_window_viewport_delta_review_frame(&mut cursor).map(|v| golden_gui_window_viewport_delta_review_frame(&v)),
         "GuiWindowViewportDeltaReviewSource" => decode_gui_window_viewport_delta_review_source(&mut cursor).map(|v| golden_gui_window_viewport_delta_review_source(&v)),
         "GuiWindowViewportDeltaRows" => decode_gui_window_viewport_delta_rows(&mut cursor).map(|v| GoldenValue::List(v.iter().map(golden_row).collect())),
+        "ResetProbeFields" => decode_reset_probe(&mut cursor).map(|v| golden_reset_probe(&v)),
         _ => return None,
     };
     Some(value.map(|v| (v, cursor.pos)))
@@ -3074,6 +3081,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_window_viewport_delta_rows(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "ResetProbeFields" => Some(match decode_reset_probe(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_reset_probe(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_reset_probe(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

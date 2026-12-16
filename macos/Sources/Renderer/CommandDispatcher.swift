@@ -592,7 +592,7 @@ package final class CommandDispatcher {
                 applyLocal(command)
             }
 
-        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction, .guiDropResult:
+        case .applicationQuitResponse, .agentDesktopNotification, .guiFileLocationAction, .guiDropResult, .resetProbe:
             applyLocal(command)
 
         case .guiRequest(let request):
@@ -1245,8 +1245,8 @@ package final class CommandDispatcher {
             // back into FrameState (#2999 AC6).
             break
 
-        case .presentationTarget, .presentationOperation:
-            // Correlation commands are consumed by staging or the readiness owner.
+        case .presentationTarget, .presentationOperation, .resetProbe:
+            // Correlation commands and inert pre-activation probes do not mutate state.
             break
 
         case .beginFrame, .commitFrame:

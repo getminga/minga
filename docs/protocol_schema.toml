@@ -516,6 +516,18 @@ direction = "beam_to_frontend"
 consumers = ["swift", "go", "rust"]
 framing = "len16"
 
+# reset_probe notifies a connected-mode frontend over surviving pipes that a new
+# BEAM Manager generation is starting at `epoch`.
+# fixed:5 = opcode(1) + epoch(u32).
+[[opcodes]]
+category = "render"
+name = "reset_probe"
+value = 0x63
+direction = "beam_to_frontend"
+consumers = ["swift", "rust"]
+skip = { go = "Terminal TUI always restarts via spawned port and never reuses pipes" }
+framing = "fixed:5"
+
 # Frontend configuration commands.
 [[opcodes]]
 category = "config"
@@ -4117,3 +4129,7 @@ fields = [
   { name = "flags", type = "u8" },
   { name = "status", type = "u8" },
 ]
+
+[[command_fields]]
+opcode = "reset_probe"
+fields = [{ name = "epoch", type = "u32" }]

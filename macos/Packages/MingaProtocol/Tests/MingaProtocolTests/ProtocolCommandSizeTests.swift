@@ -28,6 +28,8 @@ struct ProtocolCommandSizeTests {
         // begin_frame adds generation in protocol v11; commit_frame remains fixed:9.
         #expect(commandSize([OP_BEGIN_FRAME, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1]) == .sized(13))
         #expect(commandSize([OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 5]) == .sized(9))
+        #expect(commandSize([OP_RESET_PROBE, 0, 0, 0, 42]) == .sized(5))
+        #expect(commandSize([OP_RESET_PROBE, 0, 0]) == .incomplete)
         #expect(commandSize([OP_BEGIN_FRAME, 0, 0, 0]) == .incomplete)
     }
 

@@ -72,6 +72,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 | `0x1A` | application_quit_response | variable | Return the correlated BEAM quit-policy outcome |
 | `0x27` | measure_text | 7 + text_len | Request display width of text |
 | `0x61` | agent_desktop_notification | 18 | Alert that a task needs you, or withdraw that alert |
+| `0x63` | reset_probe | 5 | Probe a connected frontend over surviving pipes with a monotonic BEAM epoch |
 | `0xAE` | gui_agent_queue | variable | Commit the conversation's resident input queue; see [GUI protocol](GUI_PROTOCOL.md#0xae-gui_agent_queue) |
 | `0xAF` | gui_subagent_peek | variable | Commit the parent tool-step offers and optional child split; see [GUI protocol](GUI_PROTOCOL.md#0xaf-gui_subagent_peek) |
 | `0xB0` | gui_subagent_peek_transcript | variable | Commit the selected child's separate resident transcript; see [GUI protocol](GUI_PROTOCOL.md#0xb0-gui_subagent_peek_transcript) |
@@ -120,7 +121,7 @@ The cell-paradigm render opcodes (`draw_text`, `set_cursor`, `clear`, and the re
 |--------|------|------|-------------|
 | `0x01` | key_press | 10 or 18 | A key was pressed with an input correlation sequence and optional composer offer |
 | `0x02` | resize | 5 or 6 | Frontend content grid or text inset changed |
-| `0x03` | ready | 29 or 30 | Frontend is initialized and ready (capability format 2, exact protocol version, optional text inset) |
+| `0x03` | ready | 29, 30, 32, 33, 34, or 37 | Frontend is initialized and ready (capability format 2 or 3, exact protocol version, optional text inset, optional conn_epoch) |
 | `0x04` | mouse_event | 9 | Legacy non-text pointer events and wheel input |
 | `0x1E` | editor_text_event | 39 | Pointer target in an immutable displayed text row |
 | `0x1F` | text_presentation_state | 12 | Ordered active/discarded text presentation lifetime |
@@ -428,16 +429,17 @@ The frontend has initialized and is ready to receive render commands.
 
 The `width` and `height` fields use the same grid as `resize`. Before any chrome is committed, the Go client reports the terminal’s full width and height.
 
-**Current format (29 bytes, or 30 with `text_inset`):**
+**Current format (format 2: 29 bytes, 30 with `text_inset`, or 34 with `text_inset` + `conn_epoch`; format 3: 32 bytes, 33 with `text_inset`, or 37 with `text_inset` + `conn_epoch`):**
 ```
 opcode:           u8  = 0x03
 width:            u16           initial content columns available at current presentation metrics
 height:           u16           initial content rows available at current presentation metrics
-caps_version:     u8            capability format version (currently 2)
-caps_len:         u8            length of capability data (currently 20)
+caps_version:     u8            capability format version (2 or 3)
+caps_len:         u8            length of capability data (20 for format 2, 23 for format 3)
 caps_data:        [caps_len]u8  capability fields (see "Capability Negotiation" section)
 protocol_version: u16           exact wire-contract version the frontend was generated against
 text_inset:       u8            optional: the initial text inset, as in `resize`
+conn_epoch:       u32           optional: echoed BEAM `reset_probe` epoch for connected rehandshake
 ```
 
 **Behavior:** Sent exactly once, during startup, after the frontend has set up its rendering surface. The BEAM waits for this event before sending render commands and admits the frontend only when `protocol_version` exactly equals the generated `Minga.Protocol.Opcodes.protocol_version()` value. Short ready packets and extended ready packets without the version tail are decoded only as `protocol_version 0` so the BEAM can send `protocol_error`; they never mark the frontend ready.

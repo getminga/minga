@@ -53,6 +53,7 @@ defmodule MingaEditor.Frontend.Protocol do
   @op_paste_event Opcodes.paste_event()
   @op_gui_action Opcodes.gui_action()
   @op_protocol_error Opcodes.protocol_error()
+  @op_reset_probe Opcodes.reset_probe()
   @op_renderer_shutdown Opcodes.renderer_shutdown()
   @op_begin_frame Opcodes.begin_frame()
   @op_commit_frame Opcodes.commit_frame()
@@ -220,6 +221,8 @@ defmodule MingaEditor.Frontend.Protocol do
              protocol_version :: non_neg_integer()}
           | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
              protocol_version :: non_neg_integer(), text_inset()}
+          | {:ready, width :: pos_integer(), height :: pos_integer(), Capabilities.t(),
+             protocol_version :: non_neg_integer(), text_inset(), conn_epoch :: non_neg_integer()}
           | {:capabilities_updated, Capabilities.t()}
           | {:frontend_foreground, :foreground | :background}
           | {:terminal_report, TerminalReport.t()}
@@ -318,6 +321,12 @@ defmodule MingaEditor.Frontend.Protocol do
   @spec encode_protocol_error(String.t()) :: binary()
   def encode_protocol_error(message) when is_binary(message) do
     <<@op_protocol_error, byte_size(message)::16, message::binary>>
+  end
+
+  @doc "Encodes a reset_probe command carrying the connected BEAM Manager's epoch."
+  @spec encode_reset_probe(non_neg_integer()) :: binary()
+  def encode_reset_probe(epoch) when is_integer(epoch) and epoch >= 0 do
+    <<@op_reset_probe, epoch::32>>
   end
 
   @doc """
@@ -703,6 +712,15 @@ defmodule MingaEditor.Frontend.Protocol do
       ) do
     caps = Capabilities.from_binary(caps_data, caps_version)
     {:ok, {:ready, width, height, caps, protocol_version, text_inset}}
+  end
+
+  # Connected-mode rehandshake appends the echoed connection epoch after text_inset.
+  def decode_event(
+        <<@op_ready, width::16, height::16, caps_version::8, caps_len::8,
+          caps_data::binary-size(caps_len), protocol_version::16, text_inset::8, conn_epoch::32>>
+      ) do
+    caps = Capabilities.from_binary(caps_data, caps_version)
+    {:ok, {:ready, width, height, caps, protocol_version, text_inset, conn_epoch}}
   end
 
   # Extended ready with capabilities, no version tail (legacy frontend): opcode(1)

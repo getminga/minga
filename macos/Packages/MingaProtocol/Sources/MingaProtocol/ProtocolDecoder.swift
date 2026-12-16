@@ -120,6 +120,8 @@ public enum RenderCommand: Sendable {
     case presentationTarget(PresentationTarget)
     /// Out-of-band registration for one authenticated local operation.
     case presentationOperation(PresentationOperation)
+    /// Out-of-band handshake probe sent when the BEAM connects over surviving pipes; handled as a wire-only decode before activation.
+    case resetProbe(epoch: UInt32)
     case setCursorShape(CursorShape)
     case setTitle(String)
     case setWindowBg(r: UInt8, g: UInt8, b: UInt8)
@@ -502,6 +504,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .commitFrame: return try decodeCommitFrameCommand(data: data, rest: rest)
     case .presentationTarget: return try decodePresentationTargetCommand(data: data, rest: rest)
     case .presentationOperation: return try decodePresentationOperationCommand(data: data, rest: rest)
+    case .resetProbe:
+        guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
+        return (.resetProbe(epoch: try readU32(data, rest)), 5)
     case .agentDesktopNotification: return try decodeAgentDesktopNotificationCommand(data: data, rest: rest)
     case .setCursorShape:
         guard data.count >= rest + 1 else { throw ProtocolDecodeError.malformed }

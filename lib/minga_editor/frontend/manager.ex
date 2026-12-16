@@ -394,6 +394,11 @@ defmodule MingaEditor.Frontend.Manager do
   defp with_text_inset({:ok, {:ready, width, height, caps, protocol_version}}),
     do: {:ok, {:ready, width, height, caps, protocol_version, 0}}
 
+  defp with_text_inset(
+         {:ok, {:ready, width, height, caps, protocol_version, text_inset, _conn_epoch}}
+       ),
+       do: {:ok, {:ready, width, height, caps, protocol_version, text_inset}}
+
   defp with_text_inset({:ok, {:resize, width, height}}), do: {:ok, {:resize, width, height, 0}}
   defp with_text_inset(decoded), do: decoded
 

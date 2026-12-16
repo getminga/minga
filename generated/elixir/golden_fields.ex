@@ -124,6 +124,7 @@ defmodule Minga.Protocol.GoldenFields do
     "GuiWindowViewportDeltaReviewFrame" => [{"frame", "Frame", {:struct, [{"flags", "Flags", :scalar}, {"title", "Title", :string}, {"footer", "Footer", :string}, {"keys", "Keys", :string}]}}],
     "GuiWindowViewportDeltaReviewSource" => [{"source", "Source", {:struct, [{"ordinal", "Ordinal", :scalar}, {"total", "Total", :scalar}, {"path", "Path", :string}]}}],
     "GuiWindowViewportDeltaRows" => [{"rows", "Rows", {:array, {:struct, [{"row_type", "RowType", :scalar}, {"row_id", "RowID", :scalar}, {"buf_line", "BufLine", :scalar}, {"content_hash", "ContentHash", :scalar}, {"source_lines", "SourceLines", :scalar}, {"text", "Text", :string}, {"spans", "Spans", {:array, {:struct, [{"start_col", "StartCol", :scalar}, {"end_col", "EndCol", :scalar}, {"fg", "FG", :scalar}, {"bg", "BG", :scalar}, {"attrs", "Attrs", :scalar}, {"font_weight", "FontWeight", :scalar}, {"font_id", "FontID", :scalar}]}}}, {"inline_objects", "InlineObjects", {:array, {:struct, [{"start_col", "StartCol", :scalar}, {"end_col", "EndCol", :scalar}, {"kind", "Kind", :scalar}, {"object_id", "ObjectID", :scalar}, {"label", "Label", :string}, {"accessibility_label", "AccessibilityLabel", :string}]}}}]}}}],
+    "ResetProbeFields" => [{"epoch", "Epoch", :scalar}],
   }
 
   @doc "Ordered `{schema_name, go_name, shape}` field list for a golden decoder unit."

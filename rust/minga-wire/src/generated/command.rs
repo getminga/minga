@@ -41,6 +41,8 @@ pub enum Command {
     RegisterFont(hand::register_font::RegisterFont),
     /// `agent_desktop_notification` (0x61).
     AgentDesktopNotification(hand::agent_desktop_notification::AgentDesktopNotification),
+    /// `reset_probe` (0x63).
+    ResetProbe(messages::ResetProbe),
     /// `gui_which_key` (0x72).
     GuiWhichKey(hand::gui_which_key::GuiWhichKey),
     /// `gui_completion` (0x73).
@@ -180,6 +182,7 @@ impl Command {
             Command::SetFontFallback(_) => opcodes::SET_FONT_FALLBACK,
             Command::RegisterFont(_) => opcodes::REGISTER_FONT,
             Command::AgentDesktopNotification(_) => opcodes::AGENT_DESKTOP_NOTIFICATION,
+            Command::ResetProbe(_) => opcodes::RESET_PROBE,
             Command::GuiWhichKey(_) => opcodes::GUI_WHICH_KEY,
             Command::GuiCompletion(_) => opcodes::GUI_COMPLETION,
             Command::GuiTheme(_) => opcodes::GUI_THEME,
@@ -260,6 +263,7 @@ impl Command {
             Command::SetFontFallback(_) => "set_font_fallback",
             Command::RegisterFont(_) => "register_font",
             Command::AgentDesktopNotification(_) => "agent_desktop_notification",
+            Command::ResetProbe(_) => "reset_probe",
             Command::GuiWhichKey(_) => "gui_which_key",
             Command::GuiCompletion(_) => "gui_completion",
             Command::GuiTheme(_) => "gui_theme",
@@ -371,6 +375,7 @@ pub fn decode_command(packet: &[u8], offset: usize) -> Result<(Command, usize), 
         opcodes::SET_FONT_FALLBACK => decode_set_font_fallback_command(packet, offset, opcode),
         opcodes::REGISTER_FONT => decode_register_font_command(packet, offset, opcode),
         opcodes::AGENT_DESKTOP_NOTIFICATION => decode_agent_desktop_notification_command(packet, offset, opcode),
+        opcodes::RESET_PROBE => decode_reset_probe_command(packet, offset, opcode),
         opcodes::GUI_WHICH_KEY => decode_gui_which_key_command(packet, offset, opcode),
         opcodes::GUI_COMPLETION => decode_gui_completion_command(packet, offset, opcode),
         opcodes::GUI_THEME => decode_gui_theme_command(packet, offset, opcode),
@@ -658,6 +663,22 @@ fn decode_agent_desktop_notification_command(packet: &[u8], offset: usize, opcod
     };
     match hand::agent_desktop_notification::decode(&mut body) {
         Ok(message) => finish(Command::AgentDesktopNotification(message), opcode, &body),
+        Err(kind) => Err(fail(opcode, body.pos, kind)),
+    }
+}
+
+/// Decodes the `reset_probe` command whose opcode byte is at `offset` in `packet`.
+fn decode_reset_probe_command(packet: &[u8], offset: usize, opcode: u8) -> Result<(Command, usize), DecodeError> {
+    let end = match framing::known_end(packet, offset, opcode, Framing::Fixed(5)) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let mut body = Cursor {
+        bytes: &packet[..end],
+        pos: offset + 1,
+    };
+    match decode::decode_reset_probe(&mut body) {
+        Ok(message) => finish(Command::ResetProbe(message), opcode, &body),
         Err(kind) => Err(fail(opcode, body.pos, kind)),
     }
 }
@@ -1747,6 +1768,13 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) -> Result<(), Encode
     let start = out.len();
     let opcode = command.opcode();
     match command {
+        Command::ResetProbe(message) => {
+            out.push(opcode);
+            if encode::encode_reset_probe(message, out).is_err() {
+                return Err(too_large(opcode, out.len()));
+            }
+            Ok(())
+        }
         Command::GuiCompletion(message) => {
             out.push(opcode);
             if encode::encode_gui_completion(message, out).is_err() {

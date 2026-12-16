@@ -82,6 +82,8 @@ defmodule Minga.Protocol.Opcodes do
   def agent_desktop_notification, do: 0x61
   @spec protocol_error() :: non_neg_integer()
   def protocol_error, do: 0x18
+  @spec reset_probe() :: non_neg_integer()
+  def reset_probe, do: 0x63
 
   # Config
   @spec set_font() :: non_neg_integer()
