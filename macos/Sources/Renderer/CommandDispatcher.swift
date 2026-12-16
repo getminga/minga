@@ -1732,38 +1732,33 @@ extension CommandDispatcher {
             || !chrome.hasSameEmptyState(as: committedChrome) || !chrome.hasSameTheme(as: committedChrome)
     }
 
-    /// Shows the agent chat the published conversation holds when a frame sent it, or hides it when that chat is hidden, with the pane target the same command carried, which the core's chrome holds.
+    /// Shows the agent chat the published conversation holds when a frame sent it, or hides it when that chat is hidden, with the pane target the same command carried, which the core's chrome holds. The chat comes from a nonisolated projection of the snapshots, so this only assigns it.
     private func applyAgentChat(
         from conversation: MingaConversationSnapshot, chrome: MingaChromeSnapshot?,
         impact: inout GUIFrameImpact, effects: inout [CommitEffect]
     ) {
         guard !conversation.hasSameChat(as: committedConversation) else { return }
-        let chat = conversation.chat
         let state = guiState.agentChatState
         let wasVisible = state.visible
-        if chat.visible {
+        if let chat = AgentChatProjection.projected(from: conversation, chrome: chrome) {
             state.update(
-                visible: true, status: AgentStatus(rawValue: chat.status), model: chat.model,
+                visible: true, status: chat.status, model: chat.model,
                 thinkingLevel: chat.thinkingLevel, prompt: chat.prompt, promptLineCount: chat.promptLineCount,
                 promptCursorLine: chat.promptCursorLine, promptCursorCol: chat.promptCursorCol,
-                promptMode: EditorMode(rawValue: chat.promptVimMode), promptVisibleRows: chat.promptVisibleRows,
-                promptCompletion: chat.completion.map(Wire.PromptCompletion.init),
+                promptMode: chat.promptMode, promptVisibleRows: chat.promptVisibleRows,
+                promptCompletion: chat.promptCompletion,
                 draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
-                question: chat.question.map(AgentQuestionOffer.init), stopTarget: chat.stopTarget.map(AgentStopTarget.init),
-                promptPresentation: chat.promptPresentation,
-                queueTarget: chat.queueTarget.map { AgentQueueTarget(turn: AgentStopTarget($0), sequence: $0.sequence) },
-                lifecycle: AgentChatLifecycle(chat.lifecycle),
-                composerHints: chat.composerHints.map { AgentComposerHint(keys: $0.first, action: $0.second) },
-                continueTarget: chat.continueTarget.map(AgentStopTarget.init), promptFocused: chat.inputFocused
+                question: chat.question, stopTarget: chat.stopTarget,
+                promptPresentation: chat.promptPresentation, queueTarget: chat.queueTarget,
+                lifecycle: chat.lifecycle, composerHints: chat.composerHints,
+                continueTarget: chat.continueTarget, promptFocused: chat.promptFocused
             )
             state.setTitle(chat.title)
-            state.setContextUsage(chat.contextUsage.map { AgentContextUsage(label: $0.first, detail: $0.second) })
+            state.setContextUsage(chat.contextUsage)
             state.setPendingModelChange(chat.pendingModelChange)
-            state.setThinkingOptions(chat.thinkingOptions.map { AgentThinkingOption(level: $0.first, label: $0.second) })
-            state.setPaneLabel(AgentPaneLabel(wire: chat.paneLabel))
-            state.setPaneTarget(chrome?.agentPaneTarget.flatMap { target in
-                target.windowID > 0 ? AgentPaneTarget(windowID: target.windowID, generation: target.generation) : nil
-            })
+            state.setThinkingOptions(chat.thinkingOptions)
+            state.setPaneLabel(chat.paneLabel)
+            state.setPaneTarget(chat.paneTarget)
             state.setModelPill(chat.modelPill)
         } else {
             state.hide()
@@ -1783,6 +1778,66 @@ extension CommandDispatcher {
         if let unshown = projection.unshown { PortLogger.warn(unshown) }
         committedTaskReview = projection.document
         return projection.document
+    }
+}
+
+/// The visible agent chat a conversation snapshot holds, as `AgentChatState` takes it, with the pane target the chrome holds.
+struct AgentChatProjection: Sendable {
+    let status: AgentStatus
+    let model: String
+    let thinkingLevel: String
+    let prompt: String
+    let promptLineCount: UInt8
+    let promptCursorLine: UInt16
+    let promptCursorCol: UInt16
+    let promptMode: EditorMode
+    let promptVisibleRows: UInt8
+    let promptCompletion: Wire.PromptCompletion?
+    let draftAttachmentCount: UInt8
+    let draftAttachmentOffer: UInt64
+    let question: AgentQuestionOffer?
+    let stopTarget: AgentStopTarget?
+    let promptPresentation: UInt64
+    let queueTarget: AgentQueueTarget?
+    let lifecycle: AgentChatLifecycle
+    let composerHints: [AgentComposerHint]
+    let continueTarget: AgentStopTarget?
+    let promptFocused: Bool
+    let title: String
+    let contextUsage: AgentContextUsage?
+    let pendingModelChange: String
+    let thinkingOptions: [AgentThinkingOption]
+    let paneLabel: AgentPaneLabel
+    let paneTarget: AgentPaneTarget?
+    let modelPill: String
+
+    /// The chat `conversation` holds, or nil while it is hidden. The pane target is the one `chrome` holds for the same command; a window id of 0 names none.
+    nonisolated static func projected(from conversation: MingaConversationSnapshot, chrome: MingaChromeSnapshot?) -> AgentChatProjection? {
+        let chat = conversation.chat
+        guard chat.visible else { return nil }
+        return AgentChatProjection(
+            status: AgentStatus(rawValue: chat.status), model: chat.model,
+            thinkingLevel: chat.thinkingLevel, prompt: chat.prompt, promptLineCount: chat.promptLineCount,
+            promptCursorLine: chat.promptCursorLine, promptCursorCol: chat.promptCursorCol,
+            promptMode: EditorMode(rawValue: chat.promptVimMode), promptVisibleRows: chat.promptVisibleRows,
+            promptCompletion: chat.completion.map(Wire.PromptCompletion.init),
+            draftAttachmentCount: chat.draftAttachmentCount, draftAttachmentOffer: chat.draftAttachmentOffer,
+            question: chat.question.map(AgentQuestionOffer.init), stopTarget: chat.stopTarget.map(AgentStopTarget.init),
+            promptPresentation: chat.promptPresentation,
+            queueTarget: chat.queueTarget.map { AgentQueueTarget(turn: AgentStopTarget($0), sequence: $0.sequence) },
+            lifecycle: AgentChatLifecycle(chat.lifecycle),
+            composerHints: chat.composerHints.map { AgentComposerHint(keys: $0.first, action: $0.second) },
+            continueTarget: chat.continueTarget.map(AgentStopTarget.init), promptFocused: chat.inputFocused,
+            title: chat.title,
+            contextUsage: chat.contextUsage.map { AgentContextUsage(label: $0.first, detail: $0.second) },
+            pendingModelChange: chat.pendingModelChange,
+            thinkingOptions: chat.thinkingOptions.map { AgentThinkingOption(level: $0.first, label: $0.second) },
+            paneLabel: AgentPaneLabel(wire: chat.paneLabel),
+            paneTarget: chrome?.agentPaneTarget.flatMap { target in
+                target.windowID > 0 ? AgentPaneTarget(windowID: target.windowID, generation: target.generation) : nil
+            },
+            modelPill: chat.modelPill
+        )
     }
 }
 
