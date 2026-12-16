@@ -134,8 +134,10 @@ private func replaySession(_ packets: ArraySlice<Data>) -> [ProtocolDecodeReplay
     let readerTimeline = ReaderTimeline()
     let dispatchTimeline = DispatchTimeline()
     let guiState = GUIState()
+    // The shared Rust core decides every frame, as in the app; its statuses have nowhere to go.
     let dispatcher = CommandDispatcher(
-        cols: 220, rows: 60, guiState: guiState, applicationEffectSink: { _ in }
+        cols: 220, rows: 60, guiState: guiState,
+        frameAuthority: EditorCoreSession { _ in }, applicationEffectSink: { _ in }
     )
     dispatcher.onTransactionResult = { result in
         if case .applied = result {
@@ -145,13 +147,13 @@ private func replaySession(_ packets: ArraySlice<Data>) -> [ProtocolDecodeReplay
         dispatchTimeline.rejections.append(result)
     }
 
-    let handoff = ProtocolEventHandoff { event in
-        guard case .frame(let frame) = event else {
+    let handoff = ProtocolEventHandoff { packet in
+        guard case .frame(let frame) = packet.decoded else {
             preconditionFailure("replay packet failed to decode")
         }
         dispatchTimeline.dispatchStarts.append(uptimeNanoseconds())
         dispatchTimeline.lastPublish.append(nil)
-        dispatcher.dispatch(frame)
+        dispatcher.dispatch(packet)
         dispatchTimeline.shapes.append(deliveredShape(frame))
     }
 
@@ -175,8 +177,7 @@ private func replaySession(_ packets: ArraySlice<Data>) -> [ProtocolDecodeReplay
             readerTimeline.entries.withLock { $0.append(entry) }
             return frame
         },
-        handler: { frame in handoff.deliver(frame) },
-        onDecodeFailure: { failure in handoff.deliver(failure) },
+        handler: { packet in handoff.deliver(packet) },
         onDisconnect: { readerTimeline.disconnected.withLock { $0 = true } },
         acquireAdmission: { handoff.acquireAdmission() },
         cancelAdmission: { handoff.cancel() }
