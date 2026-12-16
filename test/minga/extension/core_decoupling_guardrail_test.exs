@@ -10,62 +10,21 @@ defmodule Minga.Extension.CoreDecouplingGuardrailTest do
   @concrete_namespace "MingaGitExtended"
   @extension_registry_key :minga_git_extended
 
-  # Any unquoted alias or atom matching the ASCII target names contains those bytes verbatim.
-  # Quoted atoms (`:"..."`, `:'...'`) and quoted keyword keys (`"...":`, `'...':`) can use escapes,
-  # so any file containing those delimiters is always parsed with `Code.string_to_quoted!/2`.
-  @prefilter_needles [
-    @concrete_namespace,
-    Atom.to_string(@extension_registry_key),
-    ":\"",
-    ":'",
-    "\":",
-    "':"
-  ]
-
   for {files, batch} <- @core_files |> Enum.sort() |> Enum.chunk_every(160) |> Enum.with_index(1) do
     test "core respects GitExtended boundaries in source batch #{batch}" do
-      violations = Enum.flat_map(unquote(files), &scan_source(File.read!(&1), &1))
+      violations =
+        Enum.flat_map(unquote(files), fn file ->
+          ast = file |> File.read!() |> Code.string_to_quoted!(file: file, columns: true)
+          namespace = collect_namespace_violations(ast, file)
+
+          if file in @registry_key_allowlist do
+            namespace
+          else
+            namespace ++ collect_registry_key_violations(ast, file)
+          end
+        end)
+
       assert violations == [], format_violations(violations)
-    end
-  end
-
-  test "prefilter preserves AST detection for escaped quoted atoms and keyword keys" do
-    samples = [
-      ~S[defmodule Probe do def f, do: :"Elixir.\x4dingaGitExtended" end],
-      ~S[defmodule Probe do def f, do: :'Elixir.\x4dingaGitExtended' end],
-      ~S[defmodule Probe do def f, do: :"minga_git_\x65xtended" end],
-      ~S(defmodule Probe do def f, do: ["minga_git_\x65xtended": true] end),
-      ~S[defmodule Probe do def f, do: MingaGitExtended.Foo end]
-    ]
-
-    ExUnit.CaptureIO.capture_io(:stderr, fn ->
-      for source <- samples do
-        assert scan_source(source, "lib/probe.ex") ==
-                 scan_source_unconditional(source, "lib/probe.ex")
-
-        assert scan_source(source, "lib/probe.ex") != []
-      end
-    end)
-  end
-
-  @spec scan_source(String.t(), String.t()) :: [tuple()]
-  defp scan_source(source, file) do
-    if String.contains?(source, @prefilter_needles) do
-      scan_source_unconditional(source, file)
-    else
-      []
-    end
-  end
-
-  @spec scan_source_unconditional(String.t(), String.t()) :: [tuple()]
-  defp scan_source_unconditional(source, file) do
-    ast = Code.string_to_quoted!(source, file: file, columns: true)
-    namespace = collect_namespace_violations(ast, file)
-
-    if file in @registry_key_allowlist do
-      namespace
-    else
-      namespace ++ collect_registry_key_violations(ast, file)
     end
   end
 
