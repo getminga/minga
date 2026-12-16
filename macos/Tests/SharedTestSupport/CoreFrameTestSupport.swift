@@ -5,7 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer and the status bar) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout and task review) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -666,6 +666,177 @@ final class CoreFrameHarness {
         appendString16(segment.label, to: &data)
         appendString8(segment.icon, to: &data)
         appendString16(segment.detail, to: &data)
+    }
+
+    /// `gui_tasks_drawer` as the BEAM encodes it; a hidden drawer sends the all-zero payload.
+    static func tasksDrawer(_ drawer: Wire.TasksDrawer) -> Data {
+        var body = Data([drawer.visible ? 1 : 0, drawer.focused ? 1 : 0])
+        appendString8(drawer.name, to: &body)
+        appendString16(drawer.title, to: &body)
+        appendString16(drawer.note, to: &body)
+        body.append(UInt8(drawer.counts.count))
+        for count in drawer.counts {
+            body.append(spineWire(count.state))
+            appendU16(UInt16(count.count), to: &body)
+        }
+        func hints(_ hints: [Wire.TasksDrawer.Hint]) {
+            body.append(UInt8(hints.count))
+            for hint in hints {
+                appendString8(hint.key, to: &body)
+                appendString16(hint.label, to: &body)
+            }
+        }
+        hints(drawer.hints)
+        appendU16(UInt16(drawer.rows.count), to: &body)
+        for row in drawer.rows {
+            appendString8(row.id, to: &body)
+            body.append(contentsOf: [row.depth, (row.isLastChild ? 1 : 0) | (row.isSelected ? 2 : 0), row.state.map(spineWire) ?? 0])
+            appendString16(row.title, to: &body)
+            appendString16(row.words, to: &body)
+            appendString8(row.age, to: &body)
+            body.append(UInt8(row.detail.count))
+            for text in row.detail {
+                appendString16(text, to: &body)
+                appendU32(0, to: &body)
+            }
+            hints(row.actions)
+            appendU64(row.approvalOffer, to: &body)
+        }
+        body.append(drawer.view.rawValue)
+        appendString16(drawer.viewTitle, to: &body)
+        appendU16(UInt16(drawer.viewLines.count), to: &body)
+        for (index, line) in drawer.viewLines.enumerated() {
+            appendString16(line, to: &body)
+            appendU32(index < drawer.viewLineNumbers.count ? drawer.viewLineNumbers[index] : 0, to: &body)
+        }
+        appendU16(UInt16(drawer.viewOffset), to: &body)
+        appendString16(drawer.prompt, to: &body)
+        body.append(drawer.empty == nil ? 0 : 1)
+        appendEmptyList(drawer.empty, to: &body)
+        appendU64(drawer.keyOffer, to: &body)
+        return length32(OP_GUI_TASKS_DRAWER, body)
+    }
+
+    /// `gui_agent_queue` as the BEAM encodes it; `nil` hides the queue.
+    static func agentQueue(_ queue: Wire.AgentQueue?) -> Data {
+        guard let queue else { return length32(OP_GUI_AGENT_QUEUE, Data([0])) }
+        var body = Data([1, queue.focused ? 1 : 0])
+        appendU32(queue.origin.workspaceID, to: &body)
+        appendString16(queue.origin.recordID, to: &body)
+        appendString16(queue.title, to: &body)
+        appendString16(queue.summary, to: &body)
+        appendString16(queue.removedNote, to: &body)
+        appendU64(queue.selectedID ?? 0, to: &body)
+        body.append(UInt8(queue.hints.count))
+        for hint in queue.hints {
+            body.append(hint.action.rawValue)
+            appendString8(hint.key, to: &body)
+            appendString16(hint.label, to: &body)
+        }
+        func rows(_ rows: [Wire.AgentQueue.Row]) {
+            body.append(UInt8(rows.count))
+            for row in rows {
+                appendU64(row.identity.id, to: &body)
+                appendU64(row.identity.revision, to: &body)
+                body.append(row.kind.rawValue)
+                appendString8(row.label, to: &body)
+                appendString16(row.preview, to: &body)
+                appendU16(row.attachmentCount, to: &body)
+                appendU16(row.moreLines, to: &body)
+                body.append(row.sendNow ? 1 : 0)
+                body.append(UInt8(row.attachments.count))
+                for label in row.attachments { appendString16(label, to: &body) }
+            }
+        }
+        rows(queue.pending)
+        rows(queue.removed)
+        appendEmptyList(queue.empty, to: &body)
+        return length32(OP_GUI_AGENT_QUEUE, body)
+    }
+
+    /// `gui_agent_help` (version 1) as the BEAM encodes it.
+    static func agentHelp(visible: Bool, groups: [Wire.HelpGroup] = []) -> Data {
+        var body = Data([1, visible ? 1 : 0])
+        if visible {
+            body.append(UInt8(groups.count))
+            for group in groups {
+                appendString16(group.title, to: &body)
+                body.append(UInt8(group.bindings.count))
+                for binding in group.bindings {
+                    appendString8(binding.key, to: &body)
+                    appendString16(binding.description, to: &body)
+                }
+            }
+        }
+        return length32(OP_GUI_AGENT_HELP, body)
+    }
+
+    /// `gui_surface_layout` as the BEAM encodes it, placing only the conversation (surface 4) when `conversation` is set.
+    static func surfaceLayout(conversation: GUICellRect?) -> Data {
+        var placements = Data()
+        let rects = conversation.map { [$0] } ?? []
+        appendU16(UInt16(rects.count), to: &placements)
+        for rect in rects {
+            for value in [4, rect.row, rect.col, rect.width, rect.height, 0] as [UInt16] { appendU16(value, to: &placements) }
+            placements.append(0)
+        }
+        var data = Data([OP_GUI_SURFACE_LAYOUT, 1, 1])
+        appendU16(UInt16(placements.count), to: &data)
+        data.append(placements)
+        return data
+    }
+
+    /// `gui_task_review` as the BEAM encodes it; generation 0 closes the review.
+    static func taskReview(_ review: Wire.TaskReview) -> Data {
+        var body = Data()
+        appendU16(review.windowID, to: &body)
+        appendU64(review.generation, to: &body)
+        appendU64(review.offer, to: &body)
+        appendU32(review.selectedLine ?? .max, to: &body)
+        appendU32(UInt32(review.closedGroups.count), to: &body)
+        for line in review.closedGroups.sorted() { appendU32(line, to: &body) }
+        body.append(review.replaceNodes ? 1 : 0)
+        appendU32(UInt32(review.nodes.count), to: &body)
+        for node in review.nodes {
+            appendString16(node.id, to: &body)
+            appendString16(node.parentID, to: &body)
+            body.append(node.kind.rawValue)
+            appendU32(node.line, to: &body)
+            body.append(node.flags)
+            appendU16(UInt16(node.fields.count), to: &body)
+            for field in node.fields {
+                body.append(contentsOf: [field.role.rawValue, field.state, field.action])
+                appendU32(field.firstByte, to: &body)
+                appendU32(field.lastByte, to: &body)
+                let text = Data(field.text.utf8)
+                appendU32(UInt32(text.count), to: &body)
+                body.append(text)
+            }
+        }
+        return length32(OP_GUI_TASK_REVIEW, body)
+    }
+
+    /// The close the BEAM sends for a review: generation 0 with no selection.
+    static let closedTaskReview = taskReview(Wire.TaskReview(
+        windowID: 0, generation: 0, offer: 0, selectedLine: nil, closedGroups: [], replaceNodes: false, nodes: []
+    ))
+
+    private static func appendEmptyList(_ empty: Wire.EmptyList?, to data: inout Data) {
+        appendString8(empty?.glyph ?? "", to: &data)
+        appendString16(empty?.title ?? "", to: &data)
+        appendString16(empty?.why ?? "", to: &data)
+        data.append(empty?.selected ?? 0)
+        let actions = empty?.actions ?? []
+        data.append(UInt8(actions.count))
+        for action in actions {
+            appendString8(action.id, to: &data)
+            appendString16(action.key, to: &data)
+            appendString16(action.label, to: &data)
+        }
+    }
+
+    private static func spineWire(_ state: SpineState) -> UInt8 {
+        (1...6).first { SpineState(wire: $0) == state } ?? 0
     }
 
     private static func appendKeyHints(_ hints: [Wire.KeyHint], to data: inout Data) {

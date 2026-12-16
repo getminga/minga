@@ -153,6 +153,8 @@ package final class CommandDispatcher {
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
     /// The core chrome the last published frame left. Focus and search are applied when a newer snapshot carries a command this one does not share, which is when a frame sent it.
     private var committedChrome: MingaChromeSnapshot?
+    /// The task review document built from `committedChrome`'s open review. Its node index is rebuilt only when a frame sends new nodes.
+    private var committedTaskReview: Wire.TaskReviewDocument?
 
 
     /// Whether the last committed editor draws gutter margins beside every pane's text, an input to the
@@ -485,6 +487,7 @@ package final class CommandDispatcher {
         textPresentationLeases.replaceConnection()
         committedEditorSnapshot = nil
         committedChrome = nil
+        committedTaskReview = nil
         visibleEditorPresentation = nil
         guiState.actMenuState.updatePresentedCaret(nil)
         guiState.actMenuState.keyboardPresentation.reset()
@@ -689,7 +692,6 @@ package final class CommandDispatcher {
             baseFrameSeq: baseFrameSeq,
             generation: generation,
             committedWindows: priorSnapshot?.windowContents ?? [:],
-            committedReviews: priorSnapshot?.windowReviews ?? [:],
             committedResidentSemantics: priorSnapshot?.windowResidentSemantics ?? [:],
             committedGutters: priorSnapshot?.windowGutters ?? [:],
             committedIndentGuides: priorSnapshot?.windowIndentGuides ?? [:],
@@ -795,7 +797,7 @@ package final class CommandDispatcher {
                     }
                     // The chrome the core committed with the frame: gutter authorship it draws, and the focus owner and search state it publishes.
                     let chrome = frameAuthority.chromeSnapshot()
-                    transaction = transaction.withChrome(chrome)
+                    transaction = transaction.withChrome(chrome, review: taskReviewDocument(from: chrome))
                     publishApplied(transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq)
                 } else {
                     settled(settlement, frame: mine)
@@ -859,7 +861,15 @@ package final class CommandDispatcher {
         // any derived projection. Editor window content/gutter/geometry/cursor/
         // split/active-window state is never mirrored back into FrameState; the
         // snapshot's own frameState carries only chrome/theme render metadata.
-        if let snapshot = transaction.editorSnapshot {
+        // A frame that changed none of the panes but a core-owned surface drawn in the editor publishes the committed panes again with the current grid, as a Swift-decoded editor command did, so the task review's nodes appear with their window's content in this frame and a placement fits the grid it was sent for.
+        var editorSnapshot = transaction.editorSnapshot
+        if editorSnapshot == nil, let chrome, changesCoreEditorSurface(chrome), let priorSnapshot {
+            editorSnapshot = priorSnapshot
+                .republished(generation: transaction.generation, frameSeq: transaction.frameSeq, frameState: frameState)
+                .withChrome(chrome, review: committedTaskReview)
+            finalImpact.formUnion(.editor)
+        }
+        if let snapshot = editorSnapshot {
             frameState = snapshot.frameState
             committedEditorSnapshot = snapshot
             guiState.taskReviewPaneState.publish(snapshot.surfaces.compactMap { surface in
@@ -920,6 +930,7 @@ package final class CommandDispatcher {
             if let hoverPopup = overlays.hoverPopup { apply(hoverPopup) }
         }
         if let chrome { applyKeyboardOverlays(from: chrome, impact: &finalImpact) }
+        if let chrome { applyAgentSurfaces(from: chrome, impact: &finalImpact) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1289,13 +1300,6 @@ package final class CommandDispatcher {
         case .guiEditTimeline(let visible, let viewingIndex, let entries, let files, let generation):
             guiState.editTimelineState.update(visible: visible, viewingIndex: viewingIndex, wireEntries: entries, wireFiles: files, generation: generation)
 
-        case .guiTaskReview:
-            // Review nodes are installed with their window snapshot, never independently.
-            break
-
-        case .guiTasksDrawer(let drawer):
-            guiState.tasksDrawerState.update(drawer)
-
         case .guiDiagnosticsDrawer(let drawer):
             guiState.diagnosticsDrawerState.update(drawer)
 
@@ -1387,15 +1391,6 @@ package final class CommandDispatcher {
             if guiState.agentChatState.visible != wasVisible {
                 effects.append(.application(.agentChatVisibilityChanged(guiState.agentChatState.visible)))
             }
-
-        case .guiAgentQueue(let snapshot):
-            guiState.agentQueueState.update(snapshot)
-
-        case .guiAgentHelp(let visible, let groups):
-            guiState.agentHelpState.update(visible: visible, groups: groups)
-
-        case .guiConversationRect(let rect):
-            guiState.agentChatState.placeConversation(rect)
 
         case .guiAgentTranscript, .guiSubagentPeek, .guiSubagentPeekTranscript:
             // Prepared transactions publish the validated value snapshot directly.
@@ -1839,6 +1834,193 @@ private extension PickerState {
             enterSelects: picker.enterSelects,
             hints: picker.hints.map { Wire.KeyHint(keys: $0.keys, word: $0.word) },
             presentation: Wire.PickerPresentation(rawValue: picker.presentation) ?? .popup
+        )
+    }
+}
+
+// MARK: - Agent-workflow surfaces from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the tasks drawer, the agent queue, agent help and the conversation placement a published snapshot holds, each when a frame sent it, and hides a surface the snapshot no longer holds. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
+    private func applyAgentSurfaces(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
+        if !chrome.hasSameTasksDrawer(as: committedChrome) {
+            guiState.tasksDrawerState.update(Wire.TasksDrawer.projected(from: chrome))
+            impact.formUnion(.shell)
+        }
+        if !chrome.hasSameAgentQueue(as: committedChrome) {
+            guiState.agentQueueState.update(Wire.AgentQueue.projected(from: chrome))
+            impact.formUnion(.editor)
+        }
+        if !chrome.hasSameAgentHelp(as: committedChrome) {
+            let groups = Wire.HelpGroup.projected(from: chrome)
+            guiState.agentHelpState.update(visible: groups != nil, groups: groups ?? [])
+            impact.formUnion(.editor)
+        }
+        if !chrome.hasSameSurfaceLayout(as: committedChrome) {
+            guiState.agentChatState.placeConversation(GUICellRect.conversationPlacement(from: chrome))
+            impact.formUnion(.editor)
+        }
+    }
+
+    /// Whether `chrome` holds a task review, agent help, agent queue or surface layout the published snapshot does not share: the core-owned surfaces drawn in the editor.
+    private func changesCoreEditorSurface(_ chrome: MingaChromeSnapshot) -> Bool {
+        !chrome.hasSameTaskReview(as: committedChrome) || !chrome.hasSameAgentHelp(as: committedChrome)
+            || !chrome.hasSameAgentQueue(as: committedChrome) || !chrome.hasSameSurfaceLayout(as: committedChrome)
+    }
+
+    /// The task review document for `chrome`'s open review, built once per review command: a frame that sent no review keeps the committed document, and a metadata update merged onto the committed nodes reuses their index.
+    private func taskReviewDocument(from chrome: MingaChromeSnapshot?) -> Wire.TaskReviewDocument? {
+        guard let chrome else { return nil }
+        if chrome.hasSameTaskReview(as: committedChrome) { return committedTaskReview }
+        let previous = chrome.hasSameTaskReviewNodes(as: committedChrome) ? committedTaskReview : nil
+        let projection = Wire.TaskReviewDocument.projected(from: chrome, reusing: previous)
+        if let unshown = projection.unshown { PortLogger.warn(unshown) }
+        committedTaskReview = projection.document
+        return projection.document
+    }
+}
+
+// MARK: - Nonisolated projections of the chrome snapshot
+//
+// Each turns the core's snapshot into a Sendable Swift value without touching main-actor state, so it can run on any thread.
+
+extension Wire.TaskReviewDocument {
+    /// The document for `chrome`'s open review, or nil when it holds none. `previous` is the committed document when `chrome` keeps its nodes, so a metadata update reuses their index. `unshown` explains an open review the document cannot index; the core accepts none it can name, so this is a diagnostic.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, reusing previous: Wire.TaskReviewDocument?
+    ) -> (document: Wire.TaskReviewDocument?, unshown: String?) {
+        guard let review = chrome.taskReview else { return (nil, nil) }
+        func update(replacing: Bool) -> Wire.TaskReview {
+            Wire.TaskReview(
+                windowID: review.windowID, generation: review.generation, offer: review.offer,
+                selectedLine: review.selectedLine == .max ? nil : review.selectedLine,
+                closedGroups: Set(review.closedGroups), replaceNodes: replacing,
+                nodes: replacing ? chrome.taskReviewNodes.compactMap(Wire.TaskReview.Node.init) : []
+            )
+        }
+        if let document = previous.flatMap({ Wire.TaskReviewDocument(update: update(replacing: false), previous: $0) }) {
+            return (document, nil)
+        }
+        if let document = Wire.TaskReviewDocument(update: update(replacing: true), previous: nil) {
+            return (document, nil)
+        }
+        // The core refuses a close it cannot take, nodes sharing a line or an id, and a kind or role it does not name, and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so only a size that overflows the document's tally remains.
+        return (nil, "task review \(review.generation) for window \(review.windowID) is not shown: its nodes overflow the document's size tally")
+    }
+}
+
+extension Wire.TasksDrawer {
+    /// The drawer `chrome` holds, or the hidden drawer.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.TasksDrawer {
+        chrome.tasksDrawer.map(Wire.TasksDrawer.init) ?? .hidden
+    }
+}
+
+extension Wire.AgentQueue {
+    /// The open queue `chrome` holds, or nil.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.AgentQueue? {
+        chrome.agentQueue.flatMap(Wire.AgentQueue.init)
+    }
+}
+
+extension Wire.HelpGroup {
+    /// The agent help groups `chrome` holds, or nil when help is closed.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.HelpGroup]? {
+        chrome.agentHelp?.map { group in
+            Wire.HelpGroup(title: group.title, bindings: group.bindings.map { (key: $0.key, description: $0.description) })
+        }
+    }
+}
+
+extension GUICellRect {
+    /// The surface registry's id for the conversation content.
+    private nonisolated static let conversationSurfaceID: UInt16 = 4
+
+    /// Where `chrome`'s surface layout places the conversation: the last placement for it wins, and nil when the layout places none.
+    nonisolated static func conversationPlacement(from chrome: MingaChromeSnapshot) -> GUICellRect? {
+        chrome.surfaceLayout?.last { $0.surfaceID == conversationSurfaceID }.map {
+            GUICellRect(row: $0.row, col: $0.col, width: $0.width, height: $0.height)
+        }
+    }
+}
+
+private extension Wire.TaskReview.Node {
+    /// The node as the core holds it; the core refuses a kind or role the protocol does not name.
+    init?(_ node: MingaTaskReviewNode) {
+        guard let kind = Wire.TaskReview.Kind(rawValue: node.kind) else { return nil }
+        let fields = node.fields.compactMap { field in
+            Wire.TaskReview.Role(rawValue: field.role).map {
+                Wire.TaskReview.Field(
+                    role: $0, state: field.state, action: field.action,
+                    firstByte: field.firstByte, lastByte: field.lastByte, text: field.text
+                )
+            }
+        }
+        guard fields.count == node.fields.count else { return nil }
+        self.init(id: node.id, parentID: node.parentID, kind: kind, line: node.line, flags: node.flags, fields: fields)
+    }
+}
+
+private extension Wire.TasksDrawer {
+    /// The open drawer as Swift's retired `gui_tasks_drawer` decoder handed it over: a count in a state the design tokens do not name is left out, as is a row's state.
+    init(_ drawer: MingaTasksDrawer) {
+        let hint = { (hint: MingaTasksDrawerHint) in Hint(key: hint.key, label: hint.label) }
+        self.init(
+            visible: true, focused: drawer.focused != 0,
+            name: drawer.name, title: drawer.title, note: drawer.note,
+            counts: drawer.counts.compactMap { count in
+                SpineState(wire: count.state).map { (state: $0, count: Int(count.count)) }
+            },
+            hints: drawer.hints.map(hint),
+            rows: drawer.rows.map { row in
+                Row(
+                    id: row.id, depth: row.depth, isLastChild: row.flags & 0x01 != 0,
+                    isSelected: row.flags & 0x02 != 0, state: SpineState(wire: row.state),
+                    title: row.title, words: row.words, age: row.age,
+                    detail: row.detail.map(\.text), actions: row.actions.map(hint),
+                    approvalOffer: row.approvalOffer
+                )
+            },
+            view: View(rawValue: drawer.view) ?? .list,
+            viewTitle: drawer.viewTitle, viewLines: drawer.viewLines.map(\.text),
+            viewLineNumbers: drawer.viewLines.map(\.number),
+            viewOffset: Int(drawer.viewOffset), prompt: drawer.prompt,
+            empty: drawer.empty.map { Wire.EmptyList($0) },
+            keyOffer: drawer.keyOffer
+        )
+    }
+}
+
+private extension Wire.EmptyList {
+    init(_ empty: MingaEmptyList) {
+        self.init(
+            glyph: empty.glyph, title: empty.title, why: empty.why, selected: empty.selected,
+            actions: empty.actions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
+        )
+    }
+}
+
+private extension Wire.AgentQueue {
+    /// The open queue as Swift's retired `gui_agent_queue` decoder handed it over: no selection for id 0, and no empty state when its title is empty. The core refuses every action, kind and identity this could not name.
+    init?(_ queue: MingaAgentQueue) {
+        func rows(_ rows: [MingaAgentQueueRow]) -> [Row]? {
+            let mapped = rows.compactMap { row -> Row? in
+                guard let kind = Row.Kind(rawValue: row.kind) else { return nil }
+                return Row(
+                    identity: RowIdentity(id: row.id, revision: row.revision), kind: kind, label: row.label,
+                    preview: row.preview, attachmentCount: row.attachmentCount, moreLines: row.moreLines,
+                    sendNow: row.sendNow == 1, attachments: row.attachments
+                )
+            }
+            return mapped.count == rows.count ? mapped : nil
+        }
+        let hints = queue.hints.compactMap { hint in Action(rawValue: hint.action).map { Hint(action: $0, key: hint.key, label: hint.label) } }
+        guard hints.count == queue.hints.count, let pending = rows(queue.pending), let removed = rows(queue.removed) else { return nil }
+        self.init(
+            focused: queue.focused == 1, origin: Origin(workspaceID: queue.workspaceID, recordID: queue.recordID),
+            title: queue.title, summary: queue.summary, removedNote: queue.removedNote,
+            selectedID: queue.selectedID == 0 ? nil : queue.selectedID, hints: hints, pending: pending,
+            removed: removed, empty: queue.empty.title.isEmpty ? nil : Wire.EmptyList(queue.empty)
         )
     }
 }

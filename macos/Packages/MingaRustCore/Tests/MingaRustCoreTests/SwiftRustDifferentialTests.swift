@@ -446,7 +446,6 @@ struct SwiftRustDifferentialTests {
         var extensionOverlayOpen = false
         var extensionPanelOpen = false
         var committedSubagentPeekOpen = false
-        var committedTaskReview: (windowID: UInt16, generation: UInt64)?
 
         mutating func applyOutOfBand(data: Data) throws {
             let decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
@@ -506,7 +505,6 @@ struct SwiftRustDifferentialTests {
             var nextExtOverlay = isKeyframe ? false : extensionOverlayOpen
             var nextExtPanel = isKeyframe ? false : extensionPanelOpen
             var nextPeekOpen = isKeyframe ? false : committedSubagentPeekOpen
-            var nextTaskReview = isKeyframe ? nil : committedTaskReview
             var touchedWindows = Set<UInt16>()
             var referencedWindows = Set<UInt16>()
             var guttersSeen = Set<UInt16>()
@@ -607,35 +605,13 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .quickfixDrawer, open: drawer.offer != 0)
                 case .guiOutputDrawer(let drawer):
                     setSurface(&nextMask, .outputDrawer, open: drawer.offer != 0)
-                case .guiTasksDrawer(let drawer):
-                    setSurface(&nextMask, .tasksDrawer, open: drawer.visible)
                 case .guiAgentChat(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                     setSurface(&nextMask, .agentChat, open: visible)
-                case .guiAgentQueue(let queue):
-                    setSurface(&nextMask, .agentQueue, open: queue != nil)
-                case .guiAgentHelp(let visible, _):
-                    setSurface(&nextMask, .agentHelp, open: visible)
                 case .guiSubagentPeek(let peek):
                     nextPeekOpen = peek.pane != nil || !peek.steps.isEmpty
                     setSurface(&nextMask, .subagentPeek, open: nextPeekOpen)
                 case .guiSubagentPeekTranscript:
                     guard nextPeekOpen else { return false }
-                case .guiTaskReview(let review):
-                    if review.generation == 0 {
-                        nextTaskReview = nil
-                        setSurface(&nextMask, .taskReview, open: false)
-                    } else if review.replaceNodes {
-                        nextTaskReview = (review.windowID, review.generation)
-                        setSurface(&nextMask, .taskReview, open: true)
-                    } else {
-                        guard let prev = nextTaskReview,
-                              prev.windowID == review.windowID,
-                              prev.generation == review.generation,
-                              review.nodes.isEmpty else {
-                            return false
-                        }
-                        setSurface(&nextMask, .taskReview, open: true)
-                    }
                 default:
                     break
                 }
@@ -680,7 +656,6 @@ struct SwiftRustDifferentialTests {
             extensionOverlayOpen = nextExtOverlay
             extensionPanelOpen = nextExtPanel
             committedSubagentPeekOpen = nextPeekOpen
-            committedTaskReview = nextTaskReview
             return true
         }
 
@@ -826,13 +801,17 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        // Swift no longer decodes which-key, the minibuffer, the picker or the act menu, so their bits come from whether the snapshot the shell reads holds them.
+        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help or task review, so their bits come from whether the snapshot the shell reads holds them.
         var expectedMask = swift.openSurfacesMask
         for (surface, open) in [
             (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
             (.minibuffer, chromeSnapshot.minibuffer != nil),
             (.picker, chromeSnapshot.picker != nil),
             (.actMenu, chromeSnapshot.actMenu != nil),
+            (.tasksDrawer, chromeSnapshot.tasksDrawer != nil),
+            (.agentQueue, chromeSnapshot.agentQueue != nil),
+            (.agentHelp, chromeSnapshot.agentHelp != nil),
+            (.taskReview, chromeSnapshot.taskReview != nil),
         ] {
             expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
@@ -2270,6 +2249,12 @@ extension SwiftRustDifferentialTests {
         for golden in goldens {
             var rust = MingaCoreSession()
             let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            if Self.refusesText(golden) {
+                // Queue and Help text must be UTF-8, as Swift's retired decoders required; the BEAM's byte-preserving golden is refused whole.
+                #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
+                #expect(rust.chromeSnapshot().agentQueue == nil && rust.chromeSnapshot().agentHelp == nil, "\(golden.name): nothing shown")
+                continue
+            }
             #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
             let snapshot = rust.chromeSnapshot()
             switch golden.message {
@@ -2647,5 +2632,427 @@ extension SwiftRustDifferentialTests {
         #expect(cleared.statusBar == nil && !cleared.hasSameStatusBar(as: replaced))
         rust = MingaCoreSession()
         #expect(first.statusBar == firstBar)
+    }
+}
+
+// MARK: - Suite 3e: Agent-workflow surfaces from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    private static let agentMessages: Set<String> = [
+        "gui_tasks_drawer", "gui_task_review", "gui_agent_queue", "gui_agent_help", "gui_surface_layout",
+    ]
+
+    /// The BEAM's golden fixtures for the agent-workflow surfaces, with the values the BEAM gave its encoder.
+    private static func loadAgentGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, agentMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    private static func expectEmptyList(_ empty: MingaEmptyList?, _ expected: [String: Any]?, _ label: String) {
+        guard let empty, let expected else {
+            Issue.record("\(label): empty list missing"); return
+        }
+        expectText(empty.glyph, expected["Glyph"], "\(label) glyph")
+        expectText(empty.title, expected["Title"], "\(label) title")
+        expectText(empty.why, expected["Why"], "\(label) why")
+        #expect(UInt64(empty.selected) == number(expected["Selected"]), "\(label) selected")
+        let actions = list(expected["Actions"])
+        #expect(empty.actions.count == actions.count, "\(label) action count")
+        for (action, want) in zip(empty.actions, actions) {
+            expectText(action.id, want["ID"], "\(label) action id")
+            expectText(action.key, want["Key"], "\(label) action key")
+            expectText(action.label, want["Label"], "\(label) action label")
+        }
+    }
+
+    private static func expectTasksDrawer(_ drawer: MingaTasksDrawer?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(drawer == nil, "\(label): hidden"); return
+        }
+        guard let drawer else { Issue.record("\(label): drawer missing"); return }
+        #expect(UInt64(drawer.focused) == number(expected["Focused"]), "\(label) focused")
+        for (actual, key) in [(drawer.name, "Name"), (drawer.title, "Title"), (drawer.note, "Note"), (drawer.viewTitle, "ViewTitle"), (drawer.prompt, "Prompt")] {
+            expectText(actual, expected[key], "\(label) \(key)")
+        }
+        let counts = list(expected["Counts"])
+        #expect(drawer.counts.map { [UInt64($0.state), UInt64($0.count)] } == counts.map { [number($0["State"]), number($0["Count"])] }, "\(label) counts")
+        func expectHints(_ hints: [MingaTasksDrawerHint], _ want: [[String: Any]], _ what: String) {
+            #expect(hints.count == want.count, "\(what) count")
+            for (hint, item) in zip(hints, want) {
+                expectText(hint.key, item["Key"], "\(what) key")
+                expectText(hint.label, item["Label"], "\(what) label")
+            }
+        }
+        func expectLines(_ lines: [MingaTasksDrawerLine], _ want: [[String: Any]], _ what: String) {
+            #expect(lines.map { UInt64($0.number) } == want.map { number($0["Number"]) }, "\(what) numbers")
+            for (line, item) in zip(lines, want) { expectText(line.text, item["Text"], "\(what) text") }
+        }
+        expectHints(drawer.hints, list(expected["Hints"]), "\(label) hints")
+        let rows = list(expected["Rows"])
+        #expect(drawer.rows.count == rows.count, "\(label) row count")
+        for (row, want) in zip(drawer.rows, rows) {
+            let context = "\(label) row \(row.id)"
+            #expect([UInt64(row.depth), UInt64(row.flags), UInt64(row.state), row.approvalOffer]
+                == [number(want["Depth"]), number(want["Flags"]), number(want["State"]), number(want["ApprovalOffer"])], "\(context) scalars")
+            for (actual, key) in [(row.id, "ID"), (row.title, "Title"), (row.words, "Words"), (row.age, "Age")] {
+                expectText(actual, want[key], "\(context) \(key)")
+            }
+            expectLines(row.detail, list(want["Detail"]), "\(context) detail")
+            expectHints(row.actions, list(want["Actions"]), "\(context) actions")
+        }
+        #expect(UInt64(drawer.view) == number(expected["View"]) && UInt64(drawer.viewOffset) == number(expected["ViewOffset"])
+            && drawer.keyOffer == number(expected["KeyOffer"]), "\(label) view and offer")
+        expectLines(drawer.viewLines, list(expected["ViewLines"]), "\(label) view lines")
+        if number(expected["HasEmpty"]) == 1 {
+            expectEmptyList(drawer.empty, object(expected["Empty"]), "\(label) empty")
+        } else {
+            #expect(drawer.empty == nil, "\(label) no empty state")
+        }
+    }
+
+    private static func expectAgentQueue(_ queue: MingaAgentQueue?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(queue == nil, "\(label): hidden"); return
+        }
+        guard let queue else { Issue.record("\(label): queue missing"); return }
+        #expect([UInt64(queue.focused), UInt64(queue.workspaceID), queue.selectedID]
+            == [number(expected["Focused"]), number(expected["WorkspaceID"]), number(expected["SelectedID"])], "\(label) scalars")
+        for (actual, key) in [(queue.recordID, "RecordID"), (queue.title, "Title"), (queue.summary, "Summary"), (queue.removedNote, "RemovedNote")] {
+            expectText(actual, expected[key], "\(label) \(key)")
+        }
+        let hints = list(expected["Hints"])
+        #expect(queue.hints.map { UInt64($0.action) } == hints.map { number($0["Action"]) }, "\(label) hint actions")
+        for (hint, want) in zip(queue.hints, hints) {
+            expectText(hint.key, want["Key"], "\(label) hint key")
+            expectText(hint.label, want["Label"], "\(label) hint label")
+        }
+        for (rows, key) in [(queue.pending, "Pending"), (queue.removed, "Removed")] {
+            let want = list(expected[key])
+            #expect(rows.count == want.count, "\(label) \(key) count")
+            for (row, item) in zip(rows, want) {
+                let context = "\(label) \(key) \(row.id)"
+                #expect([row.id, row.revision, UInt64(row.kind), UInt64(row.attachmentCount), UInt64(row.moreLines), UInt64(row.sendNow)]
+                    == [number(item["ID"]), number(item["Revision"]), number(item["Kind"]), number(item["AttachmentCount"]), number(item["MoreLines"]), number(item["SendNow"])],
+                    "\(context) scalars")
+                expectText(row.label, item["Label"], "\(context) label")
+                expectText(row.preview, item["Preview"], "\(context) preview")
+                let attachments = list(item["Attachments"])
+                #expect(row.attachments.count == attachments.count, "\(context) attachment count")
+                for (attachment, want) in zip(row.attachments, attachments) { expectText(attachment, want["Label"], "\(context) attachment") }
+            }
+        }
+        expectEmptyList(queue.empty, object(expected["Empty"]), "\(label) empty")
+    }
+
+    private static func expectAgentHelp(_ groups: [MingaAgentHelpGroup]?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(groups == nil, "\(label): hidden"); return
+        }
+        guard let groups else { Issue.record("\(label): help missing"); return }
+        let want = list(expected["Groups"])
+        #expect(groups.count == want.count, "\(label) group count")
+        for (group, item) in zip(groups, want) {
+            expectText(group.title, item["Title"], "\(label) title")
+            let bindings = list(item["Bindings"])
+            #expect(group.bindings.count == bindings.count, "\(label) binding count")
+            for (binding, b) in zip(group.bindings, bindings) {
+                expectText(binding.key, b["Key"], "\(label) key")
+                expectText(binding.description, b["Description"], "\(label) description")
+            }
+        }
+    }
+
+    private static func expectSurfaceLayout(_ placements: [MingaSurfacePlacement]?, _ expected: [String: Any], _ label: String) {
+        guard let placements else { Issue.record("\(label): layout missing"); return }
+        let want = list(expected["Placements"]).map { item -> [UInt64] in
+            let rect = object(item["Rect"]) ?? [:]
+            return [number(item["SurfaceID"]), number(rect["Row"]), number(rect["Col"]), number(rect["Width"]), number(rect["Height"]), number(item["Z"]), number(item["HitKind"])]
+        }
+        #expect(placements.map { [UInt64($0.surfaceID), UInt64($0.row), UInt64($0.col), UInt64($0.width), UInt64($0.height), UInt64($0.z), UInt64($0.hitKind)] } == want, "\(label) placements")
+    }
+
+    private static func expectTaskReview(_ snapshot: MingaChromeSnapshot, _ expected: [String: Any], _ label: String) {
+        guard let review = snapshot.taskReview else { Issue.record("\(label): review missing"); return }
+        #expect([UInt64(review.windowID), review.generation, review.offer, UInt64(review.selectedLine)]
+            == [number(expected["WindowID"]), number(expected["Generation"]), number(expected["Offer"]), number(expected["SelectedLine"])], "\(label) scalars")
+        #expect(review.closedGroups.map(UInt64.init) == list(expected["ClosedGroups"]).map { number($0["Line"]) }, "\(label) closed groups")
+        let nodes = list(expected["Nodes"])
+        let actual = snapshot.taskReviewNodes
+        #expect(review.nodeCount == nodes.count && actual.count == nodes.count, "\(label) node count")
+        for (node, want) in zip(actual, nodes) {
+            let context = "\(label) node \(node.line)"
+            #expect([UInt64(node.kind), UInt64(node.line), UInt64(node.flags)] == [number(want["Kind"]), number(want["Line"]), number(want["Flags"])], "\(context) scalars")
+            expectText(node.id, want["ID"], "\(context) id")
+            expectText(node.parentID, want["ParentID"], "\(context) parent")
+            let fields = list(want["Fields"])
+            #expect(node.fields.map { [UInt64($0.role), UInt64($0.state), UInt64($0.action), UInt64($0.firstByte), UInt64($0.lastByte)] }
+                == fields.map { [number($0["Role"]), number($0["State"]), number($0["Action"]), number($0["FirstByte"]), number($0["LastByte"])] }, "\(context) fields")
+            for (field, f) in zip(node.fields, fields) { expectText(field.text, f["Text"], "\(context) field text") }
+        }
+    }
+
+    /// Whether `golden` is a queue or Help whose text, outside the queue's shared empty state, is not UTF-8: the core refuses it.
+    private static func refusesText(_ golden: OverlayGolden) -> Bool {
+        guard golden.message == "gui_agent_queue" || golden.message == "gui_agent_help" else { return false }
+        func invalid(_ value: Any?) -> Bool {
+            switch value {
+            case let raw as [String: Any] where raw["base64"] != nil:
+                let bytes = (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+                return String(data: bytes, encoding: .utf8) == nil
+            case let object as [String: Any]:
+                return object.contains { key, value in key != "Empty" && invalid(value) }
+            case let array as [Any]:
+                return array.contains { invalid($0) }
+            default:
+                return false
+            }
+        }
+        return invalid(golden.expected)
+    }
+
+    @Test("Suite 3e: the tasks drawer, task review, agent queue, agent help and surface layout come from the snapshot byte for byte as the BEAM encoded them")
+    func agentSurfaceGoldenParity() throws {
+        let goldens = try Self.loadAgentGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.agentMessages, "every agent surface has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            if Self.refusesText(golden) {
+                // Queue and Help text must be UTF-8, as Swift's retired decoders required; the BEAM's byte-preserving golden is refused whole.
+                #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
+                #expect(rust.chromeSnapshot().agentQueue == nil && rust.chromeSnapshot().agentHelp == nil, "\(golden.name): nothing shown")
+                continue
+            }
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_tasks_drawer": Self.expectTasksDrawer(snapshot.tasksDrawer, golden.expected, golden.name)
+            case "gui_agent_queue": Self.expectAgentQueue(snapshot.agentQueue, golden.expected, golden.name)
+            case "gui_agent_help": Self.expectAgentHelp(snapshot.agentHelp, golden.expected, golden.name)
+            case "gui_surface_layout": Self.expectSurfaceLayout(snapshot.surfaceLayout, golden.expected, golden.name)
+            default: Self.expectTaskReview(snapshot, golden.expected, golden.name)
+            }
+        }
+    }
+
+    @Test("Suite 3e: Swift steps over every agent surface the BEAM encodes by its framing, landing on the next command")
+    func agentSurfaceGoldensStepOverExactly() throws {
+        for golden in try Self.loadAgentGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// One queue row as the BEAM frames it.
+    private struct QueueRowBytes {
+        var id: UInt64 = 1
+        var revision: UInt64 = 1
+        var kind: UInt8 = 0
+        var sendNow: UInt8 = 0
+        var preview = Data("preview".utf8)
+    }
+
+    /// `gui_agent_queue` with one pending row and one hint, as given.
+    private static func agentQueueCmd(visible: UInt8 = 1, focused: UInt8 = 1, hintAction: UInt8 = 5, row: QueueRowBytes = QueueRowBytes()) -> Data {
+        var body = Data([visible])
+        guard visible != 0 else { return len32Command(OP_GUI_AGENT_QUEUE, body) }
+        body.append(focused)
+        appendU32(&body, 1)
+        for text in ["record", "*minga-queue*", "1 queued", ""] { appendString16(&body, text) }
+        appendU64(&body, 0)
+        body.append(1)
+        body.append(hintAction)
+        appendString8(&body, "q")
+        appendString16(&body, "close")
+        body.append(1)
+        appendU64(&body, row.id)
+        appendU64(&body, row.revision)
+        body.append(row.kind)
+        appendString8(&body, "1")
+        appendU16(&body, UInt16(row.preview.count))
+        body.append(row.preview)
+        appendU16(&body, 0)
+        appendU16(&body, 0)
+        body.append(row.sendNow)
+        body.append(0)
+        body.append(0)
+        appendString8(&body, "")
+        appendString16(&body, "")
+        appendString16(&body, "")
+        body.append(contentsOf: [0, 0])
+        return len32Command(OP_GUI_AGENT_QUEUE, body)
+    }
+
+    /// Visible `gui_agent_help` with one group of the given bindings, raw bytes as given.
+    private static func agentHelpCmd(title: Data = Data("Chat".utf8), bindings: [(key: Data, description: Data)]) -> Data {
+        var body = Data([1, 1, 1])
+        appendU16(&body, UInt16(title.count))
+        body.append(title)
+        body.append(UInt8(bindings.count))
+        for binding in bindings {
+            body.append(UInt8(binding.key.count))
+            body.append(binding.key)
+            appendU16(&body, UInt16(binding.description.count))
+            body.append(binding.description)
+        }
+        return len32Command(OP_GUI_AGENT_HELP, body)
+    }
+
+    /// One review node as the BEAM frames it, with one field.
+    private struct ReviewNodeBytes {
+        var id = "a"
+        var line: UInt32 = 0
+        var flags: UInt8 = 1
+        var action: UInt8 = 1
+        var firstByte: UInt32 = 0
+        var lastByte: UInt32 = 1
+    }
+
+    /// `gui_task_review` as given.
+    private static func taskReviewCmd(
+        window: UInt16 = 5, generation: UInt64 = 3, offer: UInt64 = 1, selected: UInt32 = .max, closed: [UInt32] = [],
+        replace: UInt8 = 1, nodes: [ReviewNodeBytes] = [ReviewNodeBytes(), ReviewNodeBytes(id: "b", line: 1, flags: 0)]
+    ) -> Data {
+        var body = Data()
+        appendU16(&body, window)
+        appendU64(&body, generation)
+        appendU64(&body, offer)
+        appendU32(&body, selected)
+        appendU32(&body, UInt32(closed.count))
+        for line in closed { appendU32(&body, line) }
+        body.append(replace)
+        appendU32(&body, UInt32(nodes.count))
+        for node in nodes {
+            appendString16(&body, node.id)
+            appendString16(&body, "")
+            body.append(5)
+            appendU32(&body, node.line)
+            body.append(node.flags)
+            appendU16(&body, 1)
+            body.append(contentsOf: [4, 0, node.action])
+            appendU32(&body, node.firstByte)
+            appendU32(&body, node.lastByte)
+            appendU32(&body, 1)
+            body.append(UInt8(ascii: "x"))
+        }
+        return len32Command(OP_GUI_TASK_REVIEW, body)
+    }
+
+    @Test("Suite 3e: Help longer than 65,535 bytes comes from the snapshot whole, not truncated")
+    func largeHelpFromSnapshot() throws {
+        let long = String(repeating: "b", count: 40_000)
+        var rust = MingaCoreSession()
+        let command = Self.agentHelpCmd(title: Data("Large help".utf8), bindings: [
+            (Data("a".utf8), Data(String(repeating: "a", count: 40_000).utf8)), (Data("b".utf8), Data(long.utf8)),
+        ])
+        #expect(command.count > 65_535)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([command]))).framesCommitted == 1)
+        let groups = try #require(rust.chromeSnapshot().agentHelp)
+        #expect(groups.map(\.title) == ["Large help"])
+        #expect(groups.first?.bindings.map(\.key) == ["a", "b"])
+        #expect(groups.first?.bindings.last?.description == long)
+    }
+
+    @Test("Suite 3e: each agent surface is applied once, review nodes keep their identity under metadata updates, snapshots never change under later frames, and the core refuses what Swift's retired decoders refused")
+    func agentSurfaceIdentityAndRefusalParity() throws {
+        let goldens = try Self.loadAgentGoldens()
+        let drawer = try Self.golden("gui_tasks_drawer.rows_and_diff", in: goldens)
+        let queue = try Self.golden("gui_agent_queue.empty_state", in: goldens)
+        let help = try Self.golden("gui_agent_help.visible_groups", in: goldens)
+        let layout = try Self.golden("gui_surface_layout.typical", in: goldens)
+        let review = try Self.golden("gui_task_review.nodes", in: goldens)
+
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        func same(_ a: MingaChromeSnapshot, _ b: MingaChromeSnapshot) -> [Bool] {
+            [a.hasSameTasksDrawer(as: b), a.hasSameAgentQueue(as: b), a.hasSameAgentHelp(as: b),
+             a.hasSameSurfaceLayout(as: b), a.hasSameTaskReview(as: b), a.hasSameTaskReviewNodes(as: b)]
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.tasksDrawer == nil && empty.agentQueue == nil && empty.agentHelp == nil && empty.surfaceLayout == nil && empty.taskReview == nil)
+        #expect(same(empty, empty) == Array(repeating: true, count: 6) && empty.hasSameTaskReviewNodes(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([drawer, queue, help, layout, review]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        let firstDrawer = try #require(first.tasksDrawer)
+        #expect(same(first, empty) == Array(repeating: false, count: 6))
+
+        // A frame that does not send them keeps every command; the same bytes sent again are new commands with the same values.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(same(retained, first) == Array(repeating: true, count: 6))
+        #expect(delta(3, [drawer, queue, help, layout, review]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(same(resent, retained) == Array(repeating: false, count: 6))
+        #expect(resent.tasksDrawer == firstDrawer && resent.agentQueue == first.agentQueue && resent.agentHelp == first.agentHelp
+            && resent.surfaceLayout == first.surfaceLayout && resent.taskReview == first.taskReview && resent.taskReviewNodes == first.taskReviewNodes)
+
+        // A review metadata update is a new review command on the very same nodes, which the snapshot still reads.
+        #expect(delta(4, [Self.taskReviewCmd(window: 5, generation: .max, offer: 13, selected: 0, replace: 0, nodes: [])]).framesCommitted == 1)
+        let moved = rust.chromeSnapshot()
+        #expect(!moved.hasSameTaskReview(as: resent) && moved.hasSameTaskReviewNodes(as: resent))
+        #expect(moved.taskReview?.offer == 13 && moved.taskReview?.selectedLine == 0 && moved.taskReviewNodes == resent.taskReviewNodes)
+
+        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        let close = Self.taskReviewCmd(window: 0, generation: 0, offer: 0, replace: 0, nodes: [])
+        for (label, bad) in [
+            ("queue visibility 2", Self.agentQueueCmd(visible: 2)),
+            ("queue focus 2", Self.agentQueueCmd(focused: 2)),
+            ("queue hint action 8", Self.agentQueueCmd(hintAction: 8)),
+            ("queue row id 0", Self.agentQueueCmd(row: QueueRowBytes(id: 0))),
+            ("queue row revision 0", Self.agentQueueCmd(row: QueueRowBytes(revision: 0))),
+            ("queue row kind 2", Self.agentQueueCmd(row: QueueRowBytes(kind: 2))),
+            ("queue row send-now 2", Self.agentQueueCmd(row: QueueRowBytes(sendNow: 2))),
+            ("queue row preview not UTF-8", Self.agentQueueCmd(row: QueueRowBytes(preview: Data([0x62, 0xFF, 0xFE])))),
+            ("help description not UTF-8", Self.agentHelpCmd(bindings: [(Data("q".utf8), Data([0xC0]))])),
+            ("help title not UTF-8", Self.agentHelpCmd(title: Data([0xFF]), bindings: [])),
+            ("review replace 2", Self.taskReviewCmd(replace: 2)),
+            ("review close naming an offer", Self.taskReviewCmd(window: 0, generation: 0, offer: 1, replace: 0, nodes: [])),
+            ("review close naming a selection", Self.taskReviewCmd(window: 0, generation: 0, offer: 0, selected: 0, replace: 0, nodes: [])),
+            ("review open on window 0", Self.taskReviewCmd(window: 0)),
+            ("review field action 5", Self.taskReviewCmd(nodes: [ReviewNodeBytes(action: 5)])),
+            ("review backwards field", Self.taskReviewCmd(nodes: [ReviewNodeBytes(firstByte: 2, lastByte: 1)])),
+            ("review nodes on one line", Self.taskReviewCmd(nodes: [ReviewNodeBytes(), ReviewNodeBytes(id: "b")])),
+            ("review nodes with one id", Self.taskReviewCmd(nodes: [ReviewNodeBytes(), ReviewNodeBytes(line: 1)])),
+        ] {
+            let status = delta(5, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(same(rust.chromeSnapshot(), moved) == Array(repeating: true, count: 6), "\(label): unchanged")
+        }
+        // Accepted: a hidden queue, the BEAM's close, and a review for a window the frame does not hold.
+        #expect(delta(5, [Self.agentQueueCmd(visible: 0), close]).framesCommitted == 1)
+        let closed = rust.chromeSnapshot()
+        #expect(closed.agentQueue == nil && closed.taskReview == nil && closed.taskReviewNodes.isEmpty)
+        #expect(delta(6, [Self.taskReviewCmd(window: 9)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().taskReview?.windowID == 9)
+
+        // A keyframe that sends none leaves none; earlier snapshots keep what they held, even after their session is gone.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 7))).framesCommitted == 1)
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.tasksDrawer == nil && cleared.agentQueue == nil && cleared.agentHelp == nil
+            && cleared.surfaceLayout == nil && cleared.taskReview == nil)
+        rust = MingaCoreSession()
+        #expect(first.tasksDrawer == firstDrawer && first.taskReviewNodes.count == 2)
     }
 }

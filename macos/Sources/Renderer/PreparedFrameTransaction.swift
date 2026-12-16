@@ -27,10 +27,7 @@ package extension GUIFrameImpact {
              .guiSplitSeparators, .guiAgentTranscript:
             return .editor
 
-        case .guiTaskReview:
-            return .editor
-
-        case .guiAgentHelp, .guiAgentQueue, .guiSubagentPeek, .guiSubagentPeekTranscript, .guiConversationRect:
+        case .guiSubagentPeek, .guiSubagentPeekTranscript:
             return .editor
 
         case .guiCompletion, .guiCompletionSelection, .guiHoverPopup, .guiHoverAction,
@@ -42,7 +39,7 @@ package extension GUIFrameImpact {
 
         case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
              .guiGitStatus,
-             .guiEditTimeline, .guiTasksDrawer, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
+             .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
              .guiSidebars:
             return .shell
 
@@ -292,14 +289,14 @@ struct PreparedFrameTransaction {
     /// Transcript preparation work performed by this frame. Unrelated frames stay zeroed.
     let transcriptAccountingCounters: AgentTranscriptAccountingCounters
 
-    /// This transaction with the core chrome its frame committed, so its editor snapshot draws the core's gutter authorship.
-    func withChrome(_ chrome: MingaChromeSnapshot?) -> PreparedFrameTransaction {
-        // A staged snapshot's surfaces start with no authorship, so an authority without a core changes nothing.
+    /// This transaction with the core chrome its frame committed, so its editor snapshot draws the core's gutter authorship and its open task review (`review`, built from that chrome).
+    func withChrome(_ chrome: MingaChromeSnapshot?, review: Wire.TaskReviewDocument?) -> PreparedFrameTransaction {
+        // A staged snapshot's surfaces start with no authorship and no review, so an authority without a core changes nothing.
         guard let editorSnapshot, chrome != nil else { return self }
         return PreparedFrameTransaction(
             frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
             theme: theme, chrome: self.chrome, overlays: overlays, resources: resources, focus: focus,
-            metadata: metadata, editorSnapshot: editorSnapshot.withChrome(chrome),
+            metadata: metadata, editorSnapshot: editorSnapshot.withChrome(chrome, review: review),
             residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts,
             transcriptAccountingCounters: transcriptAccountingCounters
         )
@@ -384,7 +381,6 @@ struct PreparedFrameTransactionBuilder {
     private var theme: PreparedThemeUpdate?
     private var semanticImpact: GUIFrameImpact = []
     private var workingWindows: [UInt16: GUIWindowContent]
-    private var workingReviews: [UInt16: Wire.TaskReviewDocument]
     private var workingResidentSemantics: [UInt16: ResidentSemanticStore]
     private let initializedResidentSemanticWindowIds: Set<UInt16>
     private var pendingResidentSemanticWindowIds: Set<UInt16> = []
@@ -430,7 +426,6 @@ struct PreparedFrameTransactionBuilder {
         baseFrameSeq: UInt32,
         generation: UInt32,
         committedWindows: [UInt16: GUIWindowContent],
-        committedReviews: [UInt16: Wire.TaskReviewDocument] = [:],
         committedResidentSemantics: [UInt16: ResidentSemanticStore] = [:],
         committedGutters: [UInt16: Wire.WindowGutter],
         committedIndentGuides: [UInt16: IndentGuideData],
@@ -446,7 +441,6 @@ struct PreparedFrameTransactionBuilder {
         self.baseFrameSeq = baseFrameSeq
         self.generation = generation
         self.workingWindows = baseFrameSeq == 0 ? [:] : committedWindows
-        workingReviews = baseFrameSeq == 0 ? [:] : committedReviews
         self.workingResidentSemantics = baseFrameSeq == 0 ? [:] : committedResidentSemantics
         // A keyframe replaces every window, so semantics committed for content it
         // replaces impose no obligation on it. Carrying them over made every
@@ -475,9 +469,6 @@ struct PreparedFrameTransactionBuilder {
             stagingWeight = try transcriptWeight.adding(workingPeekTranscript.resourceWeight)
             for content in workingWindows.values {
                 stagingWeight = try stagingWeight.adding(content.exactResourceWeight())
-            }
-            for review in workingReviews.values {
-                stagingWeight = try stagingWeight.adding(review.resourceWeight)
             }
             for gutter in workingGutters.values {
                 stagingWeight = try stagingWeight.adding(FrameResourceWeight(arrayEntries: gutter.reviewMarks.count))
@@ -621,7 +612,7 @@ struct PreparedFrameTransactionBuilder {
             )
 
         case .guiCompletion, .guiCompletionSelection,
-             .guiAgentChat, .guiAgentQueue, .guiAgentHelp, .guiHoverPopup, .guiHoverAction,
+             .guiAgentChat, .guiHoverPopup, .guiHoverAction,
              .guiSignatureHelp, .guiFloatPopup, .guiExtensionOverlay,
              .guiEmptyState, .protocolError:
             stageReplacing(
@@ -631,7 +622,7 @@ struct PreparedFrameTransactionBuilder {
 
         case .setTitle, .setWindowBg, .presentationTarget, .guiGutterSeparator, .guiCursorline,
              .guiLineSpacing, .guiCursorAnimation, .guiSplitSeparators,
-             .clipboardWrite, .guiConversationRect:
+             .clipboardWrite:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .metadata
@@ -668,23 +659,9 @@ struct PreparedFrameTransactionBuilder {
             // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
-        case .guiTaskReview(let update):
-            if update.generation == 0 {
-                for previous in workingReviews.values {
-                    guard replaceStagingWeight(removing: previous.resourceWeight, adding: .init()) else { return }
-                }
-                workingReviews.removeAll()
-            } else if let review = Wire.TaskReviewDocument(update: update, previous: workingReviews[update.windowID]) {
-                let oldWeight = workingReviews[update.windowID]?.resourceWeight ?? .init()
-                guard replaceStagingWeight(removing: oldWeight, adding: review.resourceWeight) else { return }
-                workingReviews[update.windowID] = review
-            } else {
-                rejection = .missingWindowReference(windowId: update.windowID)
-            }
-
         case .guiFileTree, .guiObservatory,
              .guiGitStatus, .guiNotifications,
-             .guiEditTimeline, .guiTasksDrawer, .guiExtensionPanel, .guiSidebars:
+             .guiEditTimeline, .guiExtensionPanel, .guiSidebars:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .chrome
@@ -709,11 +686,6 @@ struct PreparedFrameTransactionBuilder {
         let liveWindowIds = Set(workingWindows.keys)
         if let missingReference = referencedWindowIds.subtracting(liveWindowIds).min() {
             return .failure(.missingWindowReference(windowId: missingReference))
-        }
-        for (id, review) in workingReviews {
-            guard let content = workingWindows[id] else { return .failure(.missingWindowReference(windowId: id)) }
-            guard let combined = try? content.exactResourceWeight().adding(review.resourceWeight),
-                  combined.firstExceeded(limit: residentLimit) == nil else { return .failure(.resourcePolicy) }
         }
         for content in workingWindows.values where content.rowStore.mode.isResident {
             guard validResidentGeometry(content) else {
@@ -757,7 +729,6 @@ struct PreparedFrameTransactionBuilder {
                 frameState: snapshotFrameState,
                 themeColors: preparedThemeColors,
                 windowContents: workingWindows,
-                windowReviews: workingReviews,
                 windowResidentSemantics: workingResidentSemantics,
                 windowGutters: workingGutters,
                 windowIndentGuides: workingIndentGuides,
@@ -1215,18 +1186,13 @@ private extension RenderCommand {
         case .guiRequest: 59
         case .guiCompletionSelection: 60
         case .guiTextPresentation: 62
-        case .guiAgentHelp: 65
         case .agentDesktopNotification: 66
-        case .guiTasksDrawer: 67
         case .guiMenuBar: 68
-        case .guiAgentQueue: 69
         case .guiSubagentPeek: 70
         case .guiSubagentPeekTranscript: 71
         case .guiFileLocationAction: 73
         case .guiDiagnosticsDrawer: 74
         case .guiQuickfixDrawer: 75
-        case .guiConversationRect: 76
-        case .guiTaskReview: 77
         case .guiDropResult: 78
         case .resetProbe: 79
         }

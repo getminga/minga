@@ -73,7 +73,6 @@ struct GUIFrameRoutingTests {
             ("completion selection", .guiCompletionSelection(generation: 1, selectedItemID: "item", documentation: docLines("docs")), .editorOverlay),
             ("hover", .guiHoverPopup(visible: false, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, lines: []), .editorOverlay),
             ("sidebar", .guiFileTree(version: 1, treeFlags: 0, treeState: 0, selectedId: "", treeWidth: 0, rootPath: "", errorReason: "", entries: []), .shell),
-            ("independent agent help", .guiAgentHelp(visible: true, groups: []), .editor),
             ("output drawer inset", .guiOutputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)), [.shell, .windowOverlay]),
             ("extension panels", .guiExtensionPanel([]), [.shell, .windowOverlay]),
             ("resync overlay", .protocolError(message: "mismatch"), .windowOverlay),

@@ -37,18 +37,21 @@ struct AgentQueueTests {
     func commandBoundaries() throws {
         let hide = framed([0])
         let show = queueCommand()
-        let commands = try decodeFrame(from: hide + show + hide).commands
-        #expect(commands.count == 3)
-        guard case .guiAgentQueue(nil) = commands.first?.command,
-              case .guiAgentQueue(nil) = commands.last?.command else {
-            Issue.record("Expected both queue hide commands")
-            return
+        // The last queue command in a frame is the one it commits.
+        #expect(try committedQueue(hide + show + hide) == nil)
+        #expect(try committedQueue(hide + hide + show) != nil)
+        // The core refuses a queue command that is not exactly one well-formed window, so the frame never publishes.
+        for malformed in [
+            framed([0, 0]), framed([2]), framed(Array(show.dropFirst(5).dropLast())) + hide,
+            framed(Array(show.dropFirst(5)) + [0]), queueCommand(rowRevision: 0),
+        ] {
+            let gui = GUIState()
+            let harness = CoreFrameHarness()
+            let dispatcher = harness.makeDispatcher(guiState: gui)
+            harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: show)
+            harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: malformed)
+            #expect(gui.agentQueueState.snapshot?.pending.count == 32)
         }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed([0, 0])) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed([2])) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed(Array(show.dropFirst(5).dropLast())) + hide) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: framed(Array(show.dropFirst(5)) + [0])) }
-        #expect(throws: ProtocolDecodeError.self) { try decodeFrame(from: queueCommand(rowRevision: 0)) }
 
         let empty = try visibleQueue(in: queueCommand(empty: true))
         #expect(empty.selectedRow == nil)
@@ -67,23 +70,23 @@ struct AgentQueueTests {
             if case .focusOwnerChanged(let owner) = effect { policy.focusOwnerDidChange(owner) }
         })
         let queue = try visibleQueue(in: queueCommand())
-        let empty = try visibleQueue(in: queueCommand(empty: true))
-        // The shared Rust core owns gui_focus_owner, so the queue's owner goes to it as bytes.
+        // The shared Rust core owns gui_focus_owner and the queue, so both go to it as bytes.
         let focus = Data([OP_GUI_FOCUS_OWNER, 0, 10, 0, 15, 0, 0, 0, 1, 0, 0, 0, 7])
         harness.send(
-            CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentQueue(empty), .guiAgentQueue(queue)]),
-            to: dispatcher, coreOnly: focus
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: focus + queueCommand(empty: true) + queueCommand()
         )
         #expect(gui.editorInput.agentQueueState.snapshot == queue)
         #expect(gui.focusOwnerState.decodedOwner?.ownsAgentQueue == true)
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .editorView)
 
         // An incomplete theme refuses the frame, so it never publishes.
-        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiAgentQueue(nil), .guiTheme(slots: [])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]), to: dispatcher, coreOnly: framed([0]))
         #expect(gui.agentQueueState.snapshot == queue)
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, [.guiAgentQueue(nil)]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: framed([0]))
         #expect(gui.agentQueueState.snapshot == nil)
-        dispatcher.applyForTesting(.guiAgentQueue(queue))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher, coreOnly: queueCommand())
+        #expect(gui.agentQueueState.snapshot == queue)
         gui.resetProtocolConnection()
         #expect(gui.agentQueueState.snapshot == nil)
     }
@@ -144,13 +147,17 @@ struct AgentQueueTests {
         #expect(diagnosticOpcode == OP_LOG_MESSAGE)
     }
 
+    /// The queue the dispatcher shows after the core commits one keyframe holding `commands`.
+    private func committedQueue(_ commands: Data) throws -> Wire.AgentQueue? {
+        let gui = GUIState()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: commands)
+        return gui.agentQueueState.snapshot
+    }
+
     private func visibleQueue(in packet: Data) throws -> Wire.AgentQueue {
-        let (command, size) = try decodeCommand(data: packet, offset: 0)
-        #expect(size == packet.count)
-        guard case .guiAgentQueue(let queue) = command else {
-            throw ProtocolDecodeError.malformed
-        }
-        return try #require(queue)
+        try #require(try committedQueue(packet))
     }
 
     private func framed(_ body: [UInt8]) -> Data {

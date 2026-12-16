@@ -916,6 +916,189 @@ bool minga_chrome_snapshot_status_bar_message_action(const MingaChromeSnapshot *
 /** Whether both hold the very status bar one frame sent; a later frame that sends it again, even unchanged, holds a new one. NULL `previous` is the empty chrome. */
 bool minga_chrome_snapshot_same_status_bar(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/* --- Chrome snapshots: agent-workflow surfaces ---
+ *
+ * The tasks drawer (0xAC), task review (0xB3), the agent queue (0xAD), agent help (0xAB) and the surface layout (0xA4), each with a
+ * header accessor, indexed child accessors and a `same_*` check, as for the keyboard overlays. A header accessor returns false while
+ * its surface is hidden. Every `MingaBytes` borrows from the snapshot until `minga_chrome_snapshot_free`.
+ */
+
+/** The open tasks drawer. `focused` is the wire byte; `view` is 0 the list, 1 a request's diff, 2 a task's output. */
+typedef struct MingaTasksDrawer {
+    uint8_t focused;
+    MingaBytes name;
+    MingaBytes title;
+    MingaBytes note;
+    size_t count_count;
+    size_t hint_count;
+    size_t row_count;
+    uint8_t view;
+    MingaBytes view_title;
+    size_t view_line_count;
+    uint16_t view_offset;
+    MingaBytes prompt;
+    bool has_empty;
+    uint64_t key_offer;
+} MingaTasksDrawer;
+
+/** How many tasks are in one state; `state` is the design-token state byte. */
+typedef struct MingaTasksDrawerCount {
+    uint8_t state;
+    uint16_t count;
+} MingaTasksDrawerCount;
+
+typedef struct MingaTasksDrawerHint {
+    MingaBytes key;
+    MingaBytes label;
+} MingaTasksDrawerHint;
+
+/** One task or subagent row. `flags` bit 0 is the last child, bit 1 the selection. */
+typedef struct MingaTasksDrawerRow {
+    MingaBytes id;
+    uint8_t depth;
+    uint8_t flags;
+    uint8_t state;
+    MingaBytes title;
+    MingaBytes words;
+    MingaBytes age;
+    size_t detail_count;
+    size_t action_count;
+    uint64_t approval_offer;
+} MingaTasksDrawerRow;
+
+/** One detail or view line, with its number in the file a diff changes (0 for none). */
+typedef struct MingaTasksDrawerLine {
+    MingaBytes text;
+    uint32_t number;
+} MingaTasksDrawerLine;
+
+bool minga_chrome_snapshot_tasks_drawer(const MingaChromeSnapshot *snapshot, MingaTasksDrawer *out);
+bool minga_chrome_snapshot_tasks_drawer_count(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerCount *out);
+bool minga_chrome_snapshot_tasks_drawer_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerHint *out);
+bool minga_chrome_snapshot_tasks_drawer_row(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerRow *out);
+bool minga_chrome_snapshot_tasks_drawer_row_detail(const MingaChromeSnapshot *snapshot, size_t row, size_t index, MingaTasksDrawerLine *out);
+bool minga_chrome_snapshot_tasks_drawer_row_action(const MingaChromeSnapshot *snapshot, size_t row, size_t index, MingaTasksDrawerHint *out);
+bool minga_chrome_snapshot_tasks_drawer_view_line(const MingaChromeSnapshot *snapshot, size_t index, MingaTasksDrawerLine *out);
+/** Writes the drawer's empty state. Returns false when the drawer is hidden or has none. */
+bool minga_chrome_snapshot_tasks_drawer_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_tasks_drawer_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_tasks_drawer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open agent queue. `focused` is the wire byte; `selected_id` is 0 for no selection. */
+typedef struct MingaAgentQueue {
+    uint8_t focused;
+    uint32_t workspace_id;
+    MingaBytes record_id;
+    MingaBytes title;
+    MingaBytes summary;
+    MingaBytes removed_note;
+    uint64_t selected_id;
+    size_t hint_count;
+    size_t pending_count;
+    size_t removed_count;
+} MingaAgentQueue;
+
+/** A key the queue offers; `action` is its `agent_queue_action` wire byte. */
+typedef struct MingaAgentQueueHint {
+    uint8_t action;
+    MingaBytes key;
+    MingaBytes label;
+} MingaAgentQueueHint;
+
+/** One queued message. `kind` is 0 steering, 1 follow-up; `send_now` is the wire byte. */
+typedef struct MingaAgentQueueRow {
+    uint64_t id;
+    uint64_t revision;
+    uint8_t kind;
+    MingaBytes label;
+    MingaBytes preview;
+    uint16_t attachment_count;
+    uint16_t more_lines;
+    uint8_t send_now;
+    size_t attachment_label_count;
+} MingaAgentQueueRow;
+
+bool minga_chrome_snapshot_agent_queue(const MingaChromeSnapshot *snapshot, MingaAgentQueue *out);
+bool minga_chrome_snapshot_agent_queue_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaAgentQueueHint *out);
+/** Writes row `index` of the removed rows when `removed`, else of the pending ones. */
+bool minga_chrome_snapshot_agent_queue_row(const MingaChromeSnapshot *snapshot, bool removed, size_t index, MingaAgentQueueRow *out);
+bool minga_chrome_snapshot_agent_queue_row_attachment(const MingaChromeSnapshot *snapshot, bool removed, size_t row, size_t index, MingaBytes *out);
+/** Writes the open queue's empty state, which is empty when the queue has messages. */
+bool minga_chrome_snapshot_agent_queue_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_agent_queue_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_agent_queue(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+typedef struct MingaAgentHelpGroup {
+    MingaBytes title;
+    size_t binding_count;
+} MingaAgentHelpGroup;
+
+typedef struct MingaAgentHelpBinding {
+    MingaBytes key;
+    MingaBytes description;
+} MingaAgentHelpBinding;
+
+/** Writes how many groups the shown agent help has. Returns false while it is hidden. */
+bool minga_chrome_snapshot_agent_help(const MingaChromeSnapshot *snapshot, size_t *out_group_count);
+bool minga_chrome_snapshot_agent_help_group(const MingaChromeSnapshot *snapshot, size_t index, MingaAgentHelpGroup *out);
+bool minga_chrome_snapshot_agent_help_binding(const MingaChromeSnapshot *snapshot, size_t group, size_t index, MingaAgentHelpBinding *out);
+bool minga_chrome_snapshot_same_agent_help(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** Where one surface sits, in cells. */
+typedef struct MingaSurfacePlacement {
+    uint16_t surface_id;
+    uint16_t row;
+    uint16_t col;
+    uint16_t width;
+    uint16_t height;
+    uint16_t z;
+    uint8_t hit_kind;
+} MingaSurfacePlacement;
+
+/** Writes how many placements the committed surface layout has (0 without a placements section). Returns false when no frame since the last keyframe sent one. */
+bool minga_chrome_snapshot_surface_layout(const MingaChromeSnapshot *snapshot, size_t *out_placement_count);
+bool minga_chrome_snapshot_surface_layout_placement(const MingaChromeSnapshot *snapshot, size_t index, MingaSurfacePlacement *out);
+bool minga_chrome_snapshot_same_surface_layout(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open task review. `selected_line` is UINT32_MAX for no selection; metadata merged since the nodes' command is included. */
+typedef struct MingaTaskReview {
+    uint16_t window_id;
+    uint64_t generation;
+    uint64_t offer;
+    uint32_t selected_line;
+    size_t closed_group_count;
+    size_t node_count;
+} MingaTaskReview;
+
+/** One review node. `kind` is its wire byte; `flags` bit 0 says it expands, bit 1 that it is a new file. */
+typedef struct MingaTaskReviewNode {
+    MingaBytes id;
+    MingaBytes parent_id;
+    uint8_t kind;
+    uint32_t line;
+    uint8_t flags;
+    size_t field_count;
+} MingaTaskReviewNode;
+
+/** One field of a review node over UTF-8 bytes `first_byte..last_byte` of its line. `role` is its wire byte. */
+typedef struct MingaTaskReviewField {
+    uint8_t role;
+    uint8_t state;
+    uint8_t action;
+    uint32_t first_byte;
+    uint32_t last_byte;
+    MingaBytes text;
+} MingaTaskReviewField;
+
+bool minga_chrome_snapshot_task_review(const MingaChromeSnapshot *snapshot, MingaTaskReview *out);
+bool minga_chrome_snapshot_task_review_closed_group(const MingaChromeSnapshot *snapshot, size_t index, uint32_t *out_line);
+bool minga_chrome_snapshot_task_review_node(const MingaChromeSnapshot *snapshot, size_t index, MingaTaskReviewNode *out);
+bool minga_chrome_snapshot_task_review_field(const MingaChromeSnapshot *snapshot, size_t node, size_t index, MingaTaskReviewField *out);
+/** Whether both hold the very task review command one frame sent, its metadata included. */
+bool minga_chrome_snapshot_same_task_review(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Whether both hold the nodes of the very same `gui_task_review` command; a metadata update merged onto them since does not count. */
+bool minga_chrome_snapshot_same_task_review_nodes(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

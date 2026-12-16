@@ -14,7 +14,7 @@ use minga_model::limits::{
 use minga_model::{Committed, Frame, FrameEnd};
 pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
-use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason};
 use minga_wire::generated::messages::{
     GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiFocusOwner, GuiGutter, GuiGutterWindow,
     GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState,
@@ -125,6 +125,8 @@ pub struct Chrome {
     agent_help: Option<Arc<GuiAgentHelp>>,
     subagent_peek: Option<Arc<GuiSubagentPeek>>,
     task_review: Option<Arc<GuiTaskReview>>,
+    /// Identifies the `gui_task_review` command that sent `task_review`'s nodes: a metadata update merged onto them keeps it, a command that replaces the nodes replaces it.
+    task_review_nodes: Option<Arc<()>>,
     agent_pane_target: Option<GuiAgentChatPaneTarget>,
     split_separators: Option<Arc<GuiSplitSeparators>>,
     act_menu: Option<Arc<GuiActMenu>>,
@@ -217,6 +219,39 @@ impl Chrome {
     /// Whether `self` and `other` hold the very status bar one frame committed: a later frame that sends it again, even unchanged, holds a new one.
     pub fn same_status_bar_command(&self, other: &Chrome) -> bool {
         same_arc(self.status_bar.as_ref(), other.status_bar.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very tasks drawer one frame committed.
+    pub fn same_tasks_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(self.tasks_drawer.as_ref(), other.tasks_drawer.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very surface layout one frame committed.
+    pub fn same_surface_layout_command(&self, other: &Chrome) -> bool {
+        same_arc(self.surface_layout.as_ref(), other.surface_layout.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very agent queue one frame committed.
+    pub fn same_agent_queue_command(&self, other: &Chrome) -> bool {
+        same_arc(self.agent_queue.as_ref(), other.agent_queue.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very agent help one frame committed.
+    pub fn same_agent_help_command(&self, other: &Chrome) -> bool {
+        same_arc(self.agent_help.as_ref(), other.agent_help.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very task review one frame committed, its metadata included.
+    pub fn same_task_review_command(&self, other: &Chrome) -> bool {
+        same_arc(self.task_review.as_ref(), other.task_review.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the task review nodes of the very same `gui_task_review` command. A metadata update merged onto them since does not make them new nodes.
+    pub fn same_task_review_nodes(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.task_review_nodes.as_ref(),
+            other.task_review_nodes.as_ref(),
+        )
     }
 
     pub fn cursor_animation(&self) -> Option<bool> {
@@ -645,32 +680,40 @@ impl Chrome {
                     chrome.surface_layout = Some(Arc::new(layout.clone()));
                 }
                 Command::GuiAgentQueue(queue) => {
+                    check_agent_queue(queue)?;
                     let open = queue.visible != 0;
                     chrome.open.insert(SurfaceKind::AgentQueue, open);
                     chrome.agent_queue = open.then(|| Arc::new(queue.clone()));
                 }
-                Command::GuiAgentHelp(help) => match help {
-                    GuiAgentHelp::Hidden => {
-                        chrome.open.insert(SurfaceKind::AgentHelp, false);
-                        chrome.agent_help = None;
+                Command::GuiAgentHelp(help) => {
+                    check_agent_help(help)?;
+                    match help {
+                        GuiAgentHelp::Hidden => {
+                            chrome.open.insert(SurfaceKind::AgentHelp, false);
+                            chrome.agent_help = None;
+                        }
+                        GuiAgentHelp::Visible(_) => {
+                            chrome.open.insert(SurfaceKind::AgentHelp, true);
+                            chrome.agent_help = Some(Arc::new(help.clone()));
+                        }
                     }
-                    GuiAgentHelp::Visible(_) => {
-                        chrome.open.insert(SurfaceKind::AgentHelp, true);
-                        chrome.agent_help = Some(Arc::new(help.clone()));
-                    }
-                },
+                }
                 Command::GuiSubagentPeek(peek) => {
                     let open = !peek.panes.is_empty() || !peek.steps.is_empty();
                     chrome.open.insert(SurfaceKind::SubagentPeek, open);
                     chrome.subagent_peek = open.then(|| Arc::new(peek.clone()));
                 }
                 Command::GuiTaskReview(review) => {
+                    check_task_review_command(review)?;
                     if review.generation == 0 {
                         chrome.open.insert(SurfaceKind::TaskReview, false);
                         chrome.task_review = None;
+                        chrome.task_review_nodes = None;
                     } else if review.replace_nodes != 0 {
+                        check_task_review_nodes(review)?;
                         chrome.open.insert(SurfaceKind::TaskReview, true);
                         chrome.task_review = Some(Arc::new(review.clone()));
+                        chrome.task_review_nodes = Some(Arc::new(()));
                     } else {
                         let Some(prev) = chrome.task_review.as_ref().filter(|prev| {
                             prev.window_id == review.window_id
@@ -685,6 +728,7 @@ impl Chrome {
                         let mut merged = review.clone();
                         merged.nodes = prev.nodes.clone();
                         merged.replace_nodes = 1;
+                        check_task_review_nodes(&merged)?;
                         chrome.open.insert(SurfaceKind::TaskReview, true);
                         chrome.task_review = Some(Arc::new(merged));
                     }
@@ -906,6 +950,105 @@ fn check_status_bar(bar: &GuiStatusBar) -> Result<(), FrameRejectionReason> {
     } else {
         Err(FrameRejectionReason::DecodeFailure)
     }
+}
+
+/// Whether `bytes` are UTF-8, as every protocol text field must be (`docs/PROTOCOL.md`, "Text encoding").
+fn is_utf8(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok()
+}
+
+/// Refuses agent help whose text is not UTF-8: a group title, a binding key or a description.
+fn check_agent_help(help: &GuiAgentHelp) -> Result<(), FrameRejectionReason> {
+    let GuiAgentHelp::Visible(groups) = help else {
+        return Ok(());
+    };
+    let text = groups.iter().all(|group| {
+        is_utf8(&group.title)
+            && group
+                .bindings
+                .iter()
+                .all(|binding| is_utf8(&binding.key) && is_utf8(&binding.description))
+    });
+    if text {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// Refuses an agent queue the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAD): `visible` other than 0 or 1, and for a shown queue `focused` or a row's `send_now` other than 0 or 1, a hint whose action the vocabulary reserves for unknown, a row kind other than steering (0) or follow-up (1), a row whose id or revision is 0, or text that is not UTF-8 in the record id, the header, a hint or a row (its label, preview or an attachment). The shared empty state is held as sent, as every `empty_list` is.
+fn check_agent_queue(queue: &GuiAgentQueue) -> Result<(), FrameRejectionReason> {
+    if queue.visible > 1 {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    if queue.visible == 0 {
+        return Ok(());
+    }
+    let rows_named = queue.pending.iter().chain(&queue.removed).all(|row| {
+        row.id != 0
+            && row.revision != 0
+            && row.kind <= 1
+            && row.send_now <= 1
+            && is_utf8(&row.label)
+            && is_utf8(&row.preview)
+            && row.attachments.iter().all(|a| is_utf8(&a.label))
+    });
+    let hints_named = queue.hints.iter().all(|hint| {
+        hint.action != AgentQueueAction::Unknown && is_utf8(&hint.key) && is_utf8(&hint.label)
+    });
+    let header_text = [
+        &queue.record_id,
+        &queue.title,
+        &queue.summary,
+        &queue.removed_note,
+    ]
+    .into_iter()
+    .all(|text| is_utf8(text));
+    if queue.focused <= 1 && rows_named && hints_named && header_text {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// The `gui_task_review` selected line that selects nothing.
+const NO_TASK_REVIEW_SELECTION: u32 = u32::MAX;
+/// The largest `gui_task_review` field action: `4`, a command that needs the current offer.
+const MAX_TASK_REVIEW_ACTION: u8 = 4;
+
+/// Refuses a `gui_task_review` command the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xB3): `replace_nodes` other than 0 or 1, a close (generation 0) that names a window, an offer, a selection, a fold or a node, an open review on window 0, and a field whose action is above 4 or whose byte range runs backwards.
+fn check_task_review_command(review: &GuiTaskReview) -> Result<(), FrameRejectionReason> {
+    let framed = if review.generation == 0 {
+        review.window_id == 0
+            && review.offer == 0
+            && review.selected_line == NO_TASK_REVIEW_SELECTION
+            && review.closed_groups.is_empty()
+            && review.nodes.is_empty()
+    } else {
+        review.window_id != 0
+    };
+    let fields_named = review
+        .nodes
+        .iter()
+        .flat_map(|node| &node.fields)
+        .all(|field| field.action <= MAX_TASK_REVIEW_ACTION && field.first_byte <= field.last_byte);
+    if review.replace_nodes <= 1 && framed && fields_named {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// Refuses an open review whose nodes do not make one document: two nodes on one line or with one id. A closed group or selected line that names no node is held as sent, because the BEAM can send one (the `gui_task_review.nodes` golden folds lines no node starts); the frontend's document decides what it shows for it.
+fn check_task_review_nodes(review: &GuiTaskReview) -> Result<(), FrameRejectionReason> {
+    let mut lines = HashSet::with_capacity(review.nodes.len());
+    let mut ids = HashSet::with_capacity(review.nodes.len());
+    for node in &review.nodes {
+        if !lines.insert(node.line) || !ids.insert(node.id.as_slice()) {
+            return Err(FrameRejectionReason::DecodeFailure);
+        }
+    }
+    Ok(())
 }
 
 fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
