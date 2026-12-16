@@ -16,20 +16,6 @@ struct DecodedFrameTests {
         #expect(published.isEmpty)
     }
 
-    @Test("nested string lengths cannot consume the following command")
-    func nestedLengthIsSectionBounded() {
-        var packet = Data([OP_GUI_STATUS_BAR, 1, 0x03, 0, 10])
-        packet.append(Data(repeating: 0, count: 8))
-        packet.append(contentsOf: [0, 4]) // hint length exceeds this section
-        packet.append(contentsOf: [OP_SET_WINDOW_BG, 1, 2, 3])
-        var published: [RenderCommand] = []
-
-        #expect(throws: ProtocolDecodeError.self) {
-            try decodeCommands(from: packet) { published.append($0) }
-        }
-        #expect(published.isEmpty)
-    }
-
     @Test("unknown size-framed commands fail closed")
     func unknownSizedCommand() {
         let packet = Data([0xFE, 0, 2, 0xAA, 0xBB])

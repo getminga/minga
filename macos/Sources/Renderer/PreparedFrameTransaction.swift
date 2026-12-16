@@ -46,7 +46,7 @@ package extension GUIFrameImpact {
              .guiSidebars:
             return .shell
 
-        case .guiStatusBar, .guiAgentChat, .guiEmptyState:
+        case .guiAgentChat, .guiEmptyState:
             return [.shell, .editor]
 
         case .guiOutputDrawer, .guiExtensionPanel:
@@ -631,7 +631,7 @@ struct PreparedFrameTransactionBuilder {
 
         case .setTitle, .setWindowBg, .presentationTarget, .guiGutterSeparator, .guiCursorline,
              .guiLineSpacing, .guiCursorAnimation, .guiSplitSeparators,
-             .guiStatusBar, .clipboardWrite, .guiConversationRect:
+             .clipboardWrite, .guiConversationRect:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .metadata
@@ -850,8 +850,6 @@ struct PreparedFrameTransactionBuilder {
             case .guiCursorline(let row, let r, let g, let b):
                 prepared.cursorlineRow = row
                 prepared.cursorlineBg = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
-            case .guiStatusBar(let update):
-                prepared.totalLineCount = update.lineCount
             default:
                 break
             }
@@ -1182,7 +1180,6 @@ private extension RenderCommand {
         case .guiFileTreeSelection: 14
         case .guiObservatory: 15
         case .guiCompletion: 16
-        case .guiStatusBar: 19
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
