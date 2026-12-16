@@ -4274,7 +4274,6 @@ struct CommandDispatcherStagingTests {
         // Swift decodes frame 5's start; the core fails on a byte only it reads.
         harness.send([
             .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: CoreFrameHarness.completeTheme()),
         ], to: dispatcher, rawTail: Data([0xFF]))
         // Frame 5's commit (which the core skips) and then frame 6, in a later packet.
         harness.send([.commitFrame(frameSeq: 5, seq: 0)] + CoreFrameHarness.keyframe(frameSeq: 6), to: dispatcher)
@@ -4316,7 +4315,6 @@ struct CommandDispatcherStagingTests {
 
         harness.send([
             .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: CoreFrameHarness.completeTheme()),
             .resetProbe(epoch: 3),
             .commitFrame(frameSeq: 5, seq: 0),
         ] + CoreFrameHarness.keyframe(frameSeq: 1, generation: 1), to: dispatcher)
