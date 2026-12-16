@@ -118,7 +118,10 @@ defmodule Minga.Extension.HexInstallInVmTest do
       refute capture == leader
       refute tee == stderr
       refute Process.alive?(capture)
-      refute Process.alive?(tee)
+
+      # The tee finishes its last replies after the restore, so wait for it rather than expect it gone already.
+      tee_monitor = Process.monitor(tee)
+      assert_receive {:DOWN, ^tee_monitor, :process, ^tee, _reason}
       assert Process.group_leader() == leader
       assert Process.whereis(:standard_error) == stderr
     end

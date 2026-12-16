@@ -6,9 +6,11 @@ defmodule Minga.Extension.StderrTee do
 
   ## One owner for the registration
 
-  The `:standard_error` name is VM-wide, so this process is the only one that takes it over and gives it back. For each session it starts a linked tee process, registers it as `:standard_error`, and afterwards registers the original device again and retires the tee. Sessions are admitted one at a time: a caller that asks while another session is active waits in a queue, and this process admits it only after it has put the original device back. Because the same process restores and admits, the next session never sees a half-restored registration, whether the previous caller returned, raised, or was killed untrappably (every caller is monitored, and its `:DOWN` ends the session like a finish).
+  The `:standard_error` name is VM-wide, so this process is the only one that takes it over and gives it back. For each session it starts a linked tee process, registers it as `:standard_error`, and afterwards registers the original device again and retires the tee. Sessions are admitted one at a time: a caller that asks while another session is active waits in a queue.
 
-  While a session is active the original device is also recorded in `:persistent_term`, so a restarted owner registers it again if this process was killed mid-session.
+  A session counts as over only once its tee has exited, because until then the tee can still hold the name. The owner therefore admits the next caller, and forgets the original device, only after the tee's exit signal arrives. The runtime drops a dead process's registered names before it signals its links and monitors, so at that point the name is either the original device again or free, and the owner registers the original if it is free. This covers a caller that returns, raises, or is killed untrappably (every caller is monitored, and its `:DOWN` ends the session like a finish), and a tee that dies on its own mid-session.
+
+  While a tee is alive, it and the original device are also recorded in `:persistent_term`, so an owner restarted after being killed waits for the old tee to exit and then registers the original device again.
   """
 
   use GenServer
@@ -20,9 +22,14 @@ defmodule Minga.Extension.StderrTee do
            tee: pid() | nil,
            original: pid() | nil
          }
-  @typep state :: %{active: session() | nil, waiting: :queue.queue(waiter())}
+  @typep retiring :: %{tee: pid(), original: pid()}
+  @typep state :: %{
+           active: session() | nil,
+           retiring: retiring() | nil,
+           waiting: :queue.queue(waiter())
+         }
 
-  @original_key {__MODULE__, :original}
+  @record_key {__MODULE__, :session}
 
   @doc "Starts the owner, registered under this module's name."
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -31,7 +38,7 @@ defmodule Minga.Extension.StderrTee do
   @doc """
   Runs `fun` with `:standard_error` output also copied into `capture`, then restores the original device.
 
-  Waits while another process's session is active. Runs `fun` without a new tee when the owner is not running (before the application has started) or when the caller already has a session, whose tee keeps copying into the outer capture. Exceptions, exits and throws from `fun` propagate after the session ends.
+  Waits while another process's session is active or its tee has not exited yet. Runs `fun` without a new tee when the owner is not running (before the application has started) or when the caller already has a session, whose tee keeps copying into the outer capture. Exceptions, exits and throws from `fun` propagate after the session ends.
   """
   @spec run(pid(), (-> result)) :: result when result: var
   def run(capture, fun) when is_pid(capture) and is_function(fun, 0) do
@@ -68,8 +75,7 @@ defmodule Minga.Extension.StderrTee do
   @spec init(:ok) :: {:ok, state()}
   def init(:ok) do
     Process.flag(:trap_exit, true)
-    recover_original()
-    {:ok, %{active: nil, waiting: :queue.new()}}
+    {:ok, %{active: nil, retiring: recover(), waiting: :queue.new()}}
   end
 
   @impl true
@@ -77,7 +83,7 @@ defmodule Minga.Extension.StderrTee do
     {:reply, :nested, state}
   end
 
-  def handle_call({:begin, capture}, {caller, _tag}, %{active: nil} = state) do
+  def handle_call({:begin, capture}, {caller, _tag}, %{active: nil, retiring: nil} = state) do
     {:reply, :ok, %{state | active: activate(caller, Process.monitor(caller), capture)}}
   end
 
@@ -93,6 +99,13 @@ defmodule Minga.Extension.StderrTee do
   def handle_call(:finish, _from, state), do: {:reply, :ok, state}
 
   @impl true
+  def handle_info({:EXIT, tee, _reason}, state), do: {:noreply, tee_exited(tee, state)}
+
+  # A recovered tee from a previous owner is not linked to this one, so its exit arrives as a monitor.
+  def handle_info({:DOWN, _monitor, :process, tee, _reason}, %{retiring: %{tee: tee}} = state) do
+    {:noreply, tee_exited(tee, state)}
+  end
+
   def handle_info(
         {:DOWN, monitor, :process, _pid, _reason},
         %{active: %{monitor: monitor}} = state
@@ -112,8 +125,12 @@ defmodule Minga.Extension.StderrTee do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # The record stays, so the next owner waits for the tee to exit before it trusts the registration.
   @impl true
-  def terminate(_reason, %{active: %{} = session}), do: restore(session)
+  def terminate(_reason, %{active: %{tee: tee, original: original}}) when is_pid(tee) do
+    hand_back(tee, original)
+  end
+
   def terminate(_reason, _state), do: :ok
 
   # ── Sessions ────────────────────────────────────────────────────────────────
@@ -124,13 +141,39 @@ defmodule Minga.Extension.StderrTee do
     %{caller: caller, monitor: monitor, tee: tee, original: original}
   end
 
-  # Restores the original device before admitting the next waiter, so every session starts from the original.
+  # Gives the name back now and admits the next waiter once the tee has exited.
   @spec end_session(state()) :: state()
   defp end_session(%{active: session} = state) do
     Process.demonitor(session.monitor, [:flush])
-    restore(session)
-    admit_next(%{state | active: nil})
+    state = %{state | active: nil}
+
+    case session do
+      %{tee: nil} ->
+        admit_next(state)
+
+      %{tee: tee, original: original} ->
+        hand_back(tee, original)
+        send(tee, :stop)
+        %{state | retiring: %{tee: tee, original: original}}
+    end
   end
+
+  # Once a tee has exited it holds no name, so the original device can be registered if the name is free.
+  @spec tee_exited(pid(), state()) :: state()
+  defp tee_exited(tee, %{retiring: %{tee: tee, original: original}} = state) do
+    reinstate(original)
+    forget()
+    admit_next(%{state | retiring: nil})
+  end
+
+  # The tee died while its caller still runs: the caller goes on untapped with the original device back.
+  defp tee_exited(tee, %{active: %{tee: tee, original: original} = session} = state) do
+    reinstate(original)
+    forget()
+    %{state | active: %{session | tee: nil}}
+  end
+
+  defp tee_exited(_pid, state), do: state
 
   @spec admit_next(state()) :: state()
   defp admit_next(state) do
@@ -155,8 +198,8 @@ defmodule Minga.Extension.StderrTee do
         {nil, nil}
 
       original ->
-        :persistent_term.put(@original_key, original)
         tee = spawn_link(fn -> tee_loop(original, capture) end)
+        :persistent_term.put(@record_key, {tee, original})
         Process.unregister(:standard_error)
         Process.register(tee, :standard_error)
         {tee, original}
@@ -164,31 +207,55 @@ defmodule Minga.Extension.StderrTee do
   end
 
   # Only undo our own registration: something else that took the name meanwhile keeps it.
-  @spec restore(session()) :: :ok
-  defp restore(%{tee: nil}), do: :ok
-
-  defp restore(%{tee: tee, original: original}) do
+  @spec hand_back(pid(), pid()) :: :ok
+  defp hand_back(tee, original) do
     if Process.whereis(:standard_error) == tee do
-      Process.unregister(:standard_error)
-      if Process.alive?(original), do: Process.register(original, :standard_error)
+      unregister_name()
+      reinstate(original)
     end
 
-    _erased = :persistent_term.erase(@original_key)
-    send(tee, :stop)
     :ok
   end
 
-  # A previous owner killed mid-session took the name with it; put its original device back.
-  @spec recover_original() :: :ok
-  defp recover_original do
-    original = :persistent_term.get(@original_key, nil)
-
-    if is_pid(original) and Process.whereis(:standard_error) == nil and Process.alive?(original) do
+  @spec reinstate(pid()) :: :ok
+  defp reinstate(original) do
+    if Process.whereis(:standard_error) == nil and Process.alive?(original) do
       Process.register(original, :standard_error)
     end
 
-    _erased = :persistent_term.erase(@original_key)
     :ok
+  rescue
+    # Another process registered the name between the check and the register; it keeps it.
+    ArgumentError -> :ok
+  end
+
+  # The tee can exit between the lookup and the unregister, which frees the name anyway.
+  @spec unregister_name() :: :ok
+  defp unregister_name do
+    Process.unregister(:standard_error)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @spec forget() :: :ok
+  defp forget do
+    _erased = :persistent_term.erase(@record_key)
+    :ok
+  end
+
+  # A previous owner died with a tee alive. Its tee was linked to it and is exiting, so wait for that before restoring.
+  @spec recover() :: retiring() | nil
+  defp recover do
+    case :persistent_term.get(@record_key, nil) do
+      {tee, original} ->
+        hand_back(tee, original)
+        Process.monitor(tee)
+        %{tee: tee, original: original}
+
+      nil ->
+        nil
+    end
   end
 
   # ── Tee ─────────────────────────────────────────────────────────────────────
