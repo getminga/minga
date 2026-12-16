@@ -34,7 +34,11 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
 
       state
     else
-      state = suppress_lower_surfaces(state, variant)
+      state =
+        state
+        |> retire_displaced_completion(previous, next)
+        |> suppress_lower_surfaces(variant)
+
       state = if variant == :picker, do: KeyDispatch.cancel_pending(state), else: state
       update_shell_state(state, &ShellState.open_modal(&1, modal, output_reveal_offer(&1, next)))
     end
@@ -45,10 +49,11 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   @doc "Transitions to an exact modal value unconditionally and suppresses lower transients."
   @spec transition(EditorState.t(), ModalOverlay.active()) :: EditorState.t()
   def transition(
-        %EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state,
+        %EditorState{shell_runtime: %Runtime{state: %ShellState{modal: previous}}} = state,
         modal
       ) do
     state
+    |> retire_displaced_completion(previous, modal)
     |> suppress_lower_surfaces(ModalOverlay.tag(modal))
     |> update_shell_state(&ShellState.transition_modal(&1, modal, output_reveal_offer(&1, modal)))
   end
@@ -57,8 +62,9 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
 
   @doc "Closes a completed modal."
   @spec close(EditorState.t()) :: EditorState.t()
-  def close(%EditorState{shell_runtime: %Runtime{state: %ShellState{}}} = state) do
+  def close(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
     state
+    |> retire_completion(modal)
     |> WhichKeyWorkflow.dismiss_scope()
     |> update_shell_state(&ShellState.close_modal(&1, output_reveal_offer(&1, :none)))
   end
@@ -68,11 +74,9 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   @doc "Dismisses a canceled modal and clears all completion lifecycle ownership."
   @spec dismiss(EditorState.t()) :: EditorState.t()
   def dismiss(%EditorState{shell_runtime: %Runtime{state: %ShellState{modal: modal}}} = state) do
-    cancel_completion_timers(modal)
-
     state
+    |> retire_completion(modal)
     |> WhichKeyWorkflow.dismiss_scope()
-    |> drop_completion_requests(modal)
     |> update_shell_state(&ShellState.dismiss_modal(&1, output_reveal_offer(&1, :none)))
   end
 
@@ -124,6 +128,36 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
   def completion_trigger(%EditorState{}), do: MingaEditor.CompletionTrigger.new()
   def completion_trigger(%Input{}), do: MingaEditor.CompletionTrigger.new()
 
+  @doc "Returns whether the completion lifecycle belongs to this exact buffer."
+  @spec completion_owned_by?(EditorState.t(), pid() | nil) :: boolean()
+  def completion_owned_by?(
+        %EditorState{
+          shell_runtime: %{
+            state: %ShellState{modal: {:completion, %CompletionPayload{buffer: buffer}}}
+          }
+        },
+        buffer
+      )
+      when is_pid(buffer),
+      do: true
+
+  def completion_owned_by?(%EditorState{}, _buffer), do: false
+
+  @doc "Retires completion work when the active buffer is no longer its owner."
+  @spec reconcile_completion_buffer(EditorState.t()) :: EditorState.t()
+  def reconcile_completion_buffer(
+        %EditorState{
+          workspace: %{buffers: %{active: active}},
+          shell_runtime: %{
+            state: %ShellState{modal: {:completion, %CompletionPayload{buffer: buffer}}}
+          }
+        } = state
+      )
+      when is_pid(buffer) and buffer != active,
+      do: dismiss(state)
+
+  def reconcile_completion_buffer(%EditorState{} = state), do: state
+
   @doc "Installs or replaces the active completion value."
   @spec put_completion(EditorState.t(), Minga.Editing.Completion.t()) :: EditorState.t()
   def put_completion(
@@ -173,7 +207,7 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
       &ShellState.put_modal_completion_trigger(
         &1,
         trigger,
-        active_tab_id,
+        {active_tab_id, state.workspace.buffers.active},
         next_completion_generation()
       )
     )
@@ -249,10 +283,8 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
          active_tab_id
        )
        when owner != active_tab_id do
-    cancel_completion_timers(modal)
-
     state
-    |> Map.update!(:lsp, &LSPState.drop_completion_requests/1)
+    |> retire_completion(modal)
     |> update_shell_state(&ShellState.dismiss_stale_modal_completion(&1, active_tab_id))
   end
 
@@ -266,22 +298,29 @@ defmodule MingaEditor.Shell.Traditional.ModalWorkflow do
     |> update_shell_state(&ShellState.suppress_lower_transients/1)
   end
 
-  @spec cancel_completion_timers(ModalOverlay.t()) :: :ok
-  defp cancel_completion_timers(modal) do
+  @spec retire_displaced_completion(EditorState.t(), ModalOverlay.t(), ModalOverlay.t()) ::
+          EditorState.t()
+  defp retire_displaced_completion(
+         state,
+         {:completion, %CompletionPayload{owner: owner, buffer: buffer, trigger: trigger}},
+         {:completion, %CompletionPayload{owner: owner, buffer: buffer, trigger: trigger}}
+       ),
+       do: state
+
+  defp retire_displaced_completion(state, previous, _next), do: retire_completion(state, previous)
+
+  @spec retire_completion(EditorState.t(), ModalOverlay.t()) :: EditorState.t()
+  defp retire_completion(state, {:completion, %CompletionPayload{}} = modal) do
     case ModalOverlay.completion(modal) do
       %{resolve_timer: timer} when is_reference(timer) -> Process.cancel_timer(timer)
       _completion -> :ok
     end
 
     _trigger = modal |> ModalOverlay.completion_trigger() |> CompletionTrigger.dismiss()
-    :ok
+    Map.update!(state, :lsp, &LSPState.drop_completion_requests/1)
   end
 
-  @spec drop_completion_requests(EditorState.t(), ModalOverlay.t()) :: EditorState.t()
-  defp drop_completion_requests(state, {:completion, %CompletionPayload{}}),
-    do: Map.update!(state, :lsp, &LSPState.drop_completion_requests/1)
-
-  defp drop_completion_requests(state, _modal), do: state
+  defp retire_completion(state, _modal), do: state
 
   @spec update_shell_state(EditorState.t(), (MingaEditor.Shell.Traditional.State.t() ->
                                                MingaEditor.Shell.Traditional.State.t())) ::

@@ -65,6 +65,33 @@ defmodule Minga.Test.WorkspaceLsp do
     ])
   end
 
+  @spec publish_document(
+          String.t(),
+          pid(),
+          Minga.Buffer.TextSnapshot.t(),
+          Minga.LSP.PositionEncoding.encoding(),
+          %{optional(String.t()) => OpenDocument.t()}
+        ) :: {DocumentContext.t(), %{optional(String.t()) => OpenDocument.t()}}
+  def publish_document(uri, buffer, snapshot, encoding, documents \\ %{}) do
+    document = OpenDocument.open(uri, buffer, snapshot)
+    documents = Map.put(documents, uri, document)
+    Metadata.publish_open_documents(documents)
+
+    context = %DocumentContext{
+      client: self(),
+      buffer: buffer,
+      uri: uri,
+      buffer_file_path: snapshot.file_path,
+      buffer_revision: snapshot.version,
+      buffer_sequence: snapshot.sequence,
+      lsp_version: document.version,
+      encoding: encoding,
+      workspace_baselines: documents
+    }
+
+    {context, documents}
+  end
+
   defp client_loop(parent, documents, encoding) do
     receive do
       {:"$gen_call", from, :encoding} ->
@@ -82,21 +109,22 @@ defmodule Minga.Test.WorkspaceLsp do
         GenServer.reply(from, :full)
         client_loop(parent, documents, encoding)
 
-      {:"$gen_call", from, {:request_document, uri, buffer, snapshot, method, params, _, ref}} ->
-        document = OpenDocument.open(uri, buffer, snapshot)
-        documents = Map.put(documents, uri, document)
+      {:"$gen_cast",
+       {:request_document_async, uri, buffer, snapshot, method, params, caller, ref}} ->
+        {context, documents} = publish_document(uri, buffer, snapshot, encoding, documents)
 
-        context = %DocumentContext{
-          client: self(),
-          buffer: buffer,
-          uri: uri,
-          buffer_file_path: snapshot.file_path,
-          buffer_revision: snapshot.version,
-          buffer_sequence: snapshot.sequence,
-          lsp_version: document.version,
-          encoding: encoding,
-          workspace_baselines: documents
-        }
+        send(caller, {:lsp_document_admitted, ref, context})
+
+        if method == "textDocument/prepareRename" do
+          send(parent, {:workspace_lsp_async_request, method, params, caller, ref})
+        else
+          send(parent, {:workspace_lsp_request, method, params, ref})
+        end
+
+        client_loop(parent, documents, encoding)
+
+      {:"$gen_call", from, {:request_document, uri, buffer, snapshot, method, params, _, ref}} ->
+        {context, documents} = publish_document(uri, buffer, snapshot, encoding, documents)
 
         send(parent, {:workspace_lsp_request, method, params, ref})
         GenServer.reply(from, {:ok, ref, context})
@@ -107,11 +135,6 @@ defmodule Minga.Test.WorkspaceLsp do
           OpenDocument.validate(Map.fetch!(documents, uri), version, buffer, revision, sequence)
 
         GenServer.reply(from, result)
-        client_loop(parent, documents, encoding)
-
-      {:"$gen_cast",
-       {:request_document_async, _uri, _buffer, _snapshot, method, params, worker, ref}} ->
-        send(parent, {:workspace_lsp_async_request, method, params, worker, ref})
         client_loop(parent, documents, encoding)
 
       {:"$gen_cast", {:async_request, method, params, _caller, ref}} ->

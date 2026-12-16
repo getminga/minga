@@ -116,12 +116,39 @@ defmodule MingaEditor.ControlTest do
       target_token: String.to_integer(pane2_info["target_token"]),
       buffer_id: String.to_integer(pane2_info["buffer"]["id"]),
       buffer_revision: pane2_info["buffer"]["revision"],
+      buffer_sequence: pane2_info["buffer"]["sequence"],
       line: 2,
       column: 2
     }
 
     assert {:ok, _moved, :editor_visible_focused} = Navigate.apply(state, scope_id, goto_cmd)
     assert Buffer.cursor(buffer) == {1, 2}
+
+    # Edit+undo that aliases Buffer.version back to buffer_revision must be rejected by sequence.
+    assert :ok = Buffer.insert_text(buffer, "!")
+    assert :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == goto_cmd.buffer_revision
+    assert {:error, :stale_revision} = Navigate.apply(state, scope_id, goto_cmd)
+
+    # Same edit+undo must also invalidate paginated inspection continuations when cursor matches.
+    tab_bar_before =
+      Enum.reduce(3..10, tab_bar, fn id, acc ->
+        {next_tabs, _tab} = TabBar.insert(acc, :file, "t#{id}.ex")
+        next_tabs
+      end)
+
+    paged_state = install_tab_bar(state, tab_bar_before)
+    cursor_before = Buffer.cursor(buffer)
+    version_before = Buffer.version(buffer)
+    assert {:ok, paged} = Inspect.inspect(paged_state, scope_id)
+    continuation = paged["continuations"]["tabs"]
+    assert is_binary(continuation)
+
+    :ok = Buffer.insert_text(buffer, "!")
+    :ok = Buffer.undo(buffer)
+    assert Buffer.version(buffer) == version_before
+    assert Buffer.cursor(buffer) == cursor_before
+    assert {:error, :stale_continuation} = Inspect.inspect(paged_state, scope_id, continuation)
 
     # Picker choice activation
     with_picker = PickerUI.open(state, TestChoiceSource)

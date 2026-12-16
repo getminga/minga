@@ -6,6 +6,7 @@ defmodule MingaEditor.Input.TextCommit do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.CursorContext
   alias MingaEditor.FocusOwner
   alias MingaEditor.Input.DocumentSelection
   alias MingaEditor.Input.Ordered
@@ -37,21 +38,24 @@ defmodule MingaEditor.Input.TextCommit do
 
     if reader && is_pid(buffer) && FocusOwner.document_keyboard?(state) &&
          FocusOwner.derive(state).window_id == window_id do
-      case Reader.source(reader, window_id, presentation_id) do
-        {:ok, {^buffer, version}} -> commit_to_source(state, buffer, version, text)
-        _stale -> state
+      case Reader.source_revision(reader, window_id, presentation_id) do
+        {:ok, {^buffer, version, sequence}} when is_integer(sequence) ->
+          commit_to_source(state, buffer, version, sequence, text)
+
+        _stale ->
+          state
       end
     else
       state
     end
   end
 
-  defp commit_to_source(state, buffer, version, text) do
+  defp commit_to_source(state, buffer, version, sequence, text) do
     cond do
       Minga.Editing.active_model(state) == Minga.Editing.Model.CUA ->
-        edit_presented_document(state, buffer, version, text)
+        edit_presented_document(state, buffer, version, sequence, text)
 
-      Buffer.version(buffer) == version ->
+      Buffer.sync_revision(buffer) == {version, sequence} ->
         replay_keys(state, text)
 
       true ->
@@ -59,24 +63,31 @@ defmodule MingaEditor.Input.TextCommit do
     end
   end
 
-  defp edit_presented_document(state, buffer, version, text) do
+  defp edit_presented_document(state, buffer, version, sequence, text) do
     case DocumentSelection.capture(state) do
       %DocumentSelection{} = selection ->
         # Capture the range before reading the source revision; replace also
         # checks its cursor/change sequence in the same buffer turn as the edit.
-        if Buffer.version(buffer) == version,
+        if Buffer.sync_revision(buffer) == {version, sequence},
           do: DocumentSelection.replace(state, selection, text),
           else: state
 
       nil ->
-        insert_at_presented_caret(state, buffer, version, text)
+        insert_at_presented_caret(state, buffer, version, sequence, text)
     end
   end
 
-  defp insert_at_presented_caret(state, buffer, version, text) do
-    with {^version, position} <- Buffer.inspection_marker(buffer),
+  defp insert_at_presented_caret(state, buffer, version, sequence, text) do
+    with %CursorContext{version: ^version, sequence: ^sequence} = ctx <-
+           Buffer.cursor_context(buffer),
          {:error, :read_only} <-
-           Buffer.replace_byte_range_if_version(buffer, version, position, 0, text) do
+           Buffer.replace_byte_range_if_snapshot(
+             buffer,
+             CursorContext.identity(ctx),
+             CursorContext.position(ctx),
+             0,
+             text
+           ) do
       NoticeWorkflow.publish(state, "Buffer is read-only")
     else
       _edited_or_stale -> state

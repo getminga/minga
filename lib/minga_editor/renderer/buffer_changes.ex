@@ -54,7 +54,9 @@ defmodule MingaEditor.Renderer.BufferChanges do
         ResidentWindowState.require_hydration(
           resident,
           :reset_required,
-          resident.last_version || 0
+          resident.last_version || 0,
+          resident.line_count,
+          resident.change_sequence || 0
         )
       end)
       |> Map.reject(fn {_id, value} -> is_nil(value) end)

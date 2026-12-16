@@ -354,8 +354,10 @@ defmodule MingaEditor.Agent.ImageAttach do
   # replacing the empty byte range at the position can.
   @spec insert_at(pid(), Buffer.position(), String.t()) :: :ok | {:error, term()}
   defp insert_at(buffer, position, text) do
-    case Buffer.replace_byte_range_if_version(buffer, Buffer.version(buffer), position, 0, text) do
-      {:ok, _version} -> :ok
+    snapshot = Buffer.file_sync_revision(buffer)
+
+    case Buffer.replace_byte_range_if_snapshot(buffer, snapshot, position, 0, text) do
+      {:ok, _identity} -> :ok
       {:error, _reason} = error -> error
     end
   end

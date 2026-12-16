@@ -46,9 +46,9 @@ defmodule MingaEditor.ModeTransitions do
         }
       )
       when is_pid(buffer) do
-    version = Buffer.version(buffer)
+    revision = Buffer.sync_revision(buffer)
     {cursor, _col} = Buffer.cursor(buffer)
-    CommandState.for_visual(buffer, version, anchor, cursor)
+    CommandState.for_visual(buffer, revision, anchor, cursor)
   end
 
   # Entering command mode: ensure CommandState.

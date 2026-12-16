@@ -64,6 +64,29 @@ defmodule MingaEditor.Commands.StructuralNavigationTest do
     assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(state) == "→ identifier"
   end
 
+  test "structural navigation resets sticky desired_col after jumping to a node" do
+    %{buffer: buffer} =
+      ctx = open_js("function add(a, b) {\n  const x = a + b;\n  return alpha + beta;\n}\n")
+
+    BufferProcess.move_to(buffer, {0, 14})
+
+    # Moving vertically sets sticky desired_col to column 14.
+    state = key(ctx, ?j)
+    assert BufferProcess.cursor(buffer) == {1, 14}
+    assert state.workspace.editing.desired_col == 14
+
+    # nav_parent climbs to variable_declarator at column 8 and clears desired_col.
+    _state = run_command(ctx, "nav_parent")
+    _state = run_command(ctx, "nav_parent")
+    state = run_command(ctx, "nav_parent")
+    assert BufferProcess.cursor(buffer) == {1, 8}
+    assert state.workspace.editing.desired_col == nil
+
+    # Subsequent vertical motion follows the new column 8 instead of sticky column 14.
+    key(ctx, ?j)
+    assert BufferProcess.cursor(buffer) == {2, 8}
+  end
+
   describe "smart selection without a language server" do
     # No LSP client serves these buffers, so SPC c v / SPC c V (and ⌥h / ⌥l) fall back to the syntax tree.
     test "expand selects the next larger syntax node each time and shrink steps back" do

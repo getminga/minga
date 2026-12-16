@@ -8,6 +8,7 @@ defmodule MingaEditor.Control.Inspect do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.CursorContext
   alias Minga.Buffer.InspectionSnapshot
   alias Minga.Core.PositionEncoding
   alias Minga.Frontend.Protocol.Encoding
@@ -299,8 +300,9 @@ defmodule MingaEditor.Control.Inspect do
 
     %{
       "kind" => "buffer",
-      "id" => encode_token(Control.buffer_id(scope_id, buffer)),
+      "id" => encode_token(Control.buffer_target_token(scope_id, buffer, snapshot.sequence)),
       "revision" => snapshot.version,
+      "sequence" => snapshot.sequence,
       "name" => bounded_string(snapshot.display_name),
       "path" => snapshot.file_path,
       "line_count" => snapshot.line_count,
@@ -457,9 +459,11 @@ defmodule MingaEditor.Control.Inspect do
     {windows.active, entries}
   end
 
-  @spec content_revision(Window.t()) :: {non_neg_integer(), Minga.Buffer.position()} | nil
+  @spec content_revision(Window.t()) ::
+          {{non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, Minga.Buffer.position()} | nil
   defp content_revision(%Window{content: {:buffer, buffer}}) do
-    Buffer.inspection_marker(buffer)
+    context = Buffer.cursor_context(buffer)
+    {{context.version, context.sequence}, CursorContext.position(context)}
   catch
     :exit, _reason -> nil
   end

@@ -572,6 +572,7 @@ defmodule MingaEditor.RenderModel.Window.Builder do
         RendererWindow.text_presentation(scroll.window),
         buffer,
         scroll.snapshot.version,
+        scroll.snapshot.change_sequence,
         page.wrap_basis
       )
 

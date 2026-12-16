@@ -134,22 +134,30 @@ defmodule MingaEditor.Renderer.TextPresentation do
   end
 
   @doc "Returns this pane's mixed measurements only for the same source and wrap basis."
-  @spec matching_mixed_wrap(t() | nil, pid(), non_neg_integer(), tuple() | nil) ::
+  @spec matching_mixed_wrap(
+          t() | nil,
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil,
+          tuple() | nil
+        ) ::
           {DisplayMap.sources(), map()}
   def matching_mixed_wrap(
         %__MODULE__{
           buffer: buffer,
           source_version: version,
+          source_sequence: sequence,
           identity: {:wrapped_windowed, basis, _, {:mixed_layout, sources, builds, _}}
         },
         buffer,
         version,
+        sequence,
         basis
       )
-      when is_tuple(basis),
+      when is_integer(sequence) and is_tuple(basis),
       do: {sources, builds}
 
-  def matching_mixed_wrap(_presentation, _buffer, _version, _basis), do: {%{}, %{}}
+  def matching_mixed_wrap(_presentation, _buffer, _version, _sequence, _basis), do: {%{}, %{}}
 
   @doc "Drops renderer-only measurements before retaining a frontend input lease."
   @spec for_lease(t()) :: t()
@@ -173,20 +181,29 @@ defmodule MingaEditor.Renderer.TextPresentation do
   def windowed_wrap_counts(%__MODULE__{}), do: nil
 
   @doc "Reuses a window's counts only for the same source and wrap basis."
-  @spec matching_wrap_counts(t() | nil, pid(), non_neg_integer(), tuple()) :: WrapLayout.counts()
+  @spec matching_wrap_counts(
+          t() | nil,
+          pid(),
+          non_neg_integer(),
+          Minga.Buffer.ChangeLog.sequence() | nil,
+          tuple()
+        ) :: WrapLayout.counts()
   def matching_wrap_counts(
-        %__MODULE__{buffer: buffer, source_version: version} = presentation,
+        %__MODULE__{buffer: buffer, source_version: version, source_sequence: sequence} =
+          presentation,
         buffer,
         version,
+        sequence,
         basis
-      ) do
+      )
+      when is_integer(sequence) do
     case windowed_wrap_counts(presentation) do
       {^basis, counts} -> counts
       _ -> %{}
     end
   end
 
-  def matching_wrap_counts(_presentation, _buffer, _version, _basis), do: %{}
+  def matching_wrap_counts(_presentation, _buffer, _version, _sequence, _basis), do: %{}
 
   @doc "Resolves one rank-addressed row after verifying its durable row id."
   @spec resolve(t(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::

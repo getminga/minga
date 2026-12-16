@@ -32,10 +32,19 @@ defmodule MingaEditor.Renderer.TextPresentations do
     state = acknowledge(state, presentations)
 
     leases =
-      for {window, %RenderWindow{render_cache: %{gutter_authorship: %Authorship{} = gutter}}} <-
+      for {window,
+           %RenderWindow{render_cache: %{gutter_authorship: %Authorship{} = gutter} = cache}} <-
             output.windows.map,
           into: %{} do
-        {window, {gutter.revision, gutter.lease}}
+        {_buf, version, _rev} = gutter.lease
+
+        sequence =
+          case Map.get(cache, :text_presentation) do
+            %TextPresentation{source_sequence: s} when is_integer(s) -> s
+            _missing -> Map.get(cache, :applied_change_sequence, 0)
+          end
+
+        {window, {gutter.revision, gutter.lease, {version, sequence}}}
       end
 
     %{state | index: TextInteractionIndex.publish_gutters(state.index, leases)}

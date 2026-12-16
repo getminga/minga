@@ -5,12 +5,16 @@ defmodule MingaEditor.Quickfix do
   Each list has an identity that changes whenever a producer replaces it, so a view that captured one list (the quickfix drawer) can tell when its rows no longer describe the current one. Next to its entries the list keeps how each one reads in a list, its location relative to the project and the text found there, built once when the list is published rather than on every frame that shows it. The list also remembers where it came from for its header.
   """
 
+  alias Minga.Buffer.ChangeLog
   alias Minga.Buffer.Document
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Buffer.UndoHistory
   alias MingaAgent.Session.ConnectionTarget
   alias MingaEditor.UI.Picker.{FilesystemCandidate, ProjectFileCandidate}
 
-  @type observation :: {binary(), {pid(), non_neg_integer()} | nil}
+  @type observation ::
+          {binary(),
+           {pid(), {non_neg_integer(), ChangeLog.sequence()} | TextSnapshot.identity()} | nil}
   @type destination ::
           {:review_unit, pid(), UndoHistory.review_location()}
           | {:captured_file, observation()}

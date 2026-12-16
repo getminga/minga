@@ -332,7 +332,7 @@ defmodule MingaEditor.Integration.ModelineClickTest do
       {_, _, {:modeline, %{segment: %{target: target}}}} =
         elem(inspection(inspected).links, id - 2)
 
-      assert {:in_file_review, :reject, window, buffer, _, _, _} = target
+      assert {:in_file_review, :reject, window, buffer, _, _, _, _} = target
 
       closed = Session.press(inspected, "esc")
       normal = EditorCase.editor_state(closed.ctx)
@@ -468,10 +468,48 @@ defmodule MingaEditor.Integration.ModelineClickTest do
     session |> Session.model() |> Model.modeline_segments() |> Enum.find(&(&1.id == :change))
   end
 
+  test "a presented reject rejects an edit+undo that aliases Buffer.version back to the presented revision" do
+    session =
+      Session.start(
+        content: "abc",
+        review_edits: [{{0, 0}, 3, "ABC", EditSource.minga("task", "first")}]
+      )
+      |> Session.press("gg")
+
+    try do
+      {inspected, {:hover_open_action, _, {:link, id}}} = source_action(session, :review_reject)
+
+      {_, _, {:modeline, %{segment: %{target: target}}}} =
+        elem(inspection(inspected).links, id - 2)
+
+      closed = Session.press(inspected, "esc")
+      buffer = EditorCase.active_buffer(closed.ctx)
+      {ver0, seq0} = Buffer.sync_revision(buffer)
+
+      :ok = Buffer.insert_text(buffer, "!")
+      :ok = Buffer.undo(buffer)
+      {^ver0, seq_after} = Buffer.sync_revision(buffer)
+      assert seq_after > seq0
+
+      stale_state = EditorCase.editor_state(closed.ctx)
+      refused = MingaEditor.Handlers.GuiActionHandler.execute_modeline_target(stale_state, target)
+
+      assert MingaEditor.Shell.Traditional.NoticeWorkflow.message(refused) ==
+               "The change moved. Inspect it again."
+
+      assert Buffer.content(buffer) == "ABC"
+    after
+      Session.stop(session)
+    end
+  end
+
   defp encoded_review_target(session) do
     model = Session.model(session)
     packet = StatusBarEncoder.encode_command(model.ui.status_bar)
-    [target] = Regex.run(~r/next_minga_change_at:\d+:<\d+\.\d+\.\d+>:\d+:\d+:\d+/, packet)
+
+    [target] =
+      Regex.run(~r/next_minga_change_at:\d+:<\d+\.\d+\.\d+>:\d+:\d+:\d+:\d+/, packet)
+
     target
   end
 end

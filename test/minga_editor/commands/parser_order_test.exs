@@ -6,8 +6,10 @@ defmodule MingaEditor.Commands.ParserOrderTest do
   alias Minga.LSP.Client.Metadata
   alias Minga.LSP.SyncServer
   alias Minga.Parser.StructuralNavResult
+  alias Minga.Test.Call
   alias Minga.Test.ParserQueryFixture
   alias MingaEditor.Editing
+  alias MingaEditor.LspActions
   alias MingaEditor.MacroRecorder
   alias MingaEditor.State.Registers
   alias MingaEditor.Input.Ordered
@@ -476,19 +478,18 @@ defmodule MingaEditor.Commands.ParserOrderTest do
     await_input(ctx)
 
     assert smart_selection(ctx) == {{0, 0}, {0, 3}}
-    refute_received {:selection_admission, ^client}
+    refute_received {:selection_admission, ^client, _}
   end
 
   @tag :tmp_dir
-  test "a capable client that dies during admission falls back at the original position", %{
-    tmp_dir: dir
-  } do
+  test "a capable client that dies and is removed from SyncServer falls back at the original position",
+       %{tmp_dir: dir} do
     {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
     buffer = ctx.buffer
 
     send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
-    assert_receive {:selection_admission, ^client}
-    send(client, :finish)
+    assert_receive {:selection_admission, ^client, worker}
+    trigger_selection_client_loss(buffer, client, worker, :client_exited)
 
     assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 0}}, _}
     GenServer.reply(reply, {:ok, [{0, 0, 0, 4}]})
@@ -497,32 +498,75 @@ defmodule MingaEditor.Commands.ParserOrderTest do
   end
 
   @tag :tmp_dir
-  test "a client that dies during admission cannot restart selection on a changed revision", %{
-    tmp_dir: dir
-  } do
+  test "a replaced client that emits :client_replaced falls back to syntax selection for smart selection_expand",
+       %{tmp_dir: dir} do
     {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
     buffer = ctx.buffer
 
     send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
-    assert_receive {:selection_admission, ^client}
-    :ok = Buffer.insert_text(buffer, "changed ")
-    send(client, :finish)
-    await_input(ctx)
+    assert_receive {:selection_admission, ^client, worker}
+    trigger_selection_client_loss(buffer, client, worker, :client_replaced)
 
-    assert editor_mode(ctx) == :normal
-    assert buffer_content(ctx) == "changed f(a, b)"
-    refute_received {:parser_query, _, ^buffer, _, _, _}
+    assert_receive {:parser_query, reply, ^buffer, _, {:ancestor_chain, {0, 0}}, _}
+    GenServer.reply(reply, {:ok, [{0, 0, 0, 4}]})
+    await_input(ctx)
+    assert smart_selection(ctx) == {{0, 0}, {0, 3}}
   end
 
-  for rejection <- [:stale_document, :unsupported] do
+  for loss <- [:client_replaced, :client_unavailable, :client_exited] do
     @tag :tmp_dir
-    test "#{rejection} during LSP selection admission does not fall back", %{tmp_dir: dir} do
+    test "lsp-only selection_range publishes an unavailability error on #{loss} when detached",
+         %{tmp_dir: dir} do
+      {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
+      buffer = ctx.buffer
+
+      Call.replace_state(ctx.editor, &LspActions.selection_range/1)
+      assert_receive {:selection_admission, ^client, worker}
+      trigger_selection_client_loss(buffer, client, worker, unquote(loss))
+      await_input(ctx)
+
+      assert editor_mode(ctx) == :normal
+      assert buffer_cursor(ctx) == {0, 0}
+      refute_received {:parser_query, _, ^buffer, _, _, _}
+
+      assert [%{title: "Language server is unavailable", level: :error}] =
+               editor_state(ctx).feedback.notifications.items
+    end
+  end
+
+  for loss <- [:client_exited, :client_replaced] do
+    @tag :tmp_dir
+    test "#{loss} after SyncServer removal cannot restart selection on a changed revision",
+         %{tmp_dir: dir} do
       {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
       buffer = ctx.buffer
 
       send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
-      assert_receive {:selection_admission, ^client}
+      assert_receive {:selection_admission, ^client, worker}
+      :ok = Buffer.insert_text(buffer, "changed ")
+      trigger_selection_client_loss(buffer, client, worker, unquote(loss))
+      await_input(ctx)
+
+      assert editor_mode(ctx) == :normal
+      assert buffer_content(ctx) == "changed f(a, b)"
+      refute_received {:parser_query, _, ^buffer, _, _, _}
+    end
+  end
+
+  for rejection <- [:stale_document, :unsupported], attachment <- [:attached, :detached] do
+    @tag :tmp_dir
+    test "#{rejection} during LSP selection admission does not fall back (#{attachment})", %{
+      tmp_dir: dir
+    } do
+      {ctx, client} = syntax_selection_with_client(dir, %{"selectionRangeProvider" => true})
+      buffer = ctx.buffer
+
+      send(ctx.editor, {:minga_input, {:gui_action, {:execute_command, "selection_expand"}}})
+      assert_receive {:selection_admission, ^client, worker}
+      worker_ref = Process.monitor(worker)
+      if unquote(attachment) == :detached, do: detach_with_replacement(buffer, client)
       send(client, {:reject, unquote(rejection)})
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, _}
       await_input(ctx)
 
       assert editor_mode(ctx) == :normal
@@ -656,31 +700,74 @@ defmodule MingaEditor.Commands.ParserOrderTest do
 
     client =
       start_supervised!(
-        {Task,
-         fn ->
-           Metadata.publish(capabilities, :utf16)
-           send(owner, {:selection_client_ready, self()})
+        Supervisor.child_spec(
+          {Task,
+           fn ->
+             Metadata.publish(capabilities, :utf16)
+             send(owner, {:selection_client_ready, self()})
 
-           receive do
-             {:"$gen_call", from,
-              {:request_document, _, _, _, "textDocument/selectionRange", _, _, _}} ->
-               send(owner, {:selection_admission, self()})
+             receive do
+               {:"$gen_cast",
+                {:request_document_async, _, _, _, "textDocument/selectionRange", _, caller, ref}} ->
+                 send(owner, {:selection_admission, self(), caller})
 
-               receive do
-                 {:reject, reason} -> GenServer.reply(from, {:error, reason})
-                 :finish -> :ok
-               end
+                 receive do
+                   {:reject, reason} -> send(caller, {:lsp_response, ref, {:error, reason}})
+                   :finish -> :ok
+                 end
 
-             :finish ->
-               :ok
-           end
-         end}
+               {:"$gen_call", from,
+                {:request_document, _, _, _, "textDocument/selectionRange", _, _, _}} ->
+                 send(owner, {:selection_admission, self(), elem(from, 0)})
+
+                 receive do
+                   {:reject, reason} -> GenServer.reply(from, {:error, reason})
+                   :finish -> :ok
+                 end
+
+               :finish ->
+                 :ok
+             end
+           end},
+          id: make_ref()
+        )
       )
 
     assert_receive {:selection_client_ready, ^client}
     SyncServer.put_clients(ctx.buffer, [client])
     on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
     {ctx, client}
+  end
+
+  defp detach_with_replacement(buffer, client) do
+    replacement = start_supervised!(Supervisor.child_spec({Agent, fn -> :ok end}, id: make_ref()))
+    SyncServer.put_clients(buffer, [replacement])
+    refute client in SyncServer.clients_for_buffer(buffer)
+    replacement
+  end
+
+  defp trigger_selection_client_loss(buffer, client, worker, loss) do
+    worker_ref = Process.monitor(worker)
+
+    case loss do
+      :client_replaced ->
+        detach_with_replacement(buffer, client)
+        send(client, {:reject, :client_replaced})
+
+      :client_unavailable ->
+        SyncServer.put_clients(buffer, [])
+        refute client in SyncServer.clients_for_buffer(buffer)
+        send(client, {:reject, :client_unavailable})
+
+      :client_exited ->
+        SyncServer.put_clients(buffer, [])
+        refute client in SyncServer.clients_for_buffer(buffer)
+        client_ref = Process.monitor(client)
+        send(client, :finish)
+        assert_receive {:DOWN, ^client_ref, :process, ^client, :normal}
+    end
+
+    assert_receive {:DOWN, ^worker_ref, :process, ^worker, _}
   end
 
   defp unnamed_register(ctx),
