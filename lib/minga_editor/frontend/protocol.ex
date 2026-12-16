@@ -902,7 +902,7 @@ defmodule MingaEditor.Frontend.Protocol do
   def decode_event(
         <<@op_scroll_batch, window_id::16, flags::8, delta_rows::16-signed, direction::8, seq::32,
           anchor_line::32, anchor_offset::16, buffer_sequence::64, authoritative_scroll_seq::32,
-          fold_generation::32>>
+          fold_generation::32, content_epoch::32>>
       )
       when direction in 0..1 do
     {:ok,
@@ -917,7 +917,8 @@ defmodule MingaEditor.Frontend.Protocol do
         anchor_offset: anchor_offset,
         buffer_sequence: buffer_sequence,
         authoritative_scroll_seq: authoritative_scroll_seq,
-        fold_generation: fold_generation
+        fold_generation: fold_generation,
+        content_epoch: content_epoch
       }}}
   end
 

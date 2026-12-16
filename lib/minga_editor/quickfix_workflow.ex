@@ -200,7 +200,12 @@ defmodule MingaEditor.QuickfixWorkflow do
 
     with {:ok, %Window{content: {:buffer, _}} = window} <- Windows.fetch(windows, window_id),
          {:ok, position} <- Buffer.move_to_review_unit(buffer, unit) do
-      target = window |> Window.show_buffer(buffer) |> Window.set_cursor(position)
+      target =
+        window
+        |> Window.show_buffer(buffer)
+        |> MingaEditor.WindowSync.attach_window()
+        |> Window.set_cursor(position)
+
       windows = Windows.replace_window(windows, window_id, target)
       focused = WindowFocus.focus_surviving_window(state, windows, window_id)
 

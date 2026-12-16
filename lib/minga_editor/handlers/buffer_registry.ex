@@ -38,6 +38,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.State.TabBar
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
+  alias MingaEditor.WindowSync
   alias Minga.Project.FileTree
   alias MingaEditor.WindowTree
 
@@ -101,6 +102,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     transitioned =
       transitioned
       |> EditorState.install_buffer_shell_transition(runtime, workspace)
+      |> WindowSync.sync_active_window()
       |> EditorState.record_buffer_identity(pid, identity)
 
     next_state =
@@ -239,7 +241,9 @@ defmodule MingaEditor.Handlers.BufferRegistry do
       Runtime.route_buffer_died(transitioned.shell_runtime, transitioned.workspace, pid)
 
     transitioned =
-      EditorState.install_buffer_shell_transition(transitioned, runtime, workspace)
+      transitioned
+      |> EditorState.install_buffer_shell_transition(runtime, workspace)
+      |> WindowSync.sync_active_window()
 
     # A buffer that crashed with unsaved text announced its swap file.
     # The file is reopened with that text once the dead buffer is gone.
@@ -265,12 +269,18 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     # Retirement assigns the same replacement buffer to every affected pane.
     case Windows.fetch(state.workspace.windows, first) do
       {:ok, %Window{content: {:buffer, replacement}}} ->
-        checkpoint = Buffer.cursor_checkpoint(replacement)
+        {_pos, seq} = checkpoint = Buffer.cursor_checkpoint(replacement)
 
         workspace =
           Enum.reduce(ids, state.workspace, fn id, workspace ->
             window = Map.fetch!(workspace.windows.map, id)
-            SessionState.replace_window(workspace, id, Window.remember_cursor(window, checkpoint))
+
+            updated =
+              window
+              |> Window.remember_cursor(checkpoint)
+              |> Window.sync_anchor_sequence(seq)
+
+            SessionState.replace_window(workspace, id, updated)
           end)
 
         %{state | workspace: workspace}
@@ -498,7 +508,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
               SessionState.replace_window(
                 state.workspace,
                 anchor,
-                Window.show_buffer(source, buffer)
+                source |> Window.show_buffer(buffer) |> MingaEditor.WindowSync.attach_window()
               )
 
             WindowFocus.prepare_buffer_focus_result(
@@ -945,10 +955,13 @@ defmodule MingaEditor.Handlers.BufferRegistry do
         {:empty, :semantic} -> nil
       end
 
+    checkpoint = {_pos, seq} = Buffer.cursor_checkpoint(buffer)
+
     window =
       source
       |> Window.show_buffer(buffer)
-      |> Window.remember_cursor(Buffer.cursor_checkpoint(buffer))
+      |> Window.remember_cursor(checkpoint)
+      |> Window.sync_anchor_sequence(seq)
 
     buffers = state.workspace.buffers
 

@@ -130,7 +130,7 @@ defmodule MingaEditor.Layout do
   def fit_windows(%EditorState{workspace: %{windows: %{tree: nil}}} = state), do: state
 
   def fit_windows(%EditorState{} = state) do
-    state = put(state)
+    state = state |> MingaEditor.WindowSync.sync_all_windows() |> put()
 
     Enum.reduce(get(state).window_layouts, state, fn {id, window_layout}, acc ->
       {_row, _col, width, height} = window_layout.content

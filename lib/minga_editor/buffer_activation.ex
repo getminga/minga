@@ -28,13 +28,15 @@ defmodule MingaEditor.BufferActivation do
       Keyword.get(opts, :record_jump?, true) and
         state.buffer_lifecycle.buffer_add_context != :preview
 
-    state = %{
-      state
-      | workspace:
-          SessionState.activate_buffer(state.workspace, activation,
-            replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
-          )
-    }
+    state =
+      %{
+        state
+        | workspace:
+            SessionState.activate_buffer(state.workspace, activation,
+              replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
+            )
+      }
+      |> MingaEditor.WindowSync.sync_active_window()
 
     state =
       if Keyword.get(opts, :notify_shell?, true) do

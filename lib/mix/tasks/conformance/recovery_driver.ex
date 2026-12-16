@@ -70,6 +70,7 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
 
     {:ok, 0} = Minga.Buffer.set_option(buffer, :auto_save_delay_ms, 0)
     pane_generations = :atomics.new(1, signed: false)
+    epochs = :atomics.new(1, signed: false)
 
     {:ok, generation} =
       MingaEditor.GenerationSupervisor.start_editor_generation_link(
@@ -86,6 +87,7 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
         project_root: nil,
         editing_model: :vim,
         pane_generation_allocator: fn -> :atomics.add_get(pane_generations, 1, 1) end,
+        content_epoch_allocator: fn -> :atomics.add_get(epochs, 1, 1) end,
         shell: :traditional,
         suppress_tool_prompts: true
       )
@@ -93,7 +95,6 @@ defmodule Mix.Tasks.Conformance.RecoveryDriver do
     {:ok, editor} = MingaEditor.GenerationSupervisor.editor_owner(generation)
     send(editor, {:minga_input, {:ready, cols, rows}})
     _ = :sys.get_state(editor)
-    epochs = :atomics.new(1, signed: false)
     generations = :atomics.new(1, signed: false)
 
     {:ok, renderer} =

@@ -449,13 +449,13 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         case .scrollBatch(
             let windowID, let flags, let deltaLines, let direction, let seq,
             let anchorLine, let anchorOffset, let bufferSequence,
-            let authoritativeScrollSeq, let foldGeneration
+            let authoritativeScrollSeq, let foldGeneration, let contentEpoch
         ):
             encodeScrollBatch(
                 windowId: windowID, flags: flags, deltaLines: deltaLines, direction: direction,
                 seq: seq, anchorLine: anchorLine, anchorOffset: anchorOffset,
                 bufferSequence: bufferSequence, authoritativeScrollSeq: authoritativeScrollSeq,
-                foldGeneration: foldGeneration
+                foldGeneration: foldGeneration, contentEpoch: contentEpoch
             )
         case .horizontalPan(let windowID, let deltaColumns, let inputSeq):
             var buf = Data(count: 9)
@@ -1017,9 +1017,10 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         anchorOffset: UInt16,
         bufferSequence: UInt64,
         authoritativeScrollSeq: UInt32,
-        foldGeneration: UInt32
+        foldGeneration: UInt32,
+        contentEpoch: UInt32
     ) {
-        var buf = Data(count: 33)
+        var buf = Data(count: 37)
         buf[0] = OP_SCROLL_BATCH
         writeU16(&buf, 1, windowId)
         buf[3] = flags
@@ -1031,6 +1032,7 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         writeU64(&buf, 17, bufferSequence)
         writeU32(&buf, 25, authoritativeScrollSeq)
         writeU32(&buf, 29, foldGeneration)
+        writeU32(&buf, 33, contentEpoch)
         writeFrame(buf)
     }
 

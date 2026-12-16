@@ -749,6 +749,7 @@ package final class EditorNSView: MTKView {
         var bufferSequence: UInt64
         var authoritativeScrollSeq: UInt32
         var foldGeneration: UInt32
+        var contentEpoch: UInt32
         /// Unacknowledged `(seq, deltaRows)` batches emitted in windowed fallback mode (`target == nil`).
         var windowedFallbackBatches: [(seq: UInt32, deltaRows: Int)]
 
@@ -760,6 +761,7 @@ package final class EditorNSView: MTKView {
                 && lhs.bufferSequence == rhs.bufferSequence
                 && lhs.authoritativeScrollSeq == rhs.authoritativeScrollSeq
                 && lhs.foldGeneration == rhs.foldGeneration
+                && lhs.contentEpoch == rhs.contentEpoch
                 && lhs.windowedFallbackBatches.count == rhs.windowedFallbackBatches.count
                 && zip(lhs.windowedFallbackBatches, rhs.windowedFallbackBatches).allSatisfy {
                     $0.seq == $1.seq && $0.deltaRows == $1.deltaRows

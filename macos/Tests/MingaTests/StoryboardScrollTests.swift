@@ -156,7 +156,7 @@ struct StoryboardScrollTests {
 
     private func scrolledLines(_ spy: SpyEncoder) -> Int {
         spy.actions.reduce(0) { total, action in
-            guard case .scrollBatch(_, _, let deltaLines, _, _, _, _, _, _, _) = action else { return total }
+            guard case .scrollBatch(_, _, let deltaLines, _, _, _, _, _, _, _, _) = action else { return total }
             return total + Int(deltaLines)
         }
     }

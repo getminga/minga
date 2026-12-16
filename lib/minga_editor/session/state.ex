@@ -150,34 +150,115 @@ defmodule MingaEditor.Session.State do
   """
   @spec observe_window(t(), Window.id(), WindowObservation.t(), WindowObservation.revision_read()) ::
           t()
-  def observe_window(
-        %__MODULE__{windows: windows} = workspace,
-        id,
-        %WindowObservation{
-          buffer: buffer,
-          viewport: %Viewport{} = viewport,
-          buffer_version: version,
-          buffer_sequence: sequence,
-          revision_handle: handle,
-          authoritative_scroll_seq: auth_seq,
-          cursor_follow_reanchored?: reanchored?
-        },
-        {handle, current_sequence}
-      )
-      when is_pid(buffer) and is_integer(version) and version >= 0 and
-             is_integer(sequence) and sequence >= 0 do
-    reanchor = if reanchored?, do: {:reanchored, auth_seq}, else: nil
+  def observe_window(%__MODULE__{} = workspace, id, %WindowObservation{} = obs, revision) do
+    case unpack_revision(revision, obs.revision_handle) do
+      {:ok, current_sequence, live_cursor, slice} ->
+        apply_window_observation(workspace, id, obs, current_sequence, live_cursor, slice)
 
-    with :fresh <- observation_sequence_classification(current_sequence, sequence),
-         {:ok, %Window{content: {:buffer, ^buffer}} = window} <- Windows.fetch(windows, id) do
-      replace_window(workspace, id, Window.observe_render(window, viewport, version, reanchor))
-    else
-      _stale_or_other_buffer -> workspace
+      :unavailable ->
+        workspace
     end
   end
 
-  def observe_window(%__MODULE__{} = workspace, _id, %WindowObservation{}, _revision),
-    do: workspace
+  @spec unpack_revision(WindowObservation.revision_read(), term()) ::
+          {:ok, non_neg_integer(), Minga.Buffer.position() | nil,
+           WindowObservation.changes_slice() | nil}
+          | :unavailable
+  defp unpack_revision({handle, current_sequence}, handle)
+       when is_integer(current_sequence) and current_sequence >= 0,
+       do: {:ok, current_sequence, nil, nil}
+
+  defp unpack_revision({handle, current_sequence, live_cursor, slice}, handle)
+       when is_integer(current_sequence) and current_sequence >= 0,
+       do: {:ok, current_sequence, live_cursor, slice}
+
+  defp unpack_revision(_revision, _handle), do: :unavailable
+
+  @spec apply_window_observation(
+          t(),
+          Window.id(),
+          WindowObservation.t(),
+          non_neg_integer(),
+          Minga.Buffer.position() | nil,
+          WindowObservation.changes_slice() | nil
+        ) :: t()
+  defp apply_window_observation(
+         %__MODULE__{windows: windows} = workspace,
+         id,
+         %WindowObservation{buffer: buffer, buffer_version: version, buffer_sequence: sequence} =
+           obs,
+         current_sequence,
+         live_cursor,
+         slice
+       )
+       when is_pid(buffer) and is_integer(version) and version >= 0 and
+              is_integer(sequence) and sequence >= 0 do
+    case Windows.fetch(windows, id) do
+      {:ok, %Window{content: {:buffer, ^buffer}} = window} ->
+        {obs_changes, win_changes} = extract_post_changes(slice, obs, window, current_sequence)
+        active? = id == windows.active
+
+        case Window.observe_observation(
+               window,
+               obs,
+               live_cursor,
+               obs_changes,
+               win_changes,
+               {current_sequence, active?}
+             ) do
+          {:ok, updated, _follow_up?} -> replace_window(workspace, id, updated)
+          :superseded -> workspace
+        end
+
+      _other ->
+        workspace
+    end
+  end
+
+  defp apply_window_observation(workspace, _id, _obs, _seq, _cursor, _slice), do: workspace
+
+  @spec extract_post_changes(
+          WindowObservation.changes_slice() | nil,
+          WindowObservation.t(),
+          Window.t(),
+          non_neg_integer()
+        ) ::
+          {{[term()] | :reset_required, non_neg_integer() | nil},
+           {[term()] | :reset_required, non_neg_integer() | nil}}
+  defp extract_post_changes(slice, obs, window, current_sequence) do
+    obs_changes = slice_entries_since(slice, obs.buffer_sequence, current_sequence)
+
+    win_seq = window.anchor_sequence
+    win_changes = slice_entries_since(slice, win_seq, current_sequence)
+    {obs_changes, win_changes}
+  end
+
+  @spec slice_entries_since(
+          WindowObservation.changes_slice() | nil,
+          non_neg_integer() | nil,
+          non_neg_integer()
+        ) :: {[term()] | :reset_required, non_neg_integer() | nil}
+  defp slice_entries_since(_slice, nil, _current_sequence), do: {[], nil}
+
+  defp slice_entries_since(_slice, seq, current_sequence) when seq >= current_sequence,
+    do: {[], nil}
+
+  defp slice_entries_since(nil, _seq, _current_sequence), do: {:reset_required, nil}
+
+  defp slice_entries_since({_from, :reset_required, last_line}, _seq, _current_sequence),
+    do: {:reset_required, last_line}
+
+  defp slice_entries_since(
+         {from_seq, {:ok, _end_seq, entries}, last_line},
+         seq,
+         _current_sequence
+       )
+       when seq >= from_seq do
+    {Enum.drop(entries, seq - from_seq), last_line}
+  end
+
+  defp slice_entries_since({_from_seq, _entries, last_line}, _seq, _current_sequence),
+    do: {:reset_required, last_line}
 
   @doc "Classifies a renderer observation against the authoritative buffer sequence."
   @spec observation_sequence_classification(non_neg_integer(), non_neg_integer()) ::

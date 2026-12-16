@@ -131,7 +131,8 @@ nonisolated public enum OutboundAction: Equatable, Sendable {
         anchorOffset: UInt16 = 0,
         bufferSequence: UInt64 = 0,
         authoritativeScrollSeq: UInt32 = 0,
-        foldGeneration: UInt32 = 0
+        foldGeneration: UInt32 = 0,
+        contentEpoch: UInt32 = 0
     )
     /// Signed viewport movement; the BEAM echoes the positive input sequence for this pane.
     case horizontalPan(windowID: UInt16, deltaColumns: Int16, inputSeq: UInt32)

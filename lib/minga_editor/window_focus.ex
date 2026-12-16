@@ -212,6 +212,7 @@ defmodule MingaEditor.WindowFocus do
 
     state
     |> install_focused_workspace(workspace)
+    |> MingaEditor.WindowSync.sync_active_window()
     |> end_full_window(departing)
   end
 

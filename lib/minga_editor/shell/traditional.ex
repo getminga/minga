@@ -33,6 +33,7 @@ defmodule MingaEditor.Shell.Traditional do
   alias MingaEditor.Shell.Traditional.State, as: ShellState
   alias MingaEditor.RenderPipeline.Input, as: RenderInput
   alias MingaEditor.Session.State, as: SessionState
+  alias MingaEditor.WindowSync
 
   @impl true
   @spec init(keyword()) :: MingaEditor.Shell.shell_state()
@@ -182,7 +183,11 @@ defmodule MingaEditor.Shell.Traditional do
          workspace,
          %BufferMetadata{}
        ) do
-    workspace = SessionState.activate_buffer(workspace, workspace.buffers)
+    workspace =
+      workspace
+      |> SessionState.activate_buffer(workspace.buffers)
+      |> WindowSync.sync_workspace_active_window()
+
     {shell_state, workspace}
   end
 
@@ -195,7 +200,12 @@ defmodule MingaEditor.Shell.Traditional do
     case {metadata.context, TabBar.active(tb)} do
       # A preview shows the buffer in the focused window and leaves the tabs alone.
       {:preview, _tab} ->
-        {shell_state, SessionState.activate_buffer(workspace, workspace.buffers)}
+        workspace =
+          workspace
+          |> SessionState.activate_buffer(workspace.buffers)
+          |> WindowSync.sync_workspace_active_window()
+
+        {shell_state, workspace}
 
       {_, %Tab{kind: :file}} ->
         show_in_focused_window(shell_state, workspace)
@@ -226,7 +236,11 @@ defmodule MingaEditor.Shell.Traditional do
       |> TabBar.switch_to(tab.id)
       |> TabBar.retarget_tab_file(tab.id, metadata.file_ref)
 
-    workspace = SessionState.activate_buffer(workspace, workspace.buffers)
+    workspace =
+      workspace
+      |> SessionState.activate_buffer(workspace.buffers)
+      |> WindowSync.sync_workspace_active_window()
+
     {ShellState.install_tab_bar(shell_state, tb), workspace}
   end
 
@@ -259,7 +273,11 @@ defmodule MingaEditor.Shell.Traditional do
   @spec on_buffer_died(ShellState.t(), SessionState.t(), pid()) ::
           {ShellState.t(), SessionState.t()}
   def on_buffer_died(shell_state, workspace, _dead_pid) do
-    workspace = SessionState.activate_buffer(workspace, workspace.buffers)
+    workspace =
+      workspace
+      |> SessionState.activate_buffer(workspace.buffers)
+      |> WindowSync.sync_workspace_active_window()
+
     {shell_state, workspace}
   end
 
@@ -397,7 +415,11 @@ defmodule MingaEditor.Shell.Traditional do
   @spec show_in_focused_window(ShellState.t(), SessionState.t()) ::
           {ShellState.t(), SessionState.t()}
   defp show_in_focused_window(shell_state, workspace) do
-    workspace = SessionState.activate_buffer(workspace, workspace.buffers)
+    workspace =
+      workspace
+      |> SessionState.activate_buffer(workspace.buffers)
+      |> WindowSync.sync_workspace_active_window()
+
     on_buffer_switched(shell_state, workspace)
   end
 

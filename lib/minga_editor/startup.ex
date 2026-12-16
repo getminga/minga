@@ -118,6 +118,10 @@ defmodule MingaEditor.Startup do
       Window.bind_generation_allocator(allocator)
     end
 
+    if epoch_allocator = Keyword.get(opts, :content_epoch_allocator) do
+      MingaEditor.Renderer.ContentEpoch.bind_allocator(epoch_allocator)
+    end
+
     backend = Keyword.get(opts, :backend, :headless)
     rendering = rendering_policy(opts)
     port_manager = Keyword.get(opts, :port_manager, MingaEditor.Frontend.Manager)
@@ -346,7 +350,7 @@ defmodule MingaEditor.Startup do
   """
   @spec build_initial_window(Window.id(), pid() | nil, pos_integer(), pos_integer()) :: Window.t()
   def build_initial_window(win_id, active_buf, rows, cols) when is_pid(active_buf),
-    do: Window.new(win_id, active_buf, rows, cols)
+    do: win_id |> Window.new(active_buf, rows, cols) |> MingaEditor.WindowSync.attach_window()
 
   def build_initial_window(win_id, nil, rows, cols),
     do: Window.new_empty_state(win_id, rows, cols)

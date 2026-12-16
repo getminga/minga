@@ -892,18 +892,22 @@ defmodule MingaEditor.Commands.Movement do
   defp apply_split(state, ws, new_tree, active_id, new_id) do
     case Windows.fetch(ws, active_id) do
       {:ok, %Window{content: {:buffer, buffer}} = source_window} ->
-        checkpoint = Buffer.cursor_checkpoint(buffer)
+        checkpoint = {_cursor, seq} = Buffer.cursor_checkpoint(buffer)
+
+        synced_source =
+          MingaEditor.WindowSync.sync_window_to_sequence(source_window, seq, true, buffer)
 
         new_window =
           Window.new(new_id, buffer, 24, 80)
           |> Window.remember_cursor(checkpoint)
-          |> Window.inherit_navigation(source_window)
+          |> Window.sync_anchor_sequence(seq)
+          |> Window.inherit_navigation(synced_source)
 
         new_windows =
           ws
           |> Windows.replace_window(
             active_id,
-            Window.remember_cursor(source_window, checkpoint)
+            Window.remember_cursor(synced_source, checkpoint)
           )
           |> Windows.set_tree(new_tree)
           |> Windows.add_window(new_window)

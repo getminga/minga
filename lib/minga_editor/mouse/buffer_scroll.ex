@@ -21,6 +21,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
   alias MingaEditor.State
   alias MingaEditor.Viewport
   alias MingaEditor.Window
+  alias MingaEditor.WindowSync
 
   @spec advance(State.t(), Window.t(), pid(), integer()) :: {Window.t(), Buffer.position()}
   def advance(state, window, buffer, delta) do
@@ -46,6 +47,10 @@ defmodule MingaEditor.Mouse.BufferScroll do
     case Buffer.scroll_snapshot(buffer, batch.anchor_line, batch.buffer_sequence, 0, 0) do
       {:ok, rebased_line, source} ->
         active? = window.id == state.workspace.windows.active
+
+        window =
+          WindowSync.sync_window_to_sequence(window, source.change_sequence, active?, buffer)
+
         cursor_pos = pane_cursor(window, active?, source.cursor)
 
         scrolled =
@@ -63,7 +68,7 @@ defmodule MingaEditor.Mouse.BufferScroll do
               seek_unwrapped(state, window, buffer, source, {rebased_line, batch.anchor_offset})
           end
 
-        {:ok, scrolled, cursor_pos}
+        {:ok, Window.sync_anchor_sequence(scrolled, source.change_sequence), cursor_pos}
 
       {:stale, _source} ->
         :stale
@@ -183,30 +188,42 @@ defmodule MingaEditor.Mouse.BufferScroll do
 
   defp advance_unwrapped(state, window, buffer, delta) do
     source = Buffer.render_snapshot(buffer, 0, 0)
+
+    window =
+      WindowSync.sync_window_to_sequence(
+        window,
+        source.change_sequence,
+        window.id == state.workspace.windows.active,
+        buffer
+      )
+
     decorations = BufferDecorations.compose_window(state, window, source)
 
-    case resident_layout(window, buffer, decorations, source) do
-      %RowLayout{} = layout ->
-        advance_rows(window, layout, source, delta)
+    {scrolled, cursor} =
+      case resident_layout(window, buffer, decorations, source) do
+        %RowLayout{} = layout ->
+          advance_rows(window, layout, source, delta)
 
-      nil ->
-        if Decorations.has_block_decorations?(decorations) or row_layout?(decorations) do
-          viewport = pane_viewport(Layout.get(state), window)
-          width = text_width({state, window}, viewport, source)
+        nil ->
+          if Decorations.has_block_decorations?(decorations) or row_layout?(decorations) do
+            viewport = pane_viewport(Layout.get(state), window)
+            width = text_width({state, window}, viewport, source)
 
-          {viewport, at_bottom?} =
-            DisplayMap.unwrapped_scroll(
-              {window.fold_map, decorations},
-              viewport,
-              {source.line_count, width},
-              {delta, RenderSnapshot.last_text_line(source)}
-            )
+            {viewport, at_bottom?} =
+              DisplayMap.unwrapped_scroll(
+                {window.fold_map, decorations},
+                viewport,
+                {source.line_count, width},
+                {delta, RenderSnapshot.last_text_line(source)}
+              )
 
-          {install_viewport(window, viewport, delta, at_bottom?), source.cursor}
-        else
-          advance_logical(window, source, delta)
-        end
-    end
+            {install_viewport(window, viewport, delta, at_bottom?), source.cursor}
+          else
+            advance_logical(window, source, delta)
+          end
+      end
+
+    {Window.sync_anchor_sequence(scrolled, source.change_sequence), cursor}
   end
 
   @doc """
@@ -277,6 +294,14 @@ defmodule MingaEditor.Mouse.BufferScroll do
   end
 
   defp advance_wrapped(state, window, buffer, delta, source, retry?) do
+    window =
+      WindowSync.sync_window_to_sequence(
+        window,
+        source.change_sequence,
+        window.id == state.workspace.windows.active,
+        buffer
+      )
+
     decorations = BufferDecorations.compose_window(state, window, source)
     viewport = pane_viewport(Layout.get(state), window)
     oracle = Capabilities.width_oracle(state.frontend.capabilities)
@@ -327,19 +352,24 @@ defmodule MingaEditor.Mouse.BufferScroll do
            ) do
         {:ok, {top, offset}, at_bottom?} ->
           viewport = Viewport.put_top_visual(viewport, top, offset, offset + 1)
-          {install_viewport(window, viewport, delta, at_bottom?), source.cursor}
+
+          {install_viewport(window, viewport, delta, at_bottom?)
+           |> Window.sync_anchor_sequence(source.change_sequence), source.cursor}
 
         :error ->
-          advance_windowed(
-            window,
-            buffer,
-            viewport,
-            source,
-            geometry,
-            delta,
-            rows,
-            {preview, reader}
-          )
+          {scrolled, cur} =
+            advance_windowed(
+              window,
+              buffer,
+              viewport,
+              source,
+              geometry,
+              delta,
+              rows,
+              {preview, reader}
+            )
+
+          {Window.sync_anchor_sequence(scrolled, source.change_sequence), cur}
       end
     end
   end

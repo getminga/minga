@@ -15,6 +15,7 @@ defmodule MingaEditor.Window do
   alias MingaEditor.FoldMap
   alias MingaEditor.JumpList
   alias Minga.Editing.Fold.Range, as: FoldRange
+  alias MingaEditor.Renderer.ContentEpoch
   alias MingaEditor.Viewport
   alias MingaEditor.Window.Content
   alias MingaEditor.Window.RenderCache
@@ -49,7 +50,13 @@ defmodule MingaEditor.Window do
           authoritative_scroll_seq: non_neg_integer(),
           scroll_ack: non_neg_integer(),
           fold_generation: non_neg_integer(),
-          horizontal_pan_ack: non_neg_integer()
+          horizontal_pan_ack: non_neg_integer(),
+          content_epoch: non_neg_integer(),
+          observed_content_epoch: non_neg_integer(),
+          anchor_sequence: ChangeLog.sequence() | nil,
+          wheel_gen: non_neg_integer(),
+          last_wheel_auth_seq: non_neg_integer(),
+          geometry_gen: non_neg_integer()
         }
 
   @enforce_keys [:id, :content, :viewport]
@@ -84,7 +91,13 @@ defmodule MingaEditor.Window do
     authoritative_scroll_seq: 0,
     scroll_ack: 0,
     fold_generation: 0,
-    horizontal_pan_ack: 0
+    horizontal_pan_ack: 0,
+    content_epoch: 0,
+    observed_content_epoch: 0,
+    anchor_sequence: nil,
+    wheel_gen: 0,
+    last_wheel_auth_seq: 0,
+    geometry_gen: 0
   ]
 
   @doc "Creates a new window with the given id, buffer, and viewport dimensions."
@@ -92,11 +105,15 @@ defmodule MingaEditor.Window do
   def new(id, buffer, rows, cols)
       when is_integer(id) and id > 0 and is_pid(buffer) and
              is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 do
+    epoch = ContentEpoch.next()
+
     %__MODULE__{
       id: id,
       accessibility_generation: new_accessibility_generation(),
       content: Content.buffer(buffer),
-      viewport: Viewport.new(rows, cols)
+      viewport: Viewport.new(rows, cols),
+      content_epoch: epoch,
+      observed_content_epoch: epoch
     }
   end
 
@@ -183,27 +200,49 @@ defmodule MingaEditor.Window do
       window
       | content: Content.empty(),
         accessibility_generation: new_accessibility_generation(),
+        content_epoch: 0,
+        observed_content_epoch: 0,
+        anchor_sequence: nil,
         content_fit: nil,
         row_fit: nil
     }
   end
 
-  @doc "Shows a different buffer without retaining the previous buffer's cursor or folds."
+  @doc "Shows a different buffer without retaining the previous buffer's scroll presentation, cursor, or folds."
   @spec show_buffer(t(), pid()) :: t()
   def show_buffer(%__MODULE__{content: {:buffer, buffer}} = window, buffer), do: window
 
   def show_buffer(%__MODULE__{} = window, buffer) when is_pid(buffer) do
+    epoch = ContentEpoch.next()
+    next_auth = max(window.authoritative_scroll_seq, window.last_wheel_auth_seq) + 1
+    next_wheel_gen = window.wheel_gen + 1
+
     %{
       window
       | content: Content.buffer(buffer),
         accessibility_generation: new_accessibility_generation(),
+        content_epoch: epoch,
+        observed_content_epoch: epoch,
+        viewport: Viewport.reset_scroll(window.viewport),
         cursor: {0, 0},
         cursor_sequence: nil,
+        anchor_sequence: nil,
+        last_jump_pos: nil,
+        pinned: false,
         content_fit: nil,
         row_fit: nil,
         fold_map: FoldMap.new(),
         extension_fold_ranges: [],
-        suspended_folds: []
+        suspended_folds: [],
+        scroll_velocity: %ScrollVelocity{},
+        scroll_detach_cursor: nil,
+        scroll_echo_anchor: nil,
+        authoritative_scroll_seq: next_auth,
+        scroll_ack: 0,
+        fold_generation: window.fold_generation + 1,
+        horizontal_pan_ack: 0,
+        wheel_gen: next_wheel_gen,
+        last_wheel_auth_seq: next_auth
     }
   end
 
@@ -213,12 +252,16 @@ defmodule MingaEditor.Window do
       when is_integer(id) and id > 0 and is_pid(buffer) and
              is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 and
              is_tuple(cursor) do
+    epoch = ContentEpoch.next()
+
     %__MODULE__{
       id: id,
       accessibility_generation: new_accessibility_generation(),
       content: Content.buffer(buffer),
       viewport: Viewport.new(rows, cols),
-      cursor: cursor
+      cursor: cursor,
+      content_epoch: epoch,
+      observed_content_epoch: epoch
     }
   end
 
@@ -285,7 +328,7 @@ defmodule MingaEditor.Window do
   def resize(window, rows, cols, label_visible? \\ nil)
 
   def resize(%__MODULE__{content_fit: {cols, rows}} = window, _rows, _cols, _label_visible?),
-    do: set_viewport(window, Viewport.fit_content(window.viewport, cols, rows))
+    do: set_resized_viewport(window, Viewport.fit_content(window.viewport, cols, rows))
 
   def resize(
         %__MODULE__{row_fit: {cols, rows, fit_label?, measured_rows}} = window,
@@ -295,13 +338,13 @@ defmodule MingaEditor.Window do
       )
       when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 and
              (is_nil(label_visible?) or fit_label? == label_visible?) do
-    set_viewport(window, Viewport.fit_content(window.viewport, cols, measured_rows))
+    set_resized_viewport(window, Viewport.fit_content(window.viewport, cols, measured_rows))
   end
 
   def resize(%__MODULE__{} = window, rows, cols, _label_visible?)
       when is_integer(rows) and rows > 0 and is_integer(cols) and cols > 0 do
     %{window | row_fit: nil}
-    |> set_viewport(Viewport.resize(window.viewport, rows, cols))
+    |> set_resized_viewport(Viewport.resize(window.viewport, rows, cols))
   end
 
   # When a window is squeezed to zero dimensions (e.g., terminal resized
@@ -309,6 +352,18 @@ defmodule MingaEditor.Window do
   def resize(%__MODULE__{} = window, rows, cols, label_visible?)
       when is_integer(rows) and is_integer(cols) do
     resize(window, max(rows, 1), max(cols, 1), label_visible?)
+  end
+
+  @spec set_resized_viewport(t(), Viewport.t()) :: t()
+  defp set_resized_viewport(%__MODULE__{viewport: same} = window, same), do: window
+
+  defp set_resized_viewport(%__MODULE__{viewport: old_vp} = window, %Viewport{} = new_vp) do
+    geometry_gen =
+      if old_vp.rows != new_vp.rows or old_vp.cols != new_vp.cols,
+        do: window.geometry_gen + 1,
+        else: window.geometry_gen
+
+    %{window | viewport: new_vp, geometry_gen: geometry_gen}
   end
 
   @doc "Installs the frontend-measured content fit for this pane, retaining its scroll anchor."
@@ -323,7 +378,12 @@ defmodule MingaEditor.Window do
       |> Viewport.resize(rows, cols)
       |> Viewport.fit_content(cols, rows)
 
-    %{window | content_fit: {cols, rows}, viewport: viewport}
+    %{
+      window
+      | content_fit: {cols, rows},
+        viewport: viewport,
+        geometry_gen: window.geometry_gen + 1
+    }
   end
 
   @doc """
@@ -347,7 +407,12 @@ defmodule MingaEditor.Window do
       |> Viewport.resize(measured_rows, cols)
       |> Viewport.fit_content(cols, measured_rows)
 
-    %{window | row_fit: {cols, rows, label_visible?, measured_rows}, viewport: viewport}
+    %{
+      window
+      | row_fit: {cols, rows, label_visible?, measured_rows},
+        viewport: viewport,
+        geometry_gen: window.geometry_gen + 1
+    }
   end
 
   @doc "Fits content using the measured pane metrics when present, otherwise the allocated grid."
@@ -405,33 +470,352 @@ defmodule MingaEditor.Window do
   def observe_render(%__MODULE__{} = window, %Viewport{} = viewport, buffer_version, reanchor) do
     {cursor_line, cursor_col} = window.cursor
 
-    window = %{
-      window
-      | viewport: viewport,
-        render_cache:
-          RenderCache.new(
-            viewport.top,
-            viewport.left,
-            cursor_line,
-            cursor_col,
-            buffer_version
-          )
-    }
+    reanchor_auth =
+      case reanchor do
+        {:reanchored, seq} when is_integer(seq) -> seq
+        _ -> nil
+      end
 
-    case reanchor do
-      {:reanchored, new_auth_seq} when new_auth_seq > window.authoritative_scroll_seq ->
-        %{
-          window
-          | authoritative_scroll_seq: new_auth_seq,
-            scroll_detach_cursor: nil,
-            scroll_echo_anchor: nil,
-            scroll_velocity: ScrollVelocity.new()
-        }
+    newer_wheel? =
+      is_integer(reanchor_auth) and window.wheel_gen > 0 and
+        window.last_wheel_auth_seq >= reanchor_auth
 
-      _ ->
+    if newer_wheel? do
+      %{
         window
+        | authoritative_scroll_seq: max(window.authoritative_scroll_seq, reanchor_auth),
+          render_cache:
+            RenderCache.new(
+              window.viewport.top,
+              window.viewport.left,
+              cursor_line,
+              cursor_col,
+              buffer_version
+            )
+      }
+    else
+      window = %{
+        window
+        | viewport: viewport,
+          render_cache:
+            RenderCache.new(
+              viewport.top,
+              viewport.left,
+              cursor_line,
+              cursor_col,
+              buffer_version
+            )
+      }
+
+      case reanchor_auth do
+        new_auth_seq
+        when is_integer(new_auth_seq) and new_auth_seq > window.authoritative_scroll_seq ->
+          %{
+            window
+            | authoritative_scroll_seq: new_auth_seq,
+              scroll_detach_cursor: nil,
+              scroll_echo_anchor: nil,
+              scroll_velocity: ScrollVelocity.new(),
+              last_wheel_auth_seq: max(window.last_wheel_auth_seq, new_auth_seq)
+          }
+
+        _ ->
+          window
+      end
     end
   end
+
+  @doc """
+  Applies a pipeline `WindowObservation` into editor window state according to `Observe(p)`.
+
+  Returns `{:ok, updated_window, follow_up?}` when accepted (with `follow_up?` indicating a newer
+  buffer sequence or fenced pre-reanchor wheel requires another render), or `:superseded` when
+  superseded by a newer epoch, jump, fold, geometry, or cursor movement.
+  """
+  @spec observe_observation(
+          t(),
+          map(),
+          Buffer.position() | nil,
+          {[ChangeLog.bounded_delta()] | :reset_required, non_neg_integer() | nil},
+          {[ChangeLog.bounded_delta()] | :reset_required, non_neg_integer() | nil},
+          {ChangeLog.sequence(), boolean()}
+        ) :: {:ok, t(), boolean()} | :superseded
+  def observe_observation(
+        %__MODULE__{} = window,
+        %{snapshot_applied?: false} = obs,
+        live_cursor,
+        {obs_changes, _obs_last_line},
+        {win_changes, _win_last_line},
+        {current_sequence, active?}
+      ) do
+    cond do
+      obs.buffer_sequence != current_sequence ->
+        :superseded
+
+      observation_superseded?(window, obs, live_cursor, obs_changes, win_changes, active?) ->
+        :superseded
+
+      newer_wheel_preserves_view?(window, obs) ->
+        {:ok, preserve_newer_wheel_observation(window, obs), false}
+
+      true ->
+        reanchor =
+          if obs.cursor_follow_reanchored?,
+            do: {:reanchored, obs.authoritative_scroll_seq},
+            else: nil
+
+        updated =
+          window
+          |> observe_render(obs.viewport, obs.buffer_version, reanchor)
+          |> then(&%{&1 | observed_content_epoch: sync_observed_epoch(&1, obs)})
+
+        {:ok, updated, false}
+    end
+  end
+
+  def observe_observation(
+        %__MODULE__{} = window,
+        %{snapshot_applied?: true} = obs,
+        live_cursor,
+        {obs_changes, obs_last_line},
+        {win_changes, win_last_line},
+        {current_sequence, active?}
+      ) do
+    cond do
+      not (obs.cursor_follow_reanchored? or obs.reattached? or obs.stale_pre_reanchor?) and
+          obs.buffer_sequence != current_sequence ->
+        :superseded
+
+      observation_superseded?(window, obs, live_cursor, obs_changes, win_changes, active?) ->
+        :superseded
+
+      newer_wheel_preserves_view?(window, obs) ->
+        {:ok, preserve_newer_wheel_observation(window, obs), false}
+
+      true ->
+        apply_accepted_observation(
+          window,
+          obs,
+          live_cursor,
+          {obs_changes, obs_last_line},
+          {win_changes, win_last_line},
+          current_sequence,
+          active?
+        )
+    end
+  end
+
+  @spec newer_wheel_preserves_view?(t(), map()) :: boolean()
+  defp newer_wheel_preserves_view?(window, obs) do
+    window.wheel_gen > obs.wheel_gen and
+      window.last_wheel_auth_seq >= obs.authoritative_scroll_seq
+  end
+
+  @spec preserve_newer_wheel_observation(t(), map()) :: t()
+  defp preserve_newer_wheel_observation(window, obs) do
+    {cursor_line, cursor_col} = window.cursor
+
+    %{
+      window
+      | authoritative_scroll_seq:
+          max(window.authoritative_scroll_seq, obs.authoritative_scroll_seq),
+        observed_content_epoch: sync_observed_epoch(window, obs),
+        render_cache:
+          RenderCache.new(
+            window.viewport.top,
+            window.viewport.left,
+            cursor_line,
+            cursor_col,
+            obs.buffer_version
+          )
+    }
+  end
+
+  @spec observation_superseded?(
+          t(),
+          map(),
+          Buffer.position() | nil,
+          [ChangeLog.bounded_delta()] | :reset_required,
+          [ChangeLog.bounded_delta()] | :reset_required,
+          boolean()
+        ) :: boolean()
+  defp observation_superseded?(window, obs, live_cursor, obs_changes, win_changes, active?) do
+    epoch_mismatch? =
+      not is_nil(obs.editor_content_epoch) and
+        (obs.editor_content_epoch != 0 or window.content_epoch != 0) and
+        obs.editor_content_epoch != window.content_epoch
+
+    auth_stale? = obs.authoritative_scroll_seq < window.authoritative_scroll_seq
+    fold_stale? = is_integer(obs.fold_generation) and obs.fold_generation < window.fold_generation
+    geometry_stale? = is_integer(obs.geometry_gen) and obs.geometry_gen != window.geometry_gen
+
+    epoch_mismatch? or auth_stale? or fold_stale? or geometry_stale? or
+      cursor_superseded?(window, obs, live_cursor, obs_changes, win_changes, active?)
+  end
+
+  @spec cursor_superseded?(
+          t(),
+          map(),
+          Buffer.position() | nil,
+          [ChangeLog.bounded_delta()] | :reset_required,
+          [ChangeLog.bounded_delta()] | :reset_required,
+          boolean()
+        ) :: boolean()
+  defp cursor_superseded?(_window, %{cursor: nil}, _live_cursor, _obs_c, _win_c, _active?),
+    do: false
+
+  defp cursor_superseded?(window, obs, live_cursor, obs_changes, win_changes, active?) do
+    case rebase_cursor_entries(obs.cursor, obs_changes) do
+      :unavailable ->
+        false
+
+      rebased_obs_cursor ->
+        expected = expected_live_cursor(window, live_cursor, win_changes, active?)
+        not is_nil(expected) and rebased_obs_cursor != expected
+    end
+  end
+
+  @spec expected_live_cursor(
+          t(),
+          Buffer.position() | nil,
+          [ChangeLog.bounded_delta()] | :reset_required,
+          boolean()
+        ) :: Buffer.position() | nil
+  defp expected_live_cursor(_window, live_cursor, _win_changes, true), do: live_cursor
+
+  defp expected_live_cursor(window, _live_cursor, win_changes, false) do
+    case rebase_cursor_entries(window.cursor, win_changes) do
+      :unavailable -> window.cursor
+      rebased -> rebased
+    end
+  end
+
+  @spec rebase_cursor_entries(
+          Buffer.position(),
+          [ChangeLog.bounded_delta()] | :reset_required
+        ) :: Buffer.position() | :unavailable
+  defp rebase_cursor_entries(cursor, []), do: cursor
+  defp rebase_cursor_entries(_cursor, :reset_required), do: :unavailable
+
+  defp rebase_cursor_entries(cursor, entries) when is_list(entries) do
+    Enum.reduce(entries, cursor, fn
+      {delta, _old_last, _new_last}, acc -> CursorShift.move(CursorShift.from_delta(delta), acc)
+      delta, acc -> CursorShift.move(CursorShift.from_delta(delta), acc)
+    end)
+  end
+
+  @spec apply_accepted_observation(
+          t(),
+          map(),
+          Buffer.position() | nil,
+          {[ChangeLog.bounded_delta()] | :reset_required, non_neg_integer() | nil},
+          {[ChangeLog.bounded_delta()] | :reset_required, non_neg_integer() | nil},
+          ChangeLog.sequence(),
+          boolean()
+        ) :: {:ok, t(), boolean()}
+  defp apply_accepted_observation(
+         window,
+         obs,
+         live_cursor,
+         {obs_changes, obs_last_line},
+         {win_changes, win_last_line},
+         current_sequence,
+         active?
+       ) do
+    fence_wheel? =
+      window.wheel_gen > obs.wheel_gen and
+        window.last_wheel_auth_seq < obs.authoritative_scroll_seq
+
+    clear_detach? =
+      fence_wheel? or obs.cursor_follow_reanchored? or obs.reattached? or obs.stale_pre_reanchor?
+
+    j_live = rebase_jump_pos(window, win_changes, current_sequence, win_last_line)
+    installed = install_observation_base(window, obs, clear_detach?, fence_wheel?)
+    mode = if active?, do: :reveal, else: :move
+
+    synced =
+      installed
+      |> step_changes(obs_changes, mode, current_sequence, obs_last_line, not active?)
+      |> finalize_observation_sync(obs, live_cursor, current_sequence, active?, j_live)
+
+    follow_up? = obs.buffer_sequence < current_sequence or fence_wheel?
+    {:ok, synced, follow_up?}
+  end
+
+  @spec rebase_jump_pos(
+          t(),
+          [ChangeLog.bounded_delta()] | :reset_required,
+          ChangeLog.sequence(),
+          non_neg_integer() | nil
+        ) :: Buffer.position() | nil
+  defp rebase_jump_pos(%__MODULE__{last_jump_pos: nil}, _changes, _seq, _last_line), do: nil
+
+  defp rebase_jump_pos(window, win_changes, current_sequence, win_last_line) do
+    window
+    |> step_changes(win_changes, :move, current_sequence, win_last_line, false)
+    |> Map.fetch!(:last_jump_pos)
+  end
+
+  @spec install_observation_base(t(), map(), boolean(), boolean()) :: t()
+  defp install_observation_base(window, obs, clear_detach?, fence_wheel?) do
+    %{
+      window
+      | viewport: obs.viewport,
+        fold_map: obs.fold_map || window.fold_map,
+        fold_generation:
+          max(window.fold_generation, obs.fold_generation || window.fold_generation),
+        authoritative_scroll_seq:
+          max(window.authoritative_scroll_seq, obs.authoritative_scroll_seq),
+        observed_content_epoch: sync_observed_epoch(window, obs),
+        scroll_detach_cursor: if(clear_detach?, do: nil, else: obs.scroll_detach_cursor),
+        scroll_echo_anchor: if(clear_detach?, do: nil, else: obs.scroll_echo_anchor),
+        scroll_velocity:
+          if(clear_detach?, do: ScrollVelocity.new(), else: window.scroll_velocity),
+        last_wheel_auth_seq:
+          if(fence_wheel?,
+            do: obs.authoritative_scroll_seq,
+            else: window.last_wheel_auth_seq
+          ),
+        cursor: obs.cursor || window.cursor,
+        cursor_sequence: obs.buffer_sequence,
+        anchor_sequence: obs.buffer_sequence
+    }
+  end
+
+  @spec finalize_observation_sync(
+          t(),
+          map(),
+          Buffer.position() | nil,
+          ChangeLog.sequence(),
+          boolean(),
+          Buffer.position() | nil
+        ) :: t()
+  defp finalize_observation_sync(win, obs, live_cursor, current_sequence, active?, j_live) do
+    final_cursor = if active? and not is_nil(live_cursor), do: live_cursor, else: win.cursor
+    {cursor_line, cursor_col} = final_cursor
+
+    %{
+      win
+      | cursor: final_cursor,
+        cursor_sequence: current_sequence,
+        last_jump_pos: j_live,
+        render_cache:
+          RenderCache.new(
+            win.viewport.top,
+            win.viewport.left,
+            cursor_line,
+            cursor_col,
+            obs.buffer_version
+          )
+    }
+  end
+
+  @spec sync_observed_epoch(t(), map()) :: non_neg_integer()
+  defp sync_observed_epoch(%__MODULE__{observed_content_epoch: cur}, %{content_epoch: obs_epoch})
+       when is_integer(obs_epoch) and obs_epoch > cur,
+       do: obs_epoch
+
+  defp sync_observed_epoch(%__MODULE__{observed_content_epoch: cur}, _obs), do: cur
 
   @doc """
   Scrolls the window's viewport by `delta` lines and updates pinned state.
@@ -503,12 +887,19 @@ defmodule MingaEditor.Window do
   The renderer uses the scroll-rate estimator to suppress cursor re-anchoring during a gesture.
   The detachment marker holds the viewport at the recorded cursor position even after the gesture becomes idle.
   """
-  @spec record_scroll_event(t(), integer(), Buffer.position()) :: t()
-  def record_scroll_event(%__MODULE__{} = window, now_ms, cursor_pos) do
+  @spec record_scroll_event(t(), integer(), Buffer.position(), non_neg_integer() | nil) :: t()
+  def record_scroll_event(%__MODULE__{} = window, now_ms, cursor_pos, wheel_auth_seq \\ nil) do
+    last_wheel_auth =
+      if is_integer(wheel_auth_seq),
+        do: wheel_auth_seq,
+        else: window.last_wheel_auth_seq
+
     %{
       window
       | scroll_velocity: ScrollVelocity.record(window.scroll_velocity, now_ms),
-        scroll_detach_cursor: cursor_pos
+        scroll_detach_cursor: cursor_pos,
+        wheel_gen: window.wheel_gen + 1,
+        last_wheel_auth_seq: last_wheel_auth
     }
   end
 
@@ -558,15 +949,52 @@ defmodule MingaEditor.Window do
   already centered, a search hit already on screen).
   """
   @spec mark_authoritative_scroll(t()) :: t()
-  def mark_authoritative_scroll(%__MODULE__{authoritative_scroll_seq: seq} = window) do
+  def mark_authoritative_scroll(
+        %__MODULE__{authoritative_scroll_seq: seq, last_wheel_auth_seq: wheel_auth} = window
+      ) do
     %{
       window
-      | authoritative_scroll_seq: seq + 1,
+      | authoritative_scroll_seq: max(seq, wheel_auth) + 1,
         scroll_detach_cursor: nil,
         scroll_echo_anchor: nil,
         scroll_velocity: ScrollVelocity.new()
     }
   end
+
+  @doc "Returns the editor-owned content epoch for the current buffer instance (#5760)."
+  @spec content_epoch(t()) :: non_neg_integer()
+  def content_epoch(%__MODULE__{content_epoch: epoch}), do: epoch
+
+  @doc "Returns the latest accepted content epoch for fencing scroll intents."
+  @spec accepted_content_epoch(t()) :: non_neg_integer()
+  def accepted_content_epoch(%__MODULE__{observed_content_epoch: obs, content_epoch: epoch}),
+    do: max(obs, epoch)
+
+  @doc "Returns the last buffer change sequence that this window's scroll anchors reflect."
+  @spec anchor_sequence(t()) :: ChangeLog.sequence() | nil
+  def anchor_sequence(%__MODULE__{anchor_sequence: seq}), do: seq
+
+  @doc "Advances this window's or render window's anchor sequence watermark monotonically."
+  @spec sync_anchor_sequence(map(), ChangeLog.sequence() | nil) :: map()
+  def sync_anchor_sequence(window, nil), do: window
+
+  def sync_anchor_sequence(%{anchor_sequence: cur} = window, seq)
+      when is_integer(seq) and seq >= 0 do
+    next = if is_integer(cur), do: max(cur, seq), else: seq
+    %{window | anchor_sequence: next}
+  end
+
+  @doc "Returns the number of accepted wheel events or resets since window creation."
+  @spec wheel_gen(t()) :: non_neg_integer()
+  def wheel_gen(%__MODULE__{wheel_gen: gen}), do: gen
+
+  @doc "Returns the authoritative scroll sequence known by the most recent accepted wheel."
+  @spec last_wheel_auth_seq(t()) :: non_neg_integer()
+  def last_wheel_auth_seq(%__MODULE__{last_wheel_auth_seq: seq}), do: seq
+
+  @doc "Returns the pane's monotonic geometry generation counter."
+  @spec geometry_gen(t()) :: non_neg_integer()
+  def geometry_gen(%__MODULE__{geometry_gen: gen}), do: gen
 
   @doc "Returns the editor-owned authoritative-scroll request counter (#2652)."
   @spec authoritative_scroll_seq(t()) :: non_neg_integer()
@@ -823,31 +1251,189 @@ defmodule MingaEditor.Window do
   end
 
   @doc """
-  Carries folds and all scroll anchors through one buffer change, including `CursorShift` and EOF contraction bounds.
+  Carries folds, scroll anchors, and optionally the inactive cursor through one sequenced buffer change, skipping edits already seen by `anchor_sequence`.
   """
-  @spec apply_buffer_edit(
+  @spec apply_buffer_change(
           t(),
           EditDelta.t() | nil,
           FoldMap.edit_mode(),
           CursorShift.t() | nil,
-          {non_neg_integer() | nil, non_neg_integer() | nil}
+          {non_neg_integer() | nil, non_neg_integer() | nil},
+          ChangeLog.sequence() | nil
         ) :: t()
-  def apply_buffer_edit(%__MODULE__{} = window, nil, _mode, nil, {_old_last, nil}), do: window
+  def apply_buffer_change(
+        %__MODULE__{anchor_sequence: seen} = window,
+        _delta,
+        _mode,
+        _shift,
+        _bounds,
+        seq
+      )
+      when is_integer(seen) and is_integer(seq) and seq <= seen,
+      do: window
 
-  def apply_buffer_edit(%__MODULE__{} = window, nil, _mode, nil, {old_last, new_last})
-      when is_integer(new_last) do
-    window
-    |> shift_window_anchors(
-      {window.fold_map, window.extension_fold_ranges, window.suspended_folds,
-       window.fold_generation},
-      nil,
-      nil,
-      {old_last, new_last}
-    )
-    |> mark_authoritative_scroll()
+  def apply_buffer_change(%__MODULE__{} = window, delta, mode, shift, bounds, seq) do
+    updated = apply_buffer_edit(window, delta, mode, shift, bounds)
+    if is_integer(seq), do: %{updated | anchor_sequence: seq}, else: updated
   end
 
-  def apply_buffer_edit(%__MODULE__{} = window, delta, mode, shift, bounds) do
+  @doc """
+  Steps any scroll-anchor carrier (`Window` or `RenderWindow`) forward through ordered buffer deltas up to `final_sequence`.
+  """
+  @spec step_changes(
+          map(),
+          [ChangeLog.bounded_delta()] | :reset_required,
+          FoldMap.edit_mode(),
+          ChangeLog.sequence() | nil,
+          non_neg_integer() | nil,
+          boolean()
+        ) :: map()
+  def step_changes(
+        target,
+        changes,
+        mode,
+        final_sequence,
+        fallback_last_line \\ nil,
+        follow_inactive_cursor? \\ false
+      )
+
+  def step_changes(
+        target,
+        :reset_required,
+        mode,
+        final_sequence,
+        fallback_last_line,
+        follow_inactive_cursor?
+      ) do
+    updated =
+      if is_integer(fallback_last_line) do
+        apply_buffer_edit(target, nil, mode, nil, {nil, fallback_last_line})
+      else
+        target
+      end
+
+    updated =
+      if follow_inactive_cursor? and is_integer(fallback_last_line) do
+        {c_line, c_col} = updated.cursor
+
+        clamped =
+          if c_line > fallback_last_line, do: {fallback_last_line, 0}, else: {c_line, c_col}
+
+        %{updated | cursor: clamped, cursor_sequence: final_sequence || updated.cursor_sequence}
+      else
+        updated
+      end
+
+    if is_integer(final_sequence),
+      do: sync_anchor_sequence(updated, final_sequence),
+      else: updated
+  end
+
+  def step_changes(
+        target,
+        [],
+        _mode,
+        final_sequence,
+        _fallback_last_line,
+        _follow_inactive_cursor?
+      ) do
+    if is_integer(final_sequence), do: sync_anchor_sequence(target, final_sequence), else: target
+  end
+
+  def step_changes(
+        target,
+        deltas,
+        mode,
+        final_sequence,
+        _fallback_last_line,
+        follow_inactive_cursor?
+      )
+      when is_list(deltas) do
+    count = length(deltas)
+
+    start_seq =
+      if is_integer(final_sequence), do: max(final_sequence - count, 0), else: nil
+
+    {updated, _idx} =
+      Enum.reduce(deltas, {target, 1}, fn entry, {acc, idx} ->
+        next = step_one_change(entry, acc, idx, mode, start_seq, follow_inactive_cursor?)
+        {next, idx + 1}
+      end)
+
+    if is_integer(final_sequence),
+      do: sync_anchor_sequence(updated, final_sequence),
+      else: updated
+  end
+
+  @spec step_one_change(
+          ChangeLog.bounded_delta() | EditDelta.t(),
+          map(),
+          pos_integer(),
+          FoldMap.edit_mode(),
+          non_neg_integer() | nil,
+          boolean()
+        ) :: map()
+  defp step_one_change(entry, acc, idx, mode, start_seq, follow_inactive_cursor?) do
+    {delta, old_last, new_last} = normalize_step_entry(entry)
+    shift = CursorShift.from_delta(delta)
+    next = apply_buffer_edit(acc, delta, mode, shift, {old_last, new_last})
+
+    if follow_inactive_cursor? do
+      step_seq = if start_seq, do: start_seq + idx, else: acc.cursor_sequence
+      step_inactive_cursor(next, shift, step_seq, new_last)
+    else
+      next
+    end
+  end
+
+  @spec normalize_step_entry(ChangeLog.bounded_delta() | EditDelta.t()) ::
+          ChangeLog.bounded_delta()
+  defp normalize_step_entry({%EditDelta{} = delta, old_last, new_last}),
+    do: {delta, old_last, new_last}
+
+  defp normalize_step_entry(%EditDelta{} = delta), do: {delta, nil, nil}
+
+  @spec step_inactive_cursor(
+          map(),
+          CursorShift.t() | nil,
+          ChangeLog.sequence() | nil,
+          non_neg_integer() | nil
+        ) :: map()
+  defp step_inactive_cursor(%{cursor_sequence: seen} = target, _shift, step_seq, _new_last)
+       when is_integer(seen) and is_integer(step_seq) and step_seq <= seen,
+       do: target
+
+  defp step_inactive_cursor(target, shift, step_seq, new_last) do
+    {c_line, c_col} = CursorShift.move(shift, target.cursor)
+
+    cursor =
+      if is_integer(new_last) and c_line > new_last, do: {new_last, 0}, else: {c_line, c_col}
+
+    %{target | cursor: cursor, cursor_sequence: step_seq}
+  end
+
+  @doc """
+  Carries folds and all scroll anchors through one buffer change, including `CursorShift` and EOF contraction bounds.
+  """
+  @spec apply_buffer_edit(
+          map(),
+          EditDelta.t() | nil,
+          FoldMap.edit_mode(),
+          CursorShift.t() | nil,
+          {non_neg_integer() | nil, non_neg_integer() | nil}
+        ) :: map()
+  def apply_buffer_edit(window, nil, _mode, nil, {_old_last, nil}), do: window
+
+  def apply_buffer_edit(window, nil, _mode, nil, {old_last, new_last})
+      when is_integer(new_last) do
+    {fm, ranges, suspended, gen} = fold_tuple(window)
+
+    window
+    |> shift_window_anchors({fm, ranges, suspended, gen}, nil, nil, {old_last, new_last})
+    |> mark_authoritative_if_window()
+  end
+
+  def apply_buffer_edit(window, delta, mode, shift, bounds) do
     shift = shift || if(delta, do: CursorShift.from_delta(delta))
     {new_fm, new_ranges, new_suspended, new_fold_gen} = shift_folds(window, delta, mode)
 
@@ -864,74 +1450,78 @@ defmodule MingaEditor.Window do
     end
   end
 
-  @spec shift_folds(t(), EditDelta.t() | nil, FoldMap.edit_mode()) ::
+  @spec mark_authoritative_if_window(map()) :: map()
+  defp mark_authoritative_if_window(%__MODULE__{} = window),
+    do: mark_authoritative_scroll(window)
+
+  defp mark_authoritative_if_window(%{authoritative_scroll_seq: auth, scroll_velocity: _} = other) do
+    %{
+      other
+      | authoritative_scroll_seq: auth + 1,
+        scroll_detach_cursor: nil,
+        scroll_echo_anchor: nil,
+        scroll_velocity: ScrollVelocity.new()
+    }
+  end
+
+  @spec fold_tuple(map()) :: {FoldMap.t(), [FoldRange.t()], [FoldRange.t()], non_neg_integer()}
+  defp fold_tuple(window) do
+    {
+      window.fold_map,
+      Map.get(window, :extension_fold_ranges, []),
+      Map.get(window, :suspended_folds, []),
+      window.fold_generation
+    }
+  end
+
+  @spec shift_folds(map(), EditDelta.t() | nil, FoldMap.edit_mode()) ::
           {FoldMap.t(), [FoldRange.t()], [FoldRange.t()], non_neg_integer()}
-  defp shift_folds(
-         %__MODULE__{
-           fold_map: fm,
-           extension_fold_ranges: ranges,
-           suspended_folds: suspended,
-           fold_generation: gen
-         },
-         nil,
-         _mode
-       ),
-       do: {fm, ranges, suspended, gen}
+  defp shift_folds(window, nil, _mode), do: fold_tuple(window)
 
-  defp shift_folds(
-         %__MODULE__{
-           fold_map: %FoldMap{folds: []},
-           extension_fold_ranges: [],
-           suspended_folds: [],
-           fold_generation: gen
-         } = window,
-         _delta,
-         _mode
-       ),
-       do: {window.fold_map, [], [], gen}
+  defp shift_folds(%{fold_map: %FoldMap{folds: []}, fold_generation: gen} = window, delta, _mode) do
+    case {Map.get(window, :extension_fold_ranges, []), Map.get(window, :suspended_folds, [])} do
+      {[], []} ->
+        {window.fold_map, [], [], gen}
 
-  defp shift_folds(
-         %__MODULE__{
-           fold_map: fm,
-           extension_fold_ranges: ranges,
-           suspended_folds: suspended,
-           fold_generation: gen
-         },
-         delta,
-         mode
-       ) do
+      {ranges, suspended} ->
+        {window.fold_map, FoldRange.apply_edits(ranges, delta),
+         FoldRange.apply_edits(suspended, delta), gen}
+    end
+  end
+
+  defp shift_folds(%{fold_map: fm, fold_generation: gen} = window, delta, mode) do
     new_fm = FoldMap.apply_edit(fm, delta, mode)
-    new_ranges = FoldRange.apply_edits(ranges, delta)
-    new_suspended = FoldRange.apply_edits(suspended, delta)
+    new_ranges = FoldRange.apply_edits(Map.get(window, :extension_fold_ranges, []), delta)
+    new_suspended = FoldRange.apply_edits(Map.get(window, :suspended_folds, []), delta)
     new_gen = if new_fm != fm, do: gen + 1, else: gen
     {new_fm, new_ranges, new_suspended, new_gen}
   end
 
   @spec commit_fold_shift(
-          t(),
+          map(),
           FoldMap.t(),
           [FoldRange.t()],
           [FoldRange.t()],
           non_neg_integer()
-        ) :: t()
-  defp commit_fold_shift(
-         %__MODULE__{fold_map: fm, extension_fold_ranges: ranges, suspended_folds: suspended} =
-           window,
-         fm,
-         ranges,
-         suspended,
-         _gen
-       ),
-       do: window
-
+        ) :: map()
   defp commit_fold_shift(window, new_fm, new_ranges, new_suspended, new_gen) do
-    %{
+    old_ranges = Map.get(window, :extension_fold_ranges, [])
+    old_suspended = Map.get(window, :suspended_folds, [])
+
+    if {new_fm, new_ranges, new_suspended} == {window.fold_map, old_ranges, old_suspended} do
       window
-      | fold_map: new_fm,
-        extension_fold_ranges: new_ranges,
-        suspended_folds: new_suspended,
-        fold_generation: new_gen
-    }
+    else
+      window
+      |> Map.put(:fold_map, new_fm)
+      |> Map.put(:fold_generation, new_gen)
+      |> maybe_put_field(:extension_fold_ranges, new_ranges)
+      |> maybe_put_field(:suspended_folds, new_suspended)
+    end
+  end
+
+  @spec maybe_put_field(map(), atom(), term()) :: map()
+  defp maybe_put_field(map, key, val) do
+    if Map.has_key?(map, key), do: Map.put(map, key, val), else: map
   end
 
   @spec anchors_shift?(
@@ -943,7 +1533,11 @@ defmodule MingaEditor.Window do
   defp anchors_shift?(nil, %CursorShift{}, _bounds), do: true
 
   defp anchors_shift?(
-         %EditDelta{old_end_position: {line, _}, new_end_position: {line, _}},
+         %EditDelta{
+           start_position: {line, _},
+           old_end_position: {line, _},
+           new_end_position: {line, _}
+         },
          _shift,
          {old_last, new_last}
        ),
@@ -952,12 +1546,12 @@ defmodule MingaEditor.Window do
   defp anchors_shift?(%EditDelta{}, _shift, _bounds), do: true
 
   @spec shift_window_anchors(
-          t(),
+          map(),
           {FoldMap.t(), [FoldRange.t()], [FoldRange.t()], non_neg_integer()},
           EditDelta.t() | nil,
           CursorShift.t() | nil,
           {non_neg_integer() | nil, non_neg_integer() | nil}
-        ) :: t()
+        ) :: map()
   defp shift_window_anchors(
          window,
          {new_fm, new_ranges, new_suspended, new_fold_gen},
@@ -969,24 +1563,25 @@ defmodule MingaEditor.Window do
     new_vp = shift_viewport_anchor(window.viewport, old_fm, new_fm, delta, shift, bounds)
     new_echo = shift_echo_anchor(window.scroll_echo_anchor, old_fm, new_fm, delta, shift, bounds)
     new_detach = shift_detach_cursor(window.scroll_detach_cursor, shift, elem(bounds, 1))
-    new_jump = shift_jump_pos(window.last_jump_pos, delta, shift, bounds)
+    old_jump = Map.get(window, :last_jump_pos)
+    new_jump = shift_jump_pos(old_jump, delta, shift, bounds)
+    old_ranges = Map.get(window, :extension_fold_ranges, [])
+    old_suspended = Map.get(window, :suspended_folds, [])
 
     if {new_fm, new_ranges, new_suspended, new_vp, new_echo, new_detach, new_jump} ==
-         {old_fm, window.extension_fold_ranges, window.suspended_folds, window.viewport,
-          window.scroll_echo_anchor, window.scroll_detach_cursor, window.last_jump_pos} do
+         {old_fm, old_ranges, old_suspended, window.viewport, window.scroll_echo_anchor,
+          window.scroll_detach_cursor, old_jump} do
       window
     else
-      %{
-        window
-        | fold_map: new_fm,
-          fold_generation: new_fold_gen,
-          extension_fold_ranges: new_ranges,
-          suspended_folds: new_suspended,
-          viewport: new_vp,
-          scroll_echo_anchor: new_echo,
-          scroll_detach_cursor: new_detach,
-          last_jump_pos: new_jump
-      }
+      window
+      |> Map.put(:fold_map, new_fm)
+      |> Map.put(:fold_generation, new_fold_gen)
+      |> maybe_put_field(:extension_fold_ranges, new_ranges)
+      |> maybe_put_field(:suspended_folds, new_suspended)
+      |> Map.put(:viewport, new_vp)
+      |> Map.put(:scroll_echo_anchor, new_echo)
+      |> Map.put(:scroll_detach_cursor, new_detach)
+      |> maybe_put_field(:last_jump_pos, new_jump)
     end
   end
 

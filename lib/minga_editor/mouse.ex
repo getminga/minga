@@ -57,6 +57,7 @@ defmodule MingaEditor.Mouse do
   alias MingaEditor.Viewport
   alias MingaEditor.Window
   alias MingaEditor.WindowFocus
+  alias MingaEditor.WindowSync
   alias MingaEditor.WindowTree
 
   alias MingaEditor.Frontend.Capabilities
@@ -951,7 +952,10 @@ defmodule MingaEditor.Mouse do
     case Map.fetch(state.workspace.windows.map, window_id) do
       {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) ->
         updated = resolve_fenced_buffer_scroll(state, window, buf, batch)
-        replace_scroll_window(state, window_id, updated)
+
+        state
+        |> replace_scroll_window(window_id, updated)
+        |> maybe_submit_scroll_intent(window, updated)
 
       _ ->
         state
@@ -961,7 +965,35 @@ defmodule MingaEditor.Mouse do
   @spec resolve_fenced_buffer_scroll(state(), Window.t(), pid(), ScrollBatch.t()) :: Window.t()
   defp resolve_fenced_buffer_scroll(state, window, buf, %ScrollBatch{} = batch) do
     enforced_fences? = batch.anchored? or batch.seq > 0
+    accepted_epoch = Window.accepted_content_epoch(window)
 
+    stale_epoch? =
+      accepted_epoch > 0 and (enforced_fences? or batch.content_epoch > 0) and
+        batch.content_epoch < accepted_epoch
+
+    cond do
+      stale_epoch? ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      enforced_fences? and
+          batch.authoritative_scroll_seq < Window.authoritative_scroll_seq(window) ->
+        Window.acknowledge_scroll(window, batch.seq)
+
+      true ->
+        active? = window.id == state.workspace.windows.active
+        window = WindowSync.sync_window(window, active?)
+        resolve_synced_buffer_scroll(state, window, buf, batch, enforced_fences?)
+    end
+  end
+
+  @spec resolve_synced_buffer_scroll(
+          state(),
+          Window.t(),
+          pid(),
+          ScrollBatch.t(),
+          boolean()
+        ) :: Window.t()
+  defp resolve_synced_buffer_scroll(state, window, buf, %ScrollBatch{} = batch, enforced_fences?) do
     cond do
       enforced_fences? and
           batch.authoritative_scroll_seq < Window.authoritative_scroll_seq(window) ->
@@ -971,18 +1003,7 @@ defmodule MingaEditor.Mouse do
         Window.force_scroll_resync(window, batch.seq)
 
       batch.anchored? ->
-        now = System.monotonic_time(:millisecond)
-
-        case BufferScroll.seek_anchor(state, window, buf, batch) do
-          {:ok, scrolled, cursor_pos} ->
-            scrolled
-            |> Window.mark_scroll_echo()
-            |> Window.record_scroll_event(now, cursor_pos)
-            |> Window.acknowledge_scroll(batch.seq)
-
-          :stale ->
-            Window.force_scroll_resync(window, batch.seq)
-        end
+        commit_anchored_seek(state, window, buf, batch)
 
       batch.delta_rows == 0 ->
         Window.acknowledge_scroll(window, batch.seq)
@@ -993,8 +1014,29 @@ defmodule MingaEditor.Mouse do
 
         scrolled
         |> Window.mark_scroll_echo()
-        |> Window.record_scroll_event(now, cursor_pos)
+        |> Window.record_scroll_event(now, cursor_pos, batch.authoritative_scroll_seq)
         |> Window.acknowledge_scroll(batch.seq)
+    end
+  end
+
+  defp commit_anchored_seek(state, window, buf, batch) do
+    now = System.monotonic_time(:millisecond)
+
+    case BufferScroll.seek_anchor(state, window, buf, batch) do
+      {:ok, scrolled, cursor_pos} ->
+        if batch.anchor_offset > 0 and scrolled.viewport.visual_row_offset < batch.anchor_offset do
+          scrolled
+          |> Window.force_scroll_resync(batch.seq)
+          |> Window.record_scroll_event(now, cursor_pos, batch.authoritative_scroll_seq)
+        else
+          scrolled
+          |> Window.mark_scroll_echo()
+          |> Window.record_scroll_event(now, cursor_pos, batch.authoritative_scroll_seq)
+          |> Window.acknowledge_scroll(batch.seq)
+        end
+
+      :stale ->
+        Window.force_scroll_resync(window, batch.seq)
     end
   end
 
@@ -1003,6 +1045,7 @@ defmodule MingaEditor.Mouse do
     case Map.fetch(state.workspace.windows.map, window_id) do
       {:ok, %Window{content: {:buffer, buf}} = window} when is_pid(buf) ->
         now = System.monotonic_time(:millisecond)
+        window = WindowSync.sync_window(window, window.id == state.workspace.windows.active)
         {scrolled, cursor_pos} = BufferScroll.advance(state, window, buf, delta_lines)
 
         updated =
@@ -1010,10 +1053,23 @@ defmodule MingaEditor.Mouse do
           |> Window.mark_scroll_echo()
           |> Window.record_scroll_event(now, cursor_pos)
 
-        replace_scroll_window(state, window_id, updated)
+        state
+        |> replace_scroll_window(window_id, updated)
+        |> maybe_submit_scroll_intent(window, updated)
 
       _ ->
         state
+    end
+  end
+
+  @spec maybe_submit_scroll_intent(state(), Window.t(), Window.t()) :: state()
+  defp maybe_submit_scroll_intent(state, before, updated) do
+    if updated.wheel_gen != before.wheel_gen or
+         updated.authoritative_scroll_seq != before.authoritative_scroll_seq do
+      {next_state, _rev} = EditorState.submit_render_intent(state)
+      next_state
+    else
+      state
     end
   end
 

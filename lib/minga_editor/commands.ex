@@ -780,7 +780,10 @@ defmodule MingaEditor.Commands do
 
   @spec run_checked(state(), atom(), Command.t()) :: state() | {state(), action()}
   defp run_checked(state, cmd, %Command{execute: fun}) do
-    state = maybe_mark_authoritative_scroll(state, cmd)
+    state =
+      state
+      |> MingaEditor.WindowSync.sync_active_window()
+      |> maybe_mark_authoritative_scroll(cmd)
 
     with_jump_recorded(state, cmd, fn state ->
       result =

@@ -21,6 +21,7 @@ defmodule MingaEditor.Renderer.ResidentWindowState do
     :last_version,
     :line_count,
     :change_sequence,
+    editor_content_epoch: 0,
     hydration: :initial
   ]
 
@@ -39,18 +40,21 @@ defmodule MingaEditor.Renderer.ResidentWindowState do
           last_version: non_neg_integer() | nil,
           line_count: pos_integer() | nil,
           change_sequence: non_neg_integer() | nil,
+          editor_content_epoch: non_neg_integer(),
           hydration: hydration_reason()
         }
 
   @doc "Starts state for a newly observed window/buffer pair."
-  @spec new(Window.id(), pid(), hydration_reason()) :: t()
-  def new(window_id, buffer, reason \\ :initial)
-      when is_integer(window_id) and is_pid(buffer) do
+  @spec new(Window.id(), pid(), hydration_reason(), non_neg_integer()) :: t()
+  def new(window_id, buffer, reason \\ :initial, editor_content_epoch \\ 0)
+      when is_integer(window_id) and is_pid(buffer) and is_integer(editor_content_epoch) and
+             editor_content_epoch >= 0 do
     %__MODULE__{
       window_id: window_id,
       buffer: buffer,
-      render_cache: RenderCache.require_hydration(RenderCache.reset(), reason),
+      render_cache: RenderCache.reset_with_epoch(editor_content_epoch, reason),
       last_version: nil,
+      editor_content_epoch: editor_content_epoch,
       hydration: reason
     }
   end

@@ -152,11 +152,18 @@ defmodule MingaEditor.Renderer.WindowCache do
   resize, theme change, etc.
   """
   @spec reset() :: t()
-  def reset do
+  def reset, do: reset_with_epoch(ContentEpoch.next())
+
+  @doc "Returns a fresh, fully dirty cache initialized with an explicit editor-assigned epoch."
+  @spec reset_with_epoch(non_neg_integer(), atom() | nil) :: t()
+  def reset_with_epoch(epoch, reason \\ :initial)
+      when is_integer(epoch) and epoch >= 0 and is_atom(reason) do
+    epoch = if epoch > 0, do: epoch, else: ContentEpoch.next()
+
     %__MODULE__{
       fully_dirty?: true,
-      content_epoch: ContentEpoch.next(),
-      hydration_reason: :initial,
+      content_epoch: epoch,
+      hydration_reason: reason,
       reset_pending: true,
       retained_rows: %{},
       retained_wrap_lines: %{}
@@ -840,6 +847,61 @@ defmodule MingaEditor.Renderer.WindowCache do
   @doc "Returns the monotonic scroll-authority sequence (#2661)."
   @spec scroll_seq(t()) :: non_neg_integer()
   def scroll_seq(%__MODULE__{scroll_seq: seq}), do: seq
+
+  @doc "Returns the highest authoritative scroll sequence settled by this cache."
+  @spec last_authoritative_seq(t()) :: non_neg_integer()
+  def last_authoritative_seq(%__MODULE__{scroll_seq_last_authoritative: seq}), do: seq
+
+  @doc "Rebases the cache's last settled anchor onto `change_seq` in current fold coordinates."
+  @spec rebased_last_anchor(
+          t(),
+          non_neg_integer() | nil,
+          EditHistory.t() | nil,
+          [Minga.Buffer.ChangeLog.bounded_delta() | EditDelta.t()] | nil,
+          non_neg_integer() | nil,
+          FoldMap.t(),
+          boolean()
+        ) :: MingaEditor.Viewport.scroll_anchor() | nil
+  def rebased_last_anchor(
+        %__MODULE__{scroll_seq_last_anchor: nil},
+        _change_seq,
+        _hist,
+        _fallback,
+        _last_text_line,
+        _fold_map,
+        _wrap_on?
+      ),
+      do: nil
+
+  def rebased_last_anchor(
+        %__MODULE__{
+          scroll_seq_last_anchor: {l_line, l_off, l_left},
+          scroll_seq_last_sequence: l_seq
+        },
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line,
+        fold_map,
+        wrap_on?
+      ) do
+    rebased_line =
+      rebase_line_between(
+        l_line,
+        l_seq,
+        change_seq,
+        edit_history,
+        fallback_deltas,
+        last_text_line
+      )
+
+    top =
+      if wrap_on? or FoldMap.empty?(fold_map),
+        do: rebased_line,
+        else: FoldMap.buffer_to_visible(fold_map, rebased_line)
+
+    {top, l_off, l_left}
+  end
 
   @doc """
   Advances the scroll-authority sequence when this frame made a genuine
