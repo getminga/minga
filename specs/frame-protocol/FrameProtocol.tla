@@ -472,15 +472,16 @@ RendererMatchesRefMiss(msg) ==
 
 RendererMatchesReqKf(msg) ==
     /\ rCredit = "awaiting"
+    /\ rGen > 0
     /\ rTerminal = NoTerminal
     /\ msg.epoch = rLease.connEpoch
     /\ msg.base = msg.retained
+    /\ msg.base >= rBase
     /\ msg.base < rLease.s
-    /\ \/ (msg.g = rGen /\ msg.s = rLease.s)
+    /\ \/ msg.g = rGen
        \/ /\ CorrelateRejectedGen
           /\ rRejG > 0
           /\ msg.g = rRejG
-          /\ (msg.s = 0 \/ msg.s = rLease.s)
 
 IsStaleForRenderer(msg) ==
     CASE msg.kind = "applied" ->
@@ -1169,7 +1170,7 @@ ReceiveReady(msg) ==
          /\ mAdmS' = 0
          /\ mAppG' = 0
          /\ mAppS' = 0
-         /\ mRejG' = IF RecoveryFault = StaleRejectedGenFault THEN mRejG ELSE 0
+         /\ mRejG' = 0
          /\ rGen' = Max2(rGen, 1)
          /\ rNextSeq' = Max2(rNextSeq, 1)
          /\ rNeedKf' = (latestIid > 0)
@@ -1185,10 +1186,10 @@ ReceiveStatus(msg) ==
               /\ mPendingProbe' = IF mPendingProbe = "due" THEN "none" ELSE mPendingProbe
               /\ mAppG' = IF msg.kind = "applied" THEN msg.g ELSE mAppG
               /\ mAppS' = IF msg.kind = "applied" THEN msg.s ELSE mAppS
-              /\ mRejG' = IF RecoveryFault = StaleRejectedGenFault
+              /\ mRejG' = IF msg.kind = "rejected"
+                          THEN IF msg.disp # "terminal" THEN msg.g ELSE 0
+                          ELSE IF msg.kind = "applied" /\ RecoveryFault = StaleRejectedGenFault
                           THEN mRejG
-                          ELSE IF msg.kind = "rejected" /\ msg.disp # "terminal"
-                          THEN msg.g
                           ELSE 0
               /\ mToR' = Append(mToR, WithPublication(msg))
               /\ UNCHANGED <<mReady, mAdmG, mAdmS>>
@@ -1199,13 +1200,13 @@ ReceiveStatus(msg) ==
                    /\ mAppS' = msg.s
                    /\ UNCHANGED <<mReady, mPendingProbe, mAdmG, mAdmS, mRejG, mFlight, mToR>>
               ELSE IF msg.kind = "req_kf" /\ ~RequestsCorrelated
-                   THEN /\ mToR' = Append(mToR, WithPublication(msg @@ [s |-> IF mFlight = NoFrame THEN 0 ELSE mFlight.s]))
+                   THEN /\ mToR' = Append(mToR, WithPublication(msg))
                         /\ UNCHANGED readyVars
               ELSE IF msg.kind = "req_kf" /\ mFlight # NoFrame /\ msg.g = mFlight.g /\ msg.base = mAppS
-                   THEN /\ mToR' = Append(mToR, WithPublication(msg @@ [s |-> mFlight.s]))
+                   THEN /\ mToR' = Append(mToR, WithPublication(msg))
                         /\ UNCHANGED readyVars
               ELSE IF msg.kind = "req_kf" /\ CorrelateRejectedGen /\ mRejG > 0 /\ msg.g = mRejG /\ msg.base = mAppS
-                   THEN /\ mToR' = Append(mToR, WithPublication(msg @@ [s |-> IF mFlight = NoFrame THEN 0 ELSE mFlight.s]))
+                   THEN /\ mToR' = Append(mToR, WithPublication(msg))
                         /\ UNCHANGED readyVars
               ELSE UNCHANGED <<readyVars, mToR>>
 
@@ -1979,6 +1980,13 @@ TerminalFailureStopsUnchangedRetry ==
                   /\ rLease'.iid = rTerminal.iid /\ rLease'.variant = rTerminal.variant) )
     ]_vars
 
+\* Witness constraint for bugs/unwritten-replacement-drops-retry.cfg (#5756): allow manual Retry only on a nonzero observed publication base with an unwritten replacement queued behind backpressure and no written flight.
+UnwrittenRetryWitnessAction ==
+    /\ ( (Len(cOut') > Len(cOut) /\ cOut'[Len(cOut')].kind = "req_kf")
+         => (mAppS > 0 /\ mRejG > 0 /\ mFlight = NoFrame /\ mCur # NoFrame /\ ~pipeOpen) )
+    /\ ( (mReady /\ fToM # <<>> /\ fToM' = Tail(fToM) /\ Head(fToM).kind = "req_kf")
+         => (mAppS > 0 /\ mRejG > 0 /\ mFlight = NoFrame /\ mCur # NoFrame /\ ~pipeOpen) )
+
 ReqKfExactMatch(msg) ==
     /\ msg.g > 0
     /\ msg.base = mAppS
@@ -1988,10 +1996,9 @@ ReqKfExactMatch(msg) ==
 RejectedGenRetryCorrelated ==
     [][ /\ ( (ManagerConsumesStatus /\ mReady /\ Head(fToM).kind = "req_kf") =>
              LET msg == Head(fToM)
-                 s == IF mFlight = NoFrame THEN 0 ELSE mFlight.s
              IN /\ UNCHANGED <<readyVars, mCur>>
                 /\ IF ReqKfExactMatch(msg)
-                   THEN mToR' = Append(mToR, WithPublication(msg @@ [s |-> s]))
+                   THEN mToR' = Append(mToR, WithPublication(msg))
                    ELSE mToR' = mToR )
         /\ ( (ManagerConsumesStatus /\ mReady /\ ValidResult(mFlight, Head(fToM))) =>
              CASE Head(fToM).kind = "applied" -> mRejG' = 0
@@ -2008,13 +2015,14 @@ RejectedGenRetryCorrelated ==
               /\ Head(mToR).kind = "req_kf"
               /\ LET msg == Head(mToR)
                  IN /\ rCredit = "awaiting"
+                    /\ rGen > 0
                     /\ rTerminal = NoTerminal
                     /\ msg.epoch = rLease.connEpoch
                     /\ msg.base = msg.retained
+                    /\ msg.base >= rBase
                     /\ msg.base < rLease.s
                     /\ rRejG > 0
-                    /\ msg.g = rRejG
-                    /\ (msg.s = 0 \/ msg.s = rLease.s)) =>
+                    /\ msg.g = rRejG) =>
              (rGen' > rGen /\ rCredit' = "idle" /\ rNeedKf' /\ mCur' = NoFrame) )
       ]_vars
 
