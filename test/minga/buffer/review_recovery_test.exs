@@ -546,7 +546,13 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
     send(buffer, {:swap_prepare_result, generation, {:ok, [publish: {:error, :disk_full}]}})
     assert :ok = Task.await(save, wait_timeout())
     assert File.read!(path) == "NEWER\nother\n"
-    assert :ok = GenServer.stop(buffer)
+    assert :sys.get_state(buffer, :infinity).swap.checkpoint_pending_commit?
+
+    # Close also fails to commit the pending checkpoint, so the held pre-save dirty swap stays untouched.
+    stop = Task.async(fn -> GenServer.stop(buffer) end)
+    assert_receive {:swap_prepare, ^buffer, generation, ^path, ""}
+    send(buffer, {:swap_prepare_result, generation, {:ok, [publish: {:error, :disk_full}]}})
+    assert :ok = Task.await(stop, wait_timeout())
 
     reopened = start_buffer(ctx)
     assert Buffer.content(reopened) == "NEWER\nother\n"
@@ -559,6 +565,58 @@ defmodule Minga.Buffer.ReviewRecoveryTest do
 
     refute held == swap_path(ctx)
     assert {:ok, %{kind: :dirty}, "OLDER\nother\n"} = Swap.read(held)
+  end
+
+  for {mode, label} <- [{:close, "commits on close"}, {:crash, "flushes checkpoint on crash"}] do
+    test "staged save failure on pending and checkpoint writes #{label} and keeps review attribution",
+         ctx do
+      buffer = controlled_buffer(ctx)
+      path = ctx.path
+
+      replace(buffer, {0, 0}, 6, "OLDER", @first)
+      send(buffer, :write_swap)
+      assert_receive {:swap_prepare, worker, generation, ^path, "OLDER\nother\n"}
+      send(worker, {:swap_prepare_result, generation, :ok})
+
+      assert_receive {:swap_published, ^buffer, ^worker, ^generation, ^path, "OLDER\nother\n",
+                      :ok}
+
+      replace(buffer, {1, 0}, 5, "USER", :user)
+
+      save = Task.async(fn -> Buffer.save(buffer) end)
+      release_prepare(buffer, path, "OLDER\nUSER\n", {:ok, [publish: {:error, :disk_full}]})
+      release_prepare(buffer, path, "", {:ok, [publish: {:error, :disk_full}]})
+      assert :ok = Task.await(save, wait_timeout())
+      assert File.read!(path) == "OLDER\nUSER\n"
+      assert :sys.get_state(buffer, :infinity).swap.checkpoint_pending_commit?
+
+      case unquote(mode) do
+        :close ->
+          stop = Task.async(fn -> GenServer.stop(buffer) end)
+          release_prepare(buffer, path, "", :ok)
+          assert :ok = Task.await(stop, wait_timeout())
+
+        :crash ->
+          Process.unlink(buffer)
+          mon = Process.monitor(buffer)
+          GenServer.cast(buffer, :nonexistent_clause_to_crash)
+          release_prepare(buffer, path, "", :ok)
+          assert_receive {:DOWN, ^mon, :process, ^buffer, _reason}, wait_timeout()
+      end
+
+      assert {:ok, %{kind: :clean, review: %{unreviewed: true}}, ""} = Swap.read(swap_path(ctx))
+      assert [] = Recovery.scan(swap_dir: ctx.swap_dir)
+
+      reopened = start_buffer(ctx)
+      assert Buffer.content(reopened) == "OLDER\nUSER\n"
+      refute Buffer.dirty?(reopened)
+      assert Buffer.author_at(reopened, {0, 0}) == @task
+      assert Buffer.author_at(reopened, {1, 0}) == :you
+      assert {:ok, target, @task, 1} = Buffer.prepare_review(reopened, :latest)
+      assert {:ok, [_]} = Buffer.decide_review(reopened, target, :reject)
+      assert Buffer.content(reopened) == "before\nUSER\n"
+      assert File.read!(path) == "before\nUSER\n"
+    end
   end
 
   test "damaged generation metadata leaves valid dirty text waiting for an explicit decision",

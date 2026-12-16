@@ -9782,8 +9782,7 @@ defmodule Minga.Buffer.Process do
     state
     |> BufState.mark_saved(metadata, content)
     |> revoke_swap_writes()
-    # Leave failed staged-save promotion uncommitted so close preserves any held pre-save dirty swap.
-    |> publish_saved_checkpoint(state.swap.saved, false)
+    |> publish_saved_checkpoint(state.swap.saved)
     |> finish_saved(content)
   end
 
@@ -9902,8 +9901,8 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  @spec publish_saved_checkpoint(state(), UndoHistory.saved_checkpoint(), boolean()) :: state()
-  defp publish_saved_checkpoint(state, saved, mark_uncommitted? \\ true) do
+  @spec publish_saved_checkpoint(state(), UndoHistory.saved_checkpoint()) :: state()
+  defp publish_saved_checkpoint(state, saved) do
     case write_saved_swap(state, saved) do
       :ok ->
         review_swap_published(state)
@@ -9917,9 +9916,9 @@ defmodule Minga.Buffer.Process do
           :warning
         )
 
-        if mark_uncommitted? and not state.swap.held_for_recovery,
-          do: %{state | swap: SwapState.mark_checkpoint_uncommitted(state.swap)},
-          else: state
+        if state.swap.held_for_recovery,
+          do: state,
+          else: %{state | swap: SwapState.mark_checkpoint_uncommitted(state.swap)}
     end
   end
 
