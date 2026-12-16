@@ -1841,32 +1841,23 @@ private extension PickerState {
 // MARK: - Agent-workflow surfaces from the chrome snapshot
 
 extension CommandDispatcher {
-    /// Shows the tasks drawer, the agent queue, agent help and the conversation placement a published snapshot holds, each when a frame sent it, and hides a surface the snapshot no longer holds.
+    /// Shows the tasks drawer, the agent queue, agent help and the conversation placement a published snapshot holds, each when a frame sent it, and hides a surface the snapshot no longer holds. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyAgentSurfaces(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameTasksDrawer(as: committedChrome) {
-            guiState.tasksDrawerState.update(chrome.tasksDrawer.map(Wire.TasksDrawer.init) ?? .hidden)
+            guiState.tasksDrawerState.update(Wire.TasksDrawer.projected(from: chrome))
             impact.formUnion(.shell)
         }
         if !chrome.hasSameAgentQueue(as: committedChrome) {
-            guiState.agentQueueState.update(chrome.agentQueue.flatMap(Wire.AgentQueue.init))
+            guiState.agentQueueState.update(Wire.AgentQueue.projected(from: chrome))
             impact.formUnion(.editor)
         }
         if !chrome.hasSameAgentHelp(as: committedChrome) {
-            let groups = chrome.agentHelp
-            guiState.agentHelpState.update(
-                visible: groups != nil,
-                groups: (groups ?? []).map { group in
-                    Wire.HelpGroup(title: group.title, bindings: group.bindings.map { (key: $0.key, description: $0.description) })
-                }
-            )
+            let groups = Wire.HelpGroup.projected(from: chrome)
+            guiState.agentHelpState.update(visible: groups != nil, groups: groups ?? [])
             impact.formUnion(.editor)
         }
         if !chrome.hasSameSurfaceLayout(as: committedChrome) {
-            // The shared surface registry assigns 4 to the conversation content; the last placement for it wins.
-            let conversation = chrome.surfaceLayout?.last { $0.surfaceID == Self.conversationSurfaceID }
-            guiState.agentChatState.placeConversation(conversation.map {
-                GUICellRect(row: $0.row, col: $0.col, width: $0.width, height: $0.height)
-            })
+            guiState.agentChatState.placeConversation(GUICellRect.conversationPlacement(from: chrome))
             impact.formUnion(.editor)
         }
     }
@@ -1877,17 +1868,28 @@ extension CommandDispatcher {
             || !chrome.hasSameAgentQueue(as: committedChrome) || !chrome.hasSameSurfaceLayout(as: committedChrome)
     }
 
-    /// The surface registry's id for the conversation content.
-    private static let conversationSurfaceID: UInt16 = 4
-
     /// The task review document for `chrome`'s open review, built once per review command: a frame that sent no review keeps the committed document, and a metadata update merged onto the committed nodes reuses their index.
     private func taskReviewDocument(from chrome: MingaChromeSnapshot?) -> Wire.TaskReviewDocument? {
         guard let chrome else { return nil }
         if chrome.hasSameTaskReview(as: committedChrome) { return committedTaskReview }
-        guard let review = chrome.taskReview else {
-            committedTaskReview = nil
-            return nil
-        }
+        let previous = chrome.hasSameTaskReviewNodes(as: committedChrome) ? committedTaskReview : nil
+        let projection = Wire.TaskReviewDocument.projected(from: chrome, reusing: previous)
+        if let unshown = projection.unshown { PortLogger.warn(unshown) }
+        committedTaskReview = projection.document
+        return projection.document
+    }
+}
+
+// MARK: - Nonisolated projections of the chrome snapshot
+//
+// Each turns the core's snapshot into a Sendable Swift value without touching main-actor state, so it can run on any thread.
+
+extension Wire.TaskReviewDocument {
+    /// The document for `chrome`'s open review, or nil when it holds none. `previous` is the committed document when `chrome` keeps its nodes, so a metadata update reuses their index. `unshown` explains an open review the document cannot index.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, reusing previous: Wire.TaskReviewDocument?
+    ) -> (document: Wire.TaskReviewDocument?, unshown: String?) {
+        guard let review = chrome.taskReview else { return (nil, nil) }
         func update(replacing: Bool) -> Wire.TaskReview {
             Wire.TaskReview(
                 windowID: review.windowID, generation: review.generation, offer: review.offer,
@@ -1896,21 +1898,55 @@ extension CommandDispatcher {
                 nodes: replacing ? chrome.taskReviewNodes.compactMap(Wire.TaskReview.Node.init) : []
             )
         }
-        let previous = chrome.hasSameTaskReviewNodes(as: committedChrome) ? committedTaskReview : nil
-        var document = previous.flatMap { Wire.TaskReviewDocument(update: update(replacing: false), previous: $0) }
-        if document == nil { document = Wire.TaskReviewDocument(update: update(replacing: true), previous: nil) }
-        if document == nil {
-            // The core refuses every other review the document cannot index (generation 0, nodes sharing a line or id, a kind or role it does not name), and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so one of these two causes remains.
-            let nodes = Dictionary(chrome.taskReviewNodes.map { ($0.line, $0.flags) }, uniquingKeysWith: { first, _ in first })
-            let foldsNamed = review.closedGroups.allSatisfy { nodes[$0].map { $0 & 1 != 0 } ?? false }
-            let selectionNamed = review.selectedLine == .max || nodes[review.selectedLine] != nil
-            let cause = foldsNamed && selectionNamed
-                ? "its nodes exceed the owned-payload limit"
-                : "it folds or selects a line no node expands"
-            PortLogger.warn("task review \(review.generation) for window \(review.windowID) is not shown: \(cause)")
+        if let document = previous.flatMap({ Wire.TaskReviewDocument(update: update(replacing: false), previous: $0) }) {
+            return (document, nil)
         }
-        committedTaskReview = document
-        return document
+        if let document = Wire.TaskReviewDocument(update: update(replacing: true), previous: nil) {
+            return (document, nil)
+        }
+        // The core refuses every other review the document cannot index (generation 0, nodes sharing a line or id, a kind or role it does not name), and a metadata update the committed nodes cannot take is rebuilt from the core's nodes above, so one of these two causes remains.
+        let nodes = Dictionary(chrome.taskReviewNodes.map { ($0.line, $0.flags) }, uniquingKeysWith: { first, _ in first })
+        let foldsNamed = review.closedGroups.allSatisfy { nodes[$0].map { $0 & 1 != 0 } ?? false }
+        let selectionNamed = review.selectedLine == .max || nodes[review.selectedLine] != nil
+        let cause = foldsNamed && selectionNamed
+            ? "its nodes exceed the owned-payload limit"
+            : "it folds or selects a line no node expands"
+        return (nil, "task review \(review.generation) for window \(review.windowID) is not shown: \(cause)")
+    }
+}
+
+extension Wire.TasksDrawer {
+    /// The drawer `chrome` holds, or the hidden drawer.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.TasksDrawer {
+        chrome.tasksDrawer.map(Wire.TasksDrawer.init) ?? .hidden
+    }
+}
+
+extension Wire.AgentQueue {
+    /// The open queue `chrome` holds, or nil.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.AgentQueue? {
+        chrome.agentQueue.flatMap(Wire.AgentQueue.init)
+    }
+}
+
+extension Wire.HelpGroup {
+    /// The agent help groups `chrome` holds, or nil when help is closed.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> [Wire.HelpGroup]? {
+        chrome.agentHelp?.map { group in
+            Wire.HelpGroup(title: group.title, bindings: group.bindings.map { (key: $0.key, description: $0.description) })
+        }
+    }
+}
+
+extension GUICellRect {
+    /// The surface registry's id for the conversation content.
+    private nonisolated static let conversationSurfaceID: UInt16 = 4
+
+    /// Where `chrome`'s surface layout places the conversation: the last placement for it wins, and nil when the layout places none.
+    nonisolated static func conversationPlacement(from chrome: MingaChromeSnapshot) -> GUICellRect? {
+        chrome.surfaceLayout?.last { $0.surfaceID == conversationSurfaceID }.map {
+            GUICellRect(row: $0.row, col: $0.col, width: $0.width, height: $0.height)
+        }
     }
 }
 
