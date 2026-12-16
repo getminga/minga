@@ -220,7 +220,8 @@ impl VerticalScrollState {
             buffer_sequence: scroll.map_or(0, |s| s.buffer_sequence),
             authoritative_scroll_seq: scroll.map_or(0, |s| s.authoritative_scroll_seq),
             fold_generation: scroll.map_or(0, |s| s.fold_generation),
-            content_epoch: source.window().content_epoch(),
+            content_epoch: scroll
+                .map_or_else(|| source.window().content_epoch(), |s| s.content_epoch),
         };
 
         if let Some((line, offset)) = target {

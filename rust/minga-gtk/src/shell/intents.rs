@@ -5,10 +5,33 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use minga_model::window::Window;
 use minga_wire::outbound::{
     EditorTextEvent, GuiAction, HorizontalPan, KeyPress, MouseEvent, Outbound, PasteEvent,
     PresentationLifetime, ScrollBatch, ScrollDirection, TextCommit, TextPresentationState,
 };
+
+/// The scroll fences a pane's last committed content carries. A scroll that names no anchor still echoes them, because the BEAM drops a wheel whose content epoch or authority is older than the pane's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommittedScrollFences {
+    pub buffer_sequence: u64,
+    pub authoritative_scroll_seq: u32,
+    pub fold_generation: u32,
+    pub content_epoch: u32,
+}
+
+impl CommittedScrollFences {
+    /// The fences of `window` as committed: its scroll presentation's, or the window's content epoch when the BEAM sent no scroll presentation.
+    pub fn of(window: &Window) -> CommittedScrollFences {
+        let scroll = window.scroll_presentation();
+        CommittedScrollFences {
+            buffer_sequence: scroll.map_or(0, |s| s.buffer_sequence),
+            authoritative_scroll_seq: scroll.map_or(0, |s| s.authoritative_scroll_seq),
+            fold_generation: scroll.map_or(0, |s| s.fold_generation),
+            content_epoch: scroll.map_or_else(|| window.content_epoch(), |s| s.content_epoch),
+        }
+    }
+}
 
 /// Where the sink's messages go: the connection's writer queue in the app, a vector in tests. It answers whether the message was queued.
 pub type SendFn = dyn Fn(&Outbound) -> bool;
@@ -111,8 +134,8 @@ impl IntentSink {
         sent
     }
 
-    /// Scrolls a pane by whole rows without an anchor; positive is down.
-    pub fn scroll(&self, window_id: u16, delta_rows: i16) -> bool {
+    /// Scrolls a pane by whole rows without an anchor; positive is down. `fences` are the pane's committed fences, so the BEAM can tell the wheel belongs to the content on screen.
+    pub fn scroll(&self, window_id: u16, delta_rows: i16, fences: CommittedScrollFences) -> bool {
         self.scroll_batch(ScrollBatch {
             window_id,
             flags: 0,
@@ -125,10 +148,10 @@ impl IntentSink {
             seq: 0,
             anchor_line: 0,
             anchor_offset: 0,
-            buffer_sequence: 0,
-            authoritative_scroll_seq: 0,
-            fold_generation: 0,
-            content_epoch: 0,
+            buffer_sequence: fences.buffer_sequence,
+            authoritative_scroll_seq: fences.authoritative_scroll_seq,
+            fold_generation: fences.fold_generation,
+            content_epoch: fences.content_epoch,
         })
         .is_some()
     }
@@ -220,8 +243,9 @@ mod tests {
     #[test]
     fn scroll_direction_follows_the_sign_and_zero_sends_nothing() {
         let (sink, sent) = recording();
-        assert!(!sink.scroll(1, 0));
-        assert!(sink.scroll(1, -3));
+        let none = CommittedScrollFences::default();
+        assert!(!sink.scroll(1, 0, none));
+        assert!(sink.scroll(1, -3, none));
         assert_eq!(
             sent.borrow().as_slice(),
             &[Outbound::ScrollBatch(ScrollBatch {
