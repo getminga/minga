@@ -244,7 +244,7 @@ defmodule MingaEditor.Renderer.RenderWindow do
   @spec step_changes(
           t(),
           [ChangeLog.bounded_delta()] | :reset_required,
-          FoldMap.edit_mode(),
+          boolean(),
           ChangeLog.sequence() | nil,
           non_neg_integer() | nil,
           boolean()
@@ -252,15 +252,15 @@ defmodule MingaEditor.Renderer.RenderWindow do
   def step_changes(
         %__MODULE__{} = window,
         changes,
-        mode,
+        active?,
         final_sequence,
-        fallback_last_line \\ nil,
-        follow_inactive_cursor? \\ false
+        fallback_last_line,
+        follow_inactive_cursor?
       ) do
     EditorWindow.step_changes(
       window,
       changes,
-      mode,
+      active?,
       final_sequence,
       fallback_last_line,
       follow_inactive_cursor?

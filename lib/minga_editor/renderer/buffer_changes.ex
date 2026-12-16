@@ -120,6 +120,7 @@ defmodule MingaEditor.Renderer.BufferChanges do
         line_count: 1,
         change_sequence: 0,
         changes: :reset_required,
+        bounded_deltas: [],
         snapshot: nil,
         review_lease: nil,
         review_damage: :reset_required,

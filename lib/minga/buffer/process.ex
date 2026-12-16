@@ -1616,7 +1616,7 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:changes_since, sequence})
   end
 
-  @doc "Returns sequence-qualified bounded changes (`{delta, old_last, new_last}`) without advancing a cursor."
+  @doc "Returns sequence-qualified changes with line bounds and edit sources without advancing a cursor."
   @spec bounded_changes_since(GenServer.server(), Minga.Buffer.ChangeLog.sequence()) ::
           Minga.Buffer.ChangeLog.sequence_bounded_changes()
   def bounded_changes_since(server, sequence) do
@@ -4275,14 +4275,10 @@ defmodule Minga.Buffer.Process do
     {bounded_changes, change_log} =
       ChangeLog.take_unseen_bounded_changes(state.change_log, :renderer)
 
-    {changes, scroll_bounds} =
+    {changes, bounded_deltas} =
       case bounded_changes do
-        {:ok, entries} ->
-          {{:ok, Enum.map(entries, &elem(&1, 0))},
-           Enum.map(entries, fn {_delta, old_last, new_last} -> {old_last, new_last} end)}
-
-        :reset_required ->
-          {:reset_required, []}
+        {:ok, entries} -> {{:ok, Enum.map(entries, &elem(&1, 0))}, entries}
+        :reset_required -> {:reset_required, []}
       end
 
     lease = renderer_review_lease(state)
@@ -4306,7 +4302,7 @@ defmodule Minga.Buffer.Process do
       line_count: Document.line_count(state.document),
       change_sequence: sequence,
       changes: changes,
-      scroll_bounds: scroll_bounds,
+      bounded_deltas: bounded_deltas,
       snapshot: renderer_changed_snapshot(state, changes, prior_affected_ranges),
       review_lease: lease,
       review_damage: review_damage,
@@ -8873,7 +8869,10 @@ defmodule Minga.Buffer.Process do
     stepped = stepped_deltas(deltas, previous.document, state.document)
 
     state =
-      publish_change_log(state, ChangeLog.record_changes_with_bounds(state.change_log, stepped))
+      publish_change_log(
+        state,
+        ChangeLog.record_changes_with_bounds(state.change_log, stepped, source)
+      )
 
     stepped
     |> Enum.with_index(first_sequence)
@@ -9562,7 +9561,9 @@ defmodule Minga.Buffer.Process do
           review_position_index: nil,
           conflict_index: ConflictIndex.new(state.document)
       }
-      |> publish_change_log(ChangeLog.record_changes_with_bounds(state.change_log, stepped))
+      |> publish_change_log(
+        ChangeLog.record_changes_with_bounds(state.change_log, stepped, source)
+      )
       |> adjust_local_marks(Enum.flat_map(deltas, &List.wrap(LocalMarks.geometry(&1))))
 
     stepped
@@ -10868,7 +10869,7 @@ defmodule Minga.Buffer.Process do
     state =
       publish_change_log(
         state,
-        ChangeLog.record_change(state.change_log, delta, old_last, new_last)
+        ChangeLog.record_change(state.change_log, delta, old_last, new_last, source)
       )
 
     track_edit(state, delta, source, ChangeLog.sequence(state.change_log), old_last, new_last)

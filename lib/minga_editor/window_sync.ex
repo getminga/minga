@@ -8,7 +8,6 @@ defmodule MingaEditor.WindowSync do
   alias Minga.Buffer
   alias Minga.Buffer.ChangeLog
   alias Minga.Buffer.RenderSnapshot
-  alias MingaEditor.FoldMap
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.State.Windows
   alias MingaEditor.Window
@@ -30,36 +29,28 @@ defmodule MingaEditor.WindowSync do
   def attach_window(%Window{} = window), do: window
 
   @doc "Steps unseen edits from `window.anchor_sequence` up to the buffer's live edit sequence."
-  @spec sync_window(Window.t(), boolean(), FoldMap.edit_mode() | nil) :: Window.t()
-  def sync_window(window, active?, mode \\ nil)
-
-  def sync_window(%Window{content: {:buffer, buf}} = window, active?, mode) when is_pid(buf) do
-    mode = mode || default_mode(active?)
-
+  @spec sync_window(Window.t(), boolean()) :: Window.t()
+  def sync_window(%Window{content: {:buffer, buf}} = window, active?) when is_pid(buf) do
     case safe_sync_revision(buf) do
-      {_ver, seq} -> sync_window_to_sequence(window, seq, active?, buf, mode)
+      {_ver, seq} -> sync_window_to_sequence(window, seq, active?, buf)
       :unavailable -> window
     end
   end
 
-  def sync_window(%Window{} = window, _active?, _mode), do: window
+  def sync_window(%Window{} = window, _active?), do: window
 
   @doc "Steps unseen edits up to an already-known `target_sequence` without redundant revision queries."
   @spec sync_window_to_sequence(
           Window.t(),
           ChangeLog.sequence(),
           boolean(),
-          pid(),
-          FoldMap.edit_mode() | nil
+          pid()
         ) :: Window.t()
-  def sync_window_to_sequence(window, target_sequence, active?, buf, mode \\ nil)
-
   def sync_window_to_sequence(
         %Window{anchor_sequence: nil} = window,
         target_sequence,
         _active?,
-        _buf,
-        _mode
+        _buf
       )
       when is_integer(target_sequence) and target_sequence >= 0 do
     window
@@ -71,8 +62,7 @@ defmodule MingaEditor.WindowSync do
         %Window{anchor_sequence: seen} = window,
         target_sequence,
         _active?,
-        _buf,
-        _mode
+        _buf
       )
       when is_integer(seen) and is_integer(target_sequence) and seen >= target_sequence,
       do: window
@@ -81,19 +71,16 @@ defmodule MingaEditor.WindowSync do
         %Window{anchor_sequence: seen} = window,
         _target_seq,
         active?,
-        buf,
-        mode
+        buf
       )
       when is_integer(seen) and is_pid(buf) do
-    mode = mode || default_mode(active?)
-
     case safe_bounded_changes_since(buf, seen) do
       {:ok, seq, entries} ->
-        Window.step_changes(window, entries, mode, seq, nil, not active?)
+        Window.step_changes(window, entries, active?, seq, nil, not active?)
 
       {:reset_required, seq} ->
         last_line = safe_last_text_line(buf)
-        Window.step_changes(window, :reset_required, mode, seq, last_line, not active?)
+        Window.step_changes(window, :reset_required, active?, seq, last_line, not active?)
 
       :unavailable ->
         window
@@ -101,11 +88,11 @@ defmodule MingaEditor.WindowSync do
   end
 
   @doc "Synchronizes one window inside a `Windows` struct if it shows a buffer."
-  @spec sync_windows_entry(Windows.t(), Window.id(), FoldMap.edit_mode() | nil) :: Windows.t()
-  def sync_windows_entry(%Windows{active: active} = windows, id, mode \\ nil) do
+  @spec sync_windows_entry(Windows.t(), Window.id()) :: Windows.t()
+  def sync_windows_entry(%Windows{active: active} = windows, id) do
     case Windows.fetch(windows, id) do
       {:ok, %Window{content: {:buffer, _}} = window} ->
-        synced = sync_window(window, id == active, mode)
+        synced = sync_window(window, id == active)
         if synced == window, do: windows, else: Windows.replace_window(windows, id, synced)
 
       _ ->
@@ -172,10 +159,6 @@ defmodule MingaEditor.WindowSync do
   end
 
   def sync_all_windows(state), do: state
-
-  @spec default_mode(boolean()) :: FoldMap.edit_mode()
-  defp default_mode(true), do: :reveal
-  defp default_mode(false), do: :move
 
   @spec maybe_remember_initial_cursor(Window.t(), ChangeLog.sequence()) :: Window.t()
   defp maybe_remember_initial_cursor(%Window{cursor_sequence: nil} = window, seq),

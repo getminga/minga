@@ -13,12 +13,16 @@ defmodule MingaEditor.Renderer.EditHistoryTest do
       line_count: 10,
       change_sequence: sequence,
       changes: changes,
+      bounded_deltas: bounded_deltas(changes),
       snapshot: nil,
       review_lease: nil,
       review_damage: :reset_required,
       review_observation: :unavailable
     }
   end
+
+  defp bounded_deltas({:ok, deltas}), do: Enum.map(deltas, &{&1, nil, nil, :user})
+  defp bounded_deltas(:reset_required), do: []
 
   test "observations that continue each other give every edit between two sequences, in edit order" do
     history =
