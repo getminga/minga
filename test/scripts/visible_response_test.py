@@ -71,6 +71,35 @@ class VisibleResponseTest(unittest.TestCase):
         self.assertEqual(group["status"], "regressed")
         self.assertEqual(response.summarize(records, [group])["upper_ms"], {"n": 0})
 
+    def test_a_return_to_the_start_invalidates_a_gesture_even_if_its_last_position_settles(self):
+        held = dict(case="held", run=1, repeat=1)
+        scroll = dict(case="scroll", run=1, lines=2)
+        drag = {"case": "drag", "run": 1, "from": {"row": 2, "col": 4}, "to": {"col": 8}, "steps": 2}
+        for action in (held, scroll, drag):
+            with self.subTest(case=action["case"]):
+                frames = []
+                for i, pos in enumerate([0, 1, 0, 2, 2, 2]):
+                    col = 4 + 2 * pos
+                    cursor = [2, col] if action is drag else [pos, 0]
+                    selection = [[2, 4, col - 1, 2 * pos]] if pos else []
+                    frames.append(dict(id=i, time=.99 + i * .025, top=pos, cursor=cursor, selection=selection))
+                events = {step: dict(sent=1 + step * .005) for step in range(3)}
+                records = list(response.sample_action(1, action, events, frames, 16, lambda *_: {}))
+                group = response.interaction(action, records, frames, events, 16)
+                self.assertEqual([r["status"] for r in records], ["regressed", "matched"])
+                self.assertEqual(records[0]["visible"]["regression_sample"], 2)
+                self.assertEqual(group["status"], "regressed")
+                self.assertEqual(response.summarize(records, [group])["upper_ms"], {"n": 0})
+
+    def test_stationary_start_idle_and_unreadable_samples_do_not_prove_a_reversal(self):
+        events = {1: dict(sent=1), 2: dict(sent=1.01)}
+        action = dict(case="scroll", run=1, lines=2)
+        frames = [dict(id=i, time=.99 + i * .016, top=top, idle=i == 3)
+                  for i, top in enumerate([0, 0, 1, 0, None, 2, 2, 2])]
+        records = list(response.sample_action(1, action, events, frames, 16, lambda *_: {}))
+        self.assertEqual([r["status"] for r in records], ["matched", "matched"])
+        self.assertEqual(records[0]["visible"]["missing_samples"], [4])
+
     def test_a_later_gap_does_not_reopen_a_skipped_scroll_step(self):
         events = {1: dict(sent=1), 2: dict(sent=1.01)}
         frames = [dict(id=i, time=.99 + .025 * i, top=row) for i, row in enumerate([0, 2, None, 2, 2, 2])]

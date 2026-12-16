@@ -401,9 +401,20 @@ def observations(images, captures, pixels, case):
 def progress(targets, dispatches, frames):
     """Close earlier requests at the first later dispatched state. Never sort away a reversal."""
     closed, regressions = {}, {}
+    first_step, first_target = targets[0]
+    field = "top" if "top" in first_target else "cursor"
+    if "range" in first_target:
+        # The press defines the drag anchor even if the last sample still shows the old caret.
+        origin = first_target["range"][:2]
+    else:
+        start = dispatches[first_step]["sent"]
+        origin = next((f.get(field) for f in reversed(frames) if f["time"] < start), None)
     furthest = -1
     for index, frame in enumerate(frames):
         if frame.get("missing") or frame.get("idle"):
+            continue
+        if furthest >= 0 and origin is not None and frame.get(field) == origin:
+            regressions.setdefault(furthest, frame)
             continue
         for position, (step, target) in enumerate(targets):
             if dispatches[step]["sent"] > frame["time"]:
