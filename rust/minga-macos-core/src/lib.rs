@@ -1067,6 +1067,7 @@ mod settle_tests {
     use super::*;
     use crate::state::{SettleStep, SettledStatus, Settlement, SwiftInput};
     use minga_frontend_core::{Effect, QuitPhase};
+    use minga_wire::MAX_PACKET_BYTES;
     use minga_wire::generated::enums::FrameRejectionReason;
     use minga_wire::generated::opcodes;
 
@@ -1091,7 +1092,11 @@ mod settle_tests {
     }
 
     fn staged(frame_seq: u32, refusal: Option<FrameRejectionReason>) -> SwiftInput {
-        SwiftInput::Staged { frame_seq, refusal }
+        SwiftInput::Staged {
+            generation: 1,
+            frame_seq,
+            refusal,
+        }
     }
 
     fn settle(core: &mut MingaCore, input: SwiftInput) -> Settlement {
@@ -1100,6 +1105,7 @@ mod settle_tests {
                 SettleStep::Settled(settlement) => return settlement,
                 SettleStep::OutOfBand => continue,
                 SettleStep::Exhausted => panic!("no frame to settle"),
+                SettleStep::Unmatched => panic!("the next frame is newer than the staged one"),
             }
         }
     }
@@ -1300,6 +1306,114 @@ mod settle_tests {
         let status = core.take_outbound().expect("the miss is answered");
         assert_eq!(status[4], opcodes::WINDOW_REF_MISS);
         assert!(core.take_outbound().is_none());
+    }
+
+    #[test]
+    fn swifts_frame_the_core_abandoned_stops_at_the_next_frame_instead_of_deciding_it() {
+        let mut framer = PacketAssembler::default();
+        let mut core = MingaCore::new();
+        // Packet A: frame 5 opens, then a command only Rust fails to decode.
+        let mut a = begin_frame(5, 0, 1);
+        a.extend(full_theme_cmd());
+        a.push(0xFF);
+        framer.push(&packet4(&a));
+        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
+        let failed = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert_eq!(failed.frame_seq, 5);
+        assert!(!failed.paired);
+        // Packet B: frame 5's commit (which the core discards), then frame 6.
+        let mut b = commit_frame(5, 0);
+        b.extend(keyframe(6, 1));
+        framer.push(&packet4(&b));
+        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
+
+        assert_eq!(core.settle_step(staged(5, None)), SettleStep::Unmatched);
+        let applied = settle(&mut core, staged(6, None));
+        assert!(applied.paired);
+        assert_eq!(applied.frame_seq, 6);
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert!(!applied.disagreement);
+    }
+
+    #[test]
+    fn a_transaction_over_the_resource_limits_is_dropped_by_the_framer_and_refused_terminally() {
+        let limits = minga_model::FrameLimits {
+            commands: 2,
+            ..minga_model::FrameLimits::DEFAULT
+        };
+        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+        let mut core = MingaCore::new();
+        // The transaction outgrows the limit in its first packet; its commit comes in the next.
+        let mut a = begin_frame(1, 0, 1);
+        for _ in 0..3 {
+            a.extend(full_theme_cmd());
+        }
+        framer.push(&packet4(&a));
+        let packet = framer.next_packet().unwrap().unwrap();
+        assert_eq!(packet.over_budget, vec![(1, 1)]);
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        let refused = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert_eq!(
+            refused.status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::ResourcePolicy.to_wire(),
+                disposition: 4,
+            }
+        );
+        assert_eq!(
+            core.take_outbound().map(|p| p[4]),
+            Some(opcodes::FRAME_REJECTED)
+        );
+
+        let mut b = commit_frame(1, 0);
+        b.extend(keyframe(2, 1));
+        framer.push(&packet4(&b));
+        core.receive(framer.next_packet_deliveries().unwrap().unwrap());
+        let applied = settle(&mut core, staged(2, None));
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert!(core.take_outbound().is_some());
+        assert!(
+            core.take_outbound().is_none(),
+            "the abandoned frame is answered once"
+        );
+    }
+
+    #[test]
+    fn an_over_limit_frame_in_one_packet_pairs_with_swifts_resource_refusal() {
+        let limits = minga_model::FrameLimits {
+            commands: 2,
+            ..minga_model::FrameLimits::DEFAULT
+        };
+        let mut framer = PacketAssembler::with_limits(MAX_PACKET_BYTES, limits);
+        let mut core = MingaCore::new();
+        let mut a = begin_frame(1, 0, 1);
+        for _ in 0..3 {
+            a.extend(full_theme_cmd());
+        }
+        a.extend(commit_frame(1, 0));
+        framer.push(&packet4(&a));
+        let packet = framer.next_packet().unwrap().unwrap();
+        core.receive_packet(packet.deliveries, packet.over_budget);
+        let refused = settle(
+            &mut core,
+            staged(1, Some(FrameRejectionReason::ResourcePolicy)),
+        );
+        assert!(refused.paired);
+        assert!(!refused.disagreement);
+        assert!(matches!(
+            refused.status,
+            SettledStatus::Rejected { disposition: 4, .. }
+        ));
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
     }
 
     #[test]

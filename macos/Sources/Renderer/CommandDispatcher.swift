@@ -395,6 +395,10 @@ package final class CommandDispatcher {
     /// Decides every frame's commit and status. `EditorCoreSession` (the shared Rust core) on a live connection; previews and tests of hand-built commands use `LocalPreviewFrameAuthority`. The initializer has no default, so a call site cannot bypass the core by forgetting to choose.
     package let frameAuthority: FrameCommitAuthority
 
+    /// Changes whenever the connection is retired or replaced, so a delivery in progress can tell that what is left of it belongs to a connection that is gone.
+    private var deliveryEpoch: UInt64 = 0
+    private var connectionRetired = false
+
     /// Number of focused publication-boundary entries, exposed for instrumentation.
     package private(set) var publicationCount = 0
 
@@ -452,6 +456,8 @@ package final class CommandDispatcher {
     /// Installs a replacement BEAM connection and clears every identity-bound protocol authority.
     package func replaceConnection(with connectionID: UInt64) {
         guard self.connectionID != connectionID else { return }
+        deliveryEpoch &+= 1
+        connectionRetired = false
 
         latency.replaceConnection()
         guiState.presentationMetrics.replaceConnection()
@@ -502,6 +508,12 @@ package final class CommandDispatcher {
         applicationEffectSink(.documentEditedChanged(false))
     }
 
+    /// The transport was retired with no replacement yet: the packet being dispatched, and any still queued, belong to a connection that is gone. Its rest must not run, and nothing it settles may be written.
+    package func retireConnection() {
+        deliveryEpoch &+= 1
+        connectionRetired = true
+    }
+
     /// Returns true when a queued delivery or asynchronous callback belongs to the live connection.
     func isCurrentConnection(_ connectionID: UInt64) -> Bool {
         self.connectionID == connectionID
@@ -509,13 +521,13 @@ package final class CommandDispatcher {
 
     /// Entry point from the protocol reader: one packet, as the core's deliveries and Swift's decode. Swift stages the decoded commands; at each `commit_frame` the core settles the frame with Swift's verdict, and at the end of the packet it settles whatever is left in wire order. All of it happens in this one call, before the reader may read the next packet.
     package func dispatch(_ packet: InboundPacket) {
-        let connection = connectionID
+        let connection = deliveryEpoch
         frameAuthority.receive(packet.deliveries)
         switch packet.decoded {
         case .frame(let frame):
             dispatch(frame)
-            // A callback replaced the connection mid-packet; the rest of the packet belongs to the old one.
-            guard connectionID == connection else { return }
+            // A callback retired or replaced the connection mid-packet; the rest of the packet belongs to the old one.
+            guard deliveryEpoch == connection else { return }
             finishPacket()
         case .failure(let failure):
             finishPacket(swiftFailure: failure)
@@ -524,7 +536,7 @@ package final class CommandDispatcher {
 
     /// Dispatches one queued packet only when its handoff belongs to the live connection.
     package func dispatch(_ packet: InboundPacket, connectionID: UInt64) {
-        guard isCurrentConnection(connectionID) else { return }
+        guard isCurrentConnection(connectionID), !connectionRetired else { return }
         dispatch(packet)
     }
 
@@ -533,9 +545,9 @@ package final class CommandDispatcher {
     /// The core's deliveries for the packet must already be received, and
     /// `finishPacket` settles what the commands left.
     package func dispatch(_ frame: DecodedFrame) {
-        let connection = connectionID
+        let connection = deliveryEpoch
         for decoded in frame.commands {
-            guard connectionID == connection else { break }
+            guard deliveryEpoch == connection else { break }
             dispatch(
                 decoded.command, opcode: decoded.opcode,
                 resourceWeight: decoded.resourceWeight
@@ -723,7 +735,7 @@ package final class CommandDispatcher {
             pending = PendingFrame(staged: staged, inputSeq: inputSeq, target: target, transaction: nil, refusal: rejection)
         }
         lastStagingRefusal = pending.refusal
-        settle(.staged(frameSeq: open, refusal: pending.refusal?.wireCode), staged: pending)
+        settle(.staged(generation: staged.generation, frameSeq: open, refusal: pending.refusal?.wireCode), staged: pending)
     }
 
     /// A frame Swift staged, waiting for the core to settle it.
@@ -738,11 +750,11 @@ package final class CommandDispatcher {
     /// Settles the core's waiting deliveries in wire order until it settles `pending` (or, for an unstaged input, until none is left). After each settlement Swift publishes or rejects, the core's statuses are written, and the effects it queued run once.
     private func settle(_ input: MingaSwiftFrameInput, staged staging: PendingFrame?) {
         var pending = staging
-        // An effect or callback can run a nested run loop (a modal alert) that replaces the connection. Everything after that belongs to the old connection and must not touch the replacement.
-        let connection = connectionID
+        // An effect or callback can run a nested run loop (a modal alert) that retires or replaces the connection. Everything after that belongs to the old connection and must not run or be answered.
+        let connection = deliveryEpoch
         while true {
             switch frameAuthority.step(input, staged: pending?.staged) {
-            case .exhausted:
+            case .exhausted, .unmatched:
                 if let pending {
                     PortLogger.error("The core had no frame for staged frame \(pending.staged.frameSeq); it was discarded")
                     operationReadiness.reject(target: pending.target)
@@ -756,11 +768,17 @@ package final class CommandDispatcher {
                 }
                 for effect in effects {
                     apply(effect)
-                    guard connectionID == connection else { return }
+                    guard deliveryEpoch == connection else { return }
                 }
             case .settled(let settlement):
                 let mine = settlement.paired ? pending : nil
-                if mine == nil { swiftFailureReason = nil }
+                if mine == nil {
+                    swiftFailureReason = nil
+                    // The core decided the frame Swift still has open without it (its own decoder failed there), so Swift's builder can never be settled: retire it, and its commit becomes a stray the core ignores.
+                    if openFrameSeq == settlement.frameSeq, openGeneration == settlement.generation {
+                        discardOpenTransaction()
+                    }
+                }
                 // The frame's own effects, queued as the core committed it.
                 let effects = frameAuthority.takeEffects()
                 if settlement.status == .applied, let mine, var transaction = mine.transaction {
@@ -773,10 +791,10 @@ package final class CommandDispatcher {
                 } else {
                     settled(settlement, frame: mine)
                 }
-                guard connectionID == connection else { return }
+                guard deliveryEpoch == connection else { return }
                 for effect in effects {
                     apply(effect)
-                    guard connectionID == connection else { return }
+                    guard deliveryEpoch == connection else { return }
                 }
                 // The status leaves the session only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
                 frameAuthority.acknowledge()

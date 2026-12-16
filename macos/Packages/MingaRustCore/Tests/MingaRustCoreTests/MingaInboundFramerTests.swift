@@ -44,7 +44,7 @@ struct MingaInboundFramerTests {
 
         var session = MingaCoreSession()
         session.receive(deliveries)
-        guard case .settled(let settlement) = session.settleStep(.staged(frameSeq: 1, refusal: nil)) else {
+        guard case .settled(let settlement) = session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: nil)) else {
             Issue.record("the frame did not settle"); return
         }
         #expect(settlement.status == .applied)
@@ -73,7 +73,7 @@ struct MingaInboundFramerTests {
         var session = MingaCoreSession()
         session.receive(deliveries)
         let missingTheme = GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue
-        guard case .settled(let settlement) = session.settleStep(.staged(frameSeq: 1, refusal: missingTheme)) else {
+        guard case .settled(let settlement) = session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: missingTheme)) else {
             Issue.record("the frame did not settle"); return
         }
         #expect(settlement.status == .rejected(
@@ -97,10 +97,10 @@ struct MingaInboundFramerTests {
         var session = MingaCoreSession()
         session.receive(deliveries)
 
-        #expect(session.settleStep(.staged(frameSeq: 1, refusal: nil)) == .outOfBand)
+        #expect(session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: nil)) == .outOfBand)
         #expect(session.drainEffects() == [.title("t")])
         #expect(session.takeOutbound() == nil)
-        guard case .settled(let settlement) = session.settleStep(.staged(frameSeq: 1, refusal: nil)) else {
+        guard case .settled(let settlement) = session.settleStep(.staged(generation: 1, frameSeq: 1, refusal: nil)) else {
             Issue.record("the frame did not settle"); return
         }
         #expect(settlement.status == .applied)

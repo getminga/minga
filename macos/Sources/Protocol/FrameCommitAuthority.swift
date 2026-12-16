@@ -94,7 +94,7 @@ package final class LocalPreviewFrameAuthority: FrameCommitAuthority {
     package func receive(_ deliveries: MingaInboundDeliveries) {}
 
     package func step(_ input: MingaSwiftFrameInput, staged: StagedFrameIdentity?) -> MingaSettleStep {
-        guard case .staged(_, let refusal) = input, let staged else { return .exhausted }
+        guard case .staged(_, _, let refusal) = input, let staged else { return .exhausted }
         let lastApplied = committedFrame?.frameSeq ?? 0
         let status: MingaSettledStatus
         if let refusal {

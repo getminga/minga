@@ -3996,6 +3996,49 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.lastCommittedFrameSeq == 7)
     }
 
+    @Test("a frame only the core failed to decode retires Swift's builder, and the next frame in a later packet still applies")
+    @MainActor func coreOnlyDecodeFailureDoesNotTakeTheNextFrame() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        // Swift decodes frame 5's start; the core fails on a byte only it reads.
+        harness.send([
+            .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: CoreFrameHarness.completeTheme()),
+        ], to: dispatcher, rawTail: Data([0xFF]))
+        // Frame 5's commit (which the core skips) and then frame 6, in a later packet.
+        harness.send([.commitFrame(frameSeq: 5, seq: 0)] + CoreFrameHarness.keyframe(frameSeq: 6), to: dispatcher)
+
+        #expect(harness.core.disagreements.isEmpty)
+        #expect(harness.statusOpcodes == [OP_FRAME_REJECTED, OP_FRAME_APPLIED])
+        guard results.count == 2 else { Issue.record("results: \(results)"); return }
+        if case .rejected(_, let frameSeq, _, _, _) = results[0] { #expect(frameSeq == 5) } else { Issue.record("frame 5: \(results[0])") }
+        if case .applied(_, let frameSeq) = results[1] { #expect(frameSeq == 6) } else { Issue.record("frame 6: \(results[1])") }
+        #expect(dispatcher.lastCommittedFrameSeq == 6)
+    }
+
+    @Test("retiring the connection inside a callback stops the rest of the packet, its status, and packets still queued")
+    @MainActor func retirementDuringEffectsStopsTheOldPacket() throws {
+        let harness = CoreFrameHarness()
+        var titles: [String] = []
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
+            if case .titleChanged(let title) = effect { titles.append(title) }
+        }
+        dispatcher.onApplicationQuitResponse = { _ in dispatcher.retireConnection() }
+        let response = ApplicationQuitResponse(requestID: 1, outcome: .needsDecision, dirtyCount: 1, bufferName: "", detail: "")
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.applicationQuitResponse(response), .setTitle("old")]) + [.setTitle("later")], to: dispatcher)
+        #expect(titles.isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
+
+        // A packet the handoff still held for the retired connection is dropped.
+        harness.send([.setTitle("queued")] + CoreFrameHarness.keyframe(frameSeq: 2), to: dispatcher, connectionID: 0)
+        #expect(titles.isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
+    }
+
     @Test("a reset probe inside an open frame abandons it on both sides, so its commit settles nothing")
     @MainActor func resetProbeAbandonsTheOpenFrame() throws {
         let harness = CoreFrameHarness()

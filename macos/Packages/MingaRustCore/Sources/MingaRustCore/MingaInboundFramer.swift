@@ -75,8 +75,8 @@ public final class MingaInboundDeliveries: @unchecked Sendable {
 
 /// What the Swift staging check says about the frame a settlement is for.
 public enum MingaSwiftFrameInput: Sendable, Equatable {
-    /// Swift staged the frame `frameSeq`; `refusal` is nil when its content check passed, otherwise the `FrameRejectionReason` wire byte.
-    case staged(frameSeq: UInt32, refusal: UInt8?)
+    /// Swift staged the frame (`generation`, `frameSeq`); `refusal` is nil when its content check passed, otherwise the `FrameRejectionReason` wire byte.
+    case staged(generation: UInt32, frameSeq: UInt32, refusal: UInt8?)
     /// Swift staged nothing for the rest of the packet, for this `FrameRejectionReason` wire byte.
     case unstaged(reason: UInt8)
     /// No Swift check: the core settles alone.
@@ -153,4 +153,6 @@ public enum MingaSettleStep: Sendable, Equatable {
     /// Commands outside a transaction ran; drain their effects.
     case outOfBand
     case settled(MingaFrameSettlement)
+    /// The next waiting frame is newer than the one Swift staged: the core abandoned Swift's frame earlier and has nothing for it. Nothing was consumed.
+    case unmatched
 }

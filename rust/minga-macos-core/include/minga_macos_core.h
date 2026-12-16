@@ -397,17 +397,20 @@ void minga_core_receive(MingaCoreHandle *handle, MingaDeliveries *deliveries);
  * Settles the next waiting delivery: the core alone decides whether a frame
  * commits and queues its status and effects.
  *
- * `swift_mode` 0: Swift staged frame `swift_frame_seq` with `swift_verdict`
- * (0 accepted, otherwise a FrameRejectionReason wire byte). 1: Swift staged
- * nothing for the rest of the packet, for reason `swift_verdict`. 2: no Swift
- * check.
+ * `swift_mode` 0: Swift staged frame (`swift_generation`, `swift_frame_seq`)
+ * with `swift_verdict` (0 accepted, otherwise a FrameRejectionReason wire
+ * byte). 1: Swift staged nothing for the rest of the packet, for reason
+ * `swift_verdict`. 2: no Swift check.
  *
  * Returns 0 when nothing is waiting, 1 when out-of-band commands queued their
- * effects, 2 when a frame was settled into `out`, 255 on invalid arguments.
+ * effects, 2 when a frame was settled into `out`, 3 when the next waiting frame
+ * is newer than the one Swift staged (nothing consumed; the core has no frame
+ * for Swift's), 255 on invalid arguments.
  */
 uint8_t minga_core_settle_step(
     MingaCoreHandle *handle,
     uint8_t swift_mode,
+    uint32_t swift_generation,
     uint32_t swift_frame_seq,
     uint8_t swift_verdict,
     MingaSettlement *out

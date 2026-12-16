@@ -4,7 +4,10 @@
 //! across FFI calls, without spawning reader threads. The macOS reader thread is
 //! the only thing that frames the BEAM's stream.
 
+use minga_model::FrameLimits;
 use minga_model::connection::{DecodeFailure, Delivery, FailureCause, Frame};
+use minga_model::limits::{checked_budget_add, command_staged_bytes};
+use minga_wire::codec::ErrorKind;
 use minga_wire::generated::opcodes;
 use minga_wire::hand::begin_frame::BeginFrame;
 use minga_wire::{Command, DecodeError, MAX_PACKET_BYTES, decode_command, next_command};
@@ -22,6 +25,8 @@ pub struct Packet {
     /// The payload's byte range in the buffer [`PacketAssembler::payload`] reads, valid until the next [`PacketAssembler::push`].
     pub payload: std::ops::Range<usize>,
     pub deliveries: Vec<Delivery>,
+    /// The `(generation, frame_seq)` of each transaction this packet abandoned for growing past the frame resource limits; its `Delivery::Failed` is answered as a terminal `resource_policy` rejection.
+    pub over_budget: Vec<(u32, u32)>,
 }
 
 /// Incremental `{:packet, 4}` buffer paired with a transaction assembler.
@@ -50,6 +55,13 @@ impl PacketAssembler {
             max_packet_bytes: max_packet_bytes.min(MAX_PACKET_BYTES),
             assembler: Assembler::default(),
         }
+    }
+
+    /// A framer whose open transactions may grow only to `limits`; production uses [`FrameLimits::DEFAULT`].
+    pub fn with_limits(max_packet_bytes: usize, limits: FrameLimits) -> Self {
+        let mut framer = Self::new(max_packet_bytes);
+        framer.assembler.limits = limits;
+        framer
     }
 
     /// Appends raw bytes received from BEAM stdout. Payload ranges returned before this call stop being valid.
@@ -100,6 +112,7 @@ impl PacketAssembler {
         Ok(Some(Packet {
             payload: start..end,
             deliveries,
+            over_budget: std::mem::take(&mut self.assembler.over_budget),
         }))
     }
 
@@ -115,17 +128,33 @@ impl PacketAssembler {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Assembler {
     pos: usize,
     open: Option<Staged>,
     discarding: bool,
+    /// The ceilings an open transaction may grow to. Swift's staging enforced the same ones (`FrameResourcePolicy.default.staging`) before the core assembled frames, so a transaction over them is never retained.
+    limits: FrameLimits,
+    over_budget: Vec<(u32, u32)>,
+}
+
+impl Default for Assembler {
+    fn default() -> Self {
+        Self {
+            pos: 0,
+            open: None,
+            discarding: false,
+            limits: FrameLimits::DEFAULT,
+            over_budget: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
 struct Staged {
     begin: BeginFrame,
     commands: Vec<Command>,
+    staged_bytes: usize,
 }
 
 impl Assembler {
@@ -167,6 +196,7 @@ impl Assembler {
                     self.open = Some(Staged {
                         begin,
                         commands: Vec::new(),
+                        staged_bytes: 0,
                     });
                 }
                 Command::ResetProbe(probe) => {
@@ -191,7 +221,30 @@ impl Assembler {
                 command => {
                     self.pos = span.end;
                     match &mut self.open {
-                        Some(staged) => staged.commands.push(command),
+                        Some(staged) => {
+                            let within =
+                                checked_budget_add(staged.commands.len(), 1, self.limits.commands)
+                                    .and_then(|_| {
+                                        checked_budget_add(
+                                            staged.staged_bytes,
+                                            command_staged_bytes(&command),
+                                            self.limits.staging_bytes,
+                                        )
+                                    });
+                            match within {
+                                Ok(bytes) => {
+                                    staged.staged_bytes = bytes;
+                                    staged.commands.push(command);
+                                }
+                                Err(_) => {
+                                    if !outside.is_empty() {
+                                        // Unreachable while a transaction is open; kept so wire order can never be broken.
+                                        return Some(Delivery::Commands(outside));
+                                    }
+                                    return Some(self.over_budget(span.opcode, span.start));
+                                }
+                            }
+                        }
                         None => outside.push(command),
                     }
                 }
@@ -211,6 +264,23 @@ impl Assembler {
         Delivery::Failed(DecodeFailure {
             begin,
             cause: FailureCause::Decode(error),
+        })
+    }
+
+    /// Abandons the open transaction that grew past the limits, dropping what it retained, and skips the rest of it as a failed transaction is skipped.
+    fn over_budget(&mut self, opcode: u8, offset: usize) -> Delivery {
+        let begin = self.open.take().map(|staged| staged.begin);
+        self.discarding = true;
+        if let Some(begin) = &begin {
+            self.over_budget.push((begin.generation, begin.frame_seq));
+        }
+        Delivery::Failed(DecodeFailure {
+            begin,
+            cause: FailureCause::Decode(DecodeError {
+                opcode: Some(opcode),
+                offset,
+                kind: ErrorKind::PacketTooLarge,
+            }),
         })
     }
 

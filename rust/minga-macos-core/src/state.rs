@@ -18,7 +18,7 @@ use minga_frontend_core::{Chrome, Effect, effect_of};
 use crate::quit::ApplicationQuit;
 use minga_model::connection::{Delivery, FailureCause};
 use minga_model::{Committed, Frame, Model};
-use minga_wire::generated::enums::FrameRejectionReason;
+use minga_wire::generated::enums::{FrameRejectionDisposition, FrameRejectionReason};
 use minga_wire::outbound::{Outbound, WindowRefMiss};
 
 use crate::encode::encode_packet4;
@@ -63,6 +63,7 @@ pub struct FeedSummary {
 pub enum SwiftInput {
     /// Swift staged the frame with this `frame_seq`; `None` means its content check passed, `Some` is the reason it refused.
     Staged {
+        generation: u32,
         frame_seq: u32,
         refusal: Option<FrameRejectionReason>,
     },
@@ -113,6 +114,8 @@ pub enum SettleStep {
     /// Commands outside a transaction ran; their effects are queued.
     OutOfBand,
     Settled(Settlement),
+    /// The next waiting frame is newer than the one Swift staged, so the core has no frame for Swift's: it abandoned that transaction earlier. Nothing was consumed; the newer frame waits for its own commit.
+    Unmatched,
 }
 
 /// Owning core session held behind `MingaCoreHandle`.
@@ -128,6 +131,8 @@ pub struct MingaCore {
     revision: u64,
     outbound: VecDeque<Vec<u8>>,
     effects: VecDeque<Effect>,
+    /// Transactions the framer abandoned for growing past the frame resource limits, by `(generation, frame_seq)`, until their failure is settled.
+    over_budget: Vec<(u32, u32)>,
 }
 
 /// Whether a rejection reason is about the frame's identity, which only the core decides, rather than its content.
@@ -161,7 +166,9 @@ fn window_ref_miss(status: Option<Outbound>, missed_window_ref: Option<u16>) -> 
 /// Whether two content verdicts disagree on commit. A refusal only Swift can make (its resource policy) is a check the core does not have, not a disagreement.
 fn disagree(core: Option<FrameRejectionReason>, swift: Option<FrameRejectionReason>) -> bool {
     match (core, swift) {
-        (None, Some(FrameRejectionReason::ResourcePolicy)) => false,
+        // The two sides count resource weight differently, so either may reach the limit first.
+        (None, Some(FrameRejectionReason::ResourcePolicy))
+        | (Some(FrameRejectionReason::ResourcePolicy), None) => false,
         (core, swift) => core.is_some() != swift.is_some(),
     }
 }
@@ -186,12 +193,13 @@ impl MingaCore {
         let mut frames_rejected: u32 = 0;
 
         loop {
-            match self.assembler.next_packet_deliveries() {
-                Ok(Some(deliveries)) => {
-                    self.receive(deliveries);
+            match self.assembler.next_packet() {
+                Ok(Some(packet)) => {
+                    self.receive_packet(packet.deliveries, packet.over_budget);
                     loop {
                         match self.settle_step(SwiftInput::CoreOnly) {
-                            SettleStep::Exhausted => break,
+                            // Only a staged Swift input can leave a frame unmatched.
+                            SettleStep::Exhausted | SettleStep::Unmatched => break,
                             SettleStep::OutOfBand => {}
                             SettleStep::Settled(settlement) => match settlement.status {
                                 SettledStatus::Applied => {
@@ -236,6 +244,12 @@ impl MingaCore {
         self.pending.extend(deliveries);
     }
 
+    /// [`Self::receive`] for a packet that also abandoned transactions over the resource limits (`Packet::over_budget`).
+    pub fn receive_packet(&mut self, deliveries: Vec<Delivery>, over_budget: Vec<(u32, u32)>) {
+        self.over_budget.extend(over_budget);
+        self.receive(deliveries);
+    }
+
     /// Whether deliveries are waiting to be settled.
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -245,6 +259,27 @@ impl MingaCore {
     ///
     /// Swift calls this at each `commit_frame` it stages, with [`SwiftInput::Staged`], until a settlement comes back `paired`, and again at the end of the packet with [`SwiftInput::Unstaged`] until it returns [`SettleStep::Exhausted`]. A frame Swift did not stage is settled with the `Unstaged` reason, or `DecodeFailure` while Swift is still looking for its own frame.
     pub fn settle_step(&mut self, swift: SwiftInput) -> SettleStep {
+        if let SwiftInput::Staged {
+            generation,
+            frame_seq,
+            ..
+        } = swift
+        {
+            // A truncated transaction is always settled first: Swift drops its builder at the `begin_frame` that truncates it, so it can never be the frame Swift staged, whatever its identity.
+            let next = match self.pending.front() {
+                Some(Delivery::Frame(frame)) => Some(&frame.begin),
+                Some(Delivery::Failed(failure)) if failure.cause != FailureCause::Truncated => {
+                    failure.begin.as_ref()
+                }
+                _ => None,
+            };
+            // Wire identities only move forward within a connection epoch, so a newer frame means Swift's is behind it and will never come.
+            if next
+                .is_some_and(|begin| (begin.generation, begin.frame_seq) > (generation, frame_seq))
+            {
+                return SettleStep::Unmatched;
+            }
+        }
         let Some(delivery) = self.pending.pop_front() else {
             return SettleStep::Exhausted;
         };
@@ -262,14 +297,33 @@ impl MingaCore {
             }
             Delivery::Failed(failure) => {
                 let last_applied = self.model.committed().last_applied_frame_seq();
-                let status = self.model.handle(&delivery);
                 let begin = failure.begin.as_ref();
+                let identity = begin.map(|b| (b.generation, b.frame_seq));
+                let over_budget =
+                    match identity.and_then(|id| self.over_budget.iter().position(|x| *x == id)) {
+                        Some(index) => {
+                            self.over_budget.swap_remove(index);
+                            true
+                        }
+                        None => false,
+                    };
+                let mut status = self.model.handle(&delivery);
+                // A transaction the framer abandoned for size is refused under the resource policy, terminally, as Swift's staging refused it before the core assembled frames.
+                if over_budget && let Some(Outbound::FrameRejected(rejected)) = &mut status {
+                    rejected.reason = FrameRejectionReason::ResourcePolicy.to_wire();
+                    rejected.disposition =
+                        FrameRejectionDisposition::TerminalFrontendFailure.to_wire();
+                }
                 let decode = matches!(failure.cause, FailureCause::Decode(_));
                 let paired = decode
-                    && matches!(swift, SwiftInput::Staged { frame_seq, .. } if begin.map(|b| b.frame_seq) == Some(frame_seq));
+                    && matches!(swift, SwiftInput::Staged { generation, frame_seq, .. } if identity == Some((generation, frame_seq)));
                 let (core_verdict, swift_verdict, disagreement) = match swift {
                     SwiftInput::Staged { refusal, .. } if paired => {
-                        let core = Some(FrameRejectionReason::DecodeFailure);
+                        let core = Some(if over_budget {
+                            FrameRejectionReason::ResourcePolicy
+                        } else {
+                            FrameRejectionReason::DecodeFailure
+                        });
                         (Some(core), Some(refusal), disagree(core, refusal))
                     }
                     _ => (None, None, false),
@@ -289,7 +343,7 @@ impl MingaCore {
                     frame.begin.frame_seq,
                     frame.begin.base_frame_seq,
                 );
-                let paired = matches!(swift, SwiftInput::Staged { frame_seq: staged_seq, .. } if staged_seq == frame_seq);
+                let paired = matches!(swift, SwiftInput::Staged { generation: staged_generation, frame_seq: staged_seq, .. } if (staged_generation, staged_seq) == (generation, frame_seq));
                 let swift_verdict = match swift {
                     SwiftInput::Staged { refusal, .. } if paired => Some(refusal),
                     SwiftInput::Staged { .. } => Some(Some(FrameRejectionReason::DecodeFailure)),

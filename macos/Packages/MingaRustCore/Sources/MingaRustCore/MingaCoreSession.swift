@@ -189,16 +189,17 @@ public struct MingaCoreSession: ~Copyable {
 
     /// Settles the next waiting delivery. The core alone decides whether a frame commits; `input` is Swift's content verdict for it. The frame's status lands in the outbound queue (`takeOutbound()`) and a committed frame's effects in the effect queue (`takeEffect()`).
     public mutating func settleStep(_ input: MingaSwiftFrameInput) -> MingaSettleStep {
-        let (mode, frameSeq, verdict): (UInt8, UInt32, UInt8)
+        let (mode, generation, frameSeq, verdict): (UInt8, UInt32, UInt32, UInt8)
         switch input {
-        case .staged(let seq, let refusal): (mode, frameSeq, verdict) = (0, seq, refusal ?? 0)
-        case .unstaged(let reason): (mode, frameSeq, verdict) = (1, 0, reason)
-        case .coreOnly: (mode, frameSeq, verdict) = (2, 0, 0)
+        case .staged(let gen, let seq, let refusal): (mode, generation, frameSeq, verdict) = (0, gen, seq, refusal ?? 0)
+        case .unstaged(let reason): (mode, generation, frameSeq, verdict) = (1, 0, 0, reason)
+        case .coreOnly: (mode, generation, frameSeq, verdict) = (2, 0, 0, 0)
         }
         var raw = CMingaMacosCore.MingaSettlement()
-        switch minga_core_settle_step(handle, mode, frameSeq, verdict, &raw) {
+        switch minga_core_settle_step(handle, mode, generation, frameSeq, verdict, &raw) {
         case 1: return .outOfBand
         case 2: return .settled(MingaFrameSettlement(raw))
+        case 3: return .unmatched
         default: return .exhausted
         }
     }

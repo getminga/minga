@@ -587,7 +587,7 @@ pub unsafe extern "C" fn minga_core_feed_bytes(
 pub struct MingaInboundFramer(PacketAssembler);
 
 /// Opaque deliveries decoded from one packet, owned by whoever holds the pointer until `minga_core_receive` takes them.
-pub struct MingaDeliveries(Vec<Delivery>);
+pub struct MingaDeliveries(Vec<Delivery>, Vec<(u32, u32)>);
 
 /// One frame the core settled; see [`crate::state::Settlement`].
 #[repr(C)]
@@ -736,7 +736,10 @@ pub unsafe extern "C" fn minga_framer_next_packet(
                 unsafe {
                     *out_payload = payload.as_ptr();
                     *out_payload_len = payload.len();
-                    *out_deliveries = Box::into_raw(Box::new(MingaDeliveries(packet.deliveries)));
+                    *out_deliveries = Box::into_raw(Box::new(MingaDeliveries(
+                        packet.deliveries,
+                        packet.over_budget,
+                    )));
                 }
                 1
             }
@@ -784,7 +787,10 @@ pub unsafe extern "C" fn minga_core_receive(
             return;
         }
         // SAFETY: `handle` is non-null and exclusively owned by this call.
-        unsafe { &mut *handle }.0.receive(owned.0);
+        let MingaDeliveries(deliveries, over_budget) = *owned;
+        unsafe { &mut *handle }
+            .0
+            .receive_packet(deliveries, over_budget);
     }));
 }
 
@@ -798,6 +804,7 @@ pub unsafe extern "C" fn minga_core_receive(
 pub unsafe extern "C" fn minga_core_settle_step(
     handle: *mut MingaCoreHandle,
     swift_mode: u8,
+    swift_generation: u32,
     swift_frame_seq: u32,
     swift_verdict: u8,
     out: *mut MingaSettlement,
@@ -810,6 +817,7 @@ pub unsafe extern "C" fn minga_core_settle_step(
             |raw: u8| FrameRejectionReason::from_wire(raw).unwrap_or(FrameRejectionReason::Unknown);
         let input = match swift_mode {
             0 => SwiftInput::Staged {
+                generation: swift_generation,
                 frame_seq: swift_frame_seq,
                 refusal: (swift_verdict != 0).then(|| reason(swift_verdict)),
             },
@@ -830,6 +838,7 @@ pub unsafe extern "C" fn minga_core_settle_step(
                 unsafe { *out = settlement.into() };
                 2
             }
+            SettleStep::Unmatched => 3,
         }
     }))
     .unwrap_or(255)

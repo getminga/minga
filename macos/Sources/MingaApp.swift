@@ -1663,6 +1663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func retireProtocolConnection() {
         coreConnectionIsLive = false
+        dispatcher?.retireConnection()
         desktopAgentNotifications?.retireConnection()
         outboundConnectionState.retire()
         recoveryManager?.transportDidReconnect()
