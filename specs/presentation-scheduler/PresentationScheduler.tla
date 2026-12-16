@@ -99,6 +99,10 @@ Held == Cardinality({i \in Indices(native) : native[i].stage = "copy"})
 Occupied == Held + Len(layer)
 CanRender == Held = LayerSlots \/ Occupied < LayerSlots
 Requested == dirty \in {"request", "ordinary"}
+\* Keep the cause separate from whether a callback is ready. Combining two
+\* ordinary requests cannot create a real invalidation, or erase one.
+Request(ordinary) ==
+    IF ordinary /\ dirty \notin {"request", "retry"} THEN "ordinary" ELSE "request"
 Eligible == Requested /\ (Mac \/ Occupied < LayerSlots)
 Chosen == IF Mutation = "stale" THEN visible ELSE Current
 
@@ -120,8 +124,7 @@ Replace(routed) ==
     /\ Input /\ marked' = FALSE
     /\ local' = IF marked THEN local + 1 ELSE local
     /\ LET request == IF Mac /\ ~MarkedOnly THEN routed ELSE marked
-       IN dirty' = IF ~request THEN dirty
-                   ELSE IF ~marked /\ dirty = "clean" THEN "ordinary" ELSE "request"
+       IN dirty' = IF request THEN Request(~marked) ELSE dirty
 
 Insert == Replace(TRUE)
 Reject == Replace(FALSE)
@@ -144,12 +147,14 @@ DrawTurn ==
 
 MacDraw ==
     /\ Mac /\ DrawTurn /\ Len(native) < NativeSlots
-    /\ native' = Append(native, [pick |-> Chosen, stage |-> "render", obsolete |-> FALSE, due |-> FALSE])
+    /\ native' = Append(native, [pick |-> Chosen, ordinary |-> dirty = "ordinary",
+                                  stage |-> "render", obsolete |-> FALSE, due |-> FALSE])
     /\ dirty' = "clean" /\ UNCHANGED <<layer, offered>>
 
 NativeBusy ==
     /\ Mac /\ DrawTurn /\ Len(native) = NativeSlots
-    /\ dirty' = IF Mutation = "loseNative" THEN "clean" ELSE "retry"
+    /\ dirty' = IF Mutation = "loseNative" THEN "clean"
+                ELSE IF dirty = "ordinary" THEN "ordinaryRetry" ELSE "retry"
     /\ UNCHANGED <<native, layer, offered>>
 
 GtkSnapshot ==
@@ -159,8 +164,8 @@ GtkSnapshot ==
 
 (* Removing a holder can wake one pending capacity retry. A fresh request
  * can also draw before that retry; a successful draw consumes both. *)
-Released == IF dirty = "retry" /\ (Len(native) = NativeSlots \/ Held = LayerSlots)
-            THEN "request" ELSE dirty
+Released == IF dirty \in {"retry", "ordinaryRetry"} /\ (Len(native) = NativeSlots \/ Held = LayerSlots)
+            THEN Request(dirty = "ordinaryRetry") ELSE dirty
 
 FinishRender(i) ==
     /\ native[i].stage = "render" /\ CanRender
@@ -168,7 +173,7 @@ FinishRender(i) ==
            /\ native' = Remove(native, i)
            \* Both copies plus this render fill all three native slots.
            \* Retiring the render itself triggers the capacity notification.
-           /\ dirty' = IF Mutation = "loseRetry" THEN dirty ELSE "request"
+           /\ dirty' = IF Mutation = "loseRetry" THEN dirty ELSE Request(native[i].ordinary)
        ELSE
            /\ native' = [native EXCEPT ![i].stage = "copy", ![i].due = FALSE]
            /\ UNCHANGED dirty
@@ -190,7 +195,7 @@ FinishCopy(i) ==
 FailCopy(i) ==
     /\ Failure # "none" /\ ~failed /\ failed' = TRUE
     /\ native[i].stage = "copy" /\ native' = Remove(native, i)
-    /\ dirty' = IF Failure = "recover" THEN "request" ELSE Released
+    /\ dirty' = IF Failure = "recover" THEN Request(native[i].ordinary) ELSE Released
     /\ UNCHANGED <<source, layer, offered, visible, modeline, clock>>
 
 Show(i) ==
@@ -228,6 +233,11 @@ SchedulerStep == Refresh \/ MacDraw \/ NativeBusy \/ GtkSnapshot \/ RenderFinish
 \* The capacity slice isolates longer bursts of local updates, without IME.
 LocalBurst == SchedulerStep \/ Failed \/ ShowModeline \/ LocalChange \/ Publish
 Next == LocalBurst \/ Insert \/ Reject \/ Mark \/ Unmark
+\* No other invalidation can justify a draw in these ordinary-key slices.
+\* Let callbacks interleave for capacity pressure or hold one until both keys arrive.
+OrdinaryTraffic == Insert \/ SchedulerStep
+InsertBurst == Insert \/ (inputs = MaxInputs /\ SchedulerStep)
+OrdinaryCausePreserved == dirty \in {"clean", "ordinary", "ordinaryRetry"}
 
 (* Refresh may stutter when idle. While work is owed, every interval admits
  * only finitely many actions and cannot deadlock waiting for another input. *)
@@ -237,8 +247,8 @@ SchedulerCanAdvance == ENABLED SchedulerStep
 States == [frame : 0..committed, local : 0..local]
 TypeOK ==
     /\ inputs \in 0..MaxInputs /\ committed \in 0..MaxFrames /\ local \in 0..inputs
-    /\ dirty \in {"clean", "ordinary", "request", "retry"}
-    /\ native \in Seq([pick : States, stage : {"render", "copy"}, obsolete : BOOLEAN, due : BOOLEAN])
+    /\ dirty \in {"clean", "ordinary", "request", "retry", "ordinaryRetry"}
+    /\ native \in Seq([pick : States, ordinary : BOOLEAN, stage : {"render", "copy"}, obsolete : BOOLEAN, due : BOOLEAN])
     /\ layer \in Seq([pick : States, chrome : 0..committed])
     /\ offered \in States /\ visible \in States /\ modeline \in 0..committed
     /\ {marked, failed, drew, showed, drawDue} \subseteq BOOLEAN
@@ -254,7 +264,9 @@ NoObsoleteDisplay == [][Covers(visible', visible)]_vars
 DrawStarted == IF Mac THEN Len(native') > Len(native) ELSE Len(layer') > Len(layer)
 LatestAtDraw == [][DrawStarted =>
                      (IF Mac THEN native'[Len(native')].pick ELSE layer'[Len(layer')].pick) = Current]_vars
-PriorInvalidationPreserved == [][inputs' > inputs /\ dirty # "clean" => dirty' # "clean"]_vars
+PriorInvalidationPreserved ==
+    [][inputs' > inputs /\ dirty # "clean" =>
+        IF dirty \in {"request", "retry"} THEN dirty' \in {"request", "retry"} ELSE dirty' # "clean"]_vars
 MarkedClearInvalidates == [][marked /\ ~marked' => dirty' = "request"]_vars
 NoRedundantOrdinaryDraw == [][DrawStarted => dirty # "ordinary"]_vars
 
