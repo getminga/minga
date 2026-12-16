@@ -3,7 +3,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   Files dropped on the conversation in the macOS app attach as numbered markers, and a marker's capsule can be opened, removed, moved and acted on (#5297).
   """
 
-  use Minga.Test.EditorCase, async: true
+  use Minga.Test.EditorCase, async: true, rendering: :disabled
 
   import Hammox
   import MingaAgent.ArtifactRuntimeCase, only: [start_session_manager: 0]
@@ -34,7 +34,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   @png <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, "pixels">>
   @drop_result Opcodes.gui_drop_result()
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
     path = Path.join(dir, "journey.txt")
     File.write!(path, "A file beside the conversation")
     options = start_supervised!(Supervisor.child_spec({Options, name: nil}, id: make_ref()))
@@ -55,6 +55,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
         agent_arrival_budget_ms: 4_000,
         clipboard: :unnamedplus,
         clipboard_server: clipboard,
+        rendering: if(Map.get(tags, :rendered, false), do: :enabled, else: :disabled),
         record_packets: true
       )
 
@@ -67,6 +68,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
   end
 
   describe "dropping files" do
+    @tag :rendered
     test "on the composer, the images land at the drop point in drop order as one undo step", %{
       editor_ctx: ctx,
       dir: dir
@@ -427,6 +429,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab cd "
     end
 
+    @tag :rendered
     test "dragging moves the marker as one undo step, keeping its number and image", %{
       editor_ctx: ctx,
       id: id,
@@ -443,6 +446,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab cd" <> marker <> " "
     end
 
+    @tag :rendered
     test "a landing inside the marker itself changes nothing", %{
       editor_ctx: ctx,
       id: id,
@@ -461,6 +465,7 @@ defmodule MingaEditor.Journeys.ComposerImageDropTest do
       assert prompt(ctx) == "ab cd" <> marker <> " "
     end
 
+    @tag :rendered
     test "Shift-click inside a capsule extends the selection only to the marker's edge", %{
       editor_ctx: ctx,
       marker: marker
