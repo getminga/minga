@@ -140,16 +140,6 @@ public enum RenderCommand: Sendable {
     case setFontFallback(families: [String])
     case registerFont(id: UInt8, family: String)
     case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
-    /// Resident agent-chat transcript stream (0x86, #2654). `mode` is 0=full_replace, 1=append.
-    /// `truncated` marks older messages sitting outside the resident byte-cap window. On append,
-    /// `trimFront` messages are first evicted from the store front, then over the remainder
-    /// `baseCount` unchanged-leading messages are kept and the `count` entries are upserted;
-    /// `baseCount` is the content-hash prefix of the remainder, NOT the client's resident count.
-    /// full_replace carries `trimFront`/`baseCount` as 0. Each message carries its stable id in
-    /// `beamId`; bodies use the shared agent-chat message body codec.
-    case guiAgentTranscript(mode: UInt8, epoch: UInt32, truncated: Bool, trimFront: UInt32, baseCount: UInt32, messages: [Wire.ChatMessage])
-    case guiSubagentPeek(Wire.SubagentPeek)
-    case guiSubagentPeekTranscript(mode: UInt8, epoch: UInt32, truncated: Bool, trimFront: UInt32, baseCount: UInt32, messages: [Wire.ChatMessage])
     case guiGutterSeparator(col: UInt16, r: UInt8, g: UInt8, b: UInt8)
     case guiCursorline(row: UInt16, r: UInt8, g: UInt8, b: UInt8)
     case guiGutter(data: Wire.WindowGutterUpdate)
@@ -284,11 +274,10 @@ public func decodeFrame(
             var cursor = ByteCursor(data)
             var commands: [DecodedCommand] = []
             var ownedMetrics = DecoderOwnedMetrics()
-            var pendingDetails: (fields: GeneratedProtocol.GuiAgentTranscriptDetailsFields, weightBefore: FrameResourceWeight)?
 
             while !cursor.isAtEnd {
                 let commandOffset = cursor.offset
-                let commandStartWeight = pendingDetails?.weightBefore ?? usage.checkpoint()
+                let commandStartWeight = usage.checkpoint()
                 let opcode: UInt8
                 do {
                     opcode = try cursor.readUInt8()
@@ -304,19 +293,7 @@ public func decodeFrame(
 
                 let commandAndSize: (RenderCommand?, Int)
                 do {
-                    if let details = pendingDetails {
-                        guard opcode == OP_GUI_AGENT_TRANSCRIPT || opcode == OP_GUI_SUBAGENT_PEEK_TRANSCRIPT else {
-                            throw ProtocolDecodeError.malformed
-                        }
-                        commandAndSize = try decodeGUIAgentTranscriptCommand(data: data, rest: cursor.offset, isSubagentPeek: opcode == OP_GUI_SUBAGENT_PEEK_TRANSCRIPT, details: details.fields)
-                        pendingDetails = nil
-                    } else if opcode == OP_GUI_AGENT_TRANSCRIPT_DETAILS {
-                        let (details, size) = try decodeGUIAgentTranscriptDetails(data: data, rest: cursor.offset)
-                        pendingDetails = (details, commandStartWeight)
-                        commandAndSize = (nil, size)
-                    } else {
-                        commandAndSize = try decodeCommand(data: data, offset: commandOffset)
-                    }
+                    commandAndSize = try decodeCommand(data: data, offset: commandOffset)
                 } catch let error as ProtocolDecodeError {
                     throw error.contextualized(
                         opcode: opcode, offset: commandOffset,
@@ -360,7 +337,6 @@ public func decodeFrame(
                 }
             }
 
-            guard pendingDetails == nil else { throw ProtocolDecodeError.malformed }
             if collectOwnedMetrics { ownedMetrics.recordFrameCommandStorage(count: commands.count) }
             return DecodedFrame(
                 commands: commands,
@@ -520,12 +496,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiPickerPreview: return (nil, try coreOwnedPickerPreviewCommandSize(data: data, rest: rest))
     case .guiAgentChat: return (nil, try coreOwnedSectioned16CommandSize(data: data, rest: rest))
-    case .guiSubagentPeek: return try decodeGUISubagentPeekCommand(data: data, rest: rest)
-    case .guiAgentTranscript: return try decodeGUIAgentTranscriptCommand(data: data, rest: rest, isSubagentPeek: false)
-    case .guiAgentTranscriptDetails:
-        let (_, size) = try decodeGUIAgentTranscriptDetails(data: data, rest: rest)
-        return (nil, size)
-    case .guiSubagentPeekTranscript: return try decodeGUIAgentTranscriptCommand(data: data, rest: rest, isSubagentPeek: true)
+    case .guiSubagentPeek, .guiAgentTranscript, .guiAgentTranscriptDetails, .guiSubagentPeekTranscript:
+        return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiGutterSep:
         // col:2, r:1, g:1, b:1 = 5 bytes after opcode
         guard data.count >= rest + 5 else { throw ProtocolDecodeError.malformed }

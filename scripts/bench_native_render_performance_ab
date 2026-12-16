@@ -40,6 +40,7 @@ ruler_paths=(
   macos/Packages/MingaProtocol/Sources/MingaProtocol/RenderPerformanceGate.swift
   macos/Tests/NativePerformance/NativeRenderPerformanceMain.swift
   macos/Tests/NativePerformance/FrameStagingReplay.swift
+  macos/Tests/SharedTestSupport/TranscriptWire.swift
   macos/Tests/Performance/NativeCompare/main.swift
 )
 
@@ -131,7 +132,7 @@ compare_pairs() {
   MINGA_NATIVE_RENDER_ROOT="$head_source" "$runner" --compare "$head_build" "${args[@]}" 2>&1 | tee -a "$metrics_file"
 }
 
-if ! build_revision "$head_sha" head "$head_source" "$head_build" "MINGA_SNAPSHOT_RENDERER MINGA_TRANSCRIPT_ACCOUNTING"; then
+if ! build_revision "$head_sha" head "$head_source" "$head_build" "MINGA_SNAPSHOT_RENDERER"; then
   echo "HEAD native Metal benchmark could not be built" >&2
   exit 1
 fi

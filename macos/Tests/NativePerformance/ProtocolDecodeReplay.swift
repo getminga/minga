@@ -73,23 +73,20 @@ private struct DeliveredShape {
     var commits = 0
 }
 
-/// Names a packet by the most expensive kind of command it carries.
-private func deliveredShape(_ frame: DecodedFrame) -> DeliveredShape {
+/// Names a packet by the most expensive kind of command it carries. The transcript commands are read from the packet's bytes, because the shared Rust core decodes them and Swift steps over them.
+private func deliveredShape(_ frame: DecodedFrame, packet: Data) -> DeliveredShape {
     var shape = DeliveredShape()
     var seen = Set<UInt8>()
     var transcriptReplace = false
     var transcriptDelta = false
     for decoded in frame.commands {
         seen.insert(decoded.opcode)
-        switch decoded.command {
-        case .commitFrame:
-            shape.commits += 1
-        case .guiAgentTranscript(let mode, _, _, _, _, let messages):
-            shape.transcriptMessages += messages.count
-            if mode == 0 { transcriptReplace = true } else { transcriptDelta = true }
-        default:
-            break
-        }
+        if case .commitFrame = decoded.command { shape.commits += 1 }
+    }
+    for update in capturedTranscriptUpdates(in: packet) {
+        seen.insert(OP_GUI_AGENT_TRANSCRIPT)
+        shape.transcriptMessages += Int(update.messageCount)
+        if update.mode == 0 { transcriptReplace = true } else { transcriptDelta = true }
     }
     shape.opcodes = seen.sorted().map { String(format: "%02X", $0) }.joined(separator: " ")
     if transcriptReplace {
@@ -154,7 +151,7 @@ private func replaySession(_ packets: ArraySlice<Data>) -> [ProtocolDecodeReplay
         dispatchTimeline.dispatchStarts.append(uptimeNanoseconds())
         dispatchTimeline.lastPublish.append(nil)
         dispatcher.dispatch(packet)
-        dispatchTimeline.shapes.append(deliveredShape(frame))
+        dispatchTimeline.shapes.append(deliveredShape(frame, packet: packets[packets.startIndex + dispatchTimeline.shapes.count]))
     }
 
     let pipe = Pipe()
@@ -291,7 +288,7 @@ func runProtocolDecodeLoop(capturePath: String, manifestPath: String, category: 
     let keyframe = category == "window_content" || category == "agent_transcript_replace"
     var chosen: [Data] = []
     for (index, packet) in packets.enumerated() where keyframe || index >= manifest.measureFromPacket {
-        if deliveredShape(try decodeFrame(from: packet)).category == category { chosen.append(packet) }
+        if deliveredShape(try decodeFrame(from: packet), packet: packet).category == category { chosen.append(packet) }
     }
     if keyframe, let largest = chosen.max(by: { $0.count < $1.count }) { chosen = [largest] }
     precondition(!chosen.isEmpty, "capture has no \(category) packets")

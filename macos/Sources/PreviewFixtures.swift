@@ -218,7 +218,7 @@ public enum PreviewFixtures {
             promptVisibleRows: 1,
             promptCompletion: nil
         )
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: agentChatMessages())
+        state.seed(messages: agentChatMessages())
     }
 
     /// The narrow Agent conversation fixture: no sidebar, and the All Changes row.
@@ -323,14 +323,14 @@ public enum PreviewFixtures {
         ]
     }
 
-    public static func agentChatMessages() -> [Wire.ChatMessage] {
+    public static func agentChatMessages() -> [ChatMessageEntry] {
         [
-            Wire.ChatMessage(beamId: 1, content: .user(text: "The notification card should use our configured theme.")),
-            Wire.ChatMessage(beamId: 2, content: .thinking(text: "Inspecting the SwiftUI chrome path and checking whether the notification background bypasses ThemeColors.", collapsed: false)),
-            Wire.ChatMessage(beamId: 3, content: .toolCall(name: "read", summary: "macos/Sources/Views/NotificationCenterView.swift", status: 1, isError: false, collapsed: false, autoApprovedScope: 0, durationMs: 148, result: "Found .ultraThinMaterial on the card background.", previewKind: 0, previewLines: [])),
-            Wire.ChatMessage(beamId: 4, content: .assistant(text: "I'll switch the card to theme.popupBg and keep severity as a themed border, so light and dark themes stay under BEAM control.")),
-            Wire.ChatMessage(beamId: 5, content: .styledToolCall(name: "edit", summary: "Apply notification theme polish", status: 1, isError: false, collapsed: false, autoApprovedScope: 0, durationMs: 93, resultLines: [[styledRun(".background(theme.popupBg", 0x98, 0xBE, 0x65, bold: true), styledRun(", in: RoundedRectangle(cornerRadius: 10))", 0xBB, 0xC2, 0xCF)]], previewKind: 0, previewLines: [])),
-            Wire.ChatMessage(beamId: 6, content: .usage(input: 128_000, output: 3_840, cacheRead: 64_000, cacheWrite: 1_280, costMicros: 431_000)),
+            .user(id: 1, text: "The notification card should use our configured theme."),
+            .thinking(id: 2, text: "Inspecting the SwiftUI chrome path and checking whether the notification background bypasses ThemeColors.", collapsed: false),
+            .toolCall(id: 3, name: "read", summary: "macos/Sources/Views/NotificationCenterView.swift", status: 1, isError: false, collapsed: false, autoApprovedScope: 0, durationMs: 148, result: "Found .ultraThinMaterial on the card background.", previewKind: 0, previewLines: []),
+            .assistant(id: 4, text: "I'll switch the card to theme.popupBg and keep severity as a themed border, so light and dark themes stay under BEAM control."),
+            .styledToolCall(id: 5, name: "edit", summary: "Apply notification theme polish", status: 1, isError: false, collapsed: false, autoApprovedScope: 0, durationMs: 93, resultLines: [[styledRun(".background(theme.popupBg", 0x98, 0xBE, 0x65, bold: true), styledRun(", in: RoundedRectangle(cornerRadius: 10))", 0xBB, 0xC2, 0xCF)]], previewKind: 0, previewLines: []),
+            .usage(id: 6, input: 128_000, output: 3_840, cacheRead: 64_000, cacheWrite: 1_280, costMicros: 431_000),
         ]
     }
 

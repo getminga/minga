@@ -10,6 +10,7 @@
 /// which text appears) without needing Metal, a window, or pixel output.
 
 @testable import MingaUI
+import MingaCore
 import Testing
 import SwiftUI
 import AppKit
@@ -1333,7 +1334,7 @@ struct AgentChatViewTests {
     @Test("Truncated transcript offers to browse retained messages")
     @MainActor func truncatedTranscriptOpensHistory() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: true, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "Hello"))])
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "Hello")]), epoch: 1, truncated: true)
         let spy = SpyEncoder()
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
@@ -1383,13 +1384,11 @@ struct AgentChatViewTests {
         let output = "Changed content"
         let run = Wire.StyledTextRun(text: output, fgR: 255, fgG: 255, fgB: 255,
                                     bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false)
-        let content: Wire.ChatMessageContent = styled
-            ? .styledToolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], step: step)
-            : .toolCall(name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], step: step)
+        let entry: ChatMessageEntry = styled
+            ? .styledToolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, resultLines: [[run]], previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
+            : .toolCall(id: Int(id), name: "edit", summary: "café.ex", status: 1, isError: false, collapsed: collapsed, autoApprovedScope: 0, durationMs: 42, result: output, previewKind: 0, previewLines: [], retainedOutputOffer: retained, sourceOffer: offer, step: step)
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: id, content: content, retainedOutputOffer: retained, sourceOffer: offer)
-        ])
+        state.seed(messages: [entry])
         let spy = SpyEncoder()
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: { action in _ = spy.send(FrontendActionComposition.outbound(action)) })
             .environment(\.themeColors, ThemeColors())
@@ -1421,7 +1420,7 @@ struct AgentChatViewTests {
     @Test("Complete transcript hides the browse earlier messages action")
     @MainActor func nonTruncatedTranscriptIndicatorHidden() throws {
         let state = chatState()
-        state.applyTranscript(mode: 0, epoch: 1, truncated: false, baseCount: 0, messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "Hello"))])
+        state.publishTranscript(AgentTranscriptMessages(entries: [.user(id: 1, text: "Hello")]), epoch: 1, truncated: false)
 
         let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
             .environment(\.themeColors, ThemeColors())
@@ -1632,9 +1631,9 @@ struct AgentChatViewTests {
 
         // Keep the rendered closures, then switch to a different session whose
         // pending tool has the same tool-call ID. Current state cannot retarget them.
-        state.applyTranscript(mode: 0, epoch: 2, baseCount: 0, messages: [
-            Wire.ChatMessage(beamId: 2, content: .approvalToolCall(name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer))
-        ])
+        state.publishTranscript(AgentTranscriptMessages(entries: [
+            .approvalToolCall(id: 2, name: "shell", summary: "other command", toolCallId: "call-1", sessionId: "session-b", requestId: "request-b", previewKind: 2, previewLines: [], offer: Self.standardApprovalOffer)
+        ]), epoch: 2, truncated: false)
 
         func tap(_ title: String) throws {
             let button = try #require(buttons.first(where: {

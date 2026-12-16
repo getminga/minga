@@ -553,18 +553,24 @@ struct NativeRenderPerformanceGateTests {
     func absoluteComparisonKeepsTranscriptAccountingFailClosed() {
         let passing = measurement()
         let fixture = NativeTranscriptAccountingMeasurement(
-            fixture: "short-100", messageCount: 100, ownedUTF8Bytes: 20_000,
+            fixture: "short-100", messageCount: 100, transcriptCommandBytes: 20_000,
             stageCPUP50Ms: 0.1, stageCPUP95Ms: 0.2, stageCPUP99Ms: 0.3,
-            changedEntriesMeasured: 1, unchangedEntriesVisited: 0, retainedEntriesCopied: 0,
-            retainedUTF8BytesCopied: 0, sequenceNodeAllocations: 0,
+            entriesBuilt: 1, transcriptPublications: 0,
             measuredFrameCount: 120, compilerFlags: ["-O"], revision: "test"
         )
-        let accountingFailure = measurement(transcriptAccounting: [fixture])
+        let published = NativeTranscriptAccountingMeasurement(
+            fixture: "long-10000", messageCount: 10_000, transcriptCommandBytes: 2_000_000,
+            stageCPUP50Ms: 0.1, stageCPUP95Ms: 0.2, stageCPUP99Ms: 0.3,
+            entriesBuilt: 0, transcriptPublications: 2,
+            measuredFrameCount: 120, compilerFlags: ["-O"], revision: "test"
+        )
+        let accountingFailure = measurement(transcriptAccounting: [fixture, published])
         let failures = NativeRenderPerformanceGate.absoluteFailures(
             measurements: [passing, passing, accountingFailure]
         )
 
-        #expect(failures.contains { $0.contains("short-100 measured changed transcript entries") })
+        #expect(failures.contains { $0.contains("short-100 built transcript entries in unrelated frames") })
+        #expect(failures.contains { $0.contains("long-10000 published the transcript in unrelated frames") })
     }
 
     private func measurement(

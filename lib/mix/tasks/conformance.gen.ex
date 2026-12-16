@@ -1055,7 +1055,8 @@ defmodule Mix.Tasks.Conformance.Gen do
   # A NEW transcript family. The frames are produced by the real
   # AgentTranscriptEncoder (so an encoder change regenerates the corpus and drift
   # is caught) and folded through the frontends' real resident-store apply
-  # functions (Swift AgentChatState.applyTranscript, Go residentTranscript.apply).
+  # functions (the shared Rust core read back by the macOS dispatcher, Go
+  # residentTranscript.apply).
   #
   # Two things are asserted per transcript:
   #

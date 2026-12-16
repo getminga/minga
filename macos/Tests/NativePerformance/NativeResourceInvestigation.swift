@@ -867,7 +867,7 @@ func runNativeResourceInvestigation(outputURL: URL) async throws {
         physicalMemoryBytes: processInfo.physicalMemory,
         thermalState: thermalStateName(processInfo.thermalState),
         lowPowerModeEnabled: processInfo.isLowPowerModeEnabled,
-        compilerFlags: ["-O", "-DMINGA_SNAPSHOT_RENDERER", "-DMINGA_TRANSCRIPT_ACCOUNTING"],
+        compilerFlags: ["-O", "-DMINGA_SNAPSHOT_RENDERER"],
         workloadOrder: workloads.map(\.name)
     )
     let report = NativeResourceInvestigationReport(

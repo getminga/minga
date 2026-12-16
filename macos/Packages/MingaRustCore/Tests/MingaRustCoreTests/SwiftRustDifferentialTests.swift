@@ -443,7 +443,7 @@ struct SwiftRustDifferentialTests {
         var cursorAnimationEnabled: Bool?
         var lineSpacingX100: UInt16 = 100
         var openSurfacesMask: UInt32 = 0
-        var committedSubagentPeekOpen = false
+        var committedSubagentPeekPane = false
 
         mutating func applyOutOfBand(data: Data) throws {
             let decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
@@ -506,10 +506,21 @@ struct SwiftRustDifferentialTests {
             var nextCursorAnim = cursorAnimationEnabled
             var nextLineSpacing = lineSpacingX100
             var nextMask = isKeyframe ? UInt32(0) : openSurfacesMask
-            var nextPeekOpen = isKeyframe ? false : committedSubagentPeekOpen
+            var nextPeekPane = isKeyframe ? false : committedSubagentPeekPane
             // Swift steps over gui_agent_chat, which the core commits, so the reference reads each chat's visibility from the bytes itself.
             guard let chats = SwiftRustDifferentialTests.agentChatVisibility(in: data) else { return false }
             for visible in chats { setSurface(&nextMask, .agentChat, open: visible) }
+            // Swift steps over the subagent peek and its child transcript too, which the core commits: the peek is open with a step or a pane, and a child transcript fits only a peek with a pane.
+            guard let peeks = SwiftRustDifferentialTests.subagentPeekCommands(in: data) else { return false }
+            for peek in peeks {
+                switch peek {
+                case .peek(let open, let pane):
+                    setSurface(&nextMask, .subagentPeek, open: open)
+                    nextPeekPane = pane
+                case .childTranscript:
+                    guard nextPeekPane else { return false }
+                }
+            }
             var touchedWindows = Set<UInt16>()
             var referencedWindows = Set<UInt16>()
             var guttersSeen = Set<UInt16>()
@@ -575,11 +586,6 @@ struct SwiftRustDifferentialTests {
                     nextLineSpacing = UInt16((spacing * 100.0).rounded())
                 case .guiInstallOutputDrawer(let drawer):
                     setSurface(&nextMask, .installOutputDrawer, open: drawer.offer != 0)
-                case .guiSubagentPeek(let peek):
-                    nextPeekOpen = peek.pane != nil || !peek.steps.isEmpty
-                    setSurface(&nextMask, .subagentPeek, open: nextPeekOpen)
-                case .guiSubagentPeekTranscript:
-                    guard nextPeekOpen else { return false }
                 default:
                     break
                 }
@@ -621,7 +627,7 @@ struct SwiftRustDifferentialTests {
             cursorAnimationEnabled = nextCursorAnim
             lineSpacingX100 = nextLineSpacing
             openSurfacesMask = nextMask
-            committedSubagentPeekOpen = nextPeekOpen
+            committedSubagentPeekPane = nextPeekPane
             return true
         }
 
@@ -689,6 +695,42 @@ struct SwiftRustDifferentialTests {
             offset += size
         }
         return chats
+    }
+
+    /// A subagent peek command as the reference reads it from the bytes.
+    enum PeekCommand: Equatable {
+        /// `gui_subagent_peek`: whether it opens the peek (a step or a pane) and whether it carries a pane.
+        case peek(open: Bool, pane: Bool)
+        /// `gui_subagent_peek_transcript`.
+        case childTranscript
+    }
+
+    /// The subagent peek commands in a decodable packet, in wire order, or nil when a command does not frame. A `gui_subagent_peek` is read up to its pane count: `len:u32, parent:u16, step_count:u16, step_count × (entry:u32, token, label, report: string16), pane_count:u8`.
+    static func subagentPeekCommands(in data: Data) -> [PeekCommand]? {
+        var commands: [PeekCommand] = []
+        var offset = data.startIndex
+        func u16(_ at: Int) -> Int { Int(data[at]) << 8 | Int(data[at + 1]) }
+        while offset < data.endIndex {
+            guard let (_, size) = try? decodeCommand(data: data, offset: offset), size > 0 else { return nil }
+            switch data[offset] {
+            case OP_GUI_SUBAGENT_PEEK:
+                let steps = u16(offset + 7)
+                var cursor = offset + 9
+                for _ in 0..<steps {
+                    cursor += 4
+                    for _ in 0..<3 { cursor += 2 + u16(cursor) }
+                }
+                guard cursor < offset + size else { return nil }
+                let panes = Int(data[cursor])
+                commands.append(.peek(open: steps > 0 || panes > 0, pane: panes > 0))
+            case OP_GUI_SUBAGENT_PEEK_TRANSCRIPT:
+                commands.append(.childTranscript)
+            default:
+                break
+            }
+            offset += size
+        }
+        return commands
     }
 
     // MARK: - Parity assertion helper
@@ -5280,5 +5322,438 @@ extension SwiftRustDifferentialTests {
             == Array(repeating: shown, count: 5))
         #expect(candidate.id == "", "a candidate id is an identity and reads as empty")
         #expect(chat.stopTarget?.requestID == "request-1")
+    }
+}
+
+// MARK: - Suite 3l: The agent transcript and the subagent peek from the core's committed conversation
+
+extension SwiftRustDifferentialTests {
+    private static let transcriptMessages: Set<String> = ["gui_agent_transcript", "gui_subagent_peek", "gui_subagent_peek_transcript"]
+
+    /// The BEAM's golden fixtures for the transcript and peek commands, with the values the BEAM gave its encoder.
+    private static func loadTranscriptGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, transcriptMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    /// A transcript state as one comparable line, since the state's initializer is the package's own.
+    private static func shape(_ state: MingaTranscriptState?) -> String? {
+        state.map { "seeded=\($0.seeded) epoch=\($0.epoch) truncated=\($0.truncated) count=\($0.messageCount)" }
+    }
+
+    private static func overlap(_ overlap: MingaTranscriptOverlap) -> [Int] { [overlap.trimFront, overlap.kept] }
+
+    private static func golden(_ goldens: [OverlayGolden], _ name: String) throws -> OverlayGolden {
+        try #require(goldens.first { $0.name == name }, "golden \(name)")
+    }
+
+    /// A transcript command (`opcode` 0x86 or 0xB0) holding user messages `ids`, each saying "seed <id>".
+    private static func transcriptCmd(
+        _ opcode: UInt8 = OP_GUI_AGENT_TRANSCRIPT, epoch: UInt32, append: (trimFront: UInt32, baseCount: UInt32)? = nil,
+        truncated: Bool = false, _ ids: [UInt32]
+    ) -> Data {
+        var payload = Data([1, append == nil ? 0 : 1])
+        appendU32(&payload, epoch)
+        payload.append(truncated ? 1 : 0)
+        if let append {
+            appendU32(&payload, append.trimFront)
+            appendU32(&payload, append.baseCount)
+        }
+        appendU32(&payload, UInt32(ids.count))
+        for id in ids {
+            let text = Data("seed \(id)".utf8)
+            appendU32(&payload, id)
+            appendU32(&payload, UInt32(5 + text.count))
+            payload.append(0x01)
+            appendU32(&payload, UInt32(text.count))
+            payload.append(text)
+        }
+        var out = Data([opcode])
+        appendU32(&out, UInt32(payload.count))
+        out.append(payload)
+        return out
+    }
+
+    /// An offer fixture (`{"base64": ...}`, 16 bytes) as the core's two big-endian halves.
+    private static func offer(_ value: Any?) -> [UInt64]? {
+        guard let raw = object(value), let bytes = (raw["base64"] as? String).flatMap({ Data(base64Encoded: $0) }), bytes.count == 16 else { return nil }
+        let high = bytes.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let low = bytes.suffix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        return [high, low]
+    }
+
+    private static func expectRuns(_ actual: [[MingaTranscriptRun]], _ expected: Any?, _ label: String) {
+        let lines = list(expected)
+        #expect(actual.count == lines.count, "\(label) line count")
+        for (line, (runs, want)) in zip(0..., zip(actual, lines)) {
+            let wantRuns = list(want["Runs"])
+            #expect(runs.count == wantRuns.count, "\(label) line \(line) run count")
+            for (run, wantRun) in zip(runs, wantRuns) {
+                expectText(run.text, wantRun["Text"], "\(label) run text")
+                #expect([UInt64(run.fg), UInt64(run.bg), UInt64(run.flags)]
+                    == ["FG", "BG", "Flags"].map { number(wantRun[$0]) }, "\(label) run style")
+                if let url = wantRun["URL"] {
+                    expectText(run.url ?? "", url, "\(label) run url")
+                } else {
+                    #expect(run.url == nil, "\(label) run has no url")
+                }
+            }
+        }
+    }
+
+    private static func expectToolCall(_ tool: MingaToolCall, _ body: [String: Any], _ type: UInt64, _ label: String) {
+        let styled = [8, 12, 15].contains(type)
+        #expect(tool.styled == styled, "\(label) styled")
+        #expect([UInt64(tool.status), tool.isError ? 1 : 0, tool.collapsed ? 1 : 0, UInt64(tool.durationMs), UInt64(tool.state),
+                 UInt64(tool.autoApproved), UInt64(tool.previewKind)]
+            == ["Status", "Error", "Collapsed", "DurationMs", "State", "AutoApproved", "PreviewKind"].map { number(body[$0]) },
+            "\(label) tool scalars")
+        for (text, key) in [(tool.name, "Name"), (tool.summary, "Summary"), (tool.step, "Step")] {
+            expectText(text, body[key], "\(label) tool \(key)")
+        }
+        if styled {
+            expectRuns(tool.resultLines, body["Lines"], "\(label) result lines")
+        } else {
+            expectText(tool.result, body["Result"], "\(label) result")
+        }
+        #expect(tool.previewLines == (body["PreviewLines"] as? [String] ?? []), "\(label) preview lines")
+        let retained = offer(body["RetainedOutputOffer"])
+        #expect(tool.retainedOutput.map { [$0.high, $0.low] } == retained, "\(label) retained output")
+        if let folder = offer(body["FolderRecoveryOffer"]) {
+            #expect(tool.folderRecovery.map { [$0.offer.high, $0.offer.low] } == folder, "\(label) folder offer")
+            expectText(tool.folderRecovery?.label ?? "", body["ActionLabel"], "\(label) folder label")
+            expectText(tool.folderRecovery?.keyHint ?? "", body["KeyHint"], "\(label) folder key hint")
+        } else {
+            #expect(tool.folderRecovery == nil, "\(label) no folder recovery")
+        }
+        if let source = offer(body["SourceOffer"]) {
+            #expect(tool.source.map { [$0.offer.high, $0.offer.low] } == source, "\(label) source offer")
+            expectText(tool.source?.label ?? "", body["SourceLabel"], "\(label) source label")
+        } else {
+            #expect(tool.source == nil, "\(label) no source")
+        }
+    }
+
+    /// Checks one message the core holds against the values the BEAM encoded.
+    private static func expectMessage(_ message: MingaTranscriptMessage?, _ expected: [String: Any], _ label: String) {
+        guard let message else { Issue.record("\(label): message missing"); return }
+        #expect(UInt64(message.id) == number(expected["ID"]), "\(label) id")
+        let body = object(expected["Body"]) ?? [:]
+        let type = number(body["Type"])
+        switch (type, message.body) {
+        case (1, .user(let text)), (2, .assistant(let text)), (16, .sentNow(let text)):
+            expectText(text, body["Text"], "\(label) text")
+        case (3, .thinking(let text, let collapsed, let durationMs)):
+            expectText(text, body["Text"], "\(label) text")
+            #expect([collapsed ? 1 : 0, UInt64(durationMs)] == [number(body["Collapsed"]), number(body["DurationMs"])], "\(label) thinking")
+        case (5, .system(let text, let isError)):
+            expectText(text, body["Text"], "\(label) text")
+            #expect((isError ? 1 : 0) == number(body["Level"]), "\(label) level")
+        case (6, .usage(let usage)):
+            #expect([usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.costMicros].map(UInt64.init)
+                == ["Input", "Output", "CacheRead", "CacheWrite", "CostMicros"].map { number(body[$0]) }, "\(label) usage")
+        case (7, .styledAssistant(let lines)):
+            expectRuns(lines, body["Lines"], "\(label) styled")
+        case (10, .markdown(let blocks)):
+            let wantBlocks = list(body["Blocks"])
+            #expect(blocks.count == wantBlocks.count, "\(label) block count")
+            for (block, want) in zip(blocks, wantBlocks) {
+                #expect([UInt64(block.id), UInt64(block.kind), UInt64(block.flags), UInt64(block.level), UInt64(block.indent),
+                         block.ordered ? 1 : 0, UInt64(block.ordinal), UInt64(block.height), UInt64(block.capabilityFlags)]
+                    == ["BlockID", "Kind", "Flags", "Level", "Indent", "Ordered", "Ordinal", "Height", "CapabilityFlags"].map { number(want[$0]) },
+                    "\(label) block scalars")
+                for (text, key) in [(block.language, "Language"), (block.label, "Label"), (block.targetPath, "TargetPath")] {
+                    expectText(text, want[key], "\(label) block \(key)")
+                }
+                expectRuns(block.lines, want["Lines"], "\(label) block lines")
+            }
+        case (9, .approval(let card)):
+            #expect([UInt64(card.status), UInt64(card.previewKind)] == [number(body["Status"]), number(body["PreviewKind"])], "\(label) approval scalars")
+            for (text, key) in [(card.name, "Name"), (card.summary, "Summary"), (card.toolCallID, "ToolCallID"),
+                                (card.sessionID, "SessionID"), (card.requestID, "RequestID"), (card.ruleText, "RuleText"),
+                                (card.keyHintKeys, "KeyHintKeys"), (card.keyHintAction, "KeyHintAction")] {
+                expectText(text, body[key], "\(label) approval \(key)")
+            }
+            #expect(card.previewLines == (body["PreviewLines"] as? [String] ?? []), "\(label) approval preview")
+            #expect(card.accessLines == (body["AccessLines"] as? [String] ?? []), "\(label) approval access")
+            let actions = list(body["Actions"])
+            #expect(card.actions.count == actions.count, "\(label) action count")
+            for (action, want) in zip(card.actions, actions) {
+                expectText(action.key, want["Key"], "\(label) action key")
+                expectText(action.label, want["Label"], "\(label) action label")
+                #expect(UInt64(action.decision) == number(want["Decision"]), "\(label) action decision")
+            }
+        case (4, .toolCall(let tool)), (8, .toolCall(let tool)), (11, .toolCall(let tool)), (12, .toolCall(let tool)),
+             (13, .toolCall(let tool)), (14, .toolCall(let tool)), (15, .toolCall(let tool)):
+            expectToolCall(tool, body, type, label)
+        default:
+            Issue.record("\(label): body type \(type) read as \(message.body)")
+        }
+    }
+
+    /// Checks the transcript `which` against a golden's header and messages, after a full replace or an append onto `seedCount` seed messages.
+    private static func expectTranscript(
+        _ conversation: MingaConversationSnapshot, _ which: MingaTranscriptSelector, _ golden: OverlayGolden, kept: Int = 0
+    ) {
+        let expected = golden.expected
+        let messages = list(expected["Messages"])
+        guard let state = conversation.transcript(which) else { Issue.record("\(golden.name): no transcript"); return }
+        #expect(state.seeded && UInt64(state.epoch) == number(expected["Epoch"]) && (state.truncated ? 1 : 0) == number(expected["Truncated"]),
+                "\(golden.name) header")
+        #expect(state.messageCount == kept + messages.count, "\(golden.name) message count")
+        for (offset, want) in messages.enumerated() {
+            expectMessage(conversation.message(which, at: kept + offset), want, "\(golden.name) message \(offset)")
+        }
+    }
+
+    @Test("Suite 3l: the main transcript comes from the core byte for byte as the BEAM encoded it, and invalid UTF-8 is refused")
+    func mainTranscriptGoldenParity() throws {
+        let goldens = try Self.loadTranscriptGoldens().filter { $0.message == "gui_agent_transcript" }
+        #expect(goldens.contains { $0.name.hasSuffix("every_body") } && goldens.contains { $0.name.hasSuffix("trim_front") },
+                "the every-body and trimming transcripts have golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let expected = golden.expected
+            if Self.number(expected["Mode"]) == 0 {
+                let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+                if golden.name.hasSuffix("invalid_utf8") {
+                    #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(golden.name): refused")
+                    #expect(rust.conversationSnapshot().transcript(.main)?.seeded != true, "\(golden.name): nothing seeded")
+                    continue
+                }
+                #expect(status.framesCommitted == 1, "\(golden.name): commits")
+                Self.expectTranscript(rust.conversationSnapshot(), .main, golden)
+                continue
+            }
+            // An append lands on a seeded transcript of its epoch holding exactly the messages it trims and keeps.
+            let trimFront = Int(Self.number(expected["TrimFront"]) )
+            let baseCount = Int(Self.number(expected["BaseCount"]) )
+            let seed = (0..<(trimFront + baseCount)).map { UInt32(100 + $0) }
+            let epoch = UInt32(Self.number(expected["Epoch"]))
+            #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([Self.transcriptCmd(epoch: epoch, seed)]))).framesCommitted == 1)
+            var delta = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+            delta.append(golden.payload)
+            delta.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+            #expect(rust.feedData(Self.packet4(delta)).framesCommitted == 1, "\(golden.name): commits")
+            let conversation = rust.conversationSnapshot()
+            for index in 0..<baseCount {
+                #expect(conversation.messageID(.main, at: index) == seed[trimFront + index], "\(golden.name): kept message \(index)")
+            }
+            Self.expectTranscript(conversation, .main, golden, kept: baseCount)
+        }
+    }
+
+    @Test("Suite 3l: the subagent peek and its child transcript come from the core as the BEAM encoded them, together")
+    func subagentPeekGoldenParity() throws {
+        let goldens = try Self.loadTranscriptGoldens()
+        let open = try Self.golden(goldens, "gui_subagent_peek.open_pane")
+        let stepsOnly = try Self.golden(goldens, "gui_subagent_peek.steps_only")
+        let full = try Self.golden(goldens, "gui_subagent_peek_transcript.full_replace")
+        let append = try Self.golden(goldens, "gui_subagent_peek_transcript.append")
+        let empty = try Self.golden(goldens, "gui_subagent_peek_transcript.empty")
+
+        var rust = MingaCoreSession()
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([open.payload, full.payload]))).framesCommitted == 1)
+        let chrome = rust.chromeSnapshot()
+        let peek = try #require(chrome.subagentPeek)
+        #expect(UInt64(peek.parentWindowID) == Self.number(open.expected["ParentWindowID"]))
+        let steps = Self.list(open.expected["Steps"])
+        #expect(peek.steps.count == steps.count)
+        for (step, want) in zip(peek.steps, steps) {
+            #expect(UInt64(step.entryID) == Self.number(want["EntryID"]), "step entry id")
+            for (text, key) in [(step.token, "Token"), (step.label, "Label"), (step.report, "Report")] {
+                Self.expectText(text, want[key], "step \(key)")
+            }
+        }
+        let wantPane = try #require(Self.list(open.expected["Panes"]).first)
+        let pane = try #require(peek.pane)
+        for (rect, key) in [(pane.parentRect, "ParentRect"), (pane.peekRect, "PeekRect")] {
+            let want = Self.object(wantPane[key]) ?? [:]
+            #expect([rect.row, rect.col, rect.width, rect.height].map(UInt64.init)
+                == ["Row", "Col", "Width", "Height"].map { Self.number(want[$0]) }, "pane \(key)")
+        }
+        #expect([UInt64(pane.windowID), UInt64(pane.state), UInt64(pane.index), UInt64(pane.cursorRow), UInt64(pane.cursorColumn), UInt64(pane.flags)]
+            == ["WindowID", "State", "Index", "CursorRow", "CursorColumn", "Flags"].map { Self.number(wantPane[$0]) }, "pane scalars")
+        for (text, key) in [(pane.token, "Token"), (pane.parent, "Parent"), (pane.title, "Title"), (pane.elapsed, "Elapsed"),
+                            (pane.brief, "Brief"), (pane.result, "Result"), (pane.prompt, "Prompt"), (pane.notice, "Notice")] {
+            Self.expectText(text, wantPane[key], "pane \(key)")
+        }
+        let siblings = Self.list(wantPane["Siblings"])
+        #expect(pane.siblings.count == siblings.count)
+        for (sibling, want) in zip(pane.siblings, siblings) {
+            Self.expectText(sibling.token, want["Token"], "sibling token")
+            Self.expectText(sibling.title, want["Title"], "sibling title")
+            #expect(UInt64(sibling.state) == Self.number(want["State"]), "sibling state")
+        }
+        #expect(rust.conversationSnapshot().peekToken == Array("sa-1".utf8))
+        Self.expectTranscript(rust.conversationSnapshot(), .peek, full)
+
+        // The child transcript appends onto what the same pane holds.
+        var delta = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        delta.append(append.payload)
+        delta.append(Self.commitFrameCmd(frameSeq: 2, inputSeq: 0))
+        #expect(rust.feedData(Self.packet4(delta)).framesCommitted == 1)
+        let appended = rust.conversationSnapshot()
+        Self.expectTranscript(appended, .peek, append, kept: Int(Self.number(append.expected["BaseCount"])))
+        #expect(appended.transcript(.main)?.seeded != true, "the child transcript is not the main one")
+
+        // An empty full replace empties the child transcript and keeps it seeded.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([open.payload, empty.payload], seq: 3))).framesCommitted == 1)
+        Self.expectTranscript(rust.conversationSnapshot(), .peek, empty)
+
+        // Steps without a pane open the peek but hold no child transcript, so a child transcript in the same frame does not fit.
+        var fresh = MingaCoreSession()
+        #expect(fresh.feedData(Self.packet4(Self.overlayKeyframe([stepsOnly.payload]))).framesCommitted == 1)
+        #expect(fresh.chromeSnapshot().subagentPeek?.pane == nil && fresh.chromeSnapshot().subagentPeek?.steps.count == 2)
+        #expect(fresh.conversationSnapshot().transcript(.peek) == nil && fresh.conversationSnapshot().peekToken == nil)
+        let refused = fresh.feedData(Self.packet4(Self.overlayKeyframe([stepsOnly.payload, full.payload], seq: 2)))
+        #expect(refused.framesCommitted == 0 && refused.framesRejected == 1)
+    }
+
+    @Test("Suite 3l: Swift steps over every transcript and peek command the BEAM encodes by its framing, landing on the next command")
+    func transcriptGoldensStepOverExactly() throws {
+        let goldens = try Self.loadTranscriptGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.transcriptMessages)
+        for golden in goldens {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    @Test("Suite 3l: a transcript keeps its messages' identities across appends, shares what it keeps, survives a keyframe, and a rejected frame changes nothing")
+    func transcriptIdentityAndKeyframes() throws {
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, base: UInt32? = nil, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: base ?? seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+
+        let empty = rust.conversationSnapshot()
+        #expect(Self.shape(empty.transcript(.main)) == "seeded=false epoch=0 truncated=false count=0")
+        #expect(empty.hasSameTranscript(.main, as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([Self.transcriptCmd(epoch: 3, [1, 2, 3])]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let seeded = rust.conversationSnapshot()
+        #expect(Self.shape(seeded.transcript(.main)) == "seeded=true epoch=3 truncated=false count=3")
+        #expect(!seeded.hasSameTranscript(.main, as: empty) && seeded.hasSameTranscript(.main, as: seeded))
+        #expect(Self.overlap(seeded.transcriptOverlap(.main, with: empty)) == [0, 0])
+        let identities = seeded.messageIdentities(.main, from: 0, count: 10)
+        #expect(identities.count == 3 && Set(identities).count == 3)
+        #expect(identities == (0..<3).compactMap { seeded.messageIdentity(.main, at: $0) })
+        #expect(seeded.messageIdentity(.main, at: 3) == nil && seeded.messageID(.main, at: -1) == nil)
+        #expect(seeded.message(.main, at: 1) == MingaTranscriptMessage(id: 2, body: .user("seed 2")))
+
+        // A frame that sends no transcript keeps the very transcript.
+        #expect(delta(2, []).framesCommitted == 1)
+        let kept = rust.conversationSnapshot()
+        #expect(kept.hasSameTranscript(.main, as: seeded))
+
+        // A streaming patch keeps the head's identities and replaces the tail.
+        #expect(delta(3, [Self.transcriptCmd(epoch: 3, append: (0, 2), [3])]).framesCommitted == 1)
+        let patched = rust.conversationSnapshot()
+        #expect(!patched.hasSameTranscript(.main, as: kept))
+        #expect(Self.overlap(patched.transcriptOverlap(.main, with: kept)) == [0, 2])
+        #expect(Array(patched.messageIdentities(.main, from: 0, count: 2)) == Array(identities.prefix(2)))
+        #expect(patched.messageIdentity(.main, at: 2) != identities[2] && patched.messageID(.main, at: 2) == 3)
+
+        // A trim drops the head and keeps the rest's identities.
+        #expect(delta(4, [Self.transcriptCmd(epoch: 3, append: (1, 2), truncated: true, [4])]).framesCommitted == 1)
+        let trimmed = rust.conversationSnapshot()
+        #expect(Self.shape(trimmed.transcript(.main)) == "seeded=true epoch=3 truncated=true count=3")
+        #expect(Self.overlap(trimmed.transcriptOverlap(.main, with: patched)) == [1, 2])
+        #expect(trimmed.messageIdentity(.main, at: 0) == identities[1])
+
+        // A keyframe that leaves the transcript out keeps it.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 5))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let afterKeyframe = rust.conversationSnapshot()
+        #expect(afterKeyframe.hasSameTranscript(.main, as: trimmed))
+
+        // An append that does not fit, another epoch or too long a base, is rejected and changes nothing.
+        for commands in [[Self.transcriptCmd(epoch: 4, append: (0, 1), [9])], [Self.transcriptCmd(epoch: 3, append: (1, 3), [9])]] {
+            let rejected = delta(6, commands)
+            #expect(rejected.framesCommitted == 0 && rejected.framesRejected == 1)
+            #expect(rust.conversationSnapshot().hasSameTranscript(.main, as: afterKeyframe))
+        }
+
+        // A full replace shares nothing, even with equal messages.
+        #expect(delta(6, [Self.transcriptCmd(epoch: 3, [2, 3, 4])]).framesCommitted == 1)
+        let replaced = rust.conversationSnapshot()
+        #expect(Self.overlap(replaced.transcriptOverlap(.main, with: afterKeyframe)) == [0, 0])
+
+        // A hidden chat in the frame unseeds the main transcript, wherever the transcript sat.
+        #expect(delta(7, [Self.transcriptCmd(epoch: 3, append: (0, 3), [5]), Data([OP_GUI_AGENT_CHAT, 0])]).framesCommitted == 1)
+        #expect(Self.shape(rust.conversationSnapshot().transcript(.main)) == "seeded=false epoch=0 truncated=false count=0")
+
+        // Earlier snapshots keep what they held after the session is gone.
+        rust = MingaCoreSession()
+        #expect(seeded.message(.main, at: 2) == MingaTranscriptMessage(id: 3, body: .user("seed 3")))
+        #expect(trimmed.messageID(.main, at: 2) == 4)
+    }
+
+    @Test("Suite 3l: the peek keeps its child transcript while the same child shows, starts another for a new child, and closes with a keyframe or no pane")
+    func peekIdentityAndKeyframes() throws {
+        let open = try Self.golden(Self.loadTranscriptGoldens(), "gui_subagent_peek.open_pane")
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        /// The open-pane golden with its pane token `sa-1` swapped for the same-length `sa-9`.
+        var otherChild = open.payload
+        if let range = otherChild.range(of: Data("\u{0}\u{4}sa-1".utf8), options: [], in: otherChild.index(otherChild.startIndex, offsetBy: 60)..<otherChild.endIndex) {
+            otherChild.replaceSubrange(range, with: Data("\u{0}\u{4}sa-9".utf8))
+        }
+
+        let before = rust.chromeSnapshot()
+        #expect(before.subagentPeek == nil && before.hasSameSubagentPeek(as: nil))
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([open.payload, Self.transcriptCmd(OP_GUI_SUBAGENT_PEEK_TRANSCRIPT, epoch: 9, [1, 2])]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.conversationSnapshot()
+        let firstChrome = rust.chromeSnapshot()
+        #expect(!firstChrome.hasSameSubagentPeek(as: before) && firstChrome.hasSameSubagentPeek(as: firstChrome))
+        #expect(first.transcript(.peek)?.messageCount == 2 && first.transcript(.main)?.seeded == false)
+
+        // The same child sent again keeps its transcript, though the metadata is new.
+        #expect(delta(2, [open.payload]).framesCommitted == 1)
+        #expect(!rust.chromeSnapshot().hasSameSubagentPeek(as: firstChrome))
+        #expect(rust.conversationSnapshot().hasSameTranscript(.peek, as: first))
+        #expect(delta(3, [Self.transcriptCmd(OP_GUI_SUBAGENT_PEEK_TRANSCRIPT, epoch: 9, append: (0, 2), [3])]).framesCommitted == 1)
+        #expect(rust.conversationSnapshot().transcript(.peek)?.messageCount == 3)
+
+        // Another child starts unseeded, so an append to it does not fit.
+        try #require(otherChild != open.payload)
+        #expect(delta(4, [otherChild]).framesCommitted == 1)
+        let other = rust.conversationSnapshot()
+        #expect(other.peekToken == Array("sa-9".utf8))
+        #expect(Self.shape(other.transcript(.peek)) == "seeded=false epoch=0 truncated=false count=0")
+        let refused = delta(5, [Self.transcriptCmd(OP_GUI_SUBAGENT_PEEK_TRANSCRIPT, epoch: 9, append: (0, 0), [4])])
+        #expect(refused.framesCommitted == 0 && refused.framesRejected == 1)
+
+        // A keyframe closes the peek and its transcript.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 5))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        #expect(rust.chromeSnapshot().subagentPeek == nil && rust.conversationSnapshot().transcript(.peek) == nil)
+        #expect(first.transcript(.peek)?.messageCount == 2, "an earlier snapshot keeps its peek")
     }
 }

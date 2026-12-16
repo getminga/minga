@@ -134,91 +134,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
     case .guiFileLocationAction(let action):
         return ["type": "gui_file_location_action", "kind": Int(action.kind.rawValue), "path": action.path]
 
-    case .guiSubagentPeek(let peek):
-        return [
-            "type": "gui_subagent_peek",
-            "parent_window_id": peek.parentWindowID,
-            "steps": peek.steps.map { ["entry_id": $0.entryID, "token": $0.token, "label": $0.label, "report": $0.report] },
-            "pane_token": peek.pane?.token ?? "",
-            "result": peek.pane?.result ?? "",
-            "sibling_tokens": peek.pane?.siblings.map(\.token) ?? []
-        ]
-    case .guiSubagentPeekTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
-        return [
-            "type": "gui_subagent_peek_transcript", "mode": Int(mode), "epoch": Int(epoch), "truncated": truncated,
-            "trim_front": Int(trimFront), "base_count": Int(baseCount), "entry_ids": messages.map(\.beamId)
-        ]
-
-    case .guiAgentTranscript(let mode, let epoch, let truncated, let trimFront, let baseCount, let messages):
-        let approvals = messages.compactMap { message -> [String: Any]? in
-            guard case .approvalToolCall(let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer) = message.content else {
-                return nil
-            }
-            return [
-                "beam_id": Int(message.beamId),
-                "name": name,
-                "summary": summary,
-                "tool_call_id": toolCallId,
-                "session_id": sessionId,
-                "request_id": requestId,
-                "preview_kind": Int(previewKind),
-                "preview_lines": previewLines,
-                "access_lines": offer.accessLines,
-                "rule_text": offer.ruleText,
-                "actions": offer.actions.map { ["key": $0.key, "decision": harnessDecisionName($0.decision), "label": $0.label] },
-                "key_hint": offer.keyHint.map { ["keys": $0.keys, "action": $0.action] } ?? NSNull()
-            ]
-        }
-        let sourceLinks = messages.compactMap { message -> [String: Any]? in
-            guard let source = message.sourceOffer else { return nil }
-            let step: Wire.ToolStep
-            let styled: Bool
-            switch message.content {
-            case .toolCall(_, _, _, _, _, _, _, _, _, _, let value):
-                step = value
-                styled = false
-            case .styledToolCall(_, _, _, _, _, _, _, _, _, _, let value):
-                step = value
-                styled = true
-            default:
-                return nil
-            }
-            let retained: Any = message.retainedOutputOffer.map {
-                String(format: "%016llx%016llx", $0.high, $0.low)
-            } as Any? ?? NSNull()
-            return [
-                "beam_id": Int(message.beamId),
-                "label": source.label,
-                "offer": String(format: "%016llx%016llx", source.high, source.low),
-                "retained_output_offer": retained,
-                "step": step.text,
-                "styled": styled
-            ]
-        }
-        return [
-            "type": "gui_agent_transcript",
-            "mode": Int(mode),
-            "epoch": Int(epoch),
-            "truncated": truncated,
-            "trim_front": Int(trimFront),
-            "base_count": Int(baseCount),
-            "message_ids": messages.map { Int($0.beamId) },
-            "approvals": approvals,
-            "source_links": sourceLinks,
-            "presentation": messages.compactMap { message -> [String: Any]? in
-                guard let presentation = message.presentation else { return nil }
-                var fields: [String: Any] = ["beam_id": message.beamId]
-                if let timestamp = presentation.timestamp { fields["timestamp"] = timestamp }
-                switch presentation.footer {
-                case .waiting(let label): fields["footer"] = ["kind": "waiting", "label": label]
-                case .changed(let label, let duration):
-                    fields["footer"] = ["kind": "changed", "label": label, "duration": duration]
-                case nil: break
-                }
-                return fields
-            }
-        ]
-
     case .guiGutterSeparator(let col, let r, let g, let b):
         return ["type": "gui_gutter_separator", "col": Int(col), "r": Int(r), "g": Int(g), "b": Int(b)]
 
@@ -363,19 +278,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
 
     default:
         return nil
-    }
-}
-
-/// An empty list as JSON: what happened, why, and the next steps.
-/// The schema's name for an approval decision, so the round trip names what the BEAM sent.
-func harnessDecisionName(_ decision: AgentApprovalDecision) -> String {
-    switch decision {
-    case .approve: "approve"
-    case .approveSession: "approve_session"
-    case .approveTurn: "approve_turn"
-    case .reject: "reject"
-    case .approveRuleSession: "approve_rule_session"
-    case .approveRuleProject: "approve_rule_project"
     }
 }
 

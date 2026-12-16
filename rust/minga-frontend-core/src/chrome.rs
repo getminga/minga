@@ -325,6 +325,11 @@ impl Chrome {
         same_arc(self.agent_help.as_ref(), other.agent_help.as_ref())
     }
 
+    /// Whether `self` and `other` hold the very subagent peek one frame committed: a later frame that sends it again, even unchanged, holds a new one.
+    pub fn same_subagent_peek_command(&self, other: &Chrome) -> bool {
+        same_arc(self.subagent_peek.as_ref(), other.subagent_peek.as_ref())
+    }
+
     /// Whether `self` and `other` hold the very task review one frame committed, its metadata included.
     pub fn same_task_review_command(&self, other: &Chrome) -> bool {
         same_arc(self.task_review.as_ref(), other.task_review.as_ref())

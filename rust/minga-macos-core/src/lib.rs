@@ -4764,6 +4764,8 @@ mod ffi_tests {
             minga_core_free(handle);
         }
     }
+
+    mod transcript;
 }
 
 #[cfg(test)]

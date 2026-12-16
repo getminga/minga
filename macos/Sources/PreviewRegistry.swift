@@ -55,7 +55,7 @@ enum PreviewRegistry {
         guard let editor = previewEditorNSView(appState: appState, encoder: encoder) else {
             return AnyView(previewFailureView(message: "Canonical agent prompt renderer is unavailable."))
         }
-        chat.publishTranscript(state.transcriptSnapshot)
+        chat.publishTranscript(state.messages, epoch: state.transcriptEpoch, truncated: state.transcriptTruncated)
         if let queue {
             appState.gui.agentQueueState.update(queue)
         }
