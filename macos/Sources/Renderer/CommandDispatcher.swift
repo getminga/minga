@@ -912,6 +912,7 @@ package final class CommandDispatcher {
             for command in overlays.commands { apply(command, effects: &effects) }
             if let hoverPopup = overlays.hoverPopup { apply(hoverPopup) }
         }
+        if let chrome { applyKeyboardOverlays(from: chrome, impact: &finalImpact) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1359,13 +1360,6 @@ package final class CommandDispatcher {
         case .guiCompletionSelection(let generation, let selectedItemID, let documentation):
             guiState.completionState.updateSelection(generation: generation, selectedItemID: selectedItemID, documentation: documentation)
 
-        case .guiWhichKey(let model):
-            if model.visible {
-                guiState.whichKeyState.update(model)
-            } else {
-                guiState.whichKeyState.hide()
-            }
-
         case .guiStatusBar(let update):
             guiState.statusBarState.update(from: update)
             guiState.feedbackState.update(message: update.message)
@@ -1377,27 +1371,6 @@ package final class CommandDispatcher {
             if update.needsYouCount != lastNeedsYouCount {
                 lastNeedsYouCount = update.needsYouCount
                 effects.append(.application(.needsYouCountChanged(update.needsYouCount)))
-            }
-
-        case .guiPicker(let visible, let selectedIndex, let filteredCount, let totalCount, let title, let query, let hasPreview, let items, let modePrefix, let loadStatus, let queryGeneration, let acknowledgedQueryEditSeq, let activationGeneration, let listRevision, let empty, let listKeys, let keys, let enterSelects, let hints, let presentation):
-            if visible {
-                guiState.pickerState.update(visible: true, selectedIndex: selectedIndex, filteredCount: filteredCount, totalCount: totalCount, title: title, query: query, hasPreview: hasPreview, rawItems: items, modePrefix: modePrefix, loadStatus: loadStatus, queryGeneration: queryGeneration, acknowledgedQueryEditSeq: acknowledgedQueryEditSeq, activationGeneration: activationGeneration, listRevision: listRevision, empty: empty, listKeys: listKeys, keys: keys, enterSelects: enterSelects, hints: hints, presentation: presentation)
-            } else {
-                guiState.pickerState.hide()
-            }
-
-        case .guiPickerSelection(let generation, let selectedItemID):
-            guiState.pickerState.updateSelection(generation: generation, selectedItemID: selectedItemID)
-
-        case .guiActMenu(let menu):
-            if menu != nil { guiState.pickerState.discardNavigationPreview() }
-            guiState.actMenuState.update(menu)
-
-        case .guiPickerPreview(let visible, let lines):
-            if visible {
-                guiState.pickerState.updatePreview(lines: lines)
-            } else {
-                guiState.pickerState.clearPreview()
             }
 
         case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget):
@@ -1477,20 +1450,6 @@ package final class CommandDispatcher {
             recordScrollTransition(windowId: delta.windowId, previous: current, next: updated, reset: reset)
             if reset {
                 effects.append(.application(.scrollPresentationReset(windowID: delta.windowId)))
-            }
-
-        case .guiMinibuffer(let visible, let mode, let cursorPos, let prompt,
-                             let input, let context, let selectedIndex,
-                             let totalCandidates, let candidates, let generation):
-            if visible {
-                guiState.minibufferState.update(
-                    visible: true, mode: mode, cursorPos: cursorPos,
-                    prompt: prompt, input: input, context: context,
-                    selectedIndex: selectedIndex, totalCandidates: totalCandidates, generation: generation,
-                    rawCandidates: candidates
-                )
-            } else {
-                guiState.minibufferState.hide()
             }
 
         case .guiHoverPopup(let visible, let anchorRow, let anchorCol,
@@ -1651,5 +1610,145 @@ private extension Array where Element == MingaCoreEffect {
             if case .windowBackground(let rgb) = effect { return rgb }
         }
         return nil
+    }
+}
+
+// MARK: - Keyboard overlays from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Applies which-key, the picker with its preview and selection, the act menu and the minibuffer from the snapshot this frame publishes. Each is applied only when the snapshot holds a command the previously published one does not share, which is exactly when a frame sent it; a surface the snapshot no longer holds is hidden.
+    private func applyKeyboardOverlays(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
+        if !chrome.hasSameWhichKey(as: committedChrome) {
+            if let panel = chrome.whichKey {
+                guiState.whichKeyState.update(Wire.WhichKey(panel))
+            } else {
+                guiState.whichKeyState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+        if !chrome.hasSamePicker(as: committedChrome) {
+            if let picker = chrome.picker {
+                guiState.pickerState.update(picker)
+            } else {
+                guiState.pickerState.hide()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+        if !chrome.hasSamePickerPreview(as: committedChrome) {
+            if let lines = chrome.pickerPreview {
+                guiState.pickerState.updatePreview(lines: lines.map { line in
+                    line.map { Wire.PickerPreviewSegment(fgColor: $0.fg, bold: $0.bold, text: $0.text) }
+                })
+            } else {
+                guiState.pickerState.clearPreview()
+            }
+            impact.formUnion(.windowOverlay)
+        }
+        if !chrome.hasSamePickerSelection(as: committedChrome), let selection = chrome.pickerSelection {
+            guiState.pickerState.updateSelection(generation: selection.generation, selectedItemID: selection.selectedItemID)
+            impact.formUnion(.windowOverlay)
+        }
+        if !chrome.hasSameActMenu(as: committedChrome) {
+            let menu = chrome.actMenu.flatMap(Wire.ActMenu.init)
+            if menu != nil { guiState.pickerState.discardNavigationPreview() }
+            guiState.actMenuState.update(menu)
+            impact.formUnion(.windowOverlay)
+        }
+        if !chrome.hasSameMinibuffer(as: committedChrome) {
+            if let minibuffer = chrome.minibuffer {
+                guiState.minibufferState.update(
+                    visible: true, mode: MinibufferMode(rawValue: minibuffer.mode), cursorPos: minibuffer.cursorPos,
+                    prompt: minibuffer.prompt, input: minibuffer.input, context: minibuffer.context,
+                    selectedIndex: minibuffer.selectedIndex, totalCandidates: minibuffer.totalCandidates,
+                    generation: minibuffer.generation,
+                    rawCandidates: minibuffer.candidates.map {
+                        Wire.MinibufferCandidate(
+                            id: $0.id, matchScore: $0.matchScore, label: $0.label, description: $0.description,
+                            annotation: $0.annotation, matchPositions: $0.matchPositions
+                        )
+                    }
+                )
+            } else {
+                guiState.minibufferState.hide()
+            }
+            impact.formUnion(.shell)
+        }
+    }
+}
+
+private extension Wire.WhichKey {
+    init(_ panel: MingaWhichKeyPanel) {
+        self.init(
+            visible: true, path: panel.path,
+            breadcrumb: panel.crumbs.map { Wire.WhichKeyCrumb(key: $0.key, label: $0.label, path: $0.path) },
+            count: panel.count, countTone: Wire.WhichKeyCountTone(byte: panel.countTone),
+            hints: panel.hints.map { Wire.WhichKeyHint(key: $0.key, label: $0.label) },
+            entries: panel.entries.map {
+                Wire.WhichKeyEntry(
+                    kind: $0.kind, key: $0.key, codepoint: $0.codepoint, modifiers: $0.modifiers, label: $0.label,
+                    section: $0.section, count: $0.count, countTone: Wire.WhichKeyCountTone(byte: $0.countTone),
+                    platformKey: $0.platformKey, icon: $0.icon
+                )
+            }
+        )
+    }
+}
+
+private extension Wire.ActMenu {
+    /// The core refuses an act menu whose role the protocol does not name, so this fails only for a role a newer core adds.
+    init?(_ menu: MingaActMenu) {
+        guard let role = Role(rawValue: menu.role) else { return nil }
+        func row(_ row: MingaActMenuRow) -> Row {
+            Row(id: row.id, key: row.key, label: row.label, hint: row.hint, detail: row.detail,
+                section: row.section, destructive: row.destructive)
+        }
+        self.init(
+            offerID: menu.offerID, role: role, anchorRow: menu.anchorRow, anchorColumn: menu.anchorColumn,
+            selectedID: menu.selected, title: menu.title, query: menu.query,
+            lead: menu.lead.map(row), rows: menu.rows.map(row), boundKeys: menu.boundKeys
+        )
+    }
+}
+
+private extension PickerState {
+    /// Shows the picker the snapshot holds, as Swift's retired `gui_picker` decoder handed it over.
+    func update(_ picker: MingaPicker) {
+        let loadStatus: Wire.PickerLoadStatus = switch picker.loadStatus {
+        case 1: .loading
+        case 2: .error(picker.loadMessage)
+        default: .ready
+        }
+        update(
+            visible: true, selectedIndex: picker.selectedIndex, filteredCount: picker.filteredCount,
+            totalCount: picker.totalCount, title: picker.title, query: picker.query, hasPreview: picker.hasPreview,
+            rawItems: picker.items.map {
+                Wire.PickerItem(
+                    iconColor: $0.iconColor, flags: $0.flags, label: $0.label, description: $0.description,
+                    annotation: $0.annotation, matchPositions: $0.matchPositions, activationID: $0.activationID,
+                    status: $0.status, statusTone: Wire.PickerStatusTone(rawValue: $0.statusTone) ?? .absent,
+                    group: $0.group, subgroup: $0.subgroup
+                )
+            },
+            modePrefix: picker.modePrefix, loadStatus: loadStatus, queryGeneration: picker.queryGeneration,
+            acknowledgedQueryEditSeq: picker.acknowledgedQueryEditSeq, activationGeneration: picker.activationGeneration,
+            listRevision: picker.listRevision,
+            empty: picker.empty.map { empty in
+                Wire.EmptyList(
+                    glyph: empty.glyph, title: empty.title, why: empty.why, selected: empty.selected,
+                    actions: empty.actions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) }
+                )
+            },
+            listKeys: picker.listKeys,
+            keys: picker.keys.map { key in
+                // `picker_key_preview`: 1 moves to the next row, 2 to the previous one, 3 completes the query.
+                Wire.PickerKey(
+                    codepoint: key.codepoint, modifiers: key.modifiers,
+                    delta: key.preview == 1 ? 1 : key.preview == 2 ? -1 : 0, completesQuery: key.preview == 3
+                )
+            },
+            enterSelects: picker.enterSelects,
+            hints: picker.hints.map { Wire.KeyHint(keys: $0.keys, word: $0.word) },
+            presentation: Wire.PickerPresentation(rawValue: picker.presentation) ?? .popup
+        )
     }
 }

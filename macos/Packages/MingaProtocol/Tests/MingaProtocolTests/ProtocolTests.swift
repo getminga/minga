@@ -530,8 +530,8 @@ struct ProtocolDecoderTests {
         #expect(files[0].reviewStatus == 1)
     }
 
-    @Test("Visible minibuffer decodes appended generation and candidate identities")
-    func decodeMinibufferIdentityTrailer() throws {
+    @Test("A visible minibuffer is stepped over through its generation and candidate identities, which the core decodes")
+    func stepOverMinibufferIdentityTrailer() throws {
         var data = Data([OP_GUI_MINIBUFFER, 1, 0, 0, 3])
         appendWireString8(&data, "M-x ")
         appendWireString16(&data, "org")
@@ -554,17 +554,8 @@ struct ProtocolDecoderTests {
         let boundary = data.count
         data.append(contentsOf: [OP_GUI_MINIBUFFER, 0])
         let (command, size) = try decodeCommand(data: data, offset: 0)
-        guard case .guiMinibuffer(let visible, _, _, _, _, _, let selected, let total, let candidates, let generation) = command else {
-            Issue.record("Expected minibuffer")
-            return
-        }
-        #expect(visible)
+        #expect(command == nil)
         #expect(size == boundary)
-        #expect(generation == 0x0102_0304)
-        #expect(selected == 1)
-        #expect(total == 20)
-        #expect(candidates.map(\.id) == ["id-mode", "id-agenda"])
-        #expect(candidates[1].matchPositions == [0, 2])
         for end in (boundary - 4)..<boundary {
             #expect(throws: ProtocolDecodeError.self) {
                 _ = try decodeCommand(data: Data(data.prefix(end)), offset: 0)

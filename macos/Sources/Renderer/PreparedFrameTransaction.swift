@@ -37,14 +37,13 @@ package extension GUIFrameImpact {
              .guiSignatureHelp, .guiExtensionOverlay:
             return .editorOverlay
 
-        case .guiWhichKey, .guiPicker, .guiPickerSelection, .guiPickerPreview,
-             .guiActMenu, .guiFloatPopup, .guiNotifications, .guiExtensionRuntime, .protocolError:
+        case .guiFloatPopup, .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
         case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
              .guiGitStatus,
              .guiEditTimeline, .guiTasksDrawer, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
-             .guiMinibuffer, .guiSidebars:
+             .guiSidebars:
             return .shell
 
         case .guiStatusBar, .guiAgentChat, .guiEmptyState:
@@ -621,9 +620,8 @@ struct PreparedFrameTransactionBuilder {
                 weight: resourceWeight, domain: .focus
             )
 
-        case .guiCompletion, .guiCompletionSelection, .guiWhichKey, .guiPicker,
-             .guiPickerSelection, .guiPickerPreview, .guiActMenu,
-             .guiAgentChat, .guiAgentQueue, .guiAgentHelp, .guiMinibuffer, .guiHoverPopup, .guiHoverAction,
+        case .guiCompletion, .guiCompletionSelection,
+             .guiAgentChat, .guiAgentQueue, .guiAgentHelp, .guiHoverPopup, .guiHoverAction,
              .guiSignatureHelp, .guiFloatPopup, .guiExtensionOverlay,
              .guiEmptyState, .protocolError:
             stageReplacing(
@@ -1184,10 +1182,7 @@ private extension RenderCommand {
         case .guiFileTreeSelection: 14
         case .guiObservatory: 15
         case .guiCompletion: 16
-        case .guiWhichKey: 17
         case .guiStatusBar: 19
-        case .guiPicker: 20
-        case .guiPickerPreview: 21
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
@@ -1199,7 +1194,6 @@ private extension RenderCommand {
         case .guiWindowViewportDelta: 30
         case .guiWindowRowsDelta: 31
         case .guiResidentSemantics: 63
-        case .guiMinibuffer: 33
         case .guiHoverPopup: 34
         case .guiHoverAction: 35
         case .guiSignatureHelp: 36
@@ -1223,7 +1217,6 @@ private extension RenderCommand {
         case .presentationOperation: 58
         case .guiRequest: 59
         case .guiCompletionSelection: 60
-        case .guiPickerSelection: 61
         case .guiTextPresentation: 62
         case .guiAgentHelp: 65
         case .agentDesktopNotification: 66
@@ -1232,7 +1225,6 @@ private extension RenderCommand {
         case .guiAgentQueue: 69
         case .guiSubagentPeek: 70
         case .guiSubagentPeekTranscript: 71
-        case .guiActMenu: 72
         case .guiFileLocationAction: 73
         case .guiDiagnosticsDrawer: 74
         case .guiQuickfixDrawer: 75

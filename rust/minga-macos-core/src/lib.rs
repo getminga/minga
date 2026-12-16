@@ -1170,6 +1170,185 @@ mod ffi_tests {
             minga_core_free_bytes(buf);
         }
     }
+
+    #[test]
+    fn ffi_overlay_accessors_borrow_from_the_snapshot() {
+        use minga_wire::Command;
+        use minga_wire::encode_command;
+        use minga_wire::generated::messages::{
+            ActMenuRow, GuiActMenu, GuiPicker, GuiPickerHeader, PickerItem,
+        };
+
+        let keyframe = build_valid_keyframe();
+        let body = &keyframe[4..keyframe.len() - 9];
+        let mut frame = body.to_vec();
+        let commands = [
+            Command::GuiActMenu(GuiActMenu {
+                visible: 1,
+                offer_id: 3,
+                anchor_row: 0xFFFF,
+                anchor_column: 0xFFFF,
+                rows: vec![ActMenuRow {
+                    id: 2,
+                    label: b"Keep".to_vec(),
+                    destructive: 1,
+                    ..ActMenuRow::default()
+                }],
+                ..GuiActMenu::default()
+            }),
+            Command::GuiPicker(GuiPicker {
+                header: Some(GuiPickerHeader {
+                    visible: 1,
+                    activation_generation: 4,
+                    ..GuiPickerHeader::default()
+                }),
+                items: Some(vec![
+                    PickerItem {
+                        activation_id: 10,
+                        label: b"a".to_vec(),
+                        ..PickerItem::default()
+                    },
+                    PickerItem {
+                        activation_id: 11,
+                        label: b"b".to_vec(),
+                        match_positions: vec![0],
+                        ..PickerItem::default()
+                    },
+                ]),
+                ..GuiPicker::default()
+            }),
+        ];
+        for command in &commands {
+            encode_command(command, &mut frame).unwrap();
+        }
+        // gui_minibuffer, which minga-wire decodes but does not encode: one candidate with two match positions and its id.
+        frame.extend_from_slice(&[opcodes::GUI_MINIBUFFER, 1, 0, 0xFF, 0xFF]);
+        frame.push(1);
+        frame.push(b':');
+        write_string16(&mut frame, b"").unwrap();
+        write_string16(&mut frame, b"").unwrap();
+        write_u16(&mut frame, 0);
+        write_u16(&mut frame, 1);
+        write_u16(&mut frame, 1);
+        frame.push(9);
+        write_string16(&mut frame, b"write").unwrap();
+        write_string16(&mut frame, b"").unwrap();
+        write_string16(&mut frame, b"").unwrap();
+        frame.push(2);
+        write_u16(&mut frame, 0);
+        write_u16(&mut frame, 2);
+        write_u32(&mut frame, 5);
+        write_string16(&mut frame, b"w").unwrap();
+        // gui_picker_selection: generation 4 selects item 11.
+        frame.push(opcodes::GUI_PICKER_SELECTION);
+        write_u16(&mut frame, 12);
+        write_u32(&mut frame, 4);
+        write_u32(&mut frame, 11);
+        write_u32(&mut frame, 0);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        let packet = packet4(&frame);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            assert!(minga_core_feed_bytes(
+                handle,
+                packet.as_ptr(),
+                packet.len(),
+                &mut status
+            ));
+            assert_eq!(status.frames_committed, 1);
+            let snapshot = minga_core_chrome_snapshot(handle);
+            let previous = ptr::null();
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            assert!(!minga_chrome_snapshot_which_key(
+                snapshot,
+                &mut MingaWhichKey::default()
+            ));
+            assert!(minga_chrome_snapshot_same_which_key(snapshot, previous));
+
+            let mut minibuffer = MingaMinibuffer::default();
+            assert!(minga_chrome_snapshot_minibuffer(snapshot, &mut minibuffer));
+            assert_eq!(
+                (
+                    text(minibuffer.prompt),
+                    minibuffer.candidate_count,
+                    minibuffer.generation
+                ),
+                (b":".to_vec(), 1, 5)
+            );
+            let mut candidate = MingaMinibufferCandidate::default();
+            assert!(minga_chrome_snapshot_minibuffer_candidate(
+                snapshot,
+                0,
+                &mut candidate
+            ));
+            assert_eq!(text(candidate.id), b"w");
+            assert_eq!(
+                slice::from_raw_parts(candidate.match_positions, candidate.match_position_count),
+                &[0, 2]
+            );
+            assert!(!minga_chrome_snapshot_minibuffer_candidate(
+                snapshot,
+                1,
+                &mut candidate
+            ));
+            assert!(!minga_chrome_snapshot_same_minibuffer(snapshot, previous));
+
+            let mut menu = MingaActMenu::default();
+            assert!(minga_chrome_snapshot_act_menu(snapshot, &mut menu));
+            assert_eq!((menu.offer_id, menu.lead_count, menu.row_count), (3, 0, 1));
+            let mut row = MingaActMenuRow::default();
+            assert!(minga_chrome_snapshot_act_menu_row(
+                snapshot, false, 0, &mut row
+            ));
+            assert_eq!(
+                (row.id, text(row.label), row.destructive),
+                (2, b"Keep".to_vec(), true)
+            );
+            assert!(!minga_chrome_snapshot_act_menu_row(
+                snapshot, true, 0, &mut row
+            ));
+
+            let mut picker = MingaPicker::default();
+            assert!(minga_chrome_snapshot_picker(snapshot, &mut picker));
+            assert_eq!(
+                (
+                    picker.item_count,
+                    picker.selected_index,
+                    picker.selected_item_id
+                ),
+                (2, 1, 11)
+            );
+            let mut item = MingaPickerItem::default();
+            assert!(minga_chrome_snapshot_picker_item(snapshot, 1, &mut item));
+            assert_eq!((item.activation_id, text(item.label)), (11, b"b".to_vec()));
+            let (mut generation, mut selected) = (0, 0);
+            assert!(minga_chrome_snapshot_picker_selection(
+                snapshot,
+                &mut generation,
+                &mut selected
+            ));
+            assert_eq!((generation, selected), (4, 11));
+            assert!(!minga_chrome_snapshot_picker_empty(
+                snapshot,
+                &mut MingaEmptyList::default()
+            ));
+            let mut lines = 0;
+            assert!(!minga_chrome_snapshot_picker_preview(snapshot, &mut lines));
+            assert!(minga_chrome_snapshot_same_picker_preview(
+                snapshot, previous
+            ));
+            assert!(!minga_chrome_snapshot_same_picker(snapshot, previous));
+            assert!(minga_chrome_snapshot_same_picker(snapshot, snapshot));
+
+            minga_chrome_snapshot_free(snapshot);
+        }
+    }
 }
 
 #[cfg(test)]

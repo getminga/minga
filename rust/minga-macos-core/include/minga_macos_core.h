@@ -625,6 +625,207 @@ bool minga_authorship_mark(
 /** Borrows the label of authored unit `unit`. Returns false for unit 0 or a unit with no label. */
 bool minga_authorship_unit_label(const MingaAuthorship *authorship, uint64_t unit, const uint8_t **out_ptr, size_t *out_len);
 
+/* --- Chrome snapshots: keyboard overlays ---
+ *
+ * Each surface has a header accessor that writes its scalars and child counts, indexed child accessors
+ * for its rows, and a `same_*` check: whether `snapshot` holds the very command `previous` holds, so no
+ * frame between them sent it again (NULL `previous` is the empty chrome). Every `MingaBytes` and
+ * `match_positions` pointer borrows from the snapshot until `minga_chrome_snapshot_free`; strings are the
+ * BEAM's bytes, unchecked. A header accessor returns false while its surface is hidden.
+ */
+
+/** The open which-key panel. From `gui_which_key_panel` (0xB8) when held, otherwise `gui_which_key` (0x72). */
+typedef struct MingaWhichKey {
+    MingaBytes path;
+    MingaBytes count;
+    uint8_t count_tone;
+    size_t crumb_count;
+    size_t hint_count;
+    size_t entry_count;
+} MingaWhichKey;
+
+typedef struct MingaWhichKeyCrumb {
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes path;
+} MingaWhichKeyCrumb;
+
+typedef struct MingaWhichKeyHint {
+    MingaBytes key;
+    MingaBytes label;
+} MingaWhichKeyHint;
+
+/** One which-key row. `icon` is empty when only `gui_which_key` was sent. */
+typedef struct MingaWhichKeyEntry {
+    uint8_t kind;
+    MingaBytes key;
+    uint32_t codepoint;
+    uint8_t modifiers;
+    MingaBytes label;
+    MingaBytes section;
+    MingaBytes count;
+    uint8_t count_tone;
+    MingaBytes platform_key;
+    MingaBytes icon;
+} MingaWhichKeyEntry;
+
+bool minga_chrome_snapshot_which_key(const MingaChromeSnapshot *snapshot, MingaWhichKey *out);
+bool minga_chrome_snapshot_which_key_crumb(const MingaChromeSnapshot *snapshot, size_t index, MingaWhichKeyCrumb *out);
+bool minga_chrome_snapshot_which_key_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaWhichKeyHint *out);
+bool minga_chrome_snapshot_which_key_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaWhichKeyEntry *out);
+bool minga_chrome_snapshot_same_which_key(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open minibuffer (`gui_minibuffer`, 0x7F). `mode` is its wire byte. */
+typedef struct MingaMinibuffer {
+    uint8_t mode;
+    uint16_t cursor_pos;
+    MingaBytes prompt;
+    MingaBytes input;
+    MingaBytes context;
+    uint16_t selected_index;
+    uint16_t total_candidates;
+    size_t candidate_count;
+    uint32_t generation;
+} MingaMinibuffer;
+
+/** One minibuffer candidate with its id. `match_positions` borrows `match_position_count` values. */
+typedef struct MingaMinibufferCandidate {
+    uint8_t match_score;
+    MingaBytes label;
+    MingaBytes description;
+    MingaBytes annotation;
+    const uint16_t *match_positions;
+    size_t match_position_count;
+    MingaBytes id;
+} MingaMinibufferCandidate;
+
+bool minga_chrome_snapshot_minibuffer(const MingaChromeSnapshot *snapshot, MingaMinibuffer *out);
+bool minga_chrome_snapshot_minibuffer_candidate(const MingaChromeSnapshot *snapshot, size_t index, MingaMinibufferCandidate *out);
+bool minga_chrome_snapshot_same_minibuffer(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open act menu (`gui_act_menu`, 0xB1). */
+typedef struct MingaActMenu {
+    uint64_t offer_id;
+    uint8_t role;
+    bool bound_keys;
+    uint16_t anchor_row;
+    uint16_t anchor_column;
+    uint16_t selected;
+    MingaBytes title;
+    MingaBytes query;
+    size_t lead_count;
+    size_t row_count;
+} MingaActMenu;
+
+typedef struct MingaActMenuRow {
+    uint16_t id;
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes hint;
+    MingaBytes detail;
+    MingaBytes section;
+    bool destructive;
+} MingaActMenuRow;
+
+bool minga_chrome_snapshot_act_menu(const MingaChromeSnapshot *snapshot, MingaActMenu *out);
+/** Writes row `index` of the lead rows when `lead`, otherwise of the other rows. */
+bool minga_chrome_snapshot_act_menu_row(const MingaChromeSnapshot *snapshot, bool lead, size_t index, MingaActMenuRow *out);
+bool minga_chrome_snapshot_same_act_menu(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** The open picker (`gui_picker`, 0x77). `selected_index` and `selected_item_id` include a selection merged since its command. */
+typedef struct MingaPicker {
+    uint16_t selected_index;
+    uint16_t filtered_count;
+    uint16_t total_count;
+    bool has_preview;
+    MingaBytes title;
+    uint32_t activation_generation;
+    uint32_t list_revision;
+    uint8_t presentation;
+    MingaBytes query;
+    uint32_t query_generation;
+    uint32_t acknowledged_query_edit_seq;
+    MingaBytes mode_prefix;
+    uint8_t load_status;
+    MingaBytes load_message;
+    bool has_empty;
+    bool list_keys;
+    bool enter_selects;
+    size_t item_count;
+    size_t key_count;
+    size_t hint_count;
+    uint32_t selected_item_id;
+} MingaPicker;
+
+/** One picker row. `match_positions` borrows `match_position_count` values. */
+typedef struct MingaPickerItem {
+    uint32_t icon_color;
+    uint8_t flags;
+    MingaBytes label;
+    MingaBytes description;
+    MingaBytes annotation;
+    const uint16_t *match_positions;
+    size_t match_position_count;
+    uint32_t activation_id;
+    MingaBytes status;
+    uint8_t status_tone;
+    MingaBytes group;
+    MingaBytes subgroup;
+} MingaPickerItem;
+
+/** One key the BEAM resolved in the picker's scope. `preview` is its `picker_key_preview` byte. */
+typedef struct MingaPickerKey {
+    uint32_t codepoint;
+    uint8_t modifiers;
+    uint8_t preview;
+} MingaPickerKey;
+
+typedef struct MingaKeyHint {
+    MingaBytes keys;
+    MingaBytes word;
+} MingaKeyHint;
+
+typedef struct MingaEmptyList {
+    MingaBytes glyph;
+    MingaBytes title;
+    MingaBytes why;
+    uint8_t selected;
+    size_t action_count;
+} MingaEmptyList;
+
+typedef struct MingaEmptyListAction {
+    MingaBytes id;
+    MingaBytes key;
+    MingaBytes label;
+} MingaEmptyListAction;
+
+bool minga_chrome_snapshot_picker(const MingaChromeSnapshot *snapshot, MingaPicker *out);
+bool minga_chrome_snapshot_picker_item(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerItem *out);
+bool minga_chrome_snapshot_picker_key(const MingaChromeSnapshot *snapshot, size_t index, MingaPickerKey *out);
+bool minga_chrome_snapshot_picker_hint(const MingaChromeSnapshot *snapshot, size_t index, MingaKeyHint *out);
+/** Writes the picker's empty state. Returns false when the picker is closed or offers results. */
+bool minga_chrome_snapshot_picker_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_picker_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+/** Whether both hold the picker of the very same `gui_picker` command; a selection merged since does not count. */
+bool minga_chrome_snapshot_same_picker(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes the `gui_picker_selection` sent since the last picker command, as sent. Returns false when none was. */
+bool minga_chrome_snapshot_picker_selection(const MingaChromeSnapshot *snapshot, uint32_t *out_generation, uint32_t *out_selected_item_id);
+bool minga_chrome_snapshot_same_picker_selection(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** One styled segment of a picker preview line (`gui_picker_preview`, 0x7D). `flags` bit 0 is bold. */
+typedef struct MingaPreviewSegment {
+    uint32_t fg;
+    uint8_t flags;
+    MingaBytes text;
+} MingaPreviewSegment;
+
+/** Writes how many lines the shown preview has. Returns false when the preview is hidden. */
+bool minga_chrome_snapshot_picker_preview(const MingaChromeSnapshot *snapshot, size_t *out_line_count);
+/** How many segments preview line `line` has; 0 when there is no such line. */
+size_t minga_chrome_snapshot_picker_preview_segment_count(const MingaChromeSnapshot *snapshot, size_t line);
+bool minga_chrome_snapshot_picker_preview_segment(const MingaChromeSnapshot *snapshot, size_t line, size_t segment, MingaPreviewSegment *out);
+bool minga_chrome_snapshot_same_picker_preview(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

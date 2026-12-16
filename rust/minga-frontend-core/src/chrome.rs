@@ -30,6 +30,7 @@ use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_indent_guides::GuiIndentGuides;
 use minga_wire::hand::gui_minibuffer::{GuiMinibuffer, MinibufferPanel};
 use minga_wire::hand::gui_picker_preview::{GuiPickerPreview, PreviewLine};
+use minga_wire::hand::gui_picker_selection::GuiPickerSelection;
 use minga_wire::hand::gui_split_separators::GuiSplitSeparators;
 use minga_wire::hand::gui_status_bar::GuiStatusBar;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
@@ -108,6 +109,10 @@ pub struct Chrome {
     which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
     minibuffer: Option<Arc<MinibufferPanel>>,
     picker: Option<Arc<PickerChrome>>,
+    /// Identifies the `gui_picker` command `picker` came from: a selection merged into the picker keeps it, a new picker command replaces it.
+    picker_command: Option<Arc<()>>,
+    /// The `gui_picker_selection` the BEAM sent since the last picker command, whether or not it named a row the picker holds.
+    picker_selection: Option<Arc<GuiPickerSelection>>,
     picker_preview: Option<Arc<Vec<PreviewLine>>>,
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
@@ -168,6 +173,43 @@ impl Chrome {
         same_arc(self.search_state.as_ref(), other.search_state.as_ref())
     }
 
+    /// Whether `self` and `other` hold the very which-key panel one frame committed (either encoding), so no frame between them sent it again or hid it.
+    pub fn same_which_key_command(&self, other: &Chrome) -> bool {
+        same_arc(self.which_key.as_ref(), other.which_key.as_ref())
+            && same_arc(
+                self.which_key_panel.as_ref(),
+                other.which_key_panel.as_ref(),
+            )
+    }
+
+    /// Whether `self` and `other` hold the very minibuffer one frame committed.
+    pub fn same_minibuffer_command(&self, other: &Chrome) -> bool {
+        same_arc(self.minibuffer.as_ref(), other.minibuffer.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very act menu one frame committed.
+    pub fn same_act_menu_command(&self, other: &Chrome) -> bool {
+        same_arc(self.act_menu.as_ref(), other.act_menu.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the picker of the very same `gui_picker` command. A selection merged into it since does not make it a new command.
+    pub fn same_picker_command(&self, other: &Chrome) -> bool {
+        same_arc(self.picker_command.as_ref(), other.picker_command.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very `gui_picker_selection` one frame sent.
+    pub fn same_picker_selection_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.picker_selection.as_ref(),
+            other.picker_selection.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very picker preview one frame committed.
+    pub fn same_picker_preview_command(&self, other: &Chrome) -> bool {
+        same_arc(self.picker_preview.as_ref(), other.picker_preview.as_ref())
+    }
+
     pub fn cursor_animation(&self) -> Option<bool> {
         self.cursor_animation
     }
@@ -217,6 +259,11 @@ impl Chrome {
 
     pub fn picker(&self) -> Option<&PickerChrome> {
         self.picker.as_deref()
+    }
+
+    /// The `gui_picker_selection` sent since the last picker command, as sent.
+    pub fn picker_selection(&self) -> Option<&GuiPickerSelection> {
+        self.picker_selection.as_deref()
     }
 
     pub fn picker_preview(&self) -> Option<&[PreviewLine]> {
@@ -468,6 +515,9 @@ impl Chrome {
                     }
                 },
                 Command::GuiWhichKeyPanel(panel) => {
+                    if panel.visible > 1 {
+                        return Err(FrameRejectionReason::DecodeFailure);
+                    }
                     if panel.visible == 0 {
                         chrome.open.insert(SurfaceKind::WhichKey, false);
                         chrome.which_key_panel = None;
@@ -489,9 +539,11 @@ impl Chrome {
                 },
                 Command::GuiPicker(picker) => {
                     let open = picker.header.as_ref().is_some_and(|h| h.visible != 0);
+                    chrome.picker_selection = None;
                     if !open {
                         chrome.open.insert(SurfaceKind::Picker, false);
                         chrome.picker = None;
+                        chrome.picker_command = None;
                         chrome.picker_preview = None;
                     } else {
                         let mut header = picker.header.clone().unwrap_or_default();
@@ -529,9 +581,11 @@ impl Chrome {
                             hints,
                             selected_item_id,
                         }));
+                        chrome.picker_command = Some(Arc::new(()));
                     }
                 }
                 Command::GuiPickerSelection(selection) => {
+                    chrome.picker_selection = Some(Arc::new(selection.clone()));
                     if let Some(current) = chrome.picker.as_deref()
                         && selection.activation_generation != 0
                         && selection.activation_generation == current.header.activation_generation
@@ -560,6 +614,7 @@ impl Chrome {
                     chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
                 }
                 Command::GuiActMenu(menu) => {
+                    check_act_menu(menu)?;
                     let open = menu.visible != 0;
                     chrome.open.insert(SurfaceKind::ActMenu, open);
                     chrome.act_menu = open.then(|| Arc::new(menu.clone()));
@@ -770,6 +825,35 @@ fn check_focus_owner(owner: &GuiFocusOwner) -> Result<(), FrameRejectionReason> 
     let known = owner.responder <= MAX_FOCUS_RESPONDER && owner.surface <= MAX_FOCUS_SURFACE;
     let editor_view_only = owner.surface >= FIRST_EDITOR_VIEW_SURFACE && owner.responder != 0;
     if known && !editor_view_only {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+/// The largest `gui_act_menu` role: `2`, failure.
+const MAX_ACT_MENU_ROLE: u8 = 2;
+/// The most rows an act menu leads with (`docs/GUI_PROTOCOL.md`, 0xB1).
+const MAX_ACT_MENU_LEAD: usize = 2;
+/// The anchor row and column that place the menu at the caret; `0xFFFF` for both centres it.
+const ACT_MENU_CARET_ANCHOR: u16 = 0xFFFE;
+
+/// Refuses an act menu the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xB1): `visible` or `bound_keys` other than 0 or 1, and for a shown menu an unknown role, offer 0, more than two lead rows, or a reserved anchor value on only one axis.
+fn check_act_menu(menu: &GuiActMenu) -> Result<(), FrameRejectionReason> {
+    if menu.visible > 1 {
+        return Err(FrameRejectionReason::DecodeFailure);
+    }
+    if menu.visible == 0 {
+        return Ok(());
+    }
+    let grid =
+        menu.anchor_row < ACT_MENU_CARET_ANCHOR && menu.anchor_column < ACT_MENU_CARET_ANCHOR;
+    let named = menu.role <= MAX_ACT_MENU_ROLE
+        && menu.offer_id != 0
+        && menu.lead.len() <= MAX_ACT_MENU_LEAD
+        && menu.bound_keys <= 1
+        && (grid || menu.anchor_row == menu.anchor_column);
+    if named {
         Ok(())
     } else {
         Err(FrameRejectionReason::DecodeFailure)

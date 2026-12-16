@@ -72,8 +72,6 @@ struct GUIFrameRoutingTests {
             ("completion", .guiCompletion(visible: false, anchorRow: 0, anchorCol: 0, selectedIndex: 0, items: [], documentation: []), .editorOverlay),
             ("completion selection", .guiCompletionSelection(generation: 1, selectedItemID: "item", documentation: docLines("docs")), .editorOverlay),
             ("hover", .guiHoverPopup(visible: false, anchorRow: 0, anchorCol: 0, focused: false, scrollOffset: 0, lines: []), .editorOverlay),
-            ("picker selection", .guiPickerSelection(generation: 1, selectedItemID: 2), .windowOverlay),
-            ("act menu", .guiActMenu(nil), .windowOverlay),
             ("sidebar", .guiFileTree(version: 1, treeFlags: 0, treeState: 0, selectedId: "", treeWidth: 0, rootPath: "", errorReason: "", entries: []), .shell),
             ("status", .guiStatusBar(status()), [.shell, .editor]),
             ("independent agent help", .guiAgentHelp(visible: true, groups: []), .editor),

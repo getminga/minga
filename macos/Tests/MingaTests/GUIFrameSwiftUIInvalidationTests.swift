@@ -338,7 +338,8 @@ struct GUIFrameSwiftUIInvalidationTests {
     )
     func contentViewProductionHostsFollowAtomicPublication() async throws {
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         let baseline: Labels = (
             "before.ex",
             "Before launchpad",
@@ -346,7 +347,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "beforeExtension",
             "beforePicker"
         )
-        publishFrame(dispatcher, frameSeq: 1, baseFrameSeq: 0, labels: baseline)
+        publishFrame(harness, dispatcher, frameSeq: 1, baseFrameSeq: 0, labels: baseline)
 
         let recorder = FrameProbeRecorder()
         let root = ContentView(
@@ -424,36 +425,34 @@ struct GUIFrameSwiftUIInvalidationTests {
         expectValues(baseline, recorder: recorder)
         expectUnchangedCounts(countsBeforeStaging, recorder: recorder)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1))
-        stageDomainCommands(
-            dispatcher,
-            labels: (
-                "rejected.ex",
-                "Rejected launchpad",
-                "rejectedCompletion",
-                "rejectedExtension",
-                "rejectedPicker"
-            )
-        )
         // An incomplete theme makes Swift refuse the frame, so it never publishes.
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(
+            [.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1)]
+                + domainCommands(labels: (
+                    "rejected.ex",
+                    "Rejected launchpad",
+                    "rejectedCompletion",
+                    "rejectedExtension",
+                    "rejectedPicker"
+                ))
+                + [.guiTheme(slots: []), .commitFrame(frameSeq: 3, seq: 0)],
+            to: dispatcher, coreOnly: Self.pickerBytes(label: "rejectedPicker")
+        )
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         expectValues(baseline, recorder: recorder)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 0, generation: 1))
-        stageDomainCommands(
-            dispatcher,
-            labels: (
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 4, domainCommands(labels: (
                 "resource-rejected.ex",
                 "Resource-rejected launchpad",
                 "resourceRejectedCompletion",
                 "resourceRejectedExtension",
                 "resourceRejectedPicker"
-            )
+            ))),
+            to: dispatcher, coreOnly: Self.pickerBytes(label: "resourceRejectedPicker"),
+            swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
         )
-        dispatcher.finishPacket(swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil))
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
         expectValues(baseline, recorder: recorder)
@@ -465,7 +464,7 @@ struct GUIFrameSwiftUIInvalidationTests {
             "afterExtension",
             "afterPicker"
         )
-        publishFrame(dispatcher, frameSeq: 5, baseFrameSeq: 0, labels: committed)
+        publishFrame(harness, dispatcher, frameSeq: 5, baseFrameSeq: 0, labels: committed)
         await waitForValues(committed, recorder: recorder)
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
@@ -1243,35 +1242,46 @@ struct GUIFrameSwiftUIInvalidationTests {
         dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
     }
 
+    /// Commits one frame through the core: Swift decodes the domain commands, and the core reads the picker, which it owns.
     private func publishFrame(
+        _ harness: CoreFrameHarness,
         _ dispatcher: CommandDispatcher,
         frameSeq: UInt32,
         baseFrameSeq: UInt32,
         labels: Labels
     ) {
-        dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1))
+        var commands: [RenderCommand] = [.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: 1)]
         if baseFrameSeq == 0 {
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+            commands.append(.guiTheme(slots: completeThemeSlots()))
         }
-        stageDomainCommands(dispatcher, labels: labels)
-        dispatcher.dispatch(.commitFrame(frameSeq: frameSeq, seq: 0))
+        commands += domainCommands(labels: labels)
+        commands.append(.commitFrame(frameSeq: frameSeq, seq: 0))
+        harness.send(commands, to: dispatcher, coreOnly: Self.pickerBytes(label: labels.windowOverlay))
     }
 
+    /// Stages the Swift-decoded domain commands into the open frame. The picker is not among them: the core owns it, so it reaches Swift only with a committed frame's chrome.
     private func stageDomainCommands(_ dispatcher: CommandDispatcher, labels: Labels) {
-        dispatcher.dispatch(.shellWitness([labels.shell]))
-        dispatcher.dispatch(Self.emptyStateCommand(label: labels.editor))
-        dispatcher.dispatch(.guiCompletion(
-            visible: true,
-            anchorRow: 0,
-            anchorCol: 0,
-            selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 1, label: labels.editorOverlay, detail: "")],
-            documentation: []
-        ))
-        dispatcher.dispatch(.guiExtensionOverlay([
-            Self.extensionOverlay(content: labels.extensionOverlay),
-        ]))
-        dispatcher.dispatch(Self.pickerCommand(label: labels.windowOverlay))
+        for command in domainCommands(labels: labels) {
+            dispatcher.dispatch(command)
+        }
+    }
+
+    private func domainCommands(labels: Labels) -> [RenderCommand] {
+        [
+            .shellWitness([labels.shell]),
+            Self.emptyStateCommand(label: labels.editor),
+            .guiCompletion(
+                visible: true,
+                anchorRow: 0,
+                anchorCol: 0,
+                selectedIndex: 0,
+                items: [Wire.CompletionItem(kind: 1, label: labels.editorOverlay, detail: "")],
+                documentation: []
+            ),
+            .guiExtensionOverlay([
+                Self.extensionOverlay(content: labels.extensionOverlay),
+            ]),
+        ]
     }
 
     private func waitForValues(_ labels: Labels, recorder: FrameProbeRecorder) async {
@@ -1420,22 +1430,8 @@ struct GUIFrameSwiftUIInvalidationTests {
         )
     }
 
-    private static func pickerCommand(label: String) -> RenderCommand {
-        .guiPicker(
-            visible: true,
-            selectedIndex: 0,
-            filteredCount: 1,
-            totalCount: 1,
-            title: "Files",
-            query: "",
-            hasPreview: false,
-            items: [pickerItem(label: label)],
-            modePrefix: "",
-            loadStatus: .ready,
-            queryGeneration: 0,
-            acknowledgedQueryEditSeq: 0,
-            activationGeneration: 0
-        )
+    private static func pickerBytes(label: String) -> Data {
+        CoreFrameHarness.picker(.init(filteredCount: 1, totalCount: 1, title: "Files", items: [pickerItem(label: label)]))
     }
 
     private static func pickerItem(label: String) -> Wire.PickerItem {

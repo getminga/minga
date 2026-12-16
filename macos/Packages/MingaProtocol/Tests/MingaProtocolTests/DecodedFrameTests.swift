@@ -107,47 +107,6 @@ struct DecodedFrameTests {
         }
     }
 
-    @Test("generated picker strings and both item arrays reserve before materialization")
-    func generatedPickerReservations() throws {
-        let items = Data([
-            0, 1,
-            0, 0, 0, 0,
-            0, 1, 0x61,
-            0, 1, 0x62,
-            0, 1, 0x63,
-            1, 0, 2,
-            0, 0, 0, 1,
-            0, 0, 0,
-            0, 0,
-            0, 0
-        ])
-        var packet = Data([OP_GUI_PICKER, 1, 0x03, 0, 0, 0, UInt8(items.count)])
-        packet.append(items)
-        let defaults = FrameResourcePolicy.default
-        let constrained = FrameResourcePolicy(
-            wire: defaults.wire,
-            decode: .init(weight: .init(
-                commands: 1, ownedUTF8Bytes: 3, arrayEntries: 2,
-                rows: 0, spans: 0, overlays: 0, spliceEntries: 0, locatorEntries: 0
-            )),
-            staging: defaults.staging,
-            resident: defaults.resident
-        )
-
-        do {
-            _ = try decodeFrame(from: packet, policy: constrained)
-            Issue.record("expected mapped picker array reservation to exceed the limit")
-        } catch let error as ProtocolDecodeError {
-            #expect(error.isResourceFailure)
-        } catch {
-            Issue.record("unexpected error: \(error)")
-        }
-
-        let frame = try decodeFrame(from: packet)
-        #expect(frame.resourceWeight.ownedUTF8Bytes == 3)
-        #expect(frame.resourceWeight.arrayEntries == 4)
-    }
-
     @Test("reservation probe runs before array materialization")
     func reservationProbeOrder() throws {
         let packet = Data([
