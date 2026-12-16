@@ -23,6 +23,16 @@ package struct InboundPacket: Sendable {
     }
 }
 
+extension InboundPacket: ProtocolHandoffEvent {
+    package func recordingActorHop() -> InboundPacket {
+        guard case .frame(let frame) = decoded else { return self }
+        return InboundPacket(deliveries: deliveries, decoded: .frame(frame.recordingActorHop()))
+    }
+}
+
+/// The app's reader-to-main-actor handoff, which carries both decoders' view of each packet.
+package typealias ProtocolEventHandoff = ProtocolHandoff<InboundPacket>
+
 /// Reads the BEAM's `{:packet, 4}` stream on a background thread. The shared Rust core's framer splits it into packets; the reader decodes each payload for Swift staging and hands both to the main thread as one `InboundPacket`.
 ///
 /// Defaults to stdin (BEAM is parent, spawned us). In bundle mode, the
