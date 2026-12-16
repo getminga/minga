@@ -62,35 +62,26 @@ struct AgentQueueTests {
     func commitVisibility() throws {
         let gui = GUIState()
         let policy = EditorFocusPolicy(editorView: NSView(), focusOwnerState: gui.focusOwnerState)
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui, applicationEffectSink: { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
             if case .focusOwnerChanged(let owner) = effect { policy.focusOwnerDidChange(owner) }
         })
         let queue = try visibleQueue(in: queueCommand())
         let empty = try visibleQueue(in: queueCommand(empty: true))
-        let (focusCommand, _) = try decodeCommand(data: Data([OP_GUI_FOCUS_OWNER, 0, 10, 0, 15, 0, 0, 0, 1, 0, 0, 0, 7]), offset: 0)
-        let slots = CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiAgentQueue(empty))
-        dispatcher.dispatch(.guiAgentQueue(queue))
-        dispatcher.dispatch(try #require(focusCommand))
-        #expect(gui.agentQueueState.snapshot == nil)
-        #expect(gui.focusOwnerState.decodedOwner == nil)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        // The shared Rust core owns gui_focus_owner, so the queue's owner goes to it as bytes.
+        let focus = Data([OP_GUI_FOCUS_OWNER, 0, 10, 0, 15, 0, 0, 0, 1, 0, 0, 0, 7])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentQueue(empty), .guiAgentQueue(queue)]),
+            to: dispatcher, coreOnly: focus
+        )
         #expect(gui.editorInput.agentQueueState.snapshot == queue)
         #expect(gui.focusOwnerState.decodedOwner?.ownsAgentQueue == true)
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .editorView)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiAgentQueue(nil))
-        // An incomplete theme makes Swift refuse the frame, so it never publishes.
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // An incomplete theme refuses the frame, so it never publishes.
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiAgentQueue(nil), .guiTheme(slots: [])]), to: dispatcher)
         #expect(gui.agentQueueState.snapshot == queue)
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: slots))
-        dispatcher.dispatch(.guiAgentQueue(nil))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, [.guiAgentQueue(nil)]), to: dispatcher)
         #expect(gui.agentQueueState.snapshot == nil)
         dispatcher.applyForTesting(.guiAgentQueue(queue))
         gui.resetProtocolConnection()

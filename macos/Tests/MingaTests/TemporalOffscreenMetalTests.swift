@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import Metal
 import MingaProtocol
+import MingaRustCore
 @testable import MingaUI
 import QuartzCore
 import Testing
@@ -1618,21 +1619,17 @@ struct TemporalOffscreenMetalTests {
         let cellH = Float(fontManager.cellHeight) * scale
         let width = Int((Float(cols) * cellW).rounded(.up))
         let height = Int((Float(rows) * cellH).rounded(.up))
-        let original = gutter(windowId: 1, cols: cols, rows: rows)
-        let authored = Wire.WindowGutterUpdate(
-            windowId: 1, contentRow: 0, contentCol: 0, contentHeight: rows,
-            isActive: true, contentWidth: cols, cursorLine: 0, lineNumberStyle: .absolute,
-            lineNumberWidth: original.lineNumberWidth, signColWidth: original.signColWidth,
-            entryUpdate: .replace(original.entries),
-            authorshipUpdate: .snapshot(revision: 7, regions: [
-                Wire.AuthoredGutterRegion(role: .pending, unit: 12, firstLine: 0, firstColumn: 0, lastLine: 1),
-                Wire.AuthoredGutterRegion(role: .you, unit: 0, firstLine: 0, firstColumn: 2, lastLine: 0),
-                Wire.AuthoredGutterRegion(role: .you, unit: 0, firstLine: 2, firstColumn: 0, lastLine: 2),
-                Wire.AuthoredGutterRegion(role: .shared, unit: 0, firstLine: 3, firstColumn: 0, lastLine: 3),
-                Wire.AuthoredGutterRegion(role: .kept, unit: 0, firstLine: 4, firstColumn: 0, lastLine: 4)
-            ])
-        )
-        let resolved = try #require(authored.resolved(reusing: nil))
+        let resolved = gutter(windowId: 1, cols: cols, rows: rows)
+        // The strands come from the shared Rust core's chrome, as a committed frame's do.
+        let chrome = CoreFrameHarness.committedChrome(CoreFrameHarness.authoredWindow(
+            windowID: 1, epoch: 1, lineCount: 5, authorship: (kind: 0, base: 0, revision: 7), added: [
+                .init(role: 0, unit: 12, firstLine: 0, firstColumn: 0, lastLine: 1),
+                .init(role: 3, firstLine: 0, firstColumn: 2, lastLine: 0),
+                .init(role: 3, firstLine: 2, lastLine: 2),
+                .init(role: 4, firstLine: 3, lastLine: 3),
+                .init(role: 2, firstLine: 4, lastLine: 4),
+            ]
+        ))
         let content = try windowWithGutter(windowId: 1, rows: blankRows(startingAt: 1, count: rows))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
@@ -1643,7 +1640,7 @@ struct TemporalOffscreenMetalTests {
         let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
         let drawable = ReadbackDrawable(texture: texture)
         let theme = authorshipTheme()
-        let snapshot = rendererSnapshot(frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved])
+        let snapshot = rendererSnapshot(frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved], chrome: chrome)
         var hitGeometry: PresentedEditorGeometry?
         let outcome = await waiter.awaitOutcome {
             renderer.render(
@@ -1710,18 +1707,13 @@ struct TemporalOffscreenMetalTests {
         let cellH = Float(fontManager.cellHeight) * scale
         let width = Int((Float(cols) * cellW).rounded(.up))
         let height = Int((Float(rows) * cellH).rounded(.up))
-        let original = gutter(windowId: 1, cols: cols, rows: rows)
-        let authored = Wire.WindowGutterUpdate(
-            windowId: 1, contentRow: 0, contentCol: 0, contentHeight: rows,
-            isActive: true, contentWidth: cols, cursorLine: 0, lineNumberStyle: .absolute,
-            lineNumberWidth: original.lineNumberWidth, signColWidth: original.signColWidth,
-            entryUpdate: .replace(original.entries),
-            authorshipUpdate: .snapshot(revision: 7, regions: [
-                Wire.AuthoredGutterRegion(role: .pending, unit: 12, firstLine: 0, firstColumn: 3, lastLine: 2),
-                Wire.AuthoredGutterRegion(role: .deletion, unit: 14, firstLine: 4, firstColumn: 7, lastLine: 4)
-            ])
-        )
-        let resolved = try #require(authored.resolved(reusing: nil))
+        let resolved = gutter(windowId: 1, cols: cols, rows: rows)
+        let chrome = CoreFrameHarness.committedChrome(CoreFrameHarness.authoredWindow(
+            windowID: 1, epoch: 1, lineCount: 5, authorship: (kind: 0, base: 0, revision: 7), added: [
+                .init(role: 0, unit: 12, firstLine: 0, firstColumn: 3, lastLine: 2),
+                .init(role: 1, unit: 14, firstLine: 4, firstColumn: 7, lastLine: 4),
+            ]
+        ))
         var frameState = FrameState(cols: cols, rows: rows)
         frameState.defaultBg = Self.neutral
         let waiter = PresentationWaiter()
@@ -1745,7 +1737,7 @@ struct TemporalOffscreenMetalTests {
             let content = try windowWithGutter(windowId: 1, rows: visible)
             let texture = try #require(OffscreenReadback.makeDrawableTexture(device: device, width: width, height: height))
             let drawable = ReadbackDrawable(texture: texture, drawableID: Int(sequence))
-            let snapshot = rendererSnapshot(frameSeq: sequence, frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved])
+            let snapshot = rendererSnapshot(frameSeq: sequence, frameState: frameState, themeColors: theme, windowContents: [1: content], windowGutters: [1: resolved], chrome: chrome)
             var hitGeometry: PresentedEditorGeometry?
             let outcome = await waiter.awaitOutcome {
                 renderer.render(

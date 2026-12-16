@@ -15,12 +15,13 @@ use minga_wire::generated::enums::{
 use minga_wire::generated::messages::{
     ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
-    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSubagentPeek, GuiSurfaceLayout,
-    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GuiWindowContentAccessibility,
-    GuiWindowContentFileIcon, GuiWindowContentFileIdentity, GuiWindowContentReviewSource,
-    GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon,
-    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
-    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState, GuiSubagentPeek,
+    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
+    GuiWindowContentAccessibility, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
+    GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry,
+    GutterReviewMark, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, Rect,
+    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
+    WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -2144,4 +2145,165 @@ fn chrome_resource_budget_counts_task_review_nodes_and_retained_copies() {
         )
         .is_ok()
     );
+}
+
+fn focus(responder: u8, surface: u8) -> Command {
+    Command::GuiFocusOwner(GuiFocusOwner {
+        responder,
+        surface,
+        window_id: 1,
+        generation: 0,
+    })
+}
+
+fn search(status: u8) -> Command {
+    Command::GuiSearchState(GuiSearchState {
+        active: 1,
+        match_count: 3,
+        current_index: 1,
+        query: "needle".into(),
+        session_id: 2,
+        status,
+        ..GuiSearchState::default()
+    })
+}
+
+#[test]
+fn a_focus_owner_the_protocol_does_not_name_refuses_the_frame() {
+    for (responder, surface) in [(4, 0), (0, 20), (1, 16), (2, 19)] {
+        let mut model = Model::new();
+        let refused = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), focus(responder, surface)]),
+        );
+        assert_eq!(
+            refused.err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "responder {responder} surface {surface}"
+        );
+    }
+    for (responder, surface) in [(3, 15), (0, 16), (0, 19)] {
+        let mut model = Model::new();
+        let staged = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1), focus(responder, surface)]),
+        )
+        .expect("a named owner commits");
+        assert_eq!(staged.chrome.focus().map(|f| f.surface), Some(surface));
+    }
+}
+
+#[test]
+fn a_search_status_the_protocol_does_not_name_refuses_the_frame() {
+    let mut model = Model::new();
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), search(4)]),
+    );
+    assert_eq!(refused.err(), Some(FrameRejectionReason::DecodeFailure));
+
+    // The query is UTF-8 text, as `docs/GUI_PROTOCOL.md` names it.
+    let invalid_query = Command::GuiSearchState(GuiSearchState {
+        query: vec![b'a', 0xFF],
+        ..GuiSearchState::default()
+    });
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), invalid_query]),
+    );
+    assert_eq!(refused.err(), Some(FrameRejectionReason::DecodeFailure));
+}
+
+#[test]
+fn a_retained_focus_or_search_state_is_the_same_command_until_a_frame_sends_it_again() {
+    let mut model = Model::new();
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), focus(0, 0), search(0)]),
+    )
+    .unwrap();
+    assert!(!first.chrome.same_focus_command(&Chrome::default()));
+    assert!(!first.chrome.same_search_state_command(&Chrome::default()));
+
+    let retained = stage(&mut model, &first.chrome, &delta(2, vec![])).unwrap();
+    assert!(retained.chrome.same_focus_command(&first.chrome));
+    assert!(retained.chrome.same_search_state_command(&first.chrome));
+
+    // The same values sent again are a new command, which a shell applies again.
+    let resent = stage(
+        &mut model,
+        &retained.chrome,
+        &delta(3, vec![focus(0, 0), search(0)]),
+    )
+    .unwrap();
+    assert_eq!(resent.chrome.focus(), retained.chrome.focus());
+    assert!(!resent.chrome.same_focus_command(&retained.chrome));
+    assert!(!resent.chrome.same_search_state_command(&retained.chrome));
+}
+
+#[test]
+fn a_malformed_unit_label_refuses_the_frame_as_a_decode_failure_and_keeps_the_committed_authorship()
+{
+    use minga_wire::generated::messages::GutterAuthoredLabel;
+    let labelled = |kind: u8, revision: u64, labels: Vec<(u64, &[u8])>| {
+        let Command::GuiGutter(mut gutter) = authored_gutter(kind, revision) else {
+            unreachable!()
+        };
+        if kind == 2
+            && let Some(header) = gutter.authorship.as_mut()
+        {
+            header.base_revision = 1;
+        }
+        gutter.authorship_labels = Some(
+            labels
+                .into_iter()
+                .map(|(unit, label)| GutterAuthoredLabel {
+                    unit,
+                    label: label.to_vec(),
+                })
+                .collect(),
+        );
+        Command::GuiGutter(gutter)
+    };
+    let committed_label = |chrome: &Chrome| {
+        chrome
+            .window(1)
+            .and_then(|w| w.gutter.as_ref())
+            .and_then(|g| g.authorship.as_ref())
+            .and_then(|a| a.unit_labels.get(&7).cloned())
+    };
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), labelled(0, 1, vec![(7, b"agent")])],
+        ),
+    )
+    .unwrap();
+    assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
+
+    for labels in [
+        vec![(0, b"none" as &[u8])],
+        vec![(7, b"")],
+        vec![(7, b"\xFF\xFE")],
+        vec![(7, b"a"), (7, b"b")],
+    ] {
+        let refused = publish(
+            &mut model,
+            &mut chrome,
+            &delta(2, vec![labelled(2, 2, labels)]),
+        );
+        assert_eq!(refused, Err(FrameRejectionReason::DecodeFailure));
+        assert_eq!(model.committed().last_applied_frame_seq(), 1);
+        assert_eq!(authorship_revision(&chrome), Some(1));
+        assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
+    }
 }

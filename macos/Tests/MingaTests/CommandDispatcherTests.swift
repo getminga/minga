@@ -13,6 +13,7 @@ import Testing
 import Foundation
 import AppKit
 import MingaProtocol
+import MingaRustCore
 
 @MainActor
 fileprivate func completeThemeSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
@@ -117,7 +118,8 @@ struct CommandDispatcherRoutingTests {
         let gui = GUIState()
         let editor = NSView()
         let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: gui.focusOwnerState)
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui, applicationEffectSink: { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
             if case .focusOwnerChanged(let owner) = effect {
                 policy.focusOwnerDidChange(owner)
             }
@@ -129,12 +131,10 @@ struct CommandDispatcherRoutingTests {
         )
         let focus = Wire.FocusOwner(responder: 0, surface: 7, windowID: 1, generation: 9)
         let groups = [Wire.HelpGroup(title: "Review", bindings: [(key: "Tab", description: "Back to chat")])]
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiFocusOwner(focus))
-        dispatcher.dispatch(.guiAgentHelp(visible: true, groups: groups))
-        #expect(!gui.agentHelpState.visible)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.guiAgentHelp(visible: true, groups: groups)]),
+            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(focus)
+        )
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.first?.title == "Review")
         #expect(!gui.agentChatState.visible)
@@ -145,19 +145,15 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.agentChatState.promptVisibleRows == 3)
         #expect(gui.focusOwnerState.decodedOwner == focus)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiAgentHelp(visible: false, groups: []))
-        #expect(gui.agentHelpState.visible)
-        // An incomplete theme makes Swift refuse the frame, so it never publishes.
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // An incomplete theme refuses the frame, so it never publishes.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiAgentHelp(visible: false, groups: []), .guiTheme(slots: [])]),
+            to: dispatcher
+        )
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.count == 1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiAgentHelp(visible: false, groups: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, [.guiAgentHelp(visible: false, groups: [])]), to: dispatcher)
         #expect(!gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.isEmpty)
         #expect(gui.agentChatState.prompt == "retained draft 👩‍💻")
@@ -207,13 +203,14 @@ struct CommandDispatcherRoutingTests {
 
     // MARK: - Basic commands
 
-    @Test("focus owner effect and policy mirror publish only on an accepted atomic commit")
+    @Test("focus owner effect and policy mirror publish once per committed command from the core's chrome snapshot")
     @MainActor func focusOwnerFollowsAtomicCommit() throws {
         let gui = GUIState()
         let editor = NSView()
         let policy = EditorFocusPolicy(editorView: editor, focusOwnerState: gui.focusOwnerState)
         var deliveredOwners: [Wire.FocusOwner] = []
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui, applicationEffectSink: { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
             if case .focusOwnerChanged(let owner) = effect {
                 deliveredOwners.append(owner)
                 policy.focusOwnerDidChange(owner)
@@ -223,34 +220,41 @@ struct CommandDispatcherRoutingTests {
         let rejected = Wire.FocusOwner(responder: 3, surface: 5, windowID: 1, generation: 6)
         let recovery = Wire.FocusOwner(responder: 0, surface: 7, windowID: 1, generation: 7)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiFocusOwner(original))
-        #expect(deliveredOwners.isEmpty)
-        #expect(gui.focusOwnerState.decodedOwner == nil)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(original))
         #expect(deliveredOwners == [original])
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .pickerQuery)
         #expect(gui.focusOwnerState.decodedOwner?.generation == 5)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiFocusOwner(rejected))
-        #expect(deliveredOwners == [original])
-        // An incomplete theme makes Swift refuse the frame, so it never publishes.
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // An incomplete theme refuses the frame, so its owner never reaches the shell.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiTheme(slots: [])]),
+            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(rejected)
+        )
         #expect(deliveredOwners == [original])
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .pickerQuery)
         #expect(gui.focusOwnerState.decodedOwner?.generation == 5)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiFocusOwner(recovery))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(recovery))
         #expect(deliveredOwners == [original, recovery])
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .editorView)
         #expect(gui.focusOwnerState.decodedOwner?.surface == 7)
         #expect(gui.focusOwnerState.decodedOwner?.generation == 7)
+
+        // A frame that does not send the owner keeps it without delivering it again.
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3, [.setTitle("retained")]), to: dispatcher)
+        #expect(deliveredOwners == [original, recovery])
+
+        // A frame that sends the same owner again delivers it again, as each command did before the core owned it.
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(recovery))
+        #expect(deliveredOwners == [original, recovery, recovery])
+
+        // A frame naming an owner the protocol does not define is refused whole.
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 6, base: 5),
+            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(Wire.FocusOwner(responder: 4, surface: 0, windowID: 1, generation: 8))
+        )
+        #expect(deliveredOwners == [original, recovery, recovery])
+        #expect(dispatcher.lastCommittedFrameSeq == 5)
     }
 
     @Test("empty keyframe prunes retained windows and stale gutter globals")
@@ -2981,30 +2985,35 @@ struct CommandDispatcherStagingTests {
 
     @Test("Signed gutter paint follows retained visual IDs and clears without replacing text or authorship")
     @MainActor func reviewGutterMarksOnRetainedRows() throws {
-        let (dispatcher, _) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
         let content = try sourceLineContent(
             [.normal, .virtualLine, .normal, .virtualLine, .normal], totalLines: 3, numberWidth: 3
         )
         let identity = Wire.ResidentGutterIdentity(contentEpoch: 8, lineCount: 3)
         let entries = try #require(Wire.GutterEntries.resident(contentEpoch: 8, lineCount: 3, overrides: []))
         func update(
-            _ entryUpdate: Wire.GutterEntryUpdate, authorship: Wire.GutterAuthorshipUpdate,
+            _ entryUpdate: Wire.GutterEntryUpdate,
             marks: [UInt64: Wire.GutterReviewMark] = [:]
         ) -> Wire.WindowGutterUpdate {
             Wire.WindowGutterUpdate(
                 windowId: 1, contentRow: 0, contentCol: 0, contentHeight: 2,
                 isActive: true, contentWidth: 80, cursorLine: 1,
                 lineNumberStyle: .hybrid, lineNumberWidth: 3, signColWidth: 0,
-                entryUpdate: entryUpdate, authorshipUpdate: authorship, reviewMarks: marks
+                entryUpdate: entryUpdate, reviewMarks: marks
             )
         }
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiWindowContent(data: content))
-        dispatcher.dispatch(.guiGutter(data: update(.replace(entries), authorship: .snapshot(
-            revision: 4, regions: [.init(role: .kept, unit: 0, firstLine: 1, firstColumn: 0, lastLine: 1)]
-        ), marks: [2: .removed, 3: .added])))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        // The core reads the authorship from the window's gutter bytes; Swift stages the window and its signed paint.
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [
+                .guiWindowContent(data: content), .guiGutter(data: update(.replace(entries), marks: [2: .removed, 3: .added])),
+            ]),
+            to: dispatcher,
+            coreOnly: CoreFrameHarness.authoredWindow(
+                windowID: 1, epoch: 8, lineCount: 3, authorship: (kind: 0, base: 0, revision: 4),
+                added: [.init(role: 2, firstLine: 1, lastLine: 1)]
+            )
+        )
         let before = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
         let colors = GutterThemeColors()
         func paint(_ surface: PresentedWindowSurface, index: Int) throws -> (text: String, fg: UInt32, bold: Bool)? {
@@ -3025,15 +3034,22 @@ struct CommandDispatcherStagingTests {
         let ordinary = try #require(try paint(before, index: 4))
         #expect(ordinary.text == "1" && ordinary.fg == colors.fgRGB && !ordinary.bold)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiGutter(data: update(.retainResident(identity), authorship: .retain(revision: 4))))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        #expect(before.authorship?.mark(line: 1, pin: false, continuation: false)?.authoredRole == .kept)
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.guiGutter(data: update(.retainResident(identity)))]),
+            to: dispatcher,
+            coreOnly: CoreFrameHarness.authoredWindow(
+                windowID: 1, epoch: 8, lineCount: 3, includeContent: false, authorship: (kind: 1, base: 4, revision: 4)
+            )
+        )
+        #expect(dispatcher.lastCommittedFrameSeq == 2)
         let after = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
         #expect(before.content.rowStore.version === after.content.rowStore.version)
         #expect(try paint(after, index: 1) == nil)
         let kept = try #require(try paint(after, index: 2))
         #expect(kept.text == "2" && kept.fg == colors.currentFgRGB && kept.bold)
-        #expect(after.renderGutter.authorship?.region(at: 1, pin: false, continuation: false)?.region.role == .kept)
+        #expect(after.authorship?.mark(line: 1, pin: false, continuation: false)?.authoredRole == .kept)
+        #expect(after.authorship?.revision == 4)
     }
 
     @Test("Frames reject stale review IDs and marks with the wrong row kind", arguments: [

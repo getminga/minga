@@ -11,6 +11,7 @@
 //! a frame the model would publish, and it never decides a frame's identity.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use minga_frontend_core::columns::checked_text;
 use minga_frontend_core::{Chrome, Effect, effect_of};
@@ -125,7 +126,8 @@ pub struct MingaCore {
     assembler: PacketAssembler,
     pending: VecDeque<Pending>,
     model: Model,
-    chrome: Chrome,
+    /// The chrome the last published frame left. Each publication replaces it whole, so a snapshot handed to the shell never changes under it.
+    chrome: Arc<Chrome>,
     quit: ApplicationQuit,
     sidecar: SidecarState,
     revision: u64,
@@ -361,7 +363,7 @@ impl MingaCore {
                 };
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let mut checked: Option<Option<FrameRejectionReason>> = None;
-                let chrome = &self.chrome;
+                let chrome: &Chrome = &self.chrome;
                 let mut missed_window_ref: Option<u16> = None;
                 let (status, kept) = self.model.handle_checked(&delivery, |next, staged| {
                     let staged = chrome.stage_recording_miss(next, staged, &mut missed_window_ref);
@@ -396,7 +398,7 @@ impl MingaCore {
                     _ => false,
                 };
                 if let Some(staged) = kept {
-                    self.chrome = staged.chrome;
+                    self.chrome = Arc::new(staged.chrome);
                     self.revision = self.revision.saturating_add(1);
                     for effect in staged.effects {
                         self.apply_effect(effect);
@@ -459,7 +461,7 @@ impl MingaCore {
         self.assembler = PacketAssembler::default();
         self.pending.clear();
         self.model = Model::new();
-        self.chrome = Chrome::default();
+        self.chrome = Arc::new(Chrome::default());
         self.sidecar = SidecarState::default();
         self.outbound.clear();
         self.effects.clear();
@@ -518,6 +520,11 @@ impl MingaCore {
     /// The shared chrome committed atomically with [`Self::committed`].
     pub fn chrome(&self) -> &Chrome {
         &self.chrome
+    }
+
+    /// The chrome committed with [`Self::committed`], shared: the shell holds it as the immutable snapshot of the frame it publishes, while later frames replace the session's own.
+    pub fn chrome_snapshot(&self) -> Arc<Chrome> {
+        Arc::clone(&self.chrome)
     }
 
     /// Sidecar presentation state published atomically with the committed model.

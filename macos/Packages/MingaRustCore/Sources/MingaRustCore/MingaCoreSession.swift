@@ -262,19 +262,12 @@ public struct MingaCoreSession: ~Copyable {
         return MingaWindowChrome(raw)
     }
 
-    /// Resolves the authorship strand on `line` for `windowID`.
-    public borrowing func authorshipStrand(
-        windowID: UInt16,
-        line: UInt32,
-        pin: Bool = false,
-        continuation: Bool = false
-    ) -> MingaAuthorshipStrand? {
-        var raw = CMingaMacosCore.MingaAuthorshipStrand()
-        guard minga_core_window_authorship_strand(handle, windowID, line, pin, continuation, &raw)
-        else {
-            return nil
+    /// The chrome the last published frame left, as an immutable snapshot that later frames never change. Take it at the settlement that publishes the frame, so chrome and windows come from the same frame.
+    public borrowing func chromeSnapshot() -> MingaChromeSnapshot {
+        guard let snapshot = MingaChromeSnapshot(minga_core_chrome_snapshot(handle)) else {
+            preconditionFailure("minga_core_chrome_snapshot returned NULL")
         }
-        return MingaAuthorshipStrand(raw)
+        return snapshot
     }
 
     /// Pops the next queued post-frame or out-of-band effect.

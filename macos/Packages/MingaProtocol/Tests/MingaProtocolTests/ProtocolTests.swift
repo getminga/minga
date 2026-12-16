@@ -105,58 +105,37 @@ private func appendConfigStateValue(_ data: inout Data, _ value: SettingValue) {
 
 @Suite("Protocol Decoder")
 struct ProtocolDecoderTests {
-    @Test("gui_focus_owner round-trips every responder and surface with UInt32 identities")
-    func decodeFocusOwner() throws {
-        #expect(PROTOCOL_VERSION >= 30, "Hover and launchpad owners require the v30 handshake")
-        #expect(OP_GUI_FOCUS_OWNER == 0xAA)
-        for responder in UInt8(0)...3 {
-            for surface in UInt8(0)...Wire.FocusOwner.outputSurface
-                where surface < Wire.FocusOwner.actMenuSurface || responder == 0 {
-                var packet = Data([0xFF, OP_GUI_FOCUS_OWNER, 0, 10, responder, surface])
-                appendWireU32(&packet, 0xA1B2_C3D4)
-                appendWireU32(&packet, 0x1234_5678)
-                packet.append(contentsOf: [OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 0])
-                let (command, consumed) = try decodeCommand(data: packet, offset: 1)
-                #expect(consumed == 13)
-                guard case .guiFocusOwner(let owner) = command else {
-                    Issue.record("Expected gui_focus_owner")
-                    return
-                }
-                #expect(owner.responder == responder)
-                #expect(owner.surface == surface)
-                #expect(owner.windowID == 0xA1B2_C3D4)
-                #expect(owner.generation == 0x1234_5678)
-                let (next, _) = try decodeCommand(data: packet, offset: consumed + 1)
-                guard case .commitFrame(7, _) = next else {
-                    Issue.record("Focus owner consumed the following command")
-                    return
-                }
+    @Test("gui_focus_owner and gui_search_state are stepped over whole and left to the shared Rust core")
+    func coreOwnedCommandsAreSteppedOver() throws {
+        var search = Data([1])
+        appendWireU32(&search, 3)
+        appendWireU32(&search, 1)
+        search.append(0)
+        search.append(contentsOf: [0, 6])
+        search.append(contentsOf: Array("needle".utf8))
+        appendWireU32(&search, 11)
+        appendWireU32(&search, 2)
+        search.append(0)
+        var focus = Data([1, 8])
+        appendWireU32(&focus, 0xA1B2_C3D4)
+        appendWireU32(&focus, 0x1234_5678)
+        for (opcode, body) in [(OP_GUI_FOCUS_OWNER, focus), (OP_GUI_SEARCH_STATE, search)] {
+            var packet = Data([0xFF, opcode, UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+            packet.append(body)
+            packet.append(contentsOf: [OP_COMMIT_FRAME, 0, 0, 0, 7, 0, 0, 0, 0])
+            let (command, consumed) = try decodeCommand(data: packet, offset: 1)
+            #expect(command == nil, "Swift does not decode opcode \(opcode)")
+            #expect(consumed == 3 + body.count)
+            let (next, _) = try decodeCommand(data: packet, offset: consumed + 1)
+            guard case .commitFrame(7, _) = next else {
+                Issue.record("Opcode \(opcode) consumed the following command")
+                return
             }
-        }
-    }
-
-    @Test("gui_focus_owner rejects malformed envelopes, truncation, and unknown enum bytes")
-    func decodeMalformedFocusOwner() {
-        for length in [0, 1, 9, 11] {
-            var packet = Data([OP_GUI_FOCUS_OWNER, 0, UInt8(length)])
-            packet.append(Data(repeating: 0, count: length))
+            // A command cut short of its declared length still breaks the packet.
+            var truncated = Data([opcode, UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+            truncated.append(body.dropLast())
             #expect(throws: ProtocolDecodeError.self) {
-                _ = try decodeCommand(data: packet, offset: 0)
-            }
-        }
-        let complete = Data([OP_GUI_FOCUS_OWNER, 0, 10, 1, 8, 0, 0, 0, 1, 0, 0, 0, 7])
-        for count in 1..<complete.count {
-            #expect(throws: ProtocolDecodeError.self) {
-                _ = try decodeCommand(data: Data(complete.prefix(count)), offset: 0)
-            }
-        }
-        let invalidValues: [(UInt8, UInt8)] = [(4, 0), (0, 20), (1, 16), (2, 17), (3, 18), (1, 19), (255, 255)]
-        for (responder, surface) in invalidValues {
-            var packet = complete
-            packet[3] = responder
-            packet[4] = surface
-            #expect(throws: ProtocolDecodeError.self) {
-                _ = try decodeCommand(data: packet, offset: 0)
+                _ = try decodeCommand(data: truncated, offset: 0)
             }
         }
     }

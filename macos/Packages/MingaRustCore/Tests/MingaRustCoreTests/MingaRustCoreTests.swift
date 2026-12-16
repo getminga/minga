@@ -328,8 +328,8 @@ struct MingaRustCoreTests {
         #expect(summary.focusOwner != nil)
     }
 
-    @Test("exposes chrome, authorship strand, effects, and quit handshake across Swift FFI")
-    func chromeAuthorshipEffectsAndQuitHandshake() throws {
+    @Test("exposes chrome, effects, and quit handshake across Swift FFI")
+    func chromeEffectsAndQuitHandshake() throws {
         var session = MingaCoreSession()
         #expect(session.quitBegin(waitingForFirstFrame: false) == MingaQuitDirectives(requestToSend: 1, pending: true))
         #expect(session.quitRequestSent(delivered: true).pending)

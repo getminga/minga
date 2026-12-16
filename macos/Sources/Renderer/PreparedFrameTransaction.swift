@@ -6,6 +6,7 @@
 
 import Foundation
 import MingaProtocol
+import MingaRustCore
 import MingaUI
 
 package extension GUIFrameImpact {
@@ -43,7 +44,7 @@ package extension GUIFrameImpact {
         case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
              .guiGitStatus,
              .guiEditTimeline, .guiTasksDrawer, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
-             .guiMinibuffer, .guiSearchState, .guiSidebars:
+             .guiMinibuffer, .guiSidebars:
             return .shell
 
         case .guiStatusBar, .guiAgentChat, .guiEmptyState:
@@ -53,7 +54,7 @@ package extension GUIFrameImpact {
             return [.shell, .windowOverlay]
 
         case .beginFrame, .commitFrame, .presentationOperation, .setTitle, .setWindowBg,
-             .clipboardWrite, .guiConfigState, .guiMenuBar, .guiFocusOwner:
+             .clipboardWrite, .guiConfigState, .guiMenuBar:
             return []
 
         case .applicationQuitResponse, .agentDesktopNotification, .guiRequest, .guiFileLocationAction, .guiDropResult, .resetProbe:
@@ -291,6 +292,19 @@ struct PreparedFrameTransaction {
     let operationCounts: PreparedFrameOperationCounts
     /// Transcript preparation work performed by this frame. Unrelated frames stay zeroed.
     let transcriptAccountingCounters: AgentTranscriptAccountingCounters
+
+    /// This transaction with the core chrome its frame committed, so its editor snapshot draws the core's gutter authorship.
+    func withChrome(_ chrome: MingaChromeSnapshot?) -> PreparedFrameTransaction {
+        // A staged snapshot's surfaces start with no authorship, so an authority without a core changes nothing.
+        guard let editorSnapshot, chrome != nil else { return self }
+        return PreparedFrameTransaction(
+            frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
+            theme: theme, chrome: self.chrome, overlays: overlays, resources: resources, focus: focus,
+            metadata: metadata, editorSnapshot: editorSnapshot.withChrome(chrome),
+            residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts,
+            transcriptAccountingCounters: transcriptAccountingCounters
+        )
+    }
 
     /// This transaction with the window background the core committed in the same frame, so its editor snapshot draws with it. The background is a core effect, not a staged command.
     func withDefaultBackground(_ rgb: UInt32) -> PreparedFrameTransaction {
@@ -601,7 +615,7 @@ struct PreparedFrameTransactionBuilder {
             registeredFontIds.insert(id)
             stageReplacing(command, key: .font(id), weight: resourceWeight, domain: .resource)
 
-        case .setCursorShape, .setLinkCursor, .guiFileTreeSelection, .guiFocusOwner:
+        case .setCursorShape, .setLinkCursor, .guiFileTreeSelection:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .focus
@@ -611,7 +625,7 @@ struct PreparedFrameTransactionBuilder {
              .guiPickerSelection, .guiPickerPreview, .guiActMenu,
              .guiAgentChat, .guiAgentQueue, .guiAgentHelp, .guiMinibuffer, .guiHoverPopup, .guiHoverAction,
              .guiSignatureHelp, .guiFloatPopup, .guiExtensionOverlay,
-             .guiSearchState, .guiEmptyState, .protocolError:
+             .guiEmptyState, .protocolError:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .overlay
@@ -1202,7 +1216,6 @@ private extension RenderCommand {
         case .guiExtensionOverlay: 50
         case .guiExtensionPanel: 51
         case .guiExtensionRuntime: 52
-        case .guiSearchState: 53
         case .guiSidebars: 54
         case .guiEmptyState: 55
         case .applicationQuitResponse: 56
@@ -1212,7 +1225,6 @@ private extension RenderCommand {
         case .guiCompletionSelection: 60
         case .guiPickerSelection: 61
         case .guiTextPresentation: 62
-        case .guiFocusOwner: 64
         case .guiAgentHelp: 65
         case .agentDesktopNotification: 66
         case .guiTasksDrawer: 67

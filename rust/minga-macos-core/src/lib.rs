@@ -503,6 +503,101 @@ mod tests {
         }
     }
 
+    /// Appends one more section to a `gui_gutter_cmd` command, bumping its section count.
+    fn with_extra_gutter_section(mut cmd: Vec<u8>, id: u8, body: &[u8]) -> Vec<u8> {
+        cmd[1] += 1;
+        cmd.push(id);
+        write_u16(&mut cmd, body.len() as u16);
+        cmd.extend_from_slice(body);
+        cmd
+    }
+
+    fn label_table(unit: u64, label: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        write_u16(&mut body, 1);
+        write_u64(&mut body, unit);
+        write_u16(&mut body, label.len() as u16);
+        body.extend_from_slice(label);
+        body
+    }
+
+    #[test]
+    fn a_repeated_authorship_header_or_label_table_refuses_the_frame_while_region_chunks_repeat() {
+        let mut core = MingaCore::new();
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(1, 0, 1));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(with_extra_gutter_section(
+            gui_gutter_cmd(1, 1, None, Some((10, &[(0, 42, 0, 0, 0)]))),
+            0x0D,
+            &label_table(42, b"agent"),
+        ));
+        kf.extend(commit_frame(1, 0));
+        assert_eq!(core.feed_bytes(&packet4(&kf)).frames_committed, 1);
+        let _ = core.take_outbound();
+        let committed = |core: &MingaCore| {
+            let authorship = core
+                .chrome()
+                .window(1)
+                .and_then(|w| w.gutter.as_ref())
+                .and_then(|g| g.authorship.clone())
+                .expect("committed authorship");
+            (
+                authorship.revision,
+                authorship.unit_labels.get(&42).cloned(),
+            )
+        };
+        assert_eq!(committed(&core), (10, Some("agent".to_string())));
+
+        let mut header = vec![0];
+        write_u64(&mut header, 0);
+        write_u64(&mut header, 12);
+        let duplicates = [
+            ("authorship header", 0x06, header),
+            ("label table", 0x0D, label_table(42, b"other")),
+        ];
+        for (idx, (name, id, body)) in duplicates.into_iter().enumerate() {
+            let seq = (idx + 2) as u32;
+            let base = gui_gutter_cmd(1, 1, None, Some((11, &[(0, 42, 0, 0, 0)])));
+            let base = with_extra_gutter_section(base, 0x0D, &label_table(42, b"agent"));
+            let mut bad = Vec::new();
+            bad.extend(begin_frame(seq, 1, 1));
+            bad.extend(with_extra_gutter_section(base, id, &body));
+            bad.extend(commit_frame(seq, 0));
+            let summary = core.feed_bytes(&packet4(&bad));
+            assert_eq!(summary.frames_committed, 0, "{name}");
+            assert_eq!(summary.frames_rejected, 1, "{name}");
+            let rejected = core.take_outbound().expect("frame_rejected queued");
+            assert_eq!(rejected[4], opcodes::FRAME_REJECTED, "{name}");
+            assert_eq!(
+                rejected[17],
+                minga_wire::generated::enums::FrameRejectionReason::DecodeFailure.to_wire(),
+                "{name}"
+            );
+            assert_eq!(committed(&core), (10, Some("agent".to_string())), "{name}");
+        }
+
+        // Region chunks are not singletons: a second 0x07 chunk adds its regions.
+        let mut chunk = Vec::new();
+        write_u16(&mut chunk, 1);
+        chunk.push(0);
+        write_u64(&mut chunk, 42);
+        write_u32(&mut chunk, 2);
+        write_u32(&mut chunk, 0);
+        write_u32(&mut chunk, 2);
+        let mut good = Vec::new();
+        good.extend(begin_frame(4, 1, 1));
+        good.extend(with_extra_gutter_section(
+            gui_gutter_cmd(1, 1, None, Some((11, &[(0, 42, 0, 0, 0)]))),
+            0x07,
+            &chunk,
+        ));
+        good.extend(commit_frame(4, 0));
+        assert_eq!(core.feed_bytes(&packet4(&good)).frames_committed, 1);
+        assert_eq!(committed(&core).0, 11);
+    }
+
     #[test]
     fn stale_quit_response_changes_nothing_when_applied() {
         let mut core = MingaCore::new();
@@ -1009,10 +1104,15 @@ mod ffi_tests {
             assert_eq!(wchrome.sign_col_width, 2);
             assert!(wchrome.has_authorship);
 
+            let snapshot = minga_core_chrome_snapshot(handle);
+            assert!(!snapshot.is_null());
+            let authorship = minga_chrome_snapshot_authorship(snapshot, 1);
+            assert!(!authorship.is_null());
+            assert_eq!(minga_authorship_revision(authorship), 1);
+            assert!(!minga_authorship_is_empty(authorship));
             let mut strand = MingaAuthorshipStrand::default();
-            assert!(minga_core_window_authorship_strand(
-                handle,
-                1,
+            assert!(minga_authorship_mark(
+                authorship,
                 0,
                 false,
                 false,
@@ -1021,6 +1121,9 @@ mod ffi_tests {
             assert_eq!(strand.role, 0);
             assert_eq!(strand.unit, 77);
             assert!(strand.is_head);
+            let mut focus = MingaFocusOwner::default();
+            assert!(minga_chrome_snapshot_focus_owner(snapshot, &mut focus));
+            assert_eq!((focus.surface, focus.window_id), (0, 1));
 
             let mut saw_title = false;
             let mut eff = MingaCoreEffect::default();
@@ -1034,7 +1137,16 @@ mod ffi_tests {
             }
             assert!(saw_title);
 
+            // The snapshot outlives the session that published it, and its borrows stay valid.
             minga_core_free(handle);
+            assert!(minga_authorship_mark(
+                authorship,
+                0,
+                false,
+                false,
+                &mut strand
+            ));
+            minga_chrome_snapshot_free(snapshot);
         }
     }
 

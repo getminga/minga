@@ -6,6 +6,7 @@ import AppKit
 import os.log
 import os.signpost
 import MingaProtocol
+import MingaRustCore
 
 extension CoreTextMetalRenderer {
     // MARK: - Native Gutter Rendering
@@ -17,6 +18,7 @@ extension CoreTextMetalRenderer {
     /// Diagnostic signs are rendered as CTLine textures.
     func renderGutterEntries(
         gutter: Wire.WindowGutter,
+        authorship: MingaAuthorship?,
         cellW: Float, cellH: Float, scale: Float,
         textYOffset: Float,
         contentTopPx: Float,
@@ -69,18 +71,18 @@ extension CoreTextMetalRenderer {
             let foldX = xOffset + Float(Self.foldColumnOffset(gutter)) * cellW * scale
 
             // Use the code-facing point gap without moving the sign, line number or text rectangles.
-            if let authorship = gutter.authorship, row.showsSourceText {
+            if let authorship, row.showsSourceText {
                 let continuation = row.rowType == .wrapContinuation
                 let pin = firstVisibleSourceRow
                 firstVisibleSourceRow = false
-                if let mark = authorship.region(at: row.bufLine, pin: pin, continuation: continuation) {
-                    let pinned = pin && mark.head && (continuation || mark.region.firstLine < row.bufLine)
+                if let mark = authorship.mark(line: row.bufLine, pin: pin, continuation: continuation) {
+                    let pinned = pin && mark.isHead && (continuation || mark.firstLine < row.bufLine)
                     let markWidth = max(Int((10 * scale).rounded(.down)), 1)
                     let prefix = Float(signColWidth + Int(gutter.lineNumberWidth)) * cellW * scale
                     let x = xOffset + prefix + (gutterPaddingPx - Float(markWidth)) / 2
                     if pinned && yPos > clipTop,
                        let body = renderGutterTwist(
-                           mark: (mark.region, false, mark.shared), line: row.bufLine, pinned: false,
+                           mark: mark, head: false, line: row.bufLine, pinned: false,
                            windowId: gutter.windowId, background: frameState.defaultBg,
                            x: x, y: yPos, width: markWidth, height: cellH * scale,
                            clipTop: clipTop + cellH * scale, clipBottom: clipBottom, atlas: atlas,
@@ -94,18 +96,19 @@ extension CoreTextMetalRenderer {
                         ))
                     }
                     if let painted = renderGutterTwist(
-                        mark: mark, line: row.bufLine, pinned: pinned, windowId: gutter.windowId,
+                        mark: mark, head: mark.isHead, line: row.bufLine, pinned: pinned, windowId: gutter.windowId,
                         background: frameState.defaultBg,
                         x: x, y: pinned ? clipTop : yPos, width: markWidth, height: cellH * scale,
                         clipTop: twistClipTop, clipBottom: clipBottom, atlas: atlas,
                         windowRenderer: windowRenderer, bgQuads: &gutterMarkQuads, lineInstances: &gutterMarkInstances
                     ) {
-                        let head: PresentedEditorGeometry.ReviewHead? = if mark.head,
-                            mark.region.role == .pending || mark.region.role == .deletion {
+                        let role = mark.authoredRole
+                        let head: PresentedEditorGeometry.ReviewHead? = if mark.isHead,
+                            role == .pending || role == .deletion {
                             .init(windowID: gutter.windowId, gutterRevision: authorship.revision,
-                                  kind: mark.region.role == .pending ? .pending : .deletion,
-                                  unit: mark.region.unit, sourceLine: mark.region.firstLine, byteColumn: mark.region.firstColumn,
-                                  ownerLabel: authorship.unitLabel(for: mark.region.unit))
+                                  kind: role == .pending ? .pending : .deletion,
+                                  unit: mark.unit, sourceLine: mark.firstLine, byteColumn: mark.firstColumn,
+                                  ownerLabel: authorship.unitLabel(for: mark.unit))
                         } else {
                             nil
                         }
@@ -183,13 +186,14 @@ extension CoreTextMetalRenderer {
     }
 
     private func renderGutterTwist(
-        mark: (region: Wire.AuthoredGutterRegion, head: Bool, shared: Bool), line: UInt32, pinned: Bool,
+        mark: MingaAuthorshipStrand, head: Bool, line: UInt32, pinned: Bool,
         windowId: UInt16, background: UInt32, x: Float, y: Float, width: Int, height: Float,
         clipTop: Float, clipBottom: Float, atlas: LineTextureAtlas, windowRenderer: WindowContentRenderer,
         bgQuads: inout [QuadGPU], lineInstances: inout [LineGPU]
     ) -> (y: Float, height: Float)? {
         let theme = currentThemeColors
-        if mark.region.role == .you {
+        let role = mark.authoredRole
+        if role == .you {
             let humanColor = theme?.roleColorRGB(.you) ?? windowRenderer.defaultFgRGB
             let strandWidth = max(1, Float(width) * 0.15)
             let color = colorFromU24(humanColor, default: .zero)
@@ -199,19 +203,19 @@ extension CoreTextMetalRenderer {
             return quad.map { (y: $0.position.y, height: $0.size.y) }
         }
         let variant: TwistVariant
-        if mark.region.role == .kept {
+        if role == .kept {
             variant = .kept
-        } else if mark.head {
+        } else if head {
             variant = .head
         } else {
-            variant = line == mark.region.lastLine ? .last : .body
+            variant = line == mark.lastLine ? .last : .body
         }
-        let single = variant == .head && mark.region.firstLine == mark.region.lastLine
+        let single = variant == .head && mark.firstLine == mark.lastLine
         let strand = theme?.roleColorRGB(variant.strand) ?? windowRenderer.defaultFgRGB
-        let shadeRole = mark.shared ? TwistVariant.shared.shade : variant.shade
+        let shadeRole = mark.sharedWithUser ? TwistVariant.shared.shade : variant.shade
         let shade = shadeRole.flatMap { theme?.roleColorRGB($0) } ?? strand
         guard let entry = windowRenderer.renderGutterTwist(
-            variant, singleLine: single, shared: mark.shared, strand: strand, shade: shade, background: background,
+            variant, singleLine: single, shared: mark.sharedWithUser, strand: strand, shade: shade, background: background,
             width: width, windowId: windowId, atlas: atlas, metrics: &frameMetrics
         ) else { return nil }
         let (origin, size) = atlas.uvForSlot(entry.slotIndex, pixelWidth: entry.pixelWidth)
@@ -507,7 +511,7 @@ extension CoreTextMetalRenderer {
         guard let foldMotion, foldMotion.windowId == surface.windowId else { return surface }
         return PresentedWindowSurface(
             content: foldMotion.content, residentSemantics: surface.residentSemantics, gutter: surface.gutter,
-            paneGeometry: surface.paneGeometry, indentGuides: surface.indentGuides
+            paneGeometry: surface.paneGeometry, indentGuides: surface.indentGuides, authorship: surface.authorship
         )
     }
 
@@ -959,8 +963,8 @@ extension CoreTextMetalRenderer {
         }
 
         let gutterTextures = preparedSurfaces.reduce(0) { total, preparedSurface in
-            let gutter = preparedSurface.surface.renderGutter
-            return total + gutterTextureDemand(gutter, slice: preparedSurface.slice)
+            let surface = preparedSurface.surface
+            return total + gutterTextureDemand(surface.renderGutter, authorship: surface.authorship, slice: preparedSurface.slice)
         }
 
         let demand = bufferRows + lineAnnotations + gutterTextures
@@ -970,10 +974,11 @@ extension CoreTextMetalRenderer {
 
     package nonisolated static func gutterTextureDemand(
         _ gutter: Wire.WindowGutter,
+        authorship: MingaAuthorship?,
         slice: RendererRowSlice
     ) -> Int {
         // Six texture keys per pane: single/multiline head, body, last, kept, and shared.
-        var demand = if gutter.authorship?.isEmpty == false { min(slice.rows.count, 6) } else { 0 }
+        var demand = if authorship?.isEmpty == false { min(slice.rows.count, 6) } else { 0 }
         if gutter.isActive && gutter.cursorDiagnostic != nil && !slice.rows.isEmpty { demand += 1 }
         for (offset, row) in slice.rows.enumerated() {
             let rowIndex = slice.rowIndices[offset]

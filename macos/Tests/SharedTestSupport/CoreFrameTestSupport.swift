@@ -5,6 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -38,9 +39,9 @@ final class CoreFrameHarness {
     /// Delivers one packet through the dispatcher's production entry point. `rawTail` appends bytes only the core reads (for example an unknown opcode); `swiftFailure` makes Swift's decode of the packet fail; `connectionID` delivers it as from that connection.
     func send(
         _ commands: [RenderCommand], to dispatcher: CommandDispatcher,
-        rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil, connectionID: UInt64? = nil
+        coreOnly: Data = Data(), rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil, connectionID: UInt64? = nil
     ) {
-        let packet = packet(commands, rawTail: rawTail, swiftFailure: swiftFailure)
+        let packet = packet(commands, coreOnly: coreOnly, rawTail: rawTail, swiftFailure: swiftFailure)
         if let connectionID {
             dispatcher.dispatch(packet, connectionID: connectionID)
         } else {
@@ -69,9 +70,12 @@ final class CoreFrameHarness {
     }
 
     /// The packet the reader thread would deliver for `commands`.
-    func packet(_ commands: [RenderCommand], rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
+    func packet(_ commands: [RenderCommand], coreOnly: Data = Data(), rawTail: Data = Data(), swiftFailure: DecodedFrameFailure? = nil) -> InboundPacket {
         var payload = Data()
-        for command in commands { payload.append(Self.wire(command)) }
+        for command in commands {
+            if case .commitFrame = command { payload.append(coreOnly) }
+            payload.append(Self.wire(command))
+        }
         payload.append(rawTail)
         var framed = Data()
         Self.appendU32(UInt32(payload.count), to: &framed)
@@ -186,6 +190,175 @@ final class CoreFrameHarness {
 
     static func appendU32(_ value: UInt32, to data: inout Data) {
         withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+
+    // MARK: - Core-only chrome bytes
+
+    /// `gui_focus_owner` as the BEAM encodes it.
+    static func focusOwner(_ owner: Wire.FocusOwner) -> Data {
+        var body = Data([owner.responder, owner.surface])
+        appendU32(owner.windowID, to: &body)
+        appendU32(owner.generation, to: &body)
+        return length16(OP_GUI_FOCUS_OWNER, body)
+    }
+
+    /// `gui_search_state` as the BEAM encodes it.
+    static func searchState(
+        active: Bool, matchCount: UInt32 = 0, currentIndex: UInt32 = 0, flags: UInt8 = 0,
+        query: String = "", sessionID: UInt32 = 0, acknowledgedEditSeq: UInt32 = 0, status: UInt8 = 0
+    ) -> Data {
+        let queryBytes = Data(query.utf8)
+        var body = Data([active ? 1 : 0])
+        appendU32(matchCount, to: &body)
+        appendU32(currentIndex, to: &body)
+        body.append(flags)
+        body.append(contentsOf: [UInt8(queryBytes.count >> 8), UInt8(queryBytes.count & 0xFF)])
+        body.append(queryBytes)
+        appendU32(sessionID, to: &body)
+        appendU32(acknowledgedEditSeq, to: &body)
+        body.append(status)
+        return length16(OP_GUI_SEARCH_STATE, body)
+    }
+
+    /// One authored region as `gui_gutter` section 0x07 carries it.
+    struct AuthoredRegion {
+        var role: UInt8
+        var unit: UInt64 = 0
+        var firstLine: UInt32
+        var firstColumn: UInt32 = 0
+        var lastLine: UInt32
+    }
+
+    /// A resident `gui_window_content` with `lineCount` plain rows and its `gui_gutter`, which carries authorship when `authorship` is set: `kind` 0 (snapshot), 1 (retain) or 2 (patch). Only the core needs these bytes; Swift gets the window as commands.
+    static func authoredWindow(
+        windowID: UInt16, epoch: UInt32, lineCount: UInt32, includeContent: Bool = true,
+        authorship: (kind: UInt8, base: UInt64, revision: UInt64)?,
+        added: [AuthoredRegion] = [], labels: [(unit: UInt64, label: String)]? = nil
+    ) -> Data {
+        var data = Data()
+        if includeContent {
+            var header = Data()
+            appendU16(windowID, to: &header)
+            header.append(0x01 | 0x02 | 0x04)
+            header.append(contentsOf: [0, 0, 0, 0, 0, 0, 0])
+            appendU32(epoch, to: &header)
+            var rows = Data()
+            appendU32(lineCount, to: &rows)
+            for line in 0..<lineCount {
+                rows.append(0)
+                appendU64(UInt64(line + 1), to: &rows)
+                appendU32(line, to: &rows)
+                appendU32(line + 10, to: &rows)
+                appendU32(1, to: &rows)
+                let text = Data("line \(line)".utf8)
+                appendU32(UInt32(text.count), to: &rows)
+                rows.append(text)
+                rows.append(contentsOf: [0, 0, 0, 0])
+            }
+            var geometry = Data()
+            appendU16(windowID, to: &geometry)
+            for _ in 0..<5 { for value: UInt16 in [0, 0, 80, 24] { appendU16(value, to: &geometry) } }
+            appendU32(0, to: &geometry)
+            for value: UInt16 in [0, 24, 80] { appendU16(value, to: &geometry) }
+            appendU32(lineCount, to: &geometry)
+            appendU32(0, to: &geometry)
+            appendU32(lineCount, to: &geometry)
+            appendU16(4, to: &geometry)
+            appendU16(2, to: &geometry)
+            geometry.append(0)
+            var payload = Data([3])
+            for (id, section) in [(UInt8(0x01), header), (0x02, rows), (0x08, geometry)] {
+                payload.append(id)
+                appendU32(UInt32(section.count), to: &payload)
+                payload.append(section)
+            }
+            data.append(OP_GUI_WINDOW_CONTENT)
+            appendU32(UInt32(payload.count), to: &data)
+            data.append(payload)
+        }
+
+        var sections: [(UInt8, Data)] = []
+        var window = Data()
+        for value: UInt16 in [windowID, 0, 0, 24] { appendU16(value, to: &window) }
+        window.append(1)
+        appendU16(80, to: &window)
+        sections.append((0x01, window))
+        var config = Data()
+        appendU32(0, to: &config)
+        config.append(contentsOf: [0, 4, 2])
+        sections.append((0x02, config))
+        var resident = Data()
+        appendU32(epoch, to: &resident)
+        appendU32(lineCount, to: &resident)
+        resident.append(includeContent ? 0 : 1)
+        sections.append((0x04, resident))
+        if includeContent { sections.append((0x05, Data([0, 0]))) }
+        if let authorship {
+            var header = Data([authorship.kind])
+            appendU64(authorship.base, to: &header)
+            appendU64(authorship.revision, to: &header)
+            sections.append((0x06, header))
+        }
+        if !added.isEmpty {
+            var body = Data()
+            appendU16(UInt16(added.count), to: &body)
+            for region in added {
+                body.append(region.role)
+                appendU64(region.unit, to: &body)
+                appendU32(region.firstLine, to: &body)
+                appendU32(region.firstColumn, to: &body)
+                appendU32(region.lastLine, to: &body)
+            }
+            sections.append((0x07, body))
+        }
+        if let labels {
+            var body = Data()
+            appendU16(UInt16(labels.count), to: &body)
+            for entry in labels {
+                appendU64(entry.unit, to: &body)
+                let text = Data(entry.label.utf8)
+                appendU16(UInt16(text.count), to: &body)
+                body.append(text)
+            }
+            sections.append((0x0D, body))
+        }
+        data.append(contentsOf: [OP_GUI_GUTTER, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(UInt16(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
+    /// The chrome a fresh core commits for one keyframe holding `coreOnly`, for renderer tests that draw a hand-built snapshot.
+    static func committedChrome(_ coreOnly: Data) -> MingaChromeSnapshot {
+        var payload = Data()
+        for command in keyframe(frameSeq: 1) {
+            if case .commitFrame = command { payload.append(coreOnly) }
+            payload.append(wire(command))
+        }
+        var framed = Data()
+        appendU32(UInt32(payload.count), to: &framed)
+        framed.append(payload)
+        var session = MingaCoreSession()
+        let status = session.feedData(framed)
+        precondition(status.ok && status.framesCommitted == 1, "the core refused the chrome fixture")
+        return session.chromeSnapshot()
+    }
+
+    static func appendU16(_ value: UInt16, to data: inout Data) {
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+
+    static func appendU64(_ value: UInt64, to data: inout Data) {
+        withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+    }
+
+    private static func length16(_ opcode: UInt8, _ body: Data) -> Data {
+        var data = Data([opcode, UInt8(body.count >> 8), UInt8(body.count & 0xFF)])
+        data.append(body)
+        return data
     }
 }
 

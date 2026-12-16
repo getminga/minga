@@ -1898,73 +1898,104 @@ struct GUIGutterDecoderTests {
         }
     }
 
-    @Test("Authorship patch keeps the exact selected region against the committed base")
-    func decodeResidentGutterAuthorshipPatch() throws {
+    @Test("Gutter authorship sections (0x06 to 0x08, 0x0D) are stepped over and left to the shared Rust core")
+    func residentGutterStepsOverAuthorship() throws {
         let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
-        let patch = Data([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6])
-        let pending = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
-        let kept = Data([0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
-        let human = Data([0, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 4, 0, 0, 0, 7])
-        func decode(_ sections: [(UInt8, Data)], retain: Bool) throws -> Wire.WindowGutterUpdate {
-            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retain, overrides: retain ? nil : [])
-            data[1] += UInt8(sections.count)
-            for (id, section) in sections {
-                data.append(contentsOf: buildSectionData(id, section))
-            }
-            let command = try decodeCommand(data: data, offset: 0).0
-            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
-            return update
-        }
-
-        let startUpdate = try decode([(0x06, snapshot), (0x07, pending), (0x07, human)], retain: false)
-        let start = try #require(startUpdate.resolved(reusing: nil))
-        let keep = try decode([(0x06, patch), (0x07, kept), (0x08, pending)], retain: true)
-        let settled = try #require(keep.resolved(reusing: start))
-        let region = try #require(settled.authorship?.region(at: 5, pin: false, continuation: false)?.region)
-        #expect(region.role == .kept && region.unit == 0)
-        #expect(region.firstLine == 5 && region.firstColumn == 2 && region.lastLine == 6)
-        #expect(start.authorship?.region(at: 5, pin: false, continuation: false)?.region.unit == 41)
-        let shared = try #require(start.authorship?.region(at: 6, pin: true, continuation: false))
-        #expect(shared.region.unit == 41 && shared.head && shared.shared)
-        let humanOnly = try #require(settled.authorship?.region(at: 7, pin: false, continuation: false))
-        #expect(humanOnly.region.role == .you && !humanOnly.head && !humanOnly.shared)
-        #expect(keep.resolved(reusing: settled) == nil)
-        #expect(throws: ProtocolDecodeError.self) {
-            _ = try decode([(0x07, kept)], retain: false)
-        }
-    }
-
-    @Test("Authorship labels (0x0D) resolve, retain across frames, and clear on empty replacement")
-    func decodeResidentGutterAuthorshipLabels() throws {
-        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
-        let retain = Data([1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
-        let patch = Data([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 6])
         let pending = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 2, 0, 0, 0, 6])
         var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
         appendString16(&labels, "Fix auth lookup")
-        let clearLabels = Data([0, 0])
-        func decode(_ sections: [(UInt8, Data)], retainOverrides: Bool) throws -> Wire.WindowGutterUpdate {
-            var data = residentGutterData(epoch: 7, lineCount: 100, retain: retainOverrides, overrides: retainOverrides ? nil : [])
-            data[1] += UInt8(sections.count)
-            for (id, section) in sections {
-                data.append(contentsOf: buildSectionData(id, section))
-            }
-            let command = try decodeCommand(data: data, offset: 0).0
-            guard case .guiGutter(let update) = command else { throw ProtocolDecodeError.malformed }
-            return update
+        var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+        let sections: [(UInt8, Data)] = [(0x06, snapshot), (0x07, pending), (0x08, pending), (0x0D, labels)]
+        data[1] += UInt8(sections.count)
+        for (id, section) in sections {
+            data.append(contentsOf: buildSectionData(id, section))
         }
+        let (command, consumed) = try decodeCommand(data: data, offset: 0)
+        #expect(consumed == data.count)
+        guard case .guiGutter(let update) = command else {
+            Issue.record("Expected gui_gutter")
+            return
+        }
+        #expect(update.windowId == 1 && update.replacementEntries?.residentIdentity?.lineCount == 100)
+    }
 
-        let startUpdate = try decode([(0x06, snapshot), (0x07, pending), (0x0D, labels)], retainOverrides: false)
-        let start = try #require(startUpdate.resolved(reusing: nil))
-        #expect(start.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+    @Test("Authorship regions and labels still count toward the frame's array and text budgets with the gutter's other collections")
+    func authorshipChargesTheFrameDecodeBudget() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        // Two pending regions in one chunk.
+        var regions = Data([0, 2])
+        for line: UInt8 in [5, 9] {
+            regions.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, line, 0, 0, 0, 0, 0, 0, 0, line])
+        }
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix")
+        let overrides = [
+            Wire.GutterEntry(bufLine: 1, displayType: .normal, signType: .gitModified),
+            Wire.GutterEntry(bufLine: 2, displayType: .normal, signType: .gitAdded),
+        ]
+        func packet(authorship: Bool) -> Data {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: overrides)
+            guard authorship else { return data }
+            let sections: [(UInt8, Data)] = [(0x06, snapshot), (0x07, regions), (0x0D, labels)]
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        let plain = try decodeFrame(from: packet(authorship: false)).resourceWeight
+        let authored = try decodeFrame(from: packet(authorship: true)).resourceWeight
+        // Two regions plus one label are array entries; the label's three bytes are owned text.
+        #expect(authored.arrayEntries == plain.arrayEntries + 3)
+        #expect(authored.ownedUTF8Bytes == plain.ownedUTF8Bytes + 3)
 
-        let retainedUpdate = try decode([(0x06, retain)], retainOverrides: true)
-        let retained = try #require(retainedUpdate.resolved(reusing: start))
-        #expect(retained.authorship?.unitLabel(for: 41) == "Fix auth lookup")
+        let defaults = FrameResourcePolicy.default
+        func policy(arrayEntries: Int) -> FrameResourcePolicy {
+            FrameResourcePolicy(
+                wire: defaults.wire,
+                decode: .init(weight: .init(
+                    commands: 1, ownedUTF8Bytes: authored.ownedUTF8Bytes, arrayEntries: arrayEntries,
+                    rows: 0, spans: 0, overlays: 0, spliceEntries: 0, locatorEntries: 0
+                )),
+                staging: defaults.staging,
+                resident: defaults.resident
+            )
+        }
+        // At the limit the mixed frame decodes; one entry under it, the authorship pushes the frame over.
+        _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries))
+        _ = try decodeFrame(from: packet(authorship: false), policy: policy(arrayEntries: authored.arrayEntries - 1))
+        do {
+            _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries - 1))
+            Issue.record("expected the authorship entries to exceed the array budget")
+        } catch let error as ProtocolDecodeError {
+            #expect(error.isResourceFailure)
+        }
+        // A region chunk whose length disagrees with its count is malformed.
+        var short = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+        short[1] += 2
+        short.append(contentsOf: buildSectionData(0x06, snapshot))
+        short.append(contentsOf: buildSectionData(0x07, regions.dropLast()))
+        #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: short, offset: 0) }
+    }
 
-        let clearedUpdate = try decode([(0x06, patch), (0x0D, clearLabels)], retainOverrides: true)
-        let cleared = try #require(clearedUpdate.resolved(reusing: retained))
-        #expect(cleared.authorship?.unitLabel(for: 41) == nil)
+    @Test("A second authorship header or label table is malformed, as the core refuses it, while region chunks repeat")
+    func repeatedAuthorshipSingletonsAreMalformed() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        var region = Data([0, 1])
+        region.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix")
+        func gutter(_ sections: [(UInt8, Data)]) -> Data {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x07, region), (0x0D, labels)]), offset: 0)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x06, snapshot)]), offset: 0)
+        }
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x0D, labels), (0x0D, labels)]), offset: 0)
+        }
     }
 
     @Test("Resident gutter replacement requires explicit complete override section")

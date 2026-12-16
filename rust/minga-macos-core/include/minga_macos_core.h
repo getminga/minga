@@ -553,15 +553,77 @@ bool minga_core_window_chrome(
     MingaWindowChromeMeta *out_meta
 );
 
-/** Resolves the authorship strand at `buf_line` for `window_id`. Returns false if no strand covers that line. */
-bool minga_core_window_authorship_strand(
-    const MingaCoreHandle *handle,
-    uint16_t window_id,
+/* --- Chrome snapshots --- */
+
+/**
+ * The chrome one published frame left, shared with the session that published it. It never changes: later
+ * frames replace the session's chrome, not this one. Every pointer an accessor returns borrows from it and
+ * stays valid until `minga_chrome_snapshot_free`, even after the session is freed.
+ */
+typedef struct MingaChromeSnapshot MingaChromeSnapshot;
+
+/** One window's committed authorship, borrowed from a `MingaChromeSnapshot`. */
+typedef struct MingaAuthorship MingaAuthorship;
+
+/** The committed `gui_focus_owner` (0xAA). */
+typedef struct MingaFocusOwner {
+    uint8_t responder;
+    uint8_t surface;
+    uint32_t window_id;
+    uint32_t generation;
+} MingaFocusOwner;
+
+/** The committed `gui_search_state`. `query_ptr` borrows the query's UTF-8 bytes from the snapshot. */
+typedef struct MingaSearchState {
+    bool active;
+    uint32_t match_count;
+    uint32_t current_index;
+    uint8_t flags;
+    const uint8_t *query_ptr;
+    size_t query_len;
+    uint32_t session_id;
+    uint32_t acknowledged_edit_seq;
+    uint8_t status;
+} MingaSearchState;
+
+/** Returns the chrome the session's last published frame left as a new snapshot the caller frees with `minga_chrome_snapshot_free`. NULL when `handle` is NULL. */
+MingaChromeSnapshot *minga_core_chrome_snapshot(const MingaCoreHandle *handle);
+
+/** Frees a snapshot. Safe with NULL. No pointer borrowed from it may be used afterwards. */
+void minga_chrome_snapshot_free(MingaChromeSnapshot *snapshot);
+
+/** Writes the focus owner. Returns false when no frame since the last keyframe named one. */
+bool minga_chrome_snapshot_focus_owner(const MingaChromeSnapshot *snapshot, MingaFocusOwner *out);
+
+/** Whether `snapshot` holds the very focus owner command `previous` holds (no frame between them named it again). NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_focus_owner(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** Writes the search state, borrowing its query from the snapshot. Returns false when no frame since the last keyframe sent one. */
+bool minga_chrome_snapshot_search_state(const MingaChromeSnapshot *snapshot, MingaSearchState *out);
+
+/** Whether `snapshot` holds the very search state command `previous` holds (no frame between them sent it again). NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_search_state(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
+/** Borrows `window_id`'s committed authorship, or NULL when its gutter carries none. */
+const MingaAuthorship *minga_chrome_snapshot_authorship(const MingaChromeSnapshot *snapshot, uint16_t window_id);
+
+/** The authorship's revision. 0 for NULL. */
+uint64_t minga_authorship_revision(const MingaAuthorship *authorship);
+
+/** Whether the authorship has no regions. True for NULL. */
+bool minga_authorship_is_empty(const MingaAuthorship *authorship);
+
+/** Resolves the strand on source line `buf_line` (`pin`: the first source row a pane shows; `continuation`: a wrapped row's later part). Returns false when no strand covers it. */
+bool minga_authorship_mark(
+    const MingaAuthorship *authorship,
     uint32_t buf_line,
     bool pin,
     bool continuation,
     MingaAuthorshipStrand *out_strand
 );
+
+/** Borrows the label of authored unit `unit`. Returns false for unit 0 or a unit with no label. */
+bool minga_authorship_unit_label(const MingaAuthorship *authorship, uint64_t unit, const uint8_t **out_ptr, size_t *out_len);
 
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);

@@ -955,6 +955,7 @@ package final class CoreTextMetalRenderer {
             let gutterBottomPx = min(gutterTopPx + Float(committedVisibleRows) * displayCellH * scale, gutterFrameBottomPx)
             renderGutterEntries(
                 gutter: windowGutter,
+                authorship: preparedSurface.surface.authorship,
                 cellW: cellW, cellH: displayCellH, scale: scale,
                 textYOffset: textYOffset,
                 contentTopPx: gutterTopPx,

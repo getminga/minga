@@ -148,6 +148,8 @@ package final class CommandDispatcher {
 
     /// The newest complete committed editor snapshot available for Metal submission.
     package private(set) var committedEditorSnapshot: CommittedEditorSnapshot?
+    /// The core chrome the last published frame left. Focus and search are applied when a newer snapshot carries a command this one does not share, which is when a frame sent it.
+    private var committedChrome: MingaChromeSnapshot?
 
 
     /// Whether the last committed editor draws gutter margins beside every pane's text, an input to the
@@ -479,6 +481,7 @@ package final class CommandDispatcher {
         pendingPresentationInputSeq = 0
         textPresentationLeases.replaceConnection()
         committedEditorSnapshot = nil
+        committedChrome = nil
         visibleEditorPresentation = nil
         guiState.actMenuState.updatePresentedCaret(nil)
         guiState.actMenuState.keyboardPresentation.reset()
@@ -787,7 +790,10 @@ package final class CommandDispatcher {
                         frameState.defaultBg = rgb
                         transaction = transaction.withDefaultBackground(rgb)
                     }
-                    publishApplied(transaction, settlement: settlement, inputSeq: mine.inputSeq)
+                    // The chrome the core committed with the frame: gutter authorship it draws, and the focus owner and search state it publishes.
+                    let chrome = frameAuthority.chromeSnapshot()
+                    transaction = transaction.withChrome(chrome)
+                    publishApplied(transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq)
                 } else {
                     settled(settlement, frame: mine)
                 }
@@ -804,13 +810,13 @@ package final class CommandDispatcher {
     }
 
     /// Publishes the frozen transaction of a frame the core applied.
-    private func publishApplied(_ transaction: PreparedFrameTransaction, settlement: MingaFrameSettlement, inputSeq: UInt32) {
+    private func publishApplied(_ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, settlement: MingaFrameSettlement, inputSeq: UInt32) {
         let frameSeq = settlement.frameSeq
         let clearsResync = settlement.baseFrameSeq == 0 && resyncRecoveryState == .awaitingKeyframe
         if clearsResync { resyncRecoveryState = .clean }
         lastCommittedInputSeq = inputSeq
         let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-        publish(transaction, clearsResync: clearsResync)
+        publish(transaction, chrome: chrome, clearsResync: clearsResync)
         guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
         frameTransactionSignposter.endInterval("FramePublish", publishInterval)
 
@@ -830,7 +836,7 @@ package final class CommandDispatcher {
     }
 
     /// The sole committed-GUI publication boundary.
-    private func publish(_ transaction: PreparedFrameTransaction, clearsResync: Bool) {
+    private func publish(_ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, clearsResync: Bool) {
         var finalImpact = transaction.impact
         if clearsResync { finalImpact.formUnion(.windowOverlay) }
         let committed = GUICommittedFrame(
@@ -906,9 +912,25 @@ package final class CommandDispatcher {
             for command in overlays.commands { apply(command, effects: &effects) }
             if let hoverPopup = overlays.hoverPopup { apply(hoverPopup) }
         }
+        if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
+            guiState.searchState.update(
+                active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
+                flags: search.flags, query: search.queryText, sessionID: search.sessionID,
+                acknowledgedEditSeq: search.acknowledgedEditSeq, status: search.status
+            )
+            finalImpact.formUnion(.shell)
+        }
         if let focus = transaction.focus {
             for command in focus.commands { apply(command, effects: &effects) }
         }
+        if let chrome, !chrome.hasSameFocusOwner(as: committedChrome), let owner = chrome.focusOwner {
+            // The policy owns the observable mirror as well as the native effect.
+            // Delivery occurs only after this frame has passed atomic validation.
+            effects.append(.application(.focusOwnerChanged(Wire.FocusOwner(
+                responder: owner.responder, surface: owner.surface, windowID: owner.windowID, generation: owner.generation
+            ))))
+        }
+        if let chrome { committedChrome = chrome }
         if clearsResync { guiState.resyncState.clear() }
         appendDocumentEditedEffect(effects: &effects)
         replay(effects)
@@ -1312,11 +1334,6 @@ package final class CommandDispatcher {
         case .guiCursorAnimation(let enabled):
             effects.append(.application(.cursorAnimationChanged(enabled)))
 
-        case .guiFocusOwner(let owner):
-            // The policy owns the observable mirror as well as the native effect.
-            // Delivery occurs only after this frame has passed atomic validation.
-            effects.append(.application(.focusOwnerChanged(owner)))
-
         case .guiObservatory(let visible, _, let nodes):
             if visible {
                 guiState.observatoryState.update(visible: true, rawNodes: nodes)
@@ -1564,9 +1581,6 @@ package final class CommandDispatcher {
 
         case .guiExtensionRuntime(let message):
             effects.append(.extensionRuntime(message))
-
-        case .guiSearchState(let active, let matchCount, let currentIndex, let flags, let query, let sessionID, let acknowledgedEditSeq, let status):
-            guiState.searchState.update(active: active, matchCount: matchCount, currentIndex: currentIndex, flags: flags, query: query, sessionID: sessionID, acknowledgedEditSeq: acknowledgedEditSeq, status: status)
 
         case .guiSidebars(_, let activeId, let sidebars):
             guiState.sidebarHostState.update(activeId: activeId, sidebars: sidebars)

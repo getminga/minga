@@ -23,6 +23,8 @@ package protocol FrameCommitAuthority: AnyObject {
     func acknowledge()
     /// The effects queued so far, in order, each delivered once.
     func takeEffects() -> [MingaCoreEffect]
+    /// The chrome the last committed frame left: focus owner, search state and gutter authorship. Nil when the authority has no core.
+    func chromeSnapshot() -> MingaChromeSnapshot?
     /// A new BEAM connection replaced the old one.
     func replaceConnection()
 }
@@ -63,6 +65,10 @@ package final class EditorCoreSession: FrameCommitAuthority {
 
     package func takeEffects() -> [MingaCoreEffect] {
         session.drainEffects()
+    }
+
+    package func chromeSnapshot() -> MingaChromeSnapshot? {
+        session.chromeSnapshot()
     }
 
     package func replaceConnection() {
@@ -123,6 +129,9 @@ package final class LocalPreviewFrameAuthority: FrameCommitAuthority {
     package func acknowledge() {}
 
     package func takeEffects() -> [MingaCoreEffect] { [] }
+
+    /// A preview has no core, so it has no focus owner, search state or authorship.
+    package func chromeSnapshot() -> MingaChromeSnapshot? { nil }
 
     package func replaceConnection() {
         committedFrame = nil
