@@ -2437,7 +2437,7 @@ public enum Wire {
 
     // MARK: - Extension overlays
 
-    /// An overlay entry from an extension, decoded from gui_extension_overlay (0x9C).
+    /// An overlay entry from an extension (gui_extension_overlay, 0x9C), as the shell draws it from the shared Rust core's chrome snapshot.
     public struct ExtensionOverlayEntry: Sendable, Identifiable, Equatable {
         public let extensionName: String
         public let overlayID: String

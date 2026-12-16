@@ -47,6 +47,8 @@ mod drawers;
 pub use drawers::*;
 mod shell;
 pub use shell::*;
+mod extensions;
+pub use extensions::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);
@@ -279,7 +281,7 @@ pub struct MingaAuthorshipStrand {
     pub shared_with_user: bool,
 }
 
-/// Queued post-frame or out-of-band effect returned by `minga_core_take_effect`.
+/// Queued post-frame or out-of-band effect returned by `minga_core_take_effect`. `payload_buf` is used only by an extension runtime message (kind 11), whose extension id and channel are `text_buf` and `detail_buf`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MingaCoreEffect {
@@ -288,6 +290,7 @@ pub struct MingaCoreEffect {
     pub u32_aux: u32,
     pub text_buf: MingaByteBuffer,
     pub detail_buf: MingaByteBuffer,
+    pub payload_buf: MingaByteBuffer,
 }
 
 /// Frontend capabilities sent in `ready`.
@@ -1879,6 +1882,7 @@ pub unsafe extern "C" fn minga_core_take_effect(
                     checked_text(&resp.buffer_name).into_owned().into_bytes(),
                 ),
                 detail_buf: into_byte_buffer(checked_text(&resp.detail).into_owned().into_bytes()),
+                ..MingaCoreEffect::default()
             },
             Effect::AgentDesktopNotification(notification) => MingaCoreEffect {
                 kind: 7,
@@ -1900,6 +1904,14 @@ pub unsafe extern "C" fn minga_core_take_effect(
                 u32_arg: epoch,
                 ..MingaCoreEffect::default()
             },
+            // The bytes as the BEAM sent them: the extension reads its own payload.
+            Effect::ExtensionRuntime(message) => MingaCoreEffect {
+                kind: 11,
+                text_buf: into_byte_buffer(message.extension_id),
+                detail_buf: into_byte_buffer(message.channel),
+                payload_buf: into_byte_buffer(message.payload),
+                ..MingaCoreEffect::default()
+            },
         };
         // SAFETY: `out_effect` was checked non-null.
         unsafe { *out_effect = ffi_effect };
@@ -1914,10 +1926,11 @@ pub unsafe extern "C" fn minga_core_take_effect(
 /// Any non-null buffers inside `effect` must have come from `minga_core_take_effect` and not yet been freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn minga_core_free_effect(effect: MingaCoreEffect) {
-    // SAFETY: Caller guarantees `text_buf` and `detail_buf` came from this library and are not double-freed.
+    // SAFETY: Caller guarantees `text_buf`, `detail_buf` and `payload_buf` came from this library and are not double-freed.
     unsafe {
         minga_core_free_bytes(effect.text_buf);
         minga_core_free_bytes(effect.detail_buf);
+        minga_core_free_bytes(effect.payload_buf);
     }
 }
 

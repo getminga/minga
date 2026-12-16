@@ -17,11 +17,11 @@ pub use minga_model::{MAX_FRAME_COMMANDS, MAX_STAGING_BYTES, MAX_WINDOW_ROWS};
 use minga_wire::Command;
 use minga_wire::generated::enums::{AgentQueueAction, FrameRejectionReason};
 use minga_wire::generated::messages::{
-    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiFocusOwner, GuiGutter,
-    GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader, GuiPickerLoadStatus, GuiPickerQuery,
-    GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
-    GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard, PaneFileIcon, PaneFileIdentity,
-    PaneReviewSource, PickerItem, PickerKey, Rect,
+    GuiActMenu, GuiAgentChatPaneTarget, GuiAgentQueue, GuiCompletion, GuiExtensionOverlay,
+    GuiFocusOwner, GuiGutter, GuiGutterWindow, GuiPickerEmpty, GuiPickerHeader,
+    GuiPickerLoadStatus, GuiPickerQuery, GuiSearchState, GuiSubagentPeek, GuiSurfaceLayout,
+    GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel, GutterEntry, KeyHint, NotificationCard,
+    PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, PickerKey, Rect,
 };
 use minga_wire::hand::agent_desktop_notification::AgentDesktopNotification;
 use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
@@ -31,6 +31,8 @@ use minga_wire::hand::gui_agent_help::GuiAgentHelp;
 use minga_wire::hand::gui_config_state::GuiConfigState;
 use minga_wire::hand::gui_edit_timeline::GuiEditTimeline;
 use minga_wire::hand::gui_empty_state::GuiEmptyState;
+use minga_wire::hand::gui_extension_panel::GuiExtensionPanel;
+use minga_wire::hand::gui_extension_runtime::GuiExtensionRuntime;
 use minga_wire::hand::gui_file_tree::TreeState;
 use minga_wire::hand::gui_file_tree_selection::GuiFileTreeSelection;
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
@@ -57,6 +59,7 @@ use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
 mod drawers;
+mod extensions;
 mod install_output_drawer;
 mod output_drawer;
 mod shell;
@@ -158,8 +161,6 @@ pub struct Chrome {
     search_state: Option<Arc<GuiSearchState>>,
     /// Which surfaces the BEAM last said are open.
     open: BTreeMap<SurfaceKind, bool>,
-    extension_overlay_open: bool,
-    extension_panel_open: bool,
     which_key: Option<Arc<WhichKeyPanel>>,
     which_key_panel: Option<Arc<GuiWhichKeyPanel>>,
     minibuffer: Option<Arc<MinibufferPanel>>,
@@ -207,6 +208,8 @@ pub struct Chrome {
     config_state: Option<Arc<GuiConfigState>>,
     /// A setting, kept across keyframes until a frame sends it again.
     menu_bar: Option<Arc<GuiMenuBar>>,
+    extension_overlay: Option<Arc<GuiExtensionOverlay>>,
+    extension_panel: Option<Arc<GuiExtensionPanel>>,
     /// The committed model's theme, shared with it.
     theme: Theme,
 }
@@ -230,6 +233,8 @@ pub enum Effect {
         epoch: u32,
     },
     Shutdown,
+    /// A `gui_extension_runtime` message for a frontend extension runtime. Only a published frame delivers one, in the frame's wire order; one outside a frame is ignored, as it always was.
+    ExtensionRuntime(GuiExtensionRuntime),
 }
 
 /// What a frame leaves: its chrome, and the effects to run once it is published.
@@ -1210,18 +1215,17 @@ impl Chrome {
                     chrome.menu_bar = held(bar);
                 }
                 Command::GuiExtensionOverlay(overlay) => {
-                    chrome.extension_overlay_open = !overlay.entries.is_empty();
-                    chrome.open.insert(
-                        SurfaceKind::Extension,
-                        chrome.extension_overlay_open || chrome.extension_panel_open,
-                    );
+                    chrome.extension_overlay = held(overlay);
+                    let open = chrome.extension_open();
+                    chrome.open.insert(SurfaceKind::Extension, open);
                 }
                 Command::GuiExtensionPanel(panel) => {
-                    chrome.extension_panel_open = !panel.panels.is_empty();
-                    chrome.open.insert(
-                        SurfaceKind::Extension,
-                        chrome.extension_overlay_open || chrome.extension_panel_open,
-                    );
+                    chrome.extension_panel = held(panel);
+                    let open = chrome.extension_open();
+                    chrome.open.insert(SurfaceKind::Extension, open);
+                }
+                Command::GuiExtensionRuntime(message) => {
+                    effects.push(Effect::ExtensionRuntime(message.clone()));
                 }
                 other => {
                     if let Some((kind, open)) = SurfaceKind::of(other) {

@@ -320,6 +320,12 @@ public struct MingaCoreSession: ~Copyable {
             return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
         case 10:
             return .resetProbe(epoch: raw.u32_arg)
+        case 11:
+            return .extensionRuntime(
+                extensionID: String(data: primaryData, encoding: .utf8) ?? "",
+                channel: String(data: Self.copyBuffer(raw.detail_buf), encoding: .utf8) ?? "",
+                payload: Self.copyBuffer(raw.payload_buf)
+            )
         default:
             return nil
         }

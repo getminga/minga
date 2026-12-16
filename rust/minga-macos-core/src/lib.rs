@@ -2754,6 +2754,397 @@ mod ffi_tests {
     }
 
     #[test]
+    fn ffi_extension_accessors_borrow_from_the_snapshot() {
+        use minga_wire::codec::{write_string8, write_string16, write_u16, write_u32};
+        use minga_wire::generated::enums::ExtensionOverlayShape;
+        use minga_wire::generated::messages::{ExtensionOverlayEntry, GuiExtensionOverlay};
+        use minga_wire::{Command, encode_command};
+
+        fn s8(out: &mut Vec<u8>, text: &[u8]) {
+            write_string8(out, text).unwrap();
+        }
+        fn s16(out: &mut Vec<u8>, text: &[u8]) {
+            write_string16(out, text).unwrap();
+        }
+
+        let mut frame_commands = Vec::new();
+        encode_command(
+            &Command::GuiExtensionOverlay(GuiExtensionOverlay {
+                entries: vec![ExtensionOverlayEntry {
+                    extension: b"jump".to_vec(),
+                    overlay_id: b"hint".to_vec(),
+                    window_id: 1,
+                    row: 2,
+                    col: 3,
+                    shape: ExtensionOverlayShape::CursorWithLabel,
+                    fg: 0x112233,
+                    opacity: 200,
+                    content: b"bad \xFF".to_vec(),
+                }],
+            }),
+            &mut frame_commands,
+        )
+        .unwrap();
+
+        // gui_extension_panel as the BEAM lays it out (`docs/GUI_PROTOCOL.md`): one right-hand panel, 12 lines, visible, with one block of each kind.
+        let mut panel = vec![1];
+        s8(&mut panel, b"todo");
+        s8(&mut panel, b"list");
+        s8(&mut panel, b"Todo");
+        panel.extend_from_slice(&[1, 1, 12, 1, 9]);
+        panel.push(0);
+        s16(&mut panel, b"plain");
+        panel.extend_from_slice(&[1, 1]);
+        s16(&mut panel, b"bold");
+        panel.extend_from_slice(&[0xAA, 0xBB, 0xCC, 1, 0]);
+        // A table of two columns and two rows, the second selected.
+        panel.extend_from_slice(&[2, 2]);
+        write_u16(&mut panel, 2);
+        write_u16(&mut panel, 1);
+        for text in [&b"Name"[..], b"Size", b"a", b"1", b"b", b"2"] {
+            s16(&mut panel, text);
+        }
+        panel.extend_from_slice(&[3, 1]);
+        s16(&mut panel, b"key");
+        s16(&mut panel, b"value");
+        panel.push(4);
+        panel.push(5);
+        s16(&mut panel, b"Loading");
+        write_u16(&mut panel, 42);
+        // A tree of one leaf node.
+        panel.push(6);
+        let mut tree = vec![1];
+        s16(&mut tree, b"root");
+        tree.extend_from_slice(&[1, 0, 0]);
+        write_u16(&mut panel, tree.len() as u16);
+        panel.extend(tree);
+        panel.push(255);
+        // A table with no columns has its rows and no cells.
+        panel.extend_from_slice(&[2, 0]);
+        write_u16(&mut panel, 3);
+        write_u16(&mut panel, 0xFFFF);
+        frame_commands.push(opcodes::GUI_EXTENSION_PANEL);
+        write_u16(&mut frame_commands, panel.len() as u16);
+        frame_commands.extend(panel);
+
+        // gui_extension_runtime: extension id, channel, payload.
+        let mut runtime = Vec::new();
+        s16(&mut runtime, b"board");
+        s16(&mut runtime, b"open");
+        runtime.extend_from_slice(&[0, 0xFF, 7]);
+        frame_commands.push(opcodes::GUI_EXTENSION_RUNTIME);
+        write_u32(&mut frame_commands, runtime.len() as u32);
+        frame_commands.extend(runtime);
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        frame.extend(frame_commands);
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that sends no extension chrome.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_extension_overlay(
+                empty,
+                &mut MingaExtensionOverlay::default()
+            ));
+            assert!(!minga_chrome_snapshot_extension_panels(
+                empty,
+                &mut MingaExtensionPanels::default()
+            ));
+            let text = |b: MingaBytes| {
+                if b.len == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(b.ptr, b.len).to_vec()
+                }
+            };
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            let mut runtime_effects = Vec::new();
+            for bytes in [&frame, &delta] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+                let mut effect = MingaCoreEffect::default();
+                let mut delivered = Vec::new();
+                while minga_core_take_effect(handle, &mut effect) {
+                    if effect.kind == 11 {
+                        delivered.push((
+                            text(MingaBytes {
+                                ptr: effect.text_buf.ptr,
+                                len: effect.text_buf.len,
+                            }),
+                            text(MingaBytes {
+                                ptr: effect.detail_buf.ptr,
+                                len: effect.detail_buf.len,
+                            }),
+                            text(MingaBytes {
+                                ptr: effect.payload_buf.ptr,
+                                len: effect.payload_buf.len,
+                            }),
+                        ));
+                    }
+                    minga_core_free_effect(effect);
+                }
+                runtime_effects.push(delivered);
+            }
+            let (first, second) = (snapshots[0], snapshots[1]);
+            minga_core_free(handle);
+
+            // The keyframe delivered its runtime message once, and the delta, which sent none, delivered nothing.
+            assert_eq!(
+                runtime_effects,
+                vec![
+                    vec![(b"board".to_vec(), b"open".to_vec(), vec![0, 0xFF, 7])],
+                    vec![]
+                ]
+            );
+
+            let mut overlay = MingaExtensionOverlay::default();
+            assert!(minga_chrome_snapshot_extension_overlay(
+                second,
+                &mut overlay
+            ));
+            assert_eq!(overlay.count, 1);
+            let mut entry = MingaExtensionOverlayEntry::default();
+            assert!(minga_chrome_snapshot_extension_overlay_entry(
+                second, 0, &mut entry
+            ));
+            assert_eq!(
+                (
+                    entry.window_id,
+                    entry.row,
+                    entry.col,
+                    entry.shape,
+                    entry.fg,
+                    entry.opacity
+                ),
+                (1, 2, 3, 1, 0x112233, 200)
+            );
+            assert_eq!(
+                (
+                    text(entry.extension),
+                    text(entry.overlay_id),
+                    text(entry.content)
+                ),
+                (b"jump".to_vec(), b"hint".to_vec(), b"bad \xFF".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_extension_overlay_entry(
+                second, 1, &mut entry
+            ));
+
+            let mut panels = MingaExtensionPanels::default();
+            assert!(minga_chrome_snapshot_extension_panels(second, &mut panels));
+            assert_eq!(panels.count, 1);
+            let mut p = MingaExtensionPanel::default();
+            assert!(minga_chrome_snapshot_extension_panel(second, 0, &mut p));
+            assert_eq!(
+                (
+                    p.position,
+                    p.size_type,
+                    p.size_value,
+                    p.visible,
+                    p.block_count
+                ),
+                (1, 1, 12, 1, 9)
+            );
+            assert_eq!(
+                (text(p.extension), text(p.panel_id), text(p.title)),
+                (b"todo".to_vec(), b"list".to_vec(), b"Todo".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_extension_panel(second, 1, &mut p));
+
+            let mut kinds = Vec::new();
+            let mut block = MingaExtensionPanelBlock::default();
+            for index in 0..9 {
+                assert!(minga_chrome_snapshot_extension_panel_block(
+                    second, 0, index, &mut block
+                ));
+                kinds.push(block.kind);
+            }
+            assert_eq!(kinds, vec![0, 1, 2, 3, 4, 5, 6, 255, 2]);
+            assert!(!minga_chrome_snapshot_extension_panel_block(
+                second, 0, 9, &mut block
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 0, &mut block
+            ));
+            assert_eq!(text(block.text), b"plain".to_vec());
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 1, &mut block
+            ));
+            assert_eq!(block.item_count, 1);
+            let mut run = MingaExtensionStyledRun::default();
+            assert!(minga_chrome_snapshot_extension_panel_styled_run(
+                second, 0, 1, 0, &mut run
+            ));
+            assert_eq!(
+                (text(run.text), run.fg, run.bold, run.italic),
+                (b"bold".to_vec(), 0xAABBCC, 1, 0)
+            );
+            // A run of a block that is not styled text is no run.
+            assert!(!minga_chrome_snapshot_extension_panel_styled_run(
+                second, 0, 0, 0, &mut run
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 2, &mut block
+            ));
+            assert_eq!(
+                (block.item_count, block.row_count, block.selected),
+                (2, 2, 1)
+            );
+            let mut cell = MingaBytes::default();
+            let mut columns = Vec::new();
+            for column in 0..2 {
+                assert!(minga_chrome_snapshot_extension_panel_table_column(
+                    second, 0, 2, column, &mut cell
+                ));
+                columns.push(text(cell));
+            }
+            assert_eq!(columns, vec![b"Name".to_vec(), b"Size".to_vec()]);
+            let mut cells = Vec::new();
+            for index in 0..4 {
+                assert!(minga_chrome_snapshot_extension_panel_table_cell(
+                    second, 0, 2, index, &mut cell
+                ));
+                cells.push(text(cell));
+            }
+            assert_eq!(
+                cells,
+                vec![b"a".to_vec(), b"1".to_vec(), b"b".to_vec(), b"2".to_vec()]
+            );
+            assert!(!minga_chrome_snapshot_extension_panel_table_cell(
+                second, 0, 2, 4, &mut cell
+            ));
+            assert!(!minga_chrome_snapshot_extension_panel_table_column(
+                second, 0, 3, 0, &mut cell
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 3, &mut block
+            ));
+            assert_eq!(block.item_count, 1);
+            let mut pair = MingaExtensionKeyValue::default();
+            assert!(minga_chrome_snapshot_extension_panel_key_value(
+                second, 0, 3, 0, &mut pair
+            ));
+            assert_eq!(
+                (text(pair.key), text(pair.value)),
+                (b"key".to_vec(), b"value".to_vec())
+            );
+            assert!(!minga_chrome_snapshot_extension_panel_key_value(
+                second, 0, 2, 0, &mut pair
+            ));
+
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 5, &mut block
+            ));
+            assert_eq!((text(block.text), block.percent), (b"Loading".to_vec(), 42));
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 6, &mut block
+            ));
+            assert_eq!(block.item_count, 1);
+            assert!(minga_chrome_snapshot_extension_panel_block(
+                second, 0, 8, &mut block
+            ));
+            assert_eq!(
+                (block.item_count, block.row_count, block.selected),
+                (0, 3, 0xFFFF)
+            );
+
+            for same in [
+                minga_chrome_snapshot_same_extension_overlay,
+                minga_chrome_snapshot_same_extension_panels,
+            ] {
+                assert!(same(second, second) && !same(second, empty) && !same(second, ptr::null()));
+                // The delta sent neither.
+                assert!(same(second, first));
+                assert!(same(empty, ptr::null()));
+            }
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(second);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
+    fn extension_runtime_reaches_the_shell_only_from_a_published_frame() {
+        use crate::MingaCore;
+        use minga_frontend_core::Effect;
+        use minga_wire::codec::{write_string16, write_u32};
+
+        let runtime = |channel: &[u8]| {
+            let mut body = Vec::new();
+            write_string16(&mut body, b"board").unwrap();
+            write_string16(&mut body, channel).unwrap();
+            body.push(1);
+            let mut out = vec![opcodes::GUI_EXTENSION_RUNTIME];
+            write_u32(&mut out, body.len() as u32);
+            out.extend(body);
+            out
+        };
+        let frame = |frame_seq: u32, base: u32, channel: &[u8]| {
+            let mut out = vec![opcodes::BEGIN_FRAME];
+            write_u32(&mut out, frame_seq);
+            write_u32(&mut out, base);
+            write_u32(&mut out, 1);
+            out.extend(runtime(channel));
+            out.push(opcodes::COMMIT_FRAME);
+            write_u32(&mut out, frame_seq);
+            write_u32(&mut out, 0);
+            out
+        };
+        let delivered = |core: &mut MingaCore| {
+            let mut channels = Vec::new();
+            while let Some(effect) = core.take_effect() {
+                if let Effect::ExtensionRuntime(message) = effect {
+                    channels.push(message.channel);
+                }
+            }
+            channels
+        };
+
+        let mut core = MingaCore::new();
+        // Outside a frame, a runtime message is ignored.
+        core.feed_bytes(&packet4(&runtime(b"loose")));
+        assert!(delivered(&mut core).is_empty());
+        // A frame the core rejects delivers nothing.
+        let summary = core.feed_bytes(&packet4(&frame(2, 1, b"rejected")));
+        assert_eq!(summary.frames_rejected, 1);
+        assert!(delivered(&mut core).is_empty());
+        // A published frame delivers its message once.
+        let keyframe = build_valid_keyframe();
+        let mut published = keyframe[4..keyframe.len() - 9].to_vec();
+        published.extend(runtime(b"published"));
+        published.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+        let summary = core.feed_bytes(&packet4(&published));
+        assert_eq!(summary.frames_committed, 1);
+        assert_eq!(delivered(&mut core), vec![b"published".to_vec()]);
+        assert!(delivered(&mut core).is_empty());
+    }
+
+    #[test]
     fn ffi_sidebar_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;
         use minga_wire::generated::enums::{

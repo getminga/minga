@@ -21,6 +21,9 @@
 /// until a keyframe commits. Shell effects (title, window background,
 /// clipboard, fonts, protocol errors, quit responses, desktop notifications)
 /// come only from the core's effect queue, drained once after each settlement.
+/// Extension runtime messages are effects of the frame that carried them too:
+/// each reaches `GUIState.frontendExtensions` once, in wire order, right after
+/// the frame publishes.
 
 import MingaProtocol
 import MingaRustCore
@@ -73,7 +76,6 @@ package enum ApplicationCommitEffect: Equatable {
 
 private enum CommitEffect {
     case application(ApplicationCommitEffect)
-    case extensionRuntime(FrontendExtensionRuntimeMessage)
     case warningLog(String)
 }
 
@@ -806,7 +808,10 @@ package final class CommandDispatcher {
                         transaction = transaction.withTheme(slots)
                     }
                     transaction = transaction.withChrome(chrome, review: taskReviewDocument(from: chrome))
-                    publishApplied(transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq)
+                    publishApplied(
+                        transaction, chrome: chrome, settlement: settlement, inputSeq: mine.inputSeq,
+                        deliversExtensionRuntime: effects.contains(where: \.isExtensionRuntime)
+                    )
                 } else {
                     settled(settlement, frame: mine)
                 }
@@ -823,13 +828,16 @@ package final class CommandDispatcher {
     }
 
     /// Publishes the frozen transaction of a frame the core applied.
-    private func publishApplied(_ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, settlement: MingaFrameSettlement, inputSeq: UInt32) {
+    private func publishApplied(
+        _ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, settlement: MingaFrameSettlement, inputSeq: UInt32,
+        deliversExtensionRuntime: Bool
+    ) {
         let frameSeq = settlement.frameSeq
         let clearsResync = settlement.baseFrameSeq == 0 && resyncRecoveryState == .awaitingKeyframe
         if clearsResync { resyncRecoveryState = .clean }
         lastCommittedInputSeq = inputSeq
         let publishInterval = frameTransactionSignposter.beginInterval("FramePublish", id: .exclusive, "frame=\(frameSeq, privacy: .public)")
-        publish(transaction, chrome: chrome, clearsResync: clearsResync)
+        publish(transaction, chrome: chrome, clearsResync: clearsResync, deliversExtensionRuntime: deliversExtensionRuntime)
         guiState.pickerState.acknowledgeNavigation(inputSequence: inputSeq)
         frameTransactionSignposter.endInterval("FramePublish", publishInterval)
 
@@ -852,10 +860,10 @@ package final class CommandDispatcher {
         onFrameReady?()
     }
 
-    /// The sole committed-GUI publication boundary.
-    private func publish(_ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, clearsResync: Bool) {
+    /// The sole committed-GUI publication boundary. `deliversExtensionRuntime` says the frame's effects, which run right after it, hand messages to extension runtimes; the window overlay those runtimes draw in counts as changed by the frame.
+    private func publish(_ transaction: PreparedFrameTransaction, chrome: MingaChromeSnapshot?, clearsResync: Bool, deliversExtensionRuntime: Bool = false) {
         var finalImpact = transaction.impact
-        if clearsResync { finalImpact.formUnion(.windowOverlay) }
+        if clearsResync || deliversExtensionRuntime { finalImpact.formUnion(.windowOverlay) }
         let committed = GUICommittedFrame(
             connectionID: connectionID,
             generation: transaction.generation,
@@ -950,6 +958,7 @@ package final class CommandDispatcher {
         if let chrome { applySidebarSurfaces(from: chrome, impact: &finalImpact, effects: &effects) }
         if let chrome { applyListDrawers(from: chrome, impact: &finalImpact) }
         if let chrome { applyShellChrome(from: chrome, impact: &finalImpact) }
+        if let chrome { applyExtensionChrome(from: chrome, impact: &finalImpact) }
         if let chrome, !chrome.hasSameSearchState(as: committedChrome), let search = chrome.searchState {
             guiState.searchState.update(
                 active: search.active, matchCount: search.matchCount, currentIndex: search.currentIndex,
@@ -1143,6 +1152,8 @@ package final class CommandDispatcher {
         case .shutdown:
             // renderer_shutdown restores a terminal; a native window has nothing to restore.
             PortLogger.debug("renderer_shutdown received")
+        case .extensionRuntime(let extensionID, let channel, let payload):
+            guiState.frontendExtensions.dispatch(FrontendExtensionRuntimeMessage(extensionID: extensionID, channel: channel, payload: payload))
         case .needsYouCount:
             // The Dock badge follows the status bar's needs-you section (0x14) as `publish` applies it from the chrome snapshot, which is what the modeline's needs-you segment counts; the core's count also falls back to that segment when the section is absent.
             break
@@ -1386,15 +1397,6 @@ package final class CommandDispatcher {
             // metadata during freeze; publication does not mirror it back into
             // FrameState (#2999 AC6).
             break
-
-        case .guiExtensionOverlay(let entries):
-            guiState.extensionOverlayState.update(entries)
-
-        case .guiExtensionPanel(let panels):
-            guiState.extensionPanelState.update(panels)
-
-        case .guiExtensionRuntime(let message):
-            effects.append(.extensionRuntime(message))
         }
     }
 
@@ -1432,8 +1434,6 @@ package final class CommandDispatcher {
             switch effect {
             case .application(let applicationEffect):
                 applicationEffectSink(applicationEffect)
-            case .extensionRuntime(let message):
-                guiState.frontendExtensions.dispatch(message)
             case .warningLog(let message):
                 PortLogger.warn(message)
             }
@@ -1453,6 +1453,13 @@ package final class CommandDispatcher {
         pasteboard.setString(text, forType: .string)
     }
 
+}
+
+private extension MingaCoreEffect {
+    var isExtensionRuntime: Bool {
+        if case .extensionRuntime = self { return true }
+        return false
+    }
 }
 
 private extension Array where Element == MingaCoreEffect {
@@ -2334,6 +2341,18 @@ private extension Wire.ObservatoryNode {
 // MARK: - List drawers from the chrome snapshot
 
 extension CommandDispatcher {
+    /// Shows the extension overlays and panels a published snapshot holds, each when a frame sent it, and clears them when the snapshot no longer holds them.
+    private func applyExtensionChrome(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
+        if !chrome.hasSameExtensionOverlay(as: committedChrome) {
+            guiState.extensionOverlayState.update((chrome.extensionOverlay ?? []).map(Wire.ExtensionOverlayEntry.init))
+            impact.formUnion(.editorOverlay)
+        }
+        if !chrome.hasSameExtensionPanels(as: committedChrome) {
+            guiState.extensionPanelState.update((chrome.extensionPanels ?? []).map(Wire.ExtensionPanelEntry.init))
+            impact.formUnion([.shell, .windowOverlay])
+        }
+    }
+
     /// Applies the shell chrome the core committed: notifications, the edit timeline, the project home, settings and the menu bar, each only when a frame sent it again. Notifications, the timeline and the home clear when a keyframe leaves them out; settings and the menu bar keep their last value. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyShellChrome(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameNotifications(as: committedChrome) {
@@ -2613,5 +2632,52 @@ private extension Wire.ConfigState {
                 Wire.KeybindingEntry(mode: $0.mode, key: $0.key, command: $0.command, description: $0.description)
             }
         )
+    }
+}
+
+// MARK: - Extension chrome from the core
+
+private extension Wire.ExtensionOverlayEntry {
+    init(_ entry: MingaExtensionOverlayEntry) {
+        self.init(
+            extensionName: entry.extensionName, overlayID: entry.overlayID, windowID: entry.windowID,
+            row: entry.row, col: entry.col, shape: entry.shape,
+            colorR: UInt8((entry.fg >> 16) & 0xFF), colorG: UInt8((entry.fg >> 8) & 0xFF), colorB: UInt8(entry.fg & 0xFF),
+            opacity: entry.opacity, content: entry.content
+        )
+    }
+}
+
+private extension Wire.ExtensionPanelEntry {
+    init(_ panel: MingaExtensionPanel) {
+        self.init(
+            extensionName: panel.extensionName, panelID: panel.panelID, title: panel.title,
+            position: panel.position, sizeType: panel.sizeType, sizeValue: panel.sizeValue,
+            visible: panel.visible, blocks: panel.blocks.map(Wire.PanelContentBlock.init)
+        )
+    }
+}
+
+private extension Wire.PanelContentBlock {
+    init(_ block: MingaExtensionPanelBlock) {
+        switch block {
+        case .text(let text):
+            self = .text(text)
+        case .styledText(let runs):
+            self = .styledText(runs: runs.map {
+                (text: $0.text, r: UInt8(($0.fg >> 16) & 0xFF), g: UInt8(($0.fg >> 8) & 0xFF), b: UInt8($0.fg & 0xFF), bold: $0.bold, italic: $0.italic)
+            })
+        case .table(let columns, let rows, let selected):
+            self = .table(columns: columns, rows: rows, selected: selected)
+        case .keyValue(let pairs):
+            self = .keyValue(pairs: pairs.map { (key: $0.key, value: $0.value) })
+        case .separator:
+            self = .separator
+        case .progress(let label, let percent):
+            self = .progress(label: label, percent: Float(percent) / 100.0)
+        case .tree, .unknown:
+            // The panel has never drawn a tree from the wire; it shows nothing for one, as for content the BEAM could not map.
+            self = .unknown
+        }
     }
 }

@@ -68,8 +68,6 @@ struct GUIFrameRoutingTests {
         let cases: [(String, RenderCommand, GUIFrameImpact)] = [
             ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
             ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
-            ("extension overlay", .guiExtensionOverlay([]), .editorOverlay),
-            ("extension panels", .guiExtensionPanel([]), [.shell, .windowOverlay]),
             ("resync overlay", .protocolError(message: "mismatch"), .windowOverlay),
             ("frame marker", .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), []),
             ("window callback", .setWindowBg(r: 0, g: 0, b: 0), [])

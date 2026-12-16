@@ -6,7 +6,7 @@ import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
 /// Every keyframe carries the complete theme the core requires, as bytes after its `begin_frame`. `theme` replaces that for the packet's first frame (`Data()` for none); a delta carries a theme only through it.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory the diagnostics, quickfix and output drawers, notifications, the edit timeline, the project home, settings and the menu bar) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer, the status bar, the tasks drawer, the agent queue, agent help, the surface layout, task review, completion with its selection, the hover popup with its action, signature help, the float popup, the file tree with its selection, git status, the sidebar host, the Observatory the diagnostics, quickfix and output drawers, notifications, the edit timeline, the project home, settings, the menu bar, extension overlays and panels, and extension runtime messages) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -1427,6 +1427,72 @@ final class CoreFrameHarness {
             appendString8(item.platformKey, to: &body)
         }
         return length16(OP_GUI_MENU_BAR, body)
+    }
+
+    /// `gui_extension_overlay` as the BEAM encodes it.
+    static func extensionOverlay(_ entries: [Wire.ExtensionOverlayEntry]) -> Data {
+        var body = Data([UInt8(entries.count)])
+        for entry in entries {
+            appendString8(entry.extensionName, to: &body)
+            appendString8(entry.overlayID, to: &body)
+            for value in [entry.windowID, entry.row, entry.col] { appendU16(value, to: &body) }
+            body.append(contentsOf: [entry.shape, entry.colorR, entry.colorG, entry.colorB, entry.opacity])
+            appendString16(entry.content, to: &body)
+        }
+        return length16(OP_GUI_EXTENSION_OVERLAY, body)
+    }
+
+    /// `gui_extension_panel` as the BEAM encodes it.
+    static func extensionPanels(_ panels: [Wire.ExtensionPanelEntry]) -> Data {
+        var body = Data([UInt8(panels.count)])
+        for panel in panels {
+            for text in [panel.extensionName, panel.panelID, panel.title] { appendString8(text, to: &body) }
+            body.append(contentsOf: [panel.position, panel.sizeType, panel.sizeValue, panel.visible ? 1 : 0, UInt8(panel.blocks.count)])
+            for block in panel.blocks { appendPanelBlock(block, to: &body) }
+        }
+        return length16(OP_GUI_EXTENSION_PANEL, body)
+    }
+
+    private static func appendPanelBlock(_ block: Wire.PanelContentBlock, to data: inout Data) {
+        switch block {
+        case .text(let text):
+            data.append(0)
+            appendString16(text, to: &data)
+        case .styledText(let runs):
+            data.append(contentsOf: [1, UInt8(runs.count)])
+            for run in runs {
+                appendString16(run.text, to: &data)
+                data.append(contentsOf: [run.r, run.g, run.b, run.bold ? 1 : 0, run.italic ? 1 : 0])
+            }
+        case .table(let columns, let rows, let selected):
+            data.append(contentsOf: [2, UInt8(columns.count)])
+            appendU16(UInt16(rows.count), to: &data)
+            appendU16(selected, to: &data)
+            for text in columns + rows.flatMap({ $0 }) { appendString16(text, to: &data) }
+        case .keyValue(let pairs):
+            data.append(contentsOf: [3, UInt8(pairs.count)])
+            for pair in pairs {
+                appendString16(pair.key, to: &data)
+                appendString16(pair.value, to: &data)
+            }
+        case .separator:
+            data.append(4)
+        case .progress(let label, let percent):
+            data.append(5)
+            appendString16(label, to: &data)
+            appendU16(UInt16(percent * 100), to: &data)
+        case .tree, .unknown:
+            preconditionFailure("the frame tests encode no tree or unknown panel block")
+        }
+    }
+
+    /// `gui_extension_runtime` as the BEAM encodes it.
+    static func extensionRuntime(_ message: FrontendExtensionRuntimeMessage) -> Data {
+        var body = Data()
+        appendString16(message.extensionID, to: &body)
+        appendString16(message.channel, to: &body)
+        body.append(message.payload)
+        return length32(OP_GUI_EXTENSION_RUNTIME, body)
     }
 
     static func appendU16(_ value: UInt16, to data: inout Data) {

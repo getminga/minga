@@ -2461,29 +2461,29 @@ struct CommandDispatcherRoutingTests {
             )
         }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["unthemed.ex"])]), to: dispatcher, theme: Data())
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 2, [.shellWitness(["empty.ex"])]), to: dispatcher, theme: CoreFrameHarness.theme([]))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["unthemed.ex"]), theme: Data())
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 2), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["empty.ex"]), theme: CoreFrameHarness.theme([]))
         harness.send(
-            CoreFrameHarness.keyframe(frameSeq: 3, [.shellWitness(["partial.ex"])]), to: dispatcher,
+            CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["partial.ex"]),
             theme: CoreFrameHarness.theme([(GUI_COLOR_EDITOR_BG, 0, 0, 0)])
         )
         #expect(results == [refused(1, last: 0, .missingTheme), refused(2, last: 0, .incompleteTheme), refused(3, last: 0, .incompleteTheme)])
         #expect(gui.themeColors.hasAppliedTheme == false)
-        #expect(gui.extensionPanelState.shellWitnessLabels.isEmpty)
+        #expect(gui.menuBarState.shellWitnessLabels.isEmpty)
         #expect(gui.protocolErrorState.isPresented == false)
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 5, [.shellWitness(["base.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 5), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["base.ex"]))
         let baselineThemeBg = gui.themeColors.editorBg
-        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5, [.shellWitness(["empty-delta.ex"])]), to: dispatcher, theme: CoreFrameHarness.theme([]))
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["empty-delta.ex"]), theme: CoreFrameHarness.theme([]))
         #expect(results.last == refused(6, last: 5, .incompleteTheme))
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 7, [.shellWitness(["recovered.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 7), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["recovered.ex"]))
         harness.send(
-            CoreFrameHarness.delta(frameSeq: 8, base: 7, [.shellWitness(["partial-delta.ex"])]), to: dispatcher,
+            CoreFrameHarness.delta(frameSeq: 8, base: 7), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["partial-delta.ex"]),
             theme: CoreFrameHarness.theme([(GUI_COLOR_EDITOR_BG, 0, 0, 0)])
         )
         #expect(results.last == refused(8, last: 7, .incompleteTheme))
         #expect(gui.themeColors.editorBg == baselineThemeBg)
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["recovered.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
     }
 
     @Test("a window background in a frame is frozen into that frame's committed editor snapshot")
@@ -2810,9 +2810,8 @@ struct CommandDispatcherStagingTests {
 
         harness.send([.registerFont(id: 7, family: "Menlo")], to: dispatcher, connectionID: 1)
         harness.send(CoreFrameHarness.keyframe(frameSeq: 90, generation: 40, [
-            .shellWitness(["old.ex"]),
             .guiWindowContent(data: try windowContent()),
-        ]), to: dispatcher, coreOnly: CoreFrameHarness.editTimeline(
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["old.ex"]) + CoreFrameHarness.editTimeline(
             visible: true,
             viewingIndex: 0,
             entries: [Wire.TimelineEntry(entryID: "old-entry", index: 0, toolName: "edit", timestampDelta: 0)],
@@ -2829,10 +2828,10 @@ struct CommandDispatcherStagingTests {
 
         harness.send(CoreFrameHarness.delta(frameSeq: 91, base: 1, generation: 40), to: dispatcher, connectionID: 1)
         #expect(gui.resyncState.pending)
-        harness.send([
-            .beginFrame(frameSeq: 92, baseFrameSeq: 0, generation: 40),
-            .shellWitness(["staged-old.ex"]),
-        ], to: dispatcher, connectionID: 1)
+        harness.send(
+            [.beginFrame(frameSeq: 92, baseFrameSeq: 0, generation: 40)],
+            to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["staged-old.ex"]), connectionID: 1
+        )
         #expect(dispatcher.openFrameSeq == 92)
 
         dispatcher.replaceConnection(with: 2)
@@ -2855,7 +2854,8 @@ struct CommandDispatcherStagingTests {
 
         // The old connection's reader has its own framer.
         dispatcher.dispatch(CoreFrameHarness().packet(
-            CoreFrameHarness.delta(frameSeq: 93, base: 90, generation: 40, [.shellWitness(["late-old.ex"])])
+            CoreFrameHarness.delta(frameSeq: 93, base: 90, generation: 40),
+            coreOnly: CoreFrameHarness.shellWitnessMenu(["late-old.ex"])
         ), connectionID: 1)
         dispatcher.promoteVisibleEditorPresentation(
             snapshot: oldSnapshot, localTransform: nil, connectionID: 1
@@ -2863,9 +2863,8 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.visibleEditorSnapshot == nil)
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 1, [
-            .shellWitness(["new.ex"]),
             .guiWindowContent(data: try windowContent()),
-        ]), to: dispatcher, connectionID: 2)
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["new.ex"]), connectionID: 2)
 
         #expect(dispatcher.lastCommittedGeneration == 1)
         #expect(dispatcher.lastCommittedFrameSeq == 1)
@@ -3955,7 +3954,6 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.pendingPresentationFrame() == nil)
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["shell-only"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == 1)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == 1)
@@ -4028,19 +4026,21 @@ struct CommandDispatcherStagingTests {
 
     @Test("observable GUIState is unchanged between begin and a partial frame")
     @MainActor func guiStateUnchangedMidTransaction() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
 
-        // Establish a committed baseline so we have a "presented" tab bar.
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["old.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        // Establish a committed baseline so we have a presented menu.
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["old.ex"]))
 
-        // Open a new transaction and stage a different tab bar, but do NOT commit.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["new.ex"]))
+        // Open a new transaction and send a different menu, but do NOT commit.
+        harness.send(
+            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)],
+            to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["new.ex"])
+        )
 
         // The presented state still shows the last committed frame.
+        #expect(gui.menuBarState.shellWitnessLabels == ["old.ex"])
     }
 
     @Test("committed cursor shape is unchanged between begin and a partial frame")
@@ -4067,7 +4067,6 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["a.ex"]))
         dispatcher.dispatch(.setCursorShape(.beam))
         // Nothing promoted yet.
         #expect(dispatcher.committedEditorSnapshot == nil)
@@ -4087,7 +4086,6 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["a.ex"]))
         #expect(readyCount == 0)
 
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
@@ -4102,12 +4100,10 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["base.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
 
         // Next frame is a delta whose base names the frame we just committed.
         dispatcher.dispatch(.beginFrame(frameSeq: 6, baseFrameSeq: 5, generation: 1))
-        dispatcher.dispatch(.shellWitness(["delta.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 6, seq: 0))
 
         #expect(dispatcher.lastCommittedFrameSeq == 6)
@@ -4127,14 +4123,13 @@ struct CommandDispatcherStagingTests {
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, [.shellWitness(["good.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["good.ex"]))
         harness.send([
             .beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1),
-            .shellWitness(["bad.ex"]),
             .commitFrame(frameSeq: 99, seq: 0),
-        ], to: dispatcher)
+        ], to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["bad.ex"]))
 
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["good.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["good.ex"])
         #expect(requested == [3])
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 3)
@@ -4155,13 +4150,13 @@ struct CommandDispatcherStagingTests {
         #expect(requested == [7])
 
         // A stale in-flight delta fails its base check while resync is pending. Re-requesting per stale frame would force a duplicate BEAM render each.
-        harness.send(CoreFrameHarness.delta(frameSeq: 9, base: 8, [.shellWitness(["stale.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 9, base: 8), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["stale.ex"]))
         #expect(requested == [7])
         #expect(gui.resyncState.pending == true)
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, [.shellWitness(["fresh.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 10), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["fresh.ex"]))
         #expect(gui.resyncState.pending == false)
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["fresh.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["fresh.ex"])
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_REJECTED, OP_FRAME_APPLIED])
     }
 
@@ -4178,7 +4173,7 @@ struct CommandDispatcherStagingTests {
         #expect(requested == [1])
 
         // This delta is valid against the core's committed frame, but it is not the base-0 recovery frame and must not dismiss the pending hint.
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1, [.shellWitness(["delta.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["delta.ex"]))
         #expect(dispatcher.lastCommittedFrameSeq == 3)
         #expect(gui.resyncState.pending == true)
 
@@ -4220,13 +4215,12 @@ struct CommandDispatcherStagingTests {
         dispatcher.onRequestKeyframe = { requested.append($0) }
         dispatcher.onTransactionResult = { results.append($0) }
 
+        // The first frame's witness never reaches a commit; the second's lands just before its commit.
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            .shellWitness(["staged.ex"]),
             .beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1),
-            .shellWitness(["second.ex"]),
             .commitFrame(frameSeq: 2, seq: 0),
-        ], to: dispatcher)
+        ], to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["second.ex"]))
 
         #expect(results == [
             .rejected(
@@ -4237,7 +4231,7 @@ struct CommandDispatcherStagingTests {
             .applied(generation: 1, frameSeq: 2),
         ])
         #expect(requested == [0])
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["second.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["second.ex"])
         #expect(gui.resyncState.pending == false)
     }
 
@@ -4249,11 +4243,11 @@ struct CommandDispatcherStagingTests {
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, [.shellWitness(["base.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 10), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["base.ex"]))
         // A delta whose base names a frame this client never committed (7, not 10).
-        harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 7, [.shellWitness(["orphan.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 7), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["orphan.ex"]))
 
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["base.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["base.ex"])
         #expect(requested == [10])
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 10)
@@ -4377,8 +4371,8 @@ struct CommandDispatcherStagingTests {
         let baseMismatch = GeneratedProtocol.FrameRejectionReason.baseSequenceMismatch.rawValue
         let retryable = GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, generation: 4, [.shellWitness(["last-good.ex"])]), to: dispatcher)
-        harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 10, generation: 5, [.shellWitness(["wrong-generation.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, generation: 4), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["last-good.ex"]))
+        harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 10, generation: 5), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["wrong-generation.ex"]))
 
         #expect(results == [
             .applied(generation: 4, frameSeq: 10),
@@ -4387,15 +4381,15 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.lastCommittedGeneration == 4)
         #expect(dispatcher.lastCommittedFrameSeq == 10)
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["last-good.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
 
-        harness.send(CoreFrameHarness.delta(frameSeq: 13, base: 10, generation: 4, [.shellWitness(["same-generation.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 13, base: 10, generation: 4), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["same-generation.ex"]))
         #expect(results.last == .applied(generation: 4, frameSeq: 13))
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["same-generation.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["same-generation.ex"])
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 14, generation: 5, [.shellWitness(["recovered.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 14, generation: 5), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["recovered.ex"]))
         #expect(results.last == .applied(generation: 5, frameSeq: 14))
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["recovered.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
         #expect(!gui.resyncState.pending)
         #expect(dispatcher.lastCommittedGeneration == 5)
     }
@@ -4429,15 +4423,15 @@ struct CommandDispatcherStagingTests {
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 4, [
-            .shellWitness(["last-good.ex"]), .guiWindowContent(data: try windowContent()),
-        ]), to: dispatcher)
+            .guiWindowContent(data: try windowContent()),
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["last-good.ex"]))
         let baseline = try #require(dispatcher.committedEditorSnapshot)
         dispatcher.promoteVisibleEditorPresentation(snapshot: baseline, localTransform: nil, connectionID: 1)
 
         // Both decoders fail on the unknown opcode inside frame 2.
         harness.send(
-            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 4), .shellWitness(["partial.ex"])],
-            to: dispatcher, rawTail: Data([0xFF]),
+            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 4)],
+            to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["partial.ex"]) + Data([0xFF]),
             swiftFailure: DecodedFrameFailure(
                 error: .unknownOpcode(0xFF),
                 envelope: FrameEnvelope(generation: 4, frameSeq: 2, baseFrameSeq: 1)
@@ -4453,7 +4447,7 @@ struct CommandDispatcherStagingTests {
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == baseline.frameSeq)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == baseline.frameSeq)
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["last-good.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
         #expect(gui.resyncState.pending)
 
         // A decode failure outside a transaction gets no answer.
@@ -4462,12 +4456,12 @@ struct CommandDispatcherStagingTests {
         #expect(requested == [1])
 
         harness.send(CoreFrameHarness.keyframe(frameSeq: 3, generation: 5, [
-            .shellWitness(["recovered.ex"]), .guiWindowContent(data: try windowContent(epoch: 43)),
-        ]), to: dispatcher)
+            .guiWindowContent(data: try windowContent(epoch: 43)),
+        ]), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["recovered.ex"]))
         #expect(gui.resyncState.pending == false)
         #expect(results.last == .applied(generation: 5, frameSeq: 3))
 
-        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3, generation: 5, [.shellWitness(["next-delta.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3, generation: 5), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["next-delta.ex"]))
         #expect(results.last == .applied(generation: 5, frameSeq: 4))
         #expect(dispatcher.publicationCount == 3)
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_APPLIED, OP_FRAME_APPLIED])
@@ -4481,22 +4475,22 @@ struct CommandDispatcherStagingTests {
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["last-good.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["last-good.ex"]))
         harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher)
         // Swift fails the middle packet on a resource limit; the core reads it fine.
         harness.send(
-            [.shellWitness(["over-limit.ex"])], to: dispatcher,
+            [], to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["over-limit.ex"]),
             swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
         )
         #expect(results.count == 1)
-        harness.send([.shellWitness(["after.ex"]), .commitFrame(frameSeq: 2, seq: 0)], to: dispatcher)
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["after.ex"]))
 
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
             reason: GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue,
             disposition: GeneratedProtocol.FrameRejectionDisposition.terminalFrontendFailure.rawValue
         ))
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["last-good.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
         #expect(!gui.resyncState.pending)
         #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED])
     }
@@ -4511,7 +4505,7 @@ struct CommandDispatcherStagingTests {
         harness.send([.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), .commitFrame(frameSeq: 2, seq: 0)], to: dispatcher)
         #expect(gui.resyncState.pending == true)
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 7, [.shellWitness(["recovered.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 7), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["recovered.ex"]))
         #expect(gui.resyncState.pending == false)
         #expect(gui.resyncState.lastGoodFrameSeq == 0)
     }
@@ -4544,7 +4538,6 @@ struct CommandDispatcherStagingTests {
         let content = try windowContent()
         let commands: [RenderCommand] = [
             .guiWindowContent(data: content),
-            .shellWitness(["equivalent.ex"]),
             .setCursorShape(.beam),
         ]
         direct.guiState.replaceTheme(slots: completeThemeSlots())
@@ -4557,7 +4550,6 @@ struct CommandDispatcherStagingTests {
 
         #expect(preparedGUI.themeColors.editorBg == directGUI.themeColors.editorBg)
         #expect(preparedGUI.windowContents[7]?.rows.map(\.text) == directGUI.windowContents[7]?.rows.map(\.text))
-        #expect(preparedGUI.extensionPanelState.shellWitnessLabels == directGUI.extensionPanelState.shellWitnessLabels)
         // The editor-global cursor shape is authoritative only on the committed
         // snapshot's metadata after the prepared publication (#2999 AC6).
         #expect(prepared.committedEditorSnapshot?.metadata.cursorShape == .beam)
@@ -4572,7 +4564,6 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
-        dispatcher.dispatch(.shellWitness(["prepared.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(dispatcher.publicationCount == 1)
@@ -4589,12 +4580,17 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { result in
             guard case .applied(generation: 4, frameSeq: 8) = result else { return }
             publicationSeenByApplied = dispatcher.publicationCount == 1 &&
-                gui.extensionPanelState.shellWitnessLabels.first == "semantic.ex" && readyCount == 0
+                gui.agentChatState.model == "semantic" && readyCount == 0
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 8, baseFrameSeq: 0, generation: 4))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["semantic.ex"]))
+        dispatcher.dispatch(.guiAgentChat(
+            visible: true, status: .idle, model: "semantic", thinkingLevel: "medium",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .insert, promptVisibleRows: 1, promptCompletion: nil,
+            pendingToolName: nil, pendingToolSummary: ""
+        ))
         dispatcher.dispatch(.commitFrame(frameSeq: 8, seq: 0))
 
         #expect(publicationSeenByApplied)
@@ -4627,14 +4623,13 @@ struct CommandDispatcherStagingTests {
         let notificationCount = Mutex(0)
 
         withObservationTracking {
-            _ = gui.extensionPanelState.shellWitnessLabels
+            _ = gui.agentChatState.model
         } onChange: {
             notificationCount.withLock { $0 += 1 }
         }
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["atomic.ex"]))
         dispatcher.dispatch(.guiAgentChat(
             visible: true, status: .idle, model: "prepared-model", thinkingLevel: "medium",
             prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
@@ -4683,6 +4678,85 @@ struct CommandDispatcherStagingTests {
         #expect(observation?.2 == "INSERT")
         #expect(observation?.3 == Set([7]))
         #expect(observation?.4 == true)
+    }
+
+    @Test("extension overlays and panels publish from the core's chrome, and runtime messages reach their extension once each, in wire order, only from a published frame")
+    @MainActor func extensionChromeAndRuntimeComeFromTheCore() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        var events: [String] = []
+        let dispatcher = harness.makeDispatcher(guiState: gui) { effect in
+            if case .titleChanged(let title) = effect { events.append("title \(title)") }
+        }
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        gui.frontendExtensions.register(
+            extensionID: "board",
+            decoder: { message in
+                events.append("\(message.channel) \(message.payload.map(String.init).joined(separator: ","))")
+                // A message runs after its frame published, so it sees that frame's chrome.
+                if gui.extensionPanelState.panels.map(\.title) != ["Runs"] { events.append("before publication") }
+            },
+            view: { _ in AnyView(EmptyView()) }
+        )
+        func runtime(_ channel: String, _ payload: [UInt8]) -> Data {
+            CoreFrameHarness.extensionRuntime(FrontendExtensionRuntimeMessage(extensionID: "board", channel: channel, payload: Data(payload)))
+        }
+        let overlay = Wire.ExtensionOverlayEntry(
+            extensionName: "jump", overlayID: "hint", windowID: 1, row: 2, col: 3, shape: 2,
+            colorR: 0x11, colorG: 0x22, colorB: 0x33, opacity: 200, content: "a"
+        )
+        let panel = Wire.ExtensionPanelEntry(
+            extensionName: "tasks", panelID: "runs", title: "Runs", position: 1, sizeType: 1, sizeValue: 12, visible: true,
+            blocks: [.text("3 runs"), .keyValue(pairs: [(key: "Branch", value: "main")]), .progress(label: "Indexing", percent: 0.42)]
+        )
+        let hidden = Wire.ExtensionPanelEntry(
+            extensionName: "tasks", panelID: "hidden", title: "Hidden", position: 0, sizeType: 0, sizeValue: 30, visible: false, blocks: []
+        )
+
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("one")]), to: dispatcher,
+            coreOnly: CoreFrameHarness.extensionOverlay([overlay]) + CoreFrameHarness.extensionPanels([panel, hidden])
+                + runtime("a", [1]) + runtime("a", [1]) + runtime("b", [0, 0xFF])
+        )
+
+        #expect(results == [.applied(generation: 1, frameSeq: 1)])
+        #expect(events == ["title one", "a 1", "a 1", "b 0,255"])
+        let drawn = gui.extensionOverlayState.entries.map { [$0.extensionName, $0.overlayID, $0.content, "\($0.windowID) \($0.row) \($0.col) \($0.shape) \($0.colorR) \($0.colorG) \($0.colorB) \($0.opacity)"] }
+        #expect(drawn == [["jump", "hint", "a", "1 2 3 2 17 34 51 200"]])
+        let shown = try #require(gui.extensionPanelState.panels.first)
+        #expect(gui.extensionPanelState.panels.map(\.title) == ["Runs"])
+        #expect([shown.position, shown.sizeType, shown.sizeValue] == [1, 1, 12])
+        guard shown.blocks.count == 3,
+              case .text("3 runs") = shown.blocks[0],
+              case .keyValue(let pairs) = shown.blocks[1], pairs.map(\.key) == ["Branch"], pairs.map(\.value) == ["main"],
+              case .progress("Indexing", let percent) = shown.blocks[2], abs(percent - 0.42) < 0.0001 else {
+            Issue.record("the panel's blocks did not publish as sent: \(shown.blocks)")
+            return
+        }
+
+        // A frame the core refuses delivers none of its messages and changes no chrome.
+        events = []
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+            coreOnly: runtime("refused", []) + CoreFrameHarness.extensionOverlay([]), theme: CoreFrameHarness.theme([])
+        )
+        if case .rejected? = results.last {} else { Issue.record("frame 2 was not refused: \(String(describing: results.last))") }
+        #expect(events.isEmpty)
+        #expect(gui.extensionOverlayState.entries.map(\.content) == ["a"])
+
+        // A delta that sends neither surface keeps both and delivers no message again.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher)
+        #expect(results.last == .applied(generation: 1, frameSeq: 3))
+        #expect(events.isEmpty)
+        #expect(gui.extensionOverlayState.entries.map(\.content) == ["a"])
+        #expect(gui.extensionPanelState.panels.map(\.title) == ["Runs"])
+
+        // A keyframe that leaves them out clears both.
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
+        #expect(results.last == .applied(generation: 1, frameSeq: 4))
+        #expect(gui.extensionOverlayState.entries.isEmpty)
+        #expect(gui.extensionPanelState.panels.isEmpty)
     }
 
     @Test("prepared effects replay once in canonical order, then the core's shell effects, in one turn")
@@ -4742,7 +4816,6 @@ struct CommandDispatcherStagingTests {
                 promptCursorCol: 0, promptMode: .insert, promptVisibleRows: 1,
                 promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
             ),
-            .guiExtensionRuntime(runtime),
             .guiCursorAnimation(enabled: false),
             .guiLineSpacing(spacing: 1.5),
             .setWindowBg(r: 0x22, g: 0x33, b: 0x44),
@@ -4750,13 +4823,14 @@ struct CommandDispatcherStagingTests {
             .guiWindowContent(data: try windowContent(scrollPresentation: reset)),
             .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()))
+        ], to: dispatcher, coreOnly: CoreFrameHarness.statusBar(status()) + CoreFrameHarness.extensionRuntime(runtime))
 
+        // The runtime message is the core's effect, so it runs with the core's other effects, in wire order: it comes after the font on the wire.
         #expect(events == [
             "scroll", "cursor-animation", "spacing", "mode",
-            "extension", "agent-chat", "link",
+            "agent-chat", "link",
             "transaction", "first-render", "presented", "ready",
-            "background", "title", "font",
+            "background", "title", "font", "extension",
         ])
         #expect(applicationEffects == [
             .scrollPresentationReset(windowID: 7),
@@ -4804,14 +4878,14 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["committed.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["committed.ex"]))
         harness.send(
-            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.shellWitness(["rejected.ex"])]),
-            to: dispatcher, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil)
+            CoreFrameHarness.delta(frameSeq: 2, base: 1),
+            to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["rejected.ex"]), swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil)
         )
 
         #expect(dispatcher.lastCommittedFrameSeq == 1)
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["committed.ex"])
+        #expect(gui.menuBarState.shellWitnessLabels == ["committed.ex"])
         #expect(gui.resyncState.pending == false)
         #expect(requested.isEmpty)
         #expect(results == [
@@ -4819,7 +4893,7 @@ struct CommandDispatcherStagingTests {
             .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, reason: .resourcePolicy),
         ])
 
-        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1, [.shellWitness(["adapted.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["adapted.ex"]))
 
         #expect(dispatcher.lastCommittedFrameSeq == 3)
         #expect(gui.resyncState.pending == false)
@@ -4845,40 +4919,11 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["first.ex"]))
-        dispatcher.dispatch(.shellWitness(["replacement.ex"]))
+        dispatcher.dispatch(.setCursorShape(.block))
+        dispatcher.dispatch(.setCursorShape(.beam))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(results == [.applied(generation: 1, frameSeq: 1)])
-    }
-
-    @Test("semantic staging bounds append-only chrome across packets")
-    @MainActor func stagingBoundsAppendOnlyChrome() throws {
-        let staging = FrameResourceWeight(
-            commands: 1, ownedUTF8Bytes: .max, arrayEntries: .max,
-            rows: .max, spans: .max, overlays: .max,
-            spliceEntries: .max, locatorEntries: .max
-        )
-        let gui = GUIState()
-        let dispatcher = CommandDispatcher(
-            cols: 80, rows: 24, guiState: gui,
-            resourcePolicy: policy(stagingWeight: staging)
-        )
-        var results: [FrameTransactionResult] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        let runtime = FrontendExtensionRuntimeMessage(extensionID: "staging-test", channel: "commit", payload: Data([1]))
-        dispatcher.dispatch(.guiExtensionRuntime(runtime))
-        dispatcher.dispatch(.guiExtensionRuntime(runtime))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        #expect(dispatcher.publicationCount == 0)
-        #expect(results == [.rejected(
-            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
-            reason: .resourcePolicy
-        )])
     }
 
     @Test("resource rejection preserves the complete resident transcript snapshot")
@@ -4978,7 +5023,7 @@ struct CommandDispatcherStagingTests {
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["last-good.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.shellWitnessMenu(["last-good.ex"]))
         harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher)
         harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil))
 
@@ -5042,7 +5087,6 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
-        dispatcher.dispatch(.shellWitness(["must-not-publish.ex"]))
         dispatcher.dispatch(.guiWindowOverlayDelta(data: overlayDelta(windowId: 99)))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
@@ -5314,7 +5358,6 @@ struct CommandDispatcherStagingTests {
                     mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
                     messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "seed"))]
                 ))
-                dispatcher.dispatch(.shellWitness(["baseline.ex"]))
                 dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
             }
 
@@ -5330,7 +5373,6 @@ struct CommandDispatcherStagingTests {
             let baseSeq = UInt32(index > 0 ? 1 : 0)
             dispatcher.dispatch(.beginFrame(frameSeq: frameSeq, baseFrameSeq: baseSeq, generation: 1))
             if baseSeq == 0 { dispatcher.guiState.replaceTheme(slots: completeThemeSlots()) }
-            dispatcher.dispatch(.shellWitness(["must-not-publish.ex"]))
             dispatcher.dispatch(.guiAgentChat(
                 visible: true, status: .thinking, model: "would-publish", thinkingLevel: "high",
                 prompt: "would-publish", promptLineCount: 1, promptCursorLine: 0,
@@ -5474,7 +5516,6 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.guiState.replaceTheme(slots: completeThemeSlots())
         dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
-        dispatcher.dispatch(.shellWitness(["baseline.ex"]))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         let missing = GUIWindowRowsDelta(
@@ -5489,7 +5530,6 @@ struct CommandDispatcherStagingTests {
         )
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["must-not-publish.ex"]))
         dispatcher.dispatch(.guiWindowRowsDelta(data: missing))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
@@ -5623,7 +5663,10 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         for index in 0..<100 {
-            dispatcher.dispatch(.shellWitness(["\(index).ex"]))
+            dispatcher.dispatch(.guiAgentTranscript(
+                mode: 0, epoch: 1, truncated: false, trimFront: 0, baseCount: 0,
+                messages: [Wire.ChatMessage(beamId: 1, content: .user(text: "\(index).ex"))]
+            ))
         }
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
@@ -5632,7 +5675,8 @@ struct CommandDispatcherStagingTests {
             resources: 0, focus: 0, metadata: 0
         ))
         #expect(dispatcher.publicationCount == 2)
-        #expect(gui.extensionPanelState.shellWitnessLabels == ["99.ex"])
+        #expect(gui.agentChatState.messages.count == 1)
+        if case .user(_, let text) = gui.agentChatState.messages.first { #expect(text == "99.ex") } else { Issue.record("the last transcript did not publish") }
     }
 
     // MARK: - Negative-guard dispatch (#2634)
@@ -5830,10 +5874,15 @@ struct CommandDispatcherStagingTests {
 
     @Test("a non-sanctioned command outside a transaction is dropped without a status or recovery")
     @MainActor func chromeOutOfBandIsDropped() throws {
-        let (_, gui, harness, requested) = outOfBand([.shellWitness(["rogue.ex"])])
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        var requested: [UInt32] = []
+        dispatcher.onRequestKeyframe = { requested.append($0) }
+        harness.send([], to: dispatcher, rawTail: CoreFrameHarness.shellWitnessMenu(["rogue.ex"]))
 
-        #expect(gui.extensionPanelState.shellWitnessLabels.isEmpty)
-        #expect(requested().isEmpty)
+        #expect(gui.menuBarState.shellWitnessLabels.isEmpty)
+        #expect(requested.isEmpty)
         #expect(gui.resyncState.pending == false)
         #expect(harness.statusOpcodes.isEmpty)
     }

@@ -165,9 +165,6 @@ public enum RenderCommand: Sendable {
     case guiLineSpacing(spacing: Float)
     case guiCursorAnimation(enabled: Bool)
     case guiSplitSeparators(borderColor: UInt32, verticals: [Wire.VerticalSeparator], horizontals: [Wire.HorizontalSeparator])
-    case guiExtensionOverlay([Wire.ExtensionOverlayEntry])
-    case guiExtensionPanel([Wire.ExtensionPanelEntry])
-    case guiExtensionRuntime(FrontendExtensionRuntimeMessage)
 }
 
 public extension RenderCommand {
@@ -570,14 +567,12 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiTasksDrawer, .guiTaskReview, .guiAgentQueue, .guiAgentHelp, .guiSurfaceLayout,
          .guiFileTree, .guiObservatory, .guiSidebars,
          .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiOutputDrawer,
-         .guiNotifications, .guiEditTimeline, .guiEmptyState, .guiConfigState, .guiMenuBar:
+         .guiNotifications, .guiEditTimeline, .guiEmptyState, .guiConfigState, .guiMenuBar,
+         .guiExtensionOverlay, .guiExtensionPanel, .guiExtensionRuntime:
         return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiTheme: return (nil, try coreOwnedThemeCommandSize(data: data, rest: rest))
     case .guiGitStatus: return (nil, try coreOwnedGitStatusCommandSize(data: data, rest: rest))
     case .guiInstallOutputDrawer: return try decodeGUIInstallOutputDrawerCommand(data: data, rest: rest)
-    case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)
-    case .guiExtensionPanel: return try decodeGUIExtensionPanelCommand(data: data, rest: rest)
-    case .guiExtensionRuntime: return try decodeGUIExtensionRuntimeCommand(data: data, rest: rest)
     case .clipboardWrite:
         // Forward-compatible format: opcode(1) + payload_length(4) + target(1) + text_len(4) + text
         guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
