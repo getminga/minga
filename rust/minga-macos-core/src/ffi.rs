@@ -35,6 +35,8 @@ use minga_wire::generated::enums::FrameRejectionReason;
 
 mod overlays;
 pub use overlays::*;
+mod status_bar;
+pub use status_bar::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);

@@ -5,7 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu and the minibuffer) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu, the minibuffer and the status bar) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -541,6 +541,126 @@ final class CoreFrameHarness {
         appendU32(generation, to: &data)
         for candidate in candidates { appendString16(candidate.id, to: &data) }
         return data
+    }
+
+    /// `gui_status_bar` as the BEAM encodes it, carrying everything `update` holds: the modeline in format 4 with its inspection shortcut as the reserved last segment, and the optional sections only when they hold something.
+    static func statusBar(_ update: StatusBarUpdate) -> Data {
+        var sections: [(UInt8, Data)] = []
+        func section(_ id: UInt8, _ build: (inout Data) -> Void) {
+            var body = Data()
+            build(&body)
+            sections.append((id, body))
+        }
+        section(0x01) { $0.append(contentsOf: [update.contentKind.rawValue, update.mode.rawValue, update.flags.rawValue]) }
+        section(0x02) {
+            appendU32(update.cursorLine, to: &$0)
+            appendU32(update.cursorCol, to: &$0)
+            appendU32(update.lineCount, to: &$0)
+        }
+        section(0x03) {
+            for count in [update.errorCount, update.warningCount, update.infoCount, update.hintCount] { appendU16(count, to: &$0) }
+        }
+        section(0x04) { $0.append(contentsOf: [update.lspStatus, update.parserStatus]) }
+        section(0x05) {
+            appendString8(update.gitBranch, to: &$0)
+            for count in [update.gitAdded, update.gitModified, update.gitDeleted] { appendU16(count, to: &$0) }
+        }
+        section(0x06) {
+            appendString8(update.icon, to: &$0)
+            $0.append(contentsOf: [update.iconColorR, update.iconColorG, update.iconColorB])
+            appendString16(update.filename, to: &$0)
+            appendString8(update.filetype, to: &$0)
+        }
+        section(0x07) { appendString16(update.message, to: &$0) }
+        section(0x08) { $0.append(update.macroRecording) }
+        section(0x0A) { $0.append(contentsOf: [update.indent.kind, update.indent.size]) }
+        let inspection = update.modelineInspectionKey.isEmpty ? [] : [Wire.StatusBarSegment(
+            id: 0, kind: "modeline_inspection", text: "", fgColor: 0, bgColor: 0, attrs: 0,
+            command: "inspect_modeline", drop: 1, key: update.modelineInspectionKey
+        )]
+        if update.modelineSegmentsPresent || !update.modelineLeftSegments.isEmpty || !update.modelineRightSegments.isEmpty || !inspection.isEmpty {
+            section(0x0B) { body in
+                let right = update.modelineRightSegments + inspection
+                body.append(4)
+                appendU16(UInt16(update.modelineLeftSegments.count), to: &body)
+                appendU16(UInt16(right.count), to: &body)
+                for segment in update.modelineLeftSegments + right { appendModelineSegment(segment, to: &body) }
+            }
+        }
+        section(0x0C) {
+            $0.append(update.selection.mode)
+            appendU32(update.selection.size, to: &$0)
+        }
+        if !update.pendingKeys.isEmpty { section(0x0E) { appendString16(update.pendingKeys, to: &$0) } }
+        if !update.messageActions.isEmpty {
+            section(0x13) { body in
+                body.append(UInt8(update.messageActions.count))
+                for action in update.messageActions {
+                    appendString8(action.id, to: &body)
+                    appendString16(action.key, to: &body)
+                    appendString16(action.label, to: &body)
+                }
+            }
+        }
+        if update.needsYouCount > 0 { section(0x14) { appendU16(UInt16(update.needsYouCount), to: &$0) } }
+        if let review = update.review {
+            section(0x10) {
+                appendString16(review.path, to: &$0)
+                $0.append(review.freshness.rawValue)
+                appendU32(review.generation, to: &$0)
+                appendString16(review.itemID, to: &$0)
+            }
+            if let conflictIndex = review.conflictIndex {
+                section(0x11) { appendU32(conflictIndex, to: &$0) }
+                section(0x12) {
+                    appendString16(review.keepMineKey, to: &$0)
+                    appendString16(review.useAgentKey, to: &$0)
+                }
+            }
+        }
+        section(0x09) {
+            if update.contentKind == .agent {
+                appendString8(update.modelName, to: &$0)
+                appendU32(update.messageCount, to: &$0)
+                $0.append(update.sessionStatus.rawValue)
+            }
+            $0.append(update.agentStatus.rawValue)
+            appendU16(update.backgroundSubagentCount, to: &$0)
+            appendString16(update.backgroundSubagentLabel, to: &$0)
+            appendString8(update.activeToolName, to: &$0)
+        }
+        var data = Data([OP_GUI_STATUS_BAR, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU16(UInt16(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
+    private static func appendModelineSegment(_ segment: Wire.StatusBarSegment, to data: inout Data) {
+        appendString8(segment.kind, to: &data)
+        for color in [segment.fgColor, segment.bgColor] {
+            data.append(contentsOf: [UInt8(truncatingIfNeeded: color >> 16), UInt8(truncatingIfNeeded: color >> 8), UInt8(truncatingIfNeeded: color)])
+        }
+        data.append(segment.attrs)
+        appendString16(segment.text, to: &data)
+        appendString16(segment.command, to: &data)
+        let state: UInt8 = switch segment.state {
+        case .working: 1
+        case .needsYou: 2
+        case .waiting: 3
+        case .stopped: 4
+        case .failed: 5
+        case .done: 6
+        case nil: 0
+        }
+        data.append(contentsOf: [segment.drop, segment.compact == nil ? 0 : 0x01, state])
+        appendString16(segment.compact ?? "", to: &data)
+        appendString8(segment.key, to: &data)
+        appendString16(segment.label, to: &data)
+        appendString8(segment.icon, to: &data)
+        appendString16(segment.detail, to: &data)
     }
 
     private static func appendKeyHints(_ hints: [Wire.KeyHint], to data: inout Data) {

@@ -15,13 +15,13 @@ use minga_wire::generated::enums::{
 use minga_wire::generated::messages::{
     ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
-    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState, GuiSubagentPeek,
-    GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer, GuiWhichKeyPanel,
-    GuiWindowContentAccessibility, GuiWindowContentFileIcon, GuiWindowContentFileIdentity,
-    GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader, GutterDiagnosticMark, GutterEntry,
-    GutterReviewMark, PaneFileIcon, PaneFileIdentity, PaneReviewSource, PickerItem, Rect,
-    SubagentPeekPane, SurfacePlacement, TaskReviewField, TaskReviewFold, TaskReviewNode,
-    WhichKeyPanelEntry,
+    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
+    GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
+    GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
+    GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon, PaneFileIdentity,
+    PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField,
+    TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -37,7 +37,7 @@ use minga_wire::hand::gui_split_separators::{
     GuiSplitSeparators, HorizontalSeparator, VerticalSeparator,
 };
 use minga_wire::hand::gui_status_bar::{
-    GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou,
+    GuiStatusBar, MODELINE_FORMAT_4, Modeline, ModelineSegment, NeedsYou, ReviewConflict,
 };
 use minga_wire::hand::gui_text_presentation::GuiTextPresentation;
 use minga_wire::hand::gui_which_key::{GuiWhichKey, WhichKeyPanel};
@@ -809,6 +809,78 @@ fn needs_you_count_tracks_status_bar_section_and_segment_fallback() {
     let staged4 = stage(&mut model, &chrome, &keyframe(4, vec![resident_window(1)])).unwrap();
     assert_eq!(staged4.chrome.needs_you_count(), 0);
     assert_eq!(staged4.effects, vec![Effect::NeedsYouCount(0)]);
+}
+
+#[test]
+fn a_status_bar_is_one_command_until_the_next_one_and_refused_where_the_protocol_does_not_name_it()
+{
+    let mut model = Model::new();
+    let review = |freshness: u8, generation: u32, item_id: &[u8]| GuiStatusBarReview {
+        path: b"lib/a.ex".to_vec(),
+        freshness,
+        generation,
+        item_id: item_id.to_vec(),
+    };
+    let bar = |review: Option<GuiStatusBarReview>, conflict: Option<u32>| {
+        Command::GuiStatusBar(GuiStatusBar {
+            review,
+            review_conflict: conflict.map(|conflict_index| ReviewConflict { conflict_index }),
+            ..GuiStatusBar::default()
+        })
+    };
+
+    let first = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                bar(Some(review(1, 4, b"hunk")), Some(2)),
+            ],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!first.same_status_bar_command(&Chrome::default()));
+
+    // A frame that does not send it keeps the very command; one that sends it again, unchanged, holds a new one.
+    let kept = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(kept.same_status_bar_command(&first));
+    let resent = stage(
+        &mut model,
+        &kept,
+        &delta(3, vec![bar(Some(review(1, 4, b"hunk")), Some(2))]),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!resent.same_status_bar_command(&kept));
+    assert_eq!(resent.status_bar(), kept.status_bar());
+
+    for (label, refused) in [
+        ("freshness 2", bar(Some(review(2, 4, b"hunk")), None)),
+        ("conflict 0", bar(Some(review(0, 4, b"hunk")), Some(0))),
+        ("conflict without a review", bar(None, Some(1))),
+        (
+            "conflict on generation 0",
+            bar(Some(review(0, 0, b"hunk")), Some(1)),
+        ),
+        ("conflict on no item", bar(Some(review(0, 4, b"")), Some(1))),
+    ] {
+        assert_eq!(
+            stage(&mut model, &resent, &delta(4, vec![refused])).err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "{label}"
+        );
+    }
+
+    // A keyframe that does not send one leaves none.
+    let cleared = stage(&mut model, &resent, &keyframe(4, vec![resident_window(1)]))
+        .unwrap()
+        .chrome;
+    assert!(cleared.status_bar().is_none());
+    assert!(!cleared.same_status_bar_command(&resent));
+    assert!(cleared.same_status_bar_command(&Chrome::default()));
 }
 
 #[test]
