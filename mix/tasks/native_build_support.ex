@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Native.Build.Support do
   @moduledoc """
   Builds native support binaries required by BEAM tests and GUI packaging.
 
-  This builds the Rust tree-sitter parser (`minga-parser`) and the Rust POSIX helpers (`minga-hook-runner`, `minga-shell-output-reader`, `minga-lsp-guard`, and `minga-run`). It is the explicit replacement for the old implicit native build hidden inside `mix compile`.
+  This builds the Rust tree-sitter parser (`minga-parser`) and the Rust POSIX helpers (`minga-hook-runner`, `minga-shell-output-reader`, `minga-lsp-guard`, `minga-run`, and `minga-atomic-save`). It is the explicit replacement for the old implicit native build hidden inside `mix compile`.
   """
 
   use Mix.Task
