@@ -37,7 +37,7 @@
 (*   ManagerWriteProbe                                                     *)
 (*     BEAM: Frontend.Manager/OutputHandler, ordered reset for #5719 and   *)
 (*           #5720 (target behavior, not yet implemented at this base).    *)
-(*     macOS: ProtocolReader, CommandDispatcher, ProtocolConnection       *)
+(*     macOS: target behavior on neither frontend yet. The probe crosses the same reader, handoff and main steps as a frame, and because the shared core owns frame identity after #5802 the reset retires the identity held by the MingaCore session (rust/minga-macos-core/src/state.rs), not a Swift copy of it. *)
 (*     GTK:   connection::{reader,handoff,writer}, app.rs                  *)
 (*   ManagerWrite                                                          *)
 (*     BEAM: MingaEditor.Frontend.Manager.{send_commands/2,                *)
@@ -55,31 +55,36 @@
 (*           output_pressure.ex kills transport at output_unresponsive_ms) *)
 (*   PipeDrains                                                            *)
 (*     BEAM: MingaEditor.Frontend.Manager.handle_info({:retry_frontend_output, token}, state) *)
+(*   The macOS rows below name the owners after #5802, where the shared Rust core (rust/minga-macos-core) frames the stream, decides every frame's commit and builds its status, and Swift keeps only a content-only staging check. The contract #5802 must keep is under "macOS commit authority" after this table. *)
 (*   ClientRead                                                            *)
 (*     macOS: macos/Sources/Protocol/ProtocolReader.swift (admission sem   *)
-(*            acquire + readLoop),                                         *)
-(*            macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift (decodeFrame, decodeCommands) *)
+(*            acquire + readLoop on the reader thread), driving a Rust framer handle that is separate from the session: rust/minga-macos-core/src/stream.rs PacketAssembler::next_packet_deliveries through rust/minga-macos-core/src/ffi.rs, which yields the packet's minga_model::connection::Delivery items. *)
+(*            From the same packet, macos/Packages/MingaProtocol/Sources/MingaProtocol/ProtocolDecoder.swift (decodeFrame) builds the Swift DecodedFrame for content staging only. When either decoder fails, Rust's Delivery::Failed decides the status. *)
 (*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::acquire     *)
 (*            + rust/minga-model/src/connection/reader.rs {read_transaction, read_packet} *)
 (*   ClientHandoff                                                         *)
-(*     macOS: macos/Sources/Protocol/ProtocolEventHandoff.swift            *)
+(*     macOS: macos/Sources/Protocol/ProtocolEventHandoff.swift, the one-slot handoff, carrying one event per packet: the Rust deliveries and the Swift DecodedFrame together. *)
 (*     Rust:  rust/minga-model/src/connection/handoff.rs Slot::offer       *)
 (*   ClientApply                                                           *)
-(*     macOS: macos/Sources/Renderer/CommandDispatcher.swift,              *)
-(*            macos/Sources/Renderer/PreparedFrameTransaction.swift,       *)
-(*            macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift *)
+(*     macOS: rust/minga-macos-core/src/state.rs MingaCore, taking deliveries instead of bytes, calls rust/minga-model/src/model.rs Model::handle_checked (validate, then the check, then publish and status in frame.rs). *)
+(*            Its check closure is rust/minga-frontend-core/src/chrome.rs Chrome::stage plus Swift's content verdict, a FrameRejectionReason wire byte passed through rust/minga-macos-core/src/ffi.rs and macos/Packages/MingaRustCore/Sources/MingaRustCore/MingaCoreSession.swift. *)
+(*            Swift side: macos/Sources/Renderer/CommandDispatcher.swift freezes macos/Sources/Renderer/PreparedFrameTransaction.swift (content checks only, with macos/Packages/MingaProtocol/Sources/MingaProtocol/FrameResourcePolicy.swift), publishes the frozen transaction only when Rust's status is frame_applied, and runs reject side effects (resync overlay, keyframe request) from Rust's status. *)
+(*            Swift no longer checks frame identity (commit without begin, commit sequence, not increasing, base mismatch) and keeps no lastCommitted* or lastTerminalRejection state. *)
 (*     Rust:  rust/minga-gtk/src/app.rs,                                   *)
 (*            rust/minga-model/src/model.rs Model::{apply_checked, publish}, *)
 (*            rust/minga-model/src/connection/handoff.rs Slot::take,       *)
 (*            rust/minga-model/src/frame.rs frame::validate, window.rs,    *)
 (*            rust/minga-frontend-core/src/chrome.rs, authorship.rs        *)
+(*   ClientApply on a control item (Delivery::Commands)                    *)
+(*     macOS: rust/minga-macos-core/src/state.rs MingaCore applies minga_frontend_core::effect_of to each command, queues the effects Swift drains once, and sends no status. *)
+(*     Rust:  rust/minga-gtk/src/app.rs, the same effect_of path, no status. *)
 (*   ClientAcknowledge                                                     *)
-(*     macOS: CommandDispatcher defer releaseAdmission + queue status      *)
+(*     macOS: the status Model::handle_checked returned, encoded by rust/minga-macos-core/src/encode.rs into the MingaCore outbound queue (minga_core_take_outbound in ffi.rs) and written through macos/Sources/Protocol/ProtocolConnection.swift; CommandDispatcher releases reader admission after Swift has published or rejected. *)
 (*     Rust:  rust/minga-gtk/src/app.rs +                                  *)
 (*            rust/minga-model/src/connection/handoff.rs Slot::release     *)
 (*   ClientWrite                                                           *)
 (*     macOS: macos/Sources/Protocol/ProtocolConnection.swift +            *)
-(*            ProtocolEncoder.swift                                        *)
+(*            ProtocolEncoder.swift (the stdout writer queue)              *)
 (*     Rust:  rust/minga-model/src/connection/writer.rs                    *)
 (*   ManagerReceive                                                        *)
 (*     BEAM: MingaEditor.Frontend.Manager.handle_info({port, {:data, _}}), *)
@@ -97,17 +102,29 @@
 (*     macOS: macos/Sources/Recovery/RecoveryManager.swift,                *)
 (*            macos/Sources/Views/Overlays/ResyncState.swift,              *)
 (*            macos/Sources/Views/Overlays/ResyncOverlay.swift             *)
+(*            After #5802 the resync state is set and cleared from Rust's status, and the last good frame_seq the request carries is MingaCore's committed identity (minga_core_frame_identity in ffi.rs). *)
 (*     Rust:  Ideal manual keyframe request UI on resync (missing in GTK)  *)
 (*   ClientApply("decode_fail" / "kf_ref_miss" / "ref_miss_*" /            *)
 (*               "resource_policy_terminal" / "resource_policy_adapted")   *)
 (*     Environment faults during frame decode/validation (lost retained    *)
 (*     ref, decode corruption, resource ceiling breach)                    *)
+(*     "decode_fail" stands for every retryable rejection decided after the identity checks pass, whatever its reason: a decode failure, a content rejection from Rust's validate, a content rejection from Swift's verdict, and a disagreement between the two validators on macOS. *)
+(*     "ref_miss_*" is a reference miss both validators see, which Rust answers with window_ref_miss. A reference miss only Swift sees becomes a retryable missing_window_reference rejection, so it is a "decode_fail" step. *)
+(*     "resource_policy_terminal" is Swift's FrameResourcePolicy verdict passed to the check closure, which frame::status answers with the terminal disposition. Neither frontend sends the adapted disposition today, because frame::status maps resource_policy only to terminal; "resource_policy_adapted" stays as the BEAM's side of the contract, and allowing it only adds runs. *)
 (*   PipeStalls / EmitControl                                              *)
 (*     Environment faults: full OS pipe, queued non-frame control batches  *)
 (*   RendererCrash / TransportReconnect / ConnectedManagerRestart          *)
 (*     BEAM: MingaEditor.Supervisor (:rest_for_one), BEAMProcessManager,   *)
 (*           Renderer.State.reserve_recovery_context                       *)
+(*     macOS TransportReconnect (ResetFrontendState with ConnectionOwned): CommandDispatcher.replaceConnection and a fresh MingaCore committed model, framer, outbound queue and effect queue for the new connection, with the one live MingaCoreSession reset or replaced. *)
 (***************************************************************************)
+\* macOS commit authority (#5802, Option A). This is what lets one ClientApply and one ClientAcknowledge step stand for the macOS code once the shared core decides commit.
+\* 1. The commit decision and the status come only from Model::handle_checked in the MingaCore session. Swift's verdict is an input to its check closure, so a frame commits only when Rust's validate, Chrome::stage and Swift's content check all accept it, and any disagreement rejects it.
+\* 2. Rust's committed model, Swift's frozen transaction and the effects of a committed frame publish in the same main-thread turn, and reader admission is released only after that turn. So no later frame can be read, let alone applied, against a half-published state, which is why ClientApply is one atomic step here. The status may be queued inside that turn because the next frame still waits for admission (AckAfterPublish).
+\* 3. One packet can carry several deliveries (a run of out-of-transaction commands, then a frame). The main thread handles them in wire order within one admission and queues their statuses in that order, which is the same as consecutive ClientApply steps with the reader held back.
+\* 4. Every frame of the current connection epoch is answered with exactly one status for its own identity, including a repeated terminal rejection: Model::publish and frame::status keep no record of earlier rejections, so nothing is suppressed. Swift's lastTerminalRejection goes away with #5802. The model needs no suppression: IdentityMovesForward and the FIFO pipe mean the frontend never decides the same identity twice in one epoch, and Progress and TerminalFailureStopsUnchangedRetry hold with one status per frame. StatusPerItem checks this rule.
+\* 5. Commands outside a transaction (Delivery::Commands, the "control" item here) apply their effects through effect_of and send no status. The core ignores a command it has no effect for; Swift may still act on its own decoded copy of such a command (a file dialog request, a presentation operation), but never by sending a status. This differs from Swift before #5802, which answered an unsanctioned out-of-transaction command (presentation_target or any other frame-only opcode) with frame_rejected out_of_transaction_command, a commit_frame with no open frame with frame_rejected commit_sequence_mismatch, and both with a local resync. The shared core's behaviour wins, so no status is sent for them. A decode failure outside a transaction is likewise unanswered, and the commands after a failed transaction are discarded up to the next begin_frame (stream.rs Assembler::discard) instead of producing further rejections.
+\* 6. A length prefix over MAX_PACKET_BYTES (stream.rs StreamError::PacketTooLarge) ends the connection, as Swift's ProtocolReader and the GTK reader do today; it is a TransportReconnect here, never a status. The framer belongs to its connection, so a reconnect starts a new one (ConnectionOwned).
 
 \* Integration contract (#5720). Manager owns one Port-admitted identity
 \* and the last observed publication, independently of the Renderer lease.
@@ -1736,6 +1753,21 @@ MonotonicCommitSeq ==
     [][ (slotOwner = "slot" /\ slotOwner' = "main" /\ cSlot.kind = "frame"
          /\ fConnEpoch' = fConnEpoch /\ cPendingAck'.kind = "applied" /\ fHas)
         => (fGen' >= fGen /\ fSeq' > fSeq)
+    ]_vars
+
+\* The status rule of the shared core (Model::handle_checked, frame::status), which decides every frame on both frontends once #5802 lands.
+\* A frame of the current epoch gets exactly one status, for its own identity, whatever earlier frames were answered: a repeated terminal rejection is sent again, never suppressed.
+\* A probe gets its Ready. Commands outside a transaction (a control item, Delivery::Commands) and a frame from an expired epoch get no status.
+StatusPerItem ==
+    [][ (slotOwner = "slot" /\ slotOwner' = "main")
+        => CASE cSlot.kind = "frame" /\ cSlot.connEpoch = fConnEpoch ->
+                    /\ cPendingAck'.kind \in {"applied", "rejected", "ref_miss"}
+                    /\ cPendingAck'.g = cSlot.g
+                    /\ cPendingAck'.s = cSlot.s
+             [] cSlot.kind = "probe" ->
+                    cPendingAck' = ReadyMsg(cSlot.epoch)
+             [] OTHER ->
+                    cPendingAck' = NoStatus
     ]_vars
 
 IdentityMovesForward ==
