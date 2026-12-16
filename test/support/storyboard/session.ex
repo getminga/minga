@@ -614,7 +614,11 @@ defmodule Minga.Test.Storyboard.Session do
 
     client =
       ExUnit.Callbacks.start_supervised!(
-        {Task, fn -> reply_to_lsp(replies, uri, buffer, observer) end},
+        {Task,
+         fn ->
+           :ok = Minga.LSP.Client.Metadata.publish(%{}, :utf16)
+           reply_to_lsp(replies, uri, buffer, observer)
+         end},
         id: child
       )
 
@@ -664,6 +668,10 @@ defmodule Minga.Test.Storyboard.Session do
             else: {:error, :version_mismatch}
 
         GenServer.reply(from, result)
+
+      {:"$gen_cast",
+       {:request_document_async, ^uri, ^buffer, _snapshot, method, params, caller, ref}} ->
+        reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
 
       {:"$gen_cast", {:async_request, method, params, caller, ref}} ->
         reply_to_lsp_request(replies, method, params, caller, ref, uri, buffer, observer)
