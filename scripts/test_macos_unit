@@ -8,6 +8,7 @@ import os
 import json
 import re
 import plistlib
+import shutil
 import subprocess
 import signal
 import struct
@@ -207,11 +208,21 @@ def run_swift_package(root, output, run):
     )
 
 
+def discard_rust_core_test_links(root):
+    """Delete the package's linked test bundles so swift test relinks them against the current archive. Package.swift passes the archive through -L flags, and a restored .build (CI caches it with fallback keys) must never run tests linked against an older archive, whatever the build system tracks. Compiled objects stay, so this costs only the link."""
+    build = root / RUST_CORE_PACKAGE_DIR / ".build"
+    for bundle in sorted(build.rglob("*.xctest")) if build.is_dir() else []:
+        shutil.rmtree(bundle, ignore_errors=True)
+
+
 def run_rust_core_package(root, output, run):
+    input_errors = build_rust_core(root, run) or verify_rust_core_inputs(root)
+    if not input_errors:
+        discard_rust_core_test_links(root)
     return _run_swift_package(
         "rust-core-package",
         RUST_CORE_PACKAGE_DIR,
-        build_rust_core(root, run) or verify_rust_core_inputs(root),
+        input_errors,
         root,
         output,
         run,

@@ -626,6 +626,24 @@ class MacOSUnitResultsTest(unittest.TestCase):
                 [error] = native.build_rust_core(root, root)
                 self.assertIn("(cd rust && cargo build --locked --release -p minga-macos-core)", error)
 
+    def test_restored_rust_core_test_links_are_discarded_and_compiled_objects_kept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / native.RUST_CORE_PACKAGE_DIR / ".build"
+            bundles = [
+                build / "out/Products/Debug/MingaRustCoreTests.xctest/Contents/MacOS/MingaRustCoreTests",
+                build / "arm64-apple-macosx/debug/MingaRustCorePackageTests.xctest/Contents/MacOS/MingaRustCorePackageTests",
+            ]
+            kept = build / "out/Intermediates.noindex/MingaRustCore.build/Debug/MingaCoreSession.o"
+            for path in [*bundles, kept]:
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"linked")
+            native.discard_rust_core_test_links(root)
+            for path in bundles:
+                self.assertFalse(path.exists(), path)
+            self.assertTrue(kept.exists())
+            native.discard_rust_core_test_links(Path(directory) / "missing")
+
     def test_a_prebuilt_rust_core_is_only_verified(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MINGA_RUST_CORE_PREBUILT": "1"}), patch.object(native.subprocess, "run", side_effect=AssertionError("cargo ran")):
             root = Path(directory)
