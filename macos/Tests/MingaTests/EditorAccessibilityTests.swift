@@ -21,6 +21,49 @@ struct EditorAccessibilityTests {
         #expect(projection.selectedText == "🙂")
     }
 
+    @Test("a resident selection and its clear use the same Unicode rows without viewport ranges")
+    func residentSelectionClear() throws {
+        let pane = try makeSurface(texts: ["é界z"], rowStoreMode: .resident)
+        func project(_ store: ResidentSemanticStore) -> EditorAccessibilityProjection {
+            let surface = PresentedWindowSurface(
+                content: pane.content, residentSemantics: store, gutter: .none,
+                paneGeometry: pane.paneGeometry, indentGuides: nil
+            )
+            return EditorAccessibilityProjection.build(
+                surface: surface, connectionID: 1, isActivePane: true, localTransform: nil,
+                cellWidth: 8, cellHeight: 16
+            )
+        }
+        let cursor = GUIResidentCursor(eligible: true, row: 0, col: 3)
+        let selected = try ResidentSemanticStore().applying(GUIResidentSemanticsUpdate(
+            version: 1, mode: 0, windowId: 1, contentEpoch: 1, baseRevision: 0, revision: 1,
+            targetRowRevision: 1, rowCount: 1, firstRowId: 1, lastRowId: 1,
+            cursor: cursor, cursorline: nil,
+            selection: GUIResidentSelection(type: .char, startRow: 0, startCol: 1, endRow: 0, endCol: 4),
+            tabWidth: 4, activeGuideCol: 0, guideCols: [], rowSplices: [],
+            guideReplacements: [GUIResidentGuideReplacement(start: 0, end: 1, runs: [
+                GUIResidentGuideRun(start: 0, end: 1, level: 0)
+            ])],
+            diagnostics: .replace([]), annotations: .replace([])
+        ), content: pane.content)
+        let visual = project(selected)
+        #expect(visual.selectedText == "界z")
+        #expect(visual.selectedRanges == [NSRange(location: 1, length: 2)])
+        #expect(visual.insertionRange == nil)
+
+        let cleared = try selected.applying(GUIResidentSemanticsUpdate(
+            version: 1, mode: 1, windowId: 1, contentEpoch: 1, baseRevision: 1, revision: 2,
+            targetRowRevision: 1, rowCount: 1, firstRowId: 1, lastRowId: 1,
+            cursor: cursor, cursorline: nil, selection: nil,
+            tabWidth: 4, activeGuideCol: 0, guideCols: [], rowSplices: [],
+            guideReplacements: [], diagnostics: .retain, annotations: .retain
+        ), content: pane.content)
+        let normal = project(cleared)
+        #expect(normal.selectedText == nil)
+        #expect(normal.selectedRanges.isEmpty)
+        #expect(normal.insertionRange == NSRange(location: 2, length: 0))
+    }
+
     @Test("character line and block selections expose only visible text")
     func selectionShapes() throws {
         let texts = ["alpha", "bravo", "charlie"]
@@ -299,7 +342,8 @@ struct EditorAccessibilityTests {
         accessibilitySelectionRanges: [GUIAccessibilityRange]? = nil,
         bufferLines: [UInt32]? = nil,
         cursorRow: UInt16 = 0,
-        cursorUTF16: UInt32? = nil
+        cursorUTF16: UInt32? = nil,
+        rowStoreMode: ResidentRowStoreMode = .windowed
     ) throws -> PresentedWindowSurface {
         let visibleRows = rows ?? UInt16(clamping: texts.count)
         let geometry = GUIPaneGeometry(
@@ -317,10 +361,12 @@ struct EditorAccessibilityTests {
             windowId: 1,
             fullRefresh: true,
             contentEpoch: contentEpoch,
+            cursorVisible: !rowStoreMode.isResident,
             cursorRow: cursorRow,
             cursorCol: cursorCol,
             cursorShape: .block,
             scrollLeft: scrollLeft,
+            rowStoreMode: rowStoreMode,
             rows: texts.enumerated().map { index, text in
                 GUIVisualRow(kind: rowKinds?[index] ?? .normal, rowId: UInt64(index + 1), bufLine: bufferLines?[index] ?? UInt32(index), contentHash: UInt32(index), text: text, spans: [])
             },
@@ -331,7 +377,7 @@ struct EditorAccessibilityTests {
             paneGeometry: geometry,
             accessibilityLabel: "sample.ex",
             accessibilityGeneration: UInt64(contentEpoch),
-            accessibilityCursor: GUIAccessibilityCursor(row: cursorRow, utf16: cursorUTF16 ?? UInt32(GUIDisplayColumnMap(texts[Int(cursorRow)]).utf16Offset(at: Int(cursorCol)))),
+            accessibilityCursor: rowStoreMode.isResident ? nil : GUIAccessibilityCursor(row: cursorRow, utf16: cursorUTF16 ?? UInt32(GUIDisplayColumnMap(texts[Int(cursorRow)]).utf16Offset(at: Int(cursorCol)))),
             accessibilitySelectionRanges: accessibilitySelectionRanges ?? selectionRanges(selection, texts: texts)
         )
         return PresentedWindowSurface(content: content, gutter: .none, paneGeometry: geometry, indentGuides: nil)
