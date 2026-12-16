@@ -762,8 +762,8 @@ defmodule Minga.Parser.Worker do
   # the `:buffer_changed` subscription. The worker stops with that reason, which stops its pool.
   def handle_info({:EXIT, pid, reason}, state) when is_pid(pid), do: {:stop, reason, state}
 
-  def handle_info({:parser_stalled, barrier_id}, state) do
-    if InFlight.stalled?(state.work.in_flight, barrier_id),
+  def handle_info({:timeout, timer_ref, {:parser_stalled, barrier_id}}, state) do
+    if InFlight.stalled?(state.work.in_flight, barrier_id, timer_ref),
       do: {:noreply, handle_parser_failure(state, :stalled)},
       else: {:noreply, state}
   end

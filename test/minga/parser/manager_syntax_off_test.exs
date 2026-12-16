@@ -374,8 +374,8 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
-      {barrier, _timer} = InFlight.watchdog(in_flight(server))
-      send(server, {:parser_stalled, barrier})
+      {barrier, timer} = InFlight.watchdog(in_flight(server))
+      send(server, {:timeout, timer, {:parser_stalled, barrier}})
 
       assert_receive {:parser_os_process_killed, ^os_pid}
       assert_receive {:minga_event, :log_message, %Events.LogMessageEvent{text: text}}
@@ -393,12 +393,36 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       a = register(server, "lib/a.ex")
       {token, _} = await_snapshot(a)
       send_snapshot(server, a, token, 1)
+      {barrier, timer} = InFlight.watchdog(in_flight(server))
       complete_parse(server, a)
 
-      stale = {:parser_stalled, InFlight.next_id(in_flight(server)) - 1}
-      send(server, stale)
+      send(server, {:timeout, timer, {:parser_stalled, barrier}})
       Call.state(server)
       refute_received {:parser_os_process_killed, _}
+      assert Manager.available?(server)
+    end
+
+    # #5796: a restarted parser numbers its units from barrier 1 again, so a stall timer of the old parser that fired
+    # before the restart cancelled it names the new parser's first unit.
+    test "a stall timer of the parser a manual restart replaced does not kill the new parser",
+         ctx do
+      server = start_manager(ctx)
+      Manager.load_grammar("mine", "/tmp/libmine.so", server)
+      wait_for_head(server, &match?({:setup, {:grammar, "mine"}}, &1))
+      {1, old_timer} = InFlight.watchdog(in_flight(server))
+
+      assert :ok = Manager.restart(server)
+      %{port: %{os_pid: os_pid}} = Call.state(server)
+      assert {1, {:replay, {:grammar, "mine"}}} = InFlight.head(in_flight(server))
+      assert {1, new_timer} = InFlight.watchdog(in_flight(server))
+      assert new_timer != old_timer
+
+      send(server, {:timeout, old_timer, {:parser_stalled, 1}})
+      %{setup: setup} = Call.state(server)
+
+      refute_received {:parser_os_process_killed, ^os_pid}
+      assert List.keymember?(setup, {:grammar, "mine"}, 0)
+      assert {1, {:replay, {:grammar, "mine"}}} = InFlight.head(in_flight(server))
       assert Manager.available?(server)
     end
 
@@ -772,6 +796,25 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       refute_received {:parser_os_process_killed, _}
       complete_parse(server, a)
       refute syntax_off?(server, a)
+    end
+
+    test "the stall timer replaced when a budget stop is reported does not kill the parser",
+         ctx do
+      server = start_manager(ctx, parse_budget_ms: 20_000)
+      a = register(server, "lib/a.ex")
+      %{port: %{os_pid: os_pid}} = Call.state(server)
+      {token, :full} = await_snapshot(a)
+      send_snapshot(server, a, token, 1)
+      {barrier, old_timer} = InFlight.watchdog(in_flight(server))
+
+      exceed_parse_budget(server, a)
+      assert {^barrier, new_timer} = InFlight.watchdog(in_flight(server))
+      assert new_timer != old_timer
+
+      send(server, {:timeout, old_timer, {:parser_stalled, barrier}})
+      Call.state(server)
+      refute_received {:parser_os_process_killed, ^os_pid}
+      assert Manager.available?(server)
     end
 
     test "a parser that stops answering after a budget_exceeded is restarted, and the buffer is announced once",

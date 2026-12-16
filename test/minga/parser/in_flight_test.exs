@@ -29,13 +29,26 @@ defmodule Minga.Parser.InFlightTest do
     timer = make_ref()
     in_flight = InFlight.new(1_000) |> InFlight.record(1, :command)
 
-    refute InFlight.stalled?(in_flight, 1)
+    refute InFlight.stalled?(in_flight, 1, timer)
     watched = InFlight.watch(in_flight, 1, timer)
-    assert InFlight.stalled?(watched, 1)
-    refute InFlight.stalled?(watched, 2)
+    assert InFlight.stalled?(watched, 1, timer)
+    refute InFlight.stalled?(watched, 2, timer)
 
     {:ok, :command, answered} = InFlight.answer(watched, 1)
-    refute InFlight.stalled?(answered, 1)
+    refute InFlight.stalled?(answered, 1, timer)
+  end
+
+  test "a stall timeout from a replaced timer does not count, even for the same barrier of a new record" do
+    old_timer = make_ref()
+    new_timer = make_ref()
+    old = InFlight.new(1_000) |> InFlight.record(1, :command) |> InFlight.watch(1, old_timer)
+    assert InFlight.stalled?(old, 1, old_timer)
+
+    restarted =
+      old |> InFlight.reset() |> InFlight.record(1, :command) |> InFlight.watch(1, new_timer)
+
+    refute InFlight.stalled?(restarted, 1, old_timer)
+    assert InFlight.stalled?(restarted, 1, new_timer)
   end
 
   test "barrier IDs wrap within 32 bits and the barrier asks about a buffer no one registers" do
