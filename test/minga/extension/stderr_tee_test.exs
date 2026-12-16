@@ -40,4 +40,58 @@ defmodule Minga.Extension.StderrTeeTest do
     assert Process.whereis(:standard_error) == original
     assert Process.alive?(original)
   end
+
+  test "an untrappably killed caller hands the waiting install the original :standard_error" do
+    original = Process.whereis(:standard_error)
+    owner = GenServer.whereis(StderrTee)
+    test_pid = self()
+
+    first =
+      spawn(fn ->
+        {:ok, capture} = StringIO.open("")
+
+        StderrTee.run(capture, fn ->
+          send(test_pid, :first_running)
+
+          receive do
+            :never -> :ok
+          end
+        end)
+      end)
+
+    on_exit(fn -> Process.exit(first, :kill) end)
+    assert_receive :first_running
+    first_tee = Process.whereis(:standard_error)
+    refute first_tee == original
+
+    second =
+      Task.async(fn ->
+        {:ok, capture} = StringIO.open("")
+
+        StderrTee.run(capture, fn ->
+          send(
+            test_pid,
+            {:second_running, Process.whereis(:standard_error),
+             :sys.get_state(owner).active.original}
+          )
+        end)
+      end)
+
+    await_waiters(owner, 1)
+    Process.exit(first, :kill)
+
+    # The second session replaced the real device, not the killed caller's tee.
+    assert_receive {:second_running, second_tee, ^original}
+    refute second_tee in [original, first_tee]
+    Task.await(second)
+
+    assert Process.whereis(:standard_error) == original
+    assert Process.alive?(original)
+    refute Process.alive?(first_tee)
+  end
+
+  # Each :sys.get_state/1 is a synchronous round trip through the owner, so this waits without sleeping.
+  defp await_waiters(owner, count) do
+    unless :queue.len(:sys.get_state(owner).waiting) == count, do: await_waiters(owner, count)
+  end
 end
