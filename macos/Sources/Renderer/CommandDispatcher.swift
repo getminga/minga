@@ -509,10 +509,13 @@ package final class CommandDispatcher {
 
     /// Entry point from the protocol reader: one packet, as the core's deliveries and Swift's decode. Swift stages the decoded commands; at each `commit_frame` the core settles the frame with Swift's verdict, and at the end of the packet it settles whatever is left in wire order. All of it happens in this one call, before the reader may read the next packet.
     package func dispatch(_ packet: InboundPacket) {
+        let connection = connectionID
         frameAuthority.receive(packet.deliveries)
         switch packet.decoded {
         case .frame(let frame):
             dispatch(frame)
+            // A callback replaced the connection mid-packet; the rest of the packet belongs to the old one.
+            guard connectionID == connection else { return }
             finishPacket()
         case .failure(let failure):
             finishPacket(swiftFailure: failure)
@@ -530,7 +533,9 @@ package final class CommandDispatcher {
     /// The core's deliveries for the packet must already be received, and
     /// `finishPacket` settles what the commands left.
     package func dispatch(_ frame: DecodedFrame) {
+        let connection = connectionID
         for decoded in frame.commands {
+            guard connectionID == connection else { break }
             dispatch(
                 decoded.command, opcode: decoded.opcode,
                 resourceWeight: decoded.resourceWeight
@@ -586,7 +591,12 @@ package final class CommandDispatcher {
                 applyLocal(command)
             }
 
-        case .guiFileLocationAction, .guiDropResult, .resetProbe:
+        case .resetProbe:
+            // The core abandons an open transaction at a reset probe, so Swift drops its builder too: the frame's commit is no longer a frame either side can settle.
+            discardOpenTransaction()
+            applyLocal(command)
+
+        case .guiFileLocationAction, .guiDropResult:
             applyLocal(command)
 
         case .guiRequest(let request):
@@ -721,12 +731,15 @@ package final class CommandDispatcher {
         let staged: StagedFrameIdentity
         let inputSeq: UInt32
         let target: PresentationTarget?
-        let transaction: PreparedFrameTransaction?
+        var transaction: PreparedFrameTransaction?
         let refusal: PreparedFrameRejection?
     }
 
     /// Settles the core's waiting deliveries in wire order until it settles `pending` (or, for an unstaged input, until none is left). After each settlement Swift publishes or rejects, the core's statuses are written, and the effects it queued run once.
-    private func settle(_ input: MingaSwiftFrameInput, staged pending: PendingFrame?) {
+    private func settle(_ input: MingaSwiftFrameInput, staged staging: PendingFrame?) {
+        var pending = staging
+        // An effect or callback can run a nested run loop (a modal alert) that replaces the connection. Everything after that belongs to the old connection and must not touch the replacement.
+        let connection = connectionID
         while true {
             switch frameAuthority.step(input, staged: pending?.staged) {
             case .exhausted:
@@ -736,7 +749,15 @@ package final class CommandDispatcher {
                 }
                 return
             case .outOfBand:
-                applyCoreEffects()
+                let effects = frameAuthority.takeEffects()
+                // A background set before the frame in wire order is the background the frame draws on, even though Swift froze the frame before the core settled the commands ahead of it.
+                if let rgb = effects.lastWindowBackground, let transaction = pending?.transaction {
+                    pending?.transaction = transaction.withDefaultBackground(rgb)
+                }
+                for effect in effects {
+                    apply(effect)
+                    guard connectionID == connection else { return }
+                }
             case .settled(let settlement):
                 let mine = settlement.paired ? pending : nil
                 if mine == nil { swiftFailureReason = nil }
@@ -752,7 +773,11 @@ package final class CommandDispatcher {
                 } else {
                     settled(settlement, frame: mine)
                 }
-                for effect in effects { apply(effect) }
+                guard connectionID == connection else { return }
+                for effect in effects {
+                    apply(effect)
+                    guard connectionID == connection else { return }
+                }
                 // The status leaves the session only now, after Swift published or rejected the frame and its effects ran, so the BEAM never advances its base past a frame Swift has not published.
                 frameAuthority.acknowledge()
                 if mine != nil { return }

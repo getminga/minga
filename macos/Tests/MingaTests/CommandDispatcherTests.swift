@@ -2107,6 +2107,43 @@ struct CommandDispatcherRoutingTests {
         #expect(dispatcher.committedEditorSnapshot?.frameState.defaultBg == expected)
     }
 
+    @Test("a window background set before a frame in the same packet survives that frame's publication")
+    @MainActor func outOfBandBackgroundBeforeFrameSurvivesPublication() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
+        let window: [RenderCommand] = [
+            .guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)),
+            .guiGutter(data: editorGutter(windowId: 1, geometry: geometry)),
+        ]
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 5, window), to: dispatcher)
+        let expected: UInt32 = (0x28 << 16) | (0x2C << 8) | 0x34
+
+        // Swift freezes frame 6 before the core settles the background ahead of it.
+        harness.send([.setWindowBg(r: 0x28, g: 0x2C, b: 0x34)] + CoreFrameHarness.keyframe(frameSeq: 6, window), to: dispatcher)
+
+        #expect(dispatcher.committedEditorSnapshot?.frameState.defaultBg == expected)
+        #expect(dispatcher.frameState.defaultBg == expected)
+    }
+
+    @Test("a callback that replaces the connection stops the rest of the old packet's effects and its status")
+    @MainActor func replacementDuringEffectsStopsTheOldPacket() throws {
+        let harness = CoreFrameHarness()
+        var titles: [String] = []
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
+            if case .titleChanged(let title) = effect { titles.append(title) }
+        }
+        // A quit failure shows a modal alert; the BEAM can be replaced while it runs.
+        dispatcher.onApplicationQuitResponse = { _ in dispatcher.replaceConnection(with: 2) }
+        let response = ApplicationQuitResponse(requestID: 1, outcome: .needsDecision, dirtyCount: 1, bufferName: "", detail: "")
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.applicationQuitResponse(response), .setTitle("old")]) + [.setTitle("later")], to: dispatcher)
+
+        #expect(titles.isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
+        #expect(dispatcher.lastCommittedFrameSeq == 0)
+    }
+
     @Test("gutterless committed snapshot remains active for cursor and resident scroll ownership")
     @MainActor func gutterlessCommittedSnapshotRemainsActive() throws {
         let (dispatcher, _) = makeDispatcher()
@@ -3957,6 +3994,26 @@ struct CommandDispatcherStagingTests {
         }
         if case .applied(_, let frameSeq) = results[1] { #expect(frameSeq == 7) } else { Issue.record("frame 7 did not apply: \(results[1])") }
         #expect(dispatcher.lastCommittedFrameSeq == 7)
+    }
+
+    @Test("a reset probe inside an open frame abandons it on both sides, so its commit settles nothing")
+    @MainActor func resetProbeAbandonsTheOpenFrame() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        harness.send([
+            .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: CoreFrameHarness.completeTheme()),
+            .resetProbe(epoch: 3),
+            .commitFrame(frameSeq: 5, seq: 0),
+        ] + CoreFrameHarness.keyframe(frameSeq: 1, generation: 1), to: dispatcher)
+
+        #expect(harness.core.disagreements.isEmpty)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
+        #expect(results.count == 1)
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
     }
 
     @Test("a frame from an older generation is dropped with no status and changes nothing")

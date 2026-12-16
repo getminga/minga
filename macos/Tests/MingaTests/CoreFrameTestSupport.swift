@@ -165,6 +165,9 @@ final class CoreFrameHarness {
             data.append(body)
         case .setWindowBg(let r, let g, let b):
             data.append(contentsOf: [OP_SET_WINDOW_BG, r, g, b])
+        case .resetProbe(let epoch):
+            data.append(OP_RESET_PROBE)
+            appendU32(epoch, to: &data)
         case .clipboardWrite(let target, let text):
             let bytes = Data(text.utf8)
             data.append(OP_CLIPBOARD_WRITE)
