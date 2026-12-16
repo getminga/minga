@@ -212,7 +212,8 @@ defmodule MingaEditor.Frontend.ProtocolSchemaTest do
       gui_quickfix_drawer: 0xB5,
       gui_task_review: 0xB6,
       gui_drop_result: 0xB7,
-      gui_which_key_panel: 0xB8
+      gui_which_key_panel: 0xB8,
+      gui_agent_transcript_details: 0xB9
     )
   end
 

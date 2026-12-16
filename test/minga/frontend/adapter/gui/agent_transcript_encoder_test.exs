@@ -105,6 +105,14 @@ defmodule Minga.Frontend.Adapter.GUI.AgentTranscriptEncoderTest do
     assert {nil, ^caches} = Encoder.encode(next, caches)
   end
 
+  test "a bare legacy tool has no stable ID for companion details" do
+    body = {:tool_call, %ToolCallView{status: :complete, diff_counts: {1, 0}}}
+    {frame, _cache} = Encoder.encode(model(7, [body]), Caches.new())
+
+    assert %{mode: @mode_full_replace, count: 1} = decode(frame)
+    assert ids(decode(frame)) == [0]
+  end
+
   describe "encode/2 mode selection" do
     test "first emit is a full_replace carrying every message" do
       messages = [user(1, "a"), user(2, "b"), user(3, "c")]

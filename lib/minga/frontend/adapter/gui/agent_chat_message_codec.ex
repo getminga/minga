@@ -30,10 +30,11 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   def resident_entry_size({id, body}) when is_integer(id),
     do: 8 + byte_size(encode_message_body(body)) + details_size(resident_details(id, body))
 
-  def resident_entry_size(body), do: resident_entry_size({0, body})
+  def resident_entry_size(body), do: 8 + byte_size(encode_message_body(body))
 
   @doc "Projects the entry's optional native presentation facts into the schema record."
   @spec resident_details(non_neg_integer(), AgentChat.message_body()) :: map() | nil
+  def resident_details(0, _body), do: nil
   def resident_details(id, {:tool_call, %ToolCallView{} = tool}), do: tool_details(id, tool)
 
   def resident_details(id, {:styled_tool_call, %ToolCallView{} = tool, _}),
