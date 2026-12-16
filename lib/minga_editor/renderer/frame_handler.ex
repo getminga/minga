@@ -69,19 +69,29 @@ defmodule MingaEditor.Renderer.FrameHandler do
   @spec render_sync(State.t(), Intent.t(), non_neg_integer(), integer()) ::
           {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
   def render_sync(%State{} = state, %Intent{} = intent, seq, pushed_at),
-    do: do_render_sync(state, intent, seq, pushed_at, 0)
+    do: render_sync_attempt(state, FrameAttempt.new(intent, seq, pushed_at))
 
-  @spec do_render_sync(State.t(), Intent.t(), non_neg_integer(), integer(), non_neg_integer()) ::
+  @doc "Runs one synchronous frame attempt while retaining attempt variant and origin identity."
+  @spec render_sync_attempt(State.t(), FrameAttempt.t()) ::
           {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
-  defp do_render_sync(state, intent, seq, pushed_at, retry_count) do
+  def render_sync_attempt(%State{} = state, %FrameAttempt{} = attempt),
+    do: do_render_sync(state, attempt, 0)
+
+  @spec do_render_sync(State.t(), FrameAttempt.t(), non_neg_integer()) ::
+          {:reply, {:ok, RenderReceipt.t()} | {:error, Exception.t()}, State.t()}
+  defp do_render_sync(
+         state,
+         %FrameAttempt{intent: intent, seq: seq, pushed_at: pushed_at} = attempt,
+         retry_count
+       ) do
     {prepared, input} = BufferChanges.prepare(state, intent)
 
     case execute_pipeline(prepared.pipeline, input, seq, pushed_at) do
       {:ok, output} ->
-        finish_sync(prepared, output, FrameAttempt.new(intent, seq, pushed_at))
+        finish_sync(prepared, output, attempt)
 
       {:stale, _error} when retry_count < @max_stale_retries ->
-        do_render_sync(prepared, intent, seq, pushed_at, retry_count + 1)
+        do_render_sync(prepared, attempt, retry_count + 1)
 
       {failure, error} when failure in [:stale, :stale_search, :error] ->
         {:reply, {:error, error}, prepared}
@@ -219,7 +229,11 @@ defmodule MingaEditor.Renderer.FrameHandler do
   end
 
   defp await_or_commit(%State{require_ack?: true} = state, output, %FrameAttempt{} = attempt) do
-    lease = AckLease.start(attempt, output, state.ack_timeout_ms)
+    lease =
+      case output.frame_admission do
+        :unwritable -> AckLease.start_unadmitted(attempt, output)
+        _ -> AckLease.start(attempt, output, state.ack_timeout_ms)
+      end
 
     # The lease owns speculative window caches. Keep the acknowledged bases
     # and consumed edits in state so a rejection can recompose from them.

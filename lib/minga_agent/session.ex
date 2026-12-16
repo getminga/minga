@@ -10906,14 +10906,12 @@ defmodule MingaAgent.Session do
   @spec editor_snapshot_from_state(state()) :: editor_snapshot()
   defp editor_snapshot_from_state(state) do
     active_tools =
-      state.turn_execution
-      |> TurnExecution.active_tools()
-      |> Enum.reduce([], fn {id, _name} = entry, acc ->
-        case Transcript.current_tool_call(state.transcript, id) do
-          %ToolCall{} = tool -> if ToolCall.executing?(tool), do: [entry | acc], else: acc
-          nil -> acc
-        end
-      end)
+      for {id, _name} = entry <- TurnExecution.active_tools(state.turn_execution),
+          tool = Transcript.current_tool_call(state.transcript, id),
+          ToolCall.executing?(tool),
+          reduce: [] do
+        acc -> [entry | acc]
+      end
 
     active_tool_name =
       case active_tools do

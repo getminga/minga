@@ -14,6 +14,7 @@ pub mod corpus;
 pub mod frame;
 pub mod generate;
 pub mod generate_conversation;
+pub mod gutter;
 pub mod harness;
 pub mod reference;
 pub mod rows;

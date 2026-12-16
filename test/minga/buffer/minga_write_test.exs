@@ -744,7 +744,7 @@ defmodule Minga.Buffer.MingaWriteTest do
                else
                  {:ok, {ctx.path, ctx.path}}
                end
-             end}
+             end, nil}
 
           result =
             BufferProcess.conditional_mutate(

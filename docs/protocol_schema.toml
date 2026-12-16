@@ -519,7 +519,8 @@ consumers = ["swift", "go", "rust"]
 framing = "len16"
 
 # reset_probe notifies a connected-mode frontend over surviving pipes that a new
-# BEAM Manager generation is starting at `epoch`.
+# BEAM Manager generation is starting at `epoch`. The frontend resets its frame
+# state and answers with an epoch-tagged `ready` carrying the same epoch.
 # fixed:5 = opcode(1) + epoch(u32).
 [[opcodes]]
 category = "render"

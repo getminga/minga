@@ -714,7 +714,7 @@ defmodule MingaEditor.Frontend.Protocol do
     {:ok, {:ready, width, height, caps, protocol_version, text_inset}}
   end
 
-  # Connected-mode rehandshake appends the echoed connection epoch after text_inset.
+  # Connected-mode rehandshake appends the echoed connection epoch (protocol_version 113).
   def decode_event(
         <<@op_ready, width::16, height::16, caps_version::8, caps_len::8,
           caps_data::binary-size(caps_len), protocol_version::16, text_inset::8, conn_epoch::32>>

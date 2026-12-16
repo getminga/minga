@@ -317,6 +317,15 @@ defmodule MingaEditor.RenderPipeline.FrameIntent do
   @spec force_keyframe(t()) :: t()
   def force_keyframe(%__MODULE__{} = frame), do: %{frame | force_keyframe?: true}
 
+  @doc "Normalizes transport-only recovery flags when comparing semantic frame identity."
+  @spec semantic_identity(t()) :: t()
+  def semantic_identity(%__MODULE__{} = frame), do: %{frame | force_keyframe?: false}
+
+  @doc "Copies input-echo bookkeeping from a materially identical intent."
+  @spec refresh_bookkeeping(t(), t()) :: t()
+  def refresh_bookkeeping(%__MODULE__{} = target, %__MODULE__{} = incoming),
+    do: %{target | last_input_seq: incoming.last_input_seq}
+
   @doc "Projects an editor intent onto an independently owned frontend connection."
   @spec for_frontend(t(), GenServer.server(), keyword()) :: t()
   def for_frontend(%__MODULE__{} = frame, manager, opts) do

@@ -775,6 +775,9 @@ Structured gutter data for line numbers, signs, and authorship. Each editor pane
 | 0x0A | Diagnostic overview | revision:u64, retain:u8; present only when the document has diagnostics (protocol_version 74) |
 | 0x0B | Diagnostic overview marks | mark_count:u16 + marks, each line:u32 + severity:u8, repeated as needed |
 | 0x0C | Selected Review row marks | mark_count:u16 + marks, each visual row_id:u64 + kind:u8 (1 removed, 2 added), repeated as needed |
+| 0x0D | Authorship labels | label_count:u16 + labels, each unit:u64 + label:string16 |
+
+A section marked "repeated as needed" is a chunk, and each copy adds its entries after the ones before it. Any other section that a command sends more than once takes its last copy, and the frontend checks and commits the command as read that way, so a repeat is never a decode failure (`rust/reference/README.md`, "Repeated gutter sections").
 
 ```
 opcode(1) + window_id(2) + content_row(2) + content_col(2) + content_height(2) + is_active(1) + content_width(2)
