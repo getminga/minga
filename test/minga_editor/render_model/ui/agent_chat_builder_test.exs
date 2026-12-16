@@ -1245,7 +1245,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
              | _
            ] = waiting_chat.resident_messages
 
-    assert AgentChatMessageCodec.resident_details(id, {:tool_call, waiting}) == nil
+    assert {^id, _body, nil} = AgentChatMessageCodec.resident_entry({id, {:tool_call, waiting}})
 
     running_chat =
       context(session, synced_panel([{:tool_call, started}])) |> AgentChatBuilder.build()

@@ -793,9 +793,13 @@ defmodule Minga.Integration.GUIProtocolTest do
       assert %{"stop_request_id" => "", "continue_request_id" => ""} =
                round_trip(harness, encode_gui_agent_chat(draft), "gui_agent_chat")
 
-      with_shortcut = Map.put(working, :stop_key_hint, "⌘.")
+      with_shortcut = Map.merge(working, %{stop_key_hint: "⌘.", reply_review_key: "SPC a r"})
 
-      assert %{"stop_request_id" => "turn-b", "stop_key_hint" => "⌘."} =
+      assert %{
+               "stop_request_id" => "turn-b",
+               "stop_key_hint" => "⌘.",
+               "reply_review_key" => "SPC a r"
+             } =
                round_trip(harness, encode_gui_agent_chat(with_shortcut), "gui_agent_chat")
 
       assert %{"stop_request_id" => "turn-b", "stop_key_hint" => ""} =

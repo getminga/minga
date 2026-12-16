@@ -336,10 +336,19 @@ func decodeGUIAgentChatCommand(data: Data, offset: Int, rest: Int) throws -> (Re
                 reviewKey: value.reviewKey.isEmpty ? nil : value.reviewKey
             )
 
+        case 0x1A:
+            let (value, end) = try GeneratedProtocol.decodeGuiAgentChatStopKeyHint(data, csStart, csStart + csLen)
+            guard end == csStart + csLen else { throw ProtocolDecodeError.malformed }
+            stopKeyHint = value.key.isEmpty ? nil : value.key
+
         default: break
         }
 
         chatPos = csStart + csLen
+    }
+
+    if let target = stopTarget, let stopKeyHint {
+        stopTarget = .init(sessionID: target.sessionID, requestID: target.requestID, keyHint: stopKeyHint)
     }
 
     return (.guiAgentChat(visible: chatVisible, status: AgentStatus(rawValue: chatStatus), model: chatModel, thinkingLevel: chatThinkingLevel, prompt: chatPrompt, promptLineCount: promptLineCount, promptCursorLine: promptCursorLine, promptCursorCol: promptCursorCol, promptMode: EditorMode(rawValue: promptVimMode), promptVisibleRows: promptVisibleRows, promptCompletion: promptCompletion, pendingToolName: pendingToolName, pendingToolSummary: pendingToolSummary, draftAttachmentCount: draftAttachmentCount, draftAttachmentOffer: draftAttachmentOffer, question: question, stopTarget: stopTarget, promptPresentation: promptPresentation ?? 0, queueTarget: queueTarget, lifecycle: lifecycle, composerHints: composerHints, continueTarget: continueTarget, promptFocused: promptFocused, title: chatTitle, contextUsage: chatContextUsage, pendingModelChange: chatPendingModelChange, thinkingOptions: chatThinkingOptions, paneLabel: chatPaneLabel, modelPill: chatModelPill, paneTarget: chatPaneTarget, replyChrome: replyChrome), chatPos - offset)

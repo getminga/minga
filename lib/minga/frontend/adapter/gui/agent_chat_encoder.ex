@@ -60,6 +60,7 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatEncoder do
   @section_chat_model_pill 0x17
   @section_chat_pane_target 0x18
   @section_chat_reply_chrome 0x19
+  @section_chat_stop_key_hint 0x1A
 
   @spec encode(AgentChat.t(), Caches.t()) :: {binary() | nil, Caches.t()}
   def encode(%AgentChat{} = model, %Caches{} = caches) do

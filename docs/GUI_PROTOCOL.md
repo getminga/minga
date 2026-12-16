@@ -620,6 +620,8 @@ Approval waiting is a presentation status, not a new execution or busy state. Re
 
 Section `0x19` (ReplyChrome) carries `session_started_at_unix_ms(u64) + review_key(string16)`. A nonzero clock anchor is sent only for a live conversation split. The frontend displays elapsed time in that split header, not in a full-window conversation. An empty review key means no shortcut is reachable; the Review button still sends the existing `task_review` command. Omitting the section clears both fields.
 
+Section `0x1A` (StopKeyHint) carries `key(string16)` only when the active keyboard scope routes that chord to Stop. It annotates the `0x0C` Stop target; omitting it leaves the Stop button available but removes the keyboard hint independently of transcript updates.
+
 Pending approval payload:
 ```
 0(1) — no pending approval
@@ -1365,7 +1367,7 @@ Styled run flags: 0x01=bold, 0x02=italic, 0x04=underline, 0x08=link URL present,
 
 This optional `len32` command immediately precedes the `0x86` or `0xB0` update whose emitted entries it annotates, in the same packet. Its epoch must equal the update's epoch. Each detail identifies a distinct message in the emitted suffix, in the order those messages appear. A resent row with no detail has none; untouched prefix rows retain all their facts. A frontend that draws these details attaches them before applying the transcript update and rejects a dangling companion, an epoch mismatch, or a detail that does not match an emitted entry.
 
-The payload is `epoch(u32) + count(u32)`, then `count` records: `id(u32) + has_diff(u8) + lines_added(u32) + lines_removed(u32) + edit_filename(string16) + started_at_unix_ms(u64) + stop_key(string16) + timestamp(string16) + footer_kind(u8) + footer_label(string16) + footer_duration(string16)`. `has_diff = 1` means show the exact counts, including zero; `0` means there are no recorded counts. The filename is for an edit approval header. A nonzero start time is a Unix-millisecond clock anchor for a running tool; zero means absent. Draw the stop shortcut only when the conversation has an active Stop target. The failure summary is part of the existing step sentence, not an interpretation of output by the frontend.
+The payload is `epoch(u32) + count(u32)`, then `count` records: `id(u32) + has_diff(u8) + lines_added(u32) + lines_removed(u32) + edit_filename(string16) + started_at_unix_ms(u64) + stop_key(string16) + timestamp(string16) + footer_kind(u8) + footer_label(string16) + footer_duration(string16)`. `has_diff = 1` means show the exact counts, including zero; `0` means there are no recorded counts. The filename is for an edit approval header. A nonzero start time is a Unix-millisecond clock anchor for a running tool; zero means absent. Draw the stop shortcut only when the conversation has an active Stop target and the current keyboard scope advertises its hint. The failure summary is part of the existing step sentence, not an interpretation of output by the frontend.
 
 `timestamp` is a BEAM-formatted local time, or empty when not recorded. Footer kind `0` has two empty strings and no strip. Kind `1` carries the waiting label on the active approval row and an empty duration. Kind `2` carries the changed-file label and elapsed duration on the last substantive row of a completed reply. The frontend draws the footer inside that reply. The active Review shortcut comes separately from chat section `0x19`, so changing bindings does not rewrite saved transcript rows.
 
