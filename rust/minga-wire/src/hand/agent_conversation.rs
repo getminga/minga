@@ -602,10 +602,17 @@ fn read_thinking(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         Ok(v) => v,
         Err(e) => return Err(e),
     };
-    match cursor.read_string32() {
-        Ok(text) => Ok(MessageBody::Thinking { collapsed, text }),
-        Err(e) => Err(e),
+    let text = match cursor.read_string32() {
+        Ok(text) => text,
+        Err(e) => return Err(e),
+    };
+    // Protocol 113 appends a u32 `duration_ms` after the text. A body that stops after the text is the older shape and stays valid, so the BEAM and GTK can be upgraded in either order. GTK does not show the duration yet, so it is read and dropped.
+    if !cursor.is_at_end() {
+        if let Err(e) = cursor.read_u32() {
+            return Err(e);
+        }
     }
+    Ok(MessageBody::Thinking { collapsed, text })
 }
 
 fn read_system(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
