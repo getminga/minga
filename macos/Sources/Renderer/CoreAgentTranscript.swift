@@ -78,7 +78,7 @@ struct CoreTranscriptProjection: Sendable {
     let built: Int
 
     /// The projection before any frame on a connection.
-    static func initial(_ selector: MingaTranscriptSelector) -> CoreTranscriptProjection {
+    nonisolated static func initial(_ selector: MingaTranscriptSelector) -> CoreTranscriptProjection {
         CoreTranscriptProjection(
             selector: selector, conversation: nil, entries: CoreTranscriptEntries(), epoch: 0, truncated: false,
             built: 0
@@ -86,7 +86,7 @@ struct CoreTranscriptProjection: Sendable {
     }
 
     /// The projection of `conversation`'s transcript, or nil when no frame changed it since `previous`. It reuses the entries of every message `previous` shares with it, by the core's message identity, and builds the rest from the core.
-    static func prepare(_ conversation: MingaConversationSnapshot, after previous: CoreTranscriptProjection) -> CoreTranscriptProjection? {
+    nonisolated static func prepare(_ conversation: MingaConversationSnapshot, after previous: CoreTranscriptProjection) -> CoreTranscriptProjection? {
         let selector = previous.selector
         guard !conversation.hasSameTranscript(selector, as: previous.conversation) else { return nil }
         let after = conversation.transcript(selector)
@@ -263,6 +263,11 @@ private extension Wire.AgentMarkdownBlock {
 }
 
 extension Wire.SubagentPeek {
+    /// The peek `chrome` holds, or the empty peek when no frame sent one.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot) -> Wire.SubagentPeek {
+        Wire.SubagentPeek(chrome.subagentPeek)
+    }
+
     /// The peek the core committed, drawn as the core holds it. The core is the authority on which peeks a frame may carry (`rust/reference/README.md`, "The subagent peek"), so this draws its pane without checking it again.
     init(_ peek: MingaSubagentPeek?) {
         guard let peek else { self = .empty; return }

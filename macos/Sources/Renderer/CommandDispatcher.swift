@@ -959,7 +959,7 @@ package final class CommandDispatcher {
             if peekTranscript.publish(conversation, to: guiState.subagentPeekState.transcript) { finalImpact.formUnion(.shell) }
         }
         if let chrome, !chrome.hasSameSubagentPeek(as: committedChrome) {
-            guiState.subagentPeekState.publish(metadata: Wire.SubagentPeek(chrome.subagentPeek))
+            guiState.subagentPeekState.publish(metadata: Wire.SubagentPeek.projected(from: chrome))
             finalImpact.formUnion(.shell)
         }
         // The chat applies after the transcript it may hide, as the staged chat command did.
