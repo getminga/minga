@@ -31,8 +31,8 @@ defmodule MingaAgent.LegacyTranscriptLaws do
 
   defp legacy_fork_ids_are_distinct do
     prompt = {:user, "shared"}
-    expanded = {:thinking, "consider options", false}
-    collapsed = {:thinking, "consider options", true}
+    expanded = {:thinking, "consider options", false, nil}
+    collapsed = {:thinking, "consider options", true, nil}
     shared_answer = {:assistant, "common answer"}
     ending = {:user, "same words after a fork"}
     old_archive_id = 4_294_967_295

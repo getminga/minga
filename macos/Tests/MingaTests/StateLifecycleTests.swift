@@ -583,7 +583,7 @@ struct AgentChatTranscriptTests {
             Wire.ChatMessage(beamId: 2, content: .assistant(text: "a")),
             Wire.ChatMessage(beamId: 3, content: .styledAssistant(lines: [[run]])),
             Wire.ChatMessage(beamId: 4, content: .assistantMarkdown(blocks: [block])),
-            Wire.ChatMessage(beamId: 5, content: .thinking(text: "t", collapsed: true)),
+            Wire.ChatMessage(beamId: 5, content: .thinking(text: "t", collapsed: true, durationMs: 4_200)),
             Wire.ChatMessage(beamId: 6, content: .toolCall(name: "read", summary: "s", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 2, result: "r", previewKind: 3, previewLines: ["lib.ex"])),
             Wire.ChatMessage(beamId: 7, content: .styledToolCall(name: "run", summary: "s2", status: 2, isError: true, collapsed: false, autoApprovedScope: 2, durationMs: 3, resultLines: [[run]], previewKind: 1, previewLines: ["-old", "+new"])),
             Wire.ChatMessage(beamId: 8, content: .approvalToolCall(name: "edit", summary: "needs ok", toolCallId: "tc", sessionId: "session-a", requestId: "request-a", previewKind: 2, previewLines: ["mix test"], offer: Wire.ApprovalOffer(accessLines: ["Network access", "Why: fetch"], ruleText: "`gh pr view` with network", actions: [.init(key: "y", decision: .approve, label: "Allow once"), .init(key: "l", decision: .approveRuleSession, label: "Trust `gh pr view` with network for this session")]))),
@@ -600,7 +600,7 @@ struct AgentChatTranscriptTests {
         #expect(styledLines[0][0].linkURL == "https://example.test")
         guard case .assistantMarkdown(4, let blocks) = state.messages[3] else { Issue.record("expected markdown"); return }
         #expect(blocks[0].isComplete)
-        guard case .thinking(5, "t", true) = state.messages[4] else { Issue.record("expected thinking"); return }
+        guard case .thinking(5, "t", true, 4_200) = state.messages[4] else { Issue.record("expected thinking"); return }
         guard case .toolCall(6, "read", "s", 1, false, true, 1, 2, "r", 3, let toolPreview, nil, nil, _) = state.messages[5] else { Issue.record("expected tool"); return }
         #expect(toolPreview == ["lib.ex"])
         guard case .styledToolCall(7, "run", "s2", 2, true, false, 2, 3, let resultLines, 1, let styledPreview, nil, nil, _) = state.messages[6] else { Issue.record("expected styled tool"); return }

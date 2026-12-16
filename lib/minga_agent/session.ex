@@ -3630,7 +3630,7 @@ defmodule MingaAgent.Session do
     any_collapsed =
       Enum.any?(Transcript.messages(state.transcript), fn
         {:tool_call, %ToolCall{collapsed: true}} -> true
-        {:thinking, _, true} -> true
+        {:thinking, _, true, _} -> true
         _ -> false
       end)
 
@@ -3641,8 +3641,8 @@ defmodule MingaAgent.Session do
         {:tool_call, %ToolCall{} = tool_call} ->
           {:tool_call, ToolCall.set_collapsed(tool_call, target)}
 
-        {:thinking, text, _collapsed} ->
-          {:thinking, text, target}
+        {:thinking, text, _collapsed, duration_ms} ->
+          {:thinking, text, target, duration_ms}
 
         other ->
           other
@@ -6668,6 +6668,7 @@ defmodule MingaAgent.Session do
       |> abort_provider()
       |> abort_active_tools(source_execution, false, cause)
       |> cancel_provider_request()
+      |> collapse_transcript_thinking()
       |> reconcile_checkpoint_and_notice(cause)
       |> notify_messages_changed()
 
@@ -7637,7 +7638,20 @@ defmodule MingaAgent.Session do
 
   @spec collapse_transcript_thinking(state()) :: state()
   defp collapse_transcript_thinking(state) do
-    %{state | transcript: Transcript.collapse_thinking(state.transcript)}
+    %{
+      state
+      | transcript:
+          Transcript.collapse_thinking(state.transcript, System.monotonic_time(:millisecond))
+    }
+  end
+
+  @spec collapse_failed_thinking(state()) :: state()
+  defp collapse_failed_thinking(state) do
+    collapsed = collapse_transcript_thinking(state)
+
+    if collapsed.transcript == state.transcript,
+      do: state,
+      else: notify_messages_changed(collapsed)
   end
 
   @spec finish_provider_turn(state(), TurnExecution.t()) :: state()
@@ -7729,6 +7743,7 @@ defmodule MingaAgent.Session do
       |> settle_active_task_turn(:failed, message)
       |> interrupt_execution_approval(source_execution)
       |> interrupt_question()
+      |> collapse_failed_thinking()
       |> abort_active_tools(source_execution, true)
       |> announce_turn_status(execution)
 
@@ -9471,7 +9486,10 @@ defmodule MingaAgent.Session do
   defp handle_provider_event(%Event.TextDelta{delta: delta}, state) do
     state
     |> retain_task_delta(delta)
-    |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :assistant, [delta]))
+    |> Map.update!(
+      :transcript,
+      &Transcript.append_stream_tail(&1, :assistant, [delta], System.monotonic_time(:millisecond))
+    )
     |> broadcast({:text_delta, delta})
   end
 
@@ -9481,7 +9499,10 @@ defmodule MingaAgent.Session do
 
   defp handle_provider_event(%Event.ThinkingDelta{delta: delta}, state) do
     state
-    |> Map.update!(:transcript, &Transcript.append_stream_tail(&1, :thinking, [delta]))
+    |> Map.update!(
+      :transcript,
+      &Transcript.append_stream_tail(&1, :thinking, [delta], System.monotonic_time(:millisecond))
+    )
     |> broadcast({:thinking_delta, delta})
   end
 
@@ -9967,13 +9988,21 @@ defmodule MingaAgent.Session do
   # Appends a message and assigns it a new stable ID.
   @spec append_msg(state(), Message.t()) :: state()
   defp append_msg(state, message) do
-    %{state | transcript: Transcript.append(state.transcript, message)}
+    %{
+      state
+      | transcript:
+          Transcript.append(state.transcript, message, System.monotonic_time(:millisecond))
+    }
   end
 
   # Appends multiple messages, assigning each a new stable ID.
   @spec append_msgs(state(), [Message.t()]) :: state()
   defp append_msgs(state, messages) do
-    %{state | transcript: Transcript.append_many(state.transcript, messages)}
+    %{
+      state
+      | transcript:
+          Transcript.append_many(state.transcript, messages, System.monotonic_time(:millisecond))
+    }
   end
 
   # A finished tool call in the model's history: the assistant's call, then its result.
@@ -10006,6 +10035,11 @@ defmodule MingaAgent.Session do
 
       {:assistant, text}, {:ok, acc} when is_binary(text) ->
         {:cont, {:ok, [Context.assistant(text) | acc]}}
+
+      {:thinking, text, collapsed, duration_ms}, {:ok, acc}
+      when is_binary(text) and is_boolean(collapsed) and
+             (is_nil(duration_ms) or (is_integer(duration_ms) and duration_ms >= 0)) ->
+        {:cont, {:ok, acc}}
 
       {:tool_call, %ToolCall{status: status} = call}, {:ok, acc} when status != :running ->
         {:cont, {:ok, Enum.reverse(seeded_tool_call(call), acc)}}

@@ -15,7 +15,25 @@ struct AgentActivityRailView: View {
     @Environment(\.motionPaused) private var motionPaused
 
     @State private var userFoldOverride: Bool?
-    @State private var showAllSteps: Bool = false
+    @State private var showAllSteps: Bool
+
+    init(
+        entries: [ChatMessageEntry],
+        isActivePhase: Bool,
+        followedByProse: Bool,
+        animateIncremental: Bool,
+        sendAction: ViewActionHandler<AgentToolCallCard.Action>?,
+        initialFoldOverride: Bool? = nil,
+        initialShowAllSteps: Bool = false
+    ) {
+        self.entries = entries
+        self.isActivePhase = isActivePhase
+        self.followedByProse = followedByProse
+        self.animateIncremental = animateIncremental
+        self.sendAction = sendAction
+        self._userFoldOverride = State(initialValue: initialFoldOverride)
+        self._showAllSteps = State(initialValue: initialShowAllSteps)
+    }
 
     private var reduceMotion: Bool { systemReduceMotion || motionPaused }
 
@@ -73,7 +91,7 @@ struct AgentActivityRailView: View {
     }
 
     private var liveThinkingEntry: ChatMessageEntry? {
-        guard isActivePhase, case .thinking(_, _, let collapsed) = entries.last, !collapsed else {
+        guard isActivePhase, case .thinking(_, _, let collapsed, let durationMs) = entries.last, !collapsed, durationMs == 0 else {
             return nil
         }
         return entries.last
@@ -89,7 +107,7 @@ struct AgentActivityRailView: View {
 
     private var tuckedThoughtCount: Int {
         entries.reduce(0) { count, entry in
-            guard case .thinking(let id, _, _) = entry else { return count }
+            guard case .thinking(let id, _, _, _) = entry else { return count }
             if liveThinkingEntry?.id == id { return count }
             return count + 1
         }
@@ -327,8 +345,8 @@ struct AgentActivityRailView: View {
     @ViewBuilder
     private func railEntryView(_ entry: ChatMessageEntry, liveThinking: Bool) -> some View {
         switch entry {
-        case .thinking(_, let text, _):
-            inlineThinkingRow(text: text, live: liveThinking)
+        case .thinking(_, let text, _, let durationMs):
+            inlineThinkingRow(text: text, durationMs: durationMs, live: liveThinking)
         case .toolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
             AgentToolCallCard(
                 messageID: id, name: name, summary: summary, status: status, isError: isError, step: step,
@@ -351,7 +369,7 @@ struct AgentActivityRailView: View {
     }
 
     @ViewBuilder
-    private func inlineThinkingRow(text: String, live: Bool) -> some View {
+    private func inlineThinkingRow(text: String, durationMs: UInt32, live: Bool) -> some View {
         if live {
             VStack(alignment: .leading, spacing: Spacing.xs) {
                 HStack(spacing: ConversationMetrics.stepMarkGap) {
@@ -385,25 +403,27 @@ struct AgentActivityRailView: View {
                 }
             }
         } else {
+            let label = AgentChatView.foldedThoughtLabel(durationMs: durationMs)
             HStack(alignment: .firstTextBaseline, spacing: ConversationMetrics.stepMarkGap) {
                 Image(systemName: "brain")
                     .font(Typography.font(.body))
                     .foregroundStyle(theme.agentMutedFg)
                     .frame(width: ConversationMetrics.stepMarkColumnWidth, height: ConversationMetrics.stepMarkColumnWidth)
-                inlineThoughtText(text)
+                inlineThoughtText(text, durationMs: durationMs)
                     .lineSpacing(Spacing.hairline)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.vertical, Spacing.hairline)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(text.isEmpty ? "Thought" : "Thought: \(text)")
+            .accessibilityLabel(text.isEmpty ? label : "\(label): \(text)")
         }
     }
 
-    private func inlineThoughtText(_ text: String) -> Text {
+    private func inlineThoughtText(_ text: String, durationMs: UInt32) -> Text {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        var result = AttributedString(trimmed.isEmpty ? "Thought" : "Thought: ")
+        let label = AgentChatView.foldedThoughtLabel(durationMs: durationMs)
+        var result = AttributedString(trimmed.isEmpty ? label : "\(label): ")
         result.font = Typography.font(.body, weight: .medium)
         result.foregroundColor = theme.agentSecondaryFg
 
@@ -474,8 +494,9 @@ enum AgentActivityRailSummary {
             return Header(title: "\(SpineState.working.word)…", trailing: trailing, state: .working)
         }
 
+        let thinkingDurationMs = totalThinkingDurationMs(in: entries)
         if toolEntries.isEmpty {
-            return Header(title: "Thought", trailing: "", state: .done)
+            return Header(title: AgentChatView.foldedThoughtLabel(durationMs: thinkingDurationMs), trailing: "", state: .done)
         }
 
         var reads = 0
@@ -484,7 +505,7 @@ enum AgentActivityRailSummary {
         var commands = 0
         var failures = 0
         var stopped = 0
-        var totalDurationMs: UInt64 = 0
+        var totalDurationMs: UInt64 = UInt64(thinkingDurationMs)
 
         for entry in toolEntries {
             let state = AgentActivityRailView.spineState(of: entry)
@@ -507,6 +528,9 @@ enum AgentActivityRailSummary {
         }
 
         var parts: [String] = []
+        if thinkingDurationMs > 0 {
+            parts.append(AgentChatView.foldedThoughtLabel(durationMs: thinkingDurationMs))
+        }
         if reads > 0 {
             parts.append(phrase(first: parts.isEmpty, cap: "Read", low: "read", count: reads, singular: "file", plural: "files"))
         }
@@ -544,6 +568,16 @@ enum AgentActivityRailSummary {
         case edit(Int)
         case search(Int)
         case command(Int)
+    }
+
+    private static func totalThinkingDurationMs(in entries: [ChatMessageEntry]) -> UInt32 {
+        var total: UInt64 = 0
+        for entry in entries {
+            if case .thinking(_, _, _, let durationMs) = entry {
+                total += UInt64(durationMs)
+            }
+        }
+        return UInt32(min(total, UInt64(UInt32.max)))
     }
 
     private static func phrase(first: Bool, cap: String, low: String, count: Int, singular: String, plural: String) -> String {

@@ -261,6 +261,31 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert %{title: ^prompt, first_prompt: ^prompt, message_count: 5, turn_count: 2} =
                Session.metadata(session)
 
+      assert :ok =
+               SessionStore.save(
+                 %{
+                   original
+                   | id: "thinking-duration-record",
+                     messages: [
+                       {:user, "Check timings"},
+                       {:thinking, "Measured reasoning", true, 3_400},
+                       {:assistant, "Done"}
+                     ],
+                     message_ids: [1, 2, 3]
+                 },
+                 dir
+               )
+
+      assert :ok = Session.load_session(session, "thinking-duration-record")
+
+      assert [
+               {:user, "Check timings"},
+               {:thinking, "Measured reasoning", true, 3_400},
+               {:assistant, "Done"}
+             ] = Session.messages(session)
+
+      assert :ok = Session.load_session(session, original.id)
+
       target = Session.editor_snapshot(session).connection.target
       assert {:ok, "Release review"} = Session.rename_conversation(target, "Release review")
       assert Session.metadata(session).title == "Release review"
@@ -677,7 +702,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {thinking_id, {:thinking, _, false}},
+               {thinking_id, {:thinking, _, false, nil}},
                {tool_id, {:tool_call, %{collapsed: false}}},
                {shared_id, {:assistant, "Shared reply"}},
                {notice_id, {:system, "Imported legacy display history." <> _, :info}}
@@ -694,7 +719,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {^thinking_id, {:thinking, _, true}},
+               {^thinking_id, {:thinking, _, true, nil}},
                {^tool_id, {:tool_call, %{collapsed: true}}},
                ^shared_pin,
                {prompt_a, {:user, "Explore A"}},
@@ -714,7 +739,7 @@ defmodule MingaAgent.SessionPersistenceTest do
 
       assert [
                _,
-               {^thinking_id, {:thinking, _, true}},
+               {^thinking_id, {:thinking, _, true, nil}},
                {^tool_id, {:tool_call, %{collapsed: true}}},
                ^shared_pin,
                {prompt_b, {:user, "Explore B"}},
@@ -2240,6 +2265,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert before_stop["saved-stop"].status == :complete
       assert is_integer(before_stop["unadmitted-stop"].started_at)
 
+      if interruption == :user_stop do
+        send_provider_event(session, %Event.ThinkingDelta{delta: "thinking after tools"})
+      end
+
       expected_status =
         case interruption do
           :stop ->
@@ -2265,6 +2294,16 @@ defmodule MingaAgent.SessionPersistenceTest do
       stopped = Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
       assert {:ok, saved} = SessionStore.load(record_id, dir, artifact_runtime: runtime)
       assert saved.continuation.tool_checkpoint == nil
+
+      if interruption == :user_stop do
+        assert {:thinking, "thinking after tools", true, duration_ms} =
+                 Enum.find(Session.messages(session), &match?({:thinking, _, _, _}, &1))
+
+        assert is_integer(duration_ms) and duration_ms >= 1
+
+        assert {:thinking, "thinking after tools", true, ^duration_ms} =
+                 Enum.find(saved.messages, &match?({:thinking, _, _, _}, &1))
+      end
 
       results =
         Map.new(

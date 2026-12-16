@@ -824,12 +824,14 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
         return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .assistant(text: t)), nextOffset: pos + 5 + tLen)]
 
     case 0x03: // thinking
-        guard end >= pos + 6 else { throw ProtocolDecodeError.malformed }
+        guard end >= pos + 10 else { throw ProtocolDecodeError.malformed }
         let collapsed = data[pos + 1] != 0
         let tLen = Int(try readU32(data, pos + 2))
-        guard end >= pos + 6 + tLen else { throw ProtocolDecodeError.malformed }
-        let t = try readRequiredUTF8(data[(pos + 6)..<(pos + 6 + tLen)])
-        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .thinking(text: t, collapsed: collapsed)), nextOffset: pos + 6 + tLen)]
+        guard tLen <= end - (pos + 10) else { throw ProtocolDecodeError.malformed }
+        let textEnd = pos + 6 + tLen
+        let t = try readRequiredUTF8(data[(pos + 6)..<textEnd])
+        let durationMs = try readU32(data, textEnd)
+        return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .thinking(text: t, collapsed: collapsed, durationMs: durationMs)), nextOffset: textEnd + 4)]
 
     case 0x04: // tool_call
         guard end >= pos + 10 else { throw ProtocolDecodeError.malformed }

@@ -58,6 +58,36 @@ extension PreviewRegistry {
         return productionAgentChatView(state: state, width: 760, height: 600)
     }
 
+    // MARK: - AgentChatLiveThinking
+
+    static func agentChatLiveThinkingPreview() -> some View {
+        let state = AgentChatState()
+        state.update(
+            visible: true,
+            status: .thinking,
+            model: "anthropic:claude-sonnet-4",
+            thinkingLevel: "medium",
+            prompt: "",
+            promptLineCount: 1,
+            promptCursorLine: 0,
+            promptCursorCol: 0,
+            promptMode: .normal,
+            promptVisibleRows: 1,
+            promptCompletion: nil
+        )
+        state.applyTranscript(mode: 0, epoch: 1, baseCount: 0, messages: [
+                Wire.ChatMessage(beamId: 1, content: .user(text: "Clarify why 429 retries grow unboundedly.")),
+                Wire.ChatMessage(beamId: 2, content: .thinking(text: "Checked Retry.delay/1 and backoff limits in lib/retry.ex.", collapsed: true, durationMs: 4_200)),
+                Wire.ChatMessage(beamId: 3, content: .toolCall(name: "read_file", summary: "lib/retry.ex", status: 1, isError: false, collapsed: true, autoApprovedScope: 1, durationMs: 80, result: "ok", previewKind: 0, previewLines: [], step: Wire.ToolStep(text: "Read lib/retry.ex", state: 6))),
+                Wire.ChatMessage(beamId: 4, content: .assistant(text: "Delay is attempt * 100 ms with no upper bound.")),
+                Wire.ChatMessage(beamId: 5, content: .user(text: "Now check whether callers depend on the return shape.")),
+                Wire.ChatMessage(beamId: 6, content: .thinking(text: "Searching callers of Retry.delay/1 across lib/ and test/.\nCallers pass only the attempt count.\nThey expect a non-negative millisecond integer.\nKeeping the signature intact means we can clamp inside delay/1.", collapsed: false, durationMs: 0)),
+            ]
+        )
+
+        return productionAgentChatView(state: state, width: 760, height: 600)
+    }
+
     // MARK: - AgentChatApproval
 
     /// With `composerFocused`, the composer holds the keys in Insert mode, so the BEAM sends the card a key hint and the card draws its controls without their keys.

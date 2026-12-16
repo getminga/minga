@@ -38,6 +38,8 @@ defmodule MingaAgent.Session.Transcript do
 
   @typep pin_index :: :gb_trees.tree({non_neg_integer(), pos_integer()}, boolean())
 
+  @max_u32 0xFFFFFFFF
+
   @typedoc "Canonical transcript state owned by one Session process."
   @type t :: %__MODULE__{
           active: Active.t(),
@@ -52,7 +54,8 @@ defmodule MingaAgent.Session.Transcript do
           pin_changes: pin_index(),
           usage_revision: non_neg_integer(),
           timestamp_revision: non_neg_integer(),
-          last_changed_at: DateTime.t()
+          last_changed_at: DateTime.t(),
+          active_thinking: {pos_integer(), integer()} | nil
         }
 
   @enforce_keys [
@@ -68,7 +71,8 @@ defmodule MingaAgent.Session.Transcript do
     :pin_changes,
     :usage_revision,
     :timestamp_revision,
-    :last_changed_at
+    :last_changed_at,
+    :active_thinking
   ]
   defstruct @enforce_keys
 
@@ -99,7 +103,8 @@ defmodule MingaAgent.Session.Transcript do
       pin_changes: :gb_trees.empty(),
       usage_revision: 0,
       timestamp_revision: 0,
-      last_changed_at: changed_at
+      last_changed_at: changed_at,
+      active_thinking: nil
     }
   end
 
@@ -331,32 +336,45 @@ defmodule MingaAgent.Session.Transcript do
   def last_changed_at(%__MODULE__{} = transcript), do: transcript.last_changed_at
 
   @doc "Appends one newly identified message without traversing retained entries."
-  @spec append(t(), Message.t()) :: t()
-  def append(%__MODULE__{} = transcript, message), do: append_many(transcript, [message])
+  @spec append(t(), Message.t(), integer() | nil) :: t()
+  def append(%__MODULE__{} = transcript, message, now_ms \\ nil),
+    do: append_many(transcript, [message], now_ms)
 
   @doc "Appends a batch at one revision, allocating one stable ID per message."
-  @spec append_many(t(), [Message.t()]) :: t()
-  def append_many(%__MODULE__{} = transcript, []), do: transcript
+  @spec append_many(t(), [Message.t()], integer() | nil) :: t()
+  def append_many(transcript, messages, now_ms \\ nil)
+  def append_many(%__MODULE__{} = transcript, [], _now_ms), do: transcript
 
-  def append_many(%__MODULE__{} = transcript, [first | _] = messages) do
-    transcript = fold_live_thinking(transcript, first)
+  def append_many(%__MODULE__{} = transcript, [first | _] = messages, now_ms)
+      when is_integer(now_ms) or is_nil(now_ms) do
+    transcript = fold_live_thinking(transcript, first, now_ms)
     revision = transcript.revision + 1
 
-    {active, next_id, pin_changes, pin_revisions} =
+    {active, next_id, pin_changes, pin_revisions, last_id, last_message} =
       Enum.reduce(
         messages,
-        {transcript.active, transcript.next_id, transcript.pin_changes, transcript.pin_revisions},
-        fn message, {active, id, pin_changes, pin_revisions} ->
+        {transcript.active, transcript.next_id, transcript.pin_changes, transcript.pin_revisions,
+         nil, nil},
+        fn message, {active, id, pin_changes, pin_revisions, _last_id, _last} ->
           active = Active.append(active, TranscriptEntry.new(id, message), revision)
 
           if MapSet.member?(transcript.pinned_ids, id) do
             pin_changes = :gb_trees.insert({revision, id}, true, pin_changes)
-            {active, id + 1, pin_changes, Map.put(pin_revisions, id, revision)}
+            {active, id + 1, pin_changes, Map.put(pin_revisions, id, revision), id, message}
           else
-            {active, id + 1, pin_changes, pin_revisions}
+            {active, id + 1, pin_changes, pin_revisions, id, message}
           end
         end
       )
+
+    active_thinking =
+      case last_message do
+        {:thinking, _text, false, nil} ->
+          transcript.active_thinking || if(is_integer(now_ms), do: {last_id, now_ms}, else: nil)
+
+        _other ->
+          nil
+      end
 
     %{
       transcript
@@ -364,38 +382,104 @@ defmodule MingaAgent.Session.Transcript do
         next_id: next_id,
         revision: revision,
         pin_changes: pin_changes,
-        pin_revisions: pin_revisions
+        pin_revisions: pin_revisions,
+        active_thinking: active_thinking
     }
   end
 
   # Live thinking folds to its one row as soon as Minga moves on to anything else (its answer, a tool call), so what
   # follows reads from its first word. More thinking keeps it open.
-  defp fold_live_thinking(transcript, {:thinking, _text, _collapsed}), do: transcript
+  defp fold_live_thinking(transcript, {:thinking, _text, _collapsed, _duration_ms}, _now_ms),
+    do: transcript
 
-  defp fold_live_thinking(transcript, _next) do
+  defp fold_live_thinking(transcript, _next, now_ms) do
+    transcript = finalize_active_thinking(transcript, now_ms)
+
     case last_message(transcript) do
-      {:thinking, text, false} -> update_at(transcript, -1, fn _ -> {:thinking, text, true} end)
-      _tail -> transcript
+      {:thinking, text, false, recorded} ->
+        update_at(transcript, -1, fn _ -> {:thinking, text, true, recorded} end)
+
+      _tail ->
+        transcript
     end
   end
 
   @doc "Replaces or appends the indexed streaming tail from a whole batch of chunks."
-  @spec append_stream_tail(t(), stream_kind(), iodata()) :: t()
-  def append_stream_tail(%__MODULE__{} = transcript, kind, chunks)
-      when kind in [:assistant, :thinking] do
-    stream_tail(transcript, kind, :erlang.iolist_to_binary(chunks), last_message(transcript))
+  @spec append_stream_tail(t(), stream_kind(), iodata(), integer() | nil) :: t()
+  def append_stream_tail(
+        %__MODULE__{} = transcript,
+        kind,
+        chunks,
+        now_ms \\ nil
+      )
+      when kind in [:assistant, :thinking] and (is_integer(now_ms) or is_nil(now_ms)) do
+    stream_tail(
+      transcript,
+      kind,
+      :erlang.iolist_to_binary(chunks),
+      Active.at(transcript.active, -1),
+      now_ms
+    )
   end
 
-  defp stream_tail(transcript, :assistant, fragment, {:assistant, text}) do
+  defp stream_tail(transcript, :assistant, fragment, %Entry{message: {:assistant, text}}, _now_ms) do
     update_at(transcript, -1, fn _ -> Message.assistant(text <> fragment) end)
   end
 
-  defp stream_tail(transcript, :thinking, fragment, {:thinking, text, _collapsed}) do
-    update_at(transcript, -1, fn _ -> Message.thinking(text <> fragment) end)
+  defp stream_tail(
+         transcript,
+         :thinking,
+         fragment,
+         %Entry{id: id, message: {:thinking, text, collapsed, nil}},
+         now_ms
+       ) do
+    transcript
+    |> update_at(-1, fn _ -> Message.thinking(text <> fragment, collapsed) end)
+    |> ensure_active_thinking(id, now_ms)
   end
 
-  defp stream_tail(transcript, kind, fragment, _tail),
-    do: append(transcript, stream_message(kind, fragment))
+  defp stream_tail(transcript, kind, fragment, _tail, now_ms),
+    do: append(transcript, stream_message(kind, fragment), now_ms)
+
+  @spec ensure_active_thinking(t(), pos_integer(), integer() | nil) :: t()
+  defp ensure_active_thinking(
+         %__MODULE__{active_thinking: nil} = transcript,
+         entry_id,
+         now_ms
+       )
+       when is_integer(now_ms),
+       do: %{transcript | active_thinking: {entry_id, now_ms}}
+
+  defp ensure_active_thinking(%__MODULE__{} = transcript, _entry_id, _now_ms), do: transcript
+
+  @spec finalize_active_thinking(t(), integer() | nil) :: t()
+  defp finalize_active_thinking(%__MODULE__{active_thinking: nil} = transcript, _now_ms),
+    do: transcript
+
+  defp finalize_active_thinking(
+         %__MODULE__{active_thinking: {entry_id, started_at}} = transcript,
+         now_ms
+       ) do
+    duration = compute_duration(started_at, now_ms)
+
+    updated =
+      transcript.active
+      |> Active.id_ordinals(entry_id)
+      |> Enum.reduce(transcript, fn ordinal, acc ->
+        update_at(acc, ordinal, fn
+          {:thinking, text, _collapsed, nil} -> {:thinking, text, true, duration}
+          {:thinking, text, _collapsed, recorded} -> {:thinking, text, true, recorded}
+          other -> other
+        end)
+      end)
+
+    %{updated | active_thinking: nil}
+  end
+
+  @spec compute_duration(integer() | nil, integer() | nil) :: pos_integer() | nil
+  defp compute_duration(nil, _now_ms), do: nil
+  defp compute_duration(_started_at, nil), do: nil
+  defp compute_duration(started_at, now_ms), do: min(max(now_ms - started_at, 1), @max_u32)
 
   @doc "Transforms every message while preserving entry identity and order."
   @spec transform_messages(t(), (Message.t() -> Message.t())) :: t()
@@ -427,7 +511,7 @@ defmodule MingaAgent.Session.Transcript do
   def toggle_message_collapse(%__MODULE__{} = transcript, _message_id), do: transcript
 
   defp collapsible?({:tool_call, %ToolCall{}}), do: true
-  defp collapsible?({:thinking, _, _}), do: true
+  defp collapsible?({:thinking, _, _, _}), do: true
   defp collapsible?(_message), do: false
 
   defp toggle_collapse_at(transcript, nil), do: transcript
@@ -437,8 +521,8 @@ defmodule MingaAgent.Session.Transcript do
       {:tool_call, %ToolCall{} = tool_call} ->
         {:tool_call, ToolCall.toggle_collapsed(tool_call)}
 
-      {:thinking, text, collapsed} ->
-        {:thinking, text, !collapsed}
+      {:thinking, text, collapsed, duration_ms} ->
+        {:thinking, text, !collapsed, duration_ms}
     end)
   end
 
@@ -621,10 +705,13 @@ defmodule MingaAgent.Session.Transcript do
   defp append_checkpoint_tool(transcript, _update, _only_update), do: transcript
 
   @doc "Collapses every expanded thinking entry without changing identity."
-  @spec collapse_thinking(t()) :: t()
-  def collapse_thinking(%__MODULE__{} = transcript) do
-    transform_messages(transcript, fn
-      {:thinking, text, false} -> {:thinking, text, true}
+  @spec collapse_thinking(t(), integer() | nil) :: t()
+  def collapse_thinking(%__MODULE__{} = transcript, now_ms \\ nil)
+      when is_integer(now_ms) or is_nil(now_ms) do
+    transcript
+    |> finalize_active_thinking(now_ms)
+    |> transform_messages(fn
+      {:thinking, text, false, recorded} -> {:thinking, text, true, recorded}
       other -> other
     end)
   end
@@ -791,7 +878,8 @@ defmodule MingaAgent.Session.Transcript do
         generation: transcript.generation + 1,
         revision: revision,
         pin_changes: :gb_trees.empty(),
-        pin_revisions: %{}
+        pin_revisions: %{},
+        active_thinking: nil
     }
   end
 
