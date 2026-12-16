@@ -28,3 +28,8 @@ workspace = true
 [[bench]]
 name = "apply"
 harness = false
+
+# Replays the scroll and typing captures through `Model::handle` (#5815).
+[[bench]]
+name = "replay"
+harness = false
