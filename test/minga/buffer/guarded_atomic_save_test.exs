@@ -88,6 +88,22 @@ defmodule Minga.Buffer.GuardedAtomicSaveTest do
     end
   end
 
+  test "an approved save refuses to stage bytes in a group-writable directory", %{root: root} do
+    shared = Path.join(root, "shared")
+    target = Path.join(shared, "destination.txt")
+    File.mkdir!(shared)
+    File.chmod!(shared, 0o775)
+    File.write!(target, "original")
+
+    assert {:error, :unsafe_staging} =
+             LocalWriter.write(target, "new bytes", :replace, SystemFileSystem,
+               authorize_target: fn ^target -> :ok end
+             )
+
+    assert File.read!(target) == "original"
+    assert File.ls!(shared) == ["destination.txt"]
+  end
+
   test "a final BEAM refusal aborts the prepared save and leaves no staging file", %{root: root} do
     target = Path.join(root, "destination.txt")
     File.write!(target, "original")

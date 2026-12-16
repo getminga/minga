@@ -722,6 +722,9 @@ defmodule MingaAgent.Tools do
       :unsupported_acl ->
         "Did not write #{path}: Minga cannot preserve the file's access controls during an approved replacement."
 
+      :unsafe_staging ->
+        "Did not write #{path}: Minga could not stage an approved save in a directory writable only by its owner."
+
       {:edit_failed, index, :empty_edit} ->
         "edit #{index} failed for #{path}: old_text and new_text are both empty, so the edit changes nothing; no edits committed"
 

@@ -8,6 +8,7 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   @refusals %{
     "write_target_changed" => :write_target_changed,
     "unsupported_acl" => :unsupported_acl,
+    "unsafe_staging" => :unsafe_staging,
     "eexist" => :eexist,
     "eacces" => :eacces,
     "eperm" => :eperm,
@@ -192,13 +193,13 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
 
   @spec commit(port(), reference()) :: result()
   defp commit(port, owner_ref) do
-    sent = send_packet(port, <<3>>)
+    send_packet(port, <<3>>)
 
     case reply(port, owner_ref) do
       "I" -> {:ok, :ok}
       "W" -> {:ok, {:error, :io}}
+      "U" -> {:error, :write_outcome_unconfirmed}
       {:error, _reason} = error -> error
-      _missing when sent == :closed -> {:error, :io}
       _missing -> {:error, :write_outcome_unconfirmed}
     end
   end
