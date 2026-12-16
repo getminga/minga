@@ -12,6 +12,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   alias Minga.Buffer
   alias Minga.Buffer.Process, as: BufferProcess
   alias Minga.Events
+  alias Minga.LSP.Client
   alias Minga.LSP.Client.Metadata
   alias Minga.LSP.Client.OpenDocument
   alias Minga.LSP.DocumentContext
@@ -29,7 +30,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
   alias MingaEditor.State.Buffers
   alias MingaEditor.State.OperationFeedback
   alias MingaEditor.State.Windows
-  alias MingaEditor.UI.Picker.{BufferSource, CodeActionSource}
+  alias MingaEditor.UI.Picker.{BufferSource, CodeActionSource, SwitcherSource}
 
   @moduletag :tmp_dir
   @ctrl_g {?g, 0x02}
@@ -223,6 +224,48 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     state = editor_state(ctx)
     refute MingaEditor.MacroRecorder.replaying?(state.workspace.editing.macro_recorder)
     assert buffer_content(ctx) == "hello world\nkeep me!\n"
+
+    # A real client exit after its admission receipt must not run the parser
+    # as a substitute for the failed macro command.
+    parser = start_supervised!({Minga.Test.ParserQueryFixture, self()})
+
+    Call.replace_state(ctx.editor, fn s -> %{s | parser: %{s.parser | parser_manager: parser}} end)
+
+    :ok = Buffer.replace_content(ctx.buffer, "hello world\nkeep me\n")
+    :ok = Buffer.move_to(ctx.buffer, {0, 0})
+    send_keys_sync(ctx, "@ajA!<Esc>")
+
+    assert_receive {:lsp_event,
+                    {:request_document, "textDocument/selectionRange", _, _, ref_exit}}
+
+    worker = editor_state(ctx).lsp.async_workers[ref_exit]
+    monitor = Process.monitor(worker)
+    SyncServer.remove_buffer(ctx.buffer)
+    Process.exit(client, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+    Call.state(ctx.editor)
+
+    refute_received {:parser_query, _, _, _, _, _}
+    assert buffer_content(ctx) == "hello world\nkeep me!\n"
+  end
+
+  test "a same-pane API motion invalidates smart selection without dropping queued typing",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "select_caret.ex")
+    File.write!(path, "hello world\n")
+    ctx = start_editor("hello world\n", file_path: path)
+    client = start_test_client(self())
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    send_keys_sync(ctx, "<Space>cvx")
+    assert_receive {:lsp_event, {:request_document, "textDocument/selectionRange", _, _, ref}}
+    assert buffer_content(ctx) == "hello world\n"
+
+    :ok = Minga.API.execute(:move_right, ctx.editor)
+    assert_receive {:lsp_event, {:cancel_request, ^ref}}
+    assert editor_mode(ctx) == :normal
+    assert buffer_content(ctx) == "hllo world\n"
   end
 
   test "failed find_references picker retires queued picker keys without leaking them as buffer edits",
@@ -852,6 +895,18 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
     GenServer.call(ctx.editor, :api_mode)
 
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", leader_ref, leader_caller, _}
+    send_keys_sync(ctx, "<Space>")
+    deliver_workspace_reply(ctx, leader_caller, leader_ref, {:ok, action_payload})
+    refute picker_open?(ctx)
+    send_keys_sync(ctx, "bb")
+
+    assert {:picker, %{picker_ui: %{source: SwitcherSource, picker: %{title: "Find file"}}}} =
+             Runtime.state(editor_state(ctx).shell_runtime).modal
+
+    send_keys_sync(ctx, "<Esc>")
+
     # 5) Unchanged focus still opens CodeActionSource picker.
     Call.replace_state(ctx.editor, &LspActions.code_action/1)
     assert_receive {:admitted_request, "textDocument/codeAction", ref5, caller5, _ver}
@@ -983,6 +1038,18 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     send(ctx.editor, {:minga_input, {:key_press, 27, 0}})
     GenServer.call(ctx.editor, :api_mode)
 
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", leader_ref, leader_caller, _}
+    send_keys_sync(ctx, "<Space>")
+    deliver_workspace_reply(ctx, leader_caller, leader_ref, {:ok, prepare_payload})
+    assert editor_mode(ctx) == :normal
+    send_keys_sync(ctx, "bb")
+
+    assert {:picker, %{picker_ui: %{source: SwitcherSource, picker: %{title: "Find file"}}}} =
+             Runtime.state(editor_state(ctx).shell_runtime).modal
+
+    send_keys_sync(ctx, "<Esc>")
+
     # 5) Unchanged focus still enters command rename prompt.
     Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
     assert_receive {:admitted_request, "textDocument/prepareRename", ref5, caller5, _ver}
@@ -990,6 +1057,132 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
     state = wait_until(ctx, fn s -> Minga.Editing.mode(s) == :command end)
     assert Minga.Editing.mode(state) == :command
+  end
+
+  test "delayed workspace prompts leave the newer smart selection and its queued key alone",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "workspace_reply_order.ex")
+    File.write!(path, "alpha beta\n")
+    ctx = start_editor("alpha beta\n", file_path: path, project_root: dir)
+
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, self())
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+    SyncServer.open_document(ctx.buffer)
+
+    Call.replace_state(ctx.editor, &LspActions.code_action/1)
+    assert_receive {:admitted_request, "textDocument/codeAction", action_ref, action_worker, _}
+    Call.replace_state(ctx.editor, &LspActions.prepare_rename/1)
+    assert_receive {:admitted_request, "textDocument/prepareRename", rename_ref, rename_worker, _}
+
+    send_keys_sync(ctx, "<Space>cvx")
+
+    assert_receive {:admitted_request, "textDocument/selectionRange", sel_ref, sel_worker, _}
+    assert Ordered.waiting_for(editor_state(ctx)) == {:selection, sel_ref}
+
+    action = %{"title" => "Fix fence", "command" => %{"command" => "test.fix"}}
+    deliver_workspace_reply(ctx, action_worker, action_ref, {:ok, [action]})
+    deliver_workspace_reply(ctx, rename_worker, rename_ref, {:ok, %{"placeholder" => "renamed"}})
+
+    refute picker_open?(ctx)
+    assert editor_mode(ctx) == :normal
+    assert buffer_content(ctx) == "alpha beta\n"
+
+    range = %{
+      "start" => %{"line" => 0, "character" => 0},
+      "end" => %{"line" => 0, "character" => 5}
+    }
+
+    deliver_workspace_reply(ctx, sel_worker, sel_ref, {:ok, [%{"range" => range}]})
+    assert buffer_content(ctx) == " beta\n"
+  end
+
+  test "a delayed versioned rename cannot edit a replacement buffer at the same URI and wire version",
+       %{tmp_dir: dir} do
+    source_path = Path.join(dir, "rename_source.ex")
+    target_path = Path.join(dir, "rename_target.ex")
+    File.write!(source_path, "old_name\n")
+    File.write!(target_path, "old_name\n")
+    ctx = start_editor("old_name\n", file_path: source_path)
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, self())
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    :ok = Minga.API.open(target_path, ctx.editor)
+    original = active_buffer(ctx)
+    uri = SyncServer.path_to_uri(target_path)
+    Client.did_open(client, uri, "elixir", original, Buffer.text_snapshot(original))
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_buffer(ctx) == ctx.buffer
+
+    Call.replace_state(ctx.editor, &LspActions.rename(&1, "new_name"))
+    assert_receive {:admitted_request, "textDocument/rename", ref, worker, _}
+    :ok = GenServer.stop(original)
+
+    :ok = Minga.API.open(target_path, ctx.editor)
+    replacement = active_buffer(ctx)
+    refute replacement == original
+    Client.did_open(client, uri, "elixir", replacement, Buffer.text_snapshot(replacement))
+    Call.state(client)
+    :ok = Minga.API.execute(:buffer_prev, ctx.editor)
+    assert active_buffer(ctx) == ctx.buffer
+
+    {_, revision, sequence} = Buffer.file_sync_revision(replacement)
+
+    assert Metadata.validate_document_version(client, uri, 1, replacement, revision, sequence) ==
+             :ok
+
+    edit = %{
+      "documentChanges" => [
+        %{
+          "textDocument" => %{"uri" => uri, "version" => 1},
+          "edits" => [rename_text_edit()]
+        }
+      ]
+    }
+
+    deliver_workspace_reply(ctx, worker, ref, {:ok, edit})
+    assert Buffer.content(replacement) == "old_name\n"
+
+    assert %{status: :error, message: message} =
+             OperationFeedback.selected(editor_state(ctx).feedback.operation_feedback)
+
+    assert message =~ "target document changed"
+  end
+
+  test "a confirmed rename edits an unopened secondary file without replacing the focused split",
+       %{tmp_dir: dir} do
+    source_path = Path.join(dir, "rename_primary.ex")
+    secondary_path = Path.join(dir, "rename_secondary.ex")
+    File.write!(source_path, "old_name\n")
+    File.write!(secondary_path, "old_name\n")
+    ctx = start_editor("old_name\n", file_path: source_path)
+    {:ok, client} = GenServer.start_link(__MODULE__.AdmittingVersionClient, self())
+    on_exit(fn -> if Process.alive?(client), do: GenServer.stop(client) end)
+    SyncServer.put_clients(ctx.buffer, [client])
+    on_exit(fn -> SyncServer.remove_buffer(ctx.buffer) end)
+
+    send_gui_action_sync(ctx, {:execute_command, "split_vertical"})
+    origin = active_window_id(ctx)
+    Call.replace_state(ctx.editor, &LspActions.rename(&1, "new_name"))
+    assert_receive {:admitted_request, "textDocument/rename", ref, worker, _}
+    send_gui_action_sync(ctx, {:execute_command, "window_right"})
+    sibling = active_window_id(ctx)
+    refute sibling == origin
+    assert active_window_buffer(ctx) == ctx.buffer
+
+    edit = %{"changes" => %{SyncServer.path_to_uri(secondary_path) => [rename_text_edit()]}}
+    deliver_workspace_reply(ctx, worker, ref, {:ok, edit})
+
+    assert active_window_id(ctx) == sibling
+    assert active_window_buffer(ctx) == ctx.buffer
+    assert active_buffer(ctx) == ctx.buffer
+    assert {:ok, secondary} = Buffer.editable_file_owner(secondary_path)
+    assert Buffer.content(secondary) == "new_name\n"
+    on_exit(fn -> if Process.alive?(secondary), do: GenServer.stop(secondary) end)
   end
 
   test "retiring a buffer settles pending rename/references feedback, active ordered wait timers, and native Save-and-Quit :saving once",
@@ -1168,7 +1361,7 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
 
     @impl true
     @spec handle_cast(term(), map()) :: {:noreply, map()}
-    def handle_cast({:did_open, uri, buffer, snapshot}, state) do
+    def handle_cast({:did_open, uri, _language_id, buffer, snapshot}, state) do
       doc = OpenDocument.open(uri, buffer, snapshot)
       docs = Map.put(state.docs, uri, doc)
       Minga.LSP.Client.Metadata.publish_open_documents(docs)
@@ -1277,6 +1470,23 @@ defmodule MingaEditor.LspActions.LspKeyOrderTest do
     end
 
     def handle_cast(_msg, parent), do: {:noreply, parent}
+  end
+
+  defp rename_text_edit do
+    %{
+      "range" => %{
+        "start" => %{"line" => 0, "character" => 0},
+        "end" => %{"line" => 0, "character" => 8}
+      },
+      "newText" => "new_name"
+    }
+  end
+
+  defp deliver_workspace_reply(ctx, worker, ref, result) do
+    monitor = Process.monitor(worker)
+    send(worker, {:lsp_response, ref, result})
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+    Call.state(ctx.editor)
   end
 
   defp deliver_client_response(ctx, client, ref, result) do

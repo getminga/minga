@@ -352,7 +352,16 @@ defmodule MingaEditor.CompletionHandling do
   def handle_resolve_response(state, _raw_item, {:ok, _resolved}), do: state
 
   @spec accept(EditorState.t(), Completion.t()) :: EditorState.t()
-  def accept(state, completion) do
+  def accept(%{workspace: %{buffers: %{active: buffer}}} = state, completion) do
+    if ModalWorkflow.completion_owned_by?(state, buffer) do
+      accept_current(state, completion)
+    else
+      dismiss(state)
+    end
+  end
+
+  @spec accept_current(EditorState.t(), Completion.t()) :: EditorState.t()
+  defp accept_current(state, completion) do
     case Completion.accept(completion) do
       nil ->
         dismiss(state)
@@ -386,13 +395,9 @@ defmodule MingaEditor.CompletionHandling do
 
   @spec dismiss(EditorState.t()) :: EditorState.t()
   def dismiss(%{shell_runtime: %{state: %ShellState{}}} = state) do
-    if ModalOverlay.match(state.shell_runtime.state.modal, :completion) do
-      state
-      |> Map.update!(:lsp, &LSPState.drop_completion_requests/1)
-      |> ModalWorkflow.dismiss()
-    else
-      state
-    end
+    if ModalOverlay.match(state.shell_runtime.state.modal, :completion),
+      do: ModalWorkflow.dismiss(state),
+      else: state
   end
 
   def dismiss(state), do: state
@@ -492,6 +497,8 @@ defmodule MingaEditor.CompletionHandling do
     else
       buf |> Buffer.insert_text(text) |> completion_edit_result(state)
     end
+  catch
+    :exit, _reason -> state
   end
 
   defp accept_text(state, _completion, _text), do: state
@@ -528,6 +535,8 @@ defmodule MingaEditor.CompletionHandling do
     else
       {:error, _reason} = error -> completion_edit_result(error, state)
     end
+  catch
+    :exit, _reason -> state
   end
 
   defp apply_completion_edit(state, _item), do: state
@@ -572,7 +581,7 @@ defmodule MingaEditor.CompletionHandling do
 
   @spec do_update(EditorState.t(), pid(), CursorContext.t(), non_neg_integer()) :: EditorState.t()
   defp do_update(state, buf, context, codepoint) do
-    state = update_filter(state, context)
+    state = state |> ModalWorkflow.reconcile_completion_buffer() |> update_filter(context)
 
     state =
       case config_completion_context(context) do
@@ -820,6 +829,7 @@ defmodule MingaEditor.CompletionHandling do
 
     payload =
       ModalWorkflow.new_completion_payload(active_tab_id,
+        buffer: state.workspace.buffers.active,
         completion: completion,
         trigger: ModalWorkflow.completion_trigger(state)
       )

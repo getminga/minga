@@ -930,7 +930,7 @@ private func semanticCommand(_ args: [String], command: String) throws -> Int32 
         request["pane_id"] = try positiveIntegerOption(values, "pane-id")
         request["buffer_id"] = try requiredOption(values, "buffer-id")
         request["buffer_revision"] = try integerOption(values, "buffer-revision")!
-        request["buffer_sequence"] = try integerOption(values, "buffer-sequence")!
+        request["buffer_sequence"] = try integerOption(values, "buffer-sequence", required: false)
         request["line"] = try positiveIntegerOption(values, "line")
         request["column"] = try integerOption(values, "column")!
     case "activate-picker-choice":

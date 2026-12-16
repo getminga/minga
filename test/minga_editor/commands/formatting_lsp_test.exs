@@ -138,6 +138,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
       continuation = {:save_after_format, buffer, BufferProcess.file_sync_revision(buffer), :save}
       assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
       assert_receive {:format_request, ref, _caller}
+      state = admit_format(state, ref)
 
       File.rename!(path, new_path)
       assert :ok = Minga.Buffer.retarget_path(buffer, new_path)
@@ -300,6 +301,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
 
     assert {:pending, state} = Formatting.format_for_save(state, buffer, continuation)
     assert_receive {:format_request, ref, _caller}
+    state = admit_format(state, ref)
 
     Minga.Buffer.insert_text(buffer, "new ")
     {state, _effects} = LspEventHandler.handle(state, {:lsp_format_timeout, ref})
@@ -445,6 +447,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
   for {reason, expected_not_saved_reason} <- [
         {:sync_unavailable, {:format_rejected, :sync_unavailable}},
         {:client_not_ready, {:format_rejected, :client_not_ready}},
+        {:document_replaced, {:format_rejected, :document_replaced}},
         {:stale_document, :changed_during_format}
       ] do
     test "pre-send formatting admission refusal #{inspect(reason)} stops :w, :wq, save_then, and :quit_save instead of saving unformatted text" do
@@ -586,6 +589,7 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
 
     state_w = BufferManagement.execute(state, :save)
     assert_receive {:format_request, ref, _caller}
+    state_w = admit_format(state_w, ref)
 
     {after_w, _effects} =
       LspEventHandler.handle(
@@ -704,6 +708,25 @@ defmodule MingaEditor.Commands.FormattingLSPTest do
         GenServer.reply(from, {:ok, ref, context})
         fake_client_loop(parent, on_capabilities)
     end
+  end
+
+  defp admit_format(state, ref) do
+    {:ok, operation} = LSPState.fetch_format(state.lsp, ref)
+    {path, version, sequence} = operation.identity
+
+    context = %Minga.LSP.DocumentContext{
+      client: operation.client,
+      buffer: operation.buffer,
+      uri: Minga.LSP.SyncServer.path_to_uri(path),
+      buffer_file_path: path,
+      buffer_revision: version,
+      buffer_sequence: sequence,
+      lsp_version: sequence + 1,
+      encoding: operation.encoding
+    }
+
+    {state, []} = LspEventHandler.handle(state, {:lsp_document_admitted, ref, context})
+    state
   end
 
   defp buffer_snapshot(buffer) do

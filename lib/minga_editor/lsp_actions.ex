@@ -944,18 +944,19 @@ defmodule MingaEditor.LspActions do
 
   @spec drop_pending_selection(state()) :: state()
   defp drop_pending_selection(state) do
+    state = Ordered.observe_focus(state)
     ref = state.lsp.pending_requests.selection_ref
     cancel_selection_worker(state.lsp)
 
     %{state | lsp: LSPState.drop_selection_request(state.lsp)}
-    |> retire_selection_wait(ref)
+    |> invalidate_selection_wait(ref)
   end
 
-  @spec retire_selection_wait(state(), reference() | nil) :: state()
-  defp retire_selection_wait(state, ref) when is_reference(ref),
-    do: Ordered.retire_wait(state, {:selection, ref})
+  @spec invalidate_selection_wait(state(), reference() | nil) :: state()
+  defp invalidate_selection_wait(state, ref) when is_reference(ref),
+    do: Ordered.invalidate_wait(state, {:selection, ref})
 
-  defp retire_selection_wait(state, _ref), do: state
+  defp invalidate_selection_wait(state, nil), do: state
 
   @spec cancel_selection_worker(LSPState.t()) :: :ok
   defp cancel_selection_worker(lsp) do
@@ -1974,21 +1975,26 @@ defmodule MingaEditor.LspActions do
           {:ok, term()} | {:error, term()},
           LSPState.selection_origin()
         ) :: state()
-  def handle_selection_range_response(state, {:error, reason} = response, origin) do
-    {_outcome, state} =
-      if selection_admission_rejection?(reason) do
-        settle_selection_range_rejection(state, reason, origin)
-      else
-        settle_selection_range_response(state, response, origin)
-      end
-
-    state
-  end
-
   def handle_selection_range_response(state, response, origin) do
-    {_outcome, state} = settle_selection_range_response(state, response, origin)
+    {_outcome, state} = settle_selection_range(state, response, origin)
     state
   end
+
+  @doc "Distinguishes a request refused before admission from a failure of a sent request."
+  @spec settle_selection_range(
+          state(),
+          {:ok, term()} | {:error, term()},
+          LSPState.selection_origin()
+        ) ::
+          {Ordered.outcome(), state()}
+  def settle_selection_range(state, {:error, reason} = response, origin) do
+    if !Map.get(origin, :admitted?, false) and selection_admission_rejection?(reason),
+      do: settle_selection_range_rejection(state, reason, origin),
+      else: settle_selection_range_response(state, response, origin)
+  end
+
+  def settle_selection_range(state, response, origin),
+    do: settle_selection_range_response(state, response, origin)
 
   @doc """
   Settles a textDocument/selectionRange response and reports whether dependent
@@ -2033,6 +2039,7 @@ defmodule MingaEditor.LspActions do
                                  :client_unavailable,
                                  :client_replaced,
                                  :stale_document,
+                                 :document_replaced,
                                  :unknown_document,
                                  :sync_unavailable,
                                  :sync_timeout
@@ -2110,7 +2117,7 @@ defmodule MingaEditor.LspActions do
         {:abort, NoticeWorkflow.publish(state, "No selection ranges available")}
 
       {:ok, [_ | _] = ranges} ->
-        install_selection_chain(state, ranges, DocumentContext.identity(document))
+        install_selection_chain(state, ranges, DocumentContext.identity(document), cursor)
 
       :error ->
         {:abort, NoticeWorkflow.publish(state, "Invalid selection ranges")}
@@ -2589,8 +2596,8 @@ defmodule MingaEditor.LspActions do
 
   defp validate_target_path(_path, nil), do: {:error, :stale_target}
 
-  # Unversioned ranges need their request-time target identity; numeric versions
-  # still name the producing client's exact current snapshot.
+  # Numeric versions still need the captured file owner: didOpen restarts the
+  # same URI at version 1 when another buffer replaces it.
   @spec validate_target_version(
           DocumentContext.t() | nil,
           WorkspaceEdit.Document.t(),
@@ -2635,16 +2642,22 @@ defmodule MingaEditor.LspActions do
   end
 
   defp validate_target_version(
-         %DocumentContext{client: client},
-         %WorkspaceEdit.Document{uri: uri, version: version},
+         %DocumentContext{} = context,
+         %WorkspaceEdit.Document{path: path, uri: uri, version: version},
          pid,
-         %TextSnapshot{version: revision, sequence: sequence},
-         _acquisition
+         %TextSnapshot{file_path: file_path, version: revision, sequence: sequence},
+         :existing
        ) do
-    Metadata.validate_document_version(client, uri, version, pid, revision, sequence)
+    case Map.get(context.open_targets, Buffer.file_identity(path)) do
+      {^pid, {^file_path, _, _}} ->
+        Metadata.validate_document_version(context.client, uri, version, pid, revision, sequence)
+
+      _changed ->
+        {:error, :stale_target}
+    end
   end
 
-  defp validate_target_version(nil, %WorkspaceEdit.Document{}, _pid, _text, _acquisition),
+  defp validate_target_version(_context, %WorkspaceEdit.Document{}, _pid, _text, _acquisition),
     do: {:error, :unknown_document_version}
 
   @spec synchronized_target(DocumentContext.t(), WorkspaceEdit.Document.t(), pid()) ::
@@ -2730,7 +2743,7 @@ defmodule MingaEditor.LspActions do
   @spec known_open_target?(DocumentContext.t() | nil, WorkspaceEdit.Document.t()) :: boolean()
   defp known_open_target?(
          %DocumentContext{} = context,
-         %WorkspaceEdit.Document{version: nil} = document
+         %WorkspaceEdit.Document{} = document
        ) do
     match?(
       %OpenDocument{buffer: buffer} when is_pid(buffer),
@@ -2749,9 +2762,11 @@ defmodule MingaEditor.LspActions do
         {:ok, register_edit_target(state, buffer), buffer, :existing}
 
       :not_found ->
-        if known_open_target?(context, document),
-          do: {:error, :stale_target},
-          else: acquire_edit_target(state, document.path)
+        cond do
+          known_open_target?(context, document) -> {:error, :stale_target}
+          is_nil(document.version) -> acquire_edit_target(state, document.path)
+          true -> {:error, :unknown_document_version}
+        end
 
       {:error, _reason} = error ->
         error
@@ -2782,7 +2797,9 @@ defmodule MingaEditor.LspActions do
 
   @spec register_edit_target(state(), pid()) :: state()
   defp register_edit_target(state, buffer) do
-    if buffer in state.workspace.buffers.list, do: state, else: Commands.add_buffer(state, buffer)
+    if buffer in state.workspace.buffers.list,
+      do: state,
+      else: BufferRegistry.add_background_buffer(state, buffer)
   end
 
   @spec format_workspace_error(term()) :: String.t()
@@ -2989,8 +3006,11 @@ defmodule MingaEditor.LspActions do
   def document_rejection_message(:format, {:client_exited, _reason}),
     do: document_rejection_message(:format, :client_unavailable)
 
-  def document_rejection_message(:format, reason),
+  def document_rejection_message(:format, reason) when is_atom(reason),
     do: "Format request rejected: #{reason}"
+
+  def document_rejection_message(:format, reason),
+    do: "Format request rejected: #{inspect(reason)}"
 
   def document_rejection_message(_kind, reason),
     do: navigation_rejection_message(reason)
@@ -3027,13 +3047,14 @@ defmodule MingaEditor.LspActions do
   defp navigation_rejection_message(_reason),
     do: "Language server is not synchronized with this buffer"
 
-  @doc "Checks whether a captured focus epoch, pane/UI owner, and range selection are still current."
+  @doc "Checks focus and selection and leaves any current ordered input wait in control."
   @spec focus_fence_current?(state(), LSPState.focus_fence() | nil) :: boolean()
   def focus_fence_current?(_state, nil), do: true
 
-  def focus_fence_current?(state, %{focus: focus, mode: mode, visual: visual}) do
-    Ordered.focus_stamp(state) == focus and Minga.Editing.mode(state) == mode and
-      visual_selection(state) == visual
+  def focus_fence_current?(state, %{focus: focus, mode: mode, visual: visual, key_prefix: prefix}) do
+    not Ordered.waiting?(state) and Ordered.focus_stamp(state) == focus and
+      Minga.Editing.mode(state) == mode and visual_selection(state) == visual and
+      MingaEditor.Input.WhichKey.key_prefix(state) == prefix
   end
 
   @spec workspace_focus_fence(state()) :: LSPState.focus_fence()
@@ -3041,7 +3062,8 @@ defmodule MingaEditor.LspActions do
     %{
       focus: Ordered.focus_stamp(state),
       mode: Minga.Editing.mode(state),
-      visual: visual_selection(state)
+      visual: visual_selection(state),
+      key_prefix: MingaEditor.Input.WhichKey.key_prefix(state)
     }
   end
 
@@ -3647,13 +3669,17 @@ defmodule MingaEditor.LspActions do
     {:ok, {line, Cursor.caret_column(text, col - 1)}}
   end
 
-  @spec install_selection_chain(state(), [SyntaxSelection.range()], TextSnapshot.identity()) ::
-          {Ordered.outcome(), state()}
-  defp install_selection_chain(state, [first | _] = ranges, snapshot) do
+  @spec install_selection_chain(
+          state(),
+          [SyntaxSelection.range()],
+          TextSnapshot.identity(),
+          Buffer.position()
+        ) :: {Ordered.outcome(), state()}
+  defp install_selection_chain(state, [first | _] = ranges, snapshot, cursor) do
     state = put_selection_chain(state, ranges, snapshot)
     buffer = state.workspace.buffers.active
 
-    case Buffer.move_to_if_snapshot(buffer, snapshot, {first.end_line, first.end_col}) do
+    case Buffer.move_to_if_snapshot(buffer, snapshot, {first.end_line, first.end_col}, cursor) do
       {:ok, _position} -> {:resume, enter_range_visual(state, first, {buffer, snapshot})}
       {:error, _reason} -> {:abort, %{state | lsp: LSPState.clear_selection_ranges(state.lsp)}}
     end

@@ -27,6 +27,7 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   alias MingaEditor.Layout
   alias MingaEditor.Shell.BufferMetadata
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.TabWorkflow
@@ -263,6 +264,11 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     {state, retired_operations, leftover_workers} = EditorState.retire_buffer(state, buffer)
     cancel_retired_requests(retired_operations, leftover_workers)
 
+    state =
+      if ModalWorkflow.completion_owned_by?(state, buffer),
+        do: ModalWorkflow.dismiss(state),
+        else: state
+
     state
     |> initialize_retargeted_panes(retargeted)
     |> settle_retired_operations(retired_operations)
@@ -300,6 +306,15 @@ defmodule MingaEditor.Handlers.BufferRegistry do
   defp retired_request_client({:selection_range, %{document: %{client: client}}}), do: client
 
   defp retired_request_client({:inlay_hint, client, _buffer, _snapshot, _tab, _top, _rows}),
+    do: client
+
+  # Session-based completion work is canceled by dismissing its owning modal.
+  defp retired_request_client(
+         {:completion_result, _role, client, _buffer, _snapshot, _gen, _pos}
+       ),
+       do: client
+
+  defp retired_request_client({:completion_resolve, client, _buffer, _snapshot, _gen, _item}),
     do: client
 
   defp retired_request_client({:signature_help, client, _buffer, _snapshot, _pos}), do: client
@@ -809,21 +824,18 @@ defmodule MingaEditor.Handlers.BufferRegistry do
     pid in buffer_inventory(state)
   end
 
-  # Like register_buffer but adds the buffer in the background without
-  # switching the active window. Used by ensure_buffer_for_path so agent
-  # edits don't yank the user away from their current file.
-  # Skips code_lens/inlay_hint scheduling; those are lazy-loaded when
-  # the user explicitly opens the buffer.
+  @doc "Adds a monitored buffer without changing any pane or scheduling presentation work."
+  @spec add_background_buffer(state(), pid()) :: state()
+  def add_background_buffer(state, buffer_pid) do
+    buffers = Buffers.add_background(state.workspace.buffers, buffer_pid)
+    workspace = SessionState.set_buffers(state.workspace, buffers)
+    monitor_buffer(%{state | workspace: workspace}, buffer_pid)
+  end
+
   @spec register_buffer_background(state(), pid(), String.t()) :: state()
   def register_buffer_background(state, buffer_pid, file_path) do
-    buffers = Buffers.add_background(state.workspace.buffers, buffer_pid)
-    workspace = MingaEditor.Session.State.set_buffers(state.workspace, buffers)
-    state = %{state | workspace: workspace}
-
-    state = MingaEditor.Handlers.BufferRegistry.monitor_buffer(state, buffer_pid)
-
     MessageLog.log_file(
-      state,
+      add_background_buffer(state, buffer_pid),
       "Opened (agent)",
       "Opened (agent): #{file_path}",
       Buffer.file_path(buffer_pid)

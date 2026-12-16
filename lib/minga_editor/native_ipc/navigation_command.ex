@@ -90,14 +90,7 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
           "column" => column
         } = command
       ) do
-    sequence = Map.get(command, "buffer_sequence")
-
     with :ok <-
-           validate_goto_version(
-             Map.get(command, "version"),
-             Map.has_key?(command, "buffer_sequence")
-           ),
-         :ok <-
            validate_keys(command, [
              "tab_id",
              "pane_id",
@@ -107,16 +100,20 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
              "line",
              "column"
            ]) do
+      fields = [
+        tab_id: tab_id,
+        pane_id: pane_id,
+        buffer_id: buffer_id,
+        buffer_revision: revision,
+        line: line,
+        column: column
+      ]
+
       fields =
-        [
-          tab_id: tab_id,
-          pane_id: pane_id,
-          buffer_id: buffer_id,
-          buffer_revision: revision,
-          line: line,
-          column: column
-        ] ++
-          if(Map.has_key?(command, "buffer_sequence"), do: [buffer_sequence: sequence], else: [])
+        case Map.fetch(command, "buffer_sequence") do
+          {:ok, sequence} -> [{:buffer_sequence, sequence} | fields]
+          :error -> fields
+        end
 
       build(:goto_location, app, core, token, fields)
     end
@@ -146,17 +143,11 @@ defmodule MingaEditor.NativeIPC.NavigationCommand do
 
   def parse(_command), do: {:error, :invalid_navigation_request}
 
-  @spec validate_goto_version(term(), boolean()) :: :ok | {:error, :invalid_navigation_request}
-  defp validate_goto_version(2, true), do: :ok
-  defp validate_goto_version(2, false), do: {:error, :invalid_navigation_request}
-  defp validate_goto_version(version, _has_sequence?) when version in [nil, 1], do: :ok
-  defp validate_goto_version(_version, _has_sequence?), do: {:error, :invalid_navigation_request}
-
   @spec validate_keys(map(), [String.t()]) :: :ok | {:error, :invalid_navigation_request}
   defp validate_keys(command, operation_fields) do
     allowed = @transport_fields ++ @identity_fields ++ operation_fields
 
-    if Enum.all?(Map.keys(command), &(&1 in allowed)),
+    if Map.get(command, "version", 1) === 1 and Enum.all?(Map.keys(command), &(&1 in allowed)),
       do: :ok,
       else: {:error, :invalid_navigation_request}
   end

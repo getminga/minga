@@ -1847,6 +1847,10 @@ defmodule MingaEditor do
     {:noreply, LspEventHandler.dispatch(state, msg)}
   end
 
+  def handle_info({:completion_resolve, _session_id, _gen, _provider_id, _item_id} = msg, state) do
+    {:noreply, LspEventHandler.dispatch(state, msg)}
+  end
+
   def handle_info({:completion_resolve, _gen, _raw_item} = msg, state) do
     {:noreply, LspEventHandler.dispatch(state, msg)}
   end
@@ -2317,8 +2321,12 @@ defmodule MingaEditor do
   end
 
   @spec observe_input_focus(state()) :: state()
-  defp observe_input_focus(state),
-    do: state |> Input.Ordered.observe_focus() |> drain_input()
+  defp observe_input_focus(state) do
+    state
+    |> MingaEditor.Shell.Traditional.ModalWorkflow.reconcile_completion_buffer()
+    |> Input.Ordered.observe_focus()
+    |> drain_input()
+  end
 
   @spec drain_input(state()) :: state()
   defp drain_input(%{workspace: %{buffers: %{active: buffer}}} = state) do

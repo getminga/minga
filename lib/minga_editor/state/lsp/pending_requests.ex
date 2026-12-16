@@ -34,12 +34,14 @@ defmodule MingaEditor.State.LSP.PendingRequests do
           required(:mode) => atom(),
           required(:visual) => {position(), Minga.Mode.VisualState.selection_type()} | nil,
           optional(:focus) => MingaEditor.Input.Ordered.focus_stamp(),
-          optional(:fallback) => :lsp_only | :smart
+          optional(:fallback) => :lsp_only | :smart,
+          optional(:admitted?) => boolean()
         }
   @type focus_fence :: %{
           focus: MingaEditor.Input.Ordered.focus_stamp(),
           mode: atom(),
-          visual: {position(), Minga.Mode.VisualState.selection_type()} | nil
+          visual: {position(), Minga.Mode.VisualState.selection_type()} | nil,
+          key_prefix: MingaEditor.Input.WhichKey.key_prefix()
         }
   @type request ::
           {:response, MingaEditor.State.LSP.current_origin_response_kind(), pid(), pid(),
@@ -501,8 +503,16 @@ defmodule MingaEditor.State.LSP.PendingRequests do
         %{
           pending
           | by_ref:
-              Map.put(pending.by_ref, ref, {:selection_range, %{origin | document: context}})
+              Map.put(
+                pending.by_ref,
+                ref,
+                {:selection_range, Map.merge(origin, %{document: context, admitted?: true})}
+              )
         }
+
+      {:ok, {:format, operation}} ->
+        operation = FormatOperation.admit(operation, context)
+        %{pending | by_ref: Map.put(pending.by_ref, ref, {:format, operation})}
 
       _other ->
         pending

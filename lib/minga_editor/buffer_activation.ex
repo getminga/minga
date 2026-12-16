@@ -4,6 +4,7 @@ defmodule MingaEditor.BufferActivation do
   alias MingaEditor.HighlightSync
   alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Runtime
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Workflow, as: ShellWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.BufferLifecycle
@@ -35,6 +36,8 @@ defmodule MingaEditor.BufferActivation do
             replace_window_content?: Keyword.get(opts, :replace_window_content?, false)
           )
     }
+
+    state = ModalWorkflow.reconcile_completion_buffer(state)
 
     state =
       if Keyword.get(opts, :notify_shell?, true) do

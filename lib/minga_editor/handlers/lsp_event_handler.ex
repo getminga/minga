@@ -44,6 +44,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
                    :client_unavailable,
                    :client_replaced,
                    :stale_document,
+                   :document_replaced,
                    :unknown_document,
                    :sync_unavailable,
                    :sync_timeout
@@ -107,15 +108,7 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       {:ok, {:selection_range, origin}, lsp} ->
         state = %{state | lsp: lsp}
 
-        {outcome, state} =
-          case result do
-            {:error, reason} when admission_rejection?(reason) ->
-              LspActions.settle_selection_range_rejection(state, reason, origin)
-
-            _other ->
-              LspActions.settle_selection_range_response(state, result, origin)
-          end
-
+        {outcome, state} = LspActions.settle_selection_range(state, result, origin)
         {outcome, apply_effects(state, [:render_now])}
 
       :error ->
@@ -268,8 +261,16 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         if is_pid(worker), do: SyncServer.cancel_document_request(worker)
         state = %{state | lsp: LSPState.drop_format(lsp, ref)}
         FormatLifecycle.cancel(operation)
-        state = NoticeWorkflow.publish(state, "Format timed out [r to retry]")
-        state = continue_format_save(state, operation, {:failed, :timeout})
+
+        state =
+          if operation.admitted? do
+            state
+            |> NoticeWorkflow.publish("Format timed out [r to retry]")
+            |> continue_format_save(operation, {:failed, :timeout})
+          else
+            reject_format(state, operation, :timeout)
+          end
+
         {state, [:render_now]}
     end
   end
@@ -351,12 +352,13 @@ defmodule MingaEditor.Handlers.LspEventHandler do
 
   @spec dispatch_pending_response(LSPState.pending_request(), EditorState.t(), term()) ::
           EditorState.t()
-  defp dispatch_pending_response({:format, operation}, state, {:error, reason})
-       when admission_rejection?(reason) do
+  defp dispatch_pending_response(
+         {:format, %{admitted?: false} = operation},
+         state,
+         {:error, reason}
+       ) do
     FormatLifecycle.finish(operation)
-    state = LspActions.handle_rejected_formatting(state, reason)
-    terminal = if reason == :stale_document, do: :stale, else: {:rejected, reason}
-    continue_format_save(state, operation, terminal)
+    reject_format(state, operation, reason)
   end
 
   defp dispatch_pending_response({:format, operation}, state, result) do
@@ -580,6 +582,14 @@ defmodule MingaEditor.Handlers.LspEventHandler do
       {:ok, state} -> {state, []}
       :unknown -> {state, [:render_now]}
     end
+  end
+
+  @spec reject_format(EditorState.t(), MingaEditor.State.LSP.FormatOperation.t(), term()) ::
+          EditorState.t()
+  defp reject_format(state, operation, reason) do
+    state = LspActions.handle_rejected_formatting(state, reason)
+    terminal = if reason == :stale_document, do: :stale, else: {:rejected, reason}
+    continue_format_save(state, operation, terminal)
   end
 
   @spec continue_format_save(

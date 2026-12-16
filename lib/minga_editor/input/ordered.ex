@@ -286,6 +286,14 @@ defmodule MingaEditor.Input.Ordered do
 
   def expire(state, _key), do: state
 
+  @doc "Aborts an invalid wait without retiring later input from the same owner."
+  @spec invalidate_wait(State.t(), wait_key()) :: State.t()
+  def invalidate_wait(%{interaction: %{ordered_input: %{wait: %{key: key} = wait}}} = state, key) do
+    state |> clear_wait(wait) |> finish_or_transfer(wait.finish, :abort)
+  end
+
+  def invalidate_wait(state, _key), do: state
+
   @doc "Retires an already-dropped wait cleanly without re-running its abandon callback."
   @spec retire_wait(State.t(), wait_key()) :: State.t()
   def retire_wait(%{interaction: %{ordered_input: %{wait: %{key: key} = wait}}} = state, key) do

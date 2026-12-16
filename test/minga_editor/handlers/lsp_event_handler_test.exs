@@ -2958,6 +2958,21 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       assert Buffer.cursor(buffer) == {0, 0}
     end
 
+    test "a caret move during selection commit cannot install the range" do
+      {state, buffer} = selection_state("hello world\n")
+
+      state = smart_expand(state)
+      assert_receive {:lsp_request, "textDocument/selectionRange", _params, _caller, ref}
+      snapshot = Buffer.file_sync_revision(buffer)
+
+      Minga.Test.WorkspaceLsp.queue_after_capture(buffer, [{:move_to, {0, 6}}])
+      state = selection_reply(state, ref, [selection_result(0, 5)])
+
+      assert Buffer.file_sync_revision(buffer) == snapshot
+      assert Buffer.cursor(buffer) == {0, 6}
+      assert Minga.Editing.mode(state) == :normal
+    end
+
     test "expanding after a same-version restore waits for a fresh range before moving" do
       {state, buffer} = selection_state("hello world\n")
       state = smart_expand(state)
@@ -3684,7 +3699,8 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
         encoding: Keyword.get(opts, :encoding, :utf8),
         spinner_timer: make_ref(),
         cancellable_timer: make_ref(),
-        timeout_timer: make_ref()
+        timeout_timer: make_ref(),
+        admitted?: true
       )
 
     %{state | lsp: (&LSPState.track_format(&1, operation)).(state.lsp)}
@@ -3759,10 +3775,15 @@ defmodule MingaEditor.Handlers.LspEventHandlerTest do
       client: client,
       buffer: buffer,
       uri: uri,
+      buffer_file_path: snapshot.file_path,
       buffer_revision: snapshot.version,
       buffer_sequence: snapshot.sequence,
       lsp_version: 1,
       workspace_baselines: baselines,
+      open_targets: %{
+        Buffer.file_identity(snapshot.file_path) =>
+          {buffer, Minga.Buffer.TextSnapshot.identity(snapshot)}
+      },
       encoding: :utf16
     }
   end

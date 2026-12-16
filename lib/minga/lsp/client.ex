@@ -1483,10 +1483,10 @@ defmodule Minga.LSP.Client do
 
   @spec close_document(State.t(), String.t()) :: State.t()
   defp close_document(state, uri) do
-    send_notification(state, "textDocument/didClose", %{"textDocument" => %{"uri" => uri}})
-    Diagnostics.clear(state.diagnostics, {state.server_config.name, self()}, uri)
     open_documents = Map.delete(state.open_documents, uri)
     Metadata.publish_open_documents(open_documents)
+    send_notification(state, "textDocument/didClose", %{"textDocument" => %{"uri" => uri}})
+    Diagnostics.clear(state.diagnostics, {state.server_config.name, self()}, uri)
     %{state | open_documents: open_documents}
   end
 
@@ -1500,7 +1500,6 @@ defmodule Minga.LSP.Client do
         ) :: State.t()
   defp send_did_open(state, uri, language_id, text, buffer, snapshot) do
     doc = new_open_document(uri, buffer, snapshot)
-    state = put_open_document(state, doc)
 
     send_notification(state, "textDocument/didOpen", %{
       "textDocument" => %{
@@ -1511,6 +1510,7 @@ defmodule Minga.LSP.Client do
       }
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1689,13 +1689,12 @@ defmodule Minga.LSP.Client do
 
   @spec send_full_change(State.t(), OpenDocument.t(), String.t()) :: State.t()
   defp send_full_change(state, %OpenDocument{} = doc, text) do
-    state = put_open_document(state, doc)
-
     send_notification(state, "textDocument/didChange", %{
       "textDocument" => %{"uri" => doc.uri, "version" => doc.version},
       "contentChanges" => [%{"text" => text}]
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end
@@ -1748,8 +1747,6 @@ defmodule Minga.LSP.Client do
   @spec send_incremental_change(State.t(), OpenDocument.t(), [OpenDocument.change()]) ::
           State.t()
   defp send_incremental_change(state, %OpenDocument{} = doc, changes) do
-    state = put_open_document(state, doc)
-
     content_changes =
       Enum.map(changes, fn {sl, sc, el, ec, text} ->
         %{
@@ -1766,6 +1763,7 @@ defmodule Minga.LSP.Client do
       "contentChanges" => content_changes
     })
 
+    state = put_open_document(state, doc)
     broadcast_document_synced(state, doc)
     state
   end

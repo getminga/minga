@@ -2835,7 +2835,8 @@ defmodule MingaEditor.Commands.BufferManagement do
 
   @spec format_rejection_reason(term()) :: String.t()
   defp format_rejection_reason({:client_exited, _reason}), do: "client_unavailable"
-  defp format_rejection_reason(reason), do: "#{reason}"
+  defp format_rejection_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_rejection_reason(reason), do: inspect(reason)
 
   @spec save_snapshot_for_revision(pid(), TextSnapshot.identity(), keyword()) ::
           {:ok, TextSnapshot.identity()} | {:error, :stale}
