@@ -131,9 +131,10 @@ struct RetiredGUITabBarDecoderTests {
 
 // MARK: - gui_completion (0x73)
 
-@Suite("GUI Completion Decoder")
+// The shared Rust core decodes completion and its selection; Swift steps over them by their framing (SwiftRustDifferentialTests covers what the core reads from them).
+@Suite("GUI Completion Step-Over")
 struct GUICompletionDecoderTests {
-    @Test("Decode gui_completion visible with items")
+    @Test("gui_completion with items is stepped over by its framing")
     func decodeVisible() throws {
         var data = Data()
         data.append(OP_GUI_COMPLETION)
@@ -168,30 +169,14 @@ struct GUICompletionDecoderTests {
         appendU32(&data, 9)
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
-        #expect(size == data.count)
-
-        guard case .guiCompletion(let visible, let anchorRow, let anchorCol, let selectedIndex, _, let items, let documentation, _, _, _, let generation) = cmd else {
-            Issue.record("Expected .guiCompletion"); return
+        #expect(cmd == nil && size == data.count)
+        // One byte short of the generation is truncated, not a shorter command.
+        #expect(throws: ProtocolDecodeError.self) {
+            try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
-
-        #expect(visible == true)
-        #expect(anchorRow == 5)
-        #expect(anchorCol == 10)
-        #expect(selectedIndex == 0)
-        #expect(items.count == 2)
-        #expect(items[0].kind == .function)
-        #expect(items[0].label == "def")
-        #expect(items[0].detail == "keyword")
-        #expect(items[0].id == "def-id")
-        #expect(items[0].source == "elixir-ls")
-        #expect(items[0].matchRanges == [Wire.CompletionMatchRange(start: 0, length: 3)])
-        #expect(items[1].label == "my_var")
-        #expect(items[1].detail == "String.t()")
-        #expect(documentation.isEmpty)
-        #expect(generation == 9)
     }
 
-    @Test("Decode the selected item's styled documentation")
+    @Test("gui_completion_selection with styled documentation is stepped over by its length")
     func decodeStyledDocumentation() throws {
         var payload = Data()
         appendU32(&payload, 9)
@@ -211,29 +196,17 @@ struct GUICompletionDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiCompletionSelection(let generation, let selectedItemID, let documentation) = cmd else {
-            Issue.record("Expected .guiCompletionSelection"); return
-        }
-        #expect(generation == 9)
-        #expect(selectedItemID == "def-id")
-        #expect(documentation.map(\.lineType) == [.text])
-        #expect(documentation.first?.segments.map(\.text) == ["Type:"])
-        #expect(documentation.first?.segments.map(\.style) == [.bold])
+        #expect(cmd == nil)
     }
 
-    @Test("Decode gui_completion hidden")
+    @Test("A hidden gui_completion is two bytes")
     func decodeHidden() throws {
         let data = Data([OP_GUI_COMPLETION, 0])
 
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == 2)
 
-        guard case .guiCompletion(let visible, _, _, _, _, let items, let documentation, _, _, _, _) = cmd else {
-            Issue.record("Expected .guiCompletion"); return
-        }
-        #expect(visible == false)
-        #expect(items.isEmpty)
-        #expect(documentation.isEmpty)
+        #expect(cmd == nil)
     }
 }
 
@@ -1892,9 +1865,10 @@ struct GUIAgentChatDecoderTests {
 
 // MARK: - gui_hover_popup (0x81)
 
-@Suite("GUI Hover Popup Decoder")
+// The shared Rust core decodes the hover popup; Swift steps over it by walking its lines' framing.
+@Suite("GUI Hover Popup Step-Over")
 struct GUIHoverPopupDecoderTests {
-    @Test("Decode syntax highlighted hover segment")
+    @Test("A syntax highlighted hover segment is stepped over with its colour and flags")
     func decodeSyntaxHighlightedSegment() throws {
         var data = Data()
         data.append(OP_GUI_HOVER_POPUP)
@@ -1914,22 +1888,7 @@ struct GUIHoverPopupDecoderTests {
         let (cmd, size) = try decodeCommand(data: data, offset: 0)
         #expect(size == data.count)
 
-        guard case .guiHoverPopup(let visible, let anchorRow, let anchorCol, let focused, let scrollOffset, let lines) = cmd else {
-            Issue.record("Expected .guiHoverPopup"); return
-        }
-
-        #expect(visible)
-        #expect(anchorRow == 10)
-        #expect(anchorCol == 5)
-        #expect(!focused)
-        #expect(scrollOffset == 0)
-        #expect(lines.count == 1)
-        #expect(lines[0].lineType == .code)
-        #expect(lines[0].segments.count == 1)
-        #expect(lines[0].segments[0].style == .syntaxHighlighted)
-        #expect(lines[0].segments[0].fgColor == 0xC678DD)
-        #expect(lines[0].segments[0].flags == 0x07)
-        #expect(lines[0].segments[0].text == "def")
+        #expect(cmd == nil)
     }
 
     @Test("Truncated syntax metadata throws malformed")

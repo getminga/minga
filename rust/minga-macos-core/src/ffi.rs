@@ -39,6 +39,8 @@ mod status_bar;
 pub use status_bar::*;
 mod agent;
 pub use agent::*;
+mod popups;
+pub use popups::*;
 
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);

@@ -10,6 +10,7 @@ import Testing
 import Foundation
 import MingaUI
 import MingaProtocol
+import MingaRustCore
 
 /// Captures every framed byte written by the encoder.
 private func captureWire(_ action: (ProtocolEncoder) -> Void) -> Data {
@@ -634,59 +635,46 @@ struct EncoderGUIActionTests {
         #expect(readU64(payload, 2) == offer)
     }
 
-    @Test("hover footer decoder preserves the independent Actions and Focus bits")
-    func hoverOfferLayout() throws {
+    @Test("the core keeps the hover footer's independent Actions and Focus bits, and Swift steps over it by its length")
+    @MainActor func hoverOfferLayout() throws {
+        let popup = CoreFrameHarness.hoverPopup(lines: [])
         let data = Data([OP_GUI_HOVER_ACTION, 0, 18, 1, 0xE1, 2, 3, 4, 5, 6, 7, 8, 0x03, 0, 0, 0, 0, 0, 2, 0x67, 0x2E])
         let (command, used) = try decodeCommand(data: data, offset: 0)
-        #expect(used == data.count)
-        guard case .guiHoverAction(let offer) = command else {
-            Issue.record("Expected hover offer")
-            return
-        }
-        #expect(offer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canFocusDocument: true, openLabel: "", actionsKey: "g."))
+        #expect(command == nil && used == data.count)
+        let offer = try #require(CoreFrameHarness.committedChrome(popup + data).hover?.offer)
+        #expect(offer.id == 0xE102_0304_0506_0708 && offer.flags == 0x03 && offer.openLabel == "" && offer.openKey == "" && offer.actionsKey == "g.")
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
         var focused = data
         focused[12] = 0x1d
-        let (focusedCommand, _) = try decodeCommand(data: focused, offset: 0)
-        guard case .guiHoverAction(let focusedOffer) = focusedCommand else {
-            Issue.record("Expected focused hover offer")
-            return
-        }
-        #expect(focusedOffer == .init(id: 0xE102_0304_0506_0708, showsActions: true, canCopyDocument: true, canCloseDocument: true, hasDocumentLinks: true, openLabel: "", actionsKey: "g."))
+        let focusedOffer = try #require(CoreFrameHarness.committedChrome(popup + focused).hover?.offer)
+        #expect(focusedOffer.flags == 0x1d && focusedOffer.actionsKey == "g.")
     }
 
-    @Test("hover footer decoder keeps the Open verb and its key apart")
-    func hoverOfferOpenKeyLayout() throws {
+    @Test("the core keeps the hover footer's Open verb and its key apart")
+    @MainActor func hoverOfferOpenKeyLayout() throws {
         var data = Data([OP_GUI_HOVER_ACTION, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 0])
         data.append(contentsOf: [0, 4] + Array("Open".utf8))
         data.append(contentsOf: [0, 3] + Array("↩".utf8))
         data.append(contentsOf: [0, 0])
         data[2] = UInt8(data.count - 3)
         let (command, used) = try decodeCommand(data: data, offset: 0)
-        #expect(used == data.count)
-        guard case .guiHoverAction(let offer) = command else {
-            Issue.record("Expected hover offer")
-            return
-        }
-        #expect(offer == .init(id: 9, showsActions: false, openLabel: "Open", openKey: "↩"))
+        #expect(command == nil && used == data.count)
+        let offer = try #require(CoreFrameHarness.committedChrome(CoreFrameHarness.hoverPopup(lines: []) + data).hover?.offer)
+        #expect(offer.id == 9 && offer.flags == 0 && offer.openLabel == "Open" && offer.openKey == "↩" && offer.actionsKey == "")
         #expect(throws: ProtocolDecodeError.self) {
             _ = try decodeCommand(data: Data(data.dropLast()), offset: 0)
         }
     }
 
     @Test("hover links carry a selected style and action ID without sending the URL")
-    func hoverLinkLayout() throws {
+    @MainActor func hoverLinkLayout() throws {
         let data = Data([OP_GUI_HOVER_POPUP, 1, 0, 1, 0, 2, 1, 0, 0, 0, 1, 0, 0, 1, 15, 0, 9, 0, 1, 76])
         let (command, used) = try decodeCommand(data: data, offset: 0)
-        #expect(used == data.count)
-        guard case .guiHoverPopup(_, _, _, _, _, let lines) = command else {
-            Issue.record("Expected hover content")
-            return
-        }
-        let segment = try #require(lines.first?.segments.first)
-        #expect(segment.style == .selectedLink)
+        #expect(command == nil && used == data.count)
+        let segment = try #require(CoreFrameHarness.committedChrome(data).hover?.lines.first?.segments.first)
+        #expect(segment.style == 15)
         #expect(segment.linkID == 9)
         #expect(segment.text == "L")
     }

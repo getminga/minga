@@ -1099,6 +1099,120 @@ bool minga_chrome_snapshot_same_task_review(const MingaChromeSnapshot *snapshot,
 /** Whether both hold the nodes of the very same `gui_task_review` command; a metadata update merged onto them since does not count. */
 bool minga_chrome_snapshot_same_task_review_nodes(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/** Sources of styled documentation lines for `minga_chrome_snapshot_rich_line`. */
+#define MINGA_RICH_LINES_HOVER 0
+#define MINGA_RICH_LINES_COMPLETION 1
+#define MINGA_RICH_LINES_COMPLETION_SELECTION 2
+
+/** The open completion. `selected_item_id` is the command's, replaced by a selection merged since; its merged documentation is read from `MINGA_RICH_LINES_COMPLETION`. */
+typedef struct MingaCompletion {
+    uint16_t anchor_row;
+    uint16_t anchor_col;
+    uint16_t selected_offset;
+    MingaBytes selected_item_id;
+    uint32_t total_count;
+    uint32_t matched_count;
+    uint8_t incomplete;
+    uint32_t generation;
+    size_t item_count;
+    size_t documentation_line_count;
+} MingaCompletion;
+
+/** One completion item; `kind` is its `completion_kind` wire byte. */
+typedef struct MingaCompletionItem {
+    uint8_t kind;
+    MingaBytes label;
+    MingaBytes detail;
+    MingaBytes id;
+    MingaBytes source;
+    size_t match_range_count;
+} MingaCompletionItem;
+
+typedef struct MingaCompletionMatchRange {
+    uint16_t start;
+    uint16_t length;
+} MingaCompletionMatchRange;
+
+/** The `gui_completion_selection` sent since the last completion command, as sent; its documentation is read from `MINGA_RICH_LINES_COMPLETION_SELECTION`. */
+typedef struct MingaCompletionSelection {
+    uint32_t generation;
+    MingaBytes selected_item_id;
+    size_t documentation_line_count;
+} MingaCompletionSelection;
+
+/** One styled documentation line; `line_type` is its wire byte. */
+typedef struct MingaRichLine {
+    uint8_t line_type;
+    size_t segment_count;
+} MingaRichLine;
+
+/** One styled run. `rgb` and `flags` (bit 0 bold, 1 italic, 2 underline) are set for style 13, `link_id` for styles 14 and 15. */
+typedef struct MingaRichSegment {
+    uint8_t style;
+    uint32_t rgb;
+    uint8_t flags;
+    uint16_t link_id;
+    MingaBytes text;
+} MingaRichSegment;
+
+/** The visible hover popup and, when `has_offer`, its footer offer. Its lines are read from `MINGA_RICH_LINES_HOVER`. */
+typedef struct MingaHoverPopup {
+    uint16_t anchor_row;
+    uint16_t anchor_col;
+    uint8_t focused;
+    uint16_t scroll_offset;
+    size_t line_count;
+    bool has_offer;
+    uint64_t offer_id;
+    uint8_t offer_flags;
+    MingaBytes open_label;
+    MingaBytes open_key;
+    MingaBytes actions_key;
+} MingaHoverPopup;
+
+typedef struct MingaSignatureHelp {
+    uint16_t anchor_row;
+    uint16_t anchor_col;
+    uint8_t active_signature;
+    uint8_t active_parameter;
+    size_t signature_count;
+} MingaSignatureHelp;
+
+/** One signature, or one of its parameters with `parameter_count` 0. */
+typedef struct MingaSignature {
+    MingaBytes label;
+    MingaBytes documentation;
+    size_t parameter_count;
+} MingaSignature;
+
+/** The visible float popup, in cells. */
+typedef struct MingaFloatPopup {
+    uint16_t width;
+    uint16_t height;
+    MingaBytes title;
+    size_t line_count;
+} MingaFloatPopup;
+
+bool minga_chrome_snapshot_completion(const MingaChromeSnapshot *snapshot, MingaCompletion *out);
+bool minga_chrome_snapshot_completion_item(const MingaChromeSnapshot *snapshot, size_t index, MingaCompletionItem *out);
+bool minga_chrome_snapshot_completion_item_match_range(const MingaChromeSnapshot *snapshot, size_t item, size_t index, MingaCompletionMatchRange *out);
+/** Whether both hold the completion of the very same `gui_completion` command; a selection merged into it since does not count. */
+bool minga_chrome_snapshot_same_completion(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_completion_selection(const MingaChromeSnapshot *snapshot, MingaCompletionSelection *out);
+bool minga_chrome_snapshot_same_completion_selection(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_rich_line(const MingaChromeSnapshot *snapshot, uint8_t source, size_t index, MingaRichLine *out);
+bool minga_chrome_snapshot_rich_segment(const MingaChromeSnapshot *snapshot, uint8_t source, size_t line, size_t index, MingaRichSegment *out);
+bool minga_chrome_snapshot_hover(const MingaChromeSnapshot *snapshot, MingaHoverPopup *out);
+/** Whether both hold the very hover one frame committed, its offer included. */
+bool minga_chrome_snapshot_same_hover(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_signature_help(const MingaChromeSnapshot *snapshot, MingaSignatureHelp *out);
+bool minga_chrome_snapshot_signature(const MingaChromeSnapshot *snapshot, size_t index, MingaSignature *out);
+bool minga_chrome_snapshot_signature_parameter(const MingaChromeSnapshot *snapshot, size_t signature, size_t index, MingaSignature *out);
+bool minga_chrome_snapshot_same_signature_help(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_float_popup(const MingaChromeSnapshot *snapshot, MingaFloatPopup *out);
+bool minga_chrome_snapshot_float_popup_line(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
+bool minga_chrome_snapshot_same_float_popup(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

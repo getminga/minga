@@ -1611,6 +1611,368 @@ mod ffi_tests {
     }
 
     #[test]
+    fn ffi_popup_accessors_borrow_from_the_snapshot() {
+        use minga_wire::generated::enums::CompletionKind;
+        use minga_wire::generated::messages::{
+            CompletionItem, CompletionMatchRange, GuiCompletion,
+        };
+        use minga_wire::{Command, encode_command};
+
+        fn encode(commands: &[Command]) -> Vec<u8> {
+            let mut out = Vec::new();
+            for command in commands {
+                encode_command(command, &mut out).unwrap();
+            }
+            out
+        }
+
+        let keyframe = build_valid_keyframe();
+        let mut frame = keyframe[4..keyframe.len() - 9].to_vec();
+        // gui_hover_action, offer 77 with Actions and Focus: an action before its popup still lands on it.
+        let mut action = vec![1];
+        write_u64(&mut action, 77);
+        action.push(0x03);
+        for text in [&b"Open"[..], b"gd", b"SPC a"] {
+            write_string16(&mut action, text).unwrap();
+        }
+        frame.push(opcodes::GUI_HOVER_ACTION);
+        write_u16(&mut frame, action.len() as u16);
+        frame.extend(action);
+        frame.extend(encode(&[Command::GuiCompletion(GuiCompletion {
+            visible: 1,
+            cursor_row: 3,
+            cursor_col: 9,
+            selected_offset: 1,
+            items: vec![
+                CompletionItem {
+                    kind: CompletionKind::Function,
+                    label: b"map".to_vec(),
+                    detail: b"map/2".to_vec(),
+                    id: b"a".to_vec(),
+                    source: b"lsp".to_vec(),
+                    match_ranges: vec![CompletionMatchRange {
+                        start: 0,
+                        length: 2,
+                    }],
+                },
+                CompletionItem {
+                    id: b"b".to_vec(),
+                    ..CompletionItem::default()
+                },
+            ],
+            selected_item_id: b"a".to_vec(),
+            total_count: 40,
+            matched_count: 2,
+            incomplete: 1,
+            generation: 6,
+        })]));
+        // gui_hover_popup: one code line with a bold, underlined syntax run and a selected link.
+        frame.extend_from_slice(&[opcodes::GUI_HOVER_POPUP, 1]);
+        for value in [2, 4] {
+            write_u16(&mut frame, value);
+        }
+        frame.push(1);
+        write_u16(&mut frame, 1);
+        write_u16(&mut frame, 1);
+        frame.push(1);
+        write_u16(&mut frame, 2);
+        frame.extend_from_slice(&[13, 0x11, 0x22, 0x33, 0b101]);
+        write_string16(&mut frame, b"def").unwrap();
+        frame.push(15);
+        write_u16(&mut frame, 4);
+        write_string16(&mut frame, b"\xCEx").unwrap();
+        // gui_signature_help: one signature with two parameters.
+        frame.extend_from_slice(&[opcodes::GUI_SIGNATURE_HELP, 1]);
+        write_u16(&mut frame, 5);
+        write_u16(&mut frame, 6);
+        frame.extend_from_slice(&[0, 1, 1]);
+        write_string16(&mut frame, b"f(a, b)").unwrap();
+        write_string16(&mut frame, b"docs").unwrap();
+        frame.push(2);
+        for text in [&b""[..], b"", b"b", b"the b"] {
+            write_string16(&mut frame, text).unwrap();
+        }
+        // gui_float_popup: 40x10 with two lines.
+        frame.extend_from_slice(&[opcodes::GUI_FLOAT_POPUP, 1]);
+        write_u16(&mut frame, 40);
+        write_u16(&mut frame, 10);
+        write_string16(&mut frame, b"*Help*").unwrap();
+        write_u16(&mut frame, 2);
+        write_string16(&mut frame, b"one").unwrap();
+        write_string16(&mut frame, b"two").unwrap();
+        frame.extend_from_slice(&keyframe[keyframe.len() - 9..]);
+
+        // A delta that selects item b with documentation.
+        let mut delta = vec![opcodes::BEGIN_FRAME];
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 1);
+        write_u32(&mut delta, 1);
+        // gui_completion_selection: generation 6, item b, one header line of bold "hi".
+        let mut selection = Vec::new();
+        write_u32(&mut selection, 6);
+        selection.extend_from_slice(&[1, b'b']);
+        write_string16(&mut selection, &[0, 1, 3, 0, 1, 1, 0, 2, b'h', b'i']).unwrap();
+        delta.push(opcodes::GUI_COMPLETION_SELECTION);
+        write_u16(&mut delta, selection.len() as u16);
+        delta.extend(selection);
+        delta.push(opcodes::COMMIT_FRAME);
+        write_u32(&mut delta, 2);
+        write_u32(&mut delta, 0);
+
+        // SAFETY: every pointer is valid for this test, and borrows are read before the snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let empty = minga_core_chrome_snapshot(handle);
+            assert!(!minga_chrome_snapshot_completion(
+                empty,
+                &mut MingaCompletion::default()
+            ));
+            assert!(!minga_chrome_snapshot_hover(
+                empty,
+                &mut MingaHoverPopup::default()
+            ));
+            let mut status = MingaFeedStatus::default();
+            let mut snapshots = Vec::new();
+            for bytes in [&frame, &delta] {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                assert_eq!((status.frames_committed, status.frames_rejected), (1, 0));
+                snapshots.push(minga_core_chrome_snapshot(handle));
+            }
+            let (first, selected) = (snapshots[0], snapshots[1]);
+            minga_core_free(handle);
+
+            let text = |b: MingaBytes| slice::from_raw_parts(b.ptr, b.len).to_vec();
+
+            let mut completion = MingaCompletion::default();
+            assert!(minga_chrome_snapshot_completion(selected, &mut completion));
+            assert_eq!(
+                (
+                    completion.anchor_row,
+                    completion.anchor_col,
+                    completion.selected_offset,
+                    text(completion.selected_item_id),
+                    completion.total_count,
+                    completion.matched_count,
+                    completion.incomplete,
+                    completion.generation,
+                    completion.item_count,
+                    completion.documentation_line_count
+                ),
+                (3, 9, 1, b"b".to_vec(), 40, 2, 1, 6, 2, 1)
+            );
+            let mut item = MingaCompletionItem::default();
+            assert!(minga_chrome_snapshot_completion_item(
+                selected, 0, &mut item
+            ));
+            assert_eq!(
+                (
+                    item.kind,
+                    text(item.label),
+                    text(item.detail),
+                    text(item.id),
+                    text(item.source),
+                    item.match_range_count
+                ),
+                (
+                    1,
+                    b"map".to_vec(),
+                    b"map/2".to_vec(),
+                    b"a".to_vec(),
+                    b"lsp".to_vec(),
+                    1
+                )
+            );
+            assert!(!minga_chrome_snapshot_completion_item(
+                selected, 2, &mut item
+            ));
+            let mut range = MingaCompletionMatchRange::default();
+            assert!(minga_chrome_snapshot_completion_item_match_range(
+                selected, 0, 0, &mut range
+            ));
+            assert_eq!((range.start, range.length), (0, 2));
+            let mut selection = MingaCompletionSelection::default();
+            assert!(minga_chrome_snapshot_completion_selection(
+                selected,
+                &mut selection
+            ));
+            assert_eq!(
+                (
+                    selection.generation,
+                    text(selection.selected_item_id),
+                    selection.documentation_line_count
+                ),
+                (6, b"b".to_vec(), 1)
+            );
+            let mut line = MingaRichLine::default();
+            let mut segment = MingaRichSegment::default();
+            for source in [
+                MINGA_RICH_LINES_COMPLETION,
+                MINGA_RICH_LINES_COMPLETION_SELECTION,
+            ] {
+                assert!(minga_chrome_snapshot_rich_line(
+                    selected, source, 0, &mut line
+                ));
+                assert_eq!((line.line_type, line.segment_count), (3, 1));
+                assert!(minga_chrome_snapshot_rich_segment(
+                    selected,
+                    source,
+                    0,
+                    0,
+                    &mut segment
+                ));
+                assert_eq!((segment.style, text(segment.text)), (1, b"hi".to_vec()));
+            }
+            assert!(!minga_chrome_snapshot_rich_line(selected, 9, 0, &mut line));
+
+            let mut hover = MingaHoverPopup::default();
+            assert!(minga_chrome_snapshot_hover(selected, &mut hover));
+            assert_eq!(
+                (
+                    hover.anchor_row,
+                    hover.anchor_col,
+                    hover.focused,
+                    hover.scroll_offset,
+                    hover.line_count,
+                    hover.has_offer,
+                    hover.offer_id,
+                    hover.offer_flags
+                ),
+                (2, 4, 1, 1, 1, true, 77, 3)
+            );
+            assert_eq!(
+                (
+                    text(hover.open_label),
+                    text(hover.open_key),
+                    text(hover.actions_key)
+                ),
+                (b"Open".to_vec(), b"gd".to_vec(), b"SPC a".to_vec())
+            );
+            assert!(minga_chrome_snapshot_rich_line(
+                selected,
+                MINGA_RICH_LINES_HOVER,
+                0,
+                &mut line
+            ));
+            assert_eq!((line.line_type, line.segment_count), (1, 2));
+            assert!(minga_chrome_snapshot_rich_segment(
+                selected,
+                MINGA_RICH_LINES_HOVER,
+                0,
+                0,
+                &mut segment
+            ));
+            assert_eq!(
+                (
+                    segment.style,
+                    segment.rgb,
+                    segment.flags,
+                    text(segment.text)
+                ),
+                (13, 0x112233, 0b101, b"def".to_vec())
+            );
+            assert!(minga_chrome_snapshot_rich_segment(
+                selected,
+                MINGA_RICH_LINES_HOVER,
+                0,
+                1,
+                &mut segment
+            ));
+            assert_eq!(
+                (segment.style, segment.link_id, text(segment.text)),
+                (15, 4, b"\xCEx".to_vec())
+            );
+
+            let mut help = MingaSignatureHelp::default();
+            assert!(minga_chrome_snapshot_signature_help(selected, &mut help));
+            assert_eq!(
+                (
+                    help.anchor_row,
+                    help.anchor_col,
+                    help.active_signature,
+                    help.active_parameter,
+                    help.signature_count
+                ),
+                (5, 6, 0, 1, 1)
+            );
+            let mut signature = MingaSignature::default();
+            assert!(minga_chrome_snapshot_signature(selected, 0, &mut signature));
+            assert_eq!(
+                (
+                    text(signature.label),
+                    text(signature.documentation),
+                    signature.parameter_count
+                ),
+                (b"f(a, b)".to_vec(), b"docs".to_vec(), 2)
+            );
+            assert!(minga_chrome_snapshot_signature_parameter(
+                selected,
+                0,
+                1,
+                &mut signature
+            ));
+            assert_eq!(
+                (text(signature.label), text(signature.documentation)),
+                (b"b".to_vec(), b"the b".to_vec())
+            );
+
+            let mut popup = MingaFloatPopup::default();
+            assert!(minga_chrome_snapshot_float_popup(selected, &mut popup));
+            assert_eq!(
+                (
+                    popup.width,
+                    popup.height,
+                    text(popup.title),
+                    popup.line_count
+                ),
+                (40, 10, b"*Help*".to_vec(), 2)
+            );
+            let mut popup_line = MingaBytes::default();
+            assert!(minga_chrome_snapshot_float_popup_line(
+                selected,
+                1,
+                &mut popup_line
+            ));
+            assert_eq!(text(popup_line), b"two".to_vec());
+
+            for same in [
+                minga_chrome_snapshot_same_completion,
+                minga_chrome_snapshot_same_completion_selection,
+                minga_chrome_snapshot_same_hover,
+                minga_chrome_snapshot_same_signature_help,
+                minga_chrome_snapshot_same_float_popup,
+            ] {
+                assert!(same(selected, selected) && !same(selected, empty));
+            }
+            assert!(minga_chrome_snapshot_same_completion(empty, ptr::null()));
+            // The merged selection keeps the completion command; the popups the delta did not send are the very same.
+            assert!(minga_chrome_snapshot_same_completion(selected, first));
+            assert!(!minga_chrome_snapshot_same_completion_selection(
+                selected, first
+            ));
+            assert!(minga_chrome_snapshot_same_hover(selected, first));
+            let mut before = MingaCompletion::default();
+            assert!(minga_chrome_snapshot_completion(first, &mut before));
+            assert_eq!(
+                (
+                    text(before.selected_item_id),
+                    before.documentation_line_count
+                ),
+                (b"a".to_vec(), 0)
+            );
+
+            minga_chrome_snapshot_free(first);
+            minga_chrome_snapshot_free(selected);
+            minga_chrome_snapshot_free(empty);
+        }
+    }
+
+    #[test]
     fn ffi_agent_surface_accessors_borrow_from_the_snapshot() {
         use minga_wire::codec::write_string8;
 

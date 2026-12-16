@@ -526,7 +526,6 @@ struct DecoderEdgeCaseTests {
     func hiddenStatesValid() throws {
         // All "hidden" variants are 2-byte payloads that should decode cleanly
         let hiddenPayloads: [(Data, String)] = [
-            (Data([OP_GUI_COMPLETION, 0]), "completion"),
             (Data([OP_GUI_AGENT_CHAT, 0]), "agent_chat"),
         ]
 
@@ -539,7 +538,7 @@ struct DecoderEdgeCaseTests {
 
     @Test("Hidden overlays the shared Rust core owns are stepped over in two bytes")
     func hiddenCoreOwnedOverlaysStepOver() throws {
-        for opcode in [OP_GUI_WHICH_KEY, OP_GUI_PICKER, OP_GUI_PICKER_PREVIEW, OP_GUI_MINIBUFFER] {
+        for opcode in [OP_GUI_WHICH_KEY, OP_GUI_PICKER, OP_GUI_PICKER_PREVIEW, OP_GUI_MINIBUFFER, OP_GUI_COMPLETION, OP_GUI_HOVER_POPUP, OP_GUI_SIGNATURE_HELP, OP_GUI_FLOAT_POPUP] {
             let (cmd, size) = try decodeCommand(data: Data([opcode, 0, OP_GUI_MINIBUFFER, 0]), offset: 0)
             #expect(cmd == nil, "opcode \(opcode) is read from the core's chrome snapshot")
             #expect(size == 2, "opcode \(opcode) consumes 2 bytes")

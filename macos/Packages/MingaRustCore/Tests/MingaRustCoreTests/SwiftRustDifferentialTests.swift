@@ -580,14 +580,6 @@ struct SwiftRustDifferentialTests {
                 case .guiExtensionPanel(let panels):
                     nextExtPanel = !panels.isEmpty
                     setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
-                case .guiHoverPopup(let visible, _, _, _, _, _):
-                    setSurface(&nextMask, .hover, open: visible)
-                case .guiSignatureHelp(let visible, _, _, _, _, _):
-                    setSurface(&nextMask, .signatureHelp, open: visible)
-                case .guiFloatPopup(let visible, _, _, _, _):
-                    setSurface(&nextMask, .floatPopup, open: visible)
-                case .guiCompletion(let visible, _, _, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .completion, open: visible)
                 case .guiNotifications(let list):
                     setSurface(&nextMask, .notifications, open: !list.isEmpty)
                 case .guiEditTimeline(let visible, _, _, _, _):
@@ -801,7 +793,7 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help or task review, so their bits come from whether the snapshot the shell reads holds them.
+        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help or the float popup, so their bits come from whether the snapshot the shell reads holds them.
         var expectedMask = swift.openSurfacesMask
         for (surface, open) in [
             (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
@@ -812,6 +804,10 @@ struct SwiftRustDifferentialTests {
             (.agentQueue, chromeSnapshot.agentQueue != nil),
             (.agentHelp, chromeSnapshot.agentHelp != nil),
             (.taskReview, chromeSnapshot.taskReview != nil),
+            (.completion, chromeSnapshot.completion != nil),
+            (.hover, chromeSnapshot.hover != nil),
+            (.signatureHelp, chromeSnapshot.signatureHelp != nil),
+            (.floatPopup, chromeSnapshot.floatPopup != nil),
         ] {
             expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
@@ -3054,5 +3050,293 @@ extension SwiftRustDifferentialTests {
             && cleared.surfaceLayout == nil && cleared.taskReview == nil)
         rust = MingaCoreSession()
         #expect(first.tasksDrawer == firstDrawer && first.taskReviewNodes.count == 2)
+    }
+}
+
+// MARK: - Suite 3f: Editor popups from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    private static let popupMessages: Set<String> = [
+        "gui_completion", "gui_completion_selection", "gui_hover_popup", "gui_hover_action",
+        "gui_signature_help", "gui_float_popup",
+    ]
+
+    /// The BEAM's golden fixtures for the editor popups, with the values the BEAM gave its encoder.
+    private static func loadPopupGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, popupMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    private static func expectRichLines(_ lines: [MingaRichLine], _ expected: [[String: Any]], _ label: String) {
+        #expect(lines.map { UInt64($0.lineType) } == expected.map { number($0["LineType"]) }, "\(label) line types")
+        for (line, want) in zip(lines, expected) {
+            let segments = list(want["Segments"])
+            #expect(line.segments.map { [UInt64($0.style), UInt64($0.rgb), UInt64($0.flags), UInt64($0.linkID)] }
+                == segments.map { [number($0["Style"]), number($0["FG"]), number($0["Flags"]), number($0["LinkID"])] }, "\(label) segment styles")
+            for (segment, item) in zip(line.segments, segments) { expectText(segment.text, item["Text"], "\(label) segment text") }
+        }
+    }
+
+    private static func expectCompletion(_ completion: MingaCompletion?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(completion == nil, "\(label): hidden"); return
+        }
+        guard let completion else { Issue.record("\(label): completion missing"); return }
+        #expect([UInt64(completion.anchorRow), UInt64(completion.anchorCol), UInt64(completion.selectedOffset), UInt64(completion.totalCount),
+                 UInt64(completion.matchedCount), completion.incomplete ? 1 : 0, UInt64(completion.generation)]
+            == [number(expected["CursorRow"]), number(expected["CursorCol"]), number(expected["SelectedOffset"]), number(expected["TotalCount"]),
+                number(expected["MatchedCount"]), number(expected["Incomplete"]), number(expected["Generation"])], "\(label) scalars")
+        expectText(completion.selectedItemID, expected["SelectedItemID"], "\(label) selected id")
+        let items = list(expected["Items"])
+        #expect(completion.items.count == items.count, "\(label) item count")
+        for (item, want) in zip(completion.items, items) {
+            #expect(UInt64(item.kind) == number(want["Kind"]), "\(label) kind")
+            for (actual, key) in [(item.label, "Label"), (item.detail, "Detail"), (item.id, "ID"), (item.source, "Source")] {
+                expectText(actual, want[key], "\(label) \(key)")
+            }
+            #expect(item.matchRanges.map { [UInt64($0.start), UInt64($0.length)] } == list(want["MatchRanges"]).map { [number($0["Start"]), number($0["Length"])] }, "\(label) ranges")
+        }
+        #expect(completion.documentation.isEmpty, "\(label): no selection has merged documentation yet")
+    }
+
+    private static func expectHover(_ hover: MingaHoverPopup?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(hover == nil, "\(label): hidden"); return
+        }
+        guard let hover else { Issue.record("\(label): hover missing"); return }
+        #expect([UInt64(hover.anchorRow), UInt64(hover.anchorCol), hover.focused ? 1 : 0, UInt64(hover.scrollOffset)]
+            == [number(expected["AnchorRow"]), number(expected["AnchorCol"]), number(expected["Focused"]), number(expected["ScrollOffset"])], "\(label) scalars")
+        #expect(hover.offer == nil, "\(label): no action has been sent")
+        expectRichLines(hover.lines, list(expected["Lines"]), label)
+    }
+
+    private static func expectSignatureHelp(_ help: MingaSignatureHelp?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(help == nil, "\(label): hidden"); return
+        }
+        guard let help else { Issue.record("\(label): signature help missing"); return }
+        #expect([UInt64(help.anchorRow), UInt64(help.anchorCol), UInt64(help.activeSignature), UInt64(help.activeParameter)]
+            == [number(expected["AnchorRow"]), number(expected["AnchorCol"]), number(expected["ActiveSignature"]), number(expected["ActiveParameter"])], "\(label) scalars")
+        let signatures = list(expected["Signatures"])
+        #expect(help.signatures.count == signatures.count, "\(label) signature count")
+        for (signature, want) in zip(help.signatures, signatures) {
+            expectText(signature.label, want["Label"], "\(label) label")
+            expectText(signature.documentation, want["Documentation"], "\(label) documentation")
+            let parameters = list(want["Parameters"])
+            #expect(signature.parameters.count == parameters.count, "\(label) parameter count")
+            for (parameter, item) in zip(signature.parameters, parameters) {
+                expectText(parameter.label, item["Label"], "\(label) parameter label")
+                expectText(parameter.documentation, item["Documentation"], "\(label) parameter documentation")
+            }
+        }
+    }
+
+    private static func expectFloatPopup(_ popup: MingaFloatPopup?, _ expected: [String: Any], _ label: String) {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(popup == nil, "\(label): hidden"); return
+        }
+        guard let popup else { Issue.record("\(label): float popup missing"); return }
+        #expect([UInt64(popup.width), UInt64(popup.height)] == [number(expected["Width"]), number(expected["Height"])], "\(label) size")
+        expectText(popup.title, expected["Title"], "\(label) title")
+        let lines = expected["Lines"] as? [Any] ?? []
+        #expect(popup.lines.count == lines.count, "\(label) line count")
+        for (line, want) in zip(popup.lines, lines) { expectText(line, want, "\(label) line") }
+    }
+
+    /// The documentation each `gui_completion_selection` golden sends, as its styled lines decode: line type, style and text of each segment.
+    private static let selectionDocumentation: [String: [String]] = [
+        "gui_completion_selection.multibyte_id_with_docs": ["0 0 Returns λ.", "1 4 foo()"],
+        "gui_completion_selection.empty_id": [],
+    ]
+
+    private static func describe(_ lines: [MingaRichLine]) -> [String] {
+        lines.flatMap { line in line.segments.map { "\(line.lineType) \($0.style) \($0.text)" } }
+    }
+
+    @Test("Suite 3f: completion, hover with its action, signature help and the float popup come from the snapshot byte for byte as the BEAM encoded them")
+    func popupGoldenParity() throws {
+        let goldens = try Self.loadPopupGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.popupMessages, "every editor popup has golden fixtures")
+        // The completion every selection golden belongs to: generation u32::MAX, holding both items they name.
+        let completion = try Self.golden("gui_completion.typical", in: goldens)
+        let hover = try Self.golden("gui_hover_popup.typical", in: goldens)
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let commands: [Data] = switch golden.message {
+            case "gui_completion_selection": [completion, golden.payload]
+            case "gui_hover_action": [hover, golden.payload]
+            default: [golden.payload]
+            }
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe(commands)))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_completion": Self.expectCompletion(snapshot.completion, golden.expected, golden.name)
+            case "gui_hover_popup": Self.expectHover(snapshot.hover, golden.expected, golden.name)
+            case "gui_signature_help": Self.expectSignatureHelp(snapshot.signatureHelp, golden.expected, golden.name)
+            case "gui_float_popup": Self.expectFloatPopup(snapshot.floatPopup, golden.expected, golden.name)
+            case "gui_hover_action":
+                let offer = snapshot.hover?.offer
+                if Self.number(golden.expected["Valid"]) == 1 {
+                    #expect([offer?.id ?? 0, UInt64(offer?.flags ?? 0)] == [Self.number(golden.expected["OfferID"]), Self.number(golden.expected["Flags"])], "\(golden.name) offer")
+                    for (actual, key) in [(offer?.openLabel, "OpenLabel"), (offer?.openKey, "OpenKey"), (offer?.actionsKey, "ActionsKey")] {
+                        Self.expectText(actual ?? "", golden.expected[key], "\(golden.name) \(key)")
+                    }
+                } else {
+                    #expect(snapshot.hover != nil && offer == nil, "\(golden.name): the popup shows no offer")
+                }
+            default:
+                let selection = try #require(snapshot.completionSelection, "\(golden.name): selection held")
+                #expect(UInt64(selection.generation) == Self.number(golden.expected["Generation"]), "\(golden.name) generation")
+                Self.expectText(selection.selectedItemID, golden.expected["SelectedItemID"], "\(golden.name) id")
+                #expect(Self.describe(selection.documentation) == Self.selectionDocumentation[golden.name], "\(golden.name) documentation")
+                // Its generation and item match the completion, so it lands on it with its documentation.
+                #expect(snapshot.completion?.selectedItemID == selection.selectedItemID, "\(golden.name) merged id")
+                #expect(snapshot.completion?.documentation == selection.documentation, "\(golden.name) merged documentation")
+                #expect(snapshot.hasSameCompletion(as: nil) == false)
+            }
+        }
+    }
+
+    @Test("Suite 3f: Swift steps over every editor popup the BEAM encodes by its framing, landing on the next command")
+    func popupGoldensStepOverExactly() throws {
+        for golden in try Self.loadPopupGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// A `gui_hover_action` offer as the BEAM frames it.
+    private static func hoverActionCmd(offer: UInt64, flags: UInt8) -> Data {
+        var body = Data([1])
+        appendU64(&body, offer)
+        body.append(flags)
+        for text in ["Open", "gd", ""] { appendString16(&body, text) }
+        var out = Data([OP_GUI_HOVER_ACTION])
+        appendU16(&out, UInt16(body.count))
+        out.append(body)
+        return out
+    }
+
+    /// A visible `gui_hover_popup` with one line of one link segment.
+    private static func hoverLinkCmd(linkID: UInt16) -> Data {
+        var out = Data([OP_GUI_HOVER_POPUP, 1])
+        for value: UInt16 in [1, 2] { appendU16(&out, value) }
+        out.append(0)
+        appendU16(&out, 0)
+        appendU16(&out, 1)
+        out.append(0)
+        appendU16(&out, 1)
+        out.append(14)
+        appendU16(&out, linkID)
+        appendString16(&out, "docs")
+        return out
+    }
+
+    /// A `gui_completion_selection` with no documentation.
+    private static func completionSelectionCmd(generation: UInt32, itemID: String) -> Data {
+        var body = Data()
+        appendU32(&body, generation)
+        appendString8(&body, itemID)
+        appendU16(&body, 0)
+        var out = Data([OP_GUI_COMPLETION_SELECTION])
+        appendU16(&out, UInt16(body.count))
+        out.append(body)
+        return out
+    }
+
+    @Test("Suite 3f: each popup keeps its identity until a frame sends it again; a selection or action merges, and a keyframe clears them")
+    func popupIdentityMergesAndRefusals() throws {
+        let goldens = try Self.loadPopupGoldens()
+        let completion = try Self.golden("gui_completion.typical", in: goldens)
+        let hover = try Self.golden("gui_hover_popup.typical", in: goldens)
+        let help = try Self.golden("gui_signature_help.typical", in: goldens)
+        let popup = try Self.golden("gui_float_popup.typical", in: goldens)
+
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        func same(_ a: MingaChromeSnapshot, _ b: MingaChromeSnapshot) -> [Bool] {
+            [a.hasSameCompletion(as: b), a.hasSameCompletionSelection(as: b), a.hasSameHover(as: b),
+             a.hasSameSignatureHelp(as: b), a.hasSameFloatPopup(as: b)]
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.completion == nil && empty.completionSelection == nil && empty.hover == nil && empty.signatureHelp == nil && empty.floatPopup == nil)
+        // An action with no hover open is ignored.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([Self.hoverActionCmd(offer: 4, flags: 1), completion, help, popup]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        #expect(first.hover == nil)
+        #expect(same(first, empty) == [false, true, true, false, false])
+
+        // A frame that sends none keeps every command; the same bytes sent again are new commands.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(same(retained, first) == Array(repeating: true, count: 5))
+        #expect(delta(3, [completion, help, popup]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(same(resent, retained) == [false, true, true, false, false])
+        #expect(resent.completion == first.completion && resent.signatureHelp == first.signatureHelp && resent.floatPopup == first.floatPopup)
+
+        // A selection of the completion's generation for an item it holds lands and keeps the completion command; one that does not is held but changes nothing shown.
+        #expect(delta(4, [Self.completionSelectionCmd(generation: .max, itemID: "foo-id")]).framesCommitted == 1)
+        let selected = rust.chromeSnapshot()
+        #expect(same(selected, resent) == [true, false, true, true, true])
+        #expect(selected.completion?.selectedItemID == "foo-id")
+        #expect(delta(5, [Self.completionSelectionCmd(generation: 1, itemID: "foo-id")]).framesCommitted == 1)
+        let stale = rust.chromeSnapshot()
+        #expect(!stale.hasSameCompletionSelection(as: selected) && stale.completion == selected.completion)
+        #expect(stale.completionSelection?.generation == 1)
+
+        // An action before its popup in one frame lands on it; a popup without an action keeps the offer; an action alone replaces it.
+        #expect(delta(6, [Self.hoverActionCmd(offer: 9, flags: 0x03), hover]).framesCommitted == 1)
+        let shown = rust.chromeSnapshot()
+        #expect(shown.hover?.offer?.id == 9 && shown.hover?.offer?.flags == 0x03)
+        #expect(delta(7, [hover]).framesCommitted == 1)
+        let moved = rust.chromeSnapshot()
+        #expect(!moved.hasSameHover(as: shown) && moved.hover?.offer?.id == 9)
+        #expect(delta(8, [Self.hoverActionCmd(offer: 11, flags: 0)]).framesCommitted == 1)
+        let replaced = rust.chromeSnapshot()
+        #expect(replaced.hover?.offer?.id == 11 && replaced.hover?.lines == moved.hover?.lines)
+
+        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        for (label, bad) in [
+            ("hover offer 0", Self.hoverActionCmd(offer: 0, flags: 0)),
+            ("hover flag 0x20", Self.hoverActionCmd(offer: 3, flags: 0x20)),
+            ("hover link to the Actions footer", Self.hoverLinkCmd(linkID: 1)),
+        ] {
+            let status = delta(9, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(same(rust.chromeSnapshot(), replaced) == Array(repeating: true, count: 5), "\(label): unchanged")
+        }
+        #expect(delta(9, [Self.hoverLinkCmd(linkID: 2)]).framesCommitted == 1, "the first link id is accepted")
+
+        // A keyframe that sends none leaves none; earlier snapshots keep what they held.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 10))).framesCommitted == 1)
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.completion == nil && cleared.completionSelection == nil && cleared.hover == nil
+            && cleared.signatureHelp == nil && cleared.floatPopup == nil)
+        rust = MingaCoreSession()
+        #expect(replaced.hover?.offer?.id == 11 && first.completion?.items.count == 3)
     }
 }

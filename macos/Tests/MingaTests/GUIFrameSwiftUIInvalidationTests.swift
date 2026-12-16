@@ -436,7 +436,7 @@ struct GUIFrameSwiftUIInvalidationTests {
                     "rejectedPicker"
                 ))
                 + [.guiTheme(slots: []), .commitFrame(frameSeq: 3, seq: 0)],
-            to: dispatcher, coreOnly: Self.pickerBytes(label: "rejectedPicker")
+            to: dispatcher, coreOnly: Self.coreBytes(picker: "rejectedPicker", completion: "rejectedCompletion")
         )
         hostingView.layoutSubtreeIfNeeded()
         await Task.yield()
@@ -450,7 +450,7 @@ struct GUIFrameSwiftUIInvalidationTests {
                 "resourceRejectedExtension",
                 "resourceRejectedPicker"
             ))),
-            to: dispatcher, coreOnly: Self.pickerBytes(label: "resourceRejectedPicker"),
+            to: dispatcher, coreOnly: Self.coreBytes(picker: "resourceRejectedPicker", completion: "resourceRejectedCompletion"),
             swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
         )
         hostingView.layoutSubtreeIfNeeded()
@@ -1256,10 +1256,10 @@ struct GUIFrameSwiftUIInvalidationTests {
         }
         commands += domainCommands(labels: labels)
         commands.append(.commitFrame(frameSeq: frameSeq, seq: 0))
-        harness.send(commands, to: dispatcher, coreOnly: Self.pickerBytes(label: labels.windowOverlay))
+        harness.send(commands, to: dispatcher, coreOnly: Self.coreBytes(labels))
     }
 
-    /// Stages the Swift-decoded domain commands into the open frame. The picker is not among them: the core owns it, so it reaches Swift only with a committed frame's chrome.
+    /// Stages the Swift-decoded domain commands into the open frame. The picker and completion are not among them: the core owns them, so they reach Swift only with a committed frame's chrome.
     private func stageDomainCommands(_ dispatcher: CommandDispatcher, labels: Labels) {
         for command in domainCommands(labels: labels) {
             dispatcher.dispatch(command)
@@ -1270,14 +1270,6 @@ struct GUIFrameSwiftUIInvalidationTests {
         [
             .shellWitness([labels.shell]),
             Self.emptyStateCommand(label: labels.editor),
-            .guiCompletion(
-                visible: true,
-                anchorRow: 0,
-                anchorCol: 0,
-                selectedIndex: 0,
-                items: [Wire.CompletionItem(kind: 1, label: labels.editorOverlay, detail: "")],
-                documentation: []
-            ),
             .guiExtensionOverlay([
                 Self.extensionOverlay(content: labels.extensionOverlay),
             ]),
@@ -1428,6 +1420,15 @@ struct GUIFrameSwiftUIInvalidationTests {
                 iconColorRGB: 0
             )]
         )
+    }
+
+    /// The core-owned chrome a frame carries for its labels: the picker (window overlay) and completion (editor overlay).
+    private static func coreBytes(_ labels: Labels) -> Data {
+        coreBytes(picker: labels.windowOverlay, completion: labels.editorOverlay)
+    }
+
+    private static func coreBytes(picker: String, completion: String) -> Data {
+        pickerBytes(label: picker) + CoreFrameHarness.completion(items: [Wire.CompletionItem(kind: 1, label: completion, detail: "")])
     }
 
     private static func pickerBytes(label: String) -> Data {
