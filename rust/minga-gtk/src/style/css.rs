@@ -56,6 +56,7 @@ pub fn rules() -> String {
     css.push_str(&agent_approvals_questions());
     css.push_str(&agent_wave4c());
     css.push_str(&tasks_drawer());
+    css.push_str(&output_drawer());
     css.push_str(&task_review());
     css.push_str(&pane_header());
     css.push_str(&act_menu());
@@ -2625,6 +2626,130 @@ button.minga-tasks-empty-btn.minga-tasks-empty-unfocused {{ background-color: al
   border-top-color: alpha(@minga_border, 0.35);
 }}
 "
+    )
+}
+
+fn output_drawer() -> String {
+    use metrics::list_drawer as drawer;
+
+    let (pixel, hairline, sm, md, lg, xl) = (
+        spacing::PIXEL,
+        spacing::HAIRLINE,
+        spacing::SM,
+        spacing::MD,
+        spacing::LG,
+        spacing::XL,
+    );
+    let (body, small, emphasis, title) = (
+        TypeStep::Body.px(),
+        TypeStep::Small.px(),
+        TypeStep::Emphasis.px(),
+        TypeStep::Title.px(),
+    );
+    format!(
+        "
+minga-output-drawer {{ background-color: @minga_surface; }}
+.minga-output-divider {{ box-shadow: inset 0 {pixel}px @minga_border; }}
+.minga-output-focused .minga-output-divider {{ box-shadow: inset 0 {pixel}px @minga_focus; }}
+.minga-output-focused:backdrop .minga-output-divider {{ box-shadow: inset 0 {pixel}px @minga_border; }}
+
+.minga-output-header {{
+  min-height: {header_height}px;
+  padding: 0 {xl}px;
+  background-color: alpha(@minga_text, {header_fill});
+}}
+.minga-output-title {{ font-size: {emphasis}px; font-weight: 600; }}
+button.minga-output-pill {{
+  min-height: {pill_height}px;
+  padding: 0 {pill_side}px;
+  border-radius: {pill_radius}px;
+  font-size: {body}px;
+  background-color: alpha(@minga_text, {chip_fill});
+}}
+button.minga-output-pill:hover {{ background-color: alpha(@minga_text, 0.14); }}
+button.minga-output-pill:active {{ background-color: alpha(@minga_text, 0.22); }}
+.minga-output-pill-icon {{ color: @minga_text_muted; }}
+.minga-output-key {{ font-family: monospace; font-weight: 600; color: @minga_focus; }}
+.minga-output-held .minga-output-pill-icon {{ color: @minga_focus; }}
+.minga-output-tight {{ padding: 0 {sm}px; }}
+.minga-output-tight button.minga-output-pill {{ padding: 0 {hairline}px; }}
+
+.minga-output-empty {{ padding: {sm}px {xl}px; color: @minga_text_muted; font-size: {body}px; }}
+.minga-output-list {{ border-spacing: 0 {row_gap}px; }}
+.minga-output-list > row,
+.minga-output-list > row:hover {{
+  padding: 0;
+  border-radius: 0;
+  background-color: transparent;
+}}
+.minga-output-row {{ background-color: alpha(@minga_text, {row_fill}); }}
+.minga-output-line {{ min-height: {row_height}px; padding: 0 {xl}px; }}
+.minga-output-severity {{ font-size: {title}px; color: @minga_text_muted; }}
+.minga-output-message {{ font-size: {emphasis}px; }}
+.minga-output-source {{
+  padding: {hairline}px {chip_side}px;
+  border-radius: {small_radius}px;
+  font-size: {small}px;
+  color: @minga_text_muted;
+  background-color: alpha(@minga_text, {chip_fill});
+}}
+.minga-output-time {{ font-size: {body}px; font-feature-settings: 'tnum'; color: @minga_text_muted; }}
+.minga-output-row.minga-output-selected {{
+  background-image: linear-gradient(alpha(@minga_surface_raised, {selected_fill}), alpha(@minga_surface_raised, {selected_fill}));
+  box-shadow: inset {edge}px 0 @minga_text_muted;
+}}
+.minga-output-row.minga-output-warning {{
+  background-color: alpha(@minga_warning, {tint_fill});
+  box-shadow: inset {edge}px 0 @minga_warning;
+}}
+.minga-output-row.minga-output-error {{
+  background-color: alpha(@minga_failure, {tint_fill});
+  box-shadow: inset {edge}px 0 @minga_failure;
+}}
+.minga-output-warning .minga-output-severity {{ color: @minga_warning; }}
+.minga-output-error .minga-output-severity {{ color: @minga_failure; }}
+.minga-output-selected.minga-output-warning {{ box-shadow: inset {edge}px 0 @minga_warning; }}
+.minga-output-selected.minga-output-error {{ box-shadow: inset {edge}px 0 @minga_failure; }}
+
+button.minga-output-select, button.minga-output-visit, button.minga-output-trace {{
+  min-height: 0;
+  padding: {sm}px 0;
+  background-color: transparent;
+}}
+button.minga-output-visit {{ min-width: {pill_height}px; padding: {hairline}px 0; }}
+button.minga-output-select:hover, button.minga-output-visit:hover {{ background-color: alpha(@minga_text, 0.05); }}
+button.minga-output-trace {{
+  margin: 0 {xl}px {trace_bottom}px {trace_left}px;
+  padding: {md}px {lg}px;
+  border-radius: {medium_radius}px;
+  background-color: alpha(@minga_surface, 0.60);
+}}
+button.minga-output-trace:hover {{ background-color: @minga_surface; }}
+.minga-output-trace-text {{
+  font-family: monospace;
+  font-size: {body}px;
+  line-height: {mono_pitch}px;
+  color: alpha(@minga_text, 0.85);
+}}
+",
+        header_height = drawer::HEADER_HEIGHT_PX,
+        header_fill = drawer::FILL_HEADER,
+        pill_height = drawer::PILL_HEIGHT_PX,
+        pill_side = drawer::PILL_SIDE_PX,
+        pill_radius = radius::XL,
+        row_gap = drawer::ROW_GAP_PX,
+        row_height = drawer::ROW_HEIGHT_PX,
+        row_fill = drawer::FILL_ROW,
+        chip_side = drawer::CHIP_SIDE_PX,
+        chip_fill = drawer::FILL_CHIP,
+        selected_fill = drawer::FILL_SELECTED,
+        tint_fill = drawer::FILL_TINT,
+        edge = drawer::SELECTION_EDGE_WIDTH_PX,
+        small_radius = radius::SM,
+        medium_radius = radius::MD,
+        trace_bottom = md + hairline,
+        trace_left = xl + drawer::ICON_WIDTH_PX + lg,
+        mono_pitch = drawer::MONO_LINE_HEIGHT_PX,
     )
 }
 

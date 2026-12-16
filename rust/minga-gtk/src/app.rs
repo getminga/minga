@@ -25,7 +25,8 @@ use minga_gtk::style::{RoleColors, Stylesheet, bundled_themes};
 use minga_gtk::surface::editor::EditorSurface;
 use minga_gtk::surface::{
     Placement, Presented, Surface, SurfacePlacement, act_menu, agent, drawers, file_tree,
-    minibuffer, modeline, panels, picker, popups, task_review, tasks_drawer, which_key,
+    minibuffer, modeline, output_drawer, panels, picker, popups, task_review, tasks_drawer,
+    which_key,
 };
 use minga_model::Model;
 use minga_model::connection::{Connection, Delivery, Handled, Step, TransportEnd};
@@ -147,6 +148,7 @@ pub(crate) struct Shell {
     agent_peek: Option<agent::AgentSurface>,
     task_review: Rc<task_review::TaskReviewSurface>,
     tasks_drawer: Rc<tasks_drawer::TasksDrawer>,
+    output_drawer: Rc<output_drawer::OutputDrawer>,
     act_menu: Rc<act_menu::ActMenu>,
     picker: picker::Picker,
     drawers_box: gtk::Box,
@@ -234,6 +236,8 @@ impl Shell {
         }
         let tasks_drawer = Rc::new(tasks_drawer::TasksDrawer::new(sink.clone()));
         surfaces.push(Box::new(Rc::clone(&tasks_drawer)));
+        let output_drawer = Rc::new(output_drawer::OutputDrawer::new(sink.clone()));
+        surfaces.push(Box::new(Rc::clone(&output_drawer)));
         let mut agent_chat = None;
         let mut agent_peek = None;
         for kind in agent::KINDS {
@@ -280,7 +284,14 @@ impl Shell {
             })
         };
         let notice = Notice::new();
-        let (content, drawers_box) = layout(&surfaces, &tasks_drawer, &resync, &error, &notice);
+        let (content, drawers_box) = layout(
+            &surfaces,
+            &tasks_drawer,
+            &output_drawer,
+            &resync,
+            &error,
+            &notice,
+        );
         window.set_content(&content);
 
         let shell = Rc::new(Shell {
@@ -295,6 +306,7 @@ impl Shell {
             agent_peek,
             task_review,
             tasks_drawer,
+            output_drawer,
             act_menu,
             picker,
             drawers_box,
@@ -1246,6 +1258,7 @@ impl Shell {
         {
             return true;
         }
+        self.output_drawer.before_key_input();
         self.sink.key(codepoint, modifiers)
     }
 
@@ -1295,6 +1308,9 @@ impl Shell {
         } else {
             routed
         };
+        if matches!(routed, Commit::Keys(_)) {
+            self.output_drawer.before_key_input();
+        }
         let chrome = self.chrome.borrow();
         let peek_target = chrome.active_subagent_peek_insert_target();
         send_commit(&self.sink, peek_target, routed);
@@ -1502,6 +1518,7 @@ fn update_resync_state(
 fn layout(
     surfaces: &[Box<dyn Surface>],
     tasks_drawer: &Rc<tasks_drawer::TasksDrawer>,
+    output_drawer: &Rc<output_drawer::OutputDrawer>,
     resync: &ResyncOverlay,
     error: &ErrorOverlay,
     notice: &Notice,
@@ -1552,9 +1569,13 @@ fn layout(
         .focusable(false)
         .accessible_role(gtk::AccessibleRole::Presentation)
         .build();
-    let drawer_weak = Rc::downgrade(tasks_drawer);
+    let tasks = Rc::downgrade(tasks_drawer);
+    let output = Rc::downgrade(output_drawer);
     split_sizer.connect_resize(move |_, _w, h| {
-        if let Some(drawer) = drawer_weak.upgrade() {
+        if let Some(drawer) = tasks.upgrade() {
+            drawer.set_available_height(h);
+        }
+        if let Some(drawer) = output.upgrade() {
             drawer.set_available_height(h);
         }
     });

@@ -54,8 +54,8 @@ Press `SPC` in Normal mode. These sequences also work from the agent view, the f
 | `SPC b X` | Close the buffer and drop unsaved changes |
 | `SPC b D` | Close the other buffers |
 | `SPC b K` | Close all buffers |
-| `SPC b m` | Focus Messages to read editor output; while an error card shows, open it on that error and close the card |
-| `SPC b W` | Focus Warnings to read warnings and errors |
+| `SPC b m` | Open and focus Messages below the editor. While an error card shows, open the drawer on that error and close the card. |
+| `SPC b W` | Open the same drawer with only warnings and errors. Use `q` or the drawer's Close button to return to where you were. |
 | `SPC b l` | Set the buffer's language |
 
 Help pages open below the current pane. Press `q`, `Esc`, or `SPC b d` in Help to return to the pane you opened it from.

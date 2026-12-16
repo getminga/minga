@@ -43,6 +43,9 @@ use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
+mod output_drawer;
+pub use output_drawer::OutputDrawer;
+
 const INVALID_ROWS: FrameRejectionReason = FrameRejectionReason::InvalidRetainedRows;
 
 /// One window's committed gutter.
@@ -116,6 +119,7 @@ pub struct Chrome {
     picker_preview: Option<Arc<Vec<PreviewLine>>>,
     last_input_seq: u32,
     tasks_drawer: Option<Arc<GuiTasksDrawer>>,
+    output_drawer: Option<Arc<OutputDrawer>>,
     surface_layout: Option<Arc<GuiSurfaceLayout>>,
     agent_queue: Option<Arc<GuiAgentQueue>>,
     agent_help: Option<Arc<GuiAgentHelp>>,
@@ -301,6 +305,11 @@ impl Chrome {
 
     pub fn tasks_drawer(&self) -> Option<&GuiTasksDrawer> {
         self.tasks_drawer.as_deref()
+    }
+
+    /// The committed Messages or Warnings drawer, shared until another drawer command.
+    pub fn output_drawer(&self) -> Option<&Arc<OutputDrawer>> {
+        self.output_drawer.as_ref()
     }
 
     pub fn surface_layout(&self) -> Option<&GuiSurfaceLayout> {
@@ -618,6 +627,13 @@ impl Chrome {
                     let open = drawer.visible != 0;
                     chrome.open.insert(SurfaceKind::TasksDrawer, open);
                     chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
+                }
+                Command::GuiOutputDrawer(drawer) => {
+                    chrome.output_drawer =
+                        OutputDrawer::stage(chrome.output_drawer.as_deref(), drawer).map(Arc::new);
+                    chrome
+                        .open
+                        .insert(SurfaceKind::OutputDrawer, chrome.output_drawer.is_some());
                 }
                 Command::GuiActMenu(menu) => {
                     check_act_menu(menu)?;

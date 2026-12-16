@@ -35,6 +35,10 @@ Linux has no menu bar and no menu button. The mode pill is the mouse path to eve
 
 Because nothing in the frame lists the commands, the mode pill, which-key, the act menu and the modeline segments are accessible widgets with labels and actions, so Orca reaches every command the way VoiceOver reaches the macOS menu bar.
 
+## Messages and Warnings
+
+`SPC b m` opens Messages and `SPC b W` opens Warnings in a drawer below the editor. The shortcut for each filter appears beside its label. Click the filter or press its key with the drawer focused. Press `q` or click Close to return to the editor or drawer you were using.
+
 ## Focus lost
 
 The same rule as macOS (`Batch8_windows_focus_lost`): the cursor turns hollow and the chrome rests, and nothing moves or closes. The unfocused look of the frame belongs to whoever draws it: GTK's backdrop state for the header bar, KWin on KDE, the window manager when tiled. Minga never draws its own focus border. See `Linux_FocusLost`.
