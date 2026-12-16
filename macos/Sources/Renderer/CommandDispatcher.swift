@@ -2358,21 +2358,12 @@ private extension Wire.ObservatoryNode {
 // MARK: - List drawers from the chrome snapshot
 
 extension CommandDispatcher {
-    /// Shows the diagnostics, quickfix and output drawers a published snapshot holds, each when a frame sent it, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they are read again only when a frame changed them.
+    /// Shows the diagnostics, quickfix and output drawers a published snapshot holds, each when a frame sent it, and hides a drawer the snapshot no longer holds. The core already kept or merged each drawer's rows; they are read again only when a frame changed them. Each value comes from a nonisolated projection of the snapshot, so this only assigns it.
     private func applyListDrawers(from chrome: MingaChromeSnapshot, impact: inout GUIFrameImpact) {
         if !chrome.hasSameDiagnosticsDrawer(as: committedChrome) {
             let state = guiState.diagnosticsDrawerState
-            if let drawer = chrome.diagnosticsDrawer {
-                let rows = chrome.hasSameDiagnosticsDrawerRows(as: committedChrome)
-                    ? state.drawer.rows
-                    : chrome.diagnosticsDrawerRows.map {
-                        Wire.DiagnosticDrawerRow(id: $0.id, severity: $0.severity, message: $0.message, location: $0.location, producer: $0.producer)
-                    }
-                state.update(Wire.DiagnosticsDrawer(
-                    offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, title: drawer.title,
-                    hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
-                    empty: drawer.empty.title.isEmpty ? nil : Wire.EmptyList(drawer.empty), rows: rows
-                ))
+            if let drawer = Wire.DiagnosticsDrawer.projected(from: chrome, previous: committedChrome, heldRows: state.drawer.rows) {
+                state.update(drawer)
             } else {
                 state.hide()
             }
@@ -2380,17 +2371,8 @@ extension CommandDispatcher {
         }
         if !chrome.hasSameQuickfixDrawer(as: committedChrome) {
             let state = guiState.quickfixDrawerState
-            if let drawer = chrome.quickfixDrawer {
-                // A quickfix row's id is its index plus one.
-                let rows = chrome.hasSameQuickfixDrawerRows(as: committedChrome)
-                    ? state.drawer.rows
-                    : chrome.quickfixDrawerRows.enumerated().map {
-                        Wire.QuickfixDrawerRow(id: UInt32($0.offset + 1), location: $0.element.location, text: $0.element.text)
-                    }
-                state.update(Wire.QuickfixDrawer(
-                    offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, currentID: drawer.currentID,
-                    title: drawer.title, hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) }, rows: rows
-                ))
+            if let drawer = Wire.QuickfixDrawer.projected(from: chrome, previous: committedChrome, heldRows: state.drawer.rows) {
+                state.update(drawer)
             } else {
                 state.hide()
             }
@@ -2398,13 +2380,67 @@ extension CommandDispatcher {
         }
         if !chrome.hasSameOutputDrawer(as: committedChrome) {
             let state = guiState.outputDrawerState
-            if let drawer = chrome.outputDrawer {
-                let rows = chrome.hasSameOutputDrawerRows(as: committedChrome) ? nil : OutputDrawerState.Rows(chrome.outputDrawerRows)
-                state.update(OutputDrawerState.Presentation(drawer), rows: rows)
+            if let drawer = OutputDrawerProjection.projected(from: chrome, previous: committedChrome) {
+                state.update(drawer.presentation, rows: drawer.rows)
             } else {
                 state.hide()
             }
             impact.formUnion([.shell, .windowOverlay])
+        }
+    }
+}
+
+extension Wire.DiagnosticsDrawer {
+    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.DiagnosticDrawerRow]
+    ) -> Wire.DiagnosticsDrawer? {
+        guard let drawer = chrome.diagnosticsDrawer else { return nil }
+        let rows = chrome.hasSameDiagnosticsDrawerRows(as: previous)
+            ? heldRows
+            : chrome.diagnosticsDrawerRows.map {
+                Wire.DiagnosticDrawerRow(id: $0.id, severity: $0.severity, message: $0.message, location: $0.location, producer: $0.producer)
+            }
+        return Wire.DiagnosticsDrawer(
+            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, title: drawer.title,
+            hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
+            empty: drawer.empty.title.isEmpty ? nil : Wire.EmptyList(drawer.empty), rows: rows
+        )
+    }
+}
+
+extension Wire.QuickfixDrawer {
+    /// The drawer `chrome` holds, or nil while it is hidden. `heldRows` are the committed drawer's rows, kept when `chrome` holds the very rows `previous` does.
+    nonisolated static func projected(
+        from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?, heldRows: [Wire.QuickfixDrawerRow]
+    ) -> Wire.QuickfixDrawer? {
+        guard let drawer = chrome.quickfixDrawer else { return nil }
+        // A quickfix row's id is its index plus one.
+        let rows = chrome.hasSameQuickfixDrawerRows(as: previous)
+            ? heldRows
+            : chrome.quickfixDrawerRows.enumerated().map {
+                Wire.QuickfixDrawerRow(id: UInt32($0.offset + 1), location: $0.element.location, text: $0.element.text)
+            }
+        return Wire.QuickfixDrawer(
+            offer: drawer.offer, focused: drawer.focused != 0, selectedID: drawer.selectedID, currentID: drawer.currentID,
+            title: drawer.title, hints: drawer.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) }, rows: rows
+        )
+    }
+}
+
+/// The visible output drawer a chrome snapshot holds, as `OutputDrawerState` takes it.
+struct OutputDrawerProjection: Sendable {
+    let presentation: OutputDrawerState.Presentation
+    /// The rows read from the snapshot, or nil when it holds the very rows `previous` does, so the state keeps its own.
+    let rows: OutputDrawerState.Rows?
+
+    /// The drawer `chrome` holds, or nil while it is hidden.
+    nonisolated static func projected(from chrome: MingaChromeSnapshot, previous: MingaChromeSnapshot?) -> OutputDrawerProjection? {
+        chrome.outputDrawer.map { drawer in
+            OutputDrawerProjection(
+                presentation: OutputDrawerState.Presentation(drawer),
+                rows: chrome.hasSameOutputDrawerRows(as: previous) ? nil : OutputDrawerState.Rows(chrome.outputDrawerRows)
+            )
         }
     }
 }
