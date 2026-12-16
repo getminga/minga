@@ -1364,19 +1364,6 @@ package final class CommandDispatcher {
         case .guiCompletionSelection(let generation, let selectedItemID, let documentation):
             guiState.completionState.updateSelection(generation: generation, selectedItemID: selectedItemID, documentation: documentation)
 
-        case .guiStatusBar(let update):
-            guiState.statusBarState.update(from: update)
-            guiState.feedbackState.update(message: update.message)
-            frameState.totalLineCount = update.lineCount
-            if update.mode != lastMode {
-                lastMode = update.mode
-                effects.append(.application(.accessibilityModeChanged(guiState.statusBarState.modeName)))
-            }
-            if update.needsYouCount != lastNeedsYouCount {
-                lastNeedsYouCount = update.needsYouCount
-                effects.append(.application(.needsYouCountChanged(update.needsYouCount)))
-            }
-
         case .guiAgentChat(let visible, let status, let model, let thinkingLevel, let prompt, let promptLineCount, let promptCursorLine, let promptCursorCol, let promptMode, let promptVisibleRows, let promptCompletion, _, _, let draftAttachmentCount, let draftAttachmentOffer, let question, let stopTarget, let promptPresentation, let queueTarget, let lifecycle, let composerHints, let continueTarget, let promptFocused, let title, let contextUsage, let pendingModelChange, let thinkingOptions, let paneLabel, let modelPill, let paneTarget, let replyChrome):
             let wasVisible = guiState.agentChatState.visible
             if visible {
