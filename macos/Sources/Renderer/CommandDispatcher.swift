@@ -2161,7 +2161,7 @@ extension CommandDispatcher {
         }
     }
 
-    /// Shows git status when it names a panel, and otherwise keeps only its syncing state and toast, as the Swift-decoded command did. The core already dropped each entry of an unknown section and reports it here for the warning log.
+    /// Shows git status when it names a panel, and otherwise keeps only its syncing state and toast, as the Swift-decoded command did. The core hands over only values the schema names (it refuses an unknown repo state, status, toast level or action) and has already dropped each entry of an unknown section, reporting it here for the warning log, so every raw value maps.
     private func applyGitStatus(_ status: MingaGitStatus?, effects: inout [CommitEffect]) {
         guard let status else {
             guiState.gitStatusState.hide()
@@ -2169,28 +2169,18 @@ extension CommandDispatcher {
         }
         for warning in status.warnings { effects.append(.warningLog(warning)) }
         let toast: (String, ToastLevel, ToastAction)? = status.toast.map { t in
-            let parsedLevel = ToastLevel(rawValue: t.level)
-            let parsedAction = ToastAction(rawValue: t.action)
-            if parsedLevel == nil || parsedAction == nil {
-                effects.append(.warningLog("Invalid git toast metadata: level=\(t.level) action=\(t.action)"))
-            }
-            return (t.message, parsedLevel ?? .error, parsedAction ?? .none)
+            (t.message, ToastLevel(rawValue: t.level)!, ToastAction(rawValue: t.action)!)
         }
         let toastID = status.toast?.id ?? 0
         guard status.panelID != 0 else {
             guiState.gitStatusState.hide(syncing: status.syncing, toast: toast, toastID: toastID)
             return
         }
-        let entries = status.entries.compactMap { raw -> GitStatusEntry? in
-            guard let section = GitStatusSection(rawValue: raw.section) else { return nil }
-            let fileStatus = GitFileStatus(rawValue: raw.status) ?? .unknown
-            if fileStatus == .unknown && raw.status != GitFileStatus.unknown.rawValue {
-                effects.append(.warningLog("Invalid git file status: \(raw.status)"))
-            }
-            return GitStatusEntry(pathHash: raw.pathHash, section: section, status: fileStatus, path: raw.path)
+        let entries = status.entries.map { raw in
+            GitStatusEntry(pathHash: raw.pathHash, section: GitStatusSection(rawValue: raw.section)!, status: GitFileStatus(rawValue: raw.status)!, path: raw.path)
         }
         guiState.gitStatusState.update(
-            repoState: GitRepoState(rawValue: status.repoState) ?? .notARepo, branchName: status.branch,
+            repoState: GitRepoState(rawValue: status.repoState)!, branchName: status.branch,
             ahead: status.ahead, behind: status.behind, syncing: status.syncing, entries: entries, toast: toast,
             entryBasePath: status.entryBasePath, lastCommitMessage: status.lastCommitMessage, stashCount: status.stashCount,
             toastID: toastID, panelID: status.panelID, commitTargetID: status.commitTargetID,
