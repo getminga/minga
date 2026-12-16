@@ -1528,6 +1528,7 @@ struct ContentViewTests {
     func makeNativeSaturationFixture(
         mountedInWindow: Bool = true,
         encoder: OutboundActionEncoding = ClosureOutboundActionEncoder { _ in .accepted },
+        harness: CoreFrameHarness? = nil,
         configure: (inout NativeRenderFactories) -> Void = { _ in }
     ) throws -> NativeSaturationFixture {
         let device = try #require(MTLCreateSystemDefaultDevice())
@@ -1551,7 +1552,7 @@ struct ContentViewTests {
         configure(&factories)
 
         let gui = GUIState()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui)
+        let dispatcher = harness?.makeDispatcher(guiState: gui) ?? CommandDispatcher(cols: 80, rows: 24, guiState: gui)
         let view = try makeEditorNSView(
             gui: gui,
             dispatcher: dispatcher,

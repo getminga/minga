@@ -141,9 +141,6 @@ public enum RenderCommand: Sendable {
     case registerFont(id: UInt8, family: String)
     case guiTheme(slots: [(slotId: UInt8, r: UInt8, g: UInt8, b: UInt8)])
     case guiAgentChat(visible: Bool, status: AgentStatus, model: String, thinkingLevel: String, prompt: String, promptLineCount: UInt8, promptCursorLine: UInt16, promptCursorCol: UInt16, promptMode: EditorMode, promptVisibleRows: UInt8, promptCompletion: Wire.PromptCompletion?, pendingToolName: String?, pendingToolSummary: String, draftAttachmentCount: UInt8 = 0, draftAttachmentOffer: UInt64 = 0, question: AgentQuestionOffer? = nil, stopTarget: AgentStopTarget? = nil, promptPresentation: UInt64 = 0, queueTarget: AgentQueueTarget? = nil, lifecycle: AgentChatLifecycle = .conversation, composerHints: [AgentComposerHint] = [], continueTarget: AgentStopTarget? = nil, promptFocused: Bool = false, title: String = "", contextUsage: AgentContextUsage? = nil, pendingModelChange: String = "", thinkingOptions: [AgentThinkingOption] = [], paneLabel: AgentPaneLabel = .none, modelPill: String = "", paneTarget: AgentPaneTarget? = nil)
-    case guiDiagnosticsDrawer(Wire.DiagnosticsDrawer)
-    case guiOutputDrawer(Wire.OutputDrawer)
-    case guiQuickfixDrawer(Wire.QuickfixDrawer)
     case guiInstallOutputDrawer(Wire.InstallOutputDrawer)
     /// Resident agent-chat transcript stream (0x86, #2654). `mode` is 0=full_replace, 1=append.
     /// `truncated` marks older messages sitting outside the resident byte-cap window. On append,
@@ -586,13 +583,11 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
         return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
     case .guiPickerSelection, .guiActMenu, .guiWhichKeyPanel, .guiPicker: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiTasksDrawer, .guiTaskReview, .guiAgentQueue, .guiAgentHelp, .guiSurfaceLayout,
-         .guiFileTree, .guiObservatory, .guiSidebars:
+         .guiFileTree, .guiObservatory, .guiSidebars,
+         .guiDiagnosticsDrawer, .guiQuickfixDrawer, .guiOutputDrawer:
         return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiGitStatus: return (nil, try coreOwnedGitStatusCommandSize(data: data, rest: rest))
-    case .guiDiagnosticsDrawer: return try decodeGUIDiagnosticsDrawerCommand(data: data, rest: rest)
-    case .guiQuickfixDrawer: return try decodeGUIQuickfixDrawerCommand(data: data, rest: rest)
     case .guiInstallOutputDrawer: return try decodeGUIInstallOutputDrawerCommand(data: data, rest: rest)
-    case .guiOutputDrawer: return try decodeGUIOutputDrawerCommand(data: data, rest: rest)
     case .guiEditTimeline: return try decodeGUIEditTimelineCommand(data: data, rest: rest)
     case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)
     case .guiExtensionPanel: return try decodeGUIExtensionPanelCommand(data: data, rest: rest)

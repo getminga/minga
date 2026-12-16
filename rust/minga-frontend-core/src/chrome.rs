@@ -51,12 +51,18 @@ use crate::gutter::{GutterLayout, LineNumberStyle};
 use crate::keys::CommitOwner;
 use crate::surface::SurfaceKind;
 
+mod drawers;
 mod install_output_drawer;
 mod output_drawer;
 pub use install_output_drawer::InstallOutputDrawer;
-pub use output_drawer::OutputDrawer;
 mod sidebar;
 
+pub use drawers::{DiagnosticsDrawerChrome, QuickfixDrawerChrome};
+use drawers::{
+    check_diagnostics_drawer, check_output_drawer, check_quickfix_drawer, stage_diagnostics_drawer,
+    stage_quickfix_drawer,
+};
+pub use output_drawer::OutputDrawer;
 pub use sidebar::{FileTreeChrome, GitStatusChrome, ObservatoryChrome};
 use sidebar::{check_file_tree, check_observatory, check_sidebars};
 
@@ -185,6 +191,8 @@ pub struct Chrome {
     git_status: Option<Arc<GitStatusChrome>>,
     sidebars: Option<Arc<GuiSidebars>>,
     observatory: Option<Arc<ObservatoryChrome>>,
+    diagnostics_drawer: Option<Arc<DiagnosticsDrawerChrome>>,
+    quickfix_drawer: Option<Arc<QuickfixDrawerChrome>>,
 }
 
 /// A command whose effect is outside the model: the window title, the clipboard, the font and so on. One inside a frame runs after the frame is published; one outside a frame runs at once (`CommandDispatcher.swift`, the sanctioned out-of-band commands).
@@ -370,6 +378,65 @@ impl Chrome {
     /// Whether `self` and `other` hold the very Observatory one frame committed.
     pub fn same_observatory_command(&self, other: &Chrome) -> bool {
         same_arc(self.observatory.as_ref(), other.observatory.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the diagnostics drawer of the very command one frame sent. A metadata update of another offer, which is ignored, leaves it so.
+    pub fn same_diagnostics_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.diagnostics_drawer.as_ref(),
+            other.diagnostics_drawer.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very diagnostics rows one replacement sent: a metadata update since keeps them.
+    pub fn same_diagnostics_drawer_rows(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.diagnostics_drawer.as_ref().map(|d| &d.rows),
+            other.diagnostics_drawer.as_ref().map(|d| &d.rows),
+        )
+    }
+
+    /// Whether `self` and `other` hold the quickfix drawer of the very command one frame sent. A metadata update of another offer, which is ignored, leaves it so.
+    pub fn same_quickfix_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.quickfix_drawer.as_ref(),
+            other.quickfix_drawer.as_ref(),
+        )
+    }
+
+    /// Whether `self` and `other` hold the very quickfix rows one replacement sent: a metadata update since keeps them.
+    pub fn same_quickfix_drawer_rows(&self, other: &Chrome) -> bool {
+        same_arc(
+            self.quickfix_drawer.as_ref().map(|d| &d.rows),
+            other.quickfix_drawer.as_ref().map(|d| &d.rows),
+        )
+    }
+
+    /// Whether `self` and `other` hold the output drawer of the very command one frame sent.
+    pub fn same_output_drawer_command(&self, other: &Chrome) -> bool {
+        same_arc(self.output_drawer.as_ref(), other.output_drawer.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very output rows: a command since that neither replaced, pruned nor appended a row keeps them.
+    pub fn same_output_drawer_rows(&self, other: &Chrome) -> bool {
+        match (
+            self.output_drawer.as_deref(),
+            other.output_drawer.as_deref(),
+        ) {
+            (Some(drawer), Some(other)) => drawer.same_rows(other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// The last diagnostics drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
+    pub fn diagnostics_drawer(&self) -> Option<&DiagnosticsDrawerChrome> {
+        self.diagnostics_drawer.as_deref()
+    }
+
+    /// The last quickfix drawer command that landed, with the rows of its offer; offer 0 is the hidden drawer.
+    pub fn quickfix_drawer(&self) -> Option<&QuickfixDrawerChrome> {
+        self.quickfix_drawer.as_deref()
     }
 
     /// The last file tree command, hidden or not, with the selections merged into it since.
@@ -845,6 +912,7 @@ impl Chrome {
                     chrome.tasks_drawer = open.then(|| Arc::new(drawer.clone()));
                 }
                 Command::GuiOutputDrawer(drawer) => {
+                    check_output_drawer(drawer)?;
                     chrome.output_drawer =
                         OutputDrawer::stage(chrome.output_drawer.as_deref(), drawer).map(Arc::new);
                     chrome
@@ -1085,6 +1153,26 @@ impl Chrome {
                 Command::GuiObservatory(observatory) => {
                     check_observatory(observatory)?;
                     chrome.observatory = ObservatoryChrome::new(observatory).map(Arc::new);
+                }
+                Command::GuiDiagnosticsDrawer(drawer) => {
+                    check_diagnostics_drawer(drawer)?;
+                    chrome.diagnostics_drawer =
+                        stage_diagnostics_drawer(chrome.diagnostics_drawer.as_ref(), drawer);
+                    let open = chrome
+                        .diagnostics_drawer
+                        .as_deref()
+                        .is_some_and(DiagnosticsDrawerChrome::visible);
+                    chrome.open.insert(SurfaceKind::DiagnosticsDrawer, open);
+                }
+                Command::GuiQuickfixDrawer(drawer) => {
+                    check_quickfix_drawer(drawer)?;
+                    chrome.quickfix_drawer =
+                        stage_quickfix_drawer(chrome.quickfix_drawer.as_ref(), drawer);
+                    let open = chrome
+                        .quickfix_drawer
+                        .as_deref()
+                        .is_some_and(QuickfixDrawerChrome::visible);
+                    chrome.open.insert(SurfaceKind::QuickfixDrawer, open);
                 }
                 Command::GuiExtensionOverlay(overlay) => {
                     chrome.extension_overlay_open = !overlay.entries.is_empty();

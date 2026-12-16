@@ -119,51 +119,69 @@ struct CommandDispatcherRoutingTests {
         return (dispatcher, gui)
     }
 
-    @Test("Quickfix highlight can retain rows installed earlier in the same frame")
+    @Test("Quickfix highlight can retain rows installed earlier in the same frame, and a stale list update is ignored")
     @MainActor func quickfixReplacementThenSelection() {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = [
             Wire.QuickfixDrawerRow(id: 1, location: "lib/a.ex:4", text: "Minga change"),
             Wire.QuickfixDrawerRow(id: 2, location: "lib/b.ex:9", text: "")
         ]
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiQuickfixDrawer(.init(
-            offer: 8, focused: true, selectedID: 1, currentID: 0, title: "Quickfix 2",
-            hints: [], replaceRows: true, rows: rows
-        )))
-        dispatcher.dispatch(.guiQuickfixDrawer(.init(
-            offer: 8, focused: false, selectedID: 2, currentID: 2, title: "Quickfix 2",
-            hints: [], replaceRows: false, rows: []
-        )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let installed = Wire.QuickfixDrawer(
+            offer: 8, focused: true, selectedID: 1, currentID: 0, title: "Quickfix 2", hints: [], rows: rows
+        )
+        let highlighted = Wire.QuickfixDrawer(
+            offer: 8, focused: false, selectedID: 2, currentID: 2, title: "Quickfix 2", hints: [], rows: []
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(installed)
+            + CoreFrameHarness.quickfixDrawer(highlighted, replaceRows: false))
 
-        #expect(gui.quickfixDrawerState.drawer.rows.map(\.location) == ["lib/a.ex:4", "lib/b.ex:9"])
+        #expect(gui.quickfixDrawerState.drawer.rows == rows)
         #expect(gui.quickfixDrawerState.drawer.currentID == 2)
         #expect(!gui.quickfixDrawerState.drawer.focused)
+
+        // A metadata update for another list keeps the shown one.
+        let shown = gui.quickfixDrawerState.drawer
+        let stale = Wire.QuickfixDrawer(offer: 9, focused: true, selectedID: 1, currentID: 1, title: "Quickfix 3", hints: [], rows: [])
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.quickfixDrawer(stale, replaceRows: false))
+        #expect(gui.quickfixDrawerState.drawer == shown)
     }
 
-    @Test("Diagnostics selection can retain rows installed earlier in the same frame")
+    @Test("Diagnostics selection can retain rows installed earlier in the same frame, and a stale offer update is ignored")
     @MainActor func diagnosticsReplacementThenSelection() {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = [
             Wire.DiagnosticDrawerRow(id: 27, severity: 1, message: "Undefined function", location: "4:5", producer: "Expert"),
             Wire.DiagnosticDrawerRow(id: 28, severity: 2, message: "Unused binding", location: "5:7", producer: "Expert")
         ]
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiDiagnosticsDrawer(.init(
-            offer: 5, focused: true, selectedID: 27, title: "Diagnostics",
-            hints: [], empty: nil, replaceRows: true, rows: rows
-        )))
-        dispatcher.dispatch(.guiDiagnosticsDrawer(.init(
-            offer: 5, focused: true, selectedID: 28, title: "Diagnostics",
-            hints: [], empty: nil, replaceRows: false, rows: []
-        )))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let installed = Wire.DiagnosticsDrawer(
+            offer: 5, focused: true, selectedID: 27, title: "Diagnostics", hints: [], empty: nil, rows: rows
+        )
+        let selected = Wire.DiagnosticsDrawer(
+            offer: 5, focused: true, selectedID: 28, title: "Diagnostics", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(installed)
+            + CoreFrameHarness.diagnosticsDrawer(selected, replaceRows: false))
 
-        #expect(gui.diagnosticsDrawerState.drawer.rows.map(\.message) == ["Undefined function", "Unused binding"])
+        #expect(gui.diagnosticsDrawerState.drawer.rows == rows)
         #expect(gui.diagnosticsDrawerState.drawer.selectedID == 28)
+
+        // A later frame's metadata update for the same offer keeps the rows; one for another offer is ignored.
+        let unfocused = Wire.DiagnosticsDrawer(
+            offer: 5, focused: false, selectedID: 27, title: "Diagnostics", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(unfocused, replaceRows: false))
+        #expect(gui.diagnosticsDrawerState.drawer.rows == rows)
+        #expect(!gui.diagnosticsDrawerState.drawer.focused)
+        let shown = gui.diagnosticsDrawerState.drawer
+        let stale = Wire.DiagnosticsDrawer(
+            offer: 6, focused: true, selectedID: 1, title: "Diagnostics", hints: [], empty: nil, rows: []
+        )
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.diagnosticsDrawer(stale, replaceRows: false))
+        #expect(gui.diagnosticsDrawerState.drawer == shown)
+
+        // A keyframe that sends no drawer hides it.
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
+        #expect(gui.diagnosticsDrawerState.drawer == .hidden)
     }
 
     @Test("Independent Help commits while Chat is hidden without changing draft or focus")
@@ -1502,26 +1520,23 @@ struct CommandDispatcherRoutingTests {
 
     @Test("Output appends and metadata in the same commit keep the retained rows")
     @MainActor func outputDrawerCommitsInOrder() {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let state = gui.outputDrawerState
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiOutputDrawer(OutputDrawerFixture.update(selected: 1, rows: [OutputDrawerFixture.row(1)])))
-        dispatcher.dispatch(.guiOutputDrawer(OutputDrawerFixture.update(selected: 2, replace: false, rows: [OutputDrawerFixture.row(2)])))
-        dispatcher.dispatch(.guiOutputDrawer(OutputDrawerFixture.update(selected: 2, follow: false, replace: false)))
-        #expect(state.presentation == nil)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly:
+            CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 1, rows: [OutputDrawerFixture.row(1)]))
+            + CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 2, replace: false, rows: [OutputDrawerFixture.row(2)]))
+            + CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(selected: 2, follow: false, replace: false)))
 
         #expect(state.rows.map(\.id) == [1, 2])
         #expect(state.presentation?.selectedID == 2)
         #expect(state.presentation?.follow == false)
 
-        dispatcher.applyForTesting(.guiOutputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher,
+                     coreOnly: CoreFrameHarness.outputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)))
         #expect(state.presentation == nil)
         #expect(state.rows.isEmpty)
     }
-
 
     @Test("guiWindowContent stores content in guiState")
     @MainActor func guiWindowContentRouting() throws {
@@ -4878,8 +4893,9 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
         dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiOutputDrawer(OutputDrawerFixture.update(rows: [OutputDrawerFixture.row(1)])))
-        dispatcher.dispatch(.guiOutputDrawer(OutputDrawerFixture.update(replace: false, rows: [OutputDrawerFixture.row(2)])))
+        let runtime = FrontendExtensionRuntimeMessage(extensionID: "staging-test", channel: "commit", payload: Data([1]))
+        dispatcher.dispatch(.guiExtensionRuntime(runtime))
+        dispatcher.dispatch(.guiExtensionRuntime(runtime))
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(dispatcher.publicationCount == 0)

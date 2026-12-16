@@ -450,7 +450,7 @@ public enum Wire {
         }
     }
 
-    /// One committed Diagnostics update. Metadata-only updates retain rows from the same offer.
+    /// The committed Diagnostics drawer with the rows of its offer, as the shared Rust core holds it.
     public struct DiagnosticsDrawer: Equatable, Sendable {
         public let offer: UInt64
         public let focused: Bool
@@ -458,13 +458,11 @@ public enum Wire {
         public let title: String
         public let hints: [TasksDrawer.Hint]
         public let empty: EmptyList?
-        public let replaceRows: Bool
-        public var rows: [DiagnosticDrawerRow]
+        public let rows: [DiagnosticDrawerRow]
 
-        /// Builds the decoded update without applying it to a frontend's resident rows.
         public init(
             offer: UInt64, focused: Bool, selectedID: UInt64, title: String,
-            hints: [TasksDrawer.Hint], empty: EmptyList?, replaceRows: Bool, rows: [DiagnosticDrawerRow]
+            hints: [TasksDrawer.Hint], empty: EmptyList?, rows: [DiagnosticDrawerRow]
         ) {
             self.offer = offer
             self.focused = focused
@@ -472,14 +470,12 @@ public enum Wire {
             self.title = title
             self.hints = hints
             self.empty = empty
-            self.replaceRows = replaceRows
             self.rows = rows
         }
 
         /// A cleared Diagnostics drawer that retains no rows.
         public static let hidden = DiagnosticsDrawer(
-            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil,
-            replaceRows: true, rows: []
+            offer: 0, focused: false, selectedID: 0, title: "", hints: [], empty: nil, rows: []
         )
     }
 
@@ -496,7 +492,7 @@ public enum Wire {
         }
     }
 
-    /// One committed quickfix drawer update. Metadata-only updates retain rows from the same offer.
+    /// The committed quickfix drawer with the rows of its offer, as the shared Rust core holds it.
     public struct QuickfixDrawer: Equatable, Sendable {
         public let offer: UInt64
         public let focused: Bool
@@ -504,13 +500,11 @@ public enum Wire {
         public let currentID: UInt32
         public let title: String
         public let hints: [TasksDrawer.Hint]
-        public let replaceRows: Bool
-        public var rows: [QuickfixDrawerRow]
+        public let rows: [QuickfixDrawerRow]
 
-        /// Builds the decoded update without applying it to a frontend's resident rows.
         public init(
             offer: UInt64, focused: Bool, selectedID: UInt32, currentID: UInt32, title: String,
-            hints: [TasksDrawer.Hint], replaceRows: Bool, rows: [QuickfixDrawerRow]
+            hints: [TasksDrawer.Hint], rows: [QuickfixDrawerRow]
         ) {
             self.offer = offer
             self.focused = focused
@@ -518,14 +512,12 @@ public enum Wire {
             self.currentID = currentID
             self.title = title
             self.hints = hints
-            self.replaceRows = replaceRows
             self.rows = rows
         }
 
         /// A hidden quickfix drawer that retains no rows.
         public static let hidden = QuickfixDrawer(
-            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [],
-            replaceRows: true, rows: []
+            offer: 0, focused: false, selectedID: 0, currentID: 0, title: "", hints: [], rows: []
         )
     }
 
@@ -626,60 +618,6 @@ public enum Wire {
             self.tsSecs = tsSecs
             self.hasSource = hasSource
             self.text = text
-        }
-    }
-
-    /// One committed output update. Rows are a replacement or append, never a local filter.
-    public struct OutputDrawer: Equatable, Sendable {
-        public let offer: UInt64
-        public let streamInstance: UInt32
-        public let focused: Bool
-        public let title: String
-        public let levelMask: UInt8
-        public let subsystemMask: UInt8
-        public let query: String
-        public let selectedID: UInt32
-        public let follow: Bool
-        public let heightPercent: UInt8
-        public let replaceRows: Bool
-        public let firstRetainedID: UInt32
-        public let rows: [OutputDrawerRow]
-        public let anchorID: UInt32
-        public let resumeGeneration: UInt32
-        public let scrollSequence: UInt32
-        /// The BEAM's words for the level filter, such as "Info and up".
-        public let levelLabel: String
-        /// The BEAM's words for the source (subsystem) filter, such as "All sources".
-        public let subsystemLabel: String
-        /// True while any filter differs from the preset's defaults, which is when Reset filters is offered.
-        public let filtersChanged: Bool
-
-        public init(
-            offer: UInt64, streamInstance: UInt32, focused: Bool, title: String, levelMask: UInt8,
-            subsystemMask: UInt8, query: String, selectedID: UInt32, follow: Bool, heightPercent: UInt8,
-            replaceRows: Bool, firstRetainedID: UInt32, rows: [OutputDrawerRow],
-            anchorID: UInt32, resumeGeneration: UInt32, scrollSequence: UInt32,
-            levelLabel: String = "", subsystemLabel: String = "", filtersChanged: Bool = false
-        ) {
-            self.offer = offer
-            self.streamInstance = streamInstance
-            self.focused = focused
-            self.title = title
-            self.levelMask = levelMask
-            self.subsystemMask = subsystemMask
-            self.query = query
-            self.selectedID = selectedID
-            self.follow = follow
-            self.heightPercent = heightPercent
-            self.replaceRows = replaceRows
-            self.firstRetainedID = firstRetainedID
-            self.rows = rows
-            self.anchorID = anchorID
-            self.resumeGeneration = resumeGeneration
-            self.scrollSequence = scrollSequence
-            self.levelLabel = levelLabel
-            self.subsystemLabel = subsystemLabel
-            self.filtersChanged = filtersChanged
         }
     }
 

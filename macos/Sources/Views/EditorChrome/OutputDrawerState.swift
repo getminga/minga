@@ -1,11 +1,11 @@
 import MingaProtocol
 import Observation
 
-/// The committed output offer and its matching resident rows. The BEAM owns filtering and selection.
+/// The committed output offer and the rows the shared Rust core holds for it. The core prunes and appends the rows; the BEAM owns filtering and selection.
 @Observable
 public final class OutputDrawerState {
-    /// Presentation metadata is separate from row storage so a focus or selection update never copies rows.
-    public struct Presentation: Equatable {
+    /// Presentation metadata is separate from the rows so a focus or selection update never touches them.
+    nonisolated public struct Presentation: Equatable, Sendable {
         public let offer: UInt64
         public let streamInstance: UInt32
         public let focused: Bool
@@ -19,27 +19,35 @@ public final class OutputDrawerState {
         public let anchorID: UInt32
         public let resumeGeneration: UInt32
         public let scrollSequence: UInt32
+        /// The BEAM's words for the level filter, such as "Info and up".
         public let levelLabel: String
+        /// The BEAM's words for the source (subsystem) filter, such as "All sources".
         public let subsystemLabel: String
+        /// True while any filter differs from the preset's defaults, which is when Reset filters is offered.
         public let filtersChanged: Bool
 
-        fileprivate init(_ update: Wire.OutputDrawer) {
-            offer = update.offer
-            streamInstance = update.streamInstance
-            focused = update.focused
-            title = update.title
-            levelMask = update.levelMask
-            subsystemMask = update.subsystemMask
-            query = update.query
-            selectedID = update.selectedID
-            follow = update.follow
-            heightPercent = update.heightPercent
-            anchorID = update.anchorID
-            resumeGeneration = update.resumeGeneration
-            scrollSequence = update.scrollSequence
-            levelLabel = update.levelLabel
-            subsystemLabel = update.subsystemLabel
-            filtersChanged = update.filtersChanged
+        public init(
+            offer: UInt64, streamInstance: UInt32, focused: Bool, title: String, levelMask: UInt8,
+            subsystemMask: UInt8, query: String, selectedID: UInt32, follow: Bool, heightPercent: UInt8,
+            anchorID: UInt32, resumeGeneration: UInt32, scrollSequence: UInt32,
+            levelLabel: String, subsystemLabel: String, filtersChanged: Bool
+        ) {
+            self.offer = offer
+            self.streamInstance = streamInstance
+            self.focused = focused
+            self.title = title
+            self.levelMask = levelMask
+            self.subsystemMask = subsystemMask
+            self.query = query
+            self.selectedID = selectedID
+            self.follow = follow
+            self.heightPercent = heightPercent
+            self.anchorID = anchorID
+            self.resumeGeneration = resumeGeneration
+            self.scrollSequence = scrollSequence
+            self.levelLabel = levelLabel
+            self.subsystemLabel = subsystemLabel
+            self.filtersChanged = filtersChanged
         }
 
         func hasSameFilter(as other: Self) -> Bool {
@@ -47,56 +55,61 @@ public final class OutputDrawerState {
         }
     }
 
+    /// The drawer's rows in ascending id order, read where they are held: the committed chrome snapshot's rows, which the core hands out one at a time, or a fixed list for a preview. A frame that appends a message hands over the core's new rows without copying the history into Swift.
+    nonisolated public struct Rows: RandomAccessCollection, Sendable {
+        private let rowCount: Int
+        private let rowAt: @Sendable (Int) -> Wire.OutputDrawerRow
+        private let idAt: @Sendable (Int) -> UInt32
+
+        /// Rows read through `row` and `id`, which take an index below `count`.
+        public init(count: Int, row: @escaping @Sendable (Int) -> Wire.OutputDrawerRow, id: @escaping @Sendable (Int) -> UInt32) {
+            rowCount = count
+            rowAt = row
+            idAt = id
+        }
+
+        /// A fixed list of rows, for a preview or a drawer with none.
+        public init(_ rows: [Wire.OutputDrawerRow] = []) {
+            self.init(count: rows.count, row: { rows[$0] }, id: { rows[$0].id })
+        }
+
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { rowCount }
+        public subscript(position: Int) -> Wire.OutputDrawerRow { rowAt(position) }
+
+        /// The id of row `position`, without reading its text.
+        public func id(at position: Int) -> UInt32 { idAt(position) }
+    }
+
     public private(set) var presentation: Presentation?
-    public private(set) var rows: ArraySlice<Wire.OutputDrawerRow> = []
+    public private(set) var rows = Rows()
 
     public init() {}
 
-    /// Installs a replacement or prunes and appends a delta against the displayed offer and stream.
-    public func update(_ update: Wire.OutputDrawer) {
-        guard update.offer != 0, update.streamInstance != 0 else { hide(); return }
-        let next = Presentation(update)
-        if update.replaceRows {
-            rows = update.rows[...]
-        } else {
-            guard let current = presentation,
-                  current.offer == next.offer, current.streamInstance == next.streamInstance,
-                  current.hasSameFilter(as: next) else { hide(); return }
-            let retained = lowerBound(update.firstRetainedID)
-            if retained != rows.startIndex {
-                rows = rows[retained...]
-                // Avoid shifting all retained rows on each eviction. Reclaim the dead prefix in bulk.
-                if rows.isEmpty {
-                    rows = []
-                } else if rows.startIndex >= rows.count {
-                    rows = Array(rows)[...]
-                }
-            }
-            let lastID = rows.last?.id ?? 0
-            if let newest = update.rows.last, newest.id > lastID {
-                rows.append(contentsOf: update.rows.drop(while: { $0.id <= lastID }))
-            }
-        }
+    /// Shows the committed drawer. `rows` replaces the held rows when the frame changed them; `nil` keeps them.
+    public func update(_ next: Presentation, rows: Rows?) {
+        if let rows { self.rows = rows }
         if presentation != next { presentation = next }
     }
 
     /// A hidden drawer keeps neither its offer nor its rendered output.
     public func hide() {
         if presentation != nil { presentation = nil }
-        if !rows.isEmpty { rows = [] }
+        if !rows.isEmpty { rows = Rows() }
     }
 
     /// Finds a row in the exact committed, already filtered list.
     public func row(id: UInt32) -> Wire.OutputDrawerRow? {
         let index = lowerBound(id)
-        guard index != rows.endIndex, rows[index].id == id else { return nil }
+        guard index != rows.endIndex, rows.id(at: index) == id else { return nil }
         return rows[index]
     }
 
     /// Returns the next matching identity, or the last row if the anchor was beyond the new end.
     func clampedAnchor(_ id: UInt32) -> UInt32? {
+        guard !rows.isEmpty else { return nil }
         let index = lowerBound(id)
-        return index == rows.endIndex ? rows.last?.id : rows[index].id
+        return rows.id(at: index == rows.endIndex ? rows.endIndex - 1 : index)
     }
 
     private func lowerBound(_ id: UInt32) -> Int {
@@ -104,7 +117,7 @@ public final class OutputDrawerState {
         var high = rows.endIndex
         while low < high {
             let mid = low + (high - low) / 2
-            if rows[mid].id < id { low = mid + 1 } else { high = mid }
+            if rows.id(at: mid) < id { low = mid + 1 } else { high = mid }
         }
         return low
     }

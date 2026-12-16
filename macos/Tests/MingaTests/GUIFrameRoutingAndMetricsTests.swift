@@ -70,7 +70,6 @@ struct GUIFrameRoutingTests {
             ("resident rows and geometry", .guiWindowContent(data: content), [.editor, .editorOverlay]),
             ("line spacing", .guiLineSpacing(spacing: 1.2), [.editor, .editorOverlay]),
             ("extension overlay", .guiExtensionOverlay([]), .editorOverlay),
-            ("output drawer inset", .guiOutputDrawer(OutputDrawerFixture.update(offer: 0, stream: 0)), [.shell, .windowOverlay]),
             ("extension panels", .guiExtensionPanel([]), [.shell, .windowOverlay]),
             ("resync overlay", .protocolError(message: "mismatch"), .windowOverlay),
             ("frame marker", .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), []),

@@ -4413,3 +4413,498 @@ mod sidebar {
         assert_eq!(held.observatory().unwrap().observatory, shown);
     }
 }
+
+mod drawers {
+    use minga_wire::generated::messages::{
+        DiagnosticsDrawerRow, GuiDiagnosticsDrawer, GuiOutputDrawer, GuiQuickfixDrawer,
+        OutputDrawerRow, QuickfixDrawerRow,
+    };
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn diagnostic(id: u64) -> DiagnosticsDrawerRow {
+        DiagnosticsDrawerRow {
+            id,
+            severity: 1,
+            message: format!("problem {id}").into_bytes(),
+            ..DiagnosticsDrawerRow::default()
+        }
+    }
+
+    fn diagnostics(offer: u64, selected_id: u64, rows: Option<Vec<u64>>) -> Command {
+        Command::GuiDiagnosticsDrawer(GuiDiagnosticsDrawer {
+            offer,
+            selected_id,
+            title: b"Diagnostics".to_vec(),
+            replace_rows: u8::from(rows.is_some()),
+            rows: rows
+                .unwrap_or_default()
+                .into_iter()
+                .map(diagnostic)
+                .collect(),
+            ..GuiDiagnosticsDrawer::default()
+        })
+    }
+
+    fn quickfix(offer: u64, selected_id: u32, rows: Option<&[&[u8]]>) -> Command {
+        Command::GuiQuickfixDrawer(GuiQuickfixDrawer {
+            offer,
+            selected_id,
+            title: b"grep".to_vec(),
+            replace_rows: u8::from(rows.is_some()),
+            rows: rows
+                .unwrap_or_default()
+                .iter()
+                .map(|text| QuickfixDrawerRow {
+                    location: b"lib/a.ex:1".to_vec(),
+                    text: text.to_vec(),
+                })
+                .collect(),
+            ..GuiQuickfixDrawer::default()
+        })
+    }
+
+    fn output_row(id: u32) -> OutputDrawerRow {
+        OutputDrawerRow {
+            id,
+            level: 2,
+            subsystem: 1,
+            text: format!("message {id}").into_bytes(),
+            ..OutputDrawerRow::default()
+        }
+    }
+
+    fn output(replace: bool, first_retained_id: u32, ids: &[u32]) -> GuiOutputDrawer {
+        GuiOutputDrawer {
+            offer: 41,
+            stream_instance: 7,
+            title: b"Messages".to_vec(),
+            level_mask: 14,
+            subsystem_mask: 255,
+            follow: 1,
+            replace_rows: u8::from(replace),
+            first_retained_id,
+            rows: ids.iter().copied().map(output_row).collect(),
+            ..GuiOutputDrawer::default()
+        }
+    }
+
+    fn output_ids(chrome: &Chrome) -> Vec<u32> {
+        chrome
+            .output_drawer()
+            .map_or_else(Vec::new, |d| d.rows.iter().map(|row| row.id).collect())
+    }
+
+    fn diagnostic_ids(chrome: &Chrome) -> Vec<u64> {
+        chrome
+            .diagnostics_drawer()
+            .map_or_else(Vec::new, |d| d.rows.iter().map(|row| row.id).collect())
+    }
+
+    #[test]
+    fn diagnostics_keep_their_rows_only_for_a_metadata_update_of_the_same_offer() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), diagnostics(5, 1, Some(vec![1, 4]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert_eq!(diagnostic_ids(&first), [1, 4]);
+        assert!(first.diagnostics_drawer().unwrap().drawer.rows.is_empty());
+        assert!(!first.same_diagnostics_drawer_command(&Chrome::default()));
+
+        // A metadata update of the offer is a new command that keeps the very rows.
+        let moved = stage(&mut model, &first, &delta(2, vec![diagnostics(5, 4, None)]))
+            .unwrap()
+            .chrome;
+        assert!(!moved.same_diagnostics_drawer_command(&first));
+        assert!(moved.same_diagnostics_drawer_rows(&first));
+        assert_eq!(moved.diagnostics_drawer().unwrap().drawer.selected_id, 4);
+        assert_eq!(diagnostic_ids(&moved), [1, 4]);
+
+        // A metadata update of another offer is ignored, as Swift's drawer state ignored it.
+        let ignored = stage(&mut model, &moved, &delta(3, vec![diagnostics(6, 1, None)]))
+            .unwrap()
+            .chrome;
+        assert!(ignored.same_diagnostics_drawer_command(&moved));
+        assert!(ignored.is_open(SurfaceKind::DiagnosticsDrawer));
+
+        // A replacement and a metadata update in one frame apply in wire order.
+        let replaced = stage(
+            &mut model,
+            &ignored,
+            &delta(
+                4,
+                vec![diagnostics(6, 2, Some(vec![2, 3])), diagnostics(6, 3, None)],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!replaced.same_diagnostics_drawer_rows(&ignored));
+        assert_eq!(diagnostic_ids(&replaced), [2, 3]);
+        assert_eq!(replaced.diagnostics_drawer().unwrap().drawer.selected_id, 3);
+
+        // Offer 0 is held as the hidden drawer, and a metadata update of offer 0 lands on it with no rows.
+        let hidden = stage(
+            &mut model,
+            &replaced,
+            &delta(
+                5,
+                vec![diagnostics(0, 0, Some(vec![])), diagnostics(0, 0, None)],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!hidden.is_open(SurfaceKind::DiagnosticsDrawer));
+        assert_eq!(hidden.diagnostics_drawer().unwrap().drawer.offer, 0);
+        assert!(diagnostic_ids(&hidden).is_empty());
+
+        // A keyframe that sends none leaves none, and a metadata update then has no offer to land on.
+        let cleared = stage(
+            &mut model,
+            &hidden,
+            &keyframe(6, vec![resident_window(1), diagnostics(5, 1, None)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(cleared.diagnostics_drawer().is_none());
+        assert!(!cleared.is_open(SurfaceKind::DiagnosticsDrawer));
+    }
+
+    #[test]
+    fn diagnostics_refuse_what_swift_refused() {
+        let mut model = Model::new();
+        let base = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), diagnostics(5, 1, Some(vec![1]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        let refused = |drawer: GuiDiagnosticsDrawer, model: &mut Model| {
+            stage(
+                model,
+                &base,
+                &delta(2, vec![Command::GuiDiagnosticsDrawer(drawer)]),
+            )
+            .unwrap_err()
+        };
+        let Command::GuiDiagnosticsDrawer(good) = diagnostics(5, 1, Some(vec![1, 2])) else {
+            unreachable!()
+        };
+        let mut bad_replace = good.clone();
+        bad_replace.replace_rows = 2;
+        let mut rows_on_update = good.clone();
+        rows_on_update.replace_rows = 0;
+        let mut unordered = good.clone();
+        unordered.rows.reverse();
+        let mut severity = good.clone();
+        severity.rows[1].severity = 5;
+        let mut no_severity = good;
+        no_severity.rows[0].severity = 0;
+        for bad in [
+            bad_replace,
+            rows_on_update,
+            unordered,
+            severity,
+            no_severity,
+        ] {
+            assert_eq!(
+                refused(bad, &mut model),
+                FrameRejectionReason::DecodeFailure
+            );
+        }
+    }
+
+    #[test]
+    fn quickfix_keeps_its_rows_only_for_a_metadata_update_of_the_same_offer() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), quickfix(9, 1, Some(&[b"a", b"b"]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::QuickfixDrawer));
+        let moved = stage(&mut model, &first, &delta(2, vec![quickfix(9, 2, None)]))
+            .unwrap()
+            .chrome;
+        assert!(!moved.same_quickfix_drawer_command(&first));
+        assert!(moved.same_quickfix_drawer_rows(&first));
+        assert_eq!(moved.quickfix_drawer().unwrap().drawer.selected_id, 2);
+        assert_eq!(moved.quickfix_drawer().unwrap().rows.len(), 2);
+
+        let ignored = stage(&mut model, &moved, &delta(3, vec![quickfix(10, 1, None)]))
+            .unwrap()
+            .chrome;
+        assert!(ignored.same_quickfix_drawer_command(&moved));
+
+        // Rows on a metadata update, or a replace flag above 1, refuse the frame.
+        let Command::GuiQuickfixDrawer(mut bad) = quickfix(9, 1, Some(&[b"a"])) else {
+            unreachable!()
+        };
+        bad.replace_rows = 0;
+        let mut flag = bad.clone();
+        flag.replace_rows = 2;
+        for bad in [bad, flag] {
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &ignored,
+                    &delta(4, vec![Command::GuiQuickfixDrawer(bad)])
+                )
+                .unwrap_err(),
+                FrameRejectionReason::DecodeFailure
+            );
+        }
+
+        let cleared = stage(&mut model, &ignored, &keyframe(4, vec![resident_window(1)]))
+            .unwrap()
+            .chrome;
+        assert!(cleared.quickfix_drawer().is_none());
+        assert!(!cleared.is_open(SurfaceKind::QuickfixDrawer));
+    }
+
+    #[test]
+    fn output_deltas_prune_and_append_against_the_same_stream_and_filter() {
+        let mut model = Model::new();
+        let first = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![
+                    resident_window(1),
+                    Command::GuiOutputDrawer(output(true, 1, &[1, 3, 5])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(first.is_open(SurfaceKind::OutputDrawer));
+        assert_eq!(output_ids(&first), [1, 3, 5]);
+        assert!(first.output_drawer().unwrap().presentation.rows.is_empty());
+
+        // A delta prunes below the first retained id and appends only rows newer than the last one kept; the rows it keeps are shared, not copied.
+        let appended = stage(
+            &mut model,
+            &first,
+            &delta(
+                2,
+                vec![Command::GuiOutputDrawer(output(false, 3, &[5, 6, 8]))],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(output_ids(&appended), [3, 5, 6, 8]);
+        assert!(!appended.same_output_drawer_rows(&first));
+        assert!(Arc::ptr_eq(
+            &first.output_drawer().unwrap().rows[1],
+            &appended.output_drawer().unwrap().rows[0]
+        ));
+
+        // A presentation-only delta is a new command that keeps the very rows.
+        let mut moved = output(false, 3, &[]);
+        moved.selected_id = 6;
+        moved.follow = 0;
+        moved.anchor_id = 5;
+        let moved = stage(
+            &mut model,
+            &appended,
+            &delta(3, vec![Command::GuiOutputDrawer(moved)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(!moved.same_output_drawer_command(&appended));
+        assert!(moved.same_output_drawer_rows(&appended));
+        assert_eq!(moved.output_drawer().unwrap().presentation.anchor_id, 5);
+
+        // A delta can prune every row and append nothing.
+        let emptied = stage(
+            &mut model,
+            &moved,
+            &delta(4, vec![Command::GuiOutputDrawer(output(false, 20, &[]))]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(output_ids(&emptied).is_empty());
+        assert!(emptied.is_open(SurfaceKind::OutputDrawer));
+
+        // A replacement and the deltas after it in one frame apply in wire order.
+        let same_frame = stage(
+            &mut model,
+            &emptied,
+            &delta(
+                5,
+                vec![
+                    Command::GuiOutputDrawer(output(true, 20, &[20, 21])),
+                    Command::GuiOutputDrawer(output(false, 21, &[22])),
+                    Command::GuiOutputDrawer(output(false, 21, &[23])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(output_ids(&same_frame), [21, 22, 23]);
+
+        // A delta of another offer, stream instance, level mask, subsystem mask or query hides the drawer, as Swift's drawer state did.
+        let mismatches: [fn(&mut GuiOutputDrawer); 5] = [
+            |d| d.offer = 42,
+            |d| d.stream_instance = 8,
+            |d| d.level_mask = 12,
+            |d| d.subsystem_mask = 4,
+            |d| d.query = b"PARSE".to_vec(),
+        ];
+        let mut seq = 6;
+        for mismatch in mismatches {
+            let mut drawer = output(false, 21, &[24]);
+            mismatch(&mut drawer);
+            let hidden = stage(
+                &mut model,
+                &same_frame,
+                &delta(seq, vec![Command::GuiOutputDrawer(drawer)]),
+            )
+            .unwrap()
+            .chrome;
+            assert!(hidden.output_drawer().is_none());
+            assert!(!hidden.is_open(SurfaceKind::OutputDrawer));
+            model = Model::new();
+            stage(
+                &mut model,
+                &Chrome::default(),
+                &keyframe(seq, vec![resident_window(1)]),
+            )
+            .unwrap();
+            seq += 1;
+        }
+
+        // A hidden drawer takes no delta; the next stream starts from a replacement.
+        let hidden_offer = stage(
+            &mut model,
+            &same_frame,
+            &delta(
+                seq,
+                vec![
+                    Command::GuiOutputDrawer(GuiOutputDrawer::default()),
+                    Command::GuiOutputDrawer(output(false, 1, &[30])),
+                ],
+            ),
+        )
+        .unwrap()
+        .chrome;
+        assert!(hidden_offer.output_drawer().is_none());
+        let mut no_stream = output(true, 1, &[1]);
+        no_stream.stream_instance = 0;
+        let hidden_stream = stage(
+            &mut model,
+            &same_frame,
+            &delta(seq + 1, vec![Command::GuiOutputDrawer(no_stream)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(hidden_stream.output_drawer().is_none());
+
+        let cleared = stage(
+            &mut model,
+            &same_frame,
+            &keyframe(seq + 2, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
+        assert!(cleared.output_drawer().is_none());
+    }
+
+    #[test]
+    fn output_refuses_what_swift_refused() {
+        let mut model = Model::new();
+        let base = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(1, vec![resident_window(1)]),
+        )
+        .unwrap()
+        .chrome;
+        let good = output(true, 2, &[2, 3]);
+        let mut cases: Vec<GuiOutputDrawer> = Vec::new();
+        for flag in 0..4 {
+            let mut bad = good.clone();
+            match flag {
+                0 => bad.focused = 2,
+                1 => bad.follow = 2,
+                2 => bad.replace_rows = 2,
+                _ => bad.filters_changed = 2,
+            }
+            cases.push(bad);
+        }
+        let mut following_anchor = good.clone();
+        following_anchor.anchor_id = 3;
+        let mut evicted_anchor = good.clone();
+        evicted_anchor.follow = 0;
+        evicted_anchor.anchor_id = 1;
+        let mut hidden_rows = good.clone();
+        hidden_rows.offer = 0;
+        let hidden_scroll = GuiOutputDrawer {
+            scroll_sequence: 1,
+            ..GuiOutputDrawer::default()
+        };
+        let mut unordered = good.clone();
+        unordered.rows.reverse();
+        let mut evicted_row = good.clone();
+        evicted_row.first_retained_id = 3;
+        let mut level = good.clone();
+        level.rows[0].level = 4;
+        let mut subsystem = good.clone();
+        subsystem.rows[0].subsystem = 8;
+        let mut source = good.clone();
+        source.rows[0].has_source = 2;
+        cases.extend([
+            following_anchor,
+            evicted_anchor,
+            hidden_rows,
+            hidden_scroll,
+            unordered,
+            evicted_row,
+            level,
+            subsystem,
+            source,
+        ]);
+        for bad in cases {
+            assert_eq!(
+                stage(
+                    &mut model,
+                    &base,
+                    &delta(2, vec![Command::GuiOutputDrawer(bad.clone())])
+                )
+                .unwrap_err(),
+                FrameRejectionReason::DecodeFailure,
+                "{bad:?}"
+            );
+        }
+        // A held anchor at or above the first retained id is accepted.
+        let mut anchored = good;
+        anchored.follow = 0;
+        anchored.anchor_id = 2;
+        let held = stage(
+            &mut model,
+            &base,
+            &delta(2, vec![Command::GuiOutputDrawer(anchored)]),
+        )
+        .unwrap()
+        .chrome;
+        assert_eq!(output_ids(&held), [2, 3]);
+    }
+}

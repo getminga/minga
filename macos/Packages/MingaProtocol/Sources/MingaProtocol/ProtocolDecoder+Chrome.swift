@@ -127,45 +127,6 @@ func decodeGUIThemeCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int
     return (.guiTheme(slots: slots), 1 + 1 + count * 4)
 }
 
-func decodeGUIDiagnosticsDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
-    let payloadLength = Int(try readU32(data, rest))
-    let start = rest + 4
-    let end = start + payloadLength
-    guard end <= data.count else { throw ProtocolDecodeError.malformed }
-    let (fields, next) = try GeneratedProtocol.decodeGuiDiagnosticsDrawerFields(data, start, end)
-    guard next == end, fields.replaceRows <= 1,
-          fields.replaceRows != 0 || fields.rows.isEmpty else {
-        throw ProtocolDecodeError.malformed
-    }
-    try FrameDecodeAccounting.reserve(.arrayEntries, fields.rows.count)
-    var previousID: UInt64 = 0
-    let rows = try fields.rows.map { row in
-        guard row.id > previousID, (1...4).contains(row.severity) else {
-            throw ProtocolDecodeError.malformed
-        }
-        previousID = row.id
-        return Wire.DiagnosticDrawerRow(
-            id: row.id, severity: row.severity, message: row.message,
-            location: row.location, producer: row.producer
-        )
-    }
-    let drawer = Wire.DiagnosticsDrawer(
-        offer: fields.offer, focused: fields.focused != 0, selectedID: fields.selectedID,
-        title: fields.title,
-        hints: fields.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
-        empty: fields.empty.title.isEmpty ? nil : Wire.EmptyList(
-            glyph: fields.empty.glyph, title: fields.empty.title, why: fields.empty.why,
-            selected: fields.empty.selected,
-            actions: fields.empty.actions.map {
-                Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label)
-            }
-        ),
-        replaceRows: fields.replaceRows != 0, rows: rows
-    )
-    return (.guiDiagnosticsDrawer(drawer), 5 + payloadLength)
-}
-
 func decodeGUIInstallOutputDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
     guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
     let payloadLength = Int(try readU32(data, rest))
@@ -244,67 +205,6 @@ private func installOutputDrawerIsWellFormed(_ fields: GeneratedProtocol.GuiInst
         return false
     }
     return zip(fields.lines, fields.lines.dropFirst()).allSatisfy { $0.id != .max && $1.id == $0.id + 1 }
-}
-
-func decodeGUIQuickfixDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    guard data.count >= rest + 4 else { throw ProtocolDecodeError.malformed }
-    let payloadLength = Int(try readU32(data, rest))
-    let start = rest + 4
-    let end = start + payloadLength
-    guard end <= data.count else { throw ProtocolDecodeError.malformed }
-    let (fields, next) = try GeneratedProtocol.decodeGuiQuickfixDrawerFields(data, start, end)
-    guard next == end, fields.replaceRows <= 1,
-          fields.replaceRows != 0 || fields.rows.isEmpty else {
-        throw ProtocolDecodeError.malformed
-    }
-    try FrameDecodeAccounting.reserve(.arrayEntries, fields.rows.count)
-    let rows = fields.rows.enumerated().map { index, row in
-        Wire.QuickfixDrawerRow(id: UInt32(index + 1), location: row.location, text: row.text)
-    }
-    let drawer = Wire.QuickfixDrawer(
-        offer: fields.offer, focused: fields.focused != 0, selectedID: fields.selectedID,
-        currentID: fields.currentID, title: fields.title,
-        hints: fields.hints.map { Wire.TasksDrawer.Hint(key: $0.key, label: $0.label) },
-        replaceRows: fields.replaceRows != 0, rows: rows
-    )
-    return (.guiQuickfixDrawer(drawer), 5 + payloadLength)
-}
-
-func decodeGUIOutputDrawerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    var header = try ByteCursor(data, range: rest..<data.endIndex)
-    let length = Int(try header.readUInt32())
-    let payload = try header.readSubcursor(count: length)
-    let end = payload.offset + length
-    let (fields, next) = try GeneratedProtocol.decodeGuiOutputDrawerFields(data, payload.offset, end)
-    guard next == end, fields.focused <= 1, fields.follow <= 1, fields.replaceRows <= 1, fields.filtersChanged <= 1,
-          fields.anchorID == 0 || (fields.follow == 0 && fields.anchorID >= fields.firstRetainedID),
-          fields.offer != 0 || (fields.rows.isEmpty && fields.anchorID == 0 &&
-                                fields.resumeGeneration == 0 && fields.scrollSequence == 0) else {
-        throw ProtocolDecodeError.malformed
-    }
-    try FrameDecodeAccounting.reserve(.arrayEntries, fields.rows.count)
-    var previousID: UInt32 = 0
-    let rows = try fields.rows.map { row in
-        guard row.id > previousID, row.id >= fields.firstRetainedID,
-              row.level < 4, row.subsystem < 8, row.hasSource <= 1 else {
-            throw ProtocolDecodeError.malformed
-        }
-        previousID = row.id
-        return Wire.OutputDrawerRow(
-            id: row.id, level: MessageLevel(rawValue: row.level), subsystem: MessageSubsystem(rawValue: row.subsystem),
-            tsSecs: row.tsSecs, hasSource: row.hasSource != 0, text: row.text
-        )
-    }
-    let drawer = Wire.OutputDrawer(
-        offer: fields.offer, streamInstance: fields.streamInstance, focused: fields.focused != 0,
-        title: fields.title, levelMask: fields.levelMask, subsystemMask: fields.subsystemMask,
-        query: fields.query, selectedID: fields.selectedID, follow: fields.follow != 0,
-        heightPercent: fields.heightPercent, replaceRows: fields.replaceRows != 0,
-        firstRetainedID: fields.firstRetainedID, rows: rows,
-        anchorID: fields.anchorID, resumeGeneration: fields.resumeGeneration, scrollSequence: fields.scrollSequence,
-        levelLabel: fields.levelLabel, subsystemLabel: fields.subsystemLabel, filtersChanged: fields.filtersChanged != 0
-    )
-    return (.guiOutputDrawer(drawer), 5 + length)
 }
 
 func decodeGUIEditTimelineCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
