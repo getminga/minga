@@ -57,12 +57,13 @@
 (* Switches. The reversed orderings of AC 4 are FileBeforePending,         *)
 (* SaveBeforeDrop and StopWaitsForSave. MatchBeforeReload,                 *)
 (* CancelOnlyParked, AutoSaveSkipsOnConflict, ClearYGateOnSave,           *)
-(* HoldOriginOnUndoFail=FALSE and MarkPendingOnStagedFail=FALSE guard the  *)
-(* model's bug checks. The resolution switches (RetryOnClean, CommitOnOpen,*)
-(* RestoreNearest, DropAndSaveAtomic, CancelFlags, UndoWaitsForHalt,       *)
-(* HoldOriginOnUndoFail, MarkPendingOnStagedFail) are all enabled in every *)
-(* must-pass config (LiveEdits.cfg, checks/*.cfg, simulate.cfg). Turning   *)
-(* any one off (or setting ClearYGateOnSave=TRUE) is checked under         *)
+(* HoldOriginOnUndoFail=FALSE, MarkPendingOnStagedFail=FALSE and           *)
+(* MarkPendingOnUnstagedFail=FALSE guard the model's bug checks. The       *)
+(* resolution switches (RetryOnClean, CommitOnOpen, RestoreNearest,        *)
+(* DropAndSaveAtomic, CancelFlags, UndoWaitsForHalt, HoldOriginOnUndoFail, *)
+(* MarkPendingOnStagedFail, MarkPendingOnUnstagedFail) are all enabled in  *)
+(* every must-pass config (LiveEdits.cfg, checks/*.cfg, simulate.cfg).     *)
+(* Turning any one off (or setting ClearYGateOnSave=TRUE) is checked under *)
 (* bugs/*.cfg.                                                             *)
 (*                                                                         *)
 (* Both Stop (Cmd-.) and reject confirmation (y on SPC a d or SPC a u)     *)
@@ -82,8 +83,12 @@
 (* surviving pending records until deferred dirty swap republish, next     *)
 (* write, or termination, and OrderlyTerminate (which can flush cpPending  *)
 (* on close or BEAM crash) is distinct from abrupt OS Crash. CrashSafeNow  *)
-(* tracks specific InMemCpAtom and lostCpAtoms entries under DirtySwapSeed *)
-(* so live writes, other atoms, and post-reopen writes stay checked.       *)
+(* splits DirtySwapSeed unpersisted memory windows into InMemCpUnreviewed  *)
+(* (staged save pending+saved failures) and InMemCpKeptUnstaged (dirty     *)
+(* Keep followed by an intentionally unstaged save before checkpoint       *)
+(* publish, matching process.ex:10015-10017 and recovery.ex:471) plus      *)
+(* per-atom lostCpAtoms, so all live writes, kept attributions with a      *)
+(* prior saved checkpoint, and post-reopen writes remain checked.          *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -125,6 +130,7 @@ CONSTANTS
     UndoWaitsForHalt,     \* SPC a u's y waits until the stopped task has halted before rejecting
     HoldOriginOnUndoFail, \* SPC a u holds the origin file whenever any file's save or reject fails
     MarkPendingOnStagedFail, \* failed staged-save checkpoint promotion sets cpPending=TRUE (#5780)
+    MarkPendingOnUnstagedFail, \* failed unstaged-save checkpoint promotion sets cpPending=TRUE (process.ex:10108)
     UserAnswersPrompts    \* liveness assumes you eventually save (:w when auto-save is off or disk changed) and answer save prompts (:w! or :e!)
 
 Files   == {"f1", "f2"}
@@ -669,7 +675,7 @@ PhaseStep(f) ==
         gSave == IF ph.kind = "save" /\ ph.from = "editor" /\ editor.prog # <<>>
                  THEN [g EXCEPT !.yReleased = [r \in Reqs |-> @[r] \/ r \in TaskParked(b)]]
                  ELSE g
-        markUncommitted == IF ph.staged THEN MarkPendingOnStagedFail ELSE TRUE
+        markUncommitted == IF ph.staged THEN MarkPendingOnStagedFail ELSE MarkPendingOnUnstagedFail
     IN /\ b.open
        /\ \/ /\ ph.st = "pend" /\ ph.kind = "minga"
              /\ \/ \* LocalWriter before_commit cancellation check catches stop or active reject gate before rename.
@@ -1094,14 +1100,25 @@ HasDurableCp(f, a) ==
     \/ (rec[f].committed.has /\ rec[f].committed.au[a] \in {"minga", "kept"})
     \/ (rec[f].pending.has /\ rec[f].pending.au[a] \in {"minga", "kept"})
 
-\* Under DirtySwapSeed (a dirty-only swap with no saved checkpoint where staged pending/saved writes failed),
-\* only the specific seeded atom held solely in memCp/in-flight save has no durable checkpoint until flushed.
-InMemCpAtom(f, a) ==
+\* Under DirtySwapSeed (a dirty-only swap with no saved checkpoint):
+\* 1. InMemCpUnreviewed: a staged save of unreviewed "minga" text failed both pending and saved checkpoint writes (MaxFail = 2).
+\* 2. InMemCpKeptUnstaged: Keep cleared unreviewed? while dirty with no prior saved checkpoint, so save/auto-save runs unstaged
+\*    (process.ex:10015-10017) and holds "kept" only in memory between file rename and publish_saved_checkpoint (recovery.ex:471).
+InMemCpUnreviewed(f, a) ==
     /\ DirtySwapSeed
     /\ buf[f].open
     /\ ~HasDurableCp(f, a)
-    /\ \/ (buf[f].cpPending /\ buf[f].memCp.has /\ buf[f].memCp.au[a] \in {"minga", "kept"})
-       \/ (buf[f].ph.st = "file" /\ buf[f].ph.kind \in {"save", "force"} /\ buf[f].ph.nxt[a] \in {"minga", "kept"})
+    /\ \/ (buf[f].cpPending /\ buf[f].memCp.has /\ buf[f].memCp.au[a] = "minga")
+       \/ (buf[f].ph.st = "file" /\ buf[f].ph.kind \in {"save", "force"} /\ buf[f].ph.nxt[a] = "minga")
+
+InMemCpKeptUnstaged(f, a) ==
+    /\ DirtySwapSeed
+    /\ buf[f].open
+    /\ ~HasDurableCp(f, a)
+    /\ \/ (buf[f].cpPending /\ buf[f].memCp.has /\ buf[f].memCp.au[a] = "kept")
+       \/ (buf[f].ph.st = "file" /\ buf[f].ph.kind \in {"save", "force"} /\ buf[f].ph.nxt[a] = "kept")
+
+InMemCpAtom(f, a) == InMemCpUnreviewed(f, a) \/ InMemCpKeptUnstaged(f, a)
 
 NeedCrashFlush(f) ==
     buf[f].open /\ buf[f].ph.st = "idle" /\ ~Dirty(buf[f]) /\ buf[f].cpPending /\ buf[f].memCp.has /\ CommitOnOpen
@@ -1306,8 +1323,10 @@ StopHaltsCleanly ==
        /\ \A r \in Reqs : req[r].st \in Done
 
 \* AC 2, decision 7: if the process died now, opening each file would attribute every line correctly.
-\* When DirtySwapSeed holds, a seeded dirty-only atom whose staged pending and saved checkpoint writes both failed
-\* stays in memory (cpPending/in-flight save) until OrderlyTerminate flushes it; only that specific atom is exempted while in memory or if lost before flush.
+\* Under DirtySwapSeed (no prior saved checkpoint), a seeded dirty-only atom stays solely in memory until publish/OrderlyTerminate
+\* in two cases: InMemCpUnreviewed (staged save failed pending+saved writes) and InMemCpKeptUnstaged (dirty Keep followed by
+\* intentionally unstaged save/auto-save per process.ex:10015-10017 before publish_saved_checkpoint). Only that specific seeded
+\* atom is exempted while in memory or if lost on abrupt Crash/failed flush; all live writes and saved-checkpoint kept edits stay checked.
 CrashSafeNow ==
     \A f \in Files :
         LET o == OpenAuth(rec[f], disk[f])
