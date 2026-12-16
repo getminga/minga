@@ -218,14 +218,21 @@ defmodule MingaAgent.Tools.SandboxLinuxHardeningTest do
 
     test "a second command running at the same time keeps the protection until both end", ctx do
       policy = policy!(ctx.workspace)
+      gate = Minga.Test.FifoGate.open!(ctx.workspace)
+      ready = Path.join(ctx.workspace, "slow-ready")
 
       slow =
         Task.async(fn ->
-          run("sleep 1; echo x > .minga.exs; echo slow=$?", ctx.workspace, policy)
+          run(
+            "touch #{ready}; #{Minga.Test.FifoGate.shell_wait(gate)}; echo x > .minga.exs; echo slow=$?",
+            ctx.workspace,
+            policy
+          )
         end)
 
-      Process.sleep(300)
+      wait_for(ready)
       assert run("true", ctx.workspace, policy) == ""
+      Minga.Test.FifoGate.release(gate)
       assert Task.await(slow, wait_timeout()) =~ failed("slow")
       refute File.exists?(Path.join(ctx.workspace, ".minga.exs"))
     end

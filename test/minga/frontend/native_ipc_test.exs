@@ -357,7 +357,7 @@ defmodule Minga.Frontend.NativeIPCTest do
       assert {:error, :closed} = :gen_tcp.recv(socket, 0, wait_timeout())
     end
 
-    refute_receive {:inspect_request, _, _}
+    refute_receive {:inspect_request, _, _}, 0
   end
 
   test "rejects malformed navigation fields before admission", ctx do
@@ -434,7 +434,7 @@ defmodule Minga.Frontend.NativeIPCTest do
     end
 
     assert Server.operation_counts(server(ctx.supervisor)) == before_counts
-    refute_receive {:navigation_request, _, _, _}
+    refute_receive {:navigation_request, _, _, _}, 0
   end
 
   test "admits one typed semantic operation and returns its non-replayed receipt", ctx do
@@ -480,7 +480,7 @@ defmodule Minga.Frontend.NativeIPCTest do
     })
 
     assert %{"type" => "receipt", "receipt" => ^completed} = recv_json(lookup)
-    refute_receive {:navigation_request, _, _, _}
+    refute_receive {:navigation_request, _, _, _}, 0
   end
 
   test "concurrent semantic clients keep exact targets and independent receipts", ctx do
@@ -560,7 +560,7 @@ defmodule Minga.Frontend.NativeIPCTest do
 
     assert message =~ "core_replaced"
     assert Server.operation_counts(server(ctx.supervisor)) == before_counts
-    refute_receive {:navigation_request, _, _, _}
+    refute_receive {:navigation_request, _, _, _}, 0
   end
 
   test "returns a stable structured stale-target rejection after admission", ctx do

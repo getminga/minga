@@ -73,8 +73,10 @@ defmodule Minga.Clipboard.System do
   end
 
   @doc "Writes through an already resolved clipboard executable and its arguments."
-  @spec write(String.t(), {String.t(), [String.t()]}) :: :ok | {:error, term()}
-  def write(text, {path, args}) when is_binary(text), do: run_write(path, args, text)
+  @spec write(String.t(), {String.t(), [String.t()]}, pos_integer()) :: :ok | {:error, term()}
+  def write(text, {path, args}, timeout_ms \\ 5_000)
+      when is_binary(text) and is_integer(timeout_ms) and timeout_ms > 0,
+      do: run_write(path, args, text, timeout_ms)
 
   # ── Tool detection and caching ─────────────────────────────────────────────
 
@@ -162,15 +164,15 @@ defmodule Minga.Clipboard.System do
     end
   end
 
-  @spec run_write(String.t(), [String.t()], String.t()) :: :ok | {:error, term()}
-  defp run_write(executable, args, text) do
+  @spec run_write(String.t(), [String.t()], String.t(), pos_integer()) :: :ok | {:error, term()}
+  defp run_write(executable, args, text, timeout_ms) do
     # The shipped native runner feeds exactly the supplied bytes, closes the
     # child's stdin and owns its process group. Its timeout result is emitted
     # only after the terminated child has been reaped, so a later clipboard
     # writer cannot overtake a still-running older command.
     helper = Path.join(:code.priv_dir(:minga), "minga-hook-runner")
     command = "exec " <> Enum.map_join([executable | args], " ", &shell_quote/1)
-    arguments = ["5000", Integer.to_string(byte_size(text)), command]
+    arguments = [Integer.to_string(timeout_ms), Integer.to_string(byte_size(text)), command]
 
     port =
       Port.open({:spawn_executable, helper}, [

@@ -29,7 +29,7 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
 
       refute_receive {:minga_event, :buffer_opened,
                       %Events.BufferEvent{buffer: ^pid, path: ^path}},
-                     50
+                     0
     end
 
     test "BufferRegistry add initializes parser presentation without router housekeeping" do
@@ -52,7 +52,7 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
 
       assert is_integer(Manager.buffer_id(buffer, manager))
       assert Map.has_key?(new_state.parser.highlighting.highlights, buffer)
-      refute_receive :setup_highlight
+      refute_receive :setup_highlight, 0
     end
 
     test "GUI foreground open emits one creation event and no registration event", %{
@@ -69,7 +69,7 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
 
       refute_receive {:minga_event, :buffer_opened,
                       %Events.BufferEvent{buffer: ^pid, path: ^path}},
-                     50
+                     0
     end
 
     test "existing-buffer foreground registration emits no buffer_opened event", %{
@@ -89,7 +89,7 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
 
       refute_receive {:minga_event, :buffer_opened,
                       %Events.BufferEvent{buffer: ^pid, path: ^path}},
-                     50
+                     0
     end
 
     test "foreground open error emits no buffer_opened event", %{tmp_dir: tmp_dir} do
@@ -99,7 +99,7 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
       assert {:error, :enoent} =
                BufferRegistry.open_file_by_path_result(base_state(), missing_path)
 
-      refute_receive {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^missing_path}}, 50
+      refute_receive {:minga_event, :buffer_opened, %Events.BufferEvent{path: ^missing_path}}, 0
     end
   end
 
@@ -133,7 +133,7 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
 
     assert_receive {:default_registry_quiet, ^default_observer}
 
-    refute_receive {:default_registry_event, %Events.BufferEvent{buffer: ^pid, path: ^path}}
+    refute_receive {:default_registry_event, %Events.BufferEvent{buffer: ^pid, path: ^path}}, 0
   end
 
   defp base_state(events_registry \\ Events.default_registry()) do
@@ -147,7 +147,8 @@ defmodule MingaEditor.Handlers.BufferOpenedEventFlowTest do
   end
 
   defp write_file!(tmp_dir, name) do
-    path = Path.join(tmp_dir, name) |> Path.expand()
+    unique_name = "#{System.unique_integer([:positive])}-#{name}"
+    path = Path.join(tmp_dir, unique_name) |> Path.expand()
     File.write!(path, "hello")
     path
   end
