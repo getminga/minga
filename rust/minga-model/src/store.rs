@@ -137,6 +137,23 @@ impl Row {
     }
 }
 
+/// A row with no spans or inline objects, for tests that build a store directly.
+#[cfg(test)]
+pub(crate) fn test_row(row_id: u64, row_type: u8, source_lines: u32, text: &str) -> Row {
+    Row {
+        row_type,
+        row_id,
+        buf_line: 0,
+        content_hash: 0,
+        source_lines,
+        content: Arc::new(RowContent {
+            text: text.into(),
+            spans: Box::new([]),
+            inline_objects: Box::new([]),
+        }),
+    }
+}
+
 /// Copies one decoded row out of its buffer, checking its text once. `None` when the row does not belong to `buffer`, which the wire crate's decoders never produce.
 pub fn row_from_wire(buffer: &RowBuffer, row: &RowRef) -> Option<Row> {
     let text = text_or_empty(buffer.text(row)?);

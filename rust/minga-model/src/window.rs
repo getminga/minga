@@ -511,14 +511,36 @@ fn last_text_line_for_store(
     if total <= 1 {
         return 0;
     }
-    let last = u32::try_from(total - 1).unwrap_or(u32::MAX);
-    if let Some(resolved) = resolve_anchor(store.rows(), hint, last, 0)
-        && let Some(row) = store.row(resolved.row as usize)
-        && row.text().is_empty()
-    {
-        return last.saturating_sub(1);
+    let Ok(last) = u32::try_from(total - 1) else {
+        // A line past `u32::MAX` cannot be named, so the anchor of `u32::MAX` itself is checked, as it always was.
+        return match resolve_anchor(store.rows(), hint, u32::MAX, 0) {
+            Some(resolved) if row_is_empty(store, resolved.row as usize) => u32::MAX - 1,
+            _ => u32::MAX,
+        };
+    };
+    match last_line_first_row(store) {
+        Some(row) if row_is_empty(store, row) => last.saturating_sub(1),
+        _ => last,
     }
-    last
+}
+
+fn row_is_empty(store: &RowStore, index: usize) -> bool {
+    store.row(index).is_some_and(|row| row.text().is_empty())
+}
+
+/// The row `resolve_anchor` names for the last source line with no offset: the last counting row, or row 0 when that row also starts the first line.
+///
+/// It walks back from the end over the rows that count for no line, so it costs the rows after the last line's counting row (its wrap continuations and virtual lines), not the rows between the viewport and the end. Walking forward from the anchor hint, as `resolve_anchor` does, made every rows delta cost the whole document below the viewport (#5815).
+fn last_line_first_row(store: &RowStore) -> Option<usize> {
+    let rows = store.rows();
+    let after = rows
+        .iter()
+        .rev()
+        .take_while(|row| row.source_lines() == 0)
+        .count();
+    let group = rows.len().checked_sub(after + 1)?;
+    let lines_before = store.line_total() - u64::from(rows[group].source_lines());
+    Some(if lines_before == 0 { 0 } else { group })
 }
 
 fn window_last_text_line(window: &Window) -> u32 {
@@ -749,4 +771,72 @@ pub fn stage_overlay_delta(
         window.document_highlights = shared(&delta.hover_source);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::test_row;
+
+    /// The kinds of row a wrapped resident store may hold, as (row type, source lines, text): normal rows, fold headers of two lines, virtual lines and wrap continuations, each with and without text.
+    const KINDS: [(u8, u32, &str); 8] = [
+        (0, 1, "a"),
+        (0, 1, ""),
+        (1, 2, "f"),
+        (1, 2, ""),
+        (2, 0, "v"),
+        (2, 0, ""),
+        (4, 0, "w"),
+        (4, 0, ""),
+    ];
+
+    /// What `last_text_line_for_store` returned before #5815: the anchor of the last line with no offset, resolved from row 0.
+    fn by_anchor(store: &RowStore) -> u32 {
+        let total = store.line_total();
+        if total <= 1 {
+            return 0;
+        }
+        let last = u32::try_from(total - 1).unwrap();
+        match resolve_anchor(store.rows(), LinePosition::default(), last, 0) {
+            Some(resolved) if row_is_empty(store, resolved.row as usize) => last - 1,
+            _ => last,
+        }
+    }
+
+    /// Walking back from the end finds the same last text line as resolving the last line's anchor, for every store of up to five rows and every exact hint, including a last line that is also the first, after rows that count for none.
+    #[test]
+    fn the_last_text_line_matches_the_anchor_of_the_last_line() {
+        let mut stores = 0;
+        for len in 0..=5u32 {
+            for mut code in 0..KINDS.len().pow(len) {
+                let mut rows = Vec::new();
+                for row_id in 0..len {
+                    let (row_type, source_lines, text) = KINDS[code % KINDS.len()];
+                    code /= KINDS.len();
+                    rows.push(test_row(u64::from(row_id), row_type, source_lines, text));
+                }
+                let Ok(store) = RowStore::build(rows, StoreMode::ResidentWrapped) else {
+                    continue;
+                };
+                stores += 1;
+                let want = by_anchor(&store);
+                let mut hint = LinePosition::default();
+                loop {
+                    assert_eq!(
+                        last_text_line_for_store(&store, hint, StoreMode::ResidentWrapped, None),
+                        want,
+                        "{:?} hint {hint:?}",
+                        store.rows()
+                    );
+                    if hint.index == store.len() as u64 {
+                        break;
+                    }
+                    hint.lines_before +=
+                        u64::from(store.rows()[hint.index as usize].source_lines());
+                    hint.index += 1;
+                }
+            }
+        }
+        assert!(stores > 1000, "only {stores} stores were valid");
+    }
 }
