@@ -19,7 +19,7 @@ use crate::quit::ApplicationQuit;
 use minga_model::connection::{Delivery, FailureCause};
 use minga_model::{Committed, Frame, Model};
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::outbound::Outbound;
+use minga_wire::outbound::{Outbound, WindowRefMiss};
 
 use crate::encode::encode_packet4;
 use crate::stream::PacketAssembler;
@@ -139,6 +139,23 @@ fn is_identity_reason(reason: FrameRejectionReason) -> bool {
             | FrameRejectionReason::FrameSequenceNotIncreasing
             | FrameRejectionReason::BaseSequenceMismatch
     )
+}
+
+/// Turns a `missing_window_reference` rejection the chrome traced to one window into a `window_ref_miss` for that window.
+fn window_ref_miss(status: Option<Outbound>, missed_window_ref: Option<u16>) -> Option<Outbound> {
+    match (status, missed_window_ref) {
+        (Some(Outbound::FrameRejected(rejected)), Some(window_id))
+            if rejected.reason == FrameRejectionReason::MissingWindowReference.to_wire() =>
+        {
+            Some(Outbound::WindowRefMiss(WindowRefMiss {
+                generation: rejected.generation,
+                frame_seq: rejected.frame_seq,
+                last_applied_frame_seq: rejected.last_applied_frame_seq,
+                window_id,
+            }))
+        }
+        (status, _) => status,
+    }
 }
 
 /// Whether two content verdicts disagree on commit. A refusal only Swift can make (its resource policy) is a check the core does not have, not a disagreement.
@@ -282,8 +299,9 @@ impl MingaCore {
                 let last_applied = self.model.committed().last_applied_frame_seq();
                 let mut checked: Option<Option<FrameRejectionReason>> = None;
                 let chrome = &self.chrome;
+                let mut missed_window_ref: Option<u16> = None;
                 let (status, kept) = self.model.handle_checked(&delivery, |next, staged| {
-                    let staged = chrome.stage(next, staged);
+                    let staged = chrome.stage_recording_miss(next, staged, &mut missed_window_ref);
                     let core = staged.as_ref().err().copied();
                     checked = Some(core);
                     match (staged, swift_verdict) {
@@ -296,6 +314,8 @@ impl MingaCore {
                         (Ok(staged), _) => Ok(staged),
                     }
                 });
+                // A delta whose retained document the chrome cannot find names its window, so the BEAM recovers that window alone, as GTK does (`DeltaRefMissIsTargeted`).
+                let status = window_ref_miss(status, missed_window_ref);
                 // The check runs only when the model would publish. Otherwise a content rejection from the model is the core's verdict, and an identity rejection or a dropped frame is no content verdict at all.
                 let core_verdict = checked.or_else(|| match &status {
                     Some(Outbound::FrameRejected(rejected)) => {

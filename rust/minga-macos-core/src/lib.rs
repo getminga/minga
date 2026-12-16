@@ -1265,6 +1265,44 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_review_delta_missing_its_retained_document_is_a_targeted_window_ref_miss() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        assert_eq!(
+            settle(&mut core, staged(1, None)).status,
+            SettledStatus::Applied
+        );
+        core.take_outbound();
+
+        // gui_task_review for window 7 offering on a document the frontend never retained.
+        let mut body = Vec::new();
+        body.extend(7u16.to_be_bytes());
+        body.extend(1u64.to_be_bytes());
+        body.extend(50u64.to_be_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.push(0);
+        body.extend(0u32.to_be_bytes());
+        let mut review = vec![opcodes::GUI_TASK_REVIEW];
+        review.extend((body.len() as u32).to_be_bytes());
+        review.extend(body);
+        let mut delta = begin_frame(2, 1, 1);
+        delta.extend(review);
+        delta.extend(commit_frame(2, 0));
+        core.receive(deliveries(&delta));
+
+        let settled = settle(
+            &mut core,
+            staged(2, Some(FrameRejectionReason::MissingWindowReference)),
+        );
+        assert_eq!(settled.status, SettledStatus::RefMiss { window_id: 7 });
+        assert!(!settled.disagreement);
+        let status = core.take_outbound().expect("the miss is answered");
+        assert_eq!(status[4], opcodes::WINDOW_REF_MISS);
+        assert!(core.take_outbound().is_none());
+    }
+
+    #[test]
     fn replacing_the_connection_forgets_frames_but_keeps_the_quit_handshake() {
         let mut core = MingaCore::new();
         core.receive(deliveries(&keyframe(1, 1)));
