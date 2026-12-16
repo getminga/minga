@@ -193,6 +193,7 @@ fn exercise_drawer() {
         control(&drawer_widget, key).emit_clicked();
         assert_eq!(sent.take(), [command]);
     }
+    embedded_nul_preserves_message_and_trace_suffix(&mut session, &window, &messages);
     control(&drawer_widget, "Save failed").emit_clicked();
     assert_eq!(sent.take(), [OutputDrawerCommand::Select { row_id: 33 }]);
     let visit = find_widget(&drawer_widget, &|widget| {
@@ -305,6 +306,22 @@ fn exercise_drawer() {
     let bounds = error.compute_bounds(&drawer_widget).expect("visible error");
     assert!(bounds.y() >= 0.0 && bounds.y() + bounds.height() <= drawer_widget.height() as f32);
     window.close();
+}
+
+fn embedded_nul_preserves_message_and_trace_suffix(
+    session: &mut Session,
+    window: &gtk::Window,
+    messages: &GuiOutputDrawer,
+) {
+    let mut with_nul = messages.clone();
+    with_nul.rows[2].text = b"Save failed\0permission denied\n  stack trace\0: save/1".to_vec();
+    session.show(with_nul);
+    paint(window);
+    let root = session.drawer.widget();
+    assert!(label_within(&root, "Save failed�permission denied").is_some());
+    assert!(label_within(&root, "stack trace�: save/1").is_some());
+    session.show(messages.clone());
+    paint(window);
 }
 
 fn row(id: u32, level: u8, text: &[u8], has_source: bool) -> OutputDrawerRow {

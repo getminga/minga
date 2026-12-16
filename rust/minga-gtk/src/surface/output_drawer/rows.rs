@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -177,15 +178,15 @@ fn row_button(
         .css_classes([class])
         .build();
     let weak = item.downgrade();
+    let actions = Rc::clone(actions);
     connect_button(
         &button,
-        actions,
         move || {
             let row = list_row(&weak.upgrade()?)?;
             let row = row.borrow::<ListRow>();
             Some((row.offer, row.row.id))
         },
-        command,
+        move |offer, row_id| actions.send(offer, command(row_id)),
     );
     button
 }
@@ -306,10 +307,18 @@ impl RowWidgets {
             seconds / 60 % 60,
             seconds % 60
         );
+        // GTK labels and accessibility properties use C strings. Keep the
+        // retained bytes unchanged, including text after an embedded NUL.
         let text = checked_text(&row.text);
+        let text = if text.contains('\0') {
+            Cow::Owned(text.replace('\0', "�"))
+        } else {
+            text
+        };
         let (message, trace) = text.split_once('\n').unwrap_or((&text, ""));
+        let message = message.trim_end_matches('\r');
         let trace = trace.trim_matches(['\n', '\r']);
-        self.message.set_label(message.trim_end_matches('\r'));
+        self.message.set_label(message);
         self.source.set_label(source);
         self.time.set_label(&time);
         self.select

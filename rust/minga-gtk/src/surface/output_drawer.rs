@@ -22,7 +22,7 @@ use crate::style::metrics::{list_drawer as metrics, spacing};
 
 use frame::DrawerFrame;
 use rows::Rows;
-use viewport::{NativeMotion, Viewport};
+use viewport::Viewport;
 
 const DEFAULT_PERCENT: u8 = 40;
 const MIN_PERCENT: u8 = 10;
@@ -46,7 +46,6 @@ impl From<&GuiOutputDrawer> for Offer {
 struct Actions {
     sink: IntentSink,
     current: RefCell<Option<Arc<RetainedOutput>>>,
-    native_motion: NativeMotion,
 }
 
 impl Actions {
@@ -64,7 +63,6 @@ impl Actions {
                 return;
             }
             match command {
-                Command::FollowLatest => self.native_motion.before_discrete_input(),
                 Command::Visit { row_id } => {
                     if !drawer
                         .row_index(row_id)
@@ -96,9 +94,8 @@ impl Actions {
 /// widget (or the drawer is replaced) before the release.
 fn connect_button(
     button: &gtk::Button,
-    actions: &Rc<Actions>,
     target: impl Fn() -> Option<(Offer, u32)> + 'static,
-    command: impl Fn(u32) -> Command + 'static,
+    activate: impl Fn(Offer, u32) + 'static,
 ) {
     button.set_focus_on_click(false);
     let target = Rc::new(target);
@@ -129,10 +126,9 @@ fn connect_button(
         glib::Propagation::Proceed
     });
     button.add_controller(capture);
-    let actions = Rc::clone(actions);
     button.connect_clicked(move |_| {
         if let Some((offer, row)) = pressed.take().unwrap_or_else(|| target()) {
-            actions.send(offer, command(row));
+            activate(offer, row);
         }
     });
 }
@@ -146,7 +142,7 @@ struct Pill {
 }
 
 impl Pill {
-    fn new(icon: &str, key: &'static str, command: Command, actions: &Rc<Actions>) -> Self {
+    fn new(icon: &str, key: &'static str) -> Self {
         let box_ = gtk::Box::new(gtk::Orientation::Horizontal, spacing::MD as i32);
         let icon = gtk::Label::new(Some(icon));
         icon.add_css_class("minga-output-pill-icon");
@@ -166,13 +162,6 @@ impl Pill {
             .valign(gtk::Align::Center)
             .css_classes(["minga-output-pill"])
             .build();
-        let current = Rc::clone(actions);
-        connect_button(
-            &button,
-            actions,
-            move || Some((current.offer()?, 0)),
-            move |_| command.clone(),
-        );
         Self {
             button,
             content: box_,
@@ -180,6 +169,15 @@ impl Pill {
             words,
             key,
         }
+    }
+
+    fn connect(&self, actions: &Rc<Actions>, activate: impl Fn(Offer) + 'static) {
+        let actions = Rc::clone(actions);
+        connect_button(
+            &self.button,
+            move || Some((actions.offer()?, 0)),
+            move |offer, _| activate(offer),
+        );
     }
 
     fn describe(&self, words: &str, label: &str, help: &str) {
@@ -220,12 +218,22 @@ impl Header {
             .xalign(0.0)
             .css_classes(["minga-output-title"])
             .build();
-        let levels = Pill::new("≡", "l", Command::OpenLevels, actions);
-        let sources = Pill::new("▤", "s", Command::OpenSubsystems, actions);
-        let search = Pill::new("⌕", "/", Command::OpenQuery, actions);
-        let reset = Pill::new("↺", "r", Command::ResetFilters, actions);
-        let latest = Pill::new("↧", "G", Command::FollowLatest, actions);
-        let close = Pill::new("×", "q", Command::Close, actions);
+        let levels = Pill::new("≡", "l");
+        let sources = Pill::new("▤", "s");
+        let search = Pill::new("⌕", "/");
+        let reset = Pill::new("↺", "r");
+        let latest = Pill::new("↧", "G");
+        let close = Pill::new("×", "q");
+        for (pill, command) in [
+            (&levels, Command::OpenLevels),
+            (&sources, Command::OpenSubsystems),
+            (&search, Command::OpenQuery),
+            (&reset, Command::ResetFilters),
+            (&close, Command::Close),
+        ] {
+            let sink = Rc::clone(actions);
+            pill.connect(actions, move |offer| sink.send(offer, command.clone()));
+        }
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         widget.append(&title);
@@ -366,7 +374,6 @@ impl OutputDrawer {
         let actions = Rc::new(Actions {
             sink,
             current: RefCell::new(None),
-            native_motion: NativeMotion::default(),
         });
         let header = Rc::new(Header::new(&actions));
         let rows = Rows::new(&actions);
@@ -428,6 +435,10 @@ impl OutputDrawer {
                 header.set_held(held);
             }
         });
+        let latest = Rc::clone(&viewport);
+        header
+            .latest
+            .connect(&actions, move |offer| latest.follow_latest(offer));
         Self {
             frame,
             header,
@@ -440,18 +451,9 @@ impl OutputDrawer {
         }
     }
 
-    /// The BEAM interprets keys. While its drawer owns focus, don't publish
-    /// motion from an earlier wheel gesture after forwarding the next key.
+    /// Publish any preceding wheel hold before forwarding a key to the BEAM.
     pub fn before_key_input(&self) {
-        if self
-            .actions
-            .current
-            .borrow()
-            .as_ref()
-            .is_some_and(|drawer| drawer.presentation.focused != 0)
-        {
-            self.actions.native_motion.before_discrete_input();
-        }
+        self.viewport.before_key_input();
     }
 
     pub fn set_available_height(&self, height: i32) {

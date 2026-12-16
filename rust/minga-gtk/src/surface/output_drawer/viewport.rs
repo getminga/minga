@@ -17,34 +17,85 @@ struct Scroll {
     sequence: u32,
     applied_resume: u32,
     reading_anchor: Option<u32>,
+    laid_out_first: Option<u32>,
     observed: Option<(u32, u32)>,
+    motion: NativeMotion,
     target: Option<Destination>,
     reveal_selection: Option<u32>,
     held: bool,
 }
 
 impl Scroll {
-    fn record_scroll_away(
+    fn hold_after_motion(
         &mut self,
-        row_id: u32,
+        row_id: Option<u32>,
         following: bool,
         at_end: bool,
-        motion: &NativeMotion,
-    ) -> Option<u32> {
+    ) -> Option<Command> {
+        self.target = None;
+        self.reveal_selection = None;
+        let row_id = row_id?;
         if following && at_end && self.reading_anchor.is_none() {
             return None;
         }
         // The same row after a key or Latest click is a new user intent.
         // Coalesce only repeated measurements that didn't cross that boundary.
-        if !motion.after_input.replace(false) && self.reading_anchor == Some(row_id) {
+        if !std::mem::take(&mut self.motion.after_input) && self.reading_anchor == Some(row_id) {
             return None;
         }
         self.reading_anchor = Some(row_id);
         self.sequence = self.sequence.wrapping_add(1).max(1);
-        Some(self.sequence)
+        Some(Command::ScrollAway {
+            row_id,
+            scroll_seq: self.sequence,
+        })
     }
 
-    fn accept_follow(&mut self, acknowledged: u32, generation: u32, motion: &NativeMotion) {
+    fn before_discrete_input(
+        &mut self,
+        value: f64,
+        following: bool,
+        at_end: bool,
+        retained: impl FnOnce(u32) -> bool,
+    ) -> Option<Command> {
+        let hold = if self.motion.moved(value) {
+            let last_visible = self.laid_out_first.filter(|&id| retained(id));
+            self.hold_after_motion(last_visible, following, at_end)
+        } else {
+            None
+        };
+        self.motion.sample = None;
+        self.motion.after_input = true;
+        if hold.is_some() {
+            self.observed = None;
+        }
+        hold
+    }
+
+    fn present_selection(&mut self, next: &RetainedOutput, previous: &super::GuiOutputDrawer) {
+        let shown = &next.presentation;
+        let new_scroll_ack = shown.scroll_sequence != previous.scroll_sequence;
+        if shown.follow != 0 || new_scroll_ack || shown.selected_id != previous.selected_id {
+            self.reveal_selection = None;
+        }
+        // A new scroll acknowledgement can share a commit with an earlier
+        // selection. Keep its highlight, but let the wheel own that view.
+        if shown.follow == 0
+            && !new_scroll_ack
+            && shown.scroll_sequence == self.sequence
+            && shown.resume_generation == previous.resume_generation
+            && shown.selected_id != previous.selected_id
+            && shown.level_mask == previous.level_mask
+            && shown.subsystem_mask == previous.subsystem_mask
+            && shown.query == previous.query
+            && next.row_index(previous.selected_id).is_some()
+            && next.row_index(shown.selected_id).is_some()
+        {
+            self.reveal_selection = Some(shown.selected_id);
+        }
+    }
+
+    fn accept_follow(&mut self, acknowledged: u32, generation: u32) {
         if acknowledged != self.sequence {
             return;
         }
@@ -53,8 +104,8 @@ impl Scroll {
         if resumed || self.reading_anchor.is_some() {
             // Input after a key or Latest click is newer than the rejected
             // hold, even if GTK hasn't measured it and sent a sequence yet.
-            if !resumed && !motion.after_input.get() {
-                motion.stop();
+            if !resumed && !self.motion.after_input {
+                self.motion = NativeMotion::default();
             }
             self.applied_resume = generation;
             self.reading_anchor = None;
@@ -64,38 +115,26 @@ impl Scroll {
 }
 
 #[derive(Default)]
-pub(super) struct NativeMotion {
-    sample: Cell<Option<f64>>,
-    after_input: Cell<bool>,
+struct NativeMotion {
+    sample: Option<f64>,
+    after_input: bool,
 }
 
 impl NativeMotion {
-    fn sample(&self, value: f64) {
-        if self.sample.get().is_none() {
-            self.sample.set(Some(value));
-        }
+    fn sample(&mut self, value: f64) {
+        self.sample.get_or_insert(value);
     }
 
-    fn moved(&self, value: f64) -> bool {
+    fn moved(&mut self, value: f64) -> bool {
         if self
             .sample
             .take()
             .is_some_and(|old| (value - old).abs() >= 0.5)
         {
-            self.sample.set(Some(value));
+            self.sample = Some(value);
             return true;
         }
         false
-    }
-
-    pub(super) fn before_discrete_input(&self) {
-        self.sample.set(None);
-        self.after_input.set(true);
-    }
-
-    fn stop(&self) {
-        self.sample.set(None);
-        self.after_input.set(false);
     }
 }
 
@@ -157,8 +196,43 @@ impl Viewport {
     }
 
     pub(super) fn clear(&self) {
-        self.actions.native_motion.stop();
         *self.scroll.borrow_mut() = Scroll::default();
+    }
+
+    pub(super) fn before_key_input(&self) {
+        if let Some(next) = self.actions.current.borrow().as_deref()
+            && next.presentation.focused != 0
+        {
+            self.before_discrete_input(next);
+        }
+    }
+
+    pub(super) fn follow_latest(&self, offer: Offer) {
+        if let Some(next) = self.actions.current.borrow().as_deref()
+            && Offer::from(&next.presentation) == offer
+        {
+            self.before_discrete_input(next);
+            self.actions.send(offer, Command::FollowLatest);
+        }
+    }
+
+    fn before_discrete_input(&self, next: &RetainedOutput) {
+        // GTK changes the adjustment during the wheel event, but ListView
+        // allocates/recycles its rows later. Hold using the last laid-out row
+        // still retained in this offer; after layout ObserveViewport reports
+        // the actual top without sending another pre-key ScrollAway after G.
+        let shown = &next.presentation;
+        let following = shown.follow != 0;
+        let value = self.adjustment.value();
+        let mut scroll = self.scroll.borrow_mut();
+        if let Some(command) =
+            scroll.before_discrete_input(value, following, self.end() - value < 1.0, |id| {
+                next.row_index(id).is_some()
+            })
+        {
+            self.actions.send(Offer::from(shown), command);
+            self.update_held(&mut scroll, !following);
+        }
     }
 
     pub(super) fn present(&self, next: &RetainedOutput, old: Option<&RetainedOutput>) {
@@ -175,7 +249,6 @@ impl Viewport {
                 // frontend has reported a viewport anchor.
                 next.row_index(shown.selected_id).map(|_| shown.selected_id)
             };
-            self.actions.native_motion.stop();
             *scroll = Scroll {
                 sequence: shown.scroll_sequence,
                 applied_resume: shown.resume_generation,
@@ -192,11 +265,7 @@ impl Viewport {
         let previous = &old.presentation;
         if shown.follow != 0 {
             // An older acknowledgement cannot erase a newer scroll-away.
-            scroll.accept_follow(
-                shown.scroll_sequence,
-                shown.resume_generation,
-                &self.actions.native_motion,
-            );
+            scroll.accept_follow(shown.scroll_sequence, shown.resume_generation);
         } else if scroll.reading_anchor.is_none() {
             scroll.reading_anchor = self
                 .first_visible()
@@ -209,23 +278,7 @@ impl Viewport {
             // survives. Pruning a held row clamps by identity, never by offset.
             scroll.target = Some(Destination::Top(anchor));
         }
-        if shown.follow != 0 || shown.selected_id != previous.selected_id {
-            scroll.reveal_selection = None;
-        }
-        if shown.follow == 0
-            && shown.scroll_sequence == scroll.sequence
-            && shown.resume_generation == previous.resume_generation
-            && shown.selected_id != previous.selected_id
-            && shown.level_mask == previous.level_mask
-            && shown.subsystem_mask == previous.subsystem_mask
-            && shown.query == previous.query
-            && next.row_index(previous.selected_id).is_some()
-            && next.row_index(shown.selected_id).is_some()
-        {
-            // This is a committed keyboard/click selection, not a filter or
-            // eviction clamping the selection. Reveal it only if offscreen.
-            scroll.reveal_selection = Some(shown.selected_id);
-        }
+        scroll.present_selection(next, previous);
         self.update_held(&mut scroll, shown.follow == 0);
         self.measure_after_layout();
     }
@@ -268,35 +321,26 @@ impl Viewport {
         let Some(next) = self.actions.current.borrow().clone() else {
             return;
         };
+        let mut scroll = self.scroll.borrow_mut();
         if size.1 <= 0 || next.rows.is_empty() {
+            scroll.laid_out_first = None;
             return;
         }
         let shown = &next.presentation;
         let offer = Offer::from(shown);
-        let mut scroll = self.scroll.borrow_mut();
         let first = self.first_visible();
+        scroll.laid_out_first = first;
         let value = self.adjustment.value();
-        let end =
-            (self.adjustment.upper() - self.adjustment.page_size()).max(self.adjustment.lower());
+        let end = self.end();
         let at_end = end - value < 1.0;
-        let native_moved = self.actions.native_motion.moved(value);
+        let native_moved = scroll.motion.moved(value);
         if native_moved {
             // Native wheel, scrollbar, and kinetic motion may span frames. A
             // quiet frame ends observation of that gesture; layout changes on
             // their own do not start another hold.
             self.measure_after_layout();
-            scroll.target = None;
-            scroll.reveal_selection = None;
-            if let Some(row_id) = first
-                && let Some(scroll_seq) = scroll.record_scroll_away(
-                    row_id,
-                    shown.follow != 0,
-                    at_end,
-                    &self.actions.native_motion,
-                )
-            {
-                self.actions
-                    .send(offer, Command::ScrollAway { row_id, scroll_seq });
+            if let Some(command) = scroll.hold_after_motion(first, shown.follow != 0, at_end) {
+                self.actions.send(offer, command);
             }
         }
 
@@ -342,6 +386,10 @@ impl Viewport {
                 );
             }
         }
+    }
+
+    fn end(&self) -> f64 {
+        (self.adjustment.upper() - self.adjustment.page_size()).max(self.adjustment.lower())
     }
 
     fn align_top(&self, id: u32, index: usize, value: f64, end: f64) -> bool {
@@ -425,8 +473,9 @@ fn watch_pointer(
             && let Some(viewport) = weak.upgrade()
         {
             viewport
-                .actions
-                .native_motion
+                .scroll
+                .borrow_mut()
+                .motion
                 .sample(viewport.adjustment.value());
             viewport.measure_after_layout();
         }
@@ -437,7 +486,84 @@ fn watch_pointer(
 
 #[cfg(test)]
 mod tests {
+    use minga_model::{Frame, FrameEnd, Model};
+    use minga_reference::frame::Frame as ReferenceFrame;
+    use minga_wire::generated::messages::{GuiOutputDrawer, OutputDrawerRow};
+
     use super::*;
+    use crate::surface::Chrome;
+
+    #[test]
+    fn coalesced_selection_and_scroll_ack_keep_the_wheel_view() {
+        let frame = |seq, update| {
+            ReferenceFrame::committed(
+                1,
+                seq,
+                seq - 1,
+                vec![minga_wire::Command::GuiOutputDrawer(update)],
+            )
+        };
+        let committed = Model::default();
+        let present = |chrome: &Chrome, frame: ReferenceFrame| {
+            let minga_reference::FrameEnd::Commit(end) = frame.end() else {
+                unreachable!("committed test frame")
+            };
+            chrome
+                .stage(
+                    committed.committed(),
+                    &Frame {
+                        begin: frame.begin(),
+                        commands: frame.commands(),
+                        end: FrameEnd::Commit(end),
+                    },
+                )
+                .expect("committed drawer frame")
+                .chrome
+        };
+        let original = GuiOutputDrawer {
+            offer: 1,
+            stream_instance: 1,
+            follow: 1,
+            selected_id: 40,
+            replace_rows: 1,
+            first_retained_id: 12,
+            rows: [12, 20, 30, 40]
+                .map(|id| OutputDrawerRow {
+                    id,
+                    ..OutputDrawerRow::default()
+                })
+                .into(),
+            ..GuiOutputDrawer::default()
+        };
+        let first = present(&Chrome::default(), frame(1, original));
+        let previous = &first.output_drawer().unwrap().presentation;
+        let mut state = Scroll::default();
+        let Some(Command::ScrollAway { scroll_seq, .. }) =
+            state.hold_after_motion(Some(12), true, false)
+        else {
+            panic!("the wheel must hold before the acknowledgement arrives");
+        };
+        let coalesced = GuiOutputDrawer {
+            follow: 0,
+            selected_id: 30,
+            anchor_id: 12,
+            scroll_sequence: scroll_seq,
+            replace_rows: 0,
+            ..previous.clone()
+        };
+        let second = present(&first, frame(2, coalesced));
+        let shown = second.output_drawer().unwrap();
+        state.present_selection(shown, previous);
+        assert_eq!(state.reveal_selection, None, "wheel owns the view");
+
+        let later = GuiOutputDrawer {
+            selected_id: 20,
+            ..shown.presentation.clone()
+        };
+        let third = present(&second, frame(3, later));
+        state.present_selection(third.output_drawer().unwrap(), &shown.presentation);
+        assert_eq!(state.reveal_selection, Some(20));
+    }
 
     #[test]
     fn explicit_follow_retires_motion_in_flight_but_not_a_later_scroll() {
@@ -448,16 +574,15 @@ mod tests {
         };
 
         // Fresh input after the request can arrive before its acknowledgement.
-        let motion = NativeMotion::default();
-        motion.sample(200.0);
-        state.accept_follow(9, 5, &motion);
+        state.motion.sample(200.0);
+        state.accept_follow(9, 5);
         assert!(matches!(state.target.take(), Some(Destination::End)));
-        assert!(motion.moved(180.0));
+        assert!(state.motion.moved(180.0));
 
         // A subsequent physical scroll still holds across a repeated frame.
         state.reading_anchor = Some(12);
         state.sequence = 10;
-        state.accept_follow(9, 5, &motion);
+        state.accept_follow(9, 5);
         assert_eq!(state.reading_anchor, Some(12));
         assert!(state.target.is_none());
     }
@@ -471,34 +596,64 @@ mod tests {
             ..Scroll::default()
         };
 
-        let motion = NativeMotion::default();
-        motion.sample(200.0);
-        state.accept_follow(10, 5, &motion);
+        state.motion.sample(200.0);
+        state.accept_follow(10, 5);
 
-        assert!(!motion.moved(180.0));
+        assert!(!state.motion.moved(180.0));
         assert!(state.reading_anchor.is_none());
         assert!(matches!(state.target.take(), Some(Destination::End)));
     }
 
     #[test]
-    fn a_key_or_latest_click_retires_the_prior_gesture_before_the_acknowledgement() {
-        let motion = NativeMotion::default();
-        motion.sample(200.0);
-        assert!(motion.moved(180.0));
+    fn wheel_before_resize_key_publishes_a_hold_without_waiting_for_paint() {
+        let mut state = Scroll {
+            laid_out_first: Some(12),
+            ..Scroll::default()
+        };
+        state.motion.sample(200.0);
 
-        // The following key or button sends its intent between wheel motion
-        // and the next measurement, before a new frame from the BEAM.
-        motion.before_discrete_input();
-        assert!(!motion.moved(160.0));
-        assert!(!motion.moved(140.0));
+        // GTK has moved the adjustment but hasn't allocated the new top row.
+        // The resize key is next on the wire, not the next viewport sample.
+        assert!(matches!(
+            state.before_discrete_input(180.0, true, false, |id| id == 12),
+            Some(Command::ScrollAway {
+                row_id: 12,
+                scroll_seq: 1
+            })
+        ));
+        // A resize frame that predates the hold cannot restore following.
+        state.accept_follow(0, 0);
+        assert_eq!(state.reading_anchor, Some(12));
+        assert!(state.target.is_none());
+    }
 
-        motion.sample(140.0);
-        assert!(motion.moved(120.0), "a fresh wheel input can hold again");
+    #[test]
+    fn latest_acknowledgement_supersedes_the_pre_key_wheel_not_a_fresh_gesture() {
+        let mut state = Scroll {
+            laid_out_first: Some(12),
+            ..Scroll::default()
+        };
+        state.motion.sample(200.0);
+        let Some(Command::ScrollAway { scroll_seq, .. }) =
+            state.before_discrete_input(180.0, true, false, |id| id == 12)
+        else {
+            panic!("the pre-key wheel must be published before the latest request");
+        };
+        state.accept_follow(scroll_seq, 1);
+        assert!(!state.motion.moved(160.0), "no second pre-key hold");
+        assert_eq!(state.reading_anchor, None);
+        assert!(matches!(state.target, Some(Destination::End)));
+
+        state.motion.sample(160.0);
+        assert!(state.motion.moved(140.0));
+        assert!(matches!(
+            state.hold_after_motion(Some(12), true, false),
+            Some(Command::ScrollAway { scroll_seq: 2, .. })
+        ));
     }
 
     #[test]
     fn a_rejected_hold_does_not_discard_wheel_input_after_a_key() {
-        let motion = NativeMotion::default();
         let mut state = Scroll {
             applied_resume: 4,
             sequence: 9,
@@ -506,40 +661,42 @@ mod tests {
             ..Scroll::default()
         };
 
-        motion.before_discrete_input();
-        motion.sample(140.0);
+        state.before_discrete_input(140.0, false, false, |id| id == 12);
+        state.motion.sample(140.0);
 
-        state.accept_follow(9, 4, &motion);
+        state.accept_follow(9, 4);
         assert!(state.reading_anchor.is_none());
-        assert!(motion.moved(120.0));
-        assert_eq!(state.record_scroll_away(12, true, false, &motion), Some(10));
+        assert!(state.motion.moved(120.0));
+        assert!(matches!(
+            state.hold_after_motion(Some(12), true, false),
+            Some(Command::ScrollAway { scroll_seq: 10, .. })
+        ));
 
-        state.accept_follow(9, 5, &motion);
+        state.accept_follow(9, 5);
         assert_eq!(state.reading_anchor, Some(12));
     }
 
     #[test]
     fn fresh_movement_within_the_same_row_survives_an_in_flight_resume() {
-        let motion = NativeMotion::default();
         let mut state = Scroll {
             applied_resume: 4,
             sequence: 9,
             reading_anchor: Some(12),
             ..Scroll::default()
         };
-        assert_eq!(state.record_scroll_away(12, false, false, &motion), None);
+        assert!(state.hold_after_motion(Some(12), false, false).is_none());
 
-        motion.before_discrete_input();
-        motion.sample(140.0);
-        assert!(motion.moved(120.0));
-        assert_eq!(
-            state.record_scroll_away(12, false, false, &motion),
-            Some(10)
-        );
+        state.before_discrete_input(140.0, false, false, |id| id == 12);
+        state.motion.sample(140.0);
+        assert!(state.motion.moved(120.0));
+        assert!(matches!(
+            state.hold_after_motion(Some(12), false, false),
+            Some(Command::ScrollAway { scroll_seq: 10, .. })
+        ));
 
-        state.accept_follow(9, 5, &motion);
+        state.accept_follow(9, 5);
         assert_eq!(state.reading_anchor, Some(12));
         assert!(state.target.is_none());
-        assert_eq!(state.record_scroll_away(12, false, false, &motion), None);
+        assert!(state.hold_after_motion(Some(12), false, false).is_none());
     }
 }
