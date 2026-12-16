@@ -7,6 +7,6 @@ struct MingaRustCoreLinkageTests {
     func sessionSmoke() {
         var session = MingaCoreSession()
         #expect(session.revision == 0)
-        #expect(session.beginQuit() == 1)
+        #expect(session.quitBegin(waitingForFirstFrame: false).requestToSend == 1)
     }
 }

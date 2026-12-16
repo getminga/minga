@@ -7,8 +7,11 @@ use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 
 use crate::columns::checked_text;
 
+use QuitPhase as State;
+
+/// Where the active quit attempt stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
+pub enum QuitPhase {
     Idle,
     /// A request is out and the BEAM has not answered.
     Awaiting(u32),
@@ -58,6 +61,11 @@ impl QuitHandshake {
     /// The request could not be queued: the attempt is over.
     pub fn failed(&mut self) {
         self.state = State::Idle;
+    }
+
+    /// The active attempt's phase and request.
+    pub fn phase(&self) -> QuitPhase {
+        self.state
     }
 
     /// Whether the BEAM said it is quitting.

@@ -235,12 +235,6 @@ public struct RowSpan: Sendable, Equatable {
     }
 }
 
-/// Direction for `scroll_batch` outbound messages.
-public enum ScrollDirection: UInt8, Sendable, Equatable {
-    case down = 0
-    case up = 1
-}
-
 /// Frontend capability block sent in `ready` (0x03).
 public struct MingaCapabilities: Sendable, Equatable {
     public var frontendType: UInt8
@@ -333,38 +327,6 @@ public struct MingaCapabilities: Sendable, Equatable {
             presentation_boundary: v3?.presentationBoundary ?? 0,
             focus_evidence: v3?.focusEvidence ?? 0
         )
-    }
-}
-
-/// Semantic `gui_action` (0x07) variants supported through `MingaOutboundEncoder`.
-public enum MingaGuiAction: Sendable, Equatable {
-    case togglePanel(panel: UInt8)
-    case openFile(path: String)
-    case fileTreeCollapseAll
-    case fileTreeRefresh
-    case executeCommand(name: String)
-    case scrollToLine(windowID: UInt16, generation: UInt64, line: UInt32)
-    case foldToggleAtLine(windowID: UInt16, generation: UInt64, bufferLine: UInt32)
-    case focusWindow(windowID: UInt16, generation: UInt64)
-    case paneRowFit(windowID: UInt16, generation: UInt64, rows: UInt16)
-    case pickerQueryChanged(generation: UInt32, editSeq: UInt32, query: String)
-    case pickerItemActivate(activationGeneration: UInt32, activationID: UInt32)
-    case pickerFit(generation: UInt32, rows: UInt16)
-    case searchQuery(sessionID: UInt32, editSeq: UInt32, query: String, flags: UInt8)
-    case searchNext
-    case searchPrev
-    case searchDismiss
-    case fontSizeAdjust(FontSizeAdjustment)
-    case cmdCopy
-    case cmdCut
-    case systemWillSleep
-    case systemDidWake
-
-    /// Font size adjustment kinds for `fontSizeAdjust`.
-    public enum FontSizeAdjustment: UInt8, Sendable, Equatable {
-        case decrease = 0
-        case increase = 1
-        case reset = 2
     }
 }
 
@@ -546,4 +508,57 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case agentDesktopNotification(kind: UInt8, identity: Data)
     case shutdown
     case needsYouCount(UInt16)
+}
+
+/// What the end of the core's life means for a pending application quit.
+public enum MingaCoreExitDisposition: UInt8, Sendable, Equatable {
+    case noPendingQuit = 0
+    case approvedTermination = 1
+    case cancelledTermination = 2
+    /// The core exited with a request out and the transport open: drain the final response first.
+    case awaitingConfirmation = 3
+}
+
+/// What the shell does after one application quit transition, in order: send `requestToSend`, answer the waiting host (`replyToHost`) or quit the application, present `failure`, restore focus.
+public struct MingaQuitDirectives: Sendable, Equatable {
+    /// Write `application_quit_request` with this id, then report the write with `quitRequestSent(delivered:)`.
+    public var requestToSend: UInt32?
+    /// Answer the host's pending termination: `true` terminates, `false` cancels or releases it.
+    public var replyToHost: Bool?
+    /// The host is no longer waiting and the quit was approved: quit the application.
+    public var quitApplication: Bool
+    public var failure: String?
+    public var restoreFocus: Bool
+    /// Whether the host waits for this attempt rather than cancelling it (meaningful for `quitBegin`).
+    public var pending: Bool
+    public var disposition: MingaCoreExitDisposition?
+
+    public init(
+        requestToSend: UInt32? = nil,
+        replyToHost: Bool? = nil,
+        quitApplication: Bool = false,
+        failure: String? = nil,
+        restoreFocus: Bool = false,
+        pending: Bool = false,
+        disposition: MingaCoreExitDisposition? = nil
+    ) {
+        self.requestToSend = requestToSend
+        self.replyToHost = replyToHost
+        self.quitApplication = quitApplication
+        self.failure = failure
+        self.restoreFocus = restoreFocus
+        self.pending = pending
+        self.disposition = disposition
+    }
+}
+
+/// Where the application quit attempt stands.
+public enum MingaQuitPhase: Sendable, Equatable {
+    case idle
+    /// Quit was chosen before the first frame; the request waits for startup.
+    case awaitingStartup
+    case awaitingResponse(requestID: UInt32)
+    /// The core asks in its own quit prompt; the host has been released.
+    case awaitingDecision(requestID: UInt32)
+    case proceeding(requestID: UInt32)
 }

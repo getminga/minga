@@ -272,31 +272,36 @@ typedef struct MingaCapabilities {
 } MingaCapabilities;
 
 /**
- * Trivial C-ABI descriptor for encoding `gui_action` (0x07) payloads.
- *
- * Set `action_code` to one of the `GUI_ACTION_*` wire codes (`docs/protocol_schema.toml`)
- * and populate the relevant typed fields for that action.
+ * A borrowed byte slice passed into an encoder. `ptr` may be NULL only when `len` is 0.
  */
-typedef struct MingaGuiAction {
-    uint8_t action_code;
-    uint8_t sub_kind;
-    uint64_t u64_a;
-    uint64_t u64_b;
-    uint32_t u32_a;
-    uint32_t u32_b;
-    int32_t i32_a;
-    uint16_t u16_a;
-    uint16_t u16_b;
-    uint16_t u16_c;
-    uint8_t u8_a;
-    bool flag_a;
-    const uint8_t *bytes_a_ptr;
-    size_t bytes_a_len;
-    const uint8_t *bytes_b_ptr;
-    size_t bytes_b_len;
-    const uint8_t *bytes_c_ptr;
-    size_t bytes_c_len;
-} MingaGuiAction;
+typedef struct MingaBytes {
+    const uint8_t *ptr;
+    size_t len;
+} MingaBytes;
+
+/**
+ * C-ABI descriptor for one frontend-to-BEAM message.
+ *
+ * `opcode` names the `frontend_to_beam` message, `action` the `gui_action` code when
+ * `opcode` is 0x07, and `kind` the variant where a message has several. Each field sits in a
+ * numbered slot of its type; `rust/minga-macos-core/src/outbound.rs` documents the slots of
+ * every message. Unused slots are zero or empty. The Rust core owns the field order, widths,
+ * length prefixes and framing.
+ */
+typedef struct MingaOutboundMessage {
+    uint8_t opcode;
+    uint8_t action;
+    uint8_t kind;
+    uint8_t u8_0, u8_1, u8_2, u8_3;
+    bool flag_0, flag_1, flag_2;
+    uint16_t u16_0, u16_1, u16_2, u16_3;
+    int32_t i32_0, i32_1;
+    uint32_t u32_0, u32_1, u32_2, u32_3, u32_4, u32_5;
+    uint64_t u64_0, u64_1, u64_2, u64_3;
+    MingaBytes bytes_0, bytes_1, bytes_2;
+    const MingaBytes *list_ptr;
+    size_t list_len;
+} MingaOutboundMessage;
 
 /* --- Session lifecycle --- */
 
@@ -433,14 +438,46 @@ bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect
 /** Frees buffers owned by a `MingaCoreEffect`. Safe on empty/zero structs. */
 void minga_core_free_effect(MingaCoreEffect effect);
 
-/** Begins a quit handshake, writing the request ID to `out_request_id`. Returns false if one is already active. */
-bool minga_core_quit_begin(MingaCoreHandle *handle, uint32_t *out_request_id);
+/**
+ * What the shell does after one application quit transition, in order: send the request, reply to the waiting host or quit the application, present `failure`, restore focus.
+ * `reply_to_host`: 0 none, 1 terminate, 2 cancel or release. `disposition`: 0 none, 1 no pending quit, 2 approved termination, 3 cancelled termination, 4 awaiting confirmation.
+ * Free with `minga_core_free_quit_directives`.
+ */
+typedef struct MingaQuitDirectives {
+    bool has_request;
+    uint32_t request_id;
+    uint8_t reply_to_host;
+    bool quit_application;
+    bool restore_focus;
+    bool pending;
+    uint8_t disposition;
+    MingaByteBuffer failure;
+} MingaQuitDirectives;
 
-/** Marks the active quit request as failed to send so the next close attempt can retry. */
-void minga_core_quit_failed(MingaCoreHandle *handle);
+/**
+ * Reports one host lifecycle event to the quit handshake. Events: 0 Quit chosen (`flag` = waiting for the first frame), 1 startup finished, 2 request written (`flag` = delivered), 3 core exited, 4 connection replaced, 5 transport closed, 6 transport recovery expired, 7 startup failed.
+ * Returns false for an unknown event or null pointers.
+ */
+bool minga_core_quit_event(MingaCoreHandle *handle, uint8_t event, bool flag, MingaQuitDirectives *out);
 
-/** Returns true if the BEAM has confirmed quit is proceeding. */
-bool minga_core_quit_proceeding(const MingaCoreHandle *handle);
+/** Applies one application_quit_response. Returns false, writing nothing, when it does not match the active request. */
+bool minga_core_quit_receive(
+    MingaCoreHandle *handle,
+    uint32_t request_id,
+    uint8_t outcome,
+    uint16_t dirty_count,
+    const uint8_t *buffer_name,
+    size_t buffer_name_len,
+    const uint8_t *detail,
+    size_t detail_len,
+    MingaQuitDirectives *out
+);
+
+/** Writes the active quit request id (0 when none) and returns the phase: 0 idle, 1 waiting for startup, 2 awaiting the answer, 3 the core's prompt is asking, 4 proceeding. */
+uint8_t minga_core_quit_phase(MingaCoreHandle *handle, uint32_t *out_request_id);
+
+/** Frees the failure text owned by a MingaQuitDirectives. */
+void minga_core_free_quit_directives(MingaQuitDirectives directives);
 
 /* --- Outbound queue & packet4 encoders --- */
 
@@ -491,21 +528,6 @@ bool minga_core_encode_mouse(
     MingaByteBuffer *out_buf
 );
 
-/** Encodes a `{:packet, 4}`-framed `scroll_batch` (0x09) packet (`direction`: 0 = down, 1 = up). */
-bool minga_core_encode_scroll(
-    uint16_t window_id,
-    int16_t delta_rows,
-    uint8_t direction,
-    uint8_t flags,
-    uint32_t seq,
-    uint32_t anchor_line,
-    uint16_t anchor_offset,
-    uint64_t buffer_sequence,
-    uint32_t authoritative_scroll_seq,
-    uint32_t fold_generation,
-    MingaByteBuffer *out_buf
-);
-
 /** Encodes a `{:packet, 4}`-framed `paste_event` (0x06) packet. Fails if `text_len > 65535`. */
 bool minga_core_encode_paste(
     const uint8_t *text_ptr,
@@ -513,9 +535,20 @@ bool minga_core_encode_paste(
     MingaByteBuffer *out_buf
 );
 
-/** Encodes a `{:packet, 4}`-framed `gui_action` (0x07) packet from a `MingaGuiAction` descriptor. */
-bool minga_core_encode_gui_action(
-    const MingaGuiAction *action,
+/**
+ * Encodes one `{:packet, 4}`-framed frontend-to-BEAM message from a `MingaOutboundMessage`.
+ * Returns false when the descriptor names no message this frontend sends, holds a value outside a
+ * closed vocabulary, or a field does not fit its wire format.
+ */
+bool minga_core_encode_outbound(
+    const MingaOutboundMessage *message,
+    MingaByteBuffer *out_buf
+);
+
+/** Frames an already encoded payload as one `{:packet, 4}` packet. Returns false for an empty or oversized payload. */
+bool minga_core_frame_packet(
+    const uint8_t *ptr,
+    size_t len,
     MingaByteBuffer *out_buf
 );
 

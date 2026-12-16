@@ -128,6 +128,7 @@ impl IntentSink {
             buffer_sequence: 0,
             authoritative_scroll_seq: 0,
             fold_generation: 0,
+            content_epoch: 0,
         })
         .is_some()
     }
@@ -234,6 +235,7 @@ mod tests {
                 buffer_sequence: 0,
                 authoritative_scroll_seq: 0,
                 fold_generation: 0,
+                content_epoch: 0,
             })]
         );
     }

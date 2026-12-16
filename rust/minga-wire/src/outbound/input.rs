@@ -32,12 +32,17 @@ impl KeyPress {
 pub struct Resize {
     pub width: u16,
     pub height: u16,
+    /// The columns at the end of every editor pane's text area that the frontend's gutter margins cover. `None` writes the shorter message.
+    pub text_inset: Option<u8>,
 }
 
 impl Resize {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<(), TooLarge> {
         write_u16(out, self.width);
         write_u16(out, self.height);
+        if let Some(text_inset) = self.text_inset {
+            out.push(text_inset);
+        }
         Ok(())
     }
 }
@@ -110,10 +115,12 @@ pub enum ReadyBody {
     Short,
     /// Capabilities without the protocol version tail. Also rejected as version 0.
     Unversioned(Capabilities),
-    /// Capabilities followed by the protocol version the frontend was built against.
+    /// Capabilities followed by the protocol version the frontend was built against, and the text inset when the frontend reports one.
     Versioned {
         capabilities: Capabilities,
         protocol_version: u16,
+        /// The columns the frontend's gutter margins cover, as in `Resize`. `None` writes the shorter message.
+        text_inset: Option<u8>,
     },
 }
 
@@ -135,9 +142,13 @@ impl Ready {
             ReadyBody::Versioned {
                 capabilities,
                 protocol_version,
+                text_inset,
             } => {
                 capabilities.encode(out);
                 write_u16(out, *protocol_version);
+                if let Some(text_inset) = text_inset {
+                    out.push(*text_inset);
+                }
             }
         }
         Ok(())
@@ -281,6 +292,8 @@ pub struct ScrollBatch {
     pub buffer_sequence: u64,
     pub authoritative_scroll_seq: u32,
     pub fold_generation: u32,
+    /// The content epoch of the window content the frontend scrolled, 0 when it has none.
+    pub content_epoch: u32,
 }
 
 impl ScrollBatch {
@@ -298,6 +311,7 @@ impl ScrollBatch {
         write_u64(out, self.buffer_sequence);
         write_u32(out, self.authoritative_scroll_seq);
         write_u32(out, self.fold_generation);
+        write_u32(out, self.content_epoch);
         Ok(())
     }
 }

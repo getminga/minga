@@ -11,17 +11,21 @@ use std::ptr;
 use std::slice;
 
 use minga_frontend_core::columns::checked_text;
-use minga_frontend_core::{CommitOwner, Effect};
+use minga_frontend_core::{CommitOwner, Effect, QuitPhase};
 use minga_model::pure::rows::StoreMode;
 use minga_model::window::Window;
+use minga_wire::generated::enums::ApplicationQuitOutcome;
 use minga_wire::generated::messages::Rect;
 use minga_wire::generated::opcodes;
+use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 
 use crate::encode::{
-    GuiActionArgs, default_macos_capabilities, encode_gui_action_packet4, encode_key_packet4,
-    encode_mouse_packet4, encode_paste_packet4, encode_ready_packet4, encode_resize_packet4,
-    encode_scroll_packet4, make_capabilities,
+    default_macos_capabilities, encode_key_packet4, encode_mouse_packet4, encode_packet4,
+    encode_paste_packet4, encode_ready_packet4, encode_resize_packet4, frame_packet4,
+    make_capabilities,
 };
+use crate::outbound::{OutboundSlots, build as build_outbound};
+use crate::quit::QuitDirectives;
 use crate::state::MingaCore;
 
 /// Opaque FFI handle wrapping `MingaCore`.
@@ -287,28 +291,49 @@ pub struct MingaCapabilities {
     pub focus_evidence: u8,
 }
 
-/// Trivial C-ABI descriptor for encoding `gui_action` (0x07).
+/// A borrowed byte slice passed into an encoder. `ptr` may be NULL only when `len` is 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MingaGuiAction {
-    pub action_code: u8,
-    pub sub_kind: u8,
-    pub u64_a: u64,
-    pub u64_b: u64,
-    pub u32_a: u32,
-    pub u32_b: u32,
-    pub i32_a: i32,
-    pub u16_a: u16,
-    pub u16_b: u16,
-    pub u16_c: u16,
-    pub u8_a: u8,
-    pub flag_a: bool,
-    pub bytes_a_ptr: *const u8,
-    pub bytes_a_len: usize,
-    pub bytes_b_ptr: *const u8,
-    pub bytes_b_len: usize,
-    pub bytes_c_ptr: *const u8,
-    pub bytes_c_len: usize,
+pub struct MingaBytes {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+/// C-ABI descriptor for one frontend-to-BEAM message, read by `crate::outbound::build`, which documents which slot holds which field for every message.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaOutboundMessage {
+    pub opcode: u8,
+    pub action: u8,
+    pub kind: u8,
+    pub u8_0: u8,
+    pub u8_1: u8,
+    pub u8_2: u8,
+    pub u8_3: u8,
+    pub flag_0: bool,
+    pub flag_1: bool,
+    pub flag_2: bool,
+    pub u16_0: u16,
+    pub u16_1: u16,
+    pub u16_2: u16,
+    pub u16_3: u16,
+    pub i32_0: i32,
+    pub i32_1: i32,
+    pub u32_0: u32,
+    pub u32_1: u32,
+    pub u32_2: u32,
+    pub u32_3: u32,
+    pub u32_4: u32,
+    pub u32_5: u32,
+    pub u64_0: u64,
+    pub u64_1: u64,
+    pub u64_2: u64,
+    pub u64_3: u64,
+    pub bytes_0: MingaBytes,
+    pub bytes_1: MingaBytes,
+    pub bytes_2: MingaBytes,
+    pub list_ptr: *const MingaBytes,
+    pub list_len: usize,
 }
 
 fn into_byte_buffer(mut vec: Vec<u8>) -> MingaByteBuffer {
@@ -1172,60 +1197,168 @@ pub unsafe extern "C" fn minga_core_free_effect(effect: MingaCoreEffect) {
     }
 }
 
-/// Begins a quit handshake, writing the request ID to `out_request_id`.
+/// What the shell does after one quit transition; see [`crate::quit::QuitDirectives`].
+///
+/// `reply_to_host` is 0 for no reply, 1 to terminate, and 2 to cancel or release the waiting host. `disposition` is 0 when the transition settles no core exit, otherwise 1 + [`CoreExitDisposition`]. Free with `minga_core_free_quit_directives`.
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct MingaQuitDirectives {
+    pub has_request: bool,
+    pub request_id: u32,
+    pub reply_to_host: u8,
+    pub quit_application: bool,
+    pub restore_focus: bool,
+    pub pending: bool,
+    pub disposition: u8,
+    pub failure: MingaByteBuffer,
+}
+
+impl From<QuitDirectives> for MingaQuitDirectives {
+    fn from(d: QuitDirectives) -> MingaQuitDirectives {
+        MingaQuitDirectives {
+            has_request: d.send_request.is_some(),
+            request_id: d.send_request.unwrap_or(0),
+            reply_to_host: match d.reply_to_host {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+            quit_application: d.quit_application,
+            restore_focus: d.restore_focus,
+            pending: d.pending,
+            disposition: d.disposition.map_or(0, |disposition| disposition as u8 + 1),
+            failure: d.failure.map_or_else(MingaByteBuffer::default, |text| {
+                into_byte_buffer(text.into_bytes())
+            }),
+        }
+    }
+}
+
+/// Reports one host lifecycle event to the quit handshake and writes what the shell does next.
+///
+/// Events: 0 Quit chosen (`flag` = waiting for the first frame), 1 startup finished, 2 request written (`flag` = delivered), 3 core exited, 4 connection replaced, 5 transport closed, 6 transport recovery expired, 7 startup failed. Returns false for an unknown event or null pointers.
 ///
 /// # Safety
-/// `handle` and `out_request_id` (when non-null) must point to valid memory.
+/// `handle` and `out` (when non-null) must point to valid memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_quit_begin(
+pub unsafe extern "C" fn minga_core_quit_event(
     handle: *mut MingaCoreHandle,
-    out_request_id: *mut u32,
+    event: u8,
+    flag: bool,
+    out: *mut MingaQuitDirectives,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() || out_request_id.is_null() {
+        if handle.is_null() || out.is_null() {
             return false;
         }
         // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
-        let core = &mut unsafe { &mut *handle }.0;
-        let Some(request_id) = core.quit_begin() else {
-            return false;
+        let quit = unsafe { &mut *handle }.0.quit();
+        let directives = match event {
+            0 => quit.begin(flag),
+            1 => quit.startup_did_finish(),
+            2 => quit.request_sent(flag),
+            3 => quit.core_did_exit(),
+            4 => quit.replace_connection(),
+            5 => quit.transport_did_disconnect(),
+            6 => quit.transport_recovery_did_expire(),
+            7 => quit.startup_did_fail(),
+            _ => return false,
         };
-        // SAFETY: `out_request_id` was checked non-null.
-        unsafe { *out_request_id = request_id };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = directives.into() };
         true
     }))
     .unwrap_or(false)
 }
 
-/// Marks the active quit request as failed to send so future close requests can retry.
+/// Applies one `application_quit_response` effect. Returns false, writing nothing, when the response does not match the active request or a pointer is invalid.
 ///
 /// # Safety
-/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
+/// `handle` and `out` must be valid; `buffer_name` and `detail` must be valid for their lengths during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_quit_failed(handle: *mut MingaCoreHandle) {
-    if handle.is_null() {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
-        unsafe { &mut *handle }.0.quit_failed();
-    }));
-}
-
-/// Returns whether the BEAM confirmed that quitting is proceeding.
-///
-/// # Safety
-/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_quit_proceeding(handle: *const MingaCoreHandle) -> bool {
+pub unsafe extern "C" fn minga_core_quit_receive(
+    handle: *mut MingaCoreHandle,
+    request_id: u32,
+    outcome: u8,
+    dirty_count: u16,
+    buffer_name: *const u8,
+    buffer_name_len: usize,
+    detail: *const u8,
+    detail_len: usize,
+    out: *mut MingaQuitDirectives,
+) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() {
+        if handle.is_null() || out.is_null() {
             return false;
         }
-        // SAFETY: `handle` is non-null and shared for the duration of this call.
-        unsafe { &*handle }.0.quit_proceeding()
+        let Some(outcome) = ApplicationQuitOutcome::from_wire(outcome) else {
+            return false;
+        };
+        // SAFETY: Caller guarantees both byte ranges are valid for the duration of this call.
+        let (Some(buffer_name), Some(detail)) = (
+            unsafe { bytes_from_raw(buffer_name, buffer_name_len) },
+            unsafe { bytes_from_raw(detail, detail_len) },
+        ) else {
+            return false;
+        };
+        let response = ApplicationQuitResponse {
+            request_id,
+            outcome,
+            dirty_count,
+            buffer_name: buffer_name.to_vec(),
+            detail: detail.to_vec(),
+        };
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        let Some(directives) = unsafe { &mut *handle }.0.quit().receive(&response) else {
+            return false;
+        };
+        // SAFETY: `out` was checked non-null.
+        unsafe { *out = directives.into() };
+        true
     }))
     .unwrap_or(false)
+}
+
+/// Writes the active quit attempt's request id (0 when none) and returns its phase: 0 idle, 1 waiting for startup, 2 awaiting the core's answer, 3 the core's prompt is asking, 4 proceeding. Returns 0 for null pointers.
+///
+/// # Safety
+/// `handle` and `out_request_id` (when non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_quit_phase(
+    handle: *mut MingaCoreHandle,
+    out_request_id: *mut u32,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || out_request_id.is_null() {
+            return 0;
+        }
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        let quit = unsafe { &mut *handle }.0.quit();
+        let (phase, request_id) = if quit.awaiting_startup() {
+            (1, 0)
+        } else {
+            match quit.phase() {
+                QuitPhase::Idle => (0, 0),
+                QuitPhase::Awaiting(id) => (2, id),
+                QuitPhase::Deciding(id) => (3, id),
+                QuitPhase::Proceeding(id) => (4, id),
+            }
+        };
+        // SAFETY: `out_request_id` was checked non-null.
+        unsafe { *out_request_id = request_id };
+        phase
+    }))
+    .unwrap_or(0)
+}
+
+/// Frees the failure text owned by a `MingaQuitDirectives`.
+///
+/// # Safety
+/// `directives.failure` must have come from this library and not yet been freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_free_quit_directives(directives: MingaQuitDirectives) {
+    // SAFETY: Caller guarantees the buffer came from this library and is not double-freed.
+    unsafe { minga_core_free_bytes(directives.failure) };
 }
 
 /// Pops the next queued `{:packet, 4}` outbound packet into `out_buf`.
@@ -1386,45 +1519,6 @@ pub unsafe extern "C" fn minga_core_encode_mouse(
     .unwrap_or(false)
 }
 
-/// Encodes a `{:packet, 4}`-framed `scroll_batch` message.
-///
-/// # Safety
-/// `out_buf` (if non-null) must point to valid memory.
-#[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn minga_core_encode_scroll(
-    window_id: u16,
-    delta_rows: i16,
-    direction: u8,
-    flags: u8,
-    seq: u32,
-    anchor_line: u32,
-    anchor_offset: u16,
-    buffer_sequence: u64,
-    authoritative_scroll_seq: u32,
-    fold_generation: u32,
-    out_buf: *mut MingaByteBuffer,
-) -> bool {
-    catch_unwind(AssertUnwindSafe(|| {
-        write_encoded(
-            out_buf,
-            encode_scroll_packet4(
-                window_id,
-                delta_rows,
-                direction,
-                flags,
-                seq,
-                anchor_line,
-                anchor_offset,
-                buffer_sequence,
-                authoritative_scroll_seq,
-                fold_generation,
-            ),
-        )
-    }))
-    .unwrap_or(false)
-}
-
 /// Encodes a `{:packet, 4}`-framed `paste_event` message.
 ///
 /// # Safety
@@ -1445,47 +1539,86 @@ pub unsafe extern "C" fn minga_core_encode_paste(
     .unwrap_or(false)
 }
 
-/// Encodes a `{:packet, 4}`-framed `gui_action` message.
+/// Encodes one `{:packet, 4}`-framed frontend-to-BEAM message from a `MingaOutboundMessage` descriptor.
+///
+/// Returns `false` when the descriptor names no message this frontend sends, holds a value outside a closed vocabulary, or a field does not fit its wire format.
 ///
 /// # Safety
-/// `action` (if non-null), its referenced byte slices, and `out_buf` (if non-null) must point to valid memory.
+/// `message` (if non-null), every byte slice it references, the `list_len` `MingaBytes` at `list_ptr`, and `out_buf` (if non-null) must point to valid memory for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_encode_gui_action(
-    action: *const MingaGuiAction,
+pub unsafe extern "C" fn minga_core_encode_outbound(
+    message: *const MingaOutboundMessage,
     out_buf: *mut MingaByteBuffer,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        if action.is_null() {
+        if message.is_null() {
             return false;
         }
-        // SAFETY: `action` was checked non-null and points to a valid `MingaGuiAction`.
-        let a = unsafe { &*action };
-        // SAFETY: Each `bytes_from_raw` validates null/length invariants for the duration of this call.
-        let (Some(bytes_a), Some(bytes_b), Some(bytes_c)) = (
-            unsafe { bytes_from_raw(a.bytes_a_ptr, a.bytes_a_len) },
-            unsafe { bytes_from_raw(a.bytes_b_ptr, a.bytes_b_len) },
-            unsafe { bytes_from_raw(a.bytes_c_ptr, a.bytes_c_len) },
+        // SAFETY: `message` was checked non-null and the caller guarantees it points to a valid descriptor.
+        let m = unsafe { &*message };
+        // SAFETY: Each `bytes_from_raw` validates the null/length invariant for the duration of this call.
+        let (Some(bytes_0), Some(bytes_1), Some(bytes_2)) = (
+            unsafe { bytes_from_raw(m.bytes_0.ptr, m.bytes_0.len) },
+            unsafe { bytes_from_raw(m.bytes_1.ptr, m.bytes_1.len) },
+            unsafe { bytes_from_raw(m.bytes_2.ptr, m.bytes_2.len) },
         ) else {
             return false;
         };
-        let args = GuiActionArgs {
-            action_code: a.action_code,
-            sub_kind: a.sub_kind,
-            u64_a: a.u64_a,
-            u64_b: a.u64_b,
-            u32_a: a.u32_a,
-            u32_b: a.u32_b,
-            i32_a: a.i32_a,
-            u16_a: a.u16_a,
-            u16_b: a.u16_b,
-            u16_c: a.u16_c,
-            u8_a: a.u8_a,
-            flag_a: a.flag_a,
-            bytes_a,
-            bytes_b,
-            bytes_c,
+        let list = if m.list_len == 0 {
+            Vec::new()
+        } else {
+            if m.list_ptr.is_null() {
+                return false;
+            }
+            // SAFETY: `list_ptr` is non-null and the caller guarantees `list_len` valid `MingaBytes` entries.
+            let entries = unsafe { slice::from_raw_parts(m.list_ptr, m.list_len) };
+            let mut list = Vec::with_capacity(entries.len());
+            for entry in entries {
+                // SAFETY: The caller guarantees each entry references valid memory for its length.
+                let Some(item) = (unsafe { bytes_from_raw(entry.ptr, entry.len) }) else {
+                    return false;
+                };
+                list.push(item);
+            }
+            list
         };
-        write_encoded(out_buf, encode_gui_action_packet4(&args))
+        let slots = OutboundSlots {
+            opcode: m.opcode,
+            action: m.action,
+            kind: m.kind,
+            u8s: [m.u8_0, m.u8_1, m.u8_2, m.u8_3],
+            flags: [m.flag_0, m.flag_1, m.flag_2],
+            u16s: [m.u16_0, m.u16_1, m.u16_2, m.u16_3],
+            i32s: [m.i32_0, m.i32_1],
+            u32s: [m.u32_0, m.u32_1, m.u32_2, m.u32_3, m.u32_4, m.u32_5],
+            u64s: [m.u64_0, m.u64_1, m.u64_2, m.u64_3],
+            bytes: [bytes_0, bytes_1, bytes_2],
+            list,
+        };
+        write_encoded(
+            out_buf,
+            build_outbound(&slots).as_ref().and_then(encode_packet4),
+        )
+    }))
+    .unwrap_or(false)
+}
+
+/// Frames an already encoded payload as one `{:packet, 4}` packet. Returns `false` when the payload is empty or larger than the protocol's packet limit.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes when `len > 0`, and `out_buf` (if non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_frame_packet(
+    ptr: *const u8,
+    len: usize,
+    out_buf: *mut MingaByteBuffer,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `bytes_from_raw` validates the null/length invariant for the duration of this call.
+        let Some(payload) = (unsafe { bytes_from_raw(ptr, len) }) else {
+            return false;
+        };
+        write_encoded(out_buf, frame_packet4(payload))
     }))
     .unwrap_or(false)
 }

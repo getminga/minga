@@ -263,6 +263,7 @@
 		9DE1C0377A308D5A5F4CDC48 /* EditorNSView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98DB822E0C8D06C7B45D329F /* EditorNSView.swift */; };
 		9E0440F139946089F30E6DBF /* FileTreeState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 202B9FAA0B926E0B23C0BA88 /* FileTreeState.swift */; };
 		9F1A290A0492362175CFB22C /* AgentActivityRailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2A9B0B4E1D2FEE3D9D70D7F /* AgentActivityRailView.swift */; };
+		9F60B9BE318502A05B7C1ACD /* OutboundWireMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09B6A9A0E7B752D101ADF524 /* OutboundWireMessage.swift */; };
 		9F615B0B1750281E84BD25C1 /* GitStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ECFA1BAF013281143087097 /* GitStatusView.swift */; };
 		A1501DEB33215FE4C7DF009B /* TranscriptFollow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6486151B2690E0A7DC25F04A /* TranscriptFollow.swift */; };
 		A1ACD3EFC9D09CC0C2FF2B38 /* MingaProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 5A227ECCFB5A4F8601084913 /* MingaProtocol */; };
@@ -671,6 +672,7 @@
 		08297E994D0956F8C8C66EF8 /* FrontendActionComposition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrontendActionComposition.swift; sourceTree = "<group>"; };
 		08D96A004EFA5668B99BC414 /* minga-headless */ = {isa = PBXFileReference; path = "minga-headless"; sourceTree = "<group>"; };
 		0930B5B32A626CDBD2D9BD70 /* DriverTargetsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriverTargetsTests.swift; sourceTree = "<group>"; };
+		09B6A9A0E7B752D101ADF524 /* OutboundWireMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboundWireMessage.swift; sourceTree = "<group>"; };
 		09DADB6D964450D692B37217 /* PresentationScrollAnimatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationScrollAnimatorTests.swift; sourceTree = "<group>"; };
 		0BA45C1637C0437758F83585 /* MingaAccessibilityWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MingaAccessibilityWorkflowTests.swift; sourceTree = "<group>"; };
 		0C64E9F99E813EAC7A7EFFA5 /* MingaCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MingaCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1419,6 +1421,7 @@
 			isa = PBXGroup;
 			children = (
 				E38F41DF32C326CA7730253F /* OutboundAction.swift */,
+				09B6A9A0E7B752D101ADF524 /* OutboundWireMessage.swift */,
 				3E23DC6E0ACB156F21293E87 /* PortLogger.swift */,
 				56C04E36E000E9D7450F374B /* ProtocolConnection.swift */,
 				7CDC524DEAE5431F6B18A31B /* ProtocolEncoder.swift */,
@@ -2293,6 +2296,7 @@
 				45AD0632F510EBC2B3252A1A /* NativeRenderResources.swift in Sources */,
 				7118AE8D7AB4BB08C1756362 /* NativeTextCommandRouter.swift in Sources */,
 				0F9F9A5564C0CA55354F978B /* OperationReadiness.swift in Sources */,
+				9F60B9BE318502A05B7C1ACD /* OutboundWireMessage.swift in Sources */,
 				9473642ECF3EE173910BF9DB /* PipelineCache.swift in Sources */,
 				BA9FADF01AA2D5094B9FAC0D /* PowerThermalPolicy.swift in Sources */,
 				E1C574280ECEF18106FD920F /* PreparedFrameTransaction.swift in Sources */,
