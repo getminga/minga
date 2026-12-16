@@ -579,7 +579,14 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
     total = ceil_div(byte_size(tail), narrow)
 
     assert %{^last_line => ^total} =
-             Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis)
+             Reader.windowed_wrap_counts(
+               reader,
+               id,
+               buffer,
+               source.version,
+               source.change_sequence,
+               basis
+             )
 
     session = :trace.session_create(:windowed_wheel_wraps, buffer, [])
 
@@ -631,7 +638,16 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
 
       assert reflow_wraps >= 2
       assert reflowed.geometry.viewport.visual_row_offset == wide_bottom
-      assert %{} == Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis)
+
+      assert %{} ==
+               Reader.windowed_wrap_counts(
+                 reader,
+                 id,
+                 buffer,
+                 source.version,
+                 source.change_sequence,
+                 basis
+               )
 
       shorter = String.duplicate("s", wide * (fitted + 2)) <> "END"
       assert :ok = BufferProcess.replace_lines(buffer, last_line, last_line, shorter)
@@ -651,7 +667,14 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       basis = WrapLayout.basis(source, wide, oracle, last_line)
 
       assert %{^last_line => _} =
-               Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis)
+               Reader.windowed_wrap_counts(
+                 reader,
+                 id,
+                 buffer,
+                 source.version,
+                 source.change_sequence,
+                 basis
+               )
 
       replacement = String.duplicate("p", wide * 3) <> "PREVIEW"
       command = CommandState.new("%s/END/#{replacement}/")
@@ -661,7 +684,15 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
       assert editor.workspace.windows.map[id].viewport.visual_row_offset > 3
       {preview, _state} = publish_windowed_frame(%{state | editor: editor})
       assert String.ends_with?(Enum.map_join(preview.rows, & &1.text), "PREVIEW")
-      assert Reader.windowed_wrap_counts(reader, id, buffer, source.version, basis) == %{}
+
+      assert Reader.windowed_wrap_counts(
+               reader,
+               id,
+               buffer,
+               source.version,
+               source.change_sequence,
+               basis
+             ) == %{}
     after
       :trace.session_destroy(session)
     end
@@ -1283,7 +1314,7 @@ defmodule MingaEditor.RenderPipeline.ResidentIncrementalTest do
               CommandState.new("221s/line 221:/replacement/g")
 
             :visual ->
-              CommandState.for_visual(buffer, BufferProcess.version(buffer), 220, 220)
+              CommandState.for_visual(buffer, BufferProcess.sync_revision(buffer), 220, 220)
               |> CommandState.replace_input("'<,'>s/line 221:/replacement/g")
           end
 

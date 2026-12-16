@@ -8,6 +8,7 @@ defmodule MingaEditor.Control.Navigate do
   """
 
   alias Minga.Buffer
+  alias Minga.Buffer.TextSnapshot
   alias MingaEditor.Control
   alias MingaEditor.Control.Command
   alias MingaEditor.Handlers.GuiActionHandler
@@ -62,11 +63,12 @@ defmodule MingaEditor.Control.Navigate do
 
   def apply(%EditorState{} = state, scope_id, %Command{kind: :goto_location} = command)
       when is_binary(scope_id) do
-    with {:ok, buffer, staged_tab, staged_focus} <- prepare_goto(state, scope_id, command),
+    with {:ok, buffer, snapshot, staged_tab, staged_focus} <-
+           prepare_goto(state, scope_id, command),
          {:ok, _position} <-
-           Buffer.move_to_utf16_if_version(
+           Buffer.move_to_utf16_if_snapshot(
              buffer,
-             command.buffer_revision,
+             snapshot,
              command.line,
              command.column
            ) do
@@ -102,14 +104,15 @@ defmodule MingaEditor.Control.Navigate do
   end
 
   @spec prepare_goto(EditorState.t(), String.t(), Command.t()) ::
-          {:ok, pid(), term(), term()} | {:error, apply_failure() | :stale | :target_mismatch}
+          {:ok, pid(), TextSnapshot.identity(), term(), term()}
+          | {:error, apply_failure() | :stale | :target_mismatch}
   defp prepare_goto(state, scope_id, command) do
     with {:ok, %Window{content: {:buffer, buffer}}} <- exact_pane(state, scope_id, command),
-         :ok <- exact_buffer(scope_id, command, buffer),
+         {:ok, snapshot} <- exact_buffer(scope_id, command, buffer),
          {:ok, _position} <-
-           Buffer.resolve_utf16_position_if_version(
+           Buffer.resolve_utf16_position_if_snapshot(
              buffer,
-             command.buffer_revision,
+             snapshot,
              command.line,
              command.column
            ),
@@ -118,7 +121,7 @@ defmodule MingaEditor.Control.Navigate do
            staged_tab
            |> TabWorkflow.staged_state()
            |> WindowFocus.prepare_buffer_focus_result(command.pane_id, buffer) do
-      {:ok, buffer, staged_tab, staged_focus}
+      {:ok, buffer, snapshot, staged_tab, staged_focus}
     end
   catch
     :exit, _reason -> {:error, :buffer_unavailable}
@@ -191,21 +194,36 @@ defmodule MingaEditor.Control.Navigate do
   end
 
   @spec exact_buffer(String.t(), Command.t(), pid()) ::
-          :ok | {:error, :buffer_replaced | :stale_revision}
+          {:ok, TextSnapshot.identity()} | {:error, :buffer_replaced | :stale_revision}
   defp exact_buffer(scope_id, command, buffer) do
-    if command.buffer_id == Control.buffer_id(scope_id, buffer),
-      do: exact_buffer_revision(command, buffer),
-      else: {:error, :buffer_replaced}
+    case Control.decode_buffer_target(scope_id, command.buffer_id, buffer) do
+      {:ok, target} -> exact_buffer_revision(command, buffer, target)
+      {:error, :buffer_replaced} -> {:error, :buffer_replaced}
+    end
   catch
     :exit, _reason -> {:error, :buffer_replaced}
   end
 
-  @spec exact_buffer_revision(Command.t(), pid()) :: :ok | {:error, :stale_revision}
-  defp exact_buffer_revision(command, buffer) do
-    if command.buffer_revision == Buffer.version(buffer),
-      do: :ok,
-      else: {:error, :stale_revision}
+  @spec exact_buffer_revision(Command.t(), pid(), Control.buffer_target()) ::
+          {:ok, TextSnapshot.identity()} | {:error, :stale_revision}
+  defp exact_buffer_revision(command, buffer, target) do
+    with {:ok, expected_sequence} <- resolve_expected_sequence(command.buffer_sequence, target),
+         {path, version, ^expected_sequence} when version == command.buffer_revision <-
+           Buffer.file_sync_revision(buffer) do
+      {:ok, {path, version, expected_sequence}}
+    else
+      _other -> {:error, :stale_revision}
+    end
   end
+
+  # Never fill a missing wire sequence from current buffer state: require either an
+  # explicit `buffer_sequence` or a versioned opaque buffer target from inspection.
+  @spec resolve_expected_sequence(non_neg_integer() | nil, Control.buffer_target()) ::
+          {:ok, non_neg_integer()} | :error
+  defp resolve_expected_sequence(seq, {:exact, seq}) when is_integer(seq), do: {:ok, seq}
+  defp resolve_expected_sequence(nil, {:exact, seq}), do: {:ok, seq}
+  defp resolve_expected_sequence(seq, :unsequenced) when is_integer(seq), do: {:ok, seq}
+  defp resolve_expected_sequence(_command_seq, _target), do: :error
 
   @spec focus_exact(EditorState.t(), pos_integer()) ::
           {:ok, EditorState.t()} | {:error, apply_failure()}

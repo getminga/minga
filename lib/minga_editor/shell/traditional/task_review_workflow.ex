@@ -524,9 +524,10 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def modeline_selection_target(state, {source, buffer, _, _, _, _}) do
     {_, {_, window, _, _, _}, _, view, _} = mounted_review(state.workspace)
     {:ok, pane} = Windows.fetch(state.workspace.windows, source)
+    {version, sequence} = Buffer.sync_revision(buffer)
 
-    {window, view.generation, view.offer, source, pane.accessibility_generation,
-     Buffer.version(buffer)}
+    {window, view.generation, view.offer, source, pane.accessibility_generation, version,
+     sequence}
   end
 
   @doc "Activates a native modeline action only while its presented selection and source are current."
@@ -538,7 +539,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
   def activate_modeline_selection(
         state,
         command,
-        {window, generation, offer, source, source_generation, version}
+        {window, generation, offer, source, source_generation, version, sequence}
       ) do
     with %{surface: :editor} <- FocusOwner.derive(state),
          :normal <- Minga.Editing.mode(state),
@@ -551,7 +552,7 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
             pane} <-
            Windows.fetch(state.workspace.windows, source),
          ^path <- Buffer.file_path(buffer),
-         :ok <- Buffer.review_offer_current(buffer, version, review_offer) do
+         :ok <- Buffer.review_offer_current(buffer, {version, sequence}, review_offer) do
       case command do
         :task_review_next -> MingaEditor.Commands.execute(state, :task_review_next)
         :diagnostics_list -> DiagnosticsDrawerWorkflow.open(state, pane)
@@ -2690,7 +2691,8 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
         cursor: position
       )
 
-    Buffer.version(buffer)
+    {version, _sequence} = Buffer.sync_revision(buffer)
+    version
   end
 
   defp display_document(buffer, view, position, theme, revision, prior_version) do

@@ -20,6 +20,7 @@ defmodule MingaEditor.Renderer.MixedLayout do
   @typep request :: %{
            buffer: pid(),
            version: non_neg_integer(),
+           sequence: non_neg_integer(),
            layout_identity: tuple(),
            decorations: Decorations.t(),
            wrap_options: keyword(),
@@ -55,7 +56,13 @@ defmodule MingaEditor.Renderer.MixedLayout do
     basis = wrap_basis(snapshot, decorations, width, oracle, cursor_line, preview)
 
     {retained, _builds} =
-      TextPresentation.matching_mixed_wrap(presentation, buffer, snapshot.version, basis)
+      TextPresentation.matching_mixed_wrap(
+        presentation,
+        buffer,
+        snapshot.version,
+        snapshot.change_sequence,
+        basis
+      )
 
     {projection, request} =
       prepare(buffer, snapshot, fold_map, decorations, geometry, preview, :page)
@@ -114,7 +121,15 @@ defmodule MingaEditor.Renderer.MixedLayout do
 
     counts =
       if basis,
-        do: Reader.windowed_wrap_counts(reader, window_id, buffer, snapshot.version, basis),
+        do:
+          Reader.windowed_wrap_counts(
+            reader,
+            window_id,
+            buffer,
+            snapshot.version,
+            snapshot.change_sequence,
+            basis
+          ),
         else: %{}
 
     {projection, request} =
@@ -165,7 +180,15 @@ defmodule MingaEditor.Renderer.MixedLayout do
 
     counts =
       if basis,
-        do: Reader.windowed_wrap_counts(reader, window_id, buffer, snapshot.version, basis),
+        do:
+          Reader.windowed_wrap_counts(
+            reader,
+            window_id,
+            buffer,
+            snapshot.version,
+            snapshot.change_sequence,
+            basis
+          ),
         else: %{}
 
     {projection, request} =
@@ -258,6 +281,7 @@ defmodule MingaEditor.Renderer.MixedLayout do
     request = %{
       buffer: buffer,
       version: snapshot.version,
+      sequence: snapshot.change_sequence,
       layout_identity: layout_identity(snapshot),
       decorations: decorations,
       wrap_options: WrapLayout.options(width, oracle, snapshot.options),
@@ -356,7 +380,8 @@ defmodule MingaEditor.Renderer.MixedLayout do
   end
 
   defp fetch_source(request, first, count) do
-    with {:ok, snapshot} <- Buffer.render_lines(request.buffer, request.version, first, count) do
+    with {:ok, snapshot} <-
+           Buffer.render_lines(request.buffer, {request.version, request.sequence}, first, count) do
       if layout_identity(snapshot) == request.layout_identity,
         do: {:ok, snapshot},
         else: {:layout_changed, snapshot}

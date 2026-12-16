@@ -154,24 +154,30 @@ defmodule MingaEditor.State.ModalOverlayTest do
     refute CompletionPayload.presentation_generation(replacement) == generation
   end
 
-  test "completion trigger bookkeeping receives active-tab context explicitly" do
-    assert ModalOverlay.put_completion_trigger(:none, CompletionTrigger.new(), 42, 11) == :none
+  test "completion trigger bookkeeping receives its tab and buffer explicitly" do
+    buffer = self()
+    source = {42, buffer}
+
+    assert ModalOverlay.put_completion_trigger(:none, CompletionTrigger.new(), source, 11) ==
+             :none
 
     debounced = %CompletionTrigger{phase: {:debounced, make_ref(), {0, 0}}}
 
-    assert {:completion, %CompletionPayload{owner: 42, trigger: ^debounced}} =
-             ModalOverlay.put_completion_trigger(:none, debounced, 42, 11)
+    assert {:completion, %CompletionPayload{owner: 42, buffer: ^buffer, trigger: ^debounced}} =
+             ModalOverlay.put_completion_trigger(:none, debounced, source, 11)
 
     ref = make_ref()
     trigger = %CompletionTrigger{phase: {:pending, %{ref => :primary}, {0, 0}}}
-    modal = ModalOverlay.put_completion_trigger(:none, trigger, 42, 11)
-    assert {:completion, %CompletionPayload{owner: 42, trigger: ^trigger}} = modal
+    modal = ModalOverlay.put_completion_trigger(:none, trigger, source, 11)
+
+    assert {:completion, %CompletionPayload{owner: 42, buffer: ^buffer, trigger: ^trigger}} =
+             modal
 
     replacement = %CompletionTrigger{phase: {:debounced, make_ref(), {0, 0}}}
-    updated = ModalOverlay.put_completion_trigger(modal, replacement, 99, 12)
+    updated = ModalOverlay.put_completion_trigger(modal, replacement, source, 12)
     assert ModalOverlay.completion_trigger(updated) == replacement
 
-    assert ModalOverlay.put_completion_trigger({:picker, picker_payload()}, trigger, 42, 11) ==
+    assert ModalOverlay.put_completion_trigger({:picker, picker_payload()}, trigger, source, 11) ==
              {:picker, picker_payload()}
   end
 

@@ -527,26 +527,35 @@ defmodule MingaEditor.State.TabSwitchTest do
               :code_lens,
               client,
               buf1,
-              0,
+              {Minga.Buffer.file_path(buf1), 0, 0},
               current_id,
               nil
             )
-            |> LSPState.track_inlay_hint_request(inlay_ref, client, buf1, 0, current_id, 0, 24)
+            |> LSPState.track_inlay_hint_request(
+              inlay_ref,
+              client,
+              buf1,
+              {Minga.Buffer.file_path(buf1), 0, 0},
+              current_id,
+              0,
+              24
+            )
       }
 
       {switched, _effects} = EditorState.switch_tab(state, target_id)
+      expected_snap = {Minga.Buffer.file_path(buf1), 0, 0}
 
-      assert {:ok, {:response, :code_lens, ^client, ^buf1, 0, ^current_id, nil}} =
+      assert {:ok, {:response, :code_lens, ^client, ^buf1, ^expected_snap, ^current_id, nil}} =
                LSPState.fetch_pending_request(switched.lsp, code_ref)
 
-      assert {:ok, {:inlay_hint, ^client, ^buf1, 0, ^current_id, 0, 24}} =
+      assert {:ok, {:inlay_hint, ^client, ^buf1, ^expected_snap, ^current_id, 0, 24}} =
                LSPState.fetch_pending_request(switched.lsp, inlay_ref)
 
       refute :lsp_pending in TabBar.get(switched.shell_runtime.state.tab_bar, current_id).context.present_fields
 
       {switched_back, _effects} = EditorState.switch_tab(switched, current_id)
 
-      assert {:ok, {:response, :code_lens, ^client, ^buf1, 0, ^current_id, nil}} =
+      assert {:ok, {:response, :code_lens, ^client, ^buf1, ^expected_snap, ^current_id, nil}} =
                LSPState.fetch_pending_request(switched_back.lsp, code_ref)
 
       refute :lsp_pending in TabBar.get(switched_back.shell_runtime.state.tab_bar, target_id).context.present_fields

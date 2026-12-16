@@ -14,8 +14,43 @@ defmodule MingaEditor.Input.WhichKey do
   alias MingaEditor.Commands
   alias MingaEditor.Input.Router
   alias MingaEditor.Shell.Traditional.WhichKeyWorkflow
+  alias MingaEditor.State.WhichKey
 
   @type state :: MingaEditor.Input.Handler.handler_state()
+  @type key_prefix :: {map(), {WhichKey.owner(), WhichKey.generation()} | nil}
+
+  @doc "Captures the pending prefix that owns the next key, independently of its presentation."
+  @spec key_prefix(state()) :: key_prefix()
+  def key_prefix(state) do
+    mode_prefix =
+      state
+      |> MingaEditor.Editing.mode_state()
+      |> Map.take([
+        :count,
+        :leader_keys,
+        :prefix_keys,
+        :pending,
+        :describe_key,
+        :pending_g,
+        :text_object_modifier
+      ])
+
+    shell_prefix =
+      case state do
+        %{
+          shell_runtime: %{
+            state: %{whichkey: %WhichKey{node: node, owner: owner, generation: gen}}
+          }
+        }
+        when node != nil ->
+          {owner, gen}
+
+        _state ->
+          nil
+      end
+
+    {mode_prefix, shell_prefix}
+  end
 
   @key_escape 27
   @key_backspace 127
@@ -84,7 +119,7 @@ defmodule MingaEditor.Input.WhichKey do
   @spec open_visual_leader(state(), pid()) :: MingaEditor.Input.Handler.result()
   defp open_visual_leader(state, buffer) do
     root = Minga.Keymap.leader_trie(state.interaction.keymap_server)
-    version = Buffer.version(buffer)
+    revision = Buffer.sync_revision(buffer)
 
     visual_root =
       Enum.reduce(root.children, Bindings.new(), fn
@@ -95,7 +130,7 @@ defmodule MingaEditor.Input.WhichKey do
               Bindings.bind(
                 acc,
                 [group_key, key],
-                {:review_visual, buffer, version, command},
+                {:review_visual, buffer, revision, command},
                 description
               )
 

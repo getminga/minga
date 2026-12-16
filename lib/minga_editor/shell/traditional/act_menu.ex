@@ -1,7 +1,9 @@
 defmodule MingaEditor.Shell.Traditional.ActMenu do
   @moduledoc "Owns one menu offer, its filter, and what its displayed choices can activate."
 
+  alias Minga.Buffer.ChangeLog
   alias Minga.Buffer.Process, as: BufferProcess
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Mode.VisualState
   alias Minga.RenderModel.UI.ActMenu, as: Model
   alias Minga.RenderModel.UI.ActMenu.Row
@@ -22,7 +24,7 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
           | {:review_confirmation, pos_integer()}
           | {:input, atom(), term(), Window.id()}
           | {:composer, file_source(), MingaEditor.Agent.PromptInput.submission_owner() | nil,
-             pos_integer() | nil}
+             pos_integer() | nil, ChangeLog.sequence()}
           | {:approval, MingaAgent.ToolApproval.Target.t()}
           | {:task, String.t(), {pid(), MingaAgent.ToolApproval.Target.t(), pos_integer()} | nil}
           | {:inline_object, pid(), pos_integer()}
@@ -72,11 +74,12 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
             rows: [entry()],
             query: String.t(),
             selected: pos_integer() | nil,
-            filtering?: boolean()
+            filtering?: boolean(),
+            file_snapshot: TextSnapshot.identity() | nil
           }
 
   @enforce_keys [:id, :title, :role, :anchor, :source, :lead, :rows, :selected]
-  defstruct @enforce_keys ++ [query: "", filtering?: false]
+  defstruct @enforce_keys ++ [query: "", filtering?: false, file_snapshot: nil]
 
   @spec new(String.t(), Model.role(), Model.anchor() | nil, source(), [choice()], [choice()]) ::
           t()
@@ -99,6 +102,13 @@ defmodule MingaEditor.Shell.Traditional.ActMenu do
 
   @spec source(t()) :: source()
   def source(%__MODULE__{source: source}), do: source
+
+  @spec with_file_snapshot(t(), TextSnapshot.identity() | nil) :: t()
+  def with_file_snapshot(%__MODULE__{} = menu, snapshot),
+    do: %{menu | file_snapshot: snapshot}
+
+  @spec file_snapshot(t()) :: TextSnapshot.identity() | nil
+  def file_snapshot(%__MODULE__{file_snapshot: snapshot}), do: snapshot
 
   @spec bound_keys?(t()) :: boolean()
   def bound_keys?(%__MODULE__{source: {:task, _row, {_pid, _target, _offer}}}), do: true

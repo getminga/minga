@@ -30,6 +30,34 @@ defmodule MingaEditor.Commands.LspTest do
       result = LspCommands.execute(state, :lsp_info)
       assert result.shell_runtime.state.notice.message == "No language servers running"
     end
+
+    @tag :tmp_dir
+    test "lsp_info, lsp_restart, and lsp_stop never block when Client is suspended", %{
+      tmp_dir: root
+    } do
+      config = MockLSPServer.server_config()
+      {:ok, client} = LSPSupervisor.ensure_client(config, root)
+      state = base_state()
+      buffer = state.workspace.buffers.active
+      SyncServer.put_clients(buffer, [client])
+      on_exit(fn -> SyncServer.remove_buffer(buffer) end)
+
+      :sys.suspend(client)
+
+      try do
+        info_state = LspCommands.execute(state, :lsp_info)
+        popup = TraditionalState.hover_popup(info_state.shell_runtime.state)
+        assert popup != nil
+
+        restart_state = LspCommands.execute(state, :lsp_restart)
+        assert restart_state.shell_runtime.state.notice.message == "Restarting mock_lsp"
+
+        stop_state = LspCommands.execute(state, :lsp_stop)
+        assert stop_state.shell_runtime.state.notice.message == "Stopping mock_lsp"
+      after
+        :sys.resume(client)
+      end
+    end
   end
 
   describe "execute/2 :lsp_restart" do

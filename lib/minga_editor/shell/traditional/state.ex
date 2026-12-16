@@ -760,29 +760,24 @@ defmodule MingaEditor.Shell.Traditional.State do
   def navigate_modal_completion(%__MODULE__{} = state, update),
     do: %{state | modal: ModalOverlay.navigate_completion(state.modal, update)}
 
-  @doc "Records completion trigger lifecycle with explicit active-tab context."
+  @doc "Records completion trigger lifecycle with the active tab and buffer."
   @spec put_modal_completion_trigger(
           t(),
           MingaEditor.CompletionTrigger.t(),
-          Tab.id() | nil,
+          {Tab.id() | nil, pid() | nil},
           pos_integer()
         ) :: t()
   def put_modal_completion_trigger(
         %__MODULE__{} = state,
         trigger,
-        active_tab_id,
+        source,
         presentation_generation
-      ),
-      do: %{
-        state
-        | modal:
-            ModalOverlay.put_completion_trigger(
-              state.modal,
-              trigger,
-              active_tab_id,
-              presentation_generation
-            )
-      }
+      ) do
+    modal =
+      ModalOverlay.put_completion_trigger(state.modal, trigger, source, presentation_generation)
+
+    %{state | modal: modal}
+  end
 
   @doc "Dismisses stale completion using the now-active tab id."
   @spec dismiss_stale_modal_completion(t(), Tab.id() | nil) :: t()
