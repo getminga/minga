@@ -2265,6 +2265,10 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert before_stop["saved-stop"].status == :complete
       assert is_integer(before_stop["unadmitted-stop"].started_at)
 
+      if interruption == :user_stop do
+        send_provider_event(session, %Event.ThinkingDelta{delta: "thinking after tools"})
+      end
+
       expected_status =
         case interruption do
           :stop ->
@@ -2290,6 +2294,16 @@ defmodule MingaAgent.SessionPersistenceTest do
       stopped = Map.new(for {:tool_call, call} <- Session.messages(session), do: {call.id, call})
       assert {:ok, saved} = SessionStore.load(record_id, dir, artifact_runtime: runtime)
       assert saved.continuation.tool_checkpoint == nil
+
+      if interruption == :user_stop do
+        assert {:thinking, "thinking after tools", true, duration_ms} =
+                 Enum.find(Session.messages(session), &match?({:thinking, _, _, _}, &1))
+
+        assert is_integer(duration_ms) and duration_ms >= 1
+
+        assert {:thinking, "thinking after tools", true, ^duration_ms} =
+                 Enum.find(saved.messages, &match?({:thinking, _, _, _}, &1))
+      end
 
       results =
         Map.new(

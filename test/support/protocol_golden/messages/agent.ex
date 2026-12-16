@@ -852,7 +852,13 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
   defp subagent_fixtures do
     pane = %{token: "child-1", title: "Child", state: :working}
-    messages = [{1, {:user, "Child task λ"}}, {2, {:assistant, "On it"}}]
+
+    messages = [
+      {1, {:user, "Child task λ"}},
+      {2, {:thinking, "Considering…", true, 4_200}},
+      {3, {:assistant, "On it"}}
+    ]
+
     peek = %SubagentPeek{pane: pane, transcript: {9, messages, false}}
     {_seed, caches} = SubagentPeekTranscriptEncoder.encode(peek, Caches.new())
     added = [{3, {:thinking, "Checking child steps", true, 4_200}}, {4, {:system, "done", :info}}]
