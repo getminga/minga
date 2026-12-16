@@ -12,6 +12,11 @@ if [[ "$host_os" != "Darwin" && "$host_os" != "Linux" ]]; then
   exit 2
 fi
 
+# The editor stops presenting while the screens sleep (EditorNSView.pauseForScreenSleep), so macOS frames would time out; hold a display-sleep assertion until this script exits.
+if [[ "$host_os" == "Darwin" ]] && command -v caffeinate >/dev/null; then
+  caffeinate -d -w $$ &
+fi
+
 replay=()
 validation=(--quarantine-native-tooltip)
 native_tooltip=false
