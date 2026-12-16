@@ -407,17 +407,16 @@ defmodule MingaEditor.Shell.Traditional.TaskReviewWorkflow do
     windows = state.workspace.windows
 
     case Windows.find_conversation(windows, task) do
-      {_id, %Window{launched_from: source} = conversation} ->
-        case Windows.fetch(windows, source) do
-          {:ok, %Window{content: {:buffer, _}, buffer_role: :ordinary} = window} ->
-            window
+      {_id, %Window{} = conversation} -> conversation_review_source(windows, conversation)
+      nil -> nil
+    end
+  end
 
-          _missing ->
-            if is_nil(Windows.first_ordinary(windows)), do: conversation
-        end
-
-      nil ->
-        nil
+  @spec conversation_review_source(Windows.t(), Window.t()) :: Window.t() | nil
+  defp conversation_review_source(windows, %Window{launched_from: source} = conversation) do
+    case Windows.fetch(windows, source) do
+      {:ok, %Window{content: {:buffer, _}, buffer_role: :ordinary} = window} -> window
+      _missing -> if is_nil(Windows.first_ordinary(windows)), do: conversation
     end
   end
 
