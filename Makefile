@@ -142,7 +142,7 @@ native.gtk:
 # ── XcodeGen ────────────────────────────────────────────────────────────
 
 XCODEGEN_DIR := $(CURDIR)/.tools/xcodegen
-XCODEGEN_BIN := $(XCODEGEN_DIR)/xcodegen/bin/xcodegen
+XCODEGEN_BIN := $(XCODEGEN_DIR)/bin/xcodegen
 
 xcodegen-install:
 	@scripts/install_xcodegen "$(XCODEGEN_DIR)"
@@ -171,7 +171,7 @@ ifeq ($(OS),Darwin)
 release-mac: xcodegen-install
 	@command -v xcodebuild >/dev/null 2>&1 || { echo "\033[31mError: xcodebuild not found. Install Xcode from the App Store.\033[0m"; exit 1; }
 	@echo "Building macOS GUI app..."
-	PATH="$(XCODEGEN_DIR)/xcodegen/bin:$$PATH" MIX_ENV=prod mix app.assemble
+	PATH="$(XCODEGEN_DIR)/bin:$$PATH" MIX_ENV=prod mix app.assemble
 	@echo "\033[32mMinga.app built successfully.\033[0m"
 else
 	@echo "\033[31mError: make release-mac is only available on macOS.\033[0m"; exit 1

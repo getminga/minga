@@ -243,7 +243,7 @@ When adding or changing opcodes, edit the schema and regenerate instead of hand-
 - **Swift 6.0+** with strict concurrency
 - **Metal 3.1+** (MSL 3.1), macOS 26.0+ deployment target
 - **Xcode 27** for building (`MingaUI` uses default main-actor isolation and isolated conformances). The Metal shaders compile with the Metal Toolchain component that Xcode installs (Xcode Settings > Components); no `TOOLCHAINS` override is needed.
-- Install the version pinned in `.xcodegen-version` with `scripts/install_xcodegen` (pass the installation directory as its argument). From the repository root, run `(cd macos && xcodegen generate)` and `mix swift.build` to build the Debug frontend.
+- Install the version pinned in `.xcodegen-version` with `scripts/install_xcodegen` (pass an install prefix such as `~/.local`; it installs `bin/xcodegen` and `share/xcodegen` there and prints the `bin` folder). From the repository root, run `(cd macos && xcodegen generate)` and `mix swift.build` to build the Debug frontend.
 
 ## Development app identity
 
