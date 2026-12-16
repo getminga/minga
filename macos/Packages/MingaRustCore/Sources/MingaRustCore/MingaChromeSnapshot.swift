@@ -6,7 +6,7 @@ import Foundation
 /// A snapshot never changes: later frames replace the session's chrome, not this one, so the shell can present an older committed frame, or preview from it, without mixing in a newer frame. It shares the core's `Arc` rather than copying, and frees it on `deinit`. Accessors that borrow bytes copy them out before returning.
 public final class MingaChromeSnapshot: @unchecked Sendable {
     // The Rust value behind `handle` is immutable and `Sync`; nothing writes through it.
-    fileprivate let handle: OpaquePointer
+    let handle: OpaquePointer
 
     init?(_ handle: OpaquePointer?) {
         guard let handle else { return nil }

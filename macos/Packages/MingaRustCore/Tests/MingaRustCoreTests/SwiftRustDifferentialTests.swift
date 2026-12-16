@@ -586,12 +586,6 @@ struct SwiftRustDifferentialTests {
                 case .guiExtensionPanel(let panels):
                     nextExtPanel = !panels.isEmpty
                     setSurface(&nextMask, .extension, open: nextExtOverlay || nextExtPanel)
-                case .guiWhichKey(let wk):
-                    setSurface(&nextMask, .whichKey, open: wk.visible)
-                case .guiMinibuffer(let visible, _, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .minibuffer, open: visible)
-                case .guiPicker(let visible, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .picker, open: visible)
                 case .guiHoverPopup(let visible, _, _, _, _, _):
                     setSurface(&nextMask, .hover, open: visible)
                 case .guiSignatureHelp(let visible, _, _, _, _, _):
@@ -600,8 +594,6 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .floatPopup, open: visible)
                 case .guiCompletion(let visible, _, _, _, _, _, _, _, _, _, _):
                     setSurface(&nextMask, .completion, open: visible)
-                case .guiActMenu(let menu):
-                    setSurface(&nextMask, .actMenu, open: menu != nil)
                 case .guiNotifications(let list):
                     setSurface(&nextMask, .notifications, open: !list.isEmpty)
                 case .guiEditTimeline(let visible, _, _, _, _):
@@ -839,7 +831,17 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        #expect(chrome.openSurfacesMask == swift.openSurfacesMask, "\(context): openSurfacesMask")
+        // Swift no longer decodes which-key, the minibuffer, the picker or the act menu, so their bits come from whether the snapshot the shell reads holds them.
+        var expectedMask = swift.openSurfacesMask
+        for (surface, open) in [
+            (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
+            (.minibuffer, chromeSnapshot.minibuffer != nil),
+            (.picker, chromeSnapshot.picker != nil),
+            (.actMenu, chromeSnapshot.actMenu != nil),
+        ] {
+            expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
+        }
+        #expect(chrome.openSurfacesMask == expectedMask, "\(context): openSurfacesMask")
         #expect(chrome.needsYouCount == swift.needsYouCount, "\(context): needsYouCount")
         #expect(chrome.lineSpacingX100 == swift.lineSpacingX100, "\(context): lineSpacingX100")
         #expect(chrome.cursorAnimationEnabled == swift.cursorAnimationEnabled, "\(context): cursorAnimationEnabled")
@@ -1870,5 +1872,403 @@ struct SwiftRustDifferentialTests {
         #expect(quitReqID == 1)
         let quitPacket = try #require(MingaOutboundEncoder.encode(MingaOutboundMessage(opcode: OP_APPLICATION_QUIT_REQUEST, u32s: [quitReqID])))
         #expect(quitPacket == Self.packet4(Data([OP_APPLICATION_QUIT_REQUEST, 0, 0, 0, 1])))
+    }
+}
+
+// MARK: - Suite 3c: Keyboard overlays from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    /// One BEAM-encoded overlay command from `test/fixtures/protocol_golden/beam_to_frontend.json`, with the values the BEAM gave its encoder.
+    private struct OverlayGolden {
+        let name: String
+        let message: String
+        let payload: Data
+        let expected: [String: Any]
+    }
+
+    private static let overlayMessages: Set<String> = [
+        "gui_which_key", "gui_which_key_panel", "gui_minibuffer", "gui_act_menu",
+        "gui_picker", "gui_picker_preview", "gui_picker_selection",
+    ]
+
+    private static func loadOverlayGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, overlayMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    /// A keyframe holding `commands`, which the core must commit.
+    private static func overlayKeyframe(_ commands: [Data], seq: UInt32 = 1) -> Data {
+        var frame = beginFrameCmd(frameSeq: seq, baseFrameSeq: 0, generation: 1)
+        frame.append(fullThemeCmd())
+        frame.append(windowContentCmd(windowID: 1, rows: [(100, 0, "let x = 1")]))
+        for command in commands { frame.append(command) }
+        frame.append(commitFrameCmd(frameSeq: seq, inputSeq: 0))
+        return frame
+    }
+
+    /// Checks one string accessor against a fixture value byte for byte. A value that is not UTF-8 reads as the empty string, as Swift's retired overlay decoders read it.
+    private static func expectText(_ actual: String, _ expected: Any?, _ label: String) {
+        let bytes: Data
+        switch expected {
+        case let text as String: bytes = Data(text.utf8)
+        case let raw as [String: Any]: bytes = (raw["base64"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+        default: bytes = Data()
+        }
+        let readable = String(data: bytes, encoding: .utf8) != nil
+        #expect(Data(actual.utf8) == (readable ? bytes : Data()), "\(label)")
+    }
+
+    private static func number(_ value: Any?) -> UInt64 {
+        (value as? NSNumber)?.uint64Value ?? 0
+    }
+
+    private static func list(_ value: Any?) -> [[String: Any]] {
+        value as? [[String: Any]] ?? []
+    }
+
+    private static func object(_ value: Any?) -> [String: Any]? {
+        value as? [String: Any]
+    }
+
+    private static func expectWhichKey(_ panel: MingaWhichKeyPanel?, _ expected: [String: Any], hasIcons: Bool, _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(panel == nil, "\(label): hidden")
+            return
+        }
+        let panel = try #require(panel, "\(label): shown")
+        expectText(panel.path, expected["Path"], "\(label) path")
+        expectText(panel.count, expected["Count"], "\(label) count")
+        #expect(UInt64(panel.countTone) == number(expected["CountTone"]), "\(label) count tone")
+        let crumbs = list(expected["Crumbs"])
+        #expect(panel.crumbs.count == crumbs.count, "\(label) crumbs")
+        for (crumb, want) in zip(panel.crumbs, crumbs) {
+            expectText(crumb.key, want["Key"], "\(label) crumb key")
+            expectText(crumb.label, want["Label"], "\(label) crumb label")
+            expectText(crumb.path, want["Path"], "\(label) crumb path")
+        }
+        let hints = list(expected["Hints"])
+        #expect(panel.hints.count == hints.count, "\(label) hints")
+        for (hint, want) in zip(panel.hints, hints) {
+            expectText(hint.key, want["Key"], "\(label) hint key")
+            expectText(hint.label, want["Label"], "\(label) hint label")
+        }
+        let entries = list(expected["Entries"])
+        #expect(panel.entries.count == entries.count, "\(label) entries")
+        for (entry, want) in zip(panel.entries, entries) {
+            #expect(UInt64(entry.kind) == number(want["Kind"]) && UInt64(entry.codepoint) == number(want["Codepoint"])
+                && UInt64(entry.modifiers) == number(want["Modifiers"]) && UInt64(entry.countTone) == number(want["CountTone"]),
+                "\(label) entry scalars")
+            expectText(entry.key, want["Key"], "\(label) entry key")
+            expectText(entry.label, want["Label"], "\(label) entry label")
+            expectText(entry.section, want["Section"], "\(label) entry section")
+            expectText(entry.count, want["Count"], "\(label) entry count")
+            expectText(entry.platformKey, want["PlatformKey"], "\(label) entry platform key")
+            expectText(entry.icon, hasIcons ? want["Icon"] : nil, "\(label) entry icon")
+        }
+    }
+
+    private static func expectMinibuffer(_ minibuffer: MingaMinibuffer?, _ expected: [String: Any], _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(minibuffer == nil, "\(label): hidden")
+            return
+        }
+        let minibuffer = try #require(minibuffer, "\(label): shown")
+        #expect(UInt64(minibuffer.mode) == number(expected["Mode"]) && UInt64(minibuffer.cursorPos) == number(expected["CursorPos"])
+            && UInt64(minibuffer.selectedIndex) == number(expected["SelectedIndex"])
+            && UInt64(minibuffer.totalCandidates) == number(expected["TotalCandidates"])
+            && UInt64(minibuffer.generation) == number(expected["Generation"]), "\(label) scalars")
+        expectText(minibuffer.prompt, expected["Prompt"], "\(label) prompt")
+        expectText(minibuffer.input, expected["Input"], "\(label) input")
+        expectText(minibuffer.context, expected["Context"], "\(label) context")
+        let candidates = list(expected["Candidates"])
+        let ids = expected["CandidateIds"] as? [Any] ?? []
+        #expect(minibuffer.candidates.count == candidates.count && ids.count == candidates.count, "\(label) candidates")
+        for (index, (candidate, want)) in zip(minibuffer.candidates, candidates).enumerated() {
+            #expect(UInt64(candidate.matchScore) == number(want["MatchScore"]), "\(label) score")
+            #expect(candidate.matchPositions.map(UInt64.init) == (want["MatchPositions"] as? [NSNumber] ?? []).map(\.uint64Value), "\(label) positions")
+            expectText(candidate.label, want["Label"], "\(label) candidate label")
+            expectText(candidate.description, want["Description"], "\(label) candidate description")
+            expectText(candidate.annotation, want["Annotation"], "\(label) candidate annotation")
+            expectText(candidate.id, ids[index], "\(label) candidate id")
+        }
+    }
+
+    private static func expectActMenu(_ menu: MingaActMenu?, _ expected: [String: Any], _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(menu == nil, "\(label): hidden")
+            return
+        }
+        let menu = try #require(menu, "\(label): shown")
+        #expect(menu.offerID == number(expected["OfferID"]) && UInt64(menu.role) == number(expected["Role"])
+            && menu.boundKeys == (number(expected["BoundKeys"]) == 1)
+            && UInt64(menu.anchorRow) == number(expected["AnchorRow"]) && UInt64(menu.anchorColumn) == number(expected["AnchorColumn"])
+            && UInt64(menu.selected) == number(expected["Selected"]), "\(label) scalars")
+        expectText(menu.title, expected["Title"], "\(label) title")
+        expectText(menu.query, expected["Query"], "\(label) query")
+        for (rows, key) in [(menu.lead, "Lead"), (menu.rows, "Rows")] {
+            let want = list(expected[key])
+            #expect(rows.count == want.count, "\(label) \(key)")
+            for (row, wantRow) in zip(rows, want) {
+                #expect(UInt64(row.id) == number(wantRow["ID"]) && row.destructive == (number(wantRow["Destructive"]) == 1), "\(label) \(key) scalars")
+                expectText(row.key, wantRow["Key"], "\(label) \(key) key")
+                expectText(row.label, wantRow["Label"], "\(label) \(key) label")
+                expectText(row.hint, wantRow["Hint"], "\(label) \(key) hint")
+                expectText(row.detail, wantRow["Detail"], "\(label) \(key) detail")
+                expectText(row.section, wantRow["Section"], "\(label) \(key) section")
+            }
+        }
+    }
+
+    private static func expectPicker(_ picker: MingaPicker?, _ expected: [String: Any], _ label: String) throws {
+        guard let header = object(expected["Header"]), number(header["Visible"]) == 1 else {
+            #expect(picker == nil, "\(label): closed")
+            return
+        }
+        let picker = try #require(picker, "\(label): open")
+        let items = list(expected["Items"])
+        // The core clamps the selection to the rows it holds, as `PickerState` did with the value Swift decoded.
+        let selected = min(number(header["SelectedIndex"]), UInt64(max(items.count - 1, 0)))
+        #expect(UInt64(picker.selectedIndex) == selected, "\(label) selected index")
+        #expect(UInt64(picker.selectedItemID) == (items.isEmpty ? 0 : number(items[Int(selected)]["ActivationID"])), "\(label) selected item")
+        #expect(UInt64(picker.filteredCount) == number(header["FilteredCount"]) && UInt64(picker.totalCount) == number(header["TotalCount"])
+            && picker.hasPreview == (number(header["HasPreview"]) != 0)
+            && UInt64(picker.activationGeneration) == number(header["ActivationGeneration"])
+            && UInt64(picker.listRevision) == number(header["ListRevision"]) && UInt64(picker.presentation) == number(header["Presentation"]),
+            "\(label) header")
+        expectText(picker.title, header["Title"], "\(label) title")
+        let query = object(expected["Query"]) ?? [:]
+        expectText(picker.query, query["Text"], "\(label) query")
+        #expect(UInt64(picker.queryGeneration) == number(query["Generation"]) && UInt64(picker.acknowledgedQueryEditSeq) == number(query["AcknowledgedEditSeq"]), "\(label) query identity")
+        expectText(picker.modePrefix, object(expected["ModePrefix"])?["Text"], "\(label) mode prefix")
+        let load = object(expected["LoadStatus"]) ?? [:]
+        #expect(UInt64(picker.loadStatus) == number(load["Status"]), "\(label) load status")
+        expectText(picker.loadMessage, load["Message"], "\(label) load message")
+        #expect(picker.enterSelects == (number(object(expected["EnterSelection"])?["Selects"]) != 0), "\(label) enter selects")
+        #expect(picker.items.count == items.count, "\(label) items")
+        for (item, want) in zip(picker.items, items) {
+            #expect(UInt64(item.iconColor) == number(want["IconColor"]) && UInt64(item.flags) == number(want["Flags"])
+                && UInt64(item.activationID) == number(want["ActivationID"]) && UInt64(item.statusTone) == number(want["StatusTone"])
+                && item.matchPositions.map(UInt64.init) == (want["MatchPositions"] as? [NSNumber] ?? []).map(\.uint64Value),
+                "\(label) item scalars")
+            for (actual, key) in [(item.label, "Label"), (item.description, "Description"), (item.annotation, "Annotation"),
+                                  (item.status, "Status"), (item.group, "Group"), (item.subgroup, "Subgroup")] {
+                expectText(actual, want[key], "\(label) item \(key)")
+            }
+        }
+        let keys = list(expected["Keys"])
+        #expect(picker.keys.map { [UInt64($0.codepoint), UInt64($0.modifiers), UInt64($0.preview)] }
+            == keys.map { [number($0["Codepoint"]), number($0["Modifiers"]), number($0["Preview"])] }, "\(label) keys")
+        let empty = object(expected["Empty"])
+        #expect(picker.listKeys == (number(empty?["ListKeys"]) == 1), "\(label) list keys")
+        // The hints section wins; a picker offering next steps takes its empty state's hints.
+        let hints = expected["Hints"].map(list) ?? list(empty?["Hints"])
+        #expect(picker.hints.count == hints.count, "\(label) hints")
+        for (hint, want) in zip(picker.hints, hints) {
+            expectText(hint.keys, want["Keys"], "\(label) hint keys")
+            expectText(hint.word, want["Word"], "\(label) hint word")
+        }
+        guard let emptyList = object(empty?["Empty"]) else {
+            #expect(picker.empty == nil, "\(label) no empty state")
+            return
+        }
+        let actual = try #require(picker.empty, "\(label) empty state")
+        expectText(actual.glyph, emptyList["Glyph"], "\(label) empty glyph")
+        expectText(actual.title, emptyList["Title"], "\(label) empty title")
+        expectText(actual.why, emptyList["Why"], "\(label) empty why")
+        #expect(UInt64(actual.selected) == number(emptyList["Selected"]), "\(label) empty selected")
+        let actions = list(emptyList["Actions"])
+        #expect(actual.actions.count == actions.count, "\(label) empty actions")
+        for (action, want) in zip(actual.actions, actions) {
+            expectText(action.id, want["ID"], "\(label) action id")
+            expectText(action.key, want["Key"], "\(label) action key")
+            expectText(action.label, want["Label"], "\(label) action label")
+        }
+    }
+
+    private static func expectPreview(_ preview: [[MingaPreviewSegment]]?, _ expected: [String: Any], _ label: String) throws {
+        guard number(expected["Visible"]) == 1 else {
+            #expect(preview == nil, "\(label): hidden")
+            return
+        }
+        let preview = try #require(preview, "\(label): shown")
+        let lines = list(expected["Lines"])
+        #expect(preview.count == lines.count, "\(label) lines")
+        for (line, want) in zip(preview, lines) {
+            let segments = list(want["Segments"])
+            #expect(line.count == segments.count, "\(label) segments")
+            for (segment, wantSegment) in zip(line, segments) {
+                #expect(UInt64(segment.fg) == number(wantSegment["FG"]) && UInt64(segment.flags) == number(wantSegment["Flags"]), "\(label) segment style")
+                #expect(segment.bold == (number(wantSegment["Flags"]) & 1 == 1), "\(label) bold")
+                expectText(segment.text, wantSegment["Text"], "\(label) segment text")
+            }
+        }
+    }
+
+    @Test("Suite 3c: which-key, the minibuffer, the act menu and the picker come from the snapshot byte for byte as the BEAM encoded them")
+    func overlayGoldenParity() throws {
+        let goldens = try Self.loadOverlayGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.overlayMessages, "every overlay message has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_which_key":
+                try Self.expectWhichKey(snapshot.whichKey, golden.expected, hasIcons: false, golden.name)
+            case "gui_which_key_panel":
+                try Self.expectWhichKey(snapshot.whichKey, golden.expected, hasIcons: true, golden.name)
+            case "gui_minibuffer":
+                try Self.expectMinibuffer(snapshot.minibuffer, golden.expected, golden.name)
+            case "gui_act_menu":
+                try Self.expectActMenu(snapshot.actMenu, golden.expected, golden.name)
+            case "gui_picker":
+                try Self.expectPicker(snapshot.picker, golden.expected, golden.name)
+            case "gui_picker_preview":
+                try Self.expectPreview(snapshot.pickerPreview, golden.expected, golden.name)
+            default:
+                #expect(snapshot.pickerSelection == MingaPickerSelection(
+                    generation: UInt32(Self.number(golden.expected["ActivationGeneration"])),
+                    selectedItemID: UInt32(Self.number(golden.expected["SelectedItemID"]))
+                ), "\(golden.name)")
+            }
+        }
+    }
+
+    private static func golden(_ name: String, in goldens: [OverlayGolden]) throws -> Data {
+        try #require(goldens.first { $0.name == name }, "fixture \(name)").payload
+    }
+
+    private static func pickerSelectionCmd(generation: UInt32, itemID: UInt32) -> Data {
+        var body = Data()
+        appendU32(&body, generation)
+        appendU32(&body, itemID)
+        appendU32(&body, 0)
+        return len16Command(OP_GUI_PICKER_SELECTION, body)
+    }
+
+    private static func actMenuCmd(
+        visible: UInt8 = 1, offerID: UInt64 = 9, role: UInt8 = 0, boundKeys: UInt8 = 0,
+        anchorRow: UInt16 = 0xFFFF, anchorColumn: UInt16 = 0xFFFF, leadCount: Int = 1
+    ) -> Data {
+        var body = Data([visible])
+        guard visible != 0 else { return len32Command(OP_GUI_ACT_MENU, body) }
+        appendU64(&body, offerID)
+        body.append(contentsOf: [role, boundKeys])
+        appendU16(&body, anchorRow)
+        appendU16(&body, anchorColumn)
+        appendU16(&body, 1)
+        appendString16(&body, "Change")
+        appendString16(&body, "")
+        func row(_ id: UInt16) {
+            appendU16(&body, id)
+            appendString8(&body, "y")
+            for text in ["Keep", "y", "", "This change"] { appendString16(&body, text) }
+            body.append(0)
+        }
+        body.append(UInt8(leadCount))
+        for index in 0..<leadCount { row(UInt16(index + 1)) }
+        appendU16(&body, 1)
+        row(UInt16(leadCount + 1))
+        return len32Command(OP_GUI_ACT_MENU, body)
+    }
+
+    @Test("Suite 3c: each overlay command is applied once, a selection is its own command, snapshots never change under later frames, and the core refuses what Swift's retired decoders refused")
+    func overlayIdentityAndRefusalParity() throws {
+        let goldens = try Self.loadOverlayGoldens()
+        let whichKey = try Self.golden("gui_which_key_panel.typical", in: goldens)
+        let minibuffer = try Self.golden("gui_minibuffer.typical", in: goldens)
+        let menu = try Self.golden("gui_act_menu.lead_and_rows", in: goldens)
+        let picker = try Self.golden("gui_picker.typical", in: goldens)
+        let preview = try Self.golden("gui_picker_preview.styled_lines", in: goldens)
+        let hiddenAll = try ["gui_which_key_panel.hidden", "gui_minibuffer.hidden", "gui_act_menu.hidden", "gui_picker.hidden", "gui_picker_preview.hidden"]
+            .map { try Self.golden($0, in: goldens) }
+
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.whichKey == nil && empty.minibuffer == nil && empty.actMenu == nil && empty.picker == nil)
+        #expect(empty.pickerPreview == nil && empty.pickerSelection == nil)
+
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([whichKey, minibuffer, menu, picker, preview]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        let firstPicker = try #require(first.picker)
+        #expect(first.whichKey != nil && first.minibuffer != nil && first.actMenu != nil && first.pickerPreview != nil)
+        #expect(!first.hasSameWhichKey(as: empty) && !first.hasSameMinibuffer(as: empty) && !first.hasSameActMenu(as: empty))
+        #expect(!first.hasSamePicker(as: empty) && !first.hasSamePickerPreview(as: nil) && first.hasSamePickerSelection(as: nil))
+
+        // A frame that sends none of them keeps every command.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameWhichKey(as: first) && retained.hasSameMinibuffer(as: first) && retained.hasSameActMenu(as: first))
+        #expect(retained.hasSamePicker(as: first) && retained.hasSamePickerPreview(as: first) && retained.hasSamePickerSelection(as: first))
+
+        // A selection the picker holds moves its row but leaves the picker command; one it does not hold is still a new selection.
+        let other = try #require(firstPicker.items.first { $0.activationID != firstPicker.selectedItemID })
+        #expect(delta(3, [Self.pickerSelectionCmd(generation: firstPicker.activationGeneration, itemID: other.activationID)]).framesCommitted == 1)
+        let selected = rust.chromeSnapshot()
+        #expect(selected.hasSamePicker(as: retained) && !selected.hasSamePickerSelection(as: retained))
+        #expect(selected.pickerSelection == MingaPickerSelection(generation: firstPicker.activationGeneration, selectedItemID: other.activationID))
+        #expect(selected.picker?.selectedItemID == other.activationID)
+        #expect(delta(4, [Self.pickerSelectionCmd(generation: firstPicker.activationGeneration &+ 1, itemID: other.activationID)]).framesCommitted == 1)
+        let stale = rust.chromeSnapshot()
+        #expect(!stale.hasSamePickerSelection(as: selected) && stale.picker == selected.picker)
+
+        // The same bytes sent again are new commands; a new picker command drops the selection.
+        #expect(delta(5, [whichKey, minibuffer, menu, picker, preview]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(!resent.hasSameWhichKey(as: stale) && !resent.hasSameMinibuffer(as: stale) && !resent.hasSameActMenu(as: stale))
+        #expect(!resent.hasSamePicker(as: stale) && !resent.hasSamePickerPreview(as: stale))
+        #expect(resent.pickerSelection == nil && resent.picker == firstPicker && resent.whichKey == first.whichKey)
+
+        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        for (label, bad) in [
+            ("act menu visible 2", Self.actMenuCmd(visible: 2)),
+            ("act menu role 3", Self.actMenuCmd(role: 3)),
+            ("act menu offer 0", Self.actMenuCmd(offerID: 0)),
+            ("act menu with three lead rows", Self.actMenuCmd(leadCount: 3)),
+            ("act menu bound keys 2", Self.actMenuCmd(boundKeys: 2)),
+            ("act menu caret row on a grid column", Self.actMenuCmd(anchorRow: 0xFFFE, anchorColumn: 4)),
+            ("which-key panel visible 2", Self.len32Command(OP_GUI_WHICH_KEY_PANEL, Data([2]))),
+        ] {
+            let status = delta(6, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            let after = rust.chromeSnapshot()
+            #expect(after.hasSameActMenu(as: resent) && after.hasSameWhichKey(as: resent), "\(label): unchanged")
+        }
+        for (label, good) in [
+            ("act menu at a grid point", Self.actMenuCmd(role: 2, boundKeys: 1, anchorRow: 3, anchorColumn: 7, leadCount: 2)),
+            ("act menu at the caret", Self.actMenuCmd(anchorRow: 0xFFFE, anchorColumn: 0xFFFE)),
+        ] {
+            var fresh = MingaCoreSession()
+            #expect(fresh.feedData(Self.packet4(Self.overlayKeyframe([good]))).framesCommitted == 1, "\(label): commits")
+        }
+
+        // Hiding is a new command, and a hidden surface reads as absent.
+        let beforeHide = rust.chromeSnapshot()
+        #expect(delta(6, hiddenAll).framesCommitted == 1)
+        let hidden = rust.chromeSnapshot()
+        #expect(hidden.whichKey == nil && hidden.minibuffer == nil && hidden.actMenu == nil && hidden.picker == nil && hidden.pickerPreview == nil)
+        #expect(!hidden.hasSameWhichKey(as: beforeHide) && !hidden.hasSameMinibuffer(as: beforeHide) && !hidden.hasSameActMenu(as: beforeHide))
+        #expect(!hidden.hasSamePicker(as: beforeHide) && !hidden.hasSamePickerPreview(as: beforeHide))
+
+        // A keyframe starts from empty chrome; earlier snapshots keep what they held, even after their session is gone.
+        rust = MingaCoreSession()
+        #expect(first.picker == firstPicker && first.whichKey != nil && first.actMenu != nil && first.minibuffer != nil)
     }
 }

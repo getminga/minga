@@ -539,7 +539,7 @@ Per row:
   + consequence(string16) + section(string16) + destructive(1)
 ```
 
-`role` is 0 neutral, 1 Minga, or 2 failure. `selected` is zero when no row is selected. The anchor is a grid point from the click; `0xFFFE` in both fields follows the committed caret, and `0xFFFF` in both fields centers the menu. Row IDs belong to this offer only. On activation, return the offer ID and action ID exactly as displayed. The BEAM rejects an old offer or an action no longer in its filtered rows.
+`role` is 0 neutral, 1 Minga, or 2 failure. `selected` is zero when no row is selected. The anchor is a grid point from the click; `0xFFFE` in both fields follows the committed caret, and `0xFFFF` in both fields centers the menu. A visible menu leads with at most two rows (`lead_count` is 0, 1 or 2), and its `offer_id` is never 0. A frontend refuses the frame that carries a menu breaking these rules, or one whose `visible` or `bound_keys` is above 1, whose role is unknown, or whose anchor puts `0xFFFE` or `0xFFFF` in only one field. Row IDs belong to this offer only. On activation, return the offer ID and action ID exactly as displayed. The BEAM rejects an old offer or an action no longer in its filtered rows.
 
 When `bound_keys` is 1, key and pointer choices must name the displayed menu's offer. They mark `target_visible` only if the complete request title was displayed; the BEAM permits filtering and navigation but does not answer the request without that mark. Composed or pasted text names the originating offer and filters without choosing an action.
 

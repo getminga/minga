@@ -2307,3 +2307,228 @@ fn a_malformed_unit_label_refuses_the_frame_as_a_decode_failure_and_keeps_the_co
         assert_eq!(committed_label(&chrome).as_deref(), Some("agent"));
     }
 }
+
+fn shown_act_menu() -> GuiActMenu {
+    GuiActMenu {
+        visible: 1,
+        offer_id: 9,
+        role: 2,
+        bound_keys: 0,
+        anchor_row: 0xFFFE,
+        anchor_column: 0xFFFE,
+        lead: vec![ActMenuRow::default(), ActMenuRow::default()],
+        ..GuiActMenu::default()
+    }
+}
+
+#[test]
+fn an_act_menu_the_protocol_does_not_name_refuses_the_frame() {
+    let refused = [
+        GuiActMenu {
+            visible: 2,
+            ..GuiActMenu::default()
+        },
+        GuiActMenu {
+            role: 3,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            offer_id: 0,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            lead: vec![ActMenuRow::default(); 3],
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            bound_keys: 2,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            anchor_row: 0xFFFE,
+            anchor_column: 4,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            anchor_row: 4,
+            anchor_column: 0xFFFF,
+            ..shown_act_menu()
+        },
+    ];
+    for menu in refused {
+        let mut model = Model::new();
+        let staged = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), Command::GuiActMenu(menu.clone())],
+            ),
+        );
+        assert_eq!(
+            staged.err(),
+            Some(FrameRejectionReason::DecodeFailure),
+            "{menu:?}"
+        );
+    }
+    let accepted = [
+        shown_act_menu(),
+        GuiActMenu {
+            anchor_row: 0xFFFF,
+            anchor_column: 0xFFFF,
+            bound_keys: 1,
+            ..shown_act_menu()
+        },
+        GuiActMenu {
+            anchor_row: 12,
+            anchor_column: 40,
+            ..shown_act_menu()
+        },
+        // A hidden menu carries nothing else to check.
+        GuiActMenu::default(),
+    ];
+    for menu in accepted {
+        let mut model = Model::new();
+        let staged = stage(
+            &mut model,
+            &Chrome::default(),
+            &keyframe(
+                1,
+                vec![resident_window(1), Command::GuiActMenu(menu.clone())],
+            ),
+        );
+        assert!(staged.is_ok(), "{menu:?}");
+    }
+}
+
+#[test]
+fn a_which_key_panel_visible_byte_above_one_refuses_the_frame() {
+    let mut model = Model::new();
+    let staged = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(
+            1,
+            vec![
+                resident_window(1),
+                Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                    visible: 2,
+                    ..GuiWhichKeyPanel::default()
+                }),
+            ],
+        ),
+    );
+    assert_eq!(staged.err(), Some(FrameRejectionReason::DecodeFailure));
+}
+
+#[test]
+fn overlay_commands_keep_their_identity_until_a_frame_sends_them_again() {
+    let mut model = Model::new();
+    let picker = Command::GuiPicker(GuiPicker {
+        header: Some(GuiPickerHeader {
+            visible: 1,
+            activation_generation: 7,
+            ..GuiPickerHeader::default()
+        }),
+        items: Some(vec![
+            PickerItem {
+                activation_id: 1,
+                ..PickerItem::default()
+            },
+            PickerItem {
+                activation_id: 2,
+                ..PickerItem::default()
+            },
+        ]),
+        ..GuiPicker::default()
+    });
+    let selection = |selected_item_id: u32| {
+        Command::GuiPickerSelection(GuiPickerSelection {
+            activation_generation: 7,
+            selected_item_id,
+            reserved_zero: 0,
+        })
+    };
+    let overlays = || {
+        vec![
+            Command::GuiWhichKeyPanel(GuiWhichKeyPanel {
+                visible: 1,
+                ..GuiWhichKeyPanel::default()
+            }),
+            Command::GuiMinibuffer(GuiMinibuffer::Visible(MinibufferPanel::default())),
+            Command::GuiActMenu(shown_act_menu()),
+            Command::GuiPickerPreview(GuiPickerPreview::Visible(Vec::new())),
+        ]
+    };
+    let mut first = vec![resident_window(1), picker.clone()];
+    first.extend(overlays());
+    let first = stage(&mut model, &Chrome::default(), &keyframe(1, first))
+        .unwrap()
+        .chrome;
+    let empty = Chrome::default();
+    assert!(!first.same_which_key_command(&empty));
+    assert!(!first.same_minibuffer_command(&empty));
+    assert!(!first.same_act_menu_command(&empty));
+    assert!(!first.same_picker_command(&empty));
+    assert!(!first.same_picker_preview_command(&empty));
+    assert!(first.same_picker_selection_command(&empty));
+    assert_eq!(first.picker_selection(), None);
+
+    // A frame that sends none of them keeps every one.
+    let retained = stage(&mut model, &first, &delta(2, vec![])).unwrap().chrome;
+    assert!(retained.same_which_key_command(&first));
+    assert!(retained.same_minibuffer_command(&first));
+    assert!(retained.same_act_menu_command(&first));
+    assert!(retained.same_picker_command(&first));
+    assert!(retained.same_picker_preview_command(&first));
+
+    // A selection is its own command: merged into the picker, it leaves the picker command as it was.
+    let selected = stage(&mut model, &retained, &delta(3, vec![selection(2)]))
+        .unwrap()
+        .chrome;
+    assert!(selected.same_picker_command(&retained));
+    assert!(!selected.same_picker_selection_command(&retained));
+    assert_eq!(selected.picker().unwrap().selected_item_id, 2);
+    assert_eq!(
+        selected.picker_selection().map(|s| s.selected_item_id),
+        Some(2)
+    );
+
+    // One the picker does not hold is still sent, but changes no row.
+    let unknown = stage(&mut model, &selected, &delta(4, vec![selection(9)]))
+        .unwrap()
+        .chrome;
+    assert!(!unknown.same_picker_selection_command(&selected));
+    assert_eq!(unknown.picker().unwrap().selected_item_id, 2);
+
+    // The same values sent again are new commands; a new picker command drops the selection.
+    let mut again = vec![picker];
+    again.extend(overlays());
+    let resent = stage(&mut model, &unknown, &delta(5, again))
+        .unwrap()
+        .chrome;
+    assert!(!resent.same_which_key_command(&unknown));
+    assert!(!resent.same_minibuffer_command(&unknown));
+    assert!(!resent.same_act_menu_command(&unknown));
+    assert!(!resent.same_picker_command(&unknown));
+    assert!(!resent.same_picker_preview_command(&unknown));
+    assert_eq!(resent.picker_selection(), None);
+
+    // Hiding is a change; a closed picker holds no command, selection or preview.
+    let hidden = stage(
+        &mut model,
+        &resent,
+        &delta(
+            6,
+            vec![Command::GuiPicker(GuiPicker::default()), selection(1)],
+        ),
+    )
+    .unwrap()
+    .chrome;
+    assert!(!hidden.same_picker_command(&resent));
+    assert!(hidden.picker().is_none() && hidden.picker_preview().is_none());
+    assert_eq!(
+        hidden.picker_selection().map(|s| s.selected_item_id),
+        Some(1)
+    );
+}

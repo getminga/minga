@@ -84,6 +84,15 @@ func coreOwnedLength16CommandSize(data: Data, rest: Int) throws -> Int {
     return 3 + payloadLength
 }
 
+/// The size of a command the shared Rust core owns whose framing the schema declares, from the generated `commandSize`, so its framing has one source.
+func coreOwnedSchemaCommandSize(data: Data, offset: Int) throws -> Int {
+    switch commandSize(data[offset...]) {
+    case .sized(let size): return size
+    case .incomplete: throw ProtocolDecodeError.insufficientData
+    case .custom, .unknown: throw ProtocolDecodeError.malformed
+    }
+}
+
 func readU16(_ data: Data, _ offset: Int) throws -> UInt16 {
     var cursor = try checkedCursor(data, offset: offset, count: 2)
     return try cursor.readUInt16()

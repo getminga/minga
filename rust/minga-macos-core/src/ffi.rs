@@ -33,6 +33,9 @@ use crate::stream::{PacketAssembler, StreamError};
 use minga_model::connection::Delivery;
 use minga_wire::generated::enums::FrameRejectionReason;
 
+mod overlays;
+pub use overlays::*;
+
 /// Opaque FFI handle wrapping `MingaCore`.
 pub struct MingaCoreHandle(MingaCore);
 

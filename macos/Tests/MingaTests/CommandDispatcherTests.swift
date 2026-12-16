@@ -22,6 +22,14 @@ fileprivate func completeThemeSlots() -> [(UInt8, UInt8, UInt8, UInt8)] {
     }
 }
 
+/// A dispatcher that settles through the shared Rust core, which owns the keyboard overlays.
+@MainActor
+fileprivate func makeCoreDispatcher() -> (CoreFrameHarness, CommandDispatcher, GUIState) {
+    let gui = GUIState()
+    let harness = CoreFrameHarness()
+    return (harness, harness.makeDispatcher(guiState: gui), gui)
+}
+
 @MainActor
 extension CommandDispatcher {
     convenience init(
@@ -981,22 +989,22 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.completionState.content == nil)
     }
 
-    @Test("guiWhichKey visible updates whichKeyState")
-    @MainActor func guiWhichKeyVisible() throws {
-        let (dispatcher, gui) = makeDispatcher()
+    @Test("which-key from the chrome snapshot shows its panel, and a committed hide clears it")
+    @MainActor func whichKeyFromChromeSnapshot() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let model = Wire.WhichKey(visible: true, path: "SPC", breadcrumb: [.init(key: "SPC", path: "SPC")],
-                                  entries: [.init(kind: 0, key: "f", label: "Find file")])
-        dispatcher.applyForTesting(.guiWhichKey(model))
+                                  entries: [.init(kind: 0, key: "f", label: "Find file", icon: "file")])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.whichKey(model))
 
         #expect(gui.whichKeyState.visible == true)
         #expect(gui.whichKeyState.path == "SPC")
-        #expect(gui.whichKeyState.entries.count == 1)
-    }
+        #expect(gui.whichKeyState.entries.map(\.label) == ["Find file"])
+        #expect(gui.whichKeyState.entries.map(\.icon) == ["file"])
 
-    @Test("guiWhichKey hidden clears whichKeyState")
-    @MainActor func guiWhichKeyHidden() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiWhichKey(.hidden))
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher)
+        #expect(gui.whichKeyState.visible == true, "a frame that does not send which-key keeps it")
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 2), to: dispatcher, coreOnly: CoreFrameHarness.whichKey(.hidden))
         #expect(gui.whichKeyState.visible == false)
     }
 
@@ -1089,13 +1097,14 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.statusBarState.backgroundSubagentLabel == "session-2: tests")
     }
 
-    @Test("guiPicker visible updates pickerState")
-    @MainActor func guiPickerVisible() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiPicker(visible: true, selectedIndex: 0, filteredCount: 5,
-                                        totalCount: 100, title: "Find File", query: "edi",
-                                        hasPreview: false, items: [], modePrefix: ">", loadStatus: .ready,
-                                        queryGeneration: 7, acknowledgedQueryEditSeq: 11, activationGeneration: 13))
+    @Test("the picker from the chrome snapshot fills pickerState, and a committed close clears it")
+    @MainActor func pickerFromChromeSnapshot() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let picker = CoreFrameHarness.Picker(
+            filteredCount: 5, totalCount: 100, title: "Find File", query: "edi", modePrefix: ">",
+            loadStatus: .error("boom"), queryGeneration: 7, acknowledgedQueryEditSeq: 11, activationGeneration: 13
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.picker(picker))
 
         #expect(gui.pickerState.visible == true)
         #expect(gui.pickerState.title == "Find File")
@@ -1103,11 +1112,17 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.pickerState.queryGeneration == 7)
         #expect(gui.pickerState.acknowledgedQueryEditSeq == 11)
         #expect(gui.pickerState.modePrefix == ">")
+        #expect(gui.pickerState.loadStatus == .error("boom"))
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.picker(nil))
+        #expect(gui.pickerState.visible == false)
+        #expect(gui.pickerState.items.isEmpty)
+        #expect(gui.pickerState.modePrefix.isEmpty)
     }
 
     @Test("picker local preview moves only for the keys the BEAM lists as movement")
     @MainActor func pickerLocalPreviewFollowsBEAMMovementKeys() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let items = (0..<5).map {
             Wire.PickerItem(iconColor: 0, flags: 0, label: "item\($0)", description: "", annotation: "", matchPositions: [], activationID: UInt32($0 + 1))
         }
@@ -1116,13 +1131,11 @@ struct CommandDispatcherRoutingTests {
             Wire.PickerKey(codepoint: 107, modifiers: 0x02, delta: -1),
             Wire.PickerKey(codepoint: 57_353, modifiers: 0, delta: 1)
         ]
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiPicker(visible: true, selectedIndex: 2, filteredCount: 5,
-                                       totalCount: 5, title: "Find File", query: "",
-                                       hasPreview: false, items: items, modePrefix: "", loadStatus: .ready,
-                                       queryGeneration: 7, acknowledgedQueryEditSeq: 0, activationGeneration: 7, keys: keys))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let picker = CoreFrameHarness.Picker(
+            selectedIndex: 2, filteredCount: 5, totalCount: 5, title: "Find File", items: items,
+            queryGeneration: 7, activationGeneration: 7, keys: keys
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.picker(picker))
 
         // Plain j and k type into the query on the BEAM, so they never move the preview.
         #expect(dispatcher.previewPickerNavigation(codepoint: 106, modifiers: 0, sequence: 1) == false)
@@ -1132,9 +1145,11 @@ struct CommandDispatcherRoutingTests {
         #expect(gui.pickerState.effectiveSelectedIndex == 2)
 
         // Wait for the BEAM to confirm the raw keys before predicting another move.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiPickerSelection(generation: 7, selectedItemID: 3))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 3))
+        harness.send(
+            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1), .commitFrame(frameSeq: 2, seq: 3)],
+            to: dispatcher, coreOnly: CoreFrameHarness.pickerSelection(generation: 7, selectedItemID: 3)
+        )
+        #expect(gui.pickerState.selectedIndex == 2)
 
         #expect(dispatcher.previewPickerNavigation(codepoint: 106, modifiers: 0x02, sequence: 4))
         #expect(gui.pickerState.effectiveSelectedIndex == 3)
@@ -1142,23 +1157,55 @@ struct CommandDispatcherRoutingTests {
         #expect(dispatcher.previewPickerNavigation(codepoint: 57_353, modifiers: 0, sequence: 6))
         #expect(gui.pickerState.effectiveSelectedIndex == 3)
         #expect(gui.pickerState.selectedIndex == 2)
+
+        // A frame that sends nothing for the picker keeps the local preview; the BEAM's next selection settles it.
+        harness.send(
+            [.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1), .commitFrame(frameSeq: 3, seq: 4)],
+            to: dispatcher
+        )
+        #expect(gui.pickerState.effectiveSelectedIndex == 3)
+        harness.send(
+            [.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1), .commitFrame(frameSeq: 4, seq: 6)],
+            to: dispatcher, coreOnly: CoreFrameHarness.pickerSelection(generation: 7, selectedItemID: 4)
+        )
+        #expect(gui.pickerState.selectedIndex == 3)
+        #expect(gui.pickerState.effectiveSelectedIndex == 3)
     }
 
-    @Test("guiPicker hidden clears pickerState")
-    @MainActor func guiPickerHidden() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        dispatcher.applyForTesting(.guiPicker(visible: true, selectedIndex: 0, filteredCount: 5,
-                                        totalCount: 100, title: "Find File", query: "edi",
-                                        hasPreview: false, items: [], modePrefix: ">", loadStatus: .ready,
-                                        queryGeneration: 7, acknowledgedQueryEditSeq: 11, activationGeneration: 13))
-        dispatcher.applyForTesting(.guiPicker(visible: false, selectedIndex: 0, filteredCount: 0,
-                                        totalCount: 0, title: "", query: "",
-                                        hasPreview: false, items: [], modePrefix: "", loadStatus: .ready,
-                                        queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0))
+    @Test("the picker preview from the chrome snapshot shows styled lines and clears when hidden")
+    @MainActor func pickerPreviewFromChromeSnapshot() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        var preview = Data([OP_GUI_PICKER_PREVIEW, 1, 0, 1, 1, 0x12, 0x34, 0x56, 1, 0, 3])
+        preview.append(Data("def".utf8))
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.picker(.init(title: "Files")) + preview
+        )
+        #expect(gui.pickerState.previewLines.map { $0.segments.map(\.text) } == [["def"]])
+        #expect(gui.pickerState.previewLines.first?.segments.first?.bold == true)
+        #expect(gui.pickerState.previewLines.first?.segments.first?.fgColor == 0x123456)
 
-        #expect(gui.pickerState.visible == false)
-        #expect(gui.pickerState.items.isEmpty)
-        #expect(gui.pickerState.modePrefix.isEmpty)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: Data([OP_GUI_PICKER_PREVIEW, 0]))
+        #expect(gui.pickerState.previewLines.isEmpty)
+        #expect(gui.pickerState.visible)
+    }
+
+    @Test("the minibuffer from the chrome snapshot fills minibufferState, and a committed hide clears it")
+    @MainActor func minibufferFromChromeSnapshot() throws {
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
+        let candidate = Wire.MinibufferCandidate(id: "write", matchScore: 200, label: "write", description: "Save", annotation: "SPC f s", matchPositions: [0, 1])
+        harness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher,
+            coreOnly: CoreFrameHarness.minibuffer(cursorPos: 2, input: "wr", totalCandidates: 12, candidates: [candidate], generation: 9)
+        )
+        #expect(gui.minibufferState.visible)
+        #expect(gui.minibufferState.input == "wr")
+        #expect(gui.minibufferState.prompt == ":")
+        #expect(gui.minibufferState.generation == 9)
+        #expect(gui.minibufferState.candidates.map(\.label) == ["write"])
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: CoreFrameHarness.minibuffer(visible: false))
+        #expect(!gui.minibufferState.visible)
     }
 
     @Test("guiAgentChat updates chrome and leaves resident messages unchanged")
@@ -2299,7 +2346,7 @@ struct CommandDispatcherStagingTests {
 
     @Test("committed Act menu alone discards a raced picker preview and a committed hide clears the offer")
     @MainActor func actMenuCommitsAndClears() {
-        let (dispatcher, gui) = makeDispatcher()
+        let (harness, dispatcher, gui) = makeCoreDispatcher()
         let rows = ["One", "Two"].enumerated().map { index, label in
             Wire.PickerItem(iconColor: 0, flags: 0, label: label, description: "", annotation: "", matchPositions: [], activationID: UInt32(index + 1))
         }
@@ -2307,28 +2354,32 @@ struct CommandDispatcherStagingTests {
                                 title: "Act on One", query: "", lead: [], rows: [
                                     .init(id: 1, key: "o", label: "Open", hint: "", detail: "", section: "Item", destructive: false)
                                 ])
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiPicker(visible: true, selectedIndex: 0, filteredCount: 2, totalCount: 2,
-                                       title: "Picker", query: "", hasPreview: false, items: rows, modePrefix: "",
-                                       loadStatus: .ready, queryGeneration: 1, acknowledgedQueryEditSeq: 0, activationGeneration: 1,
-                                       keys: [.init(codepoint: 57_353, modifiers: 0, delta: 1)]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let picker = CoreFrameHarness.Picker(
+            filteredCount: 2, totalCount: 2, title: "Picker", items: rows, queryGeneration: 1, activationGeneration: 1,
+            keys: [.init(codepoint: 57_353, modifiers: 0, delta: 1)]
+        )
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher, coreOnly: CoreFrameHarness.picker(picker))
         #expect(gui.pickerState.previewNavigation(codepoint: 57_353, modifiers: 0, sequence: 1))
+        #expect(gui.pickerState.effectiveSelectedIndex == 1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiActMenu(menu))
+        // A frame the core refuses publishes nothing, so the raced preview survives it.
+        var refused = CoreFrameHarness.actMenu(menu)
+        refused[refused.startIndex + 14] = 9 // role
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, coreOnly: refused)
         #expect(gui.actMenuState.menu == nil)
         #expect(gui.pickerState.effectiveSelectedIndex == 1)
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher, coreOnly: CoreFrameHarness.picker(picker))
+        #expect(gui.pickerState.previewNavigation(codepoint: 57_353, modifiers: 0, sequence: 2))
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3), to: dispatcher, coreOnly: CoreFrameHarness.actMenu(menu))
         #expect(gui.actMenuState.menu == menu)
         #expect(gui.pickerState.effectiveSelectedIndex == 0)
         #expect(gui.pickerState.visible)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 2, generation: 1))
-        dispatcher.dispatch(.guiActMenu(nil))
-        #expect(gui.actMenuState.menu == menu)
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 5, base: 4), to: dispatcher)
+        #expect(gui.actMenuState.menu == menu, "a frame that does not send the menu keeps it")
+
+        harness.send(CoreFrameHarness.delta(frameSeq: 6, base: 5), to: dispatcher, coreOnly: CoreFrameHarness.actMenu(nil))
         #expect(gui.actMenuState.menu == nil)
         #expect(gui.pickerState.visible)
     }

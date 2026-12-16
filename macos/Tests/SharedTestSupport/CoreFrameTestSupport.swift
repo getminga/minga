@@ -5,7 +5,7 @@ import MingaRustCore
 import MingaUI
 
 /// Settles hand-built frames through the shared Rust core, the production commit authority. Each packet goes to the core as bytes and to Swift as decoded commands, as the reader thread delivers it. Only the commands the core reads for identity, theme and shell effects are encoded; Swift-only content (menus, windows) reaches Swift alone, which the core accepts because it does not judge that content.
-/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
+/// Chrome only the core decodes (focus owner, search state, a window and its gutter's authorship, which-key, the picker, the act menu and the minibuffer) goes in as wire bytes through `coreOnly`, which lands inside the frame just before its `commit_frame`.
 @MainActor
 final class CoreFrameHarness {
     let core: EditorCoreSession
@@ -328,6 +328,245 @@ final class CoreFrameHarness {
             appendU16(UInt16(body.count), to: &data)
             data.append(body)
         }
+        return data
+    }
+
+    /// `gui_which_key_panel` as the BEAM encodes it; `.hidden` hides the panel.
+    static func whichKey(_ model: Wire.WhichKey) -> Data {
+        var body = Data([model.visible ? 1 : 0])
+        if model.visible {
+            appendString16(model.path, to: &body)
+            body.append(UInt8(model.breadcrumb.count))
+            for crumb in model.breadcrumb {
+                appendString8(crumb.key, to: &body)
+                appendString16(crumb.label, to: &body)
+                appendString16(crumb.path, to: &body)
+            }
+            appendString16(model.count, to: &body)
+            body.append(model.countTone.rawValue)
+            body.append(UInt8(model.hints.count))
+            for hint in model.hints {
+                appendString8(hint.key, to: &body)
+                appendString16(hint.label, to: &body)
+            }
+            appendU16(UInt16(model.entries.count), to: &body)
+            for entry in model.entries {
+                body.append(entry.kind)
+                appendString8(entry.key, to: &body)
+                appendU32(entry.codepoint, to: &body)
+                body.append(entry.modifiers)
+                appendString16(entry.label, to: &body)
+                appendString16(entry.section, to: &body)
+                appendString16(entry.count, to: &body)
+                body.append(entry.countTone.rawValue)
+                appendString8(entry.platformKey, to: &body)
+                appendString8(entry.icon, to: &body)
+            }
+        }
+        return length32(OP_GUI_WHICH_KEY_PANEL, body)
+    }
+
+    /// The picker a `gui_picker` command opens.
+    struct Picker {
+        var selectedIndex: UInt16 = 0
+        var filteredCount: UInt16 = 0
+        var totalCount: UInt16 = 0
+        var title = ""
+        var query = ""
+        var hasPreview = false
+        var items: [Wire.PickerItem] = []
+        var modePrefix = ""
+        var loadStatus: Wire.PickerLoadStatus = .ready
+        var queryGeneration: UInt32 = 0
+        var acknowledgedQueryEditSeq: UInt32 = 0
+        var activationGeneration: UInt32 = 0
+        var listRevision: UInt32 = 0
+        var empty: Wire.EmptyList?
+        var listKeys = false
+        var keys: [Wire.PickerKey] = []
+        var enterSelects = false
+        var hints: [Wire.KeyHint] = []
+        var presentation: Wire.PickerPresentation = .popup
+    }
+
+    /// `gui_picker` as the BEAM encodes it; `nil` closes the picker.
+    static func picker(_ picker: Picker?) -> Data {
+        guard let picker else { return Data([OP_GUI_PICKER, 0]) }
+        var sections: [(UInt8, Data)] = []
+        var header = Data([1])
+        appendU16(picker.selectedIndex, to: &header)
+        appendU16(picker.filteredCount, to: &header)
+        appendU16(picker.totalCount, to: &header)
+        header.append(picker.hasPreview ? 1 : 0)
+        appendString16(picker.title, to: &header)
+        appendU32(picker.activationGeneration, to: &header)
+        appendU32(picker.listRevision, to: &header)
+        header.append(picker.presentation.rawValue)
+        sections.append((0x01, header))
+        var query = Data()
+        appendString16(picker.query, to: &query)
+        appendU32(picker.queryGeneration, to: &query)
+        appendU32(picker.acknowledgedQueryEditSeq, to: &query)
+        sections.append((0x02, query))
+        var items = Data()
+        appendU16(UInt16(picker.items.count), to: &items)
+        for item in picker.items {
+            items.append(contentsOf: [UInt8((item.iconColor >> 16) & 0xFF), UInt8((item.iconColor >> 8) & 0xFF), UInt8(item.iconColor & 0xFF)])
+            items.append(item.flags)
+            appendString16(item.label, to: &items)
+            appendString16(item.description, to: &items)
+            appendString16(item.annotation, to: &items)
+            items.append(UInt8(item.matchPositions.count))
+            for position in item.matchPositions { appendU16(position, to: &items) }
+            appendU32(item.activationID, to: &items)
+            appendString16(item.status, to: &items)
+            items.append(item.statusTone.rawValue)
+            appendString16(item.group, to: &items)
+            appendString16(item.subgroup, to: &items)
+        }
+        sections.append((0x03, items))
+        var prefix = Data()
+        appendString16(picker.modePrefix, to: &prefix)
+        sections.append((0x05, prefix))
+        switch picker.loadStatus {
+        case .ready: sections.append((0x06, Data([0])))
+        case .loading: sections.append((0x06, Data([1])))
+        case .error(let message):
+            var status = Data([2])
+            appendString16(message, to: &status)
+            sections.append((0x06, status))
+        }
+        if let empty = picker.empty {
+            var body = Data()
+            appendString8(empty.glyph, to: &body)
+            appendString16(empty.title, to: &body)
+            appendString16(empty.why, to: &body)
+            body.append(empty.selected)
+            body.append(UInt8(empty.actions.count))
+            for action in empty.actions {
+                appendString8(action.id, to: &body)
+                appendString16(action.key, to: &body)
+                appendString16(action.label, to: &body)
+            }
+            body.append(picker.listKeys ? 1 : 0)
+            appendKeyHints(picker.hints, to: &body)
+            sections.append((0x07, body))
+        } else if !picker.hints.isEmpty {
+            var body = Data()
+            appendKeyHints(picker.hints, to: &body)
+            sections.append((0x0A, body))
+        }
+        var keys = Data()
+        appendU32(UInt32(picker.keys.count), to: &keys)
+        for key in picker.keys {
+            appendU32(key.codepoint, to: &keys)
+            keys.append(key.modifiers)
+            keys.append(key.completesQuery ? 3 : key.delta > 0 ? 1 : key.delta < 0 ? 2 : 0)
+        }
+        sections.append((0x08, keys))
+        sections.append((0x09, Data([picker.enterSelects ? 1 : 0])))
+        var data = Data([OP_GUI_PICKER, UInt8(sections.count)])
+        for (id, body) in sections {
+            data.append(id)
+            appendU32(UInt32(body.count), to: &data)
+            data.append(body)
+        }
+        return data
+    }
+
+    /// `gui_picker_selection` as the BEAM encodes it.
+    static func pickerSelection(generation: UInt32, selectedItemID: UInt32) -> Data {
+        var body = Data()
+        appendU32(generation, to: &body)
+        appendU32(selectedItemID, to: &body)
+        appendU32(0, to: &body)
+        return length16(OP_GUI_PICKER_SELECTION, body)
+    }
+
+    /// `gui_act_menu` as the BEAM encodes it; `nil` hides the menu.
+    static func actMenu(_ menu: Wire.ActMenu?) -> Data {
+        guard let menu else { return length32(OP_GUI_ACT_MENU, Data([0])) }
+        var body = Data([1])
+        appendU64(menu.offerID, to: &body)
+        body.append(contentsOf: [menu.role.rawValue, menu.boundKeys ? 1 : 0])
+        let anchor: (row: UInt16, column: UInt16) = switch menu.anchor {
+        case .centered: (.max, .max)
+        case .caret: (0xFFFE, 0xFFFE)
+        case .grid(let row, let column): (row, column)
+        }
+        appendU16(anchor.row, to: &body)
+        appendU16(anchor.column, to: &body)
+        appendU16(menu.selectedID, to: &body)
+        appendString16(menu.title, to: &body)
+        appendString16(menu.query, to: &body)
+        func append(_ row: Wire.ActMenu.Row) {
+            appendU16(row.id, to: &body)
+            appendString8(row.key, to: &body)
+            appendString16(row.label, to: &body)
+            appendString16(row.hint, to: &body)
+            appendString16(row.detail, to: &body)
+            appendString16(row.section, to: &body)
+            body.append(row.destructive ? 1 : 0)
+        }
+        body.append(UInt8(menu.lead.count))
+        menu.lead.forEach(append)
+        appendU16(UInt16(menu.rows.count), to: &body)
+        menu.rows.forEach(append)
+        return length32(OP_GUI_ACT_MENU, body)
+    }
+
+    /// `gui_minibuffer` as the BEAM encodes it; `nil` hides it.
+    static func minibuffer(
+        mode: UInt8 = 0, cursorPos: UInt16 = 0, prompt: String = ":", input: String = "", context: String = "",
+        selectedIndex: UInt16 = 0, totalCandidates: UInt16 = 0, candidates: [Wire.MinibufferCandidate] = [], generation: UInt32 = 1,
+        visible: Bool = true
+    ) -> Data {
+        guard visible else { return Data([OP_GUI_MINIBUFFER, 0]) }
+        var data = Data([OP_GUI_MINIBUFFER, 1, mode])
+        appendU16(cursorPos, to: &data)
+        appendString8(prompt, to: &data)
+        appendString16(input, to: &data)
+        appendString16(context, to: &data)
+        appendU16(selectedIndex, to: &data)
+        appendU16(UInt16(candidates.count), to: &data)
+        appendU16(totalCandidates, to: &data)
+        for candidate in candidates {
+            data.append(candidate.matchScore)
+            appendString16(candidate.label, to: &data)
+            appendString16(candidate.description, to: &data)
+            appendString16(candidate.annotation, to: &data)
+            data.append(UInt8(candidate.matchPositions.count))
+            for position in candidate.matchPositions { appendU16(position, to: &data) }
+        }
+        appendU32(generation, to: &data)
+        for candidate in candidates { appendString16(candidate.id, to: &data) }
+        return data
+    }
+
+    private static func appendKeyHints(_ hints: [Wire.KeyHint], to data: inout Data) {
+        data.append(UInt8(hints.count))
+        for hint in hints {
+            appendString16(hint.keys, to: &data)
+            appendString16(hint.word, to: &data)
+        }
+    }
+
+    private static func appendString8(_ text: String, to data: inout Data) {
+        let bytes = Data(text.utf8)
+        data.append(UInt8(bytes.count))
+        data.append(bytes)
+    }
+
+    private static func appendString16(_ text: String, to data: inout Data) {
+        let bytes = Data(text.utf8)
+        appendU16(UInt16(bytes.count), to: &data)
+        data.append(bytes)
+    }
+
+    private static func length32(_ opcode: UInt8, _ body: Data) -> Data {
+        var data = Data([opcode])
+        appendU32(UInt32(body.count), to: &data)
+        data.append(body)
         return data
     }
 
