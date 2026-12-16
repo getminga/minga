@@ -404,7 +404,8 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
 
     # #5796: a restarted parser numbers its units from barrier 1 again, so a stall timer of the old parser that fired
     # before the restart cancelled it names the new parser's first unit.
-    test "a stall timer of the parser a manual restart replaced does not kill the new parser", ctx do
+    test "a stall timer of the parser a manual restart replaced does not kill the new parser",
+         ctx do
       server = start_manager(ctx)
       Manager.load_grammar("mine", "/tmp/libmine.so", server)
       wait_for_head(server, &match?({:setup, {:grammar, "mine"}}, &1))
@@ -797,7 +798,8 @@ defmodule Minga.Parser.ManagerSyntaxOffTest do
       refute syntax_off?(server, a)
     end
 
-    test "the stall timer replaced when a budget stop is reported does not kill the parser", ctx do
+    test "the stall timer replaced when a budget stop is reported does not kill the parser",
+         ctx do
       server = start_manager(ctx, parse_budget_ms: 20_000)
       a = register(server, "lib/a.ex")
       %{port: %{os_pid: os_pid}} = Call.state(server)

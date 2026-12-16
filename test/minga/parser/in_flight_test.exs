@@ -44,7 +44,8 @@ defmodule Minga.Parser.InFlightTest do
     old = InFlight.new(1_000) |> InFlight.record(1, :command) |> InFlight.watch(1, old_timer)
     assert InFlight.stalled?(old, 1, old_timer)
 
-    restarted = old |> InFlight.reset() |> InFlight.record(1, :command) |> InFlight.watch(1, new_timer)
+    restarted =
+      old |> InFlight.reset() |> InFlight.record(1, :command) |> InFlight.watch(1, new_timer)
 
     refute InFlight.stalled?(restarted, 1, old_timer)
     assert InFlight.stalled?(restarted, 1, new_timer)
