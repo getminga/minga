@@ -607,10 +607,14 @@ fn read_thinking(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         Err(e) => return Err(e),
     };
     // Protocol 113 appends a u32 `duration_ms` after the text. This decoder lands first and accepts both shapes: a body that stops after the text is the older one. Only after it ships may the BEAM start sending the duration, because a decoder without this change rejects the extra four bytes as trailing data. GTK does not show the duration yet, so it is read and dropped.
-    if !cursor.is_at_end() {
-        cursor.read_u32()?;
+    if cursor.is_at_end() {
+        return Ok(MessageBody::Thinking { collapsed, text });
     }
-    Ok(MessageBody::Thinking { collapsed, text })
+    // Explicit `match` rather than `?`, like the rest of this file: the Aeneas totality proof cannot split the `?` desugaring.
+    match cursor.read_u32() {
+        Ok(_) => Ok(MessageBody::Thinking { collapsed, text }),
+        Err(e) => Err(e),
+    }
 }
 
 fn read_system(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
