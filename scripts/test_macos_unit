@@ -1042,6 +1042,12 @@ def run_focused_tests(root, common, products, run, output, raw_selectors, skip_b
     return 0 if ok else (exit_code or 1)
 
 
+def keep_display_awake():
+    """Hold a display-sleep assertion for this run: the editor stops presenting while the screens sleep (EditorNSView.pauseForScreenSleep), so hosted suites would wait on frames that never come."""
+    if sys.platform == "darwin" and shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-d", "-w", str(os.getpid())])
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1051,6 +1057,7 @@ def main():
     args = parser.parse_args()
     if args.skip_build and not args.only:
         parser.error("--skip-build requires --only so full verification runs always build fresh")
+    keep_display_awake()
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="run-", dir=output))
