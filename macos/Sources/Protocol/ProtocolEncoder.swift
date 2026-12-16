@@ -493,6 +493,17 @@ package final class ProtocolEncoder: OutboundActionEncoding, @unchecked Sendable
         return writeQueue.sync { headWriteOffset() }
     }
 
+    /// Writes a `{:packet, 4}` frame status (`frame_applied`, `frame_rejected` or `window_ref_miss`) that the shared Rust core decided and encoded, in order with every other outbound message.
+    @discardableResult
+    package func sendCoreStatus(_ packet: Data) -> OutboundActionResult {
+        withWriteQueue {
+            guard connected else { return .rejected(.disconnected) }
+            lastAdmissionRejection = nil
+            writePacket(packet, deliveryPolicy: .durable)
+            return lastAdmissionRejection.map(OutboundActionResult.rejected) ?? .accepted
+        }
+    }
+
     /// Admits an arbitrary legal payload, framed by the Rust core, through the production admission path for boundary tests.
     package func writePayloadForTesting(_ payload: Data) {
         guard let packet = MingaOutboundEncoder.framePacket(payload) else { return }

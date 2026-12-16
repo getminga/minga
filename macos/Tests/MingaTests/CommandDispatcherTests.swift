@@ -35,6 +35,21 @@ extension CommandDispatcher {
     }
 }
 
+extension FrameTransactionResult {
+    /// The status the core settles a frame with when only Swift's content check refused it.
+    static func rejected(
+        generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, reason: PreparedFrameRejection
+    ) -> FrameTransactionResult {
+        .rejected(
+            generation: generation, frameSeq: frameSeq, lastAppliedFrameSeq: lastAppliedFrameSeq,
+            reason: reason.wireCode,
+            disposition: reason == .resourcePolicy
+                ? GeneratedProtocol.FrameRejectionDisposition.terminalFrontendFailure.rawValue
+                : GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+        )
+    }
+}
+
 @Suite("CommandDispatcher Routing")
 struct CommandDispatcherRoutingTests {
 
@@ -133,7 +148,9 @@ struct CommandDispatcherRoutingTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiAgentHelp(visible: false, groups: []))
         #expect(gui.agentHelpState.visible)
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        dispatcher.dispatch(.guiTheme(slots: []))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(gui.agentHelpState.visible)
         #expect(gui.agentHelpState.groups.count == 1)
 
@@ -219,7 +236,9 @@ struct CommandDispatcherRoutingTests {
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiFocusOwner(rejected))
         #expect(deliveredOwners == [original])
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
+        // An incomplete theme makes Swift refuse the frame, so it never publishes.
+        dispatcher.dispatch(.guiTheme(slots: []))
+        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(deliveredOwners == [original])
         #expect(gui.focusOwnerState.decodedOwner?.responderKind == .pickerQuery)
         #expect(gui.focusOwnerState.decodedOwner?.generation == 5)
@@ -360,18 +379,21 @@ struct CommandDispatcherRoutingTests {
 
     @Test("protocolError latches a blocking message on protocolErrorState")
     @MainActor func protocolErrorRouting() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         #expect(gui.protocolErrorState.isPresented == false)
 
-        dispatcher.applyForTesting(.protocolError(message: "protocol_version mismatch: frontend 1, beam 2"))
+        harness.send([.protocolError(message: "protocol_version mismatch: frontend 1, beam 2")], to: dispatcher)
 
         #expect(gui.protocolErrorState.isPresented == true)
         #expect(gui.protocolErrorState.message == "protocol_version mismatch: frontend 1, beam 2")
     }
 
-    @Test("application quit response is delivered outside frame transactions")
+    @Test("application quit response is delivered as the core's effect outside frame transactions")
     @MainActor func applicationQuitResponseRouting() {
-        let (dispatcher, _) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
         let expected = ApplicationQuitResponse(
             requestID: 17,
             outcome: .needsDecision,
@@ -382,10 +404,10 @@ struct CommandDispatcherRoutingTests {
         var received: [ApplicationQuitResponse] = []
         dispatcher.onApplicationQuitResponse = { received.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.applicationQuitResponse(expected))
+        harness.send([.applicationQuitResponse(expected)], to: dispatcher)
 
         #expect(received == [expected])
+        #expect(harness.statusOpcodes.isEmpty)
     }
 
     @Test("native file-dialog request is delivered outside frame transactions")
@@ -406,8 +428,9 @@ struct CommandDispatcherRoutingTests {
 
     @Test("setWindowBg updates frameState defaultBg")
     @MainActor func setWindowBgCommand() throws {
-        let (dispatcher, _) = makeDispatcher()
-        dispatcher.applyForTesting(.setWindowBg(r: 0x28, g: 0x2C, b: 0x34))
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        harness.send([.setWindowBg(r: 0x28, g: 0x2C, b: 0x34)], to: dispatcher)
         let expected: UInt32 = (0x28 << 16) | (0x2C << 8) | 0x34
         #expect(dispatcher.frameState.defaultBg == expected)
     }
@@ -2064,21 +2087,24 @@ struct CommandDispatcherRoutingTests {
         #expect(dispatcher.frameState.gutterColors.fgRGB == expected)
     }
 
-    @Test("staged window background is frozen into the committed editor snapshot")
-    @MainActor func stagedWindowBackgroundFreezeIntoCommittedEditorSnapshot() throws {
-        let (dispatcher, _) = makeDispatcher()
+    @Test("a window background in a frame is frozen into that frame's committed editor snapshot")
+    @MainActor func frameWindowBackgroundReachesCommittedEditorSnapshot() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
         let expected: UInt32 = (0x28 << 16) | (0x2C << 8) | 0x34
         let geometry = editorGeometry(windowId: 1, lineNumberWidth: 4, signColWidth: 3)
+        let window: [RenderCommand] = [
+            .guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)),
+            .guiGutter(data: editorGutter(windowId: 1, geometry: geometry)),
+        ]
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.setWindowBg(r: 0x28, g: 0x2C, b: 0x34))
-        dispatcher.dispatch(.guiWindowContent(data: try editorContent(windowId: 1, geometry: geometry)))
-        dispatcher.dispatch(.guiGutter(data: editorGutter(windowId: 1, geometry: geometry)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
-
+        // The background is the core's effect; the frame that carries it draws with it.
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 5, [.setWindowBg(r: 0x28, g: 0x2C, b: 0x34)] + window), to: dispatcher)
         #expect(dispatcher.committedEditorSnapshot?.frameState.defaultBg == expected)
         #expect(dispatcher.frameState.defaultBg == expected)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 6, window), to: dispatcher)
+        #expect(dispatcher.committedEditorSnapshot?.frameState.defaultBg == expected)
     }
 
     @Test("gutterless committed snapshot remains active for cursor and resident scroll ownership")
@@ -2129,7 +2155,7 @@ struct CommandDispatcherRoutingTests {
 
         #expect(gui.protocolErrorState.isPresented == false)
         #expect(gui.themeColors.hasAppliedTheme == false)
-        guard case .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: _, reason: .incompleteTheme(let missing)) = results.first else {
+        guard case .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.first, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
             Issue.record("expected incomplete-theme rejection")
             return
         }
@@ -2149,7 +2175,7 @@ struct CommandDispatcherRoutingTests {
 
         #expect(gui.protocolErrorState.isPresented == false)
         #expect(gui.themeColors.hasAppliedTheme == false)
-        guard case .rejected(generation: 1, frameSeq: 3, lastAppliedFrameSeq: _, reason: .incompleteTheme(let missing)) = results.first else {
+        guard case .rejected(generation: 1, frameSeq: 3, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.first, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
             Issue.record("expected incomplete-theme rejection")
             return
         }
@@ -2394,45 +2420,28 @@ struct CommandDispatcherStagingTests {
         )
     }
 
-    private func decodedFrame(_ commands: [RenderCommand]) throws -> DecodedFrame {
-        let decoded = try commands.map { command in
-            DecodedCommand(
-                command: command,
-                opcode: 0,
-                resourceWeight: try FrameResourceWeight.measuringOwnedPayload(command)
-            )
-        }
-        return DecodedFrame(
-            commands: decoded,
-            resourceWeight: .init(),
-            metrics: FrameDecodeMetrics(
-                packetBytes: 0, bytesCopied: 0, allocations: 0,
-                decodeDuration: .zero, actorHopCount: 0
-            )
-        )
-    }
-
     @Test("replacement connection clears frame authority and accepts a lower keyframe")
     @MainActor func replacementConnectionAcceptsLowerKeyframe() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.replaceConnection(with: 1)
 
-        dispatcher.dispatch(.registerFont(id: 7, family: "Menlo"))
-        dispatcher.dispatch(.beginFrame(frameSeq: 90, baseFrameSeq: 0, generation: 40))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["old.ex"]))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
-        dispatcher.dispatch(.guiEditTimeline(
-            visible: true,
-            viewingIndex: 0,
-            entries: [Wire.TimelineEntry(entryID: "old-entry", index: 0, toolName: "edit", timestampDelta: 0)],
-            files: [],
-            generation: 41
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 90, seq: 0))
-        dispatcher.dispatch(.protocolError(message: "old handshake failed"))
+        harness.send([.registerFont(id: 7, family: "Menlo")], to: dispatcher, connectionID: 1)
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 90, generation: 40, [
+            .shellWitness(["old.ex"]),
+            .guiWindowContent(data: try windowContent()),
+            .guiEditTimeline(
+                visible: true,
+                viewingIndex: 0,
+                entries: [Wire.TimelineEntry(entryID: "old-entry", index: 0, toolName: "edit", timestampDelta: 0)],
+                files: [],
+                generation: 41
+            ),
+        ]), to: dispatcher, connectionID: 1)
+        harness.send([.protocolError(message: "old handshake failed")], to: dispatcher, connectionID: 1)
         #expect(gui.protocolErrorState.isPresented)
         #expect(gui.editTimelineState.generation == 41)
         #expect(gui.editTimelineState.entries.first?.entryID == "old-entry")
@@ -2441,12 +2450,13 @@ struct CommandDispatcherStagingTests {
             snapshot: oldSnapshot, localTransform: nil, connectionID: 1
         )
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 91, baseFrameSeq: 1, generation: 40))
-        dispatcher.dispatch(.commitFrame(frameSeq: 91, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 91, base: 1, generation: 40), to: dispatcher, connectionID: 1)
         #expect(gui.resyncState.pending)
-        dispatcher.dispatch(.beginFrame(frameSeq: 92, baseFrameSeq: 0, generation: 40))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["staged-old.ex"]))
+        harness.send([
+            .beginFrame(frameSeq: 92, baseFrameSeq: 0, generation: 40),
+            .guiTheme(slots: completeThemeSlots()),
+            .shellWitness(["staged-old.ex"]),
+        ], to: dispatcher, connectionID: 1)
         #expect(dispatcher.openFrameSeq == 92)
 
         dispatcher.replaceConnection(with: 2)
@@ -2467,33 +2477,28 @@ struct CommandDispatcherStagingTests {
         #expect(gui.editTimelineState.generation == 0)
         #expect(gui.editTimelineState.entries.isEmpty)
 
-        let lateOld = try decodedFrame([
-            .beginFrame(frameSeq: 93, baseFrameSeq: 90, generation: 40),
-            .shellWitness(["late-old.ex"]),
-            .commitFrame(frameSeq: 93, seq: 0),
-        ])
-        dispatcher.dispatch(lateOld, connectionID: 1)
+        // The old connection's reader has its own framer.
+        dispatcher.dispatch(CoreFrameHarness().packet(
+            CoreFrameHarness.delta(frameSeq: 93, base: 90, generation: 40, [.shellWitness(["late-old.ex"])])
+        ), connectionID: 1)
         dispatcher.promoteVisibleEditorPresentation(
             snapshot: oldSnapshot, localTransform: nil, connectionID: 1
         )
         #expect(dispatcher.visibleEditorSnapshot == nil)
 
-        let firstNew = try decodedFrame([
-            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
-            .guiTheme(slots: completeThemeSlots()),
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 1, [
             .shellWitness(["new.ex"]),
             .guiWindowContent(data: try windowContent()),
-            .commitFrame(frameSeq: 1, seq: 0),
-        ])
-        dispatcher.dispatch(firstNew, connectionID: 2)
+        ]), to: dispatcher, connectionID: 2)
 
         #expect(dispatcher.lastCommittedGeneration == 1)
         #expect(dispatcher.lastCommittedFrameSeq == 1)
         #expect(results.last == .applied(generation: 1, frameSeq: 1))
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent(fontId: 7)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, generation: 1, [.guiWindowContent(data: try windowContent(fontId: 7))]),
+            to: dispatcher, connectionID: 2
+        )
         #expect(results.last == .rejected(
             generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
             reason: .missingFontResource(fontId: 7)
@@ -2640,11 +2645,19 @@ struct CommandDispatcherStagingTests {
                     rows: rows, splices: [GUIResidentRowSplice(start: 2, deleteCount: 0, insertCount: 1)]
                 )))
             } else if invalid == .staleReference {
-                expected = .windowRefMiss(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, windowId: 1)
+                // A reference miss only Swift found is the core's retryable decode failure; a targeted miss needs the core's own verdict (the window_reference_miss transcript).
+                expected = .rejected(
+                    generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+                    reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
+                    disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+                )
             }
         }
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
         #expect(results.last == expected)
+        if invalid == .staleReference {
+            #expect(dispatcher.lastStagingRefusal == .missingWindowReference(windowId: 1))
+        }
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == lastGood.frameSeq)
         #expect(dispatcher.committedEditorSnapshot?.surface(for: 1)?.residentSemantics?.rowRevision == 1)
         #expect(dispatcher.visibleEditorSnapshot?.metadata.textPresentations[1] == 88)
@@ -3257,7 +3270,8 @@ struct CommandDispatcherStagingTests {
     @MainActor func lateOldChromeEffectsAreRejected() throws {
         var title = ""
         var background = (red: UInt8(0), green: UInt8(0), blue: UInt8(0))
-        let (dispatcher, _) = makeDispatcher { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
             switch effect {
             case .titleChanged(let value):
                 title = value
@@ -3269,24 +3283,17 @@ struct CommandDispatcherStagingTests {
         }
         dispatcher.replaceConnection(with: 1)
 
-        let old = try decodedFrame([
-            .setTitle("old"),
-            .setWindowBg(r: 255, g: 0, b: 0),
-        ])
-        dispatcher.dispatch(old, connectionID: 1)
+        let old: [RenderCommand] = [.setTitle("old"), .setWindowBg(r: 255, g: 0, b: 0)]
+        harness.send(old, to: dispatcher, connectionID: 1)
         #expect(title == "old")
         #expect(background.red == 255)
 
         dispatcher.replaceConnection(with: 2)
-        let replacement = try decodedFrame([
-            .setTitle("replacement"),
-            .setWindowBg(r: 0, g: 0, b: 255),
-        ])
-        dispatcher.dispatch(replacement, connectionID: 2)
+        harness.send([.setTitle("replacement"), .setWindowBg(r: 0, g: 0, b: 255)], to: dispatcher, connectionID: 2)
         #expect(title == "replacement")
         #expect(background.blue == 255)
 
-        dispatcher.dispatch(old, connectionID: 1)
+        harness.send(old, to: dispatcher, connectionID: 1)
         #expect(title == "replacement")
         #expect(background.red == 0)
         #expect(background.blue == 255)
@@ -3294,28 +3301,32 @@ struct CommandDispatcherStagingTests {
 
     @Test("late old failure and presentation cannot disturb replacement connection")
     @MainActor func lateOldCallbacksCannotDisturbReplacement() throws {
-        let (dispatcher, _) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
         dispatcher.replaceConnection(with: 1)
-        dispatcher.dispatch(.beginFrame(frameSeq: 80, baseFrameSeq: 0, generation: 30))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 80, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 80, generation: 30, [
+            .guiWindowContent(data: try windowContent()),
+        ]), to: dispatcher, connectionID: 1)
         let oldSnapshot = try #require(dispatcher.committedEditorSnapshot)
 
         dispatcher.replaceConnection(with: 2)
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: completeThemeSlots()),
+            .guiWindowContent(data: try windowContent()),
+        ], to: dispatcher, connectionID: 2)
 
-        dispatcher.decodedFrameFailed(
-            DecodedFrameFailure(
+        // The old connection's reader has its own framer, so its late packet never touches the replacement's stream.
+        let oldReader = CoreFrameHarness()
+        dispatcher.dispatch(oldReader.packet(
+            [], rawTail: Data([0xFF]),
+            swiftFailure: DecodedFrameFailure(
                 error: .unknownOpcode(0xFF),
                 envelope: FrameEnvelope(generation: 30, frameSeq: 81, baseFrameSeq: 80)
-            ),
-            connectionID: 1
-        )
+            )
+        ), connectionID: 1)
         #expect(dispatcher.openFrameSeq == 1)
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send([.commitFrame(frameSeq: 1, seq: 0)], to: dispatcher, connectionID: 2)
         let newSnapshot = try #require(dispatcher.committedEditorSnapshot)
         let pending = try #require(dispatcher.pendingPresentationFrame())
 
@@ -3465,7 +3476,7 @@ struct CommandDispatcherStagingTests {
 
         #expect(gui.windowContents.isEmpty)
         #expect(dispatcher.committedEditorSnapshot == nil)
-        guard case .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 0, reason: .missingWindowGutter(windowId: 1)) = results.first else {
+        guard case .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 0, reason: _, disposition: _) = results.first, case .missingWindowGutter(windowId: 1) = dispatcher.lastStagingRefusal else {
             Issue.record("expected missing gutter rejection")
             return
         }
@@ -3509,7 +3520,7 @@ struct CommandDispatcherStagingTests {
 
         #expect(gui.windowContents.isEmpty)
         #expect(dispatcher.committedEditorSnapshot == nil)
-        guard case .rejected(generation: 1, frameSeq: 4, lastAppliedFrameSeq: 0, reason: .incompatibleWindowGeometry(windowId: 1)) = results.first else {
+        guard case .rejected(generation: 1, frameSeq: 4, lastAppliedFrameSeq: 0, reason: _, disposition: _) = results.first, case .incompatibleWindowGeometry(windowId: 1) = dispatcher.lastStagingRefusal else {
             Issue.record("expected incompatible geometry rejection")
             return
         }
@@ -3533,7 +3544,7 @@ struct CommandDispatcherStagingTests {
 
         #expect(gui.windowContents.isEmpty)
         #expect(dispatcher.committedEditorSnapshot == nil)
-        guard case .rejected(generation: 1, frameSeq: 5, lastAppliedFrameSeq: 0, reason: .invalidActiveWindow(windowId: 2)) = results.first else {
+        guard case .rejected(generation: 1, frameSeq: 5, lastAppliedFrameSeq: 0, reason: _, disposition: _) = results.first, case .invalidActiveWindow(windowId: 2) = dispatcher.lastStagingRefusal else {
             Issue.record("expected multiple-active-window rejection")
             return
         }
@@ -3735,7 +3746,7 @@ struct CommandDispatcherStagingTests {
         #expect(gui.protocolErrorState.isPresented == false)
         #expect(gui.themeColors.editorBg == baselineThemeBg)
         #expect(results.count == 2)
-        guard case .rejected(generation: 1, frameSeq: 6, lastAppliedFrameSeq: _, reason: .incompleteTheme(let missing)) = results.last else {
+        guard case .rejected(generation: 1, frameSeq: 6, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.last, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
             Issue.record("expected incomplete-theme rejection")
             return
         }
@@ -3763,7 +3774,7 @@ struct CommandDispatcherStagingTests {
         #expect(gui.protocolErrorState.isPresented == false)
         #expect(gui.themeColors.editorBg == baselineThemeBg)
         #expect(results.count == 2)
-        guard case .rejected(generation: 1, frameSeq: 6, lastAppliedFrameSeq: _, reason: .incompleteTheme(let missing)) = results.last else {
+        guard case .rejected(generation: 1, frameSeq: 6, lastAppliedFrameSeq: _, reason: _, disposition: _) = results.last, case .incompleteTheme(let missing) = dispatcher.lastStagingRefusal else {
             Issue.record("expected incomplete-theme rejection")
             return
         }
@@ -3773,142 +3784,148 @@ struct CommandDispatcherStagingTests {
 
     // MARK: - Invalidation requests a keyframe with no partial promotion
 
+    // MARK: - Settlement by the shared core
+
+    // Frame identity (commit sequence, truncation, ordering, base and generation) is the core's alone; minga-model and minga-macos-core test its verdicts. These tests drive frames through the real core and check what Swift does with each settlement.
+
     @Test("commit seq mismatch invalidates with no promotion and requests keyframe")
     @MainActor func seqMismatchInvalidates() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        // Commit a clean baseline so lastCommittedFrameSeq is known.
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["good.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, [.shellWitness(["good.ex"])]), to: dispatcher)
+        harness.send([
+            .beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1),
+            .shellWitness(["bad.ex"]),
+            .commitFrame(frameSeq: 99, seq: 0),
+        ], to: dispatcher)
 
-        // Open a frame, stage a change, then commit with the WRONG seq.
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 1))
-        dispatcher.dispatch(.shellWitness(["bad.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
-
-        // No partial promotion: the presented tab bar is still the good frame.
-        // Keyframe requested carrying the last good frame_seq.
+        #expect(gui.menuBarState.shellWitnessLabels == ["good.ex"])
         #expect(requested == [3])
-        // Resync hint raised.
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 3)
         #expect(dispatcher.lastCommittedFrameSeq == 3)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED])
     }
 
-    @Test("pending resync debounces further keyframe requests until a valid commit")
+    @Test("pending resync debounces further keyframe requests until a keyframe commits")
     @MainActor func resyncDebouncesRequests() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        // First invalidation: commit with no open transaction.
-        dispatcher.dispatch(.commitFrame(frameSeq: 7, seq: 0))
-        #expect(requested == [0])
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 7), to: dispatcher)
+        harness.send([.beginFrame(frameSeq: 8, baseFrameSeq: 7, generation: 1), .commitFrame(frameSeq: 80, seq: 0)], to: dispatcher)
+        #expect(requested == [7])
 
-        // Stale in-flight frame: base mismatch while resync is already pending.
-        // It must discard silently without re-requesting (#2267 review: every
-        // stale frame after an invalidation fails its base check; re-requesting
-        // per frame would force a duplicate BEAM render each).
-        dispatcher.dispatch(.beginFrame(frameSeq: 8, baseFrameSeq: 7, generation: 1))
-        dispatcher.dispatch(.shellWitness(["stale.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 8, seq: 0))
-        #expect(requested == [0])
-
-        // The keyframe arrives: pending clears and content promotes.
-        dispatcher.dispatch(.beginFrame(frameSeq: 9, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["fresh.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 9, seq: 0))
-        #expect(gui.resyncState.pending == false)
-    }
-
-    @Test("a stale delta commit does not clear a pending resync")
-    @MainActor func staleDeltaDoesNotClearPendingResync() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var requested: [UInt32] = []
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-        dispatcher.dispatch(.shellWitness(["rogue.ex"]))
-        #expect(requested == [1])
-
-        // This delta is valid against our retained baseline, but it is not the
-        // requested base-0 recovery frame and must not dismiss the pending hint.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["stale.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // A stale in-flight delta fails its base check while resync is pending. Re-requesting per stale frame would force a duplicate BEAM render each.
+        harness.send(CoreFrameHarness.delta(frameSeq: 9, base: 8, [.shellWitness(["stale.ex"])]), to: dispatcher)
+        #expect(requested == [7])
         #expect(gui.resyncState.pending == true)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, [.shellWitness(["fresh.ex"])]), to: dispatcher)
         #expect(gui.resyncState.pending == false)
+        #expect(gui.menuBarState.shellWitnessLabels == ["fresh.ex"])
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_REJECTED, OP_FRAME_APPLIED])
     }
 
-    @Test("invalidating a requested keyframe sends one replacement request")
-    @MainActor func failedKeyframeRequestsReplacement() throws {
-        let (dispatcher, gui) = makeDispatcher()
+    @Test("a delta the core applies during a pending resync does not clear it")
+    @MainActor func deltaDoesNotClearPendingResync() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher)
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1), .commitFrame(frameSeq: 20, seq: 0)], to: dispatcher)
+        #expect(requested == [1])
+
+        // This delta is valid against the core's committed frame, but it is not the base-0 recovery frame and must not dismiss the pending hint.
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1, [.shellWitness(["delta.ex"])]), to: dispatcher)
+        #expect(dispatcher.lastCommittedFrameSeq == 3)
+        #expect(gui.resyncState.pending == true)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 4), to: dispatcher)
+        #expect(gui.resyncState.pending == false)
+    }
+
+    @Test("a requested keyframe the core rejects sends one replacement request")
+    @MainActor func failedKeyframeRequestsReplacement() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        var requested: [UInt32] = []
+        dispatcher.onRequestKeyframe = { requested.append($0) }
+
+        harness.send([.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), .commitFrame(frameSeq: 10, seq: 0)], to: dispatcher)
         #expect(requested == [0])
         #expect(gui.resyncState.lastGoodFrameSeq == 0)
 
-        // A base-0 frame has answered the request, but fails validation before it
-        // can commit. It must reopen the request window instead of hanging forever.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: []))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        // A base-0 frame answers the request but fails its content check. It must reopen the request window instead of hanging forever.
+        harness.send([
+            .beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: []),
+            .commitFrame(frameSeq: 2, seq: 0),
+        ], to: dispatcher)
         #expect(requested == [0, 0])
         #expect(gui.resyncState.pending == true)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3), to: dispatcher)
         #expect(gui.resyncState.pending == false)
     }
 
-    @Test("double begin (truncation) invalidates the open frame and requests keyframe")
+    @Test("double begin (truncation) discards the open frame, and the core rejects it")
     @MainActor func doubleBeginTruncates() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
+        var results: [FrameTransactionResult] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
+        dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["staged.ex"]))
-        // A new begin before commit: the first frame was truncated.
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: CoreFrameHarness.completeTheme()),
+            .shellWitness(["staged.ex"]),
+            .beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: CoreFrameHarness.completeTheme()),
+            .shellWitness(["second.ex"]),
+            .commitFrame(frameSeq: 2, seq: 0),
+        ], to: dispatcher)
 
-        // The truncated frame promoted nothing.
-        #expect(requested == [0]) // no good frame yet
-        #expect(gui.resyncState.pending == true)
+        #expect(results == [
+            .rejected(
+                generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
+                reason: GeneratedProtocol.FrameRejectionReason.truncation.rawValue,
+                disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+            ),
+            .applied(generation: 1, frameSeq: 2),
+        ])
+        #expect(requested == [0])
+        #expect(gui.menuBarState.shellWitnessLabels == ["second.ex"])
+        #expect(gui.resyncState.pending == false)
     }
 
     @Test("base mismatch invalidates without promotion")
     @MainActor func baseMismatchInvalidates() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 10, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["base.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 10, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, [.shellWitness(["base.ex"])]), to: dispatcher)
+        // A delta whose base names a frame this client never committed (7, not 10).
+        harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 7, [.shellWitness(["orphan.ex"])]), to: dispatcher)
 
-        // Delta whose base names a frame this client never committed (7, not 10).
-        dispatcher.dispatch(.beginFrame(frameSeq: 11, baseFrameSeq: 7, generation: 1))
-        dispatcher.dispatch(.shellWitness(["orphan.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 11, seq: 0))
-
+        #expect(gui.menuBarState.shellWitnessLabels == ["base.ex"])
         #expect(requested == [10])
         #expect(gui.resyncState.pending == true)
         #expect(gui.resyncState.lastGoodFrameSeq == 10)
@@ -3916,203 +3933,170 @@ struct CommandDispatcherStagingTests {
 
     @Test("only a keyframe can start a new generation")
     @MainActor func onlyKeyframeStartsNewGeneration() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
+        let baseMismatch = GeneratedProtocol.FrameRejectionReason.baseSequenceMismatch.rawValue
+        let retryable = GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 10, baseFrameSeq: 0, generation: 4))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["last-good.ex"]))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent(epoch: 42)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 10, seq: 0))
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 11, baseFrameSeq: 10, generation: 5))
-        dispatcher.dispatch(.shellWitness(["wrong-generation.ex"]))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent(epoch: 43)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 11, seq: 1))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 10, generation: 4, [.shellWitness(["last-good.ex"])]), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 11, base: 10, generation: 5, [.shellWitness(["wrong-generation.ex"])]), to: dispatcher)
 
         #expect(results == [
             .applied(generation: 4, frameSeq: 10),
-            .rejected(
-                generation: 5, frameSeq: 11, lastAppliedFrameSeq: 10,
-                reason: .baseSequenceMismatch(
-                    expectedGeneration: 4, expectedFrameSeq: 10, actualGeneration: 5, actualBaseFrameSeq: 10
-                )
-            ),
+            .rejected(generation: 5, frameSeq: 11, lastAppliedFrameSeq: 10, reason: baseMismatch, disposition: retryable),
         ])
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.lastCommittedGeneration == 4)
         #expect(dispatcher.lastCommittedFrameSeq == 10)
-        #expect(dispatcher.committedEditorSnapshot?.windowContents[7]?.contentEpoch == 42)
         #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
 
-        // A malformed commit must still fail before checking the delta's base.
-        dispatcher.dispatch(.beginFrame(frameSeq: 12, baseFrameSeq: 10, generation: 5))
-        dispatcher.dispatch(.commitFrame(frameSeq: 99, seq: 0))
-        #expect(results.last == .rejected(
-            generation: 5, frameSeq: 12, lastAppliedFrameSeq: 10,
-            reason: .commitSequenceMismatch(openFrameSeq: 12, commitFrameSeq: 99)
-        ))
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 13, baseFrameSeq: 10, generation: 4))
-        dispatcher.dispatch(.shellWitness(["same-generation.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 13, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 13, base: 10, generation: 4, [.shellWitness(["same-generation.ex"])]), to: dispatcher)
         #expect(results.last == .applied(generation: 4, frameSeq: 13))
         #expect(gui.menuBarState.shellWitnessLabels == ["same-generation.ex"])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 14, baseFrameSeq: 0, generation: 5))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["recovered.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 14, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 14, generation: 5, [.shellWitness(["recovered.ex"])]), to: dispatcher)
         #expect(results.last == .applied(generation: 5, frameSeq: 14))
         #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
         #expect(!gui.resyncState.pending)
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 15, baseFrameSeq: 14, generation: 4))
-        dispatcher.dispatch(.shellWitness(["stale.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 15, seq: 0))
-        #expect(results.last == .applied(generation: 5, frameSeq: 14))
-        #expect(gui.menuBarState.shellWitnessLabels == ["recovered.ex"])
+        #expect(dispatcher.lastCommittedGeneration == 5)
     }
 
-    @Test("commit with no open begin invalidates and requests keyframe")
-    @MainActor func commitWithoutBeginInvalidates() throws {
-        let (dispatcher, _) = makeDispatcher()
+    @Test("commit with no open begin gets no status and requests nothing")
+    @MainActor func commitWithoutBeginIsIgnored() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
+        var results: [FrameTransactionResult] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
+        dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-        #expect(requested == [0])
-    }
-
-    @Test("decodeFailed inside an open transaction invalidates and requests keyframe")
-    @MainActor func decodeFailureInsideTransactionInvalidates() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var requested: [UInt32] = []
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["partial.ex"]))
-        dispatcher.decodeFailed()
-
-        #expect(requested == [0])
-        #expect(gui.resyncState.pending == true)
-        // A subsequent decode failure with no open transaction is a no-op.
-        requested.removeAll()
-        dispatcher.decodeFailed()
+        harness.send([.commitFrame(frameSeq: 1, seq: 0)], to: dispatcher)
         #expect(requested.isEmpty)
+        #expect(results.isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
+        #expect(!gui.resyncState.pending)
     }
 
-    @Test("correlated decode failure rejects once, preserves snapshots, and recovers through keyframe and delta")
-    @MainActor func correlatedDecodeFailureRecoversImmediately() throws {
-        let (dispatcher, gui) = makeDispatcher()
+    @Test("a frame the core cannot decode rejects once, preserves snapshots, and recovers through keyframe and delta")
+    @MainActor func coreDecodeFailureRecovers() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         dispatcher.replaceConnection(with: 1)
         var results: [FrameTransactionResult] = []
         var requested: [UInt32] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 4))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["last-good.ex"]))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 4, [
+            .shellWitness(["last-good.ex"]), .guiWindowContent(data: try windowContent()),
+        ]), to: dispatcher)
         let baseline = try #require(dispatcher.committedEditorSnapshot)
-        dispatcher.promoteVisibleEditorPresentation(
-            snapshot: baseline,
-            localTransform: nil,
-            connectionID: 1
-        )
+        dispatcher.promoteVisibleEditorPresentation(snapshot: baseline, localTransform: nil, connectionID: 1)
 
-        let failure = DecodedFrameFailure(
-            error: .unknownOpcode(0xFF),
-            envelope: FrameEnvelope(generation: 4, frameSeq: 2, baseFrameSeq: 1)
+        // Both decoders fail on the unknown opcode inside frame 2.
+        harness.send(
+            [.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 4), .shellWitness(["partial.ex"])],
+            to: dispatcher, rawTail: Data([0xFF]),
+            swiftFailure: DecodedFrameFailure(
+                error: .unknownOpcode(0xFF),
+                envelope: FrameEnvelope(generation: 4, frameSeq: 2, baseFrameSeq: 1)
+            )
         )
-        dispatcher.decodedFrameFailed(failure, connectionID: 1)
-
         #expect(results.last == .rejected(
-            generation: 4,
-            frameSeq: 2,
-            lastAppliedFrameSeq: 1,
-            reason: .decodeFailure(frameSeq: 2)
+            generation: 4, frameSeq: 2, lastAppliedFrameSeq: 1,
+            reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
         ))
         #expect(results.count == 2)
         #expect(requested == [1])
         #expect(dispatcher.publicationCount == 1)
         #expect(dispatcher.committedEditorSnapshot?.frameSeq == baseline.frameSeq)
-        #expect(dispatcher.committedEditorSnapshot?.generation == baseline.generation)
         #expect(dispatcher.visibleEditorSnapshot?.frameSeq == baseline.frameSeq)
-        #expect(dispatcher.visibleEditorSnapshot?.generation == baseline.generation)
+        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
         #expect(gui.resyncState.pending)
 
-        dispatcher.decodedFrameFailed(failure, connectionID: 1)
-        dispatcher.decodedFrameFailed(DecodedFrameFailure(
-            error: .malformed,
-            envelope: FrameEnvelope(generation: 3, frameSeq: 99, baseFrameSeq: 1)
-        ), connectionID: 1)
-        dispatcher.decodedFrameFailed(
-            DecodedFrameFailure(error: .insufficientData, envelope: nil),
-            connectionID: 1
-        )
+        // A decode failure outside a transaction gets no answer.
+        harness.send([], to: dispatcher, rawTail: Data([0xFF]), swiftFailure: DecodedFrameFailure(error: .unknownOpcode(0xFF), envelope: nil))
         #expect(results.count == 2)
         #expect(requested == [1])
-        #expect(dispatcher.publicationCount == 1)
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 0, generation: 5))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["recovered.ex"]))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent(epoch: 43)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 3, generation: 5, [
+            .shellWitness(["recovered.ex"]), .guiWindowContent(data: try windowContent(epoch: 43)),
+        ]), to: dispatcher)
         #expect(gui.resyncState.pending == false)
         #expect(results.last == .applied(generation: 5, frameSeq: 3))
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 4, baseFrameSeq: 3, generation: 5))
-        dispatcher.dispatch(.shellWitness(["next-delta.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 4, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 4, base: 3, generation: 5, [.shellWitness(["next-delta.ex"])]), to: dispatcher)
         #expect(results.last == .applied(generation: 5, frameSeq: 4))
         #expect(dispatcher.publicationCount == 3)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_APPLIED, OP_FRAME_APPLIED])
     }
 
-    @Test("stale correlated resource failure preserves the newer generation")
-    @MainActor func staleCorrelatedResourceFailureIsIgnored() {
-        let (dispatcher, gui) = makeDispatcher()
+    @Test("a frame only Swift's decoder breaks is rejected with Swift's verdict when its commit arrives")
+    @MainActor func swiftOnlyDecodeFailureSpansPackets() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
         dispatcher.onTransactionResult = { results.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 10, baseFrameSeq: 0, generation: 5))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 10, seq: 0))
-        dispatcher.decodedFrameFailed(DecodedFrameFailure(
-            error: .resource(.limitExceeded(
-                dimension: .commands, used: 1, requested: 1, limit: 1
-            )),
-            envelope: FrameEnvelope(generation: 4, frameSeq: 99, baseFrameSeq: 0)
-        ))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["last-good.ex"])]), to: dispatcher)
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher)
+        // Swift fails the middle packet on a resource limit; the core reads it fine.
+        harness.send(
+            [.shellWitness(["over-limit.ex"])], to: dispatcher,
+            swiftFailure: DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
+        )
+        #expect(results.count == 1)
+        harness.send([.shellWitness(["after.ex"]), .commitFrame(frameSeq: 2, seq: 0)], to: dispatcher)
 
-        #expect(results == [.applied(generation: 5, frameSeq: 10)])
-        #expect(dispatcher.lastCommittedGeneration == 5)
-        #expect(dispatcher.lastCommittedFrameSeq == 10)
-        #expect(gui.resyncState.pending == false)
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+            reason: GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.terminalFrontendFailure.rawValue
+        ))
+        #expect(gui.menuBarState.shellWitnessLabels == ["last-good.ex"])
+        #expect(!gui.resyncState.pending)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED])
     }
 
-    @Test("a clean commit after a resync clears the pending hint")
+    @Test("a clean keyframe after a resync clears the pending hint")
     @MainActor func cleanCommitClearsResyncHint() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         dispatcher.onRequestKeyframe = { _ in }
 
-        // Force a resync.
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send([.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), .commitFrame(frameSeq: 2, seq: 0)], to: dispatcher)
         #expect(gui.resyncState.pending == true)
 
-        // The recovering keyframe arrives and commits cleanly.
-        dispatcher.dispatch(.beginFrame(frameSeq: 7, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["recovered.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 7, seq: 0))
-
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 7, [.shellWitness(["recovered.ex"])]), to: dispatcher)
         #expect(gui.resyncState.pending == false)
         #expect(gui.resyncState.lastGoodFrameSeq == 0)
+    }
+
+    @Test("repeated terminal rejections are each answered, with no suppression")
+    @MainActor func repeatedTerminalRejectionsAreEachAnswered() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+        let failure = DecodedFrameFailure(error: .resource(.wirePayloadLimitExceeded(requested: 2, limit: 1)), envelope: nil)
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1), to: dispatcher)
+        harness.send(CoreFrameHarness.delta(frameSeq: 2, base: 1), to: dispatcher, swiftFailure: failure)
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1), to: dispatcher, swiftFailure: failure)
+
+        #expect(results.dropFirst().allSatisfy { $0.isTerminalRejection })
+        #expect(results.count == 3)
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_REJECTED])
+        #expect(dispatcher.lastCommittedFrameSeq == 1)
     }
 
     // MARK: - Prepared transaction publication contract (#2747)
@@ -4232,8 +4216,9 @@ struct CommandDispatcherStagingTests {
         let gui = GUIState()
         var observation: (Bool, String?, String, Set<UInt16>, Bool)?
         var dispatcherReference: CommandDispatcher?
-        let dispatcher = CommandDispatcher(
-            cols: 80, rows: 24, guiState: gui,
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(
+            guiState: gui,
             applicationEffectSink: { effect in
                 guard case .fontChanged = effect else { return }
                 observation = (
@@ -4247,17 +4232,19 @@ struct CommandDispatcherStagingTests {
         )
         dispatcherReference = dispatcher
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent()))
-        dispatcher.dispatch(.guiStatusBar(status()))
-        dispatcher.dispatch(.guiCompletion(
-            visible: true, anchorRow: 3, anchorCol: 4, selectedIndex: 0,
-            items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")],
-            documentation: docLines("installed after the resource domain")
-        ))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
+            .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
+            .guiTheme(slots: completeThemeSlots()),
+            .guiWindowContent(data: try windowContent()),
+            .guiStatusBar(status()),
+            .guiCompletion(
+                visible: true, anchorRow: 3, anchorCol: 4, selectedIndex: 0,
+                items: [Wire.CompletionItem(kind: 1, label: "commit", detail: "state")],
+                documentation: docLines("installed after the resource domain")
+            ),
+            .commitFrame(frameSeq: 1, seq: 0),
+        ], to: dispatcher)
 
         #expect(observation?.0 == true)
         #expect(observation?.1 == "old")
@@ -4266,11 +4253,13 @@ struct CommandDispatcherStagingTests {
         #expect(observation?.4 == true)
     }
 
-    @Test("prepared effects replay once in canonical order before acknowledgement")
+    @Test("prepared effects replay once in canonical order, then the core's shell effects, in one turn")
     @MainActor func preparedEffectsReplayInCanonicalOrder() throws {
         var events: [String] = []
         var applicationEffects: [ApplicationCommitEffect] = []
-        let (dispatcher, gui) = makeDispatcher { effect in
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui) { effect in
             applicationEffects.append(effect)
             switch effect {
             case .fontChanged: events.append("font")
@@ -4311,41 +4300,44 @@ struct CommandDispatcherStagingTests {
             extensionID: "effects-test", channel: "commit", payload: Data([1])
         )
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        // Deliberately scramble input order; prepared domains define replay order.
-        dispatcher.dispatch(.setLinkCursor(active: true))
-        dispatcher.dispatch(.guiAgentChat(
-            visible: true, status: .idle, model: "model", thinkingLevel: "medium",
-            prompt: "", promptLineCount: 1, promptCursorLine: 0,
-            promptCursorCol: 0, promptMode: .insert, promptVisibleRows: 1,
-            promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
-        ))
-        dispatcher.dispatch(.guiExtensionRuntime(runtime))
-        dispatcher.dispatch(.guiCursorAnimation(enabled: false))
-        dispatcher.dispatch(.guiLineSpacing(spacing: 1.5))
-        dispatcher.dispatch(.guiStatusBar(status()))
-        dispatcher.dispatch(.setWindowBg(r: 0x22, g: 0x33, b: 0x44))
-        dispatcher.dispatch(.setTitle("Committed"))
-        dispatcher.dispatch(.guiWindowContent(data: try windowContent(scrollPresentation: reset)))
-        dispatcher.dispatch(.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        harness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
+            // Deliberately scramble input order; prepared domains define replay order.
+            .setLinkCursor(active: true),
+            .guiAgentChat(
+                visible: true, status: .idle, model: "model", thinkingLevel: "medium",
+                prompt: "", promptLineCount: 1, promptCursorLine: 0,
+                promptCursorCol: 0, promptMode: .insert, promptVisibleRows: 1,
+                promptCompletion: nil, pendingToolName: nil, pendingToolSummary: ""
+            ),
+            .guiExtensionRuntime(runtime),
+            .guiCursorAnimation(enabled: false),
+            .guiLineSpacing(spacing: 1.5),
+            .guiStatusBar(status()),
+            .setWindowBg(r: 0x22, g: 0x33, b: 0x44),
+            .setTitle("Committed"),
+            .guiWindowContent(data: try windowContent(scrollPresentation: reset)),
+            .setFont(family: "Menlo", size: 14, ligatures: true, weight: 1),
+            .guiTheme(slots: completeThemeSlots()),
+            .commitFrame(frameSeq: 1, seq: 0),
+        ], to: dispatcher)
 
         #expect(events == [
-            "font", "scroll", "cursor-animation", "spacing", "mode",
-            "background", "title", "extension", "agent-chat", "link",
-            "transaction", "first-render", "presented", "ready"
+            "scroll", "cursor-animation", "spacing", "mode",
+            "extension", "agent-chat", "link",
+            "transaction", "first-render", "presented", "ready",
+            "background", "title", "font",
         ])
         #expect(applicationEffects == [
-            .fontChanged(family: "Menlo", size: 14, ligatures: true, weight: 1),
             .scrollPresentationReset(windowID: 7),
             .cursorAnimationChanged(false),
             .lineSpacingChanged(1.5),
             .accessibilityModeChanged("INSERT"),
-            .windowBackgroundChanged(red: 0x22, green: 0x33, blue: 0x44),
-            .titleChanged("Committed"),
             .agentChatVisibilityChanged(true),
             .linkCursorChanged(true),
+            .windowBackgroundChanged(red: 0x22, green: 0x33, blue: 0x44),
+            .titleChanged("Committed"),
+            .fontChanged(family: "Menlo", size: 14, ligatures: true, weight: 1),
         ])
     }
 
@@ -4372,46 +4364,38 @@ struct CommandDispatcherStagingTests {
         #expect(snapshot.windowIndentGuides[1]?.guideCols == [4, 8])
     }
 
-    @Test("terminal resource-policy rejection preserves committed state and emits once")
+    @Test("terminal resource-policy rejection preserves committed state and is answered once per frame")
     @MainActor func terminalResourcePolicyRejectionPreservesLastGood() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
         var requested: [UInt32] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["committed.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["rejected.ex"]))
-        dispatcher.resourcePolicyRejected()
-        dispatcher.resourcePolicyRejected()
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["committed.ex"])]), to: dispatcher)
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, [.shellWitness(["rejected.ex"])]),
+            to: dispatcher, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil)
+        )
 
         #expect(dispatcher.lastCommittedFrameSeq == 1)
+        #expect(gui.menuBarState.shellWitnessLabels == ["committed.ex"])
         #expect(gui.resyncState.pending == false)
         #expect(requested.isEmpty)
-        #expect(results.count == 2)
-        guard case .rejected(
-            generation: 1,
-            frameSeq: 2,
-            lastAppliedFrameSeq: 1,
-            reason: .resourcePolicy
-        ) = results.last else {
-            Issue.record("expected one terminal resource-policy rejection")
-            return
-        }
+        #expect(results == [
+            .applied(generation: 1, frameSeq: 1),
+            .rejected(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, reason: .resourcePolicy),
+        ])
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 3, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.shellWitness(["adapted.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 3, seq: 0))
+        harness.send(CoreFrameHarness.delta(frameSeq: 3, base: 1, [.shellWitness(["adapted.ex"])]), to: dispatcher)
 
         #expect(dispatcher.lastCommittedFrameSeq == 3)
         #expect(gui.resyncState.pending == false)
         #expect(results.count == 3)
         #expect(results.last == .applied(generation: 1, frameSeq: 3))
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED, OP_FRAME_REJECTED, OP_FRAME_APPLIED])
     }
 
     @Test("semantic staging subtracts coalesced command replacements")
@@ -4555,23 +4539,17 @@ struct CommandDispatcherStagingTests {
 
     @Test("resource failure in a later packet terminally rejects the open frame")
     @MainActor func crossPacketResourceFailureIsTerminal() throws {
-        let (dispatcher, gui) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var results: [FrameTransactionResult] = []
         var requested: [UInt32] = []
         dispatcher.onTransactionResult = { results.append($0) }
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["last-good.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.decodedFrameFailed(DecodedFrameFailure(
-            error: .resource(.limitExceeded(
-                dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5
-            )),
-            envelope: nil
-        ))
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.shellWitness(["last-good.ex"])]), to: dispatcher)
+        harness.send([.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1)], to: dispatcher)
+        harness.send([.commitFrame(frameSeq: 2, seq: 0)], to: dispatcher, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil))
 
         #expect(requested.isEmpty)
         #expect(results.last == .rejected(
@@ -4625,35 +4603,6 @@ struct CommandDispatcherStagingTests {
         )])
     }
 
-    @Test("correlated decode rejection is terminal, deduplicated, and preserves last-good")
-    @MainActor func correlatedDecodeResourceRejection() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var results: [FrameTransactionResult] = []
-        var requested: [UInt32] = []
-        dispatcher.onTransactionResult = { results.append($0) }
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 4))
-        dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-        dispatcher.dispatch(.shellWitness(["last-good.ex"]))
-        dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-
-        let envelope = FrameEnvelope(generation: 4, frameSeq: 2, baseFrameSeq: 1)
-        dispatcher.resourcePolicyRejected(envelope: envelope)
-        dispatcher.resourcePolicyRejected(envelope: envelope)
-
-        #expect(dispatcher.lastCommittedFrameSeq == 1)
-        #expect(gui.resyncState.pending == false)
-        #expect(requested.isEmpty)
-        #expect(results == [
-            .applied(generation: 4, frameSeq: 1),
-            .rejected(
-                generation: 4, frameSeq: 2, lastAppliedFrameSeq: 1,
-                reason: .resourcePolicy
-            )
-        ])
-    }
-
     @Test("a later invalid domain rejects the whole frame without publication")
     @MainActor func partialFrameRejectionPublishesNothing() throws {
         let (dispatcher, gui) = makeDispatcher()
@@ -4667,8 +4616,14 @@ struct CommandDispatcherStagingTests {
         dispatcher.dispatch(.commitFrame(frameSeq: 1, seq: 0))
 
         #expect(dispatcher.publicationCount == 0)
-        #expect(gui.resyncState.pending == false)
-        #expect(results == [.windowRefMiss(generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0, windowId: 99)])
+        #expect(dispatcher.lastStagingRefusal == .missingWindowReference(windowId: 99))
+        // A reference miss only Swift found is the core's retryable decode failure, which asks for recovery.
+        #expect(gui.resyncState.pending)
+        #expect(results == [.rejected(
+            generation: 1, frameSeq: 1, lastAppliedFrameSeq: 0,
+            reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+        )])
     }
 
     @Test("incomplete, resource-rejected, and superseded frames replay no effects")
@@ -4682,27 +4637,29 @@ struct CommandDispatcherStagingTests {
                 break
             }
         }
+        let font = RenderCommand.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1)
 
-        let (incomplete, _) = makeDispatcher(applicationEffectSink: countRelevantEffects)
-        incomplete.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        incomplete.dispatch(.setTitle("incomplete"))
-        incomplete.dispatch(.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1))
-        incomplete.dispatch(.commitFrame(frameSeq: 1, seq: 0))
+        let incompleteHarness = CoreFrameHarness()
+        let incomplete = incompleteHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
+        incompleteHarness.send([
+            .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1), .setTitle("incomplete"), font,
+            .commitFrame(frameSeq: 1, seq: 0),
+        ], to: incomplete)
 
-        let (resourceRejected, _) = makeDispatcher(applicationEffectSink: countRelevantEffects)
-        resourceRejected.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1))
-        resourceRejected.dispatch(.guiTheme(slots: completeThemeSlots()))
-        resourceRejected.dispatch(.setTitle("resource rejected"))
-        resourceRejected.resourcePolicyRejected()
+        let resourceHarness = CoreFrameHarness()
+        let resourceRejected = resourceHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
+        resourceHarness.send(
+            CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("resource rejected")]),
+            to: resourceRejected, swiftFailure: DecodedFrameFailure(error: .resource(.limitExceeded(dimension: .ownedUTF8Bytes, used: 4, requested: 8, limit: 5)), envelope: nil)
+        )
 
-        let (superseded, _) = makeDispatcher(applicationEffectSink: countRelevantEffects)
-        superseded.dispatch(.beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 2))
-        superseded.dispatch(.guiTheme(slots: completeThemeSlots()))
-        superseded.dispatch(.commitFrame(frameSeq: 1, seq: 0))
-        superseded.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        superseded.dispatch(.setTitle("superseded"))
-        superseded.dispatch(.setFont(family: "Menlo", size: 14, ligatures: true, weight: 1))
-        superseded.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        let supersededHarness = CoreFrameHarness()
+        let superseded = supersededHarness.makeDispatcher(guiState: GUIState(), applicationEffectSink: countRelevantEffects)
+        supersededHarness.send(CoreFrameHarness.keyframe(frameSeq: 1, generation: 2), to: superseded)
+        supersededHarness.send(
+            CoreFrameHarness.delta(frameSeq: 2, base: 1, generation: 1, [.setTitle("superseded"), font]),
+            to: superseded
+        )
 
         #expect(effectCount == 0)
     }
@@ -4835,8 +4792,8 @@ struct CommandDispatcherStagingTests {
 
         dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
         dispatcher.dispatch(.guiConfigState(config(cursorBlink: true, fontSize: 18)))
-        dispatcher.dispatch(.setTitle("staged"))
-        dispatcher.dispatch(.setWindowBg(r: 0x22, g: 0x33, b: 0x44))
+        dispatcher.dispatch(.setCursorShape(.beam))
+        dispatcher.dispatch(.guiStatusBar(status()))
         dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
 
         #expect(gui.settingsState.cursorBlink == false)
@@ -4971,21 +4928,21 @@ struct CommandDispatcherStagingTests {
         #expect(gui.agentChatState.messages.map(\.id) == [11])
     }
 
-    @Test("duplicate and out-of-order frame sequences return typed rejections")
+    @Test("duplicate and out-of-order frame sequences are rejected by the core")
     @MainActor func duplicateAndOutOfOrderFramesReject() throws {
         for incoming: UInt32 in [5, 4] {
-            let (dispatcher, _) = makeDispatcher()
+            let harness = CoreFrameHarness()
+            let dispatcher = harness.makeDispatcher(guiState: GUIState())
             var results: [FrameTransactionResult] = []
             dispatcher.onTransactionResult = { results.append($0) }
-            dispatcher.dispatch(.beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-            dispatcher.dispatch(.commitFrame(frameSeq: 5, seq: 0))
+            harness.send(CoreFrameHarness.keyframe(frameSeq: 5), to: dispatcher)
+            harness.send(CoreFrameHarness.keyframe(frameSeq: incoming), to: dispatcher)
 
-            dispatcher.dispatch(.beginFrame(frameSeq: incoming, baseFrameSeq: 0, generation: 1))
-            dispatcher.dispatch(.guiTheme(slots: completeThemeSlots()))
-            dispatcher.dispatch(.commitFrame(frameSeq: incoming, seq: 0))
-
-            #expect(results.last == .rejected(generation: 1, frameSeq: incoming, lastAppliedFrameSeq: 5, reason: .frameSequenceNotIncreasing(lastFrameSeq: 5, incomingFrameSeq: incoming)))
+            #expect(results.last == .rejected(
+                generation: 1, frameSeq: incoming, lastAppliedFrameSeq: 5,
+                reason: GeneratedProtocol.FrameRejectionReason.frameSequenceNotIncreasing.rawValue,
+                disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+            ))
             #expect(dispatcher.publicationCount == 1)
         }
     }
@@ -5028,7 +4985,7 @@ struct CommandDispatcherStagingTests {
         #expect(gui.windowContents.isEmpty)
     }
 
-    @Test("missing retained row reports targeted miss without partial publication")
+    @Test("missing retained row rejects the frame without partial publication")
     @MainActor func missingRetainedRowIsTransactional() throws {
         let (dispatcher, gui) = makeDispatcher()
         var results: [FrameTransactionResult] = []
@@ -5058,7 +5015,12 @@ struct CommandDispatcherStagingTests {
 
         #expect(dispatcher.publicationCount == 1)
         #expect(gui.windowContents[7]?.rows.first?.text == "old")
-        #expect(results.last == .windowRefMiss(generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1, windowId: 7))
+        #expect(dispatcher.lastStagingRefusal == .missingWindowReference(windowId: 7))
+        #expect(results.last == .rejected(
+            generation: 1, frameSeq: 2, lastAppliedFrameSeq: 1,
+            reason: GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue,
+            disposition: GeneratedProtocol.FrameRejectionDisposition.retryableRecovery.rawValue
+        ))
     }
 
     @Test("unregistered font resources reject a prepared frame")
@@ -5140,43 +5102,52 @@ struct CommandDispatcherStagingTests {
 
     // MARK: - Negative-guard dispatch (#2634)
     //
-    // Sanctioned out-of-band commands have explicit match arms in dispatch() and
-    // apply (or stage) directly. Everything else outside a transaction hits the
-    // default branch: active recovery via invalidation and a keyframe request.
-    // This is the negative-guard pattern from Go's model.go applyCommands.
+    // Shell effects outside a transaction come from the core's effect queue as soon as their packet arrives. Every other command outside a transaction gets no status and no recovery: the core ignores it, and Swift drops it unless it is one of the sanctioned out-of-band commands it applies itself.
+
+    @MainActor
+    private func outOfBand(
+        _ commands: [RenderCommand],
+        applicationEffectSink: @escaping CommandDispatcher.ApplicationEffectSink = { _ in }
+    ) -> (CommandDispatcher, GUIState, CoreFrameHarness, () -> [UInt32]) {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: applicationEffectSink)
+        var requested: [UInt32] = []
+        dispatcher.onRequestKeyframe = { requested.append($0) }
+        harness.send(commands, to: dispatcher)
+        return (dispatcher, gui, harness, { requested })
+    }
 
     @Test("set_title applies immediately with no open transaction")
     @MainActor func titleAppliesOutOfBand() throws {
-        var requested: [UInt32] = []
         var title: String?
-        let (dispatcher, _) = makeDispatcher { effect in
+        let (_, _, harness, requested) = outOfBand([.setTitle("buffer.ex")]) { effect in
             guard case .titleChanged(let value) = effect else { return }
             title = value
         }
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.setTitle("buffer.ex"))
 
         #expect(title == "buffer.ex")
-        #expect(requested.isEmpty) // out-of-band, not an invalidation
+        #expect(requested().isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
     }
 
-    @Test("set_window_bg replays its local effect immediately after mutation")
+    @Test("set_window_bg installs the background before its effect runs")
     @MainActor func windowBgAppliesOutOfBand() throws {
-        var requested: [UInt32] = []
         var callbackCount = 0
         var callbackSawInstalledState = false
         var dispatcherReference: CommandDispatcher?
         let expected: UInt32 = (0x28 << 16) | (0x2C << 8) | 0x34
-        let (dispatcher, _) = makeDispatcher { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
             guard case .windowBackgroundChanged = effect else { return }
             callbackCount += 1
             callbackSawInstalledState = dispatcherReference?.frameState.defaultBg == expected
         }
         dispatcherReference = dispatcher
+        var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
 
-        dispatcher.dispatch(.setWindowBg(r: 0x28, g: 0x2C, b: 0x34))
+        harness.send([.setWindowBg(r: 0x28, g: 0x2C, b: 0x34)], to: dispatcher)
 
         #expect(dispatcher.frameState.defaultBg == expected)
         #expect(callbackCount == 1)
@@ -5186,46 +5157,43 @@ struct CommandDispatcherStagingTests {
 
     @Test("protocol_error applies immediately with no open transaction")
     @MainActor func protocolErrorAppliesOutOfBand() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var requested: [UInt32] = []
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.protocolError(message: "version mismatch"))
+        let (_, gui, _, requested) = outOfBand([.protocolError(message: "version mismatch")])
 
         #expect(gui.protocolErrorState.isPresented == true)
-        #expect(requested.isEmpty)
+        #expect(gui.protocolErrorState.message == "version mismatch")
+        #expect(requested().isEmpty)
     }
 
     @Test("set_font applies immediately with no open transaction")
     @MainActor func setFontAppliesOutOfBand() throws {
-        var requested: [UInt32] = []
         var fontArgs: (family: String, size: UInt16, ligatures: Bool, weight: UInt8)?
-        let (dispatcher, _) = makeDispatcher { effect in
+        let (_, _, _, requested) = outOfBand([
+            .setFont(family: "JetBrainsMono Nerd Font", size: 14, ligatures: true, weight: 2),
+        ]) { effect in
             guard case .fontChanged(let family, let size, let ligatures, let weight) = effect else { return }
             fontArgs = (family, size, ligatures, weight)
         }
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.setFont(family: "JetBrainsMono Nerd Font", size: 14, ligatures: true, weight: 2))
 
         #expect(fontArgs?.family == "JetBrainsMono Nerd Font")
         #expect(fontArgs?.size == 14)
         #expect(fontArgs?.ligatures == true)
         #expect(fontArgs?.weight == 2)
-        #expect(requested.isEmpty)
+        #expect(requested().isEmpty)
     }
 
     @Test("set_font_fallback applies immediately with no open transaction")
     @MainActor func setFontFallbackAppliesOutOfBand() throws {
-        let (dispatcher, _) = makeDispatcher()
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
         var requested: [UInt32] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
         let fontManager = FontManager(name: "Menlo", size: 13.0, scale: 2.0)
         dispatcher.fontManager = fontManager
 
-        dispatcher.dispatch(.setFontFallback(families: ["Symbols Nerd Font Mono", "Apple Color Emoji"]))
+        harness.send([.setFontFallback(families: ["Symbols Nerd Font Mono", "Apple Color Emoji"])], to: dispatcher)
 
         #expect(requested.isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
     }
 
     @Test("register_font applies immediately with no open transaction")
@@ -5258,9 +5226,11 @@ struct CommandDispatcherStagingTests {
         #expect(gui.menuBarState.nodes(.search).map(\.title) == ["Search buffer"])
     }
 
-    @Test("gui_config_state outside a transaction rejects without mutating settings")
-    @MainActor func guiConfigStateOutOfBandRejects() throws {
-        let (dispatcher, gui) = makeDispatcher()
+    @Test("gui_config_state outside a transaction is dropped without a status or recovery")
+    @MainActor func guiConfigStateOutOfBandIsDropped() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        let dispatcher = harness.makeDispatcher(guiState: gui)
         var requested: [UInt32] = []
         var cursorBlinkChanges: [Bool] = []
         dispatcher.onRequestKeyframe = { requested.append($0) }
@@ -5271,43 +5241,69 @@ struct CommandDispatcherStagingTests {
             themePreviews: [],
             keybindings: []
         )
-        dispatcher.dispatch(.guiConfigState(configState))
+        harness.send([.guiConfigState(configState)], to: dispatcher)
 
         #expect(gui.settingsState.isLoading)
         #expect(gui.settingsState.cursorBlink)
         #expect(cursorBlinkChanges.isEmpty)
-        #expect(requested == [0])
-        #expect(gui.resyncState.pending)
+        #expect(requested.isEmpty)
+        #expect(!gui.resyncState.pending)
+        #expect(harness.statusOpcodes.isEmpty)
     }
 
     @Test("clipboard_write applies immediately with no open transaction")
     @MainActor func clipboardWriteAppliesOutOfBand() throws {
-        let (dispatcher, _) = makeDispatcher()
-        var requested: [UInt32] = []
-        dispatcher.onRequestKeyframe = { requested.append($0) }
-
-        dispatcher.dispatch(.clipboardWrite(target: 0, text: "yanked text"))
+        let (_, _, harness, requested) = outOfBand([.clipboardWrite(target: 0, text: "yanked text")])
 
         let pasted = NSPasteboard.general.string(forType: .string)
         #expect(pasted == "yanked text")
-        #expect(requested.isEmpty)
+        #expect(requested().isEmpty)
+        #expect(harness.statusOpcodes.isEmpty)
     }
 
-    @Test("non-sanctioned command outside a transaction triggers keyframe request, not silent drop")
-    @MainActor func chromeOutOfBandInvalidates() throws {
-        let (dispatcher, gui) = makeDispatcher()
-        var requested: [UInt32] = []
-        dispatcher.onRequestKeyframe = { requested.append($0) }
+    @Test("a shell effect is delivered once, from the core, even when its packet also holds a frame")
+    @MainActor func shellEffectsComeOnceFromTheCore() throws {
+        var titles: [String] = []
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState()) { effect in
+            if case .titleChanged(let title) = effect { titles.append(title) }
+        }
 
-        // Native menu changes are not allowed to publish outside a frame.
-        // Sending it outside a transaction must trigger active recovery (AC#5 / #2634):
-        // the keyframe callback fires and the command is not applied, rather than being
-        // silently dropped or partially applied.
-        dispatcher.dispatch(.shellWitness(["rogue.ex"]))
+        harness.send(
+            [.setTitle("before")] + CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("inside")]) + [.setTitle("after")],
+            to: dispatcher
+        )
+
+        #expect(titles == ["before", "inside", "after"])
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
+    }
+
+    @Test("a frame's status reaches the writer only after Swift published it and its effects ran")
+    @MainActor func statusFollowsPublicationAndEffects() throws {
+        let harness = CoreFrameHarness()
+        let gui = GUIState()
+        var statusesWhenTitleRan: [UInt8]?
+        var statusesWhenPublished: [UInt8]?
+        let dispatcher = harness.makeDispatcher(guiState: gui) { effect in
+            if case .titleChanged = effect { statusesWhenTitleRan = harness.statusOpcodes }
+        }
+        dispatcher.onTransactionResult = { _ in statusesWhenPublished = harness.statusOpcodes }
+
+        harness.send(CoreFrameHarness.keyframe(frameSeq: 1, [.setTitle("inside")]), to: dispatcher)
+
+        #expect(statusesWhenPublished == [])
+        #expect(statusesWhenTitleRan == [])
+        #expect(harness.statusOpcodes == [OP_FRAME_APPLIED])
+    }
+
+    @Test("a non-sanctioned command outside a transaction is dropped without a status or recovery")
+    @MainActor func chromeOutOfBandIsDropped() throws {
+        let (_, gui, harness, requested) = outOfBand([.shellWitness(["rogue.ex"])])
 
         #expect(gui.menuBarState.shellWitnessLabels.isEmpty)
-        #expect(requested == [0])
-        #expect(gui.resyncState.pending == true)
+        #expect(requested().isEmpty)
+        #expect(gui.resyncState.pending == false)
+        #expect(harness.statusOpcodes.isEmpty)
     }
 }
 

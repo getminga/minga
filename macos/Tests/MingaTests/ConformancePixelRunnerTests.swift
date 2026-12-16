@@ -30,7 +30,7 @@ struct ConformancePixelRunnerTests {
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
             result: .applied(generation: 7, frameSeq: 12)) == nil)
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
-            result: .rejected(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, reason: .missingTheme)) == nil)
+            result: .rejected(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, reason: PreparedFrameRejection.missingTheme.wireCode, disposition: 1)) == nil)
         #expect(ConformancePixelRunner.snapshotForPixels(snapshot,
             result: .windowRefMiss(generation: 7, frameSeq: 11, lastAppliedFrameSeq: 10, windowId: 1)) == nil)
     }

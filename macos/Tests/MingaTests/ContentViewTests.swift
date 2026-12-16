@@ -3390,13 +3390,8 @@ struct ContentViewTests {
             writeHandle: replacementOutput.fileHandleForWriting,
             resourcePolicy: .default,
             isCurrent: { $0 == currentConnectionID },
-            consume: { event, deliveredConnectionID in
-                switch event {
-                case .frame(let frame):
-                    dispatcher.dispatch(frame, connectionID: deliveredConnectionID)
-                case .failure(let failure):
-                    dispatcher.decodedFrameFailed(failure, connectionID: deliveredConnectionID)
-                }
+            consume: { packet, deliveredConnectionID in
+                dispatcher.dispatch(packet, connectionID: deliveredConnectionID)
             },
             onTransportFailure: { _ in },
             onInputRejection: { rejections.continuation.yield($0) },

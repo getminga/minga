@@ -118,7 +118,7 @@ struct SwiftRustDifferentialTests {
         out.append(contentsOf: utf8)
     }
 
-    private static func len16Command(_ opcode: UInt8, _ body: Data) -> Data {
+    static func len16Command(_ opcode: UInt8, _ body: Data) -> Data {
         var out = Data([opcode])
         appendU16(&out, UInt16(body.count))
         out.append(body)
@@ -132,7 +132,7 @@ struct SwiftRustDifferentialTests {
         return out
     }
 
-    private static func beginFrameCmd(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) -> Data {
+    static func beginFrameCmd(frameSeq: UInt32, baseFrameSeq: UInt32, generation: UInt32) -> Data {
         var out = Data([OP_BEGIN_FRAME])
         appendU32(&out, frameSeq)
         appendU32(&out, baseFrameSeq)
@@ -140,7 +140,7 @@ struct SwiftRustDifferentialTests {
         return out
     }
 
-    private static func commitFrameCmd(frameSeq: UInt32, inputSeq: UInt32) -> Data {
+    static func commitFrameCmd(frameSeq: UInt32, inputSeq: UInt32) -> Data {
         var out = Data([OP_COMMIT_FRAME])
         appendU32(&out, frameSeq)
         appendU32(&out, inputSeq)
@@ -160,7 +160,7 @@ struct SwiftRustDifferentialTests {
         0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE,
     ]
 
-    private static let prebuiltFullThemeCmd: Data = {
+    static let prebuiltFullThemeCmd: Data = {
         var out = Data([OP_GUI_THEME, UInt8(requiredThemeSlots.count)])
         out.reserveCapacity(2 + requiredThemeSlots.count * 4)
         for (index, slot) in requiredThemeSlots.enumerated() {
@@ -412,7 +412,7 @@ struct SwiftRustDifferentialTests {
         var committedTaskReview: (windowID: UInt16, generation: UInt64)?
 
         mutating func applyOutOfBand(data: Data) throws {
-            let decoded = try decodeFrame(from: data)
+            let decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
             for item in decoded.commands {
                 applySidecarEffect(item.command)
             }
@@ -431,7 +431,7 @@ struct SwiftRustDifferentialTests {
         mutating func applyFramedPacket(_ data: Data) -> Bool {
             let decoded: DecodedFrame
             do {
-                decoded = try decodeFrame(from: data)
+                decoded = try decodeFrame(from: data, includeCoreShellEffects: true)
             } catch {
                 return false
             }
@@ -885,7 +885,7 @@ struct SwiftRustDifferentialTests {
 
                         // Bare `residentWrapped` store steps have no transaction-paired `0xA9`; synthesize matching hydration.
                         if barePayload.first == OP_GUI_WINDOW_CONTENT,
-                           let decodedBare = try? decodeFrame(from: barePayload),
+                           let decodedBare = try? decodeFrame(from: barePayload, includeCoreShellEffects: true),
                            let contentCmd = decodedBare.commands.first?.command,
                            case .guiWindowContent(let content) = contentCmd,
                            content.rowStore.mode == .residentWrapped {

@@ -23,14 +23,14 @@ mod tests {
     use minga_wire::codec::{write_string16, write_u16, write_u32, write_u64};
     use minga_wire::generated::opcodes;
 
-    fn packet4(body: &[u8]) -> Vec<u8> {
+    pub(super) fn packet4(body: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(4 + body.len());
         write_u32(&mut out, body.len() as u32);
         out.extend_from_slice(body);
         out
     }
 
-    fn begin_frame(frame_seq: u32, base_frame_seq: u32, generation: u32) -> Vec<u8> {
+    pub(super) fn begin_frame(frame_seq: u32, base_frame_seq: u32, generation: u32) -> Vec<u8> {
         let mut out = vec![opcodes::BEGIN_FRAME];
         write_u32(&mut out, frame_seq);
         write_u32(&mut out, base_frame_seq);
@@ -38,14 +38,14 @@ mod tests {
         out
     }
 
-    fn commit_frame(frame_seq: u32, input_seq: u32) -> Vec<u8> {
+    pub(super) fn commit_frame(frame_seq: u32, input_seq: u32) -> Vec<u8> {
         let mut out = vec![opcodes::COMMIT_FRAME];
         write_u32(&mut out, frame_seq);
         write_u32(&mut out, input_seq);
         out
     }
 
-    fn full_theme_cmd() -> Vec<u8> {
+    pub(super) fn full_theme_cmd() -> Vec<u8> {
         let mut out = vec![opcodes::GUI_THEME, REQUIRED_THEME_SLOTS.len() as u8];
         for (i, &slot) in REQUIRED_THEME_SLOTS.iter().enumerate() {
             out.push(slot);
@@ -72,7 +72,7 @@ mod tests {
         out
     }
 
-    fn gui_window_content_cmd(
+    pub(super) fn gui_window_content_cmd(
         window_id: u16,
         cursor_row: u16,
         cursor_col: u16,
@@ -363,7 +363,7 @@ mod tests {
         cmd
     }
 
-    fn set_title_cmd(title: &[u8]) -> Vec<u8> {
+    pub(super) fn set_title_cmd(title: &[u8]) -> Vec<u8> {
         let mut cmd = vec![opcodes::SET_TITLE];
         write_u16(&mut cmd, title.len() as u16);
         cmd.extend_from_slice(title);
@@ -1056,5 +1056,213 @@ mod ffi_tests {
             assert_eq!(&bytes[bytes.len() - 7..], &[0, 105, 2, 0, 0, 0, 77]);
             minga_core_free_bytes(buf);
         }
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::tests::{
+        begin_frame, commit_frame, full_theme_cmd, gui_window_content_cmd, packet4, set_title_cmd,
+    };
+    use super::*;
+    use crate::state::{SettleStep, SettledStatus, Settlement, SwiftInput};
+    use minga_frontend_core::{Effect, QuitPhase};
+    use minga_wire::generated::enums::FrameRejectionReason;
+    use minga_wire::generated::opcodes;
+
+    // --- The shared commit authority: Swift's staged verdict as the extra check ---
+
+    fn keyframe(frame_seq: u32, generation: u32) -> Vec<u8> {
+        let mut kf = Vec::new();
+        kf.extend(begin_frame(frame_seq, 0, generation));
+        kf.extend(full_theme_cmd());
+        kf.extend(gui_window_content_cmd(1, 0, 0, &[(1, 0, b"hello")]));
+        kf.extend(commit_frame(frame_seq, 0));
+        kf
+    }
+
+    fn deliveries(payload: &[u8]) -> Vec<minga_model::connection::Delivery> {
+        let mut framer = PacketAssembler::default();
+        framer.push(&packet4(payload));
+        framer
+            .next_packet_deliveries()
+            .unwrap()
+            .expect("a whole packet")
+    }
+
+    fn staged(frame_seq: u32, refusal: Option<FrameRejectionReason>) -> SwiftInput {
+        SwiftInput::Staged { frame_seq, refusal }
+    }
+
+    fn settle(core: &mut MingaCore, input: SwiftInput) -> Settlement {
+        loop {
+            match core.settle_step(input) {
+                SettleStep::Settled(settlement) => return settlement,
+                SettleStep::OutOfBand => continue,
+                SettleStep::Exhausted => panic!("no frame to settle"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_both_validators_accept_commits_and_is_acknowledged_once() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        let settled = settle(&mut core, staged(1, None));
+        assert_eq!(settled.status, SettledStatus::Applied);
+        assert!(settled.paired);
+        assert!(!settled.disagreement);
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+        assert_eq!(
+            core.take_outbound(),
+            Some(packet4(&[opcodes::FRAME_APPLIED, 0, 0, 0, 1, 0, 0, 0, 1]))
+        );
+        assert!(core.take_outbound().is_none());
+    }
+
+    #[test]
+    fn a_swift_only_reference_miss_rejects_as_a_retryable_decode_failure_and_is_a_disagreement() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        let settled = settle(
+            &mut core,
+            staged(1, Some(FrameRejectionReason::MissingWindowReference)),
+        );
+        assert_eq!(
+            settled.status,
+            SettledStatus::Rejected {
+                reason: FrameRejectionReason::DecodeFailure.to_wire(),
+                disposition: 1,
+            }
+        );
+        assert!(settled.disagreement);
+        assert_eq!(settled.core_verdict, Some(None));
+        assert_eq!(core.revision(), 0, "nothing publishes");
+        assert!(core.committed().identity().is_none());
+    }
+
+    #[test]
+    fn swift_resource_policy_is_terminal_every_time_and_not_a_disagreement() {
+        let mut core = MingaCore::new();
+        for frame_seq in [1, 2] {
+            core.receive(deliveries(&keyframe(frame_seq, 1)));
+            let settled = settle(
+                &mut core,
+                staged(frame_seq, Some(FrameRejectionReason::ResourcePolicy)),
+            );
+            assert!(matches!(
+                settled.status,
+                SettledStatus::Rejected { reason, disposition: 4 }
+                    if reason == FrameRejectionReason::ResourcePolicy.to_wire()
+            ));
+            assert!(!settled.disagreement);
+            assert!(
+                core.take_outbound().is_some(),
+                "every terminal rejection is answered"
+            );
+        }
+    }
+
+    #[test]
+    fn an_identity_rejection_is_the_cores_alone() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        settle(&mut core, staged(1, None));
+        let mut delta = Vec::new();
+        delta.extend(begin_frame(2, 99, 1));
+        delta.extend(commit_frame(2, 0));
+        core.receive(deliveries(&delta));
+        let settled = settle(&mut core, staged(2, None));
+        assert!(matches!(
+            settled.status,
+            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::BaseSequenceMismatch.to_wire()
+        ));
+        assert_eq!(settled.core_verdict, None);
+        assert!(!settled.disagreement);
+    }
+
+    #[test]
+    fn commands_outside_a_transaction_queue_effects_and_no_status() {
+        let mut core = MingaCore::new();
+        let mut packet = set_title_cmd(b"notes.md");
+        packet.extend(commit_frame(7, 0));
+        core.receive(deliveries(&packet));
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::OutOfBand
+        );
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+        assert!(
+            core.take_outbound().is_none(),
+            "a stray commit_frame is not answered"
+        );
+        assert!(matches!(core.take_effect(), Some(Effect::Title(title)) if title == "notes.md"));
+    }
+
+    #[test]
+    fn a_frame_swift_did_not_stage_is_rejected_as_a_disagreement() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        let settled = settle(
+            &mut core,
+            SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure),
+        );
+        assert!(!settled.paired);
+        assert!(settled.disagreement);
+        assert!(matches!(
+            settled.status,
+            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::DecodeFailure.to_wire()
+        ));
+    }
+
+    #[test]
+    fn a_truncated_frame_is_settled_before_the_frame_swift_staged() {
+        let mut core = MingaCore::new();
+        let mut packet = begin_frame(1, 0, 1);
+        packet.extend(keyframe(2, 1));
+        core.receive(deliveries(&packet));
+        let truncated = settle(&mut core, staged(2, None));
+        assert!(!truncated.paired);
+        assert!(matches!(
+            truncated.status,
+            SettledStatus::Rejected { reason, .. } if reason == FrameRejectionReason::Truncation.to_wire()
+        ));
+        let applied = settle(&mut core, staged(2, None));
+        assert!(applied.paired);
+        assert_eq!(applied.status, SettledStatus::Applied);
+    }
+
+    #[test]
+    fn replacing_the_connection_forgets_frames_but_keeps_the_quit_handshake() {
+        let mut core = MingaCore::new();
+        core.receive(deliveries(&keyframe(1, 1)));
+        settle(&mut core, staged(1, None));
+        let request = core.quit().begin(false).send_request.unwrap();
+        core.receive(deliveries(&set_title_cmd(b"pending")));
+        core.replace_connection();
+        assert!(core.committed().identity().is_none());
+        assert!(!core.has_pending());
+        assert!(core.take_outbound().is_none());
+        assert!(core.take_effect().is_none());
+        assert_eq!(core.quit().phase(), QuitPhase::Awaiting(request));
+    }
+
+    #[test]
+    fn the_framer_refuses_a_packet_over_its_limit() {
+        let mut framer = PacketAssembler::new(8);
+        framer.push(&packet4(&[0; 9]));
+        assert_eq!(
+            framer.next_packet().unwrap_err(),
+            StreamError::PacketTooLarge(9)
+        );
+        framer.push(&packet4(&[opcodes::COMMIT_FRAME]));
+        let packet = framer.next_packet().unwrap().unwrap();
+        assert_eq!(framer.payload(packet.payload), &[opcodes::COMMIT_FRAME]);
     }
 }

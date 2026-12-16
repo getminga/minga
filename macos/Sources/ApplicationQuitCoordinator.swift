@@ -39,8 +39,8 @@ package final class ApplicationQuitCoordinator {
         case rejected
     }
 
-    /// The session that owns the handshake for the application's lifetime.
-    private var session = MingaCoreSession()
+    /// The application's one core session, which owns the handshake for the application's lifetime.
+    private let core: EditorCoreSession
     private let sendRequest: (UInt32) -> Bool
     private let replyToAppKit: (Bool) -> Void
     private let quitApplication: () -> Void
@@ -48,12 +48,14 @@ package final class ApplicationQuitCoordinator {
     private let restoreFocus: () -> Void
 
     package init(
+        core: EditorCoreSession,
         sendRequest: @escaping (UInt32) -> Bool,
         replyToAppKit: @escaping (Bool) -> Void,
         quitApplication: @escaping () -> Void = {},
         presentFailure: @escaping (String) -> Void,
         restoreFocus: @escaping () -> Void
     ) {
+        self.core = core
         self.sendRequest = sendRequest
         self.replyToAppKit = replyToAppKit
         self.quitApplication = quitApplication
@@ -62,24 +64,24 @@ package final class ApplicationQuitCoordinator {
     }
 
     package var state: State {
-        session.quitPhase()
+        core.session.quitPhase()
     }
 
     /// Begins one request or reuses the request already pending with AppKit.
     package func begin(waitingForFirstFrame: Bool = false) -> BeginDisposition {
-        let directives = perform(session.quitBegin(waitingForFirstFrame: waitingForFirstFrame))
+        let directives = perform(core.session.quitBegin(waitingForFirstFrame: waitingForFirstFrame))
         return directives.pending ? .pending : .rejected
     }
 
     /// The BEAM must not retain a quit request that startup recovery can cancel locally.
     package func startupDidFinish() {
-        perform(session.quitStartupDidFinish())
+        perform(core.session.quitStartupDidFinish())
     }
 
     /// Applies one response; returns the core-exit disposition it settles, or `nil`.
     @discardableResult
     package func receive(_ response: ApplicationQuitResponse) -> CoreExitDisposition? {
-        guard let directives = session.quitReceive(
+        guard let directives = core.session.quitReceive(
             requestID: response.requestID,
             outcome: response.outcome.rawValue,
             dirtyCount: response.dirtyCount,
@@ -91,28 +93,28 @@ package final class ApplicationQuitCoordinator {
 
     /// Completes AppKit termination only after the matching core actually exits.
     package func coreDidExit() -> CoreExitDisposition {
-        perform(session.quitCoreDidExit()).disposition ?? .noPendingQuit
+        perform(core.session.quitCoreDidExit()).disposition ?? .noPendingQuit
     }
 
     /// Rejects every pending response from an old transport after reconnection.
     package func replaceConnection() {
-        perform(session.quitReplaceConnection())
+        perform(core.session.quitReplaceConnection())
     }
 
     /// Records ordered reader closure without confusing it with process death in bundle mode.
     @discardableResult
     package func transportDidDisconnect() -> CoreExitDisposition? {
-        perform(session.quitTransportDidDisconnect()).disposition
+        perform(core.session.quitTransportDidDisconnect()).disposition
     }
 
     /// Ends a bounded wait when a broken transport does not produce a confirmed quit.
     package func transportRecoveryDidExpire() {
-        perform(session.quitTransportRecoveryDidExpire())
+        perform(core.session.quitTransportRecoveryDidExpire())
     }
 
     /// Releases AppKit without leaving a pending request on the BEAM.
     package func startupDidFail() {
-        perform(session.quitStartupDidFail())
+        perform(core.session.quitStartupDidFail())
     }
 
     /// Performs one set of directives in the order the core gives them. A request that cannot be written is reported back, and the core's answer to that is performed too.
@@ -120,7 +122,7 @@ package final class ApplicationQuitCoordinator {
     private func perform(_ directives: MingaQuitDirectives) -> MingaQuitDirectives {
         if let requestID = directives.requestToSend {
             let delivered = sendRequest(requestID)
-            let sent = session.quitRequestSent(delivered: delivered)
+            let sent = core.session.quitRequestSent(delivered: delivered)
             perform(effectsOf: directives)
             perform(effectsOf: sent)
             var combined = directives

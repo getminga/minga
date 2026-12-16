@@ -325,7 +325,101 @@ MingaCapabilities minga_core_default_macos_capabilities(void);
 /* --- Inbound {:packet, 4} stream ingestion --- */
 
 /**
- * Feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the core.
+ * Reader-thread framer for one connection. It splits the BEAM's `{:packet, 4}`
+ * stream and decodes each packet into deliveries. Confine each framer to one
+ * thread; a new connection gets a new framer.
+ */
+typedef struct MingaInboundFramer MingaInboundFramer;
+
+/** Deliveries decoded from one packet, owned until `minga_core_receive` or `minga_deliveries_free`. */
+typedef struct MingaDeliveries MingaDeliveries;
+
+/** One frame the core settled through `minga_core_settle_step`. */
+typedef struct MingaSettlement {
+    /** 0 dropped (no status sent), 1 frame_applied, 2 frame_rejected, 3 window_ref_miss. */
+    uint8_t status;
+    /** True when this settles the frame Swift named in `minga_core_settle_step`. */
+    bool paired;
+    uint32_t generation;
+    uint32_t frame_seq;
+    uint32_t base_frame_seq;
+    uint32_t last_applied_frame_seq;
+    /** FrameRejectionReason wire byte for status 2. */
+    uint8_t reason;
+    /** FrameRejectionDisposition wire byte for status 2. */
+    uint8_t disposition;
+    /** The missed window for status 3. */
+    uint16_t window_id;
+    /** Both validators reached a content verdict and disagreed; the frame was rejected. */
+    bool disagreement;
+    /** The core reached a content verdict (false when the frame's identity decided it). */
+    bool has_core_verdict;
+    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
+    uint8_t core_verdict;
+    bool has_swift_verdict;
+    /** 0 accepted, otherwise a FrameRejectionReason wire byte. */
+    uint8_t swift_verdict;
+} MingaSettlement;
+
+/** Creates a framer refusing packets longer than `max_packet_bytes` (capped at the wire maximum). */
+MingaInboundFramer *minga_framer_new(size_t max_packet_bytes);
+
+/** Frees a framer. Safe with NULL. */
+void minga_framer_free(MingaInboundFramer *framer);
+
+/** Appends bytes read from the BEAM. Invalidates any payload pointer the framer returned. */
+bool minga_framer_push(MingaInboundFramer *framer, const uint8_t *ptr, size_t len);
+
+/**
+ * Takes the next complete packet. Returns 0 when more bytes are needed, 1 for a
+ * packet, and 2 when a length prefix is over the limit (written to
+ * `out_declared_len`); after 2 the connection must end.
+ *
+ * For a packet, `out_payload` borrows its payload until the next
+ * `minga_framer_push` or `minga_framer_free`, and `out_deliveries` receives an
+ * owned handle.
+ */
+uint8_t minga_framer_next_packet(
+    MingaInboundFramer *framer,
+    const uint8_t **out_payload,
+    size_t *out_payload_len,
+    MingaDeliveries **out_deliveries,
+    uint32_t *out_declared_len
+);
+
+/** Frees deliveries that were never received. Safe with NULL. */
+void minga_deliveries_free(MingaDeliveries *deliveries);
+
+/** Takes ownership of one packet's deliveries; they wait for `minga_core_settle_step`. */
+void minga_core_receive(MingaCoreHandle *handle, MingaDeliveries *deliveries);
+
+/**
+ * Settles the next waiting delivery: the core alone decides whether a frame
+ * commits and queues its status and effects.
+ *
+ * `swift_mode` 0: Swift staged frame `swift_frame_seq` with `swift_verdict`
+ * (0 accepted, otherwise a FrameRejectionReason wire byte). 1: Swift staged
+ * nothing for the rest of the packet, for reason `swift_verdict`. 2: no Swift
+ * check.
+ *
+ * Returns 0 when nothing is waiting, 1 when out-of-band commands queued their
+ * effects, 2 when a frame was settled into `out`, 255 on invalid arguments.
+ */
+uint8_t minga_core_settle_step(
+    MingaCoreHandle *handle,
+    uint8_t swift_mode,
+    uint32_t swift_frame_seq,
+    uint8_t swift_verdict,
+    MingaSettlement *out
+);
+
+/** Drops the replaced connection's committed frames, chrome, deliveries, statuses and effects; keeps the quit handshake. */
+void minga_core_replace_connection(MingaCoreHandle *handle);
+
+/**
+ * Test seam: feeds raw bytes from BEAM stdout (`{:packet, 4}` stream) into the
+ * core and settles every frame with no Swift check. The app frames on its
+ * reader thread and settles with `minga_core_settle_step`.
  *
  * Buffers partial packets across calls, decodes complete packets, applies frame
  * transactions atomically through `minga_model::Model`, increments the monotonic

@@ -164,8 +164,11 @@ enum StoryboardCapture {
         window.acceptsMouseMovedEvents = tooltip
 
         var editor: EditorNSView?
+        // The recorded packets replay through the same core the app uses, so the core commits, and produces the effects of, every frame.
+        let framer = RecordedPacketFramer()
         let dispatcher = CommandDispatcher(
             cols: UInt16(transcript.cols), rows: UInt16(transcript.rows), guiState: appState.gui,
+            frameAuthority: EditorCoreSession(),
             applicationEffectSink: { effect in
                 apply(effect, appState: appState, window: window, editor: editor, renderer: renderer, fontManager: fontManager, scale: scale)
             }
@@ -192,11 +195,11 @@ enum StoryboardCapture {
             guard let packet = Data(base64Encoded: encoded) else {
                 throw Failure.malformed("\(transcript.scenario): packet \(index) is not base64")
             }
-            do {
-                dispatcher.dispatch(try decodeFrame(from: packet))
-            } catch {
-                throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(error)")
+            let inbound = framer.packet(packet)
+            if case .failure(let failure) = inbound.decoded {
+                throw Failure.rejected("\(transcript.scenario): packet \(index) failed to decode: \(failure.error)")
             }
+            dispatcher.dispatch(inbound)
         }
         guard dispatcher.committedEditorSnapshot != nil else {
             throw Failure.rejected("\(transcript.scenario): no editor frame was committed")

@@ -182,7 +182,33 @@ public struct MingaCoreSession: ~Copyable {
         return spans
     }
 
-    /// Feeds raw `{:packet, 4}` stream bytes from BEAM stdout into the core.
+    /// Takes one packet's deliveries from the reader thread; `settleStep(_:)` settles them in wire order.
+    public mutating func receive(_ deliveries: MingaInboundDeliveries) {
+        minga_core_receive(handle, deliveries.take())
+    }
+
+    /// Settles the next waiting delivery. The core alone decides whether a frame commits; `input` is Swift's content verdict for it. The frame's status lands in the outbound queue (`takeOutbound()`) and a committed frame's effects in the effect queue (`takeEffect()`).
+    public mutating func settleStep(_ input: MingaSwiftFrameInput) -> MingaSettleStep {
+        let (mode, frameSeq, verdict): (UInt8, UInt32, UInt8)
+        switch input {
+        case .staged(let seq, let refusal): (mode, frameSeq, verdict) = (0, seq, refusal ?? 0)
+        case .unstaged(let reason): (mode, frameSeq, verdict) = (1, 0, reason)
+        case .coreOnly: (mode, frameSeq, verdict) = (2, 0, 0)
+        }
+        var raw = CMingaMacosCore.MingaSettlement()
+        switch minga_core_settle_step(handle, mode, frameSeq, verdict, &raw) {
+        case 1: return .outOfBand
+        case 2: return .settled(MingaFrameSettlement(raw))
+        default: return .exhausted
+        }
+    }
+
+    /// A new connection replaced the old one: forgets its frames, chrome, waiting deliveries, statuses and effects, and keeps the quit handshake.
+    public mutating func replaceConnection() {
+        minga_core_replace_connection(handle)
+    }
+
+    /// Test seam: feeds raw `{:packet, 4}` stream bytes and settles every frame with no Swift check. The app frames on its reader thread with `MingaInboundFramer`.
     @discardableResult
     public mutating func feedBytes(_ bytes: UnsafeRawBufferPointer) -> MingaFeedStatus {
         var status = CMingaMacosCore.MingaFeedStatus()

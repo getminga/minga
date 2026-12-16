@@ -1,0 +1,156 @@
+import CMingaMacosCore
+import Foundation
+
+/// The reader thread's framer for one BEAM connection: it splits the `{:packet, 4}` stream and decodes each packet into the deliveries `MingaCoreSession` settles.
+///
+/// Confine one framer to one thread. A new connection gets a new framer, so nothing framed for the old one survives.
+public final class MingaInboundFramer: @unchecked Sendable {
+    // @unchecked: the handle is used only by the one reader thread that owns this framer.
+    private let handle: OpaquePointer
+
+    /// What the next complete packet, if any, is.
+    public enum Next {
+        /// More bytes are needed.
+        case needMore
+        /// One packet: its payload for the Swift staging decoder and its deliveries for the core.
+        case packet(payload: Data, deliveries: MingaInboundDeliveries)
+        /// The length prefix named more than the limit; the stream cannot be followed and the connection must end.
+        case tooLarge(declaredLength: UInt32)
+    }
+
+    /// Creates a framer refusing packets longer than `maxPacketBytes` (capped at the wire maximum).
+    public init(maxPacketBytes: Int) {
+        guard let created = minga_framer_new(max(0, maxPacketBytes)) else {
+            preconditionFailure("minga_framer_new returned NULL")
+        }
+        handle = created
+    }
+
+    deinit {
+        minga_framer_free(handle)
+    }
+
+    /// Appends bytes read from the BEAM.
+    public func push(_ bytes: UnsafeRawBufferPointer) {
+        _ = minga_framer_push(handle, bytes.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count)
+    }
+
+    /// Takes the next complete packet.
+    public func next() -> Next {
+        var payload: UnsafePointer<UInt8>?
+        var payloadLength = 0
+        var deliveries: OpaquePointer?
+        var declared: UInt32 = 0
+        switch minga_framer_next_packet(handle, &payload, &payloadLength, &deliveries, &declared) {
+        case 1:
+            let data = payloadLength > 0 && payload != nil ? Data(bytes: payload!, count: payloadLength) : Data()
+            return .packet(payload: data, deliveries: MingaInboundDeliveries(deliveries))
+        case 2:
+            return .tooLarge(declaredLength: declared)
+        default:
+            return .needMore
+        }
+    }
+}
+
+/// The deliveries the Rust framer decoded from one packet. They cross from the reader thread to the main thread with the Swift decode of the same packet, and `MingaCoreSession.receive(_:)` takes them; deliveries never received are freed with this value.
+public final class MingaInboundDeliveries: @unchecked Sendable {
+    // @unchecked: ownership moves once, from the reader thread through the one-slot handoff to the main thread.
+    private var handle: OpaquePointer?
+
+    init(_ handle: OpaquePointer?) {
+        self.handle = handle
+    }
+
+    deinit {
+        minga_deliveries_free(handle)
+    }
+
+    /// Hands ownership to the caller; later calls return nil.
+    func take() -> OpaquePointer? {
+        defer { handle = nil }
+        return handle
+    }
+}
+
+/// What the Swift staging check says about the frame a settlement is for.
+public enum MingaSwiftFrameInput: Sendable, Equatable {
+    /// Swift staged the frame `frameSeq`; `refusal` is nil when its content check passed, otherwise the `FrameRejectionReason` wire byte.
+    case staged(frameSeq: UInt32, refusal: UInt8?)
+    /// Swift staged nothing for the rest of the packet, for this `FrameRejectionReason` wire byte.
+    case unstaged(reason: UInt8)
+    /// No Swift check: the core settles alone.
+    case coreOnly
+}
+
+/// The status the core sent for one settled frame.
+public enum MingaSettledStatus: Sendable, Equatable {
+    /// No status: a frame from an older generation, or a decode failure outside any transaction.
+    case dropped
+    case applied
+    case rejected(reason: UInt8, disposition: UInt8)
+    case windowRefMiss(windowID: UInt16)
+}
+
+/// One frame or failed transaction the core settled.
+public struct MingaFrameSettlement: Sendable, Equatable {
+    public let status: MingaSettledStatus
+    /// The settlement is for the frame Swift staged, which Swift publishes only when `status` is `.applied`.
+    public let paired: Bool
+    public let generation: UInt32
+    public let frameSeq: UInt32
+    public let baseFrameSeq: UInt32
+    public let lastAppliedFrameSeq: UInt32
+    /// The core's content verdict: nil when the frame's identity decided it, 0 accepted, otherwise a reason byte.
+    public let coreVerdict: UInt8?
+    /// Swift's verdict, when it had one: 0 accepted, otherwise a reason byte.
+    public let swiftVerdict: UInt8?
+    /// Both validators reached a content verdict and disagreed on commit; the frame was rejected.
+    public let disagreement: Bool
+
+    public init(
+        status: MingaSettledStatus, paired: Bool, generation: UInt32, frameSeq: UInt32,
+        baseFrameSeq: UInt32, lastAppliedFrameSeq: UInt32,
+        coreVerdict: UInt8? = nil, swiftVerdict: UInt8? = nil, disagreement: Bool = false
+    ) {
+        self.status = status
+        self.paired = paired
+        self.generation = generation
+        self.frameSeq = frameSeq
+        self.baseFrameSeq = baseFrameSeq
+        self.lastAppliedFrameSeq = lastAppliedFrameSeq
+        self.coreVerdict = coreVerdict
+        self.swiftVerdict = swiftVerdict
+        self.disagreement = disagreement
+    }
+
+    init(_ raw: CMingaMacosCore.MingaSettlement) {
+        let status: MingaSettledStatus
+        switch raw.status {
+        case 1: status = .applied
+        case 2: status = .rejected(reason: raw.reason, disposition: raw.disposition)
+        case 3: status = .windowRefMiss(windowID: raw.window_id)
+        default: status = .dropped
+        }
+        self.init(
+            status: status,
+            paired: raw.paired,
+            generation: raw.generation,
+            frameSeq: raw.frame_seq,
+            baseFrameSeq: raw.base_frame_seq,
+            lastAppliedFrameSeq: raw.last_applied_frame_seq,
+            coreVerdict: raw.has_core_verdict ? raw.core_verdict : nil,
+            swiftVerdict: raw.has_swift_verdict ? raw.swift_verdict : nil,
+            disagreement: raw.disagreement
+        )
+    }
+}
+
+/// What one `MingaCoreSession.settleStep(_:)` did.
+public enum MingaSettleStep: Sendable, Equatable {
+    /// Nothing is waiting.
+    case exhausted
+    /// Commands outside a transaction ran; drain their effects.
+    case outOfBand
+    case settled(MingaFrameSettlement)
+}

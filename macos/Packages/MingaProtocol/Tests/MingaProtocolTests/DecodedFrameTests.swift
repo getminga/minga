@@ -38,10 +38,26 @@ struct DecodedFrameTests {
         }
     }
 
+    @Test("shell effects are validated but left out of the frame the app stages")
+    func shellEffectsComeOnlyFromTheCore() throws {
+        let packet = Data([
+            OP_SET_TITLE, 0, 1, 0x61,
+            OP_SET_WINDOW_BG, 1, 2, 3,
+            OP_SET_CURSOR_SHAPE, CURSOR_BLOCK,
+        ])
+        let frame = try decodeFrame(from: packet)
+
+        #expect(frame.commands.map(\.opcode) == [OP_SET_CURSOR_SHAPE])
+        #expect(frame.resourceWeight.commands == 3)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeFrame(from: Data([OP_SET_TITLE, 0, 9, 0x61]))
+        }
+    }
+
     @Test("metrics expose zero tail copies and one frame allocation")
     func metrics() throws {
         let packet = Data([OP_SET_WINDOW_BG, 1, 2, 3, OP_COMMIT_FRAME, 0, 0, 0, 1, 0, 0, 0, 2])
-        let frame = try decodeFrame(from: packet, collectOwnedMetrics: true)
+        let frame = try decodeFrame(from: packet, collectOwnedMetrics: true, includeCoreShellEffects: true)
 
         #expect(frame.commands.count == 2)
         #expect(frame.metrics.packetBytes == packet.count)
@@ -55,7 +71,7 @@ struct DecodedFrameTests {
     @Test("resource usage freezes into the decoded frame")
     func frozenResourceUsage() throws {
         let packet = Data([OP_SET_TITLE, 0, 3, 0x61, 0x62, 0x63])
-        let frame = try decodeFrame(from: packet)
+        let frame = try decodeFrame(from: packet, includeCoreShellEffects: true)
 
         #expect(frame.resourceWeight.commands == 1)
         #expect(frame.resourceWeight.ownedUTF8Bytes == 3)
@@ -225,7 +241,7 @@ struct DecodedFrameTests {
 
         for packetSize in sizes {
             let packet = makeRenderingPacket(size: packetSize)
-            let frame = try decodeFrame(from: packet, collectOwnedMetrics: true)
+            let frame = try decodeFrame(from: packet, collectOwnedMetrics: true, includeCoreShellEffects: true)
 
             #expect(frame.metrics.packetBytes == packetSize)
             #expect(frame.metrics.bytesCopied == packetSize - frame.commands.count * 3)

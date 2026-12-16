@@ -297,16 +297,32 @@ public indirect enum ProtocolDecodeError: Error, CustomStringConvertible, Sendab
     }
 }
 
+extension RenderCommand {
+    /// The commands whose effect (title, window background, clipboard, font, font fallback, protocol error, quit response, agent desktop notification) the shared Rust core produces. `decodeFrame` sizes and validates them but leaves them out of the frame Swift stages.
+    public var isCoreShellEffect: Bool {
+        switch self {
+        case .setTitle, .setWindowBg, .clipboardWrite, .setFont, .setFontFallback, .protocolError,
+             .applicationQuitResponse, .agentDesktopNotification:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 /// Decodes and validates one complete `{:packet, 4}` payload transactionally.
 ///
 /// Command values are accumulated locally and become observable only after the
 /// final byte succeeds. This prevents partial frame application when a later
 /// command is malformed or unknown.
+///
+/// Shell effects (`RenderCommand.isCoreShellEffect`) are validated but left out of the frame by default, because the app takes them only from the shared Rust core. `includeCoreShellEffects` keeps them for decoder parity tests and harness clients.
 public func decodeFrame(
     from data: Data,
     collectOwnedMetrics: Bool = false,
     policy: FrameResourcePolicy = .default,
-    reservationProbe: FrameResourceUsageBuilder.ReservationProbe? = nil
+    reservationProbe: FrameResourceUsageBuilder.ReservationProbe? = nil,
+    includeCoreShellEffects: Bool = false
 ) throws -> DecodedFrame {
     guard data.count <= policy.wire.payloadBytes else {
         throw ProtocolDecodeError.frameFailure(
@@ -374,7 +390,8 @@ public func decodeFrame(
                         remaining: data.count - commandOffset
                     )
                 }
-                if let command {
+                // Shell effects come only from the shared Rust core (MingaCoreSession effects), so the frame Swift stages never carries them.
+                if let command, includeCoreShellEffects || !command.isCoreShellEffect {
                     if commandOffset == 0,
                        case .beginFrame(let frameSeq, let baseFrameSeq, let generation) = command {
                         envelope = FrameEnvelope(
@@ -414,7 +431,7 @@ public func decodeFrame(
 }
 
 /// Compatibility adapter for tests and harness clients. Delivery is atomic:
-/// handlers run only after the entire packet has decoded successfully.
+/// handlers run only after the entire packet has decoded successfully. It keeps shell effects, so it reports every command on the wire.
 public func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
@@ -432,7 +449,7 @@ public func decodeCommands(from data: Data, handler: (RenderCommand, UInt8) -> V
 
 private func decodeCompatibilityFrame(from data: Data) throws -> DecodedFrame {
     do {
-        return try decodeFrame(from: data)
+        return try decodeFrame(from: data, includeCoreShellEffects: true)
     } catch let error as ProtocolDecodeError {
         throw error.unwrappedFrameFailure
     }

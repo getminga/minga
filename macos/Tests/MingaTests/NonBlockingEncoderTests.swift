@@ -630,7 +630,6 @@ struct ProtocolReaderTests {
         let reader = ProtocolReader(
             input: handle,
             handler: { _ in Issue.record("A closed descriptor delivered a frame") },
-            onDecodeFailure: { _ in Issue.record("A closed descriptor delivered a decode failure") },
             onDisconnect: { disconnected.signal() }
         )
 
@@ -666,7 +665,6 @@ struct ProtocolReaderTests {
                 )
             },
             handler: { _ in },
-            onDecodeFailure: { _ in disconnected.signal() },
             onDisconnect: { disconnected.signal() }
         )
 
@@ -707,11 +705,10 @@ struct ProtocolReaderTests {
                     )
                 )
             },
-            handler: { frame in
-                capture.append(Data(count: frame.metrics.packetBytes))
-            },
-            onDecodeFailure: { _ in
-                disconnected.signal()
+            handler: { packet in
+                if case .frame(let frame) = packet.decoded {
+                    capture.append(Data(count: frame.metrics.packetBytes))
+                }
             },
             onDisconnect: {
                 disconnected.signal()

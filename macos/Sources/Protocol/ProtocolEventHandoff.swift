@@ -1,4 +1,4 @@
-/// Capacity-one, ordered delivery of decoded protocol events to the main actor.
+/// Capacity-one, ordered delivery of inbound packets to the main actor.
 
 import Foundation
 import MingaProtocol
@@ -7,13 +7,13 @@ import MingaProtocol
 package final class ProtocolEventHandoff: @unchecked Sendable {
     // @unchecked: admission state is guarded by the NSCondition `condition`, which must wait (Mutex cannot), so the compiler cannot verify it.
     package let connectionID: UInt64
-    private let consume: @MainActor @Sendable (DecodedFrameEvent) -> Void
+    private let consume: @MainActor @Sendable (InboundPacket) -> Void
     private let condition = NSCondition()
     private var slotOccupied = false
     private var blockedAdmissionCount = 0
     private var cancelled = false
 
-    package init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (DecodedFrameEvent) -> Void) {
+    package init(connectionID: UInt64 = 0, consume: @escaping @MainActor @Sendable (InboundPacket) -> Void) {
         self.connectionID = connectionID
         self.consume = consume
     }
@@ -45,18 +45,18 @@ package final class ProtocolEventHandoff: @unchecked Sendable {
         condition.unlock()
     }
 
-    @discardableResult
-    package func deliver(_ frame: DecodedFrame) -> DecodedFrame {
-        let deliveredFrame = frame.recordingActorHop()
-        deliverEvent(.frame(deliveredFrame))
-        return deliveredFrame
+    /// Hands one packet to the main actor. Admission is released only after `consume` returns, so the core's commit, Swift's publication and the frame's effects all happen before the reader may read the next packet.
+    package func deliver(_ packet: InboundPacket) {
+        let delivered: InboundPacket
+        if case .frame(let frame) = packet.decoded {
+            delivered = InboundPacket(deliveries: packet.deliveries, decoded: .frame(frame.recordingActorHop()))
+        } else {
+            delivered = packet
+        }
+        deliverEvent(delivered)
     }
 
-    package func deliver(_ failure: DecodedFrameFailure) {
-        deliverEvent(.failure(failure))
-    }
-
-    private func deliverEvent(_ event: DecodedFrameEvent) {
+    private func deliverEvent(_ event: InboundPacket) {
         MainRunLoopAction { [self] in
             condition.lock()
             let shouldDeliver = !cancelled

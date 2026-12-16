@@ -1,6 +1,14 @@
 //! Session state: owns the committed `minga_model::Model`, shared `minga_frontend_core::Chrome`,
-//! `ApplicationQuit`, incremental packet assembler, sidecar presentation metadata, monotonic revision
-//! counter, effect queue, and packet4 outbound queue.
+//! `ApplicationQuit`, the deliveries waiting to be settled, sidecar presentation metadata, monotonic
+//! revision counter, effect queue, and packet4 outbound queue.
+//!
+//! This is the macOS frontend's only frame committer. The reader thread frames the stream with a
+//! [`PacketAssembler`] of its own and passes each packet's deliveries here through
+//! [`MingaCore::receive`]. The Swift shell stages the same packet with its content-only check and
+//! settles each frame with [`MingaCore::settle_step`], passing that check's verdict; the core decides
+//! whether the frame commits, queues `frame_applied`, `frame_rejected` or `window_ref_miss`, and queues
+//! the frame's effects. Swift's verdict plays the part `Chrome::stage` plays for GTK: a refusal rejects
+//! a frame the model would publish, and it never decides a frame's identity.
 
 use std::collections::VecDeque;
 
@@ -8,8 +16,9 @@ use minga_frontend_core::columns::checked_text;
 use minga_frontend_core::{Chrome, Effect, effect_of};
 
 use crate::quit::ApplicationQuit;
-use minga_model::connection::Delivery;
+use minga_model::connection::{Delivery, FailureCause};
 use minga_model::{Committed, Frame, Model};
+use minga_wire::generated::enums::FrameRejectionReason;
 use minga_wire::outbound::Outbound;
 
 use crate::encode::encode_packet4;
@@ -49,10 +58,69 @@ pub struct FeedSummary {
     pub protocol_error: bool,
 }
 
+/// What the Swift shell's staging check says about the frame the next settlement is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwiftInput {
+    /// Swift staged the frame with this `frame_seq`; `None` means its content check passed, `Some` is the reason it refused.
+    Staged {
+        frame_seq: u32,
+        refusal: Option<FrameRejectionReason>,
+    },
+    /// Swift staged no frame for what is left of the packet, for this reason (its decoder failed, or it ran out of frames).
+    Unstaged(FrameRejectionReason),
+    /// No Swift check runs: the core settles alone. The `feed_bytes` test seam uses this.
+    CoreOnly,
+}
+
+/// How one frame was settled, in the status the core queued for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettledStatus {
+    /// No status was sent: the frame was from an older generation, or a decode failure fell outside any transaction.
+    Dropped,
+    Applied,
+    Rejected {
+        reason: u8,
+        disposition: u8,
+    },
+    RefMiss {
+        window_id: u16,
+    },
+}
+
+/// One settled frame or failed transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settlement {
+    pub generation: u32,
+    pub frame_seq: u32,
+    pub base_frame_seq: u32,
+    pub last_applied_frame_seq: u32,
+    pub status: SettledStatus,
+    /// The settlement is for the frame [`SwiftInput::Staged`] named, so Swift publishes or discards its staged transaction by it.
+    pub paired: bool,
+    /// The core's own content verdict, when it reached one: `Some(None)` accepted, `Some(Some(reason))` refused. `None` when the frame was decided by its identity (generation, sequence, base, truncation), which only the core checks.
+    pub core_verdict: Option<Option<FrameRejectionReason>>,
+    /// Swift's verdict for the frame, when Swift had one.
+    pub swift_verdict: Option<Option<FrameRejectionReason>>,
+    /// Both validators reached a content verdict and disagreed on whether the frame commits. The frame was rejected.
+    pub disagreement: bool,
+}
+
+/// What one [`MingaCore::settle_step`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettleStep {
+    /// Nothing is waiting.
+    Exhausted,
+    /// Commands outside a transaction ran; their effects are queued.
+    OutOfBand,
+    Settled(Settlement),
+}
+
 /// Owning core session held behind `MingaCoreHandle`.
 #[derive(Debug, Default)]
 pub struct MingaCore {
+    /// Frames the stream for the `feed_bytes` test seam only; the app frames on its reader thread.
     assembler: PacketAssembler,
+    pending: VecDeque<Delivery>,
     model: Model,
     chrome: Chrome,
     quit: ApplicationQuit,
@@ -60,6 +128,25 @@ pub struct MingaCore {
     revision: u64,
     outbound: VecDeque<Vec<u8>>,
     effects: VecDeque<Effect>,
+}
+
+/// Whether a rejection reason is about the frame's identity, which only the core decides, rather than its content.
+fn is_identity_reason(reason: FrameRejectionReason) -> bool {
+    matches!(
+        reason,
+        FrameRejectionReason::Truncation
+            | FrameRejectionReason::CommitSequenceMismatch
+            | FrameRejectionReason::FrameSequenceNotIncreasing
+            | FrameRejectionReason::BaseSequenceMismatch
+    )
+}
+
+/// Whether two content verdicts disagree on commit. A refusal only Swift can make (its resource policy) is a check the core does not have, not a disagreement.
+fn disagree(core: Option<FrameRejectionReason>, swift: Option<FrameRejectionReason>) -> bool {
+    match (core, swift) {
+        (None, Some(FrameRejectionReason::ResourcePolicy)) => false,
+        (core, swift) => core.is_some() != swift.is_some(),
+    }
 }
 
 impl MingaCore {
@@ -74,7 +161,7 @@ impl MingaCore {
         self.sidecar.protocol_error = false;
     }
 
-    /// Feeds raw `{:packet, 4}` stream bytes from BEAM stdout.
+    /// Feeds raw `{:packet, 4}` stream bytes and settles every frame with no Swift check. A test seam: the app frames on its reader thread and settles through [`Self::receive`] and [`Self::settle_step`].
     pub fn feed_bytes(&mut self, bytes: &[u8]) -> FeedSummary {
         self.assembler.push(bytes);
         let mut ok = true;
@@ -84,43 +171,20 @@ impl MingaCore {
         loop {
             match self.assembler.next_packet_deliveries() {
                 Ok(Some(deliveries)) => {
-                    for delivery in deliveries {
-                        match &delivery {
-                            Delivery::Frame(_) => {
-                                let (outbound, kept) =
-                                    self.model.handle_checked(&delivery, |next, frame| {
-                                        self.chrome.stage(next, frame)
-                                    });
-                                if let Some(staged) = kept {
-                                    self.chrome = staged.chrome;
-                                    self.revision = self.revision.saturating_add(1);
+                    self.receive(deliveries);
+                    loop {
+                        match self.settle_step(SwiftInput::CoreOnly) {
+                            SettleStep::Exhausted => break,
+                            SettleStep::OutOfBand => {}
+                            SettleStep::Settled(settlement) => match settlement.status {
+                                SettledStatus::Applied => {
                                     frames_committed = frames_committed.saturating_add(1);
-                                    for effect in staged.effects {
-                                        self.apply_effect(effect);
-                                    }
-                                } else if outbound.is_some() {
+                                }
+                                SettledStatus::Rejected { .. } | SettledStatus::RefMiss { .. } => {
                                     frames_rejected = frames_rejected.saturating_add(1);
                                 }
-                                if let Some(msg) = outbound {
-                                    self.push_outbound(&msg);
-                                }
-                            }
-                            Delivery::Failed(_) => {
-                                if let Some(msg) = self.model.handle(&delivery) {
-                                    frames_rejected = frames_rejected.saturating_add(1);
-                                    self.push_outbound(&msg);
-                                }
-                            }
-                            Delivery::Commands(cmds) => {
-                                for cmd in cmds {
-                                    if matches!(cmd, minga_wire::Command::ResetProbe(_)) {
-                                        self.reset_connection();
-                                    }
-                                    if let Some(effect) = effect_of(cmd) {
-                                        self.apply_effect(effect);
-                                    }
-                                }
-                            }
+                                SettledStatus::Dropped => {}
+                            },
                         }
                     }
                 }
@@ -148,6 +212,174 @@ impl MingaCore {
             shutdown_requested: self.sidecar.shutdown_requested,
             protocol_error: self.sidecar.protocol_error,
         }
+    }
+
+    /// Takes one packet's deliveries from the reader thread, to be settled in order by [`Self::settle_step`].
+    pub fn receive(&mut self, deliveries: Vec<Delivery>) {
+        self.pending.extend(deliveries);
+    }
+
+    /// Whether deliveries are waiting to be settled.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Settles the next waiting delivery. Commands outside a transaction queue their effects; a frame or failed transaction is decided by the model and the staged chrome, with `swift` as the extra check for the frame Swift staged, and its status is queued in the outbound queue and, for a published frame, its effects in the effect queue.
+    ///
+    /// Swift calls this at each `commit_frame` it stages, with [`SwiftInput::Staged`], until a settlement comes back `paired`, and again at the end of the packet with [`SwiftInput::Unstaged`] until it returns [`SettleStep::Exhausted`]. A frame Swift did not stage is settled with the `Unstaged` reason, or `DecodeFailure` while Swift is still looking for its own frame.
+    pub fn settle_step(&mut self, swift: SwiftInput) -> SettleStep {
+        let Some(delivery) = self.pending.pop_front() else {
+            return SettleStep::Exhausted;
+        };
+        match &delivery {
+            Delivery::Commands(commands) => {
+                for command in commands {
+                    if matches!(command, minga_wire::Command::ResetProbe(_)) {
+                        self.reset_connection();
+                    }
+                    if let Some(effect) = effect_of(command) {
+                        self.apply_effect(effect);
+                    }
+                }
+                SettleStep::OutOfBand
+            }
+            Delivery::Failed(failure) => {
+                let last_applied = self.model.committed().last_applied_frame_seq();
+                let status = self.model.handle(&delivery);
+                let begin = failure.begin.as_ref();
+                let decode = matches!(failure.cause, FailureCause::Decode(_));
+                let paired = decode
+                    && matches!(swift, SwiftInput::Staged { frame_seq, .. } if begin.map(|b| b.frame_seq) == Some(frame_seq));
+                let (core_verdict, swift_verdict, disagreement) = match swift {
+                    SwiftInput::Staged { refusal, .. } if paired => {
+                        let core = Some(FrameRejectionReason::DecodeFailure);
+                        (Some(core), Some(refusal), disagree(core, refusal))
+                    }
+                    _ => (None, None, false),
+                };
+                let settlement = self.settle(
+                    status.as_ref(),
+                    begin.map_or((0, 0, 0), |b| (b.generation, b.frame_seq, b.base_frame_seq)),
+                    last_applied,
+                    paired,
+                    (core_verdict, swift_verdict, disagreement),
+                );
+                SettleStep::Settled(settlement)
+            }
+            Delivery::Frame(frame) => {
+                let (generation, frame_seq, base_frame_seq) = (
+                    frame.begin.generation,
+                    frame.begin.frame_seq,
+                    frame.begin.base_frame_seq,
+                );
+                let paired = matches!(swift, SwiftInput::Staged { frame_seq: staged_seq, .. } if staged_seq == frame_seq);
+                let swift_verdict = match swift {
+                    SwiftInput::Staged { refusal, .. } if paired => Some(refusal),
+                    SwiftInput::Staged { .. } => Some(Some(FrameRejectionReason::DecodeFailure)),
+                    SwiftInput::Unstaged(reason) => Some(Some(reason)),
+                    SwiftInput::CoreOnly => None,
+                };
+                let last_applied = self.model.committed().last_applied_frame_seq();
+                let mut checked: Option<Option<FrameRejectionReason>> = None;
+                let chrome = &self.chrome;
+                let (status, kept) = self.model.handle_checked(&delivery, |next, staged| {
+                    let staged = chrome.stage(next, staged);
+                    let core = staged.as_ref().err().copied();
+                    checked = Some(core);
+                    match (staged, swift_verdict) {
+                        (Err(reason), _) => Err(reason),
+                        // A reference miss only Swift sees is a validator disagreement, never a window-reference rejection: a delta rejected for a window reference would claim the targeted recovery the core did not ask for (`DeltaRefMissIsTargeted` in specs/frame-protocol).
+                        (Ok(_), Some(Some(FrameRejectionReason::MissingWindowReference))) => {
+                            Err(FrameRejectionReason::DecodeFailure)
+                        }
+                        (Ok(_), Some(Some(reason))) => Err(reason),
+                        (Ok(staged), _) => Ok(staged),
+                    }
+                });
+                // The check runs only when the model would publish. Otherwise a content rejection from the model is the core's verdict, and an identity rejection or a dropped frame is no content verdict at all.
+                let core_verdict = checked.or_else(|| match &status {
+                    Some(Outbound::FrameRejected(rejected)) => {
+                        FrameRejectionReason::from_wire(rejected.reason)
+                            .filter(|reason| !is_identity_reason(*reason))
+                            .map(Some)
+                    }
+                    Some(Outbound::WindowRefMiss(_)) => {
+                        Some(Some(FrameRejectionReason::MissingWindowReference))
+                    }
+                    _ => None,
+                });
+                let disagreement = match (core_verdict, swift_verdict) {
+                    (Some(core), Some(swift)) => disagree(core, swift),
+                    _ => false,
+                };
+                if let Some(staged) = kept {
+                    self.chrome = staged.chrome;
+                    self.revision = self.revision.saturating_add(1);
+                    for effect in staged.effects {
+                        self.apply_effect(effect);
+                    }
+                }
+                let settlement = self.settle(
+                    status.as_ref(),
+                    (generation, frame_seq, base_frame_seq),
+                    last_applied,
+                    paired,
+                    (core_verdict, swift_verdict, disagreement),
+                );
+                SettleStep::Settled(settlement)
+            }
+        }
+    }
+
+    /// Queues `status` and describes it as a settlement.
+    fn settle(
+        &mut self,
+        status: Option<&Outbound>,
+        (generation, frame_seq, base_frame_seq): (u32, u32, u32),
+        last_applied_frame_seq: u32,
+        paired: bool,
+        (core_verdict, swift_verdict, disagreement): (
+            Option<Option<FrameRejectionReason>>,
+            Option<Option<FrameRejectionReason>>,
+            bool,
+        ),
+    ) -> Settlement {
+        let settled = match status {
+            Some(Outbound::FrameApplied(_)) => SettledStatus::Applied,
+            Some(Outbound::FrameRejected(rejected)) => SettledStatus::Rejected {
+                reason: rejected.reason,
+                disposition: rejected.disposition,
+            },
+            Some(Outbound::WindowRefMiss(miss)) => SettledStatus::RefMiss {
+                window_id: miss.window_id,
+            },
+            _ => SettledStatus::Dropped,
+        };
+        if let Some(message) = status {
+            self.push_outbound(message);
+        }
+        Settlement {
+            generation,
+            frame_seq,
+            base_frame_seq,
+            last_applied_frame_seq,
+            status: settled,
+            paired,
+            core_verdict,
+            swift_verdict,
+            disagreement,
+        }
+    }
+
+    /// A new connection replaced the old one: its frames, chrome, waiting deliveries, statuses and effects go, and the next frame must be a keyframe. The quit handshake keeps its own lifecycle (`ApplicationQuit::replace_connection`), and the revision keeps counting.
+    pub fn replace_connection(&mut self) {
+        self.assembler = PacketAssembler::default();
+        self.pending.clear();
+        self.model = Model::new();
+        self.chrome = Chrome::default();
+        self.sidecar = SidecarState::default();
+        self.outbound.clear();
+        self.effects.clear();
     }
 
     fn apply_effect(&mut self, effect: Effect) {

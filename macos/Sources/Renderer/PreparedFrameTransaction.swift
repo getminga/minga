@@ -62,38 +62,38 @@ package extension GUIFrameImpact {
     }
 }
 
-/// The single typed result consumed by the frame-status protocol in #2739.
+/// How the shared Rust core settled one frame, as it answered the BEAM. The dispatcher reports it after publishing or rejecting; it never sends it.
 package enum FrameTransactionResult: Sendable, Equatable {
     case applied(generation: UInt32, frameSeq: UInt32)
-    case rejected(generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, reason: PreparedFrameRejection)
+    case rejected(generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, reason: UInt8, disposition: UInt8)
     case windowRefMiss(generation: UInt32, frameSeq: UInt32, lastAppliedFrameSeq: UInt32, windowId: UInt16)
 
-    /// The production return edge, shared by the app and transcript replay.
+    /// The status the core sent for this result.
     package var outboundAction: OutboundAction {
         switch self {
         case .applied(let generation, let seq):
             return .frameApplied(generation: generation, frameSequence: seq)
-        case .rejected(let generation, let seq, let last, let reason):
+        case .rejected(let generation, let seq, let last, let reason, let disposition):
             return .frameRejected(generation: generation, frameSequence: seq,
-                                  lastAppliedFrameSequence: last, reason: reason.wireCode,
-                                  disposition: reason.disposition.rawValue)
+                                  lastAppliedFrameSequence: last, reason: reason,
+                                  disposition: disposition)
         case .windowRefMiss(let generation, let seq, let last, let window):
             return .windowReferenceMiss(generation: generation, frameSequence: seq,
                                         lastAppliedFrameSequence: last, windowID: window)
         }
     }
+
+    /// Whether this is a terminal rejection (the frontend's resource policy), which the BEAM does not retry unchanged.
+    package var isTerminalRejection: Bool {
+        if case .rejected(_, _, _, _, let disposition) = self {
+            return disposition == GeneratedProtocol.FrameRejectionDisposition.terminalFrontendFailure.rawValue
+        }
+        return false
+    }
 }
 
-/// A rejection is complete and stable before any observable state is changed.
+/// Swift's content-only verdict on a staged frame, complete and stable before any observable state is changed. Frame identity (truncation, commit sequence, ordering, base) is the shared Rust core's alone, so it has no case here; the verdict is passed to the core as its wire reason.
 package enum PreparedFrameRejection: Error, Sendable, Equatable {
-    case beginWhileOpen(openFrameSeq: UInt32, incomingFrameSeq: UInt32)
-    case commitWithoutBegin(frameSeq: UInt32)
-    case commitSequenceMismatch(openFrameSeq: UInt32, commitFrameSeq: UInt32)
-    case frameSequenceNotIncreasing(lastFrameSeq: UInt32, incomingFrameSeq: UInt32)
-    case baseSequenceMismatch(
-        expectedGeneration: UInt32, expectedFrameSeq: UInt32,
-        actualGeneration: UInt32, actualBaseFrameSeq: UInt32
-    )
     case missingTheme
     case incompleteTheme(missingSlots: [UInt8])
     case missingWindowReference(windowId: UInt16)
@@ -110,16 +110,11 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
     case transcriptEpochMismatch
     case transcriptDesynced
     case decodeFailure(frameSeq: UInt32)
-    case outOfTransactionCommand(opcode: UInt8?)
     case resourcePolicy
 
-    /// Stable wire value generated from docs/protocol_schema.toml.
-    var wireCode: UInt8 {
+    /// Stable wire value generated from docs/protocol_schema.toml: the reason the core rejects with when its own checks pass.
+    package var wireCode: UInt8 {
         switch self {
-        case .beginWhileOpen: return GeneratedProtocol.FrameRejectionReason.truncation.rawValue
-        case .commitWithoutBegin, .commitSequenceMismatch: return GeneratedProtocol.FrameRejectionReason.commitSequenceMismatch.rawValue
-        case .frameSequenceNotIncreasing: return GeneratedProtocol.FrameRejectionReason.frameSequenceNotIncreasing.rawValue
-        case .baseSequenceMismatch: return GeneratedProtocol.FrameRejectionReason.baseSequenceMismatch.rawValue
         case .missingTheme: return GeneratedProtocol.FrameRejectionReason.missingTheme.rawValue
         case .incompleteTheme: return GeneratedProtocol.FrameRejectionReason.incompleteTheme.rawValue
         case .missingWindowReference, .missingWindowGeometry, .missingWindowGutter,
@@ -131,32 +126,13 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
         case .missingFontResource: return GeneratedProtocol.FrameRejectionReason.missingFontResource.rawValue
         case .transcriptBeforeSeed, .transcriptEpochMismatch, .transcriptDesynced: return GeneratedProtocol.FrameRejectionReason.transcriptDesync.rawValue
         case .decodeFailure: return GeneratedProtocol.FrameRejectionReason.decodeFailure.rawValue
-        case .outOfTransactionCommand: return GeneratedProtocol.FrameRejectionReason.outOfTransactionCommand.rawValue
         case .invalidRowSplice: return GeneratedProtocol.FrameRejectionReason.invalidRowSplice.rawValue
         case .resourcePolicy: return GeneratedProtocol.FrameRejectionReason.resourcePolicy.rawValue
         }
     }
 
-    /// Resource-policy rejection is terminal by default; lineage failures recover.
-    var disposition: GeneratedProtocol.FrameRejectionDisposition {
-        switch self {
-        case .resourcePolicy: return .terminalFrontendFailure
-        default: return .retryableRecovery
-        }
-    }
-
     package var logDescription: String {
         switch self {
-        case .beginWhileOpen(let open, let incoming):
-            return "begin_frame \(incoming) while frame \(open) was open"
-        case .commitWithoutBegin(let frameSeq):
-            return "commit_frame \(frameSeq) with no open transaction"
-        case .commitSequenceMismatch(let open, let commit):
-            return "commit_frame seq \(commit) != open begin seq \(open)"
-        case .frameSequenceNotIncreasing(let last, let incoming):
-            return "frame_seq \(incoming) is not newer than \(last)"
-        case .baseSequenceMismatch(let expectedGeneration, let expectedSeq, let actualGeneration, let actualSeq):
-            return "delta base \(actualGeneration)/\(actualSeq) does not match last committed \(expectedGeneration)/\(expectedSeq) (generation/frame_seq)"
         case .missingTheme:
             return "missing gui_theme in keyframe"
         case .incompleteTheme(let slots):
@@ -190,8 +166,6 @@ package enum PreparedFrameRejection: Error, Sendable, Equatable {
             return "agent transcript append desynced"
         case .decodeFailure(let frameSeq):
             return "decode failure in frame \(frameSeq)"
-        case .outOfTransactionCommand:
-            return "out-of-transaction command"
         case .resourcePolicy:
             return "frontend resource policy exceeded"
         }
@@ -317,6 +291,18 @@ struct PreparedFrameTransaction {
     let operationCounts: PreparedFrameOperationCounts
     /// Transcript preparation work performed by this frame. Unrelated frames stay zeroed.
     let transcriptAccountingCounters: AgentTranscriptAccountingCounters
+
+    /// This transaction with the window background the core committed in the same frame, so its editor snapshot draws with it. The background is a core effect, not a staged command.
+    func withDefaultBackground(_ rgb: UInt32) -> PreparedFrameTransaction {
+        guard let editorSnapshot else { return self }
+        return PreparedFrameTransaction(
+            frameSeq: frameSeq, baseFrameSeq: baseFrameSeq, generation: generation, impact: impact,
+            theme: theme, chrome: chrome, overlays: overlays, resources: resources, focus: focus,
+            metadata: metadata, editorSnapshot: editorSnapshot.withDefaultBackground(rgb),
+            residentProjectionWindowIds: residentProjectionWindowIds, operationCounts: operationCounts,
+            transcriptAccountingCounters: transcriptAccountingCounters
+        )
+    }
 }
 
 /// Coalesces repeated updates to the same semantic state during staging. This is
@@ -845,8 +831,6 @@ struct PreparedFrameTransactionBuilder {
             switch command {
             case .guiLineSpacing(let spacing):
                 prepared.lineSpacing = max(spacing, 1.0)
-            case .setWindowBg(let r, let g, let b):
-                prepared.defaultBg = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
             case .guiGutterSeparator(_, let r, let g, let b):
                 let rgb: UInt32 = (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
                 prepared.scrollIndicatorColor = rgb
