@@ -35,7 +35,7 @@ public enum GitStatusSection: UInt8, Sendable, CaseIterable {
 
 /// A single file entry in the git status panel.
 public struct GitStatusEntry: Identifiable, Sendable, Equatable {
-    public init(pathHash: UInt32, section: GitStatusSection, status: GitFileStatus, path: String) {
+    nonisolated public init(pathHash: UInt32, section: GitStatusSection, status: GitFileStatus, path: String) {
         self.pathHash = pathHash
         self.section = section
         self.status = status
