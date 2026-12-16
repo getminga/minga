@@ -289,7 +289,7 @@ fn a_thinking_body_decodes_with_or_without_its_trailing_duration() {
     old_body.extend_from_slice(text);
     let mut new_body = old_body.clone();
     new_body.extend_from_slice(&4200u32.to_be_bytes());
-    for body in [&old_body, &new_body] {
+    for (body, duration_ms) in [(&old_body, 0), (&new_body, 4200)] {
         let command = transcript_command(&[body]);
         let (decoded, _) = decode_command(&command, 0).unwrap();
         let Command::GuiAgentTranscript(transcript) = decoded else {
@@ -299,7 +299,8 @@ fn a_thinking_body_decodes_with_or_without_its_trailing_duration() {
             transcript.messages[0].body,
             MessageBody::Thinking {
                 collapsed: false,
-                text: text.to_vec()
+                text: text.to_vec(),
+                duration_ms,
             }
         );
     }
