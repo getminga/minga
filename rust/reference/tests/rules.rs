@@ -14,6 +14,10 @@ use minga_reference::generate::{
     content_hash, content_header, full_window, plain_semantics, rows_delta_header, sections_of,
     semantics_delta, spliced_semantics, viewport_delta_header, window_commands,
 };
+use minga_reference::gutter::{
+    self, CHUNKS, SINGLETONS, authorship_section, every_section_twice, label, labels_section,
+    pending, repeated_authorship,
+};
 use minga_reference::reference::REQUIRED_THEME_SLOTS;
 use minga_reference::rows::{
     ROW_FOLD_START, ROW_VIRTUAL_LINE, ROW_WRAP_CONTINUATION, anchor_index,
@@ -1055,4 +1059,128 @@ fn an_unwrapped_resident_window_owes_semantics_only_once_it_has_had_some() {
     let windowed = text_window(1, 1, StoreMode::Windowed, &["a"]);
     assert!(delta(&mut reference, vec![full_window(&windowed)]).is_some_and(|s| s.is_applied()));
     assert_eq!(reference.committed().windows, vec![windowed]);
+}
+
+/// The `gui_gutter` section ids in `docs/protocol_schema.toml`: those marked `repeatable`, then the others, each ascending.
+fn schema_gutter_sections() -> (Vec<u8>, Vec<u8>) {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/protocol_schema.toml"
+    );
+    let schema = std::fs::read_to_string(path).expect("the protocol schema is readable");
+    let (mut chunks, mut singletons) = (Vec::new(), Vec::new());
+    for block in schema
+        .split("[[")
+        .filter(|block| block.starts_with("sections]]"))
+    {
+        let field = |name: &str| {
+            block.lines().find_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim() == name).then(|| value.trim().to_string())
+            })
+        };
+        if field("opcode").as_deref() != Some("\"gui_gutter\"") {
+            continue;
+        }
+        let id = field("id").expect("a section has an id");
+        let id = u8::from_str_radix(id.trim_start_matches("0x"), 16).expect("a hex section id");
+        if field("repeatable").as_deref() == Some("true") {
+            chunks.push(id);
+        } else {
+            singletons.push(id);
+        }
+    }
+    chunks.sort_unstable();
+    singletons.sort_unstable();
+    (chunks, singletons)
+}
+
+/// The entries of two chunks of a section, in order.
+fn both<T: Clone>(first: &Option<Vec<T>>, second: &Option<Vec<T>>) -> Option<Vec<T>> {
+    let mut all = first.clone().unwrap_or_default();
+    all.extend(second.clone().unwrap_or_default());
+    Some(all)
+}
+
+#[test]
+fn a_repeated_gutter_section_takes_its_last_value_and_a_chunk_adds_up() {
+    let (chunks, singletons) = schema_gutter_sections();
+    assert_eq!(
+        chunks, CHUNKS,
+        "the chunks are the sections the schema marks repeatable"
+    );
+    assert_eq!(
+        singletons, SINGLETONS,
+        "every other gutter section takes its last value"
+    );
+
+    let sections = every_section_twice(4);
+    let decoded = gutter::decoded(&sections);
+    assert_eq!(
+        decoded,
+        gutter::meaning(&sections),
+        "the wire decoder reads a repeated section as the rule says"
+    );
+
+    let second = gutter::meaning(&sections[sections.len() / 2..]);
+    let first = gutter::meaning(&sections[..sections.len() / 2]);
+    assert_ne!(first.window, second.window);
+    assert_eq!(decoded.window, second.window);
+    assert_eq!(decoded.config, second.config);
+    assert_eq!(decoded.entries, second.entries);
+    assert_eq!(decoded.resident, second.resident);
+    assert_eq!(decoded.authorship, second.authorship);
+    assert_eq!(decoded.cursor_diagnostic, second.cursor_diagnostic);
+    assert_eq!(decoded.diagnostic_overview, second.diagnostic_overview);
+    assert_eq!(decoded.authorship_labels, second.authorship_labels);
+    assert_eq!(
+        decoded.resident_overrides,
+        both(&first.resident_overrides, &second.resident_overrides)
+    );
+    assert_eq!(
+        decoded.authorship_added,
+        both(&first.authorship_added, &second.authorship_added)
+    );
+    assert_eq!(
+        decoded.authorship_removed,
+        both(&first.authorship_removed, &second.authorship_removed)
+    );
+    assert_eq!(
+        decoded.diagnostic_overview_marks,
+        both(
+            &first.diagnostic_overview_marks,
+            &second.diagnostic_overview_marks
+        )
+    );
+    assert_eq!(
+        decoded.review_marks,
+        both(&first.review_marks, &second.review_marks)
+    );
+}
+
+#[test]
+fn a_frame_whose_gutter_repeats_its_authorship_revision_and_labels_is_applied() {
+    let window = text_window(3, 7, StoreMode::Resident, &["one", "two", "three"]);
+    let sections = repeated_authorship(&window);
+    assert_eq!(sections.iter().filter(|(id, _)| *id == 0x06).count(), 2);
+    assert_eq!(sections.iter().filter(|(id, _)| *id == 0x0D).count(), 2);
+
+    let read = gutter::decoded(&sections);
+    assert_eq!(read, gutter::meaning(&sections));
+    let last_revision = gutter::decoded(&[authorship_section(0, 0, 2)]).authorship;
+    assert_eq!(read.authorship, last_revision);
+    assert_eq!(read.authorship_labels, Some(vec![label(7, "agent")]));
+    assert_eq!(read.authorship_added, Some(vec![pending(7, 0)]));
+    assert_ne!(
+        gutter::decoded(&[labels_section(&[label(7, "stale")])]).authorship_labels,
+        read.authorship_labels
+    );
+
+    let mut commands = vec![theme(1)];
+    commands.extend(window_commands(&window));
+    commands.push(gutter::command(&sections));
+    let mut reference = Reference::new();
+    let keyframe = Frame::committed(1, 1, 0, commands);
+    assert_eq!(reference.apply(&keyframe), Some(Status::applied(&keyframe)));
+    assert_eq!(reference.committed().windows, vec![window]);
 }
