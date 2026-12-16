@@ -935,6 +935,12 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_step(%ToolCall{name: @tool_group, args: %{"sentence" => sentence}}, _status),
     do: sentence
 
+  defp tool_call_step(
+         %ToolCall{terminal_reason: :before_execution, name: name, args: args},
+         :cancelled
+       ),
+       do: ToolStep.sentence(name, args, :cancelled_before_execution)
+
   defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
     do: ToolStep.sentence(name, args, status, summary)
 

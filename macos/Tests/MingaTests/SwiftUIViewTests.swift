@@ -2177,6 +2177,47 @@ struct AgentChatViewTests {
         #expect(!doneStrings.contains("Read file_3.ex"))
     }
 
+    @Test("The rolling rail keeps one clock and route-verified Stop hint when the executing row falls outside its window",
+          arguments: [1, 2], [false, true])
+    @MainActor func rollingRailRunningMetadata(runningIndex: Int, hasStopKey: Bool) throws {
+        let start: UInt64 = 1_700_000_000_000
+        let entries: [ChatMessageEntry] = (1...6).map { index in
+            let running = index == runningIndex
+            return .toolCall(
+                id: index, name: "run_command", summary: "command \(index)", status: 0, isError: false,
+                collapsed: true, autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+                step: .init(
+                    text: running ? "Running command \(index)" : "Waiting to run command \(index)",
+                    state: running ? 1 : 3, startedAtUnixMs: running ? start : nil, stopKey: running ? "⌘." : nil
+                )
+            )
+        }
+        let state = chatState(messages: entries)
+        state.update(
+            visible: true, status: .executingTool, model: "", thinkingLevel: "",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil,
+            stopTarget: .init(sessionID: "session", requestID: "request", keyHint: hasStopKey ? "⌘." : nil)
+        )
+        let rail = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+            .find(AgentActivityRailView.self)
+
+        let texts = rail.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Show all 6"))
+        #expect(rail.findAll(AgentToolCallCard.self).count == 5)
+        #expect(texts.contains("Running command \(runningIndex)…"))
+        #expect(texts.contains("Running command \(runningIndex)") == (runningIndex == 2))
+
+        let metadata = rail.findAll(AgentToolRunningMetadata.self)
+        #expect(metadata.count == 1)
+        let clock = try #require(metadata.first).actualView()
+        #expect(clock.startedAtUnixMs == start)
+        #expect(texts.filter { $0 == "⌘." }.count == (hasStopKey ? 1 : 0))
+        #expect(texts.filter { $0 == "stop" }.count == (hasStopKey ? 1 : 0))
+    }
+
     @Test("Failed rails stay open by default with failure counts, full details and plain xmark marks")
     @MainActor func failedRailStaysOpen() throws {
         let state = chatState(messages: [

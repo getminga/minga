@@ -11,7 +11,14 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
 
   @typedoc "A resolved tool-call status, as `Minga.RenderModel.UI.AgentChat.ToolCallView` carries it."
   @type status ::
-          :waiting | :running | :complete | :error | :denied | :cancelled | :approval_expired
+          :waiting
+          | :running
+          | :complete
+          | :error
+          | :denied
+          | :cancelled
+          | :cancelled_before_execution
+          | :approval_expired
 
   @typedoc "The shared state a tool step is drawn in."
   @type state :: :waiting | :working | :done | :failed | :stopped
@@ -49,6 +56,7 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
   def state(:approval_expired), do: :failed
   def state(:denied), do: :stopped
   def state(:cancelled), do: :stopped
+  def state(:cancelled_before_execution), do: :stopped
 
   @doc """
   The one-line sentence for a tool call: its name, arguments and status.
@@ -106,6 +114,9 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
 
   defp phrase(:cancelled, gerund, _past, _infinitive, target),
     do: "Stopped while " <> lower(join(gerund, target))
+
+  defp phrase(:cancelled_before_execution, gerund, _past, _infinitive, target),
+    do: "Stopped before " <> lower(join(gerund, target))
 
   @spec verbs(String.t()) :: {String.t(), String.t(), String.t()}
   defp verbs(name) do

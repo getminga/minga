@@ -2041,7 +2041,7 @@ exits = [
   { key = "q (while Minga edits this file)", click = "drawer close while Minga edits this file", to = "edit.working" },
   { key = "esc", click = "", to = "edit.plain", keyboard_only = "q has the click" },
 ]
-notes = "The fixture approves a real local edit whose Native tool worker is held in a pre-tool hook. The selected task's own activity and checklist report Editing and step 2 of 3, not a guessed step or an activity copied to the modeline. A task with no observed activity says Thinking."
+notes = "The fixture approves a real local edit and holds it before the tool starts. The selected task says Thinking and shows step 2 of 3 from its own checklist; it does not report Editing until execution starts."
 
 [[scenario]]
 id = "minga.tasks.child_selected"

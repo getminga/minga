@@ -46,7 +46,12 @@ defmodule MingaAgent.Tool.Executor do
     end
   end
 
-  @doc "Executes a correlated Session invocation through its one-shot final-start owner."
+  @doc """
+  Executes a correlated Session invocation through its one-shot final-start owner.
+
+  Calls the optional `:on_execution_start` callback immediately before invoking the tool,
+  after hooks, live admission, and argument validation.
+  """
   @spec execute_session(GenServer.server(), Invocation.t(), keyword()) ::
           {boolean(), result(), FileMutationResult.t() | nil}
   def execute_session(session, %Invocation{} = invocation, opts) do
@@ -68,7 +73,11 @@ defmodule MingaAgent.Tool.Executor do
             |> Context.bind_session_invocation(session, invocation, task_id)
 
           spec
-          |> execute_current(invocation.arguments, context)
+          |> execute_current(
+            invocation.arguments,
+            context,
+            Keyword.get(opts, :on_execution_start)
+          )
           |> retain_invocation_result(context, session, invocation, receipt_key)
 
         {:refused, reason} ->
@@ -194,11 +203,12 @@ defmodule MingaAgent.Tool.Executor do
     ArgumentError -> :none
   end
 
-  @spec execute_current(Spec.t(), map(), Context.t() | nil) :: result()
-  defp execute_current(%Spec{} = spec, args, context) do
+  @spec execute_current(Spec.t(), map(), Context.t() | nil, (-> term()) | nil) :: result()
+  defp execute_current(%Spec{} = spec, args, context, on_execution_start \\ nil) do
     with :ok <- ensure_context_available(spec, context),
          {:ok, validated} <- Spec.validate_arguments(spec, args) do
       callback = Spec.build_callback(spec, context)
+      if on_execution_start, do: on_execution_start.()
       normalize_result(callback.(validated))
     end
   rescue
