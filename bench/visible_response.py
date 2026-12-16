@@ -46,7 +46,7 @@ def fixture(source):
     return "\n".join(f"{i:03} one two three four five six seven eight nine ten" for i in range(200))
 
 
-def plan(source, smoke, control):
+def plan(source, smoke):
     def key(case, keys, pause=180, **extra):
         return dict(action="key", case=case, keys=keys, pause=pause, run=run, **extra)
 
@@ -55,8 +55,6 @@ def plan(source, smoke, control):
         for _ in range(pairs):
             yield key("isolated", "j", 115, row=1, col=0)
             yield key("isolated", "k", 115, row=0, col=0)
-        if control:
-            continue
         yield key("held", "j", 220, repeat=7, col=0)
         yield key("reset", "gg0")
         if not source:
@@ -81,7 +79,8 @@ def plan(source, smoke, control):
 
 def capture(out, source=False, smoke=False, trace=True, pixels=True):
     out.mkdir(mode=0o700)
-    actions = list(plan(source, smoke, not trace or not pixels))
+    # Preserve the same intervening edits and gestures in both observer controls.
+    actions = list(plan(source, smoke))
     (out / "plan.json").write_text(json.dumps(actions, indent=2))
     instance = DRIVE["Driven"](tempfile.mkdtemp(prefix="response-"), out, timeout=30)
     try:

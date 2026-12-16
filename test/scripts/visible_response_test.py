@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 import unittest
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
 import visible_response_report as response
 
@@ -17,8 +19,8 @@ class VisibleResponseTest(unittest.TestCase):
         self.assertEqual(response.summarize(records, [])["upper_ms"], {"n": 0})
 
     def test_modeline_lead_has_a_negative_sign_and_does_not_close_the_editor_interval(self):
-        frames = [dict(id=i, time=t, mode=mode, selection=[] if i == 2 else [[0, 0, 8, 9]])
-                  for i, (t, mode) in enumerate([(0.99, "visual"), (1.016, "normal"), (1.032, "normal")])]
+        frames = [dict(id=i, time=t, mode="normal" if i else "visual", selection=[] if i >= 2 else [[0, 0, 8, 9]])
+                  for i, t in enumerate([.99, 1.016, 1.032, 1.048, 1.064])]
         records = list(response.sample_action(1, dict(case="escape", run=1), {0: dict(sent=1)}, frames, 16, lambda *_: {}))
         self.assertEqual(records[0]["modeline_minus_editor_refreshes"], -1)
         self.assertEqual(records[0]["modeline"]["sample"], 1)
@@ -28,7 +30,7 @@ class VisibleResponseTest(unittest.TestCase):
     def test_a_jump_skips_one_input_but_still_yields_a_first_response_and_final_settle(self):
         events = {0: dict(sent=1), 1: dict(sent=1.012)}
         action = dict(case="held", run=1, repeat=1)
-        frames = [dict(id=i, time=t, cursor=[row, 0]) for i, (t, row) in enumerate([(0.99, 0), (1.016, 0), (1.032, 2)])]
+        frames = [dict(id=i, time=t, cursor=[2 if i >= 2 else 0, 0]) for i, t in enumerate([.99, 1.016, 1.032, 1.048, 1.064])]
         records = list(response.sample_action(1, action, events, frames, 16, lambda *_: {}))
         group = response.interaction(action, records, frames, events, 16)
         self.assertEqual([r["status"] for r in records], ["superseded", "matched"])
@@ -56,16 +58,32 @@ class VisibleResponseTest(unittest.TestCase):
 
     def test_first_legible_scroll_row_can_precede_the_end_of_the_motion(self):
         before = dict(id=0, time=.99, top=0)
-        frames = [dict(id=1, time=1.016, top=1, at_rest=False), dict(id=2, time=1.032, top=1, at_rest=True)]
+        frames = [dict(id=i, time=1 + .016 * i, top=1, same_as_previous=i >= 3) for i in range(1, 5)]
         result = response.observe(1, before, frames, lambda f: f["top"] == 1, 16)
         self.assertEqual((result["upper_ms"], result["settled_ms"]), (16, 32))
+
+    def test_reappearing_selection_excludes_an_early_match_even_when_escape_recovers(self):
+        frames = [dict(id=i, time=.99 + .016 * i, selection=[[0, 0, 8, 9]] if i in (0, 2) else [],
+                       mode="normal" if i else "visual") for i in range(6)]
+        records = list(response.sample_action(1, dict(case="escape", run=1), {0: dict(sent=1)}, frames, 16, lambda *_: {}))
+        visible = records[0]["visible"]
+        self.assertEqual(visible["status"], "regressed")
+        self.assertEqual((visible["sample"], visible["regression_sample"], visible["recovered_sample"]), (1, 2, 3))
+        self.assertEqual(visible["settled_sample"], 3)
+        self.assertEqual(response.summarize(records, [])["upper_ms"], {"n": 0})
+
+    def test_ending_the_capture_while_the_target_row_is_sliding_does_not_imply_settling(self):
+        frames = [dict(id=i, time=1 + .016 * i, top=1, same_as_previous=False) for i in range(1, 5)]
+        visible = response.observe(1, dict(id=0, time=.99, top=0), frames, lambda f: f["top"] == 1, 16)
+        self.assertEqual((visible["sample"], visible["status"]), (1, "unsettled"))
+        self.assertNotIn("settled_ms", visible)
 
     def test_wrong_range_during_a_drag_is_not_counted_as_an_unobserved_step(self):
         action = {"case": "drag", "run": 1, "from": {"row": 2, "col": 4}, "to": {"col": 8}, "steps": 2}
         events = {1: dict(sent=1), 2: dict(sent=1.012)}
         frames = [dict(id=0, time=.99, cursor=[2, 4], selection=[]),
                   dict(id=1, time=1.016, cursor=[2, 6], selection=[[1, 4, 5, 2], [2, 4, 5, 2]]),
-                  dict(id=2, time=1.032, cursor=[2, 8], selection=[[2, 4, 7, 4]])]
+                  *[dict(id=i, time=1 + .016 * i, cursor=[2, 8], selection=[[2, 4, 7, 4]]) for i in range(2, 5)]]
         records = list(response.sample_action(1, action, events, frames, 16, lambda *_: {}))
         self.assertEqual([r["status"] for r in records], ["wrong", "matched"])
         self.assertEqual(response.interaction(action, records, frames, events, 16)["status"], "wrong")
@@ -75,6 +93,42 @@ class VisibleResponseTest(unittest.TestCase):
         self.assertTrue(response.matches(frame, {"range": [4, 4, 40]}))
         frame["selection"].append([2, 4, 39, 36])
         self.assertFalse(response.matches(frame, {"range": [4, 4, 40]}))
+
+
+class PixelProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.window = np.full((680, 960, 3), 48, dtype=np.uint8)
+        self.line = self.window[35:55, 80:904].reshape(20, 103, 8, 3)
+        self.line[:] = [65, 69, 89]
+        self.line[:, 0] = [0, 115, 250]
+        # Include spaces and distinct glyphs. A row of identical cells cannot expose a one-cell shift.
+        self.line[4:17, (1, 2, 4, 6, 8, 10, 12), :4] = 230
+        self.line[4:17, (5, 9, 13), 4:] = 230
+        self.line[4:17, 30, 2:6] = 230
+        response.Pixels.pill(self.window)[:] = [140, 170, 238]
+        self.probe = response.Pixels(self.window, dict(origin=[80, 35], cell=[8, 20], width=960, cols=106, rows=30))
+
+    def test_darker_or_faint_drawer_does_not_count_as_closed(self):
+        tray = response.Pixels.tray(self.window)
+        for color in (30, 50, 48):
+            tray[:] = color
+            frame = self.probe.read(self.window, "dismiss", None)
+            self.assertEqual(response.matches(frame, {"drawer": False}), color == 48)
+
+    def test_truncated_line_and_far_right_stale_highlight_are_both_detected(self):
+        self.line[:, 1:96] = [98, 104, 128]
+        self.assertFalse(response.matches(self.probe.read(self.window, "visual", None), {"lines": [0]}))
+        self.line[:, 96:] = [98, 104, 128]
+        self.assertTrue(response.matches(self.probe.read(self.window, "visual", None), {"lines": [0]}))
+        self.line[:, 1:102] = [65, 69, 89]
+        self.assertFalse(response.matches(self.probe.read(self.window, "escape", None), {"selection": []}))
+
+    def test_overwriting_a_zero_with_x_is_not_insertion(self):
+        self.line[:, 0] = self.line[:, 30]
+        target = {"inserted_prefix": "x000 one two"}
+        self.assertFalse(response.matches(self.probe.read(self.window, "insert", None), target))
+        self.line[:, 2:16] = self.line[:, 1:15].copy()
+        self.assertTrue(response.matches(self.probe.read(self.window, "insert", None), target))
 
 
 if __name__ == "__main__":

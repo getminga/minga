@@ -88,32 +88,45 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
         return {"status": "already_matching"}
     first = None
     last_wrong = before
+    regression = recovery = None
     stable = None
+    distinct = 0
+    previous_time = None
     for frame in frames:
         if matches(frame):
             if first is None:
                 first = frame
-            if stable is None:
+            if regression and stable is None:
+                recovery = frame
+            if stable is None or not frame.get("same_as_previous", True):
                 stable = frame
+                distinct = 1
+            elif frame["time"] > previous_time:
+                distinct += 1
         else:
             if first is None:
                 last_wrong = frame
+            elif regression is None:
+                regression = frame
             stable = None
+            distinct = 0
+        previous_time = frame["time"]
     if first is None:
         return {"status": "superseded" if superseded else "wrong", "last_sample": frames[-1]["id"]}
-    result = dict(status="regressed" if require_final and not stable else "matched",
+    result = dict(status="matched",
                   sample=first["id"], previous_sample=last_wrong["id"], time=first["time"],
                   lower_ms=delta(start, max(last_wrong["time"], start)), upper_ms=delta(start, first["time"]))
     if period:
         result["missed_refreshes"] = [max(0, math.ceil(result[k] / period) - 1) for k in ("lower_ms", "upper_ms")]
-    if require_final and stable:
-        # A row can still be sliding after its digits become legible. Similarly the drawer fades in.
-        # Measure settling only on frames which already satisfy the independent state predicate.
-        for candidate in reversed(frames):
-            if candidate["id"] < stable["id"] or not candidate.get("at_rest", True):
-                break
-            settled = candidate
-        result.update(settled_sample=settled["id"], settled_ms=delta(start, settled["time"]))
+    if require_final:
+        if regression:
+            result.update(status="regressed", regression_sample=regression["id"], regression_observation=regression)
+            if stable:
+                result["recovered_sample"] = recovery["id"]
+        elif distinct < 3:
+            result["status"] = "unsettled"
+        if distinct >= 3:
+            result.update(settled_sample=stable["id"], settled_ms=delta(start, stable["time"]))
     return result
 
 
@@ -144,8 +157,15 @@ class Pixels:
         self.y = round(y)
         self.cw, self.rh = cw, rh
         # Sample above the glyphs, not on their antialiased edges. Check every visible line for stale paint.
-        self.cols = (x + (np.arange(min(96, window["cols"])) + .5) * cw).astype(int)
+        centers = (x + (np.arange(window["cols"]) + .5) * cw).astype(int)
+        centers = centers[centers < window["width"]]
         self.rows = (y + (np.arange(window["rows"]) + .11) * rh).astype(int)
+        # The logical grid includes columns covered by the gutter inset. Find the last painted cell
+        # from the initial cursor-line fill, independently of any later linewise selection.
+        painted = np.flatnonzero(near(first[self.rows[0], centers], [65, 69, 89]))
+        if not len(painted):
+            raise ValueError("No cursor-line fill in the initial window")
+        self.cols = centers[:painted[-1] + 1]
         self.accent = first[self.rows[0], self.cols[0]].astype(int)
         self.normal = self.pill(first).astype(int)
         self.drawer = self.tray(first).astype(int)
@@ -154,6 +174,8 @@ class Pixels:
         self.starts = self.y + np.rint(np.arange(18) * rh).astype(int)
         self.reference = self.digits(first, self.starts[np.arange(10)[:, None] + np.arange(1, 8)])
         self.glyph = self.tile(first, 0, "000 one two three four five six".index("x"))
+        # Exclude the cursor. The third zero, space and following words must move one full cell.
+        self.suffix = self.following(first, 0).astype(int)
         if near(self.normal, [140, 170, 238], 14).sum() <= 100 or near(self.accent, [65, 69, 89], 15):
             raise ValueError("No Normal pill or block cursor in the initial window")
 
@@ -171,6 +193,10 @@ class Pixels:
         y = round(self.y + row * self.rh)
         return image[y + 4:y + 17, x:x + 8].mean(axis=2).astype(float)
 
+    def following(self, image, shift):
+        left = self.x + round(2 * self.cw) + shift
+        return image[self.y + 4:self.y + 17, left:left + round(12 * self.cw)]
+
     def digits(self, image, starts):
         ys = starts[..., None] + np.arange(4, 17)
         return image[ys[..., None], self.digit_cols, 1].astype(np.float32)
@@ -182,15 +208,16 @@ class Pixels:
         best = int(np.argmin(errors))
         return best if errors[best] < 8 and np.partition(errors, 1)[1] > errors[best] + 2 else None
 
-    def read(self, image, case, last):
+    def read(self, image, case, previous):
         if case in ("open", "dismiss"):
-            region = self.tray(image).astype(int)
+            region = self.tray(image)
             bright = np.max(region - self.drawer, axis=2)
-            return dict(drawer_ink=int((bright > 18).sum()), at_rest=bool(np.abs(region - self.tray(last)).mean() < .5))
+            return dict(drawer_ink=int((bright > 18).sum()), closed=np.array_equal(region, self.drawer),
+                        same_as_previous=previous is not None and np.array_equal(region, self.tray(previous)))
         if case == "scroll":
             # Exclude the caret, title bar, modeline and fading scroll indicator.
             region = np.s_[self.y + 30:self.y + 150, 10:self.x + 80, 1]
-            return dict(top=self.rank(image), at_rest=bool(np.abs(image[region].astype(int) - last[region]).mean() < .5))
+            return dict(top=self.rank(image), same_as_previous=previous is not None and np.array_equal(image[region], previous[region]))
         cells = image[self.rows[:, None], self.cols]
         cursors = np.argwhere(near(cells, self.accent, 16))
         selection = near(cells, [98, 104, 128], 6)
@@ -202,10 +229,13 @@ class Pixels:
         blue = near(pill, [140, 170, 238], 14).sum() > 100
         normal = np.abs(self.normal - pill).mean() < 9
         mode = "normal" if normal else "visual" if blue else "insert" if near(pill, [166, 209, 137], 14).sum() > 100 else None
-        result = dict(cursor=cursors[0].tolist() if len(cursors) == 1 else None, selection=ranges, mode=mode)
+        result = dict(cursor=cursors[0].tolist() if len(cursors) == 1 else None, selection=ranges, columns=len(self.cols), mode=mode)
         if case in ("insert_mode", "insert", "normal_mode"):
             tile = self.tile(image, 0, 0)
             result["x_error"] = round(float(np.abs(tile - self.glyph).mean()), 2)
+            shift_error = min(np.abs(self.suffix - self.following(image, dx)).mean()
+                              for dx in {math.floor(self.cw), math.ceil(self.cw)})
+            result["shift_error"] = round(float(shift_error), 2)
             edge = image[self.y + 2:self.y + 18, self.x - 1:self.x + 2]
             result["beam"] = bool(near(edge, self.accent, 45).sum() >= 9 and not len(cursors))
         return result
@@ -231,7 +261,7 @@ def requests(action):
     elif case == "insert_mode":
         yield 0, {"beam": True}
     elif case == "insert":
-        yield 0, {"glyph": "x"}
+        yield 0, {"inserted_prefix": "x000 one two"}
     elif case == "normal_mode":
         yield 0, {"cursor": [0, 0]}
     elif case in ("visual", "extend"):
@@ -250,12 +280,13 @@ def matches(frame, target):
     if "lines" in target:
         rows = frame["selection"]
         cursor = [target["lines"][-1], 0]
-        expected = [[row, int(row == cursor[0]), 95, 96 - int(row == cursor[0])] for row in target["lines"]]
+        width = frame["columns"]
+        expected = [[row, int(row == cursor[0]), width - 1, width - int(row == cursor[0])] for row in target["lines"]]
         return frame["cursor"] == cursor and rows == expected
     if "drawer" in target:
-        return frame["drawer_ink"] >= 90 if target["drawer"] else frame["drawer_ink"] <= 2
-    if "glyph" in target:
-        return frame["x_error"] < 14
+        return frame["drawer_ink"] >= 90 if target["drawer"] else frame["closed"]
+    if "inserted_prefix" in target:
+        return frame["x_error"] < 14 and frame["shift_error"] < 16
     return all(frame[key] == wanted for key, wanted in target.items())
 
 
@@ -440,16 +471,26 @@ def reduce_run(folder):
             return link_stages(dispatch, target, commits, action_draws, end, window["cell"][1])
 
         if no_pixels:
-            if action["run"] > 0:
+            if case == "isolated" and action["run"] > 0:
                 control.append(link(inputs[index, 0], {"cursor": [action["row"], 0]}).get("input_to_drawable_ms"))
             continue
         dispatches = {i: d for (j, i), d in inputs.items() if j == index}
         stop = bisect_left(times, end)
-        frames = [dict(id=i, time=times[i], **pixels.read(images[i], case, images[stop - 1]))
+        frames = [dict(id=i, time=times[i], **pixels.read(images[i], case, images[i - 1] if i else None))
                   for i in range(max(0, bisect_left(times, start) - 1), stop)]
         records = list(sample_action(index, action, dispatches, frames, period, link))
         samples.extend(records)
-        groups.append(interaction(action, records, frames, dispatches, period))
+        group = interaction(action, records, frames, dispatches, period)
+        if case == "drag":
+            # Comparable to a press in a physical trace only if the caret identifies a displayed
+            # Normal-mode frame applied before movement. Do not infer the missing presses.
+            press = next((d for d in action_draws if d.get("displayed") and start <= d.get("apply", 0) < dispatches[1]["sent"]
+                          and d.get("mode") == "NORMAL" and d.get("row") == action["from"]["row"]
+                          and d.get("col") == action["from"]["col"]), None)
+            group["press"] = None if press is None else dict(
+                frame=press["frame"], attempt=press["attempt"], press_to_apply_ms=delta(start, press["apply"]),
+                present_to_display_ms=press["present_to_display_ms"])
+        groups.append(group)
     if no_pixels:
         summary["isolated_drawable_ms"] = stats(control)
         return summary
