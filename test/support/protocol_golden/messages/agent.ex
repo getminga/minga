@@ -861,7 +861,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
 
     peek = %SubagentPeek{pane: pane, transcript: {9, messages, false}}
     {_seed, caches} = SubagentPeekTranscriptEncoder.encode(peek, Caches.new())
-    added = [{3, {:thinking, "Checking child steps", true, 4_200}}, {4, {:system, "done", :info}}]
+    added = [{4, {:thinking, "Checking child steps", true, 4_200}}, {5, {:system, "done", :info}}]
 
     [
       Messages.inbound(
@@ -879,7 +879,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Agent do
             caches
           )
         ),
-        transcript_append(9, true, 0, 2, added)
+        transcript_append(9, true, 0, 3, added)
       ),
       Messages.inbound(
         "gui_subagent_peek_transcript",

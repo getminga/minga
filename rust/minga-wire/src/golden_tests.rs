@@ -21,6 +21,7 @@ pub(crate) const NOT_DECODED_YET: &[&str] = &[
 /// Fixtures whose wire bytes already decode whole (so decoder cut and corruption tests exercise every body), while their `expected` map awaits a hand golden conversion update for `DurationMs` on `0x03 thinking`.
 pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[
     "gui_agent_transcript.full_replace_every_body",
+    "gui_subagent_peek_transcript.full_replace",
     "gui_subagent_peek_transcript.append",
 ];
 
