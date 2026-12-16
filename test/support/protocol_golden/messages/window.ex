@@ -338,12 +338,12 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
 
     sections(
       32,
-      [header, rows | overlay_sections(w, @content)] ++ tail_sections(w, @content, :if_present)
+      [header, rows | overlay_sections(w)] ++ tail_sections(w, @content, :if_present)
     )
   end
 
   # The sections after the rows that 0x80, A1 and A2 share, in the encoder's order.
-  defp overlay_sections(%RenderWindow{} = w, opcode) do
+  defp overlay_sections(%RenderWindow{} = w) do
     s = &Schema.section_entry(@content, &1, &2)
 
     windowed_overlays =
@@ -388,7 +388,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
     scroll = if w.geometry, do: [s.("scroll_presentation", scroll_value(w))], else: []
 
     {cursor, ranges} =
-      if resident?(w) and opcode == @content,
+      if resident?(w),
         do: {nil, []},
         else: {w.accessibility_cursor, w.accessibility_selection_ranges}
 
@@ -750,7 +750,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       body =
         sections(
           32,
-          [delta_header(opcode, w), rows | overlay_sections(w, opcode)] ++
+          [delta_header(opcode, w), rows | overlay_sections(w)] ++
             tail_sections(w, opcode, identity)
         )
 
@@ -801,7 +801,7 @@ defmodule Minga.Test.ProtocolGolden.Messages.Window do
       body =
         sections(
           32,
-          [delta_header(opcode, w), {0x0B, "row_splices", splices} | overlay_sections(w, opcode)] ++
+          [delta_header(opcode, w), {0x0B, "row_splices", splices} | overlay_sections(w)] ++
             tail_sections(w, opcode, :if_present)
         )
 

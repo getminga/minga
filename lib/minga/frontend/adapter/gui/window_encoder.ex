@@ -739,20 +739,11 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoder do
     rows_section = encode_section(command, row_section_id, rows_payload)
     overlay = overlay_sections(sw, command)
 
-    accessibility =
-      accessibility_sections(
-        sw.accessibility_label,
-        sw.accessibility_generation,
-        sw.accessibility_cursor,
-        sw.accessibility_selection_ranges,
-        command
-      )
-
     [header_section, rows_section | overlay.sections] ++
       overlay.geometry ++
       overlay.cursorline ++
       overlay.scroll_presentation ++
-      accessibility ++
+      accessibility_sections(sw, command) ++
       hidden_rows_sections(sw, command) ++
       pane_label_sections(sw, identity, command)
   end

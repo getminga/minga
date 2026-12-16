@@ -357,9 +357,102 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
     assert decoded.diagnostic_ranges == []
   end
 
+  test "only windowed row updates carry the viewport selection and UTF-16 ranges" do
+    row = plain_row(:normal, 0, "a界z")
+    {:ok, delta} = RowDelta.new(1, 1, [RowSplice.new(0, 1, [row])])
+
+    for {mode, wrapped} <- [{{:resident, 1}, false}, {{:resident, 1}, true}, {:windowed, true}] do
+      model =
+        window(
+          rows: [row],
+          row_store_mode: mode,
+          wrapped: wrapped,
+          selection: %Selection{type: :char, start_row: 0, start_col: 1, end_row: 0, end_col: 4},
+          accessibility_label: "a.txt",
+          accessibility_generation: 7,
+          accessibility_cursor: {0, 2},
+          accessibility_selection_ranges: [{0, 1, 3}]
+        )
+
+      {viewport, _} = WindowEncoder.encode_viewport_delta(model, %{})
+      {splice, _} = WindowEncoder.encode_rows_delta(model, delta, %{})
+
+      for packet <- [WindowEncoder.encode_window_content(model), viewport, splice] do
+        sections = sections(packet)
+
+        if mode == :windowed do
+          assert sections[0x03] == <<1, 0::16, 1::16, 0::16, 4::16>>
+
+          assert sections[0x0C] ==
+                   <<7::64, 0::16, 2::32, 1::16, 0::16, 1::32, 3::32, 5::16, "a.txt">>
+        else
+          refute Map.has_key?(sections, 0x03)
+          assert sections[0x0C] == <<7::64, 0xFFFF::16, 0xFFFF_FFFF::32, 0::16, 5::16, "a.txt">>
+        end
+      end
+    end
+  end
+
+  test "a scroll during selection leaves no retained highlight after a semantic-only clear" do
+    rows = [
+      %{plain_row(:normal, 0, "first") | row_id: 1},
+      %{plain_row(:normal, 1, "end") | row_id: 2}
+    ]
+
+    {:ok, retained} = RowDelta.new(2, 2, [])
+
+    first =
+      window(
+        rows: rows,
+        row_store_mode: {:resident, 2},
+        content_epoch: 1,
+        full_refresh: false,
+        resident_semantics: resident_semantics(:keyframe, 0, 1, 2)
+      )
+
+    selected = %ResidentSemantics.Selection{
+      type: :char,
+      start_row: 0,
+      start_col: 0,
+      end_row: 1,
+      end_col: 1
+    }
+
+    scrolled = %{
+      first
+      | scroll_seq: 1,
+        row_delta: retained,
+        accessibility_selection_ranges: [{0, 0, 5}, {1, 0, 1}],
+        resident_semantics: %{resident_semantics(:delta, 1, 2, 2) | selection: selected}
+    }
+
+    normal = %{
+      scrolled
+      | accessibility_selection_ranges: [],
+        resident_semantics: resident_semantics(:delta, 2, 3, 2)
+    }
+
+    {_, caches} = AdapterGUI.encode_windows([first], Caches.new())
+    {[rows_delta, visual], caches} = AdapterGUI.encode_windows([scrolled], caches)
+
+    {[overlay, clear], _} =
+      AdapterGUI.encode_windows([normal], Caches.acknowledge_pending_window_deltas(caches))
+
+    assert opcodes([rows_delta, overlay]) == [
+             Opcodes.gui_window_rows_delta(),
+             Opcodes.gui_window_overlay_delta()
+           ]
+
+    assert <<_generation::64, _cursor::48, 0::16, _label::binary>> = sections(rows_delta)[0x0C]
+    assert <<0xA9, _size::32, _header::binary-size(40), flags, _::binary>> = visual
+    assert Bitwise.band(flags, 0x04) != 0
+    assert <<0xA9, _size::32, _header::binary-size(40), flags, _::binary>> = clear
+    assert Bitwise.band(flags, 0x04) == 0
+  end
+
   test "semantic-only resident updates retain text rows and hashes" do
-    keyframe = empty_resident_semantics(:keyframe, 0, 1)
-    delta = empty_resident_semantics(:delta, 1, 2)
+    keyframe = resident_semantics(:keyframe, 0, 1, 0)
+    delta = resident_semantics(:delta, 1, 2, 0)
     {:ok, empty_delta} = RowDelta.new(0, 0, [])
 
     first =
@@ -390,9 +483,12 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
     refute Opcodes.gui_window_viewport_delta() in emitted
   end
 
-  defp empty_resident_semantics(mode, base_revision, revision) do
+  defp resident_semantics(mode, base_revision, revision, row_count) do
+    runs =
+      if row_count == 0, do: [], else: [%GuideRun{start_row: 0, end_row: row_count, level: 0}]
+
     %ResidentSemantics{
-      header: resident_header(0, mode, base_revision, revision),
+      header: resident_header(row_count, mode, base_revision, revision),
       cursor: %Cursor{eligible: false, row: 0, col: 0},
       diagnostics: if(mode == :keyframe, do: {:replace, []}, else: :retain),
       annotations: if(mode == :keyframe, do: {:replace, []}, else: :retain),
@@ -402,7 +498,7 @@ defmodule Minga.Frontend.Adapter.GUI.WindowEncoderTest do
       row_splices: [],
       guide_replacements:
         if(mode == :keyframe,
-          do: [%GuideReplace{start_row: 0, end_row: 0, runs: []}],
+          do: [%GuideReplace{start_row: 0, end_row: row_count, runs: runs}],
           else: []
         )
     }
