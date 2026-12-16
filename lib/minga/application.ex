@@ -11,7 +11,8 @@ defmodule Minga.Application do
 
       Minga.Supervisor (rest_for_one)
       ├── Minga.LoggerHandler.Supervisor (one_for_one)
-      │   └── Minga.LoggerHandler.StderrRedirect (owns the standard error redirect)
+      │   ├── Minga.LoggerHandler.StderrRedirect (owns the standard error redirect)
+      │   └── Minga.Extension.StderrTee (tees standard error for one in-VM extension install at a time)
       ├── Minga.Extension.ContributionCleanup (serialized cleanup-callback registration)
       ├── MingaEditor.Shell.Registry         (serialized shell publication)
       ├── MingaEditor.Input.HandlerRegistry  (serialized input-handler publication)
@@ -147,14 +148,15 @@ defmodule Minga.Application do
 
     base_children =
       [
-        # The holder of the standard error redirect has its own supervisor.
+        # The owners of the standard error registration have their own supervisor.
+        # They are the log-file redirect and the extension install tee.
         # This tree is rest_for_one: a holder restarting directly under it would take every later child.
         %{
           id: Minga.LoggerHandler.Supervisor,
           start:
             {Supervisor, :start_link,
              [
-               [Minga.LoggerHandler.StderrRedirect],
+               [Minga.LoggerHandler.StderrRedirect, Minga.Extension.StderrTee],
                [strategy: :one_for_one, name: Minga.LoggerHandler.Supervisor]
              ]},
           type: :supervisor

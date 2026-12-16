@@ -1701,7 +1701,7 @@ defmodule MingaEditor.Frontend.ManagerTest do
       refute Manager.ready?(name)
     end
 
-    test "connected mode opens stdin/stdout with eof handling" do
+    test "connected mode opens the stdin socket in both directions with eof handling" do
       name = unique_name()
       test_pid = self()
 
@@ -1723,7 +1723,8 @@ defmodule MingaEditor.Frontend.ManagerTest do
         id: name
       )
 
-      assert_receive {:port_open_args, {:fd, 0, 1}, opts}
+      # Stdout stays an ordinary output the app logs, so stray prints cannot corrupt the protocol.
+      assert_receive {:port_open_args, {:fd, 0, 0}, opts}
       assert :binary in opts
       assert {:packet, 4} in opts
       assert :eof in opts
