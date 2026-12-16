@@ -97,12 +97,16 @@ impl Helper {
         self.input.write_all(contents).unwrap();
     }
 
-    fn expect(&mut self, expected: &[u8]) {
+    fn reply(&mut self) -> Vec<u8> {
         let mut header = [0; 4];
         self.output.read_exact(&mut header).unwrap();
         let mut bytes = vec![0; decode_length(header) as usize];
         self.output.read_exact(&mut bytes).unwrap();
-        assert_eq!(bytes, expected);
+        bytes
+    }
+
+    fn expect(&mut self, expected: &[u8]) {
+        assert_eq!(self.reply(), expected);
     }
 
     fn prepare(&mut self, contents: &[u8]) {
@@ -184,7 +188,7 @@ fn replacement_refuses_a_destination_with_a_real_darwin_deny_acl() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn stage_does_not_inherit_darwin_acl_grants() {
+fn refuses_a_staging_parent_with_inheritable_darwin_acl_grants() {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
     fn has_inherited_grant(path: &Path) -> bool {
@@ -223,22 +227,11 @@ fn stage_does_not_inherit_darwin_acl_grants() {
     assert!(has_inherited_grant(&control));
     assert!(has_inherited_grant(&control_file));
 
-    let stage = stage_path(&target);
-    let data = stage.join("data");
     let mut helper = Helper::spawn("replace", "none", &target, false);
-    helper.expect(b"O");
-    assert!(!has_inherited_grant(&stage));
-    assert!(!has_inherited_grant(&data));
-    helper.prepare(b"must stay private");
-    assert_eq!(mode(&stage), 0o700);
-    assert_eq!(mode(&data), 0o666);
-    assert!(!has_inherited_grant(&stage));
-    assert!(!has_inherited_grant(&data));
-    helper.send(4, b"");
-    helper.expect(b"A");
+    helper.expect(b"Eunsafe_staging");
     helper.finish();
     assert_eq!(fs::read(&target).unwrap(), b"old");
-    assert_missing(&stage);
+    assert_missing(&stage_path(&target));
 }
 
 #[cfg(target_os = "linux")]
@@ -296,6 +289,89 @@ mod linux_acl {
     }
 
     #[test]
+    fn replacement_refuses_a_different_selinux_label_when_relabelling_is_permitted() {
+        const LABEL: &CStr = c"security.selinux";
+
+        fn read_label(file: &fs::File) -> Option<Vec<u8>> {
+            let mut bytes = vec![0; 4096];
+            // SAFETY: the descriptor is live, LABEL is NUL-terminated and
+            // bytes is writable for its full length.
+            let len = unsafe {
+                libc::fgetxattr(
+                    file.as_raw_fd(),
+                    LABEL.as_ptr(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                )
+            };
+            if len < 0 {
+                let error = io::Error::last_os_error();
+                assert!(
+                    matches!(error.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)),
+                    "{error}"
+                );
+                return None;
+            }
+            bytes.truncate(len as usize);
+            Some(bytes)
+        }
+
+        let dir = Scratch::new();
+        let target = dir.path("target");
+        fs::write(&target, b"old").unwrap();
+        let original = fs::File::open(&target).unwrap();
+        let Some(original_label) = read_label(&original) else {
+            eprintln!("fixture filesystem has no SELinux label");
+            return;
+        };
+        let Some(different) = ["/bin/sh", "/dev/null"]
+            .iter()
+            .filter_map(|path| fs::File::open(path).ok().and_then(|file| read_label(&file)))
+            .find(|label| *label != original_label)
+        else {
+            eprintln!("no alternate SELinux label is available");
+            return;
+        };
+
+        let mut helper = Helper::spawn("replace", "none", &target, false);
+        helper.expect(b"O");
+        helper.prepare(b"new");
+        let data = fs::File::open(stage_path(&target).join("data")).unwrap();
+        // SAFETY: data is live, LABEL is NUL-terminated, and different is readable.
+        let result = unsafe {
+            libc::fsetxattr(
+                data.as_raw_fd(),
+                LABEL.as_ptr(),
+                different.as_ptr().cast(),
+                different.len(),
+                0,
+            )
+        };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            assert!(
+                matches!(
+                    error.raw_os_error(),
+                    Some(libc::EACCES | libc::EPERM | libc::EINVAL | libc::ENOTSUP)
+                ),
+                "{error}"
+            );
+            helper.send(4, b"");
+            helper.expect(b"A");
+            helper.finish();
+            eprintln!("SELinux policy does not allow relabelling this fixture");
+            return;
+        }
+        assert_eq!(read_label(&data), Some(different));
+        helper.send(3, b"");
+        helper.expect(b"Eunsupported_acl");
+        helper.finish();
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(read_label(&original), Some(original_label));
+        assert_missing(&stage_path(&target));
+    }
+
+    #[test]
     fn replacement_refuses_a_destination_with_posix_access_acl() {
         let dir = Scratch::new();
         let target = dir.path("target");
@@ -313,7 +389,7 @@ mod linux_acl {
     }
 
     #[test]
-    fn replacement_removes_inherited_access_acl_before_widening_mode() {
+    fn refuses_a_staging_parent_with_a_posix_default_acl() {
         let dir = Scratch::new();
         let target = dir.path("target");
         fs::write(&target, b"old").unwrap();
@@ -325,20 +401,12 @@ mod linux_acl {
         fs::write(&control, b"").unwrap();
         assert!(has_acl(&control));
 
-        let stage = stage_path(&target);
-        let data = stage.join("data");
         let mut helper = Helper::spawn("replace", "none", &target, false);
-        helper.expect(b"O");
-        assert!(!has_acl(&data));
-        helper.prepare(b"new");
-        assert_eq!(mode(&data), 0o664);
-        assert!(!has_acl(&data));
-        helper.send(3, b"");
-        helper.expect(b"I");
+        helper.expect(b"Eunsafe_staging");
         helper.finish();
-        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&target).unwrap(), b"old");
         assert!(!has_acl(&target));
-        assert_missing(&stage);
+        assert_missing(&stage_path(&target));
     }
 }
 
@@ -414,6 +482,48 @@ fn replace_preserves_a_write_only_target_without_opening_it_for_reading() {
     assert_eq!(mode(&target), 0o200);
     fs::set_permissions(&target, Permissions::from_mode(0o600)).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"new");
+}
+
+#[test]
+fn writable_parent_is_refused_before_staging_or_creating_a_missing_tail() {
+    let dir = Scratch::new();
+    for (name, mode) in [("group-write", 0o775), ("world-write", 0o777)] {
+        let parent = dir.path(name);
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, Permissions::from_mode(mode)).unwrap();
+        let direct = parent.join("direct");
+        let tail = parent.join("missing");
+
+        for target in [&direct, &tail.join("target")] {
+            let mut helper = Helper::spawn("create", "none", target, false);
+            helper.expect(b"Eunsafe_staging");
+            helper.finish();
+            assert_missing(&stage_path(target));
+        }
+        assert_missing(&direct);
+        assert_missing(&tail);
+    }
+}
+
+#[test]
+fn existing_shared_ancestor_does_not_disqualify_a_protected_parent() {
+    let dir = Scratch::new();
+    let shared = dir.path("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
+    let parent = shared.join("protected");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, Permissions::from_mode(0o750)).unwrap();
+    let target = parent.join("nested/target");
+
+    let mut helper = Helper::spawn("create", "none", &target, false);
+    helper.expect(b"O");
+    helper.prepare(b"new");
+    helper.send(3, b"");
+    helper.expect(b"I");
+    helper.finish();
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_missing(&stage_path(&target));
 }
 
 #[test]
@@ -511,6 +621,50 @@ fn installed_link_reports_cleanup_failure_without_removing_foreign_entries() {
 }
 
 #[test]
+fn an_install_syscall_error_reports_an_unconfirmed_outcome() {
+    let dir = Scratch::new();
+    if fs::metadata(&dir.0).unwrap().uid() == 0 {
+        return; // Root can install even after the owner-write bit is removed.
+    }
+    let parent = dir.path("parent");
+    fs::create_dir(&parent).unwrap();
+    let target = parent.join("target");
+    fs::write(&target, b"old").unwrap();
+    let mut helper = Helper::spawn("replace", "none", &target, false);
+    helper.expect(b"O");
+    helper.prepare(b"new");
+
+    fs::set_permissions(&parent, Permissions::from_mode(0o500)).unwrap();
+    helper.send(3, b"");
+    let reply = helper.reply();
+    fs::set_permissions(&parent, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(reply, b"U");
+    helper.finish();
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+}
+
+#[test]
+fn losing_the_commit_receipt_does_not_turn_installation_into_refusal() {
+    let dir = Scratch::new();
+    let target = dir.path("target");
+    let mut helper = Helper::spawn("create", "none", &target, false);
+    helper.expect(b"O");
+    helper.prepare(b"new");
+
+    let Helper {
+        mut child,
+        mut input,
+        output,
+    } = helper;
+    drop(output);
+    input.write_all(&encode_header(3, 0)).unwrap();
+    drop(input);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_missing(&stage_path(&target));
+}
+
+#[test]
 fn abort_and_eof_remove_only_the_owned_stage_without_installing() {
     let dir = Scratch::new();
     let target = dir.path("target");
@@ -531,6 +685,35 @@ fn abort_and_eof_remove_only_the_owned_stage_without_installing() {
     helper.finish();
     assert_missing(&stage);
     assert_eq!(fs::read(&target).unwrap(), b"old");
+}
+
+#[test]
+fn commit_refuses_same_inode_and_same_length_staged_bytes_changed_after_prepare() {
+    let dir = Scratch::new();
+    let target = dir.path("target");
+    fs::write(&target, b"original").unwrap();
+    let stage = stage_path(&target);
+    let data = stage.join("data");
+    let mut helper = Helper::spawn("replace", "none", &target, false);
+    helper.expect(b"O");
+    helper.prepare(b"wanted");
+    assert_eq!(fs::read(&data).unwrap(), b"wanted");
+
+    let baseline = fs::metadata(&data).unwrap();
+    let mut external = fs::OpenOptions::new().write(true).open(&data).unwrap();
+    external.write_all(b"forged").unwrap();
+    assert_eq!(fs::read(&data).unwrap(), b"forged");
+    let edited = external.metadata().unwrap();
+    assert_eq!(
+        (edited.ino(), edited.len()),
+        (baseline.ino(), baseline.len())
+    );
+
+    helper.send(3, b"");
+    helper.expect(b"Ewrite_target_changed");
+    helper.finish();
+    assert_eq!(fs::read(&target).unwrap(), b"original");
+    assert_missing(&stage);
 }
 
 #[test]

@@ -2,11 +2,12 @@
 
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
-use minga_helpers::sys;
+use minga_helpers::{frame::MAX_PAYLOAD, sys};
+use sha2::{Digest, Sha256};
 
 const DATA: &CStr = c"data";
 const STAGE_MODE: libc::mode_t = 0o600;
@@ -43,6 +44,7 @@ pub(super) enum SyncMode {
 pub(super) enum Error {
     Changed,
     UnsupportedAcl,
+    UnsafeStaging,
     Io(io::Error),
 }
 
@@ -55,6 +57,7 @@ impl Error {
         match self {
             Self::Changed => b"write_target_changed",
             Self::UnsupportedAcl => b"unsupported_acl",
+            Self::UnsafeStaging => b"unsafe_staging",
             Self::Io(error) => match error.raw_os_error() {
                 Some(libc::EEXIST) => b"eexist",
                 Some(libc::EACCES) => b"eacces",
@@ -76,10 +79,14 @@ impl From<io::Error> for Error {
 pub(super) struct Save {
     transaction: Transaction,
     writer: File,
+    hasher: Sha256,
+    bytes_written: u64,
 }
 
 pub(super) struct PreparedSave {
     transaction: Transaction,
+    digest: [u8; 32],
+    bytes_written: u64,
 }
 
 struct Transaction {
@@ -121,14 +128,20 @@ impl Save {
             transaction.verify_target()?;
         }
         let writer = transaction.stage.open_data()?;
+        transaction.verify_access_labels()?;
         Ok(Self {
             transaction,
             writer,
+            hasher: Sha256::new(),
+            bytes_written: 0,
         })
     }
 
     pub(super) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes)
+        self.writer.write_all(bytes)?;
+        self.hasher.update(bytes);
+        self.bytes_written += bytes.len() as u64;
+        Ok(())
     }
 
     pub(super) fn prepare(self, sync: SyncMode) -> Result<PreparedSave, Error> {
@@ -153,6 +166,8 @@ impl Save {
         posix::close(self.writer)?;
         Ok(PreparedSave {
             transaction: self.transaction,
+            digest: self.hasher.finalize().into(),
+            bytes_written: self.bytes_written,
         })
     }
 
@@ -162,12 +177,18 @@ impl Save {
 }
 
 impl PreparedSave {
-    pub(super) fn install(self) -> Result<u8, Error> {
+    pub(super) fn install(self, scratch: &mut [u8; MAX_PAYLOAD + 1]) -> Result<u8, Error> {
+        // Hash the pinned stage before the final target gate. A slow read
+        // must not widen the window after we revalidate the destination.
+        let scanned = self.verify_digest(scratch)?;
         let mut transaction = self.transaction;
         let stage = &transaction.stage;
         verify_parent(stage.parent.as_fd(), &transaction.parent_path)?;
+        transaction.verify_access_labels()?;
         transaction.verify_stage_access()?;
-        stage.verify()?;
+        if stage.verify()? != scanned {
+            return Err(Error::Changed);
+        }
         transaction.verify_target()?;
 
         // POSIX has no portable inode-conditional renameat/linkat/unlinkat.
@@ -176,13 +197,22 @@ impl PreparedSave {
         // through changed ancestors and confines that race to the checked names.
         let source = stage.dir.as_fd();
         let destination = stage.parent.as_fd();
-        if transaction.previous.is_some() {
-            posix::rename(source, DATA, destination, &transaction.target_name)?;
-            // rename consumed the source name; only the directory needs cleanup.
-            transaction.stage.file = None;
+        // Refusals above this boundary are definitely non-mutating. After a
+        // syscall, even a seemingly clean errno (e.g. EEXIST on a retried NFS
+        // link) can reflect a successful first call whose receipt was lost.
+        let replace = transaction.previous.is_some();
+        let installed = if replace {
+            posix::rename(source, DATA, destination, &transaction.target_name)
         } else {
             // Even a replace request must not clobber a newly appeared target.
-            posix::link(source, DATA, destination, &transaction.target_name)?;
+            posix::link(source, DATA, destination, &transaction.target_name)
+        };
+        if installed.is_err() {
+            return Ok(b'U');
+        }
+        if replace {
+            // rename consumed the source name; only the directory needs cleanup.
+            transaction.stage.file = None;
         }
         Ok(if transaction.stage.finish().is_ok() {
             b'I'
@@ -191,12 +221,54 @@ impl PreparedSave {
         })
     }
 
+    fn verify_digest(&self, scratch: &mut [u8; MAX_PAYLOAD + 1]) -> Result<FileRevision, Error> {
+        let mut data = self.transaction.stage.data();
+        let before = FileRevision::from(&posix::stat(data.as_fd())?);
+        if u64::try_from(before.size) != Ok(self.bytes_written) {
+            return Err(Error::Changed);
+        }
+
+        let mut hasher = Sha256::new();
+        let mut remaining = self.bytes_written;
+        while remaining > 0 {
+            let count = remaining.min(scratch.len() as u64) as usize;
+            let chunk = &mut scratch[..count];
+            data.read_exact(chunk).map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    Error::Changed
+                } else {
+                    error.into()
+                }
+            })?;
+            hasher.update(&*chunk);
+            remaining -= count as u64;
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        if digest != self.digest {
+            return Err(Error::Changed);
+        }
+        Ok(before)
+    }
+
     pub(super) fn abort(self) -> Result<(), Error> {
         self.transaction.stage.finish()
     }
 }
 
 impl Transaction {
+    fn verify_access_labels(&self) -> Result<(), Error> {
+        #[cfg(target_os = "linux")]
+        if let Some(target) = &self.previous
+            && !matches!(
+                posix::selinux_labels_match(target.fd.as_fd(), self.stage.data().as_fd()),
+                Ok(true)
+            )
+        {
+            return Err(Error::UnsupportedAcl);
+        }
+        Ok(())
+    }
+
     fn verify_stage_access(&self) -> Result<(), Error> {
         let fd = self.stage.data().as_fd();
         let actual = FileMetadata::from(&posix::stat(fd)?);
@@ -249,10 +321,11 @@ struct Stage {
 
 impl Stage {
     fn create(parent: OwnedFd, name: CString) -> Result<Self, Error> {
+        verify_staging_parent(parent.as_fd())?;
         posix::mkdir_private(parent.as_fd(), &name)?;
-        // mkdirat cannot return an fd, so a swap before the first lookup is
-        // also a POSIX race. Adopt only a private, owned directory whose entry
-        // matches the no-follow open. Do not chmod or remove an unverified name.
+        // mkdirat cannot return an fd. The pinned, owner-only parent prevents
+        // another UID from substituting a child during bootstrap. Same-UID
+        // processes are trusted here. Do not adopt an unverified child.
         let entry = posix::stat_at(parent.as_fd(), &name)?.ok_or(Error::Changed)?;
         let dir = posix::open_at(
             parent.as_fd(),
@@ -265,22 +338,15 @@ impl Stage {
         if !same_inode(&entry, &live) || !is_private_directory(&live) {
             return Err(Error::Changed);
         }
-        let stage = Self {
+        verify_staging_parent(parent.as_fd())?;
+        verify_no_directory_acl(dir.as_fd())?;
+        Ok(Self {
             parent,
             name,
             dir,
             file: None,
             cleanup_pending: true,
-        };
-        // Darwin's inherited ACEs can grant access independently of mode.
-        // Strip them from the pinned directory before creating its data file.
-        // Linux POSIX ACLs are constrained by the group-class mode mask.
-        #[cfg(target_os = "macos")]
-        if acl_result(posix::has_access_acl(stage.dir.as_fd()))? {
-            acl_result(posix::clear_access_acl(stage.dir.as_fd()))?;
-            stage.verify_directory()?;
-        }
-        Ok(stage)
+        })
     }
 
     fn open_data(&mut self) -> Result<File, Error> {
@@ -292,14 +358,10 @@ impl Stage {
             STAGE_MODE,
         )?);
         let identity = || -> Result<File, Error> {
-            // Clear any inherited access ACL while the file is still empty.
-            // In particular, Linux default ACLs can survive creation with a
-            // zero mask and otherwise become effective on the later chmod.
+            // The directory was verified ACL-free. If the file nonetheless
+            // has an ACL, do not widen its mode or accept any bytes.
             if acl_result(posix::has_access_acl(writer.as_fd()))? {
-                acl_result(posix::clear_access_acl(writer.as_fd()))?;
-                if acl_result(posix::has_access_acl(writer.as_fd()))? {
-                    return Err(Error::UnsupportedAcl);
-                }
+                return Err(Error::UnsupportedAcl);
             }
             // Restore the exact private mode if umask removed permissions.
             posix::chmod(writer.as_fd(), STAGE_MODE)?;
@@ -335,18 +397,15 @@ impl Stage {
         if !is_private_directory(&dir) || !entry_matches(self.parent.as_fd(), &self.name, &dir)? {
             return Err(Error::Changed);
         }
-        #[cfg(target_os = "macos")]
-        if acl_result(posix::has_access_acl(self.dir.as_fd()))? {
-            return Err(Error::UnsupportedAcl);
-        }
-        Ok(())
+        verify_staging_parent(self.parent.as_fd())?;
+        verify_no_directory_acl(self.dir.as_fd())
     }
 
-    fn verify(&self) -> Result<(), Error> {
+    fn verify(&self) -> Result<FileRevision, Error> {
         self.verify_directory()?;
-        let data = self.data().as_fd();
-        if entry_matches(self.dir.as_fd(), DATA, &posix::stat(data)?)? {
-            Ok(())
+        let data = posix::stat(self.data().as_fd())?;
+        if entry_matches(self.dir.as_fd(), DATA, &data)? {
+            Ok(FileRevision::from(&data))
         } else {
             Err(Error::Changed)
         }
@@ -376,6 +435,21 @@ impl Drop for Stage {
             let _ = self.remove();
         }
     }
+}
+
+fn verify_staging_parent(fd: BorrowedFd<'_>) -> Result<(), Error> {
+    let parent = posix::stat(fd)?;
+    if parent.st_uid != posix::euid() || parent.st_mode & 0o022 != 0 {
+        return Err(Error::UnsafeStaging);
+    }
+    verify_no_directory_acl(fd)
+}
+
+fn verify_no_directory_acl(fd: BorrowedFd<'_>) -> Result<(), Error> {
+    if !matches!(posix::has_directory_acl(fd), Ok(false)) {
+        return Err(Error::UnsafeStaging);
+    }
+    Ok(())
 }
 
 fn is_private_directory(stat: &libc::stat) -> bool {
@@ -553,7 +627,8 @@ fn walk_parent(path: &[CString], create_missing: bool) -> Result<OwnedFd, Error>
                 // The caller authorized this canonical missing tail, not this name
                 // in a directory since moved away from its canonical location.
                 verify_parent(parent.as_fd(), &path[..index])?;
-                match posix::mkdir(parent.as_fd(), name, 0o777) {
+                verify_staging_parent(parent.as_fd())?;
+                match posix::mkdir(parent.as_fd(), name, 0o755) {
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                         return Err(Error::Changed);
                     }
@@ -662,7 +737,7 @@ mod posix {
 
     #[cfg(target_os = "macos")]
     pub(super) use darwin_acl::{
-        clear_access_acl, has_access_acl, has_access_acl as has_target_acl,
+        has_access_acl, has_access_acl as has_directory_acl, has_access_acl as has_target_acl,
     };
 
     #[cfg(target_os = "linux")]
@@ -670,14 +745,25 @@ mod posix {
 
     #[cfg(target_os = "linux")]
     pub(super) fn has_target_acl(fd: BorrowedFd<'_>) -> io::Result<bool> {
+        has_procfd_acl(fd, ACCESS_ACL)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_directory_acl(fd: BorrowedFd<'_>) -> io::Result<bool> {
+        Ok(has_procfd_acl(fd, ACCESS_ACL)? || has_procfd_acl(fd, c"system.posix_acl_default")?)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn has_procfd_acl(fd: BorrowedFd<'_>, name: &CStr) -> io::Result<bool> {
         // fgetxattr rejects O_PATH; this kernel magic link addresses the
         // inode held by fd, even if the destination name is exchanged.
-        let path = format!("/proc/self/fd/{}\0", fd.as_raw_fd());
-        let path = CStr::from_bytes_with_nul(path.as_bytes()).expect("numeric fd path");
-        // SAFETY: both names are NUL-terminated; null/zero queries only size.
-        match acl_presence(unsafe {
-            libc::getxattr(path.as_ptr(), ACCESS_ACL.as_ptr(), std::ptr::null_mut(), 0)
-        }) {
+        let result = with_procfd(fd, |path| {
+            // SAFETY: both names are NUL-terminated; null/zero queries only size.
+            acl_presence(unsafe {
+                libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0)
+            })
+        });
+        match result {
             // This is a live descriptor, not a lookup of the destination name.
             // A missing procfd path means we cannot inspect its ACL model.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -711,9 +797,58 @@ mod posix {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn clear_access_acl(fd: BorrowedFd<'_>) -> io::Result<()> {
-        // SAFETY: the descriptor is live and the attribute is NUL-terminated.
-        status(unsafe { libc::fremovexattr(fd.as_raw_fd(), ACCESS_ACL.as_ptr()) })
+    pub(super) fn selinux_labels_match(
+        target: BorrowedFd<'_>,
+        stage: BorrowedFd<'_>,
+    ) -> io::Result<bool> {
+        const LABEL: &CStr = c"security.selinux";
+        let target = with_procfd(target, |path| {
+            read_label(|value, len| {
+                // SAFETY: names are NUL-terminated and the buffer is writable
+                // for len bytes, or null when querying size.
+                unsafe { libc::getxattr(path.as_ptr(), LABEL.as_ptr(), value, len) }
+            })
+        })?;
+        let stage = read_label(|value, len| {
+            // SAFETY: stage is live, the name is NUL-terminated, and the
+            // buffer is writable for len bytes, or null when querying size.
+            unsafe { libc::fgetxattr(stage.as_raw_fd(), LABEL.as_ptr(), value, len) }
+        })?;
+        Ok(target == stage)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn with_procfd<T>(fd: BorrowedFd<'_>, f: impl FnOnce(&CStr) -> T) -> T {
+        let path = format!("/proc/self/fd/{}\0", fd.as_raw_fd());
+        f(CStr::from_bytes_with_nul(path.as_bytes()).expect("numeric fd path"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_label(
+        mut read: impl FnMut(*mut libc::c_void, usize) -> libc::ssize_t,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let len = read(std::ptr::null_mut(), 0);
+        if len < 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(libc::ENODATA) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        if len == 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut label = vec![0; len as usize];
+        let read_len = read(label.as_mut_ptr().cast(), label.len());
+        if read_len < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Refuse a label that changed size between queries.
+        if read_len != len {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(label))
     }
 
     #[cfg(target_os = "macos")]
@@ -721,14 +856,11 @@ mod posix {
         use super::{AsRawFd, BorrowedFd, io, status};
         use std::ptr::{self, NonNull};
 
-        // Darwin's descriptor ACL APIs from <sys/acl.h> are not bound by libc.
-        // acl_get_fd/acl_set_fd use ACL_TYPE_EXTENDED on this platform.
+        // Darwin's acl_get_fd reads ACL_TYPE_EXTENDED and is not bound by libc.
         const ACL_FIRST_ENTRY: libc::c_int = 0;
 
         unsafe extern "C" {
             fn acl_get_fd(fd: libc::c_int) -> *mut libc::c_void;
-            fn acl_init(count: libc::c_int) -> *mut libc::c_void;
-            fn acl_set_fd(fd: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
             fn acl_get_entry(
                 acl: *mut libc::c_void,
                 entry_id: libc::c_int,
@@ -764,15 +896,6 @@ mod posix {
                 Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(false),
                 Err(error) => Err(error),
             }
-        }
-
-        pub(in super::super) fn clear_access_acl(fd: BorrowedFd<'_>) -> io::Result<()> {
-            // SAFETY: acl_init accepts zero to construct a new, empty ACL.
-            let empty = NonNull::new(unsafe { acl_init(0) })
-                .map(Acl)
-                .ok_or_else(io::Error::last_os_error)?;
-            // SAFETY: fd and empty ACL are both live during the call.
-            status(unsafe { acl_set_fd(fd.as_raw_fd(), empty.0.as_ptr()) })
         }
     }
 
