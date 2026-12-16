@@ -328,6 +328,7 @@ defmodule MingaAgent.Session.ModelSwitchSessionTest do
     await_finished(session)
   end
 
+  @tag :with_event_log
   test "resuming restores the switched model, records the change, and leaves the default for new sessions alone",
        context do
     session = start_session(context, tool_call?: false)

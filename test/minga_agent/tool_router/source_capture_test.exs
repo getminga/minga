@@ -12,7 +12,9 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
   alias MingaAgent.ToolRouter.SourceCapture
 
   @moduletag :heavy
-  @capture_bytes 16 * 1_024 * 1_024
+  # Crosses the 64 KiB disk-read chunk boundary so multi-chunk streaming and UTF-8 truncation
+  # are both exercised without allocating and hashing 16 MiB per test run.
+  @capture_bytes 70_000
 
   setup do: %{tmp_dir: Minga.Test.TempDir.create!()}
 
@@ -28,7 +30,7 @@ defmodule MingaAgent.ToolRouter.SourceCaptureTest do
                path,
                store,
                {:delivery, "utf8-boundary", "read"},
-               []
+               max_capture_bytes: @capture_bytes
              )
 
     assert output.capture == {:incomplete, :capture_byte_limit}

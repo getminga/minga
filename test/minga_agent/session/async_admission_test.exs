@@ -85,6 +85,9 @@ defmodule MingaAgent.Session.AsyncAdmissionTest do
       )
 
     assert :ok = Session.set_model(session, "apple:system", Call.timeout())
+    # Keep the default budget for `set_model` above under CI load, then shorten it so held
+    # counts enter async admission immediately instead of waiting 3,000ms.
+    Call.replace_state(session, &%{&1 | prefix_count_wait: 10})
     session
   end
 
