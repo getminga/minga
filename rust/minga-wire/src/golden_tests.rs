@@ -19,8 +19,10 @@ pub(crate) const NOT_DECODED_YET: &[&str] = &[
 ];
 
 /// Fixtures whose wire bytes already decode whole (so decoder cut and corruption tests exercise every body), while their `expected` map awaits a hand golden conversion update for `DurationMs` on `0x03 thinking`.
-pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] =
-    &["gui_agent_transcript.full_replace_every_body"];
+pub(crate) const NOT_VALUE_COMPARED_YET: &[&str] = &[
+    "gui_agent_transcript.full_replace_every_body",
+    "gui_subagent_peek_transcript.append",
+];
 
 /// Fixtures in `frontend_to_beam.json` whose encoder is not written yet, by fixture name. The ticket that lands an encoder adds its arm to `encode_outbound` and removes its fixtures from this list.
 const NOT_ENCODED_YET: &[&str] = &[
