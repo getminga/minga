@@ -1976,6 +1976,28 @@ struct GUIGutterDecoderTests {
         #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: short, offset: 0) }
     }
 
+    @Test("A second authorship header or label table is malformed, as the core refuses it, while region chunks repeat")
+    func repeatedAuthorshipSingletonsAreMalformed() throws {
+        let snapshot = Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5])
+        var region = Data([0, 1])
+        region.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 5])
+        var labels = Data([0, 1, 0, 0, 0, 0, 0, 0, 0, 41])
+        appendString16(&labels, "Fix")
+        func gutter(_ sections: [(UInt8, Data)]) -> Data {
+            var data = residentGutterData(epoch: 7, lineCount: 100, retain: false, overrides: [])
+            data[1] += UInt8(sections.count)
+            for (id, section) in sections { data.append(contentsOf: buildSectionData(id, section)) }
+            return data
+        }
+        _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x07, region), (0x0D, labels)]), offset: 0)
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x07, region), (0x06, snapshot)]), offset: 0)
+        }
+        #expect(throws: ProtocolDecodeError.self) {
+            _ = try decodeCommand(data: gutter([(0x06, snapshot), (0x0D, labels), (0x0D, labels)]), offset: 0)
+        }
+    }
+
     @Test("Resident gutter replacement requires explicit complete override section")
     func residentReplacementRequiresOverridesSection() {
         #expect(throws: ProtocolDecodeError.self) {

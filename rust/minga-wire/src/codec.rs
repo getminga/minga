@@ -21,8 +21,6 @@ pub enum ErrorKind {
     PacketTooLarge,
     /// The opcode is known, but its decoder has not been written yet.
     NotDecodedYet,
-    /// A sectioned command carries a second copy of a section the schema does not mark repeatable.
-    DuplicateSection,
 }
 
 /// A decoder or framing failure, with the opcode it was reading and the byte offset where it stopped.

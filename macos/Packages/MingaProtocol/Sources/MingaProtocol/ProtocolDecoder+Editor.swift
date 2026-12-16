@@ -24,6 +24,8 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
     var sawWindow = false
     var sawConfig = false
     var sawResidentOverrides = false
+    var sawAuthorshipHeader = false
+    var sawAuthorshipLabels = false
     var overviewHeader: (revision: UInt64, retain: Bool)?
     var overviewMarks: [Wire.DiagnosticOverviewMark] = []
     var sawOverviewMarks = false
@@ -86,10 +88,17 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         // 0x06 to 0x08 and 0x0D (authorship) are the shared Rust core's: Swift reads authorship from its chrome snapshot.
         // Swift still charges their collections to this frame's decode budget, as it did when it decoded them, so authorship
         // and every other collection in the frame stay under one aggregate limit. It reads only the counts and lengths.
+        // A second header or label table is malformed here, as the core's stream refuses it, so both sides reject the same frame.
+        case 0x06:
+            guard !sawAuthorshipHeader else { throw ProtocolDecodeError.malformed }
+            sawAuthorshipHeader = true
+
         case 0x07, 0x08:
             try chargeAuthoredRegions(data: data, start: gsStart, end: gsEnd)
 
         case 0x0D:
+            guard !sawAuthorshipLabels else { throw ProtocolDecodeError.malformed }
+            sawAuthorshipLabels = true
             try chargeAuthorshipLabels(data: data, start: gsStart, end: gsEnd)
         case 0x09:
             guard cursorDiagnostic == nil, (3...4098).contains(gsLen),
