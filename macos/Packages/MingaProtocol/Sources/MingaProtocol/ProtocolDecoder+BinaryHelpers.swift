@@ -84,22 +84,13 @@ func coreOwnedLength16CommandSize(data: Data, rest: Int) throws -> Int {
     return 3 + payloadLength
 }
 
-/// The size of a command the shared Rust core owns, framed as `opcode(1) + payload_length(4) + payload`, checked against the packet without reading the payload.
-func coreOwnedLength32CommandSize(data: Data, rest: Int) throws -> Int {
-    var cursor = try ByteCursor(data, range: rest..<data.endIndex)
-    let payloadLength = Int(try cursor.readUInt32())
-    try cursor.advance(by: payloadLength)
-    return 5 + payloadLength
-}
-
-/// The size of a command the shared Rust core owns, framed as `opcode(1) + section_count(1)` and that many `id(1) + length(4) + body` sections, checked against the packet without reading the sections.
-func coreOwnedSectioned32CommandSize(data: Data, rest: Int) throws -> Int {
-    var cursor = try ByteCursor(data, range: rest..<data.endIndex)
-    for _ in 0..<(try cursor.readUInt8()) {
-        try cursor.advance(by: 1)
-        try cursor.advance(by: Int(try cursor.readUInt32()))
+/// The size of a command the shared Rust core owns whose framing the schema declares, from the generated `commandSize`, so its framing has one source.
+func coreOwnedSchemaCommandSize(data: Data, offset: Int) throws -> Int {
+    switch commandSize(data[offset...]) {
+    case .sized(let size): return size
+    case .incomplete: throw ProtocolDecodeError.insufficientData
+    case .custom, .unknown: throw ProtocolDecodeError.malformed
     }
-    return cursor.index - rest + 1
 }
 
 func readU16(_ data: Data, _ offset: Int) throws -> UInt16 {

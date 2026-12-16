@@ -610,9 +610,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiLineSpacing: return try decodeGUILineSpacingCommand(data: data, rest: rest)
     case .guiCursorAnimation: return try decodeGUICursorAnimationCommand(data: data, rest: rest)
     // The shared Rust core decodes and retains these; Swift reads them from its chrome snapshot and only steps over them here.
-    case .guiFocusOwner, .guiSearchState, .guiPickerSelection: return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
-    case .guiActMenu, .guiWhichKeyPanel: return (nil, try coreOwnedLength32CommandSize(data: data, rest: rest))
-    case .guiPicker: return (nil, try coreOwnedSectioned32CommandSize(data: data, rest: rest))
+    case .guiFocusOwner, .guiSearchState: return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
+    case .guiPickerSelection, .guiActMenu, .guiWhichKeyPanel, .guiPicker: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiAgentQueue: return try decodeGUIAgentQueueCommand(data: data, rest: rest)
     case .guiTaskReview: return try decodeGUITaskReviewCommand(data: data, rest: rest)
     case .guiTasksDrawer: return try decodeGUITasksDrawerCommand(data: data, rest: rest)

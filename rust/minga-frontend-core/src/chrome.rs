@@ -833,7 +833,7 @@ fn check_focus_owner(owner: &GuiFocusOwner) -> Result<(), FrameRejectionReason> 
 
 /// The largest `gui_act_menu` role: `2`, failure.
 const MAX_ACT_MENU_ROLE: u8 = 2;
-/// The most rows an act menu leads with (`docs/GUI_PROTOCOL.md`, 0xB1).
+/// The most rows an act menu leads with (`docs/GUI_PROTOCOL.md`, 0xB1): macOS always refused more, so the shared core keeps the cap for every frontend.
 const MAX_ACT_MENU_LEAD: usize = 2;
 /// The anchor row and column that place the menu at the caret; `0xFFFF` for both centres it.
 const ACT_MENU_CARET_ANCHOR: u16 = 0xFFFE;
