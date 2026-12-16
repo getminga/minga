@@ -84,7 +84,7 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
     """The upper end is an observed match. Neither the lower end nor a midpoint is a presentation timestamp."""
     if before is None or not frames:
         return {"status": "missing"}
-    initial = matches(before)
+    initial = None if before.get("missing") else matches(before)
     if initial is None:
         return {"status": "missing", "missing_samples": [before["id"]]}
     if initial:
@@ -97,8 +97,9 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
     distinct = 0
     previous_time = None
     for frame in frames:
-        match = matches(frame)
-        if match is None:
+        match = None if frame.get("missing") else matches(frame)
+        # Idle confirms a previously observed state. It cannot supply a new match or recovery.
+        if match is None or (match and frame.get("idle") and stable is None):
             # An unreadable row is neither evidence against the target nor proof of stability.
             missing.append(frame["id"])
             stable = None
@@ -128,6 +129,8 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
     result = dict(status="matched",
                   sample=first["id"], previous_sample=last_wrong["id"], time=first["time"],
                   lower_ms=delta(start, max(last_wrong["time"], start)), upper_ms=delta(start, first["time"]))
+    if "image" in first:
+        result["image"] = first["image"]
     if missing:
         result["missing_samples"] = missing
     if period:
@@ -187,7 +190,10 @@ class Pixels:
         end = len("row_00000" if wrapped else "000")
         self.digit_cols = np.r_[10:54, round(x + (end - 2) * cw):round(x + end * cw)]
         self.starts = self.y + np.rint(np.arange(18) * rh).astype(int)
-        self.reference = self.digits(first, self.starts[np.arange(10)[:, None] + np.arange(1, 8)])
+        reference_rows = self.starts[np.arange(10)[:, None] + np.arange(1, 8)]
+        self.reference = self.digits(first, reference_rows)
+        self.row_ink = self.column_ink(first, reference_rows)
+        self.text = {row: self.text_ink(first, row) for row in range(1, 7)}
         self.glyph = self.tile(first, 0, "000 one two three four five six".index("x"))
         # Exclude the cursor. The third zero, space and following words must move one full cell.
         self.suffix = self.following(first, 0).astype(int)
@@ -216,12 +222,29 @@ class Pixels:
         ys = starts[..., None] + np.arange(4, 17)
         return image[ys[..., None], self.digit_cols, 1].astype(np.float32)
 
+    def text_ink(self, image, row):
+        y = self.starts[row]
+        # Include the line label and first words, excluding both possible Escape caret cells.
+        return image[y + 4:y + 17, self.x + round(self.cw):self.x + round(17 * self.cw), 1] > 130
+
+    def column_ink(self, image, starts):
+        # Allow pixel snapping within a cell without shifting individual rows to improve their fit.
+        ys = starts[..., None] + np.arange(1, 19)
+        digits = image[ys[..., None], self.digit_cols, 1].astype(np.float32)
+        return np.maximum(digits - 90, 0).sum(-2)
+
     def rank(self, image):
         # All seven rows move together. Pick one vertical offset for the whole viewport.
-        current = self.digits(image, self.starts[1:8] + np.arange(-4, 4)[:, None])
-        errors = np.abs(self.reference[:, None] - current).mean((2, 3, 4)).min(1)
+        starts = self.starts[1:8] + np.arange(-4, 4)[:, None]
+        scores = np.abs(self.reference[:, None] - self.digits(image, starts)).mean((2, 3, 4))
+        errors = scores.min(1)
         best = int(np.argmin(errors))
-        return best if errors[best] < 8 and np.partition(errors, 1)[1] > errors[best] + 2 else None
+        if errors[best] >= 8 or np.partition(errors, 1)[1] <= errors[best] + 2:
+            return None
+        expected = self.row_ink[best]
+        actual = self.column_ink(image, starts[scores[best].argmin()])
+        row_error = np.abs(expected - actual).sum(1)
+        return best if np.all(row_error <= .075 * expected.sum(1)) else None
 
     def read(self, image, case, previous):
         if case in ("open", "dismiss"):
@@ -245,6 +268,11 @@ class Pixels:
         normal = np.abs(self.normal - pill).mean() < 9
         mode = "normal" if normal else "visual" if blue else "insert" if near(pill, [166, 209, 137], 14).sum() > 100 else None
         result = dict(cursor=cursors[0].tolist() if len(cursors) == 1 else None, selection=ranges, columns=len(self.cols), mode=mode)
+        if case in ("escape", "drag_escape"):
+            row = result["cursor"][0] if result["cursor"] else None
+            ref = self.text.get(row)
+            result["row_text"] = bool(ref is not None and ref.any() and
+                                      np.count_nonzero(self.text_ink(image, row) != ref) <= .2 * ref.sum())
         if case in ("insert_mode", "insert", "normal_mode"):
             tile = self.tile(image, 0, 0)
             result["x_error"] = round(float(np.abs(tile - self.glyph).mean()), 2)
@@ -272,7 +300,7 @@ def requests(action):
             col = round(start["col"] + i * (end["col"] - start["col"]) / action["steps"])
             yield i, {"range": [start["row"], start["col"], col]}
     elif case == "open" or case == "dismiss":
-        yield 0, {"drawer": case == "open"}
+        yield 0, {"drawer": case == "open", "region": "sampled drawer patch"}
     elif case == "insert_mode":
         yield 0, {"beam": True}
     elif case == "insert":
@@ -282,7 +310,8 @@ def requests(action):
     elif case in ("visual", "extend"):
         yield 0, {"lines": [0] if case == "visual" else [0, 1]}
     elif case in ("escape", "drag_escape"):
-        yield 0, {"selection": []}
+        cursor = [1, 0] if case == "escape" else [action["row"], 40]
+        yield 0, {"selection": [], "cursor": cursor, "row_text": True}
     else:
         raise ValueError(case)
 
@@ -310,37 +339,104 @@ def matches(frame, target):
 MODES = dict(insert_mode="insert", visual="visual", normal_mode="normal", escape="normal", drag_escape="normal")
 
 
+def capture_timeline(events):
+    """Keep callback order, with separate indices for capture observations and complete BGRA images."""
+    samples = []
+    image = None
+    count = 0
+    for event in events:
+        if event["kind"] != "pixels":
+            continue
+        idle = bool(event["time"] and event["idle"])
+        if event["width"]:
+            image = count
+            count += 1
+        elif not idle:
+            image = None
+        samples.append(dict(id=len(samples), image=image, idle=idle, missing=image is None,
+                            time=event["time"], callback=event["t"], status=event["status"]))
+    # An untimestamped gap is bounded by its callback and the next ordered display sample.
+    # This bound only places missing evidence in the action window. It never times a match.
+    limit = math.inf
+    for sample in reversed(samples):
+        if not sample["time"]:
+            sample["time"] = min(limit, sample["callback"])
+        if sample["time"] > limit or sample["time"] > sample["callback"] + .001:
+            raise ValueError("Invalid sample clock")
+        limit = sample["time"]
+    return samples
+
+
 def read_pixels(folder, window, events):
-    samples = [e for e in events if e["kind"] == "pixels" and e["width"]]
-    if not samples:
+    complete = [e for e in events if e["kind"] == "pixels" and e["width"]]
+    if not complete:
         raise ValueError("No complete timestamped ScreenCaptureKit samples")
     w, h = window["width"], window["height"]
-    stride = samples[0]["stride"]
+    stride = complete[0]["stride"]
     raw = np.memmap(folder / "window.bgra", np.uint8, mode="r")
-    if any((s["width"], s["height"], s["stride"]) != (w, h, stride) for s in samples):
+    if any((s["width"], s["height"], s["stride"]) != (w, h, stride) for s in complete):
         raise ValueError("Capture size or stride changed")
-    images = raw.reshape((len(samples), h, stride // 4, 4))[:, :, :w, 2::-1]
-    times = [s["time"] for s in samples]
-    if times != sorted(times) or any(e["time"] > e["t"] + .001 for e in samples):
-        raise ValueError("Invalid sample clock")
-    return images, times
+    images = raw.reshape((len(complete), h, stride // 4, 4))[:, :, :w, 2::-1]
+    return images, capture_timeline(events)
+
+
+def observations(images, captures, pixels, case):
+    previous = None
+    state = None
+    for capture in captures:
+        if capture["missing"]:
+            previous = state = None
+            yield capture
+            continue
+        if not capture["idle"] or state is None:
+            image = images[capture["image"]]
+            state = pixels.read(image, case, previous)
+            previous = image
+        frame = dict(capture, **state)
+        if capture["idle"]:
+            frame["same_as_previous"] = True
+        yield frame
+
+
+def progress(targets, dispatches, frames):
+    """Close earlier requests at the first later dispatched state. Never sort away a reversal."""
+    closed, regressions = {}, {}
+    furthest = -1
+    for index, frame in enumerate(frames):
+        if frame.get("missing") or frame.get("idle"):
+            continue
+        for position, (step, target) in enumerate(targets):
+            if dispatches[step]["sent"] > frame["time"]:
+                break
+            if not matches(frame, target):
+                continue
+            if position < furthest:
+                regressions.setdefault(furthest, frame)
+            elif position > furthest:
+                for previous in range(max(0, furthest), position):
+                    closed[previous] = index + 1
+                furthest = position
+            break
+    return closed, regressions
 
 
 def sample_action(index, action, dispatches, frames, period, stages_by_input):
     case, run = action["case"], action["run"]
     targets = list(requests(action))
     final = len(targets) - 1
+    closed, reversals = progress(targets, dispatches, frames) if final else ({}, {})
     for position, (step, target) in enumerate(targets):
         sent = dispatches[step]["sent"]
         before = next((f for f in reversed(frames) if f["time"] < sent), None)
-        after = [f for f in frames if f["time"] >= sent]
+        stop = closed.get(position, len(frames))
+        after = [frames[i] for i in range(stop) if frames[i]["time"] >= sent]
         # A visible caret at the requested endpoint with the wrong range isn't a skipped input.
-        painted_wrong_range = "range" in target and any(f["cursor"] == [target["range"][0], target["range"][2]] for f in after)
-        superseded = not painted_wrong_range and position < final and any(
-            matches(f, later) for _, later in targets[position + 1:] for f in after
-        )
+        painted_wrong_range = "range" in target and any(f.get("cursor") == [target["range"][0], target["range"][2]] for f in after)
         visible = observe(sent, before, after, lambda f: matches(f, target), period,
-                          superseded=superseded, require_final=position == final)
+                          superseded=position in closed and not painted_wrong_range, require_final=position == final)
+        if position in reversals:
+            frame = reversals[position]
+            visible.update(status="regressed", regression_sample=frame["id"], regression_observation=frame)
         record = dict(action=index, case=case, run=run, step=step, requested=target, sent=sent, visible=visible,
                       stages=stages_by_input(dispatches[step], target), status=visible["status"])
         if position == final and after:
@@ -373,8 +469,19 @@ def link_stages(dispatch, target, commits, attempts, end, row_height):
     seq = dispatch.get("input")
     result = dict(dispatch)
     if "drawer" in target:
-        result["link"] = "drawer transition"
-        chosen = next((key for key, c in commits.items() if start <= c.get("apply", 0) < end and c["drawer"] == target["drawer"]), None)
+        result["link"] = "state only"
+        chosen = None
+        previous = {}
+        for key, commit in commits.items():
+            if "apply" not in commit:
+                continue
+            if (start <= commit["apply"] < end and commit["drawer"] == target["drawer"]
+                    and previous.get(key[0]) == (not target["drawer"])):
+                chosen = key
+                if seq and commit["input"] == seq:
+                    result["link"] = "input sequence"
+                break
+            previous[key[0]] = commit["drawer"]
     elif seq:
         result["link"] = "input sequence"
         chosen = next((key for key, c in commits.items() if start <= c.get("apply", 0) < end and c.get("input") == seq), None)
@@ -384,7 +491,8 @@ def link_stages(dispatch, target, commits, attempts, end, row_height):
     if chosen:
         commit = commits[chosen]
         result.update(generation=chosen[0], frame=chosen[1], **{k: v for k, v in commit.items() if k != "input"})
-        if seq:
+        result["commit_input"] = commit["input"]
+        if result["link"] == "input sequence":
             result["beam_transport_and_decode_ms"] = delta(dispatch["enqueue"], commit["begin"])
     if "drawer" in target:
         return result  # Which-key belongs to SwiftUI, not to a Metal drawable.
@@ -393,7 +501,8 @@ def link_stages(dispatch, target, commits, attempts, end, row_height):
         if not (start <= draw["t"] < end and draw.get("displayed")):
             return False
         if seq:
-            return chosen == (draw["generation"], draw["frame"])
+            return (chosen == (draw["generation"], draw["frame"])
+                    and ("cursor" not in target or target["cursor"] == [draw["row"], draw["col"]]))
         if "range" in target:
             row, _, col = target["range"]
             return [draw["row"], draw["col"]] == [row, col] and draw.get("mode") == "VISUAL"
@@ -413,7 +522,7 @@ def interaction(action, records, frames, dispatches, period):
     """The first sampled progress can skip the first requested state. Count it once, even for a long hold."""
     case = action["case"]
     sent = records[0]["sent"]
-    matched = sorted((r for r in records if r["status"] == "matched"), key=lambda r: r["visible"]["time"])
+    matched = [r for r in records if r["status"] == "matched"]
     result = dict(case=case, run=action["run"], action=records[0]["action"], status=records[-1]["status"])
     failure = next((r for r in records if r["status"] not in ("matched", "superseded")), None)
     if failure:
@@ -438,7 +547,8 @@ def interaction(action, records, frames, dispatches, period):
 
 
 def summarize(records, interactions):
-    ok = [r for r in records if r["status"] == "matched"]
+    failed = {g["action"] for g in interactions if g["status"] != "matched"}
+    ok = [r for r in records if r["status"] == "matched" and r["action"] not in failed]
     groups = [g for g in interactions if g["status"] == "matched"]
     return dict(counts=dict(Counter(r["status"] for r in records)), actions=dict(Counter(g["status"] for g in interactions)),
                 lower_ms=stats(r["visible"]["lower_ms"] for r in ok), upper_ms=stats(r["visible"]["upper_ms"] for r in ok),
@@ -466,12 +576,14 @@ def reduce_run(folder):
                    no_presented_time=sum(not d.get("displayed") for d in draws), beam_spans=len(spans))
     no_pixels = folder.name == "stages_only"
     if not no_pixels:
-        images, times = read_pixels(folder, window, events)
+        images, captures = read_pixels(folder, window, events)
+        times = [capture["time"] for capture in captures]
         first = bisect_left(times, inputs[0, 0]["sent"]) - 1
-        if first < 0:
-            raise ValueError("No window sample preceding the first input")
-        pixels = Pixels(images[first], window, wrapped=folder.name == "wrapped")
-        summary["capture_interval_ms"] = stats(np.diff(times) * 1000)
+        if first < 0 or captures[first]["missing"]:
+            raise ValueError("No usable window sample preceding the first input")
+        pixels = Pixels(images[captures[first]["image"]], window, wrapped=folder.name == "wrapped")
+        summary["capture_interval_ms"] = stats(np.diff([c["time"] for c in captures if not c["missing"]]) * 1000)
+        summary["missing_captures"] = sum(c["missing"] for c in captures)
         summary["capture_status"] = dict(Counter(e["status"] for e in events if e["kind"] == "pixels"))
     samples, groups, drag_stages, control = [], [], [], []
     for index, action in enumerate(plan):
@@ -493,8 +605,7 @@ def reduce_run(folder):
             continue
         dispatches = {i: d for (j, i), d in inputs.items() if j == index}
         stop = bisect_left(times, end)
-        frames = [dict(id=i, time=times[i], **pixels.read(images[i], case, images[i - 1] if i else None))
-                  for i in range(max(0, bisect_left(times, start) - 1), stop)]
+        frames = list(observations(images, captures[max(0, bisect_left(times, start) - 1):stop], pixels, case))
         records = list(sample_action(index, action, dispatches, frames, period, link))
         samples.extend(records)
         group = interaction(action, records, frames, dispatches, period)

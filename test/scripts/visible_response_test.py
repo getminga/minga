@@ -1,25 +1,29 @@
 """Offline checks for bench/visible_response.py. No macOS window or live input required."""
 
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bench"))
+import visible_response as runner
 import visible_response_report as response
 
 
 class VisibleResponseTest(unittest.TestCase):
     def test_an_old_selection_returning_after_escape_is_not_fast(self):
-        frames = [dict(id=i, time=t, mode="normal" if i else "visual", selection=selection)
+        frames = [dict(id=i, time=t, mode="normal" if i else "visual", cursor=[1, 0], row_text=True, selection=selection)
                   for i, (t, selection) in enumerate([(0.99, [[0, 0, 8, 9]]), (1.02, []), (1.04, [[0, 0, 8, 9]])])]
         records = list(response.sample_action(1, dict(case="escape", run=1), {0: dict(sent=1)}, frames, 16, lambda *_: {}))
         self.assertEqual(records[0]["status"], "regressed")
         self.assertEqual(response.summarize(records, [])["upper_ms"], {"n": 0})
 
     def test_modeline_lead_has_a_negative_sign_and_does_not_close_the_editor_interval(self):
-        frames = [dict(id=i, time=t, mode="normal" if i else "visual", selection=[] if i >= 2 else [[0, 0, 8, 9]])
+        frames = [dict(id=i, time=t, mode="normal" if i else "visual", cursor=[1, 0], row_text=True,
+                       selection=[] if i >= 2 else [[0, 0, 8, 9]])
                   for i, t in enumerate([.99, 1.016, 1.032, 1.048, 1.064])]
         records = list(response.sample_action(1, dict(case="escape", run=1), {0: dict(sent=1)}, frames, 16, lambda *_: {}))
         self.assertEqual(records[0]["modeline_minus_editor_refreshes"], -1)
@@ -42,8 +46,8 @@ class VisibleResponseTest(unittest.TestCase):
         events = [event, dict(kind="key", input=7, t=1.001), dict(kind="dispatched", t=1.002),
                   dict(kind="begin", generation=1, frame=3, t=1.003),
                   dict(kind="apply", generation=1, frame=3, t=1.004, input=7, mode="NORMAL", drawer=False),
-                  dict(kind="draw", generation=1, frame=3, t=1.005, attempt=10),
-                  dict(kind="draw", generation=1, frame=3, t=1.006, attempt=11),
+                  dict(kind="draw", generation=1, frame=3, t=1.005, attempt=10, row=1, col=0),
+                  dict(kind="draw", generation=1, frame=3, t=1.006, attempt=11, row=1, col=0),
                   dict(kind="present", drawable=8, attempt=10, t=1.007),
                   dict(kind="present", drawable=9, attempt=11, t=1.008),
                   dict(kind="display", drawable=8, attempt=10, t=1.03, presented=0),
@@ -56,6 +60,49 @@ class VisibleResponseTest(unittest.TestCase):
         self.assertIsNone(linked["beam_dispatch_ms"])
         self.assertEqual(response.observe(1, None, [], lambda _: True, 16), {"status": "missing"})
 
+    def test_return_to_a_superseded_row_is_not_fast_monotone_movement(self):
+        events = {i: dict(sent=1 + .005 * i) for i in range(3)}
+        action = dict(case="held", run=1, repeat=2)
+        frames = [dict(id=i, time=.99 + .025 * i, cursor=[row, 0]) for i, row in enumerate([0, 2, 1, 3, 3, 3])]
+        records = list(response.sample_action(1, action, events, frames, 16, lambda *_: {}))
+        group = response.interaction(action, records, frames, events, 16)
+        self.assertEqual([r["status"] for r in records], ["superseded", "regressed", "matched"])
+        self.assertEqual(records[1]["visible"]["regression_sample"], 2)
+        self.assertEqual(group["status"], "regressed")
+        self.assertEqual(response.summarize(records, [group])["upper_ms"], {"n": 0})
+
+    def test_a_later_gap_does_not_reopen_a_skipped_scroll_step(self):
+        events = {1: dict(sent=1), 2: dict(sent=1.01)}
+        frames = [dict(id=i, time=.99 + .025 * i, top=row) for i, row in enumerate([0, 2, None, 2, 2, 2])]
+        action = dict(case="scroll", run=1, lines=2)
+        records = list(response.sample_action(1, action, events, frames, 16, lambda *_: {}))
+        self.assertEqual([r["status"] for r in records], ["superseded", "matched"])
+        self.assertNotIn("missing_samples", records[0]["visible"])
+        self.assertEqual(records[1]["visible"]["missing_samples"], [2])
+
+    def test_an_echo_with_the_old_caret_does_not_close_the_drawable_interval(self):
+        key = dict(sent=1, input=4, enqueue=1.001)
+        commits = {(2, 3): dict(begin=1.002, apply=1.003, input=4)}
+        old = dict(t=1.004, displayed=1.020, generation=2, frame=3, row=0, col=0, attempt=1)
+        result = response.link_stages(key, {"cursor": [1, 0]}, commits, [old], 2, 20)
+        self.assertEqual(result["frame"], 3)
+        self.assertNotIn("input_to_drawable_ms", result)
+        new = dict(old, t=1.012, displayed=1.036, row=1, attempt=2)
+        result = response.link_stages(key, {"cursor": [1, 0]}, commits, [old, new], 2, 20)
+        self.assertEqual(result["input_to_drawable_ms"], 36)
+
+    def test_drawer_link_needs_a_transition_and_only_the_right_echo_proves_dispatch(self):
+        key = dict(sent=1, input=4, enqueue=1.001)
+        commits = {(2, i): dict(begin=t - .001, apply=t, input=3, drawer=shown)
+                   for i, (t, shown) in enumerate([(.99, True), (1.01, True), (1.02, False), (1.03, True)])}
+        result = response.link_stages(key, {"drawer": True}, commits, [], 2, 20)
+        self.assertEqual((result["link"], result["frame"]), ("state only", 3))
+        self.assertNotIn("beam_transport_and_decode_ms", result)
+        commits[2, 3]["input"] = 4
+        result = response.link_stages(key, {"drawer": True}, commits, [], 2, 20)
+        self.assertEqual(result["link"], "input sequence")
+        self.assertEqual(result["beam_transport_and_decode_ms"], 28)
+
     def test_first_legible_scroll_row_can_precede_the_end_of_the_motion(self):
         before = dict(id=0, time=.99, top=0)
         frames = [dict(id=i, time=1 + .016 * i, top=1, same_as_previous=i >= 3) for i in range(1, 5)]
@@ -64,7 +111,7 @@ class VisibleResponseTest(unittest.TestCase):
 
     def test_reappearing_selection_excludes_an_early_match_even_when_escape_recovers(self):
         frames = [dict(id=i, time=.99 + .016 * i, selection=[[0, 0, 8, 9]] if i in (0, 2) else [],
-                       mode="normal" if i else "visual") for i in range(6)]
+                       mode="normal" if i else "visual", cursor=[1, 0], row_text=True) for i in range(6)]
         records = list(response.sample_action(1, dict(case="escape", run=1), {0: dict(sent=1)}, frames, 16, lambda *_: {}))
         visible = records[0]["visible"]
         self.assertEqual(visible["status"], "regressed")
@@ -136,6 +183,43 @@ class PixelProbeTest(unittest.TestCase):
             marker(row, 1)
         self.assertEqual(probe.rank(self.window), 8)
 
+    def test_six_matching_rows_cannot_hide_one_wrong_scroll_label(self):
+        for row in range(1, 17):
+            y = 35 + row * 20
+            self.window[y + 6:y + 13, 10 + row:22 + row] = 250
+        probe = response.Pixels(self.window, self.geometry)
+        self.assertEqual(probe.rank(self.window), 0)
+        self.window[115:135] = self.window[135:155]
+        self.assertIsNone(probe.rank(self.window))
+
+    def test_escape_requires_the_expected_caret_and_row_text_not_an_empty_editor(self):
+        self.window[60:69, 98:150] = 235
+        probe = response.Pixels(self.window, self.geometry)
+        target = next(response.requests({"case": "escape"}))[1]
+        self.window[:640] = 48
+        self.assertFalse(response.matches(probe.read(self.window, "escape", None), target))
+        self.window[55:75, 80:88] = [0, 115, 250]
+        self.assertFalse(response.matches(probe.read(self.window, "escape", None), target))
+        self.window[60:69, 98:150] = 235
+        self.assertTrue(response.matches(probe.read(self.window, "escape", None), target))
+
+    def test_idle_corroborates_only_the_prior_complete_image_and_a_gap_breaks_the_tail(self):
+        previous = self.window.copy()
+        self.line[:, 1:] = [98, 104, 128]
+        events = [dict(kind="pixels", t=1 + i * .02, time=0 if status == -1 else .99 + i * .02,
+                       status=status, width=960 if status == 0 else 0, idle=status == 1)
+                  for i, status in enumerate([0, 1, 0, 1, 1, -1, 1])]
+        captures = response.capture_timeline(events)
+        frames = list(response.observations([previous, self.window], captures, self.probe, "visual"))
+        def score(end):
+            return response.observe(1, frames[0], frames[1:end], lambda f: response.matches(f, {"lines": [0]}), 20)
+        visible = score(5)
+        self.assertEqual((visible["status"], visible["sample"], visible["image"]), ("matched", 2, 1))
+        self.assertEqual(visible["settled_sample"], 2)
+        clipped = score(7)
+        self.assertEqual((clipped["status"], clipped["missing_samples"]), ("missing", [5, 6]))
+        self.assertNotIn("settled_ms", clipped)
+
     def test_darker_or_faint_drawer_does_not_count_as_closed(self):
         tray = response.Pixels.tray(self.window)
         for color in (30, 50, 48):
@@ -157,6 +241,24 @@ class PixelProbeTest(unittest.TestCase):
         self.assertFalse(response.matches(self.probe.read(self.window, "insert", None), target))
         self.line[:, 2:16] = self.line[:, 1:15].copy()
         self.assertTrue(response.matches(self.probe.read(self.window, "insert", None), target))
+
+
+class BuildReceiptTest(unittest.TestCase):
+    def test_a_changed_embedded_framework_invalidates_reuse_with_the_same_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "MacOS/Minga"
+            framework = root / "Frameworks/MingaCore.framework/MingaCore"
+            receipt = root / "build.json"
+            app.parent.mkdir()
+            framework.parent.mkdir(parents=True)
+            app.write_bytes(b"launcher")
+            framework.write_bytes(b"renderer")
+            receipt.write_text(json.dumps(dict(commit="original", sha256=runner.binary_hashes(app))))
+            self.assertEqual(runner.verified_build(app, receipt)["commit"], "original")
+            framework.write_bytes(b"other renderer")
+            with self.assertRaisesRegex(ValueError, "binaries changed"):
+                runner.verified_build(app, receipt)
 
 
 if __name__ == "__main__":
