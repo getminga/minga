@@ -28,6 +28,7 @@ path = "src/bin/minga_atomic_save.rs"
 
 [dependencies]
 libc = "=0.2.191"
+sha2 = "=0.10.9"
 
 [lints]
 workspace = true
