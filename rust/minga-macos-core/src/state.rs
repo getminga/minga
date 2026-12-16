@@ -68,6 +68,12 @@ impl MingaCore {
         Self::default()
     }
 
+    /// Resets admission identity after `reset_probe`, preserving committed snapshots, chrome, and any active quit handshake until a replacement keyframe publishes.
+    pub fn reset_connection(&mut self) {
+        self.model.reset_connection();
+        self.sidecar.protocol_error = false;
+    }
+
     /// Feeds raw `{:packet, 4}` stream bytes from BEAM stdout.
     pub fn feed_bytes(&mut self, bytes: &[u8]) -> FeedSummary {
         self.assembler.push(bytes);
@@ -107,6 +113,9 @@ impl MingaCore {
                             }
                             Delivery::Commands(cmds) => {
                                 for cmd in cmds {
+                                    if matches!(cmd, minga_wire::Command::ResetProbe(_)) {
+                                        self.reset_connection();
+                                    }
                                     if let Some(effect) = effect_of(cmd) {
                                         self.apply_effect(effect);
                                     }
@@ -248,3 +257,87 @@ impl MingaCore {
 /// Ensures [`Frame`] remains linked in downstream diagnostics/tests without unused-import warnings.
 #[allow(dead_code)]
 fn _frame_type_marker(_frame: &Frame<'_>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::MingaCore;
+    use minga_frontend_core::Effect;
+    use minga_wire::codec::{write_string16, write_u16, write_u32};
+    use minga_wire::generated::enums::ApplicationQuitOutcome;
+    use minga_wire::generated::opcodes;
+
+    fn packet4(body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        write_u32(&mut out, body.len() as u32);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn quit_response_packet(request_id: u32, outcome: ApplicationQuitOutcome) -> Vec<u8> {
+        let mut payload = Vec::new();
+        write_u32(&mut payload, request_id);
+        payload.push(outcome.to_wire());
+        write_u16(&mut payload, 0);
+        write_string16(&mut payload, b"").expect("empty string16 fits");
+        write_string16(&mut payload, b"").expect("empty string16 fits");
+
+        let mut cmd = Vec::with_capacity(3 + payload.len());
+        cmd.push(opcodes::APPLICATION_QUIT_RESPONSE);
+        write_u16(&mut cmd, payload.len() as u16);
+        cmd.extend_from_slice(&payload);
+        packet4(&cmd)
+    }
+
+    #[test]
+    fn reset_probe_preserves_pending_quit_handshake_and_request_id() {
+        let mut core = MingaCore::new();
+        assert_eq!(core.quit().begin(false).send_request, Some(1));
+        assert!(core.quit().request_sent(true).pending);
+        assert_eq!(core.quit().begin(false).send_request, None);
+
+        let mut probe = vec![opcodes::RESET_PROBE];
+        write_u32(&mut probe, 7);
+        let summary = core.feed_bytes(&packet4(&probe));
+        assert!(summary.ok);
+
+        // A second close still joins the surviving attempt instead of allocating a fresh id.
+        assert_eq!(
+            core.quit().phase(),
+            minga_frontend_core::QuitPhase::Awaiting(1)
+        );
+        assert_eq!(core.quit().begin(false).send_request, None);
+
+        // An unrelated id stays ignored, while the surviving request_id completes cleanly when applied.
+        let stale = core.feed_bytes(&quit_response_packet(
+            99,
+            ApplicationQuitOutcome::Proceeding,
+        ));
+        assert!(stale.ok);
+
+        let matched = core.feed_bytes(&quit_response_packet(1, ApplicationQuitOutcome::Proceeding));
+        assert!(matched.ok);
+
+        assert!(matches!(
+            core.take_effect(),
+            Some(Effect::ResetProbe { epoch: 7 })
+        ));
+        let Some(Effect::QuitResponse(stale_resp)) = core.take_effect() else {
+            panic!("expected stale QuitResponse effect");
+        };
+        assert!(core.quit().receive(&stale_resp).is_none());
+        assert_eq!(
+            core.quit().phase(),
+            minga_frontend_core::QuitPhase::Awaiting(1)
+        );
+
+        let Some(Effect::QuitResponse(matched_resp)) = core.take_effect() else {
+            panic!("expected matching QuitResponse effect");
+        };
+        assert_eq!(matched_resp.request_id, 1);
+        assert!(core.quit().receive(&matched_resp).is_some());
+        assert_eq!(
+            core.quit().phase(),
+            minga_frontend_core::QuitPhase::Proceeding(1)
+        );
+    }
+}

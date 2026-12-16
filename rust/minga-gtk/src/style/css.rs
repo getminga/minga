@@ -371,10 +371,17 @@ label.minga-mode-pill {{
 
 /// The shell's own chrome: a surface's fallback card (the empty-state anatomy of `docs/design/anatomy.md`), the protocol error, and the notice. The editor draws its caret as its focus, so it has no focus ring.
 fn shell() -> String {
-    let (panel, xs, lg, md) = (spacing::PANEL, spacing::XS, spacing::LG, spacing::MD);
-    let (radius_lg, radius_md) = (radius::LG, radius::MD);
+    let (panel, xs, sm, lg, md) = (
+        spacing::PANEL,
+        spacing::XS,
+        spacing::SM,
+        spacing::LG,
+        spacing::MD,
+    );
+    let (radius_lg, radius_md, radius_sm) = (radius::LG, radius::MD, radius::SM);
     let emphasis = TypeStep::Emphasis.px();
     let body = TypeStep::Body.px();
+    let small = TypeStep::Small.px();
     format!(
         "
 .minga-editor-area {{ background-color: @minga_surface; }}
@@ -400,6 +407,27 @@ minga-editor:focus:focus-visible {{ outline: none; }}
   background-color: @minga_surface_raised;
   border: 1px solid alpha(@minga_border, 0.5);
   color: @minga_text;
+}}
+.minga-resync-badge {{
+  margin: {lg}px;
+  padding: {xs}px {md}px;
+  border-radius: {radius_md}px;
+  background-color: alpha(@minga_surface_raised, 0.94);
+  border: 1px solid alpha(@minga_border, 0.6);
+  color: @minga_text;
+}}
+.minga-resync-label {{ font-size: {small}px; color: @minga_text; }}
+.minga-resync-retry {{
+  padding: {xs}px {sm}px;
+  border-radius: {radius_sm}px;
+  background-color: alpha(@minga_border, 0.25);
+  color: @minga_text;
+}}
+.minga-resync-retry:focus-visible,
+.minga-resync-retry:focus {{
+  outline: 2px solid @minga_focus;
+  outline-offset: 1px;
+  background-color: alpha(@minga_focus, 0.28);
 }}
 "
     )

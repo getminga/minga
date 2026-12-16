@@ -27,6 +27,11 @@ public struct MingaCoreSession: ~Copyable {
         minga_core_free(handle)
     }
 
+    /// Resets admission identity after `reset_probe`, preserving committed snapshots, chrome, and any active quit handshake until a replacement keyframe publishes.
+    public mutating func resetConnection() {
+        minga_core_reset_connection(handle)
+    }
+
     /// Monotonic revision counter incremented on each newly committed frame (0 before the first).
     public var revision: UInt64 {
         minga_core_revision(handle)
@@ -293,6 +298,8 @@ public struct MingaCoreSession: ~Copyable {
             return .shutdown
         case 9:
             return .needsYouCount(UInt16(truncatingIfNeeded: raw.u32_arg))
+        case 10:
+            return .resetProbe(epoch: raw.u32_arg)
         default:
             return nil
         }

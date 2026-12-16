@@ -1308,13 +1308,13 @@ impl Picker {
     }
 
     pub fn query_has_focus(&self) -> bool {
-        self.inner.query_entry.has_focus()
+        entry_has_focus(&self.inner.query_entry)
     }
 
     pub fn grab_query_focus(&self) -> bool {
         if self.inner.is_open.get()
             && WidgetExt::is_visible(&self.inner.query_entry)
-            && !self.inner.query_entry.has_focus()
+            && !entry_has_focus(&self.inner.query_entry)
         {
             let focused = self.inner.query_entry.grab_focus();
             if focused {
@@ -1527,7 +1527,7 @@ impl PickerInner {
     }
 
     fn close_surface(&self, reduce: bool) {
-        let had_focus = self.query_entry.has_focus();
+        let had_focus = entry_has_focus(&self.query_entry);
         self.is_open.set(false);
         self.is_switcher.set(false);
         self.active_generation.set(0);
@@ -2587,6 +2587,10 @@ impl PickerInner {
         }
         self.replaying.set(false);
     }
+}
+
+fn entry_has_focus(entry: &gtk::Entry) -> bool {
+    entry.has_focus() || entry.delegate().is_some_and(|d| d.has_focus())
 }
 
 fn delete_word_backward(entry: &gtk::Entry) {

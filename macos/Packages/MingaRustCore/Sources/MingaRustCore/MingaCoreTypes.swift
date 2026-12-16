@@ -508,6 +508,7 @@ public enum MingaCoreEffect: Sendable, Equatable {
     case agentDesktopNotification(kind: UInt8, identity: Data)
     case shutdown
     case needsYouCount(UInt16)
+    case resetProbe(epoch: UInt32)
 }
 
 /// What the end of the core's life means for a pending application quit.

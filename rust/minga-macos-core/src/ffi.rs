@@ -21,8 +21,8 @@ use minga_wire::hand::application_quit_response::ApplicationQuitResponse;
 
 use crate::encode::{
     default_macos_capabilities, encode_key_packet4, encode_mouse_packet4, encode_packet4,
-    encode_paste_packet4, encode_ready_packet4, encode_resize_packet4, frame_packet4,
-    make_capabilities,
+    encode_paste_packet4, encode_ready_packet4, encode_ready_with_epoch_packet4,
+    encode_resize_packet4, frame_packet4, make_capabilities,
 };
 use crate::outbound::{OutboundSlots, build as build_outbound};
 use crate::quit::QuitDirectives;
@@ -477,6 +477,21 @@ pub unsafe extern "C" fn minga_core_free(handle: *mut MingaCoreHandle) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: `handle` was allocated via `Box::into_raw` in `minga_core_new` and is non-null.
         drop(unsafe { Box::from_raw(handle) });
+    }));
+}
+
+/// Resets admission identity after `reset_probe`, preserving committed content, chrome, and any active quit handshake until replacement publishes.
+///
+/// # Safety
+/// If `handle` is non-null, it must have been created by `minga_core_new` and not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_reset_connection(handle: *mut MingaCoreHandle) {
+    if handle.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `handle` is non-null and exclusively owned by this FFI call.
+        unsafe { &mut *handle }.0.reset_connection();
     }));
 }
 
@@ -1176,6 +1191,11 @@ pub unsafe extern "C" fn minga_core_take_effect(
                 u32_arg: u32::from(count),
                 ..MingaCoreEffect::default()
             },
+            Effect::ResetProbe { epoch } => MingaCoreEffect {
+                kind: 10,
+                u32_arg: epoch,
+                ..MingaCoreEffect::default()
+            },
         };
         // SAFETY: `out_effect` was checked non-null.
         unsafe { *out_effect = ffi_effect };
@@ -1413,6 +1433,40 @@ fn write_encoded(out_buf: *mut MingaByteBuffer, encoded: Option<Vec<u8>>) -> boo
     true
 }
 
+/// Converts an optional C `MingaCapabilities` pointer into wire `Capabilities`.
+///
+/// # Safety
+/// If `caps` is non-null, it must point to a valid `MingaCapabilities`.
+unsafe fn capabilities_from_ffi(
+    caps: *const MingaCapabilities,
+) -> minga_wire::outbound::Capabilities {
+    if caps.is_null() {
+        default_macos_capabilities()
+    } else {
+        // SAFETY: `caps` was checked non-null and points to a valid `MingaCapabilities`.
+        let c = unsafe { &*caps };
+        let v3 = if c.has_v3 {
+            Some((c.platform, c.presentation_boundary, c.focus_evidence))
+        } else {
+            None
+        };
+        make_capabilities(
+            c.frontend_type,
+            c.color_depth,
+            c.unicode_width,
+            c.image_support,
+            c.float_support,
+            c.text_rendering,
+            c.semantic_ui,
+            c.resource_policy_version,
+            c.max_frame_bytes,
+            c.max_frame_commands,
+            c.max_window_rows,
+            v3,
+        )
+    }
+}
+
 /// Encodes a `{:packet, 4}`-framed `ready` message.
 ///
 /// # Safety
@@ -1426,34 +1480,43 @@ pub unsafe extern "C" fn minga_core_encode_ready(
     out_buf: *mut MingaByteBuffer,
 ) -> bool {
     catch_unwind(AssertUnwindSafe(|| {
-        let capabilities = if caps.is_null() {
-            default_macos_capabilities()
-        } else {
-            // SAFETY: `caps` was checked non-null and points to a valid `MingaCapabilities`.
-            let c = unsafe { &*caps };
-            let v3 = if c.has_v3 {
-                Some((c.platform, c.presentation_boundary, c.focus_evidence))
-            } else {
-                None
-            };
-            make_capabilities(
-                c.frontend_type,
-                c.color_depth,
-                c.unicode_width,
-                c.image_support,
-                c.float_support,
-                c.text_rendering,
-                c.semantic_ui,
-                c.resource_policy_version,
-                c.max_frame_bytes,
-                c.max_frame_commands,
-                c.max_window_rows,
-                v3,
-            )
-        };
+        // SAFETY: Caller upholds `caps` validity when non-null.
+        let capabilities = unsafe { capabilities_from_ffi(caps) };
         write_encoded(
             out_buf,
             encode_ready_packet4(width, height, capabilities, protocol_version),
+        )
+    }))
+    .unwrap_or(false)
+}
+
+/// Encodes a `{:packet, 4}`-framed `ready` message with `text_inset` and echoed `conn_epoch`.
+///
+/// # Safety
+/// `caps` (if non-null) and `out_buf` (if non-null) must point to valid memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_core_encode_ready_with_epoch(
+    width: u16,
+    height: u16,
+    caps: *const MingaCapabilities,
+    protocol_version: u16,
+    text_inset: u8,
+    conn_epoch: u32,
+    out_buf: *mut MingaByteBuffer,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Caller upholds `caps` validity when non-null.
+        let capabilities = unsafe { capabilities_from_ffi(caps) };
+        write_encoded(
+            out_buf,
+            encode_ready_with_epoch_packet4(
+                width,
+                height,
+                capabilities,
+                protocol_version,
+                text_inset,
+                conn_epoch,
+            ),
         )
     }))
     .unwrap_or(false)

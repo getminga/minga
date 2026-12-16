@@ -424,6 +424,24 @@ fn a_length_over_the_packet_limit_ends_the_connection() {
 }
 
 #[test]
+fn reset_probe_clears_abandoned_transaction_and_delivers_probe() {
+    let mut abandoned_then_probe = Vec::new();
+    abandoned_then_probe.extend_from_slice(&begin_frame(7, 0, 1));
+    abandoned_then_probe.extend_from_slice(&[0x63, 0, 0, 0, 9]);
+    let (items, _) = run_closed(&packet(&abandoned_then_probe));
+    assert_eq!(items.len(), 1);
+    match &items[0] {
+        Delivery::Commands(cmds) => assert_eq!(
+            cmds.as_slice(),
+            &[Command::ResetProbe(
+                minga_wire::generated::messages::ResetProbe { epoch: 9 }
+            )]
+        ),
+        other => panic!("expected ResetProbe command delivery, got {other:?}"),
+    }
+}
+
+#[test]
 fn dropping_the_connection_stops_both_threads_and_hands_nothing_on() {
     let (mut beam, input, probe) = pipe();
     let output = Output::default();

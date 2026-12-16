@@ -16,7 +16,7 @@ use minga_wire::hand::gui_window_overlay_delta::{
 };
 use minga_wire::hand::gui_window_rows_delta::GuiWindowRowsDelta;
 use minga_wire::hand::gui_window_viewport_delta::GuiWindowViewportDelta;
-use minga_wire::hand::window_rows::{RowEntryList, WindowSections};
+use minga_wire::hand::window_rows::{RowEntryList, RowSplices, WindowSections};
 
 use crate::pure::anchor::{LineCounts, LinePosition, resolve_anchor};
 use crate::pure::rows::{
@@ -390,6 +390,7 @@ fn shared<T: Clone>(section: &Option<Vec<T>>) -> Arc<[T]> {
 pub fn stage_window_content(
     windows: &mut OrdMap<u16, Window>,
     content: &GuiWindowContent,
+    max_window_rows: usize,
 ) -> Result<(), Fault> {
     let (Some(header), Some(list)) = (&content.header, &content.rows) else {
         return Err(INVALID_ROWS);
@@ -412,6 +413,9 @@ pub fn stage_window_content(
         header.content_epoch,
     ) {
         return Err(INVALID_ROWS);
+    }
+    if list.rows.len() > max_window_rows {
+        return Err(Fault::Reject(FrameRejectionReason::ResourcePolicy));
     }
     let mut rows = Vec::with_capacity(list.rows.len());
     for row in &list.rows {
@@ -652,9 +656,28 @@ fn finish_rows_delta(
 /// `gui_window_viewport_delta` (0xA1): a complete, ordered row snapshot of refs and full rows for a window the frame holds.
 ///
 /// In order: no header or no row section is `invalid_retained_rows`; the window must be held (else a missing reference) with the same content epoch (else `window_epoch_mismatch`); a wrapped resident window takes no snapshot; every ref must resolve against the window's rows as they were before this command (else a missing reference); and the result must be a valid store.
+fn splice_exceeds_row_limit(
+    base_len: usize,
+    splices: &RowSplices,
+    max_window_rows: usize,
+) -> Result<bool, Fault> {
+    let mut deleted: usize = 0;
+    let mut inserted: usize = 0;
+    for wire in &splices.splices {
+        let entries = splices.insert_entries(wire).ok_or(INVALID_SPLICE)?;
+        deleted = deleted.saturating_add(wire.delete_count as usize);
+        inserted = inserted.saturating_add(entries.len());
+    }
+    let resulting = base_len.saturating_sub(deleted).saturating_add(inserted);
+    Ok(u64::from(splices.result_row_count) > max_window_rows as u64
+        || inserted > base_len.saturating_add(max_window_rows)
+        || resulting > max_window_rows)
+}
+
 pub fn stage_viewport_delta(
     windows: &mut OrdMap<u16, Window>,
     delta: &GuiWindowViewportDelta,
+    max_window_rows: usize,
 ) -> Result<(), Fault> {
     let (Some(wire), Some(list)) = (&delta.header, &delta.rows) else {
         return Err(INVALID_ROWS);
@@ -672,6 +695,9 @@ pub fn stage_viewport_delta(
     if window.mode == StoreMode::ResidentWrapped {
         return Err(INVALID_ROWS);
     }
+    if list.entries.len() > max_window_rows {
+        return Err(Fault::Reject(FrameRejectionReason::ResourcePolicy));
+    }
     let store = snapshot_store(window, list)?;
     finish_rows_delta(window, &header, store, None, &delta.sections, INVALID_ROWS)
 }
@@ -682,6 +708,7 @@ pub fn stage_viewport_delta(
 pub fn stage_rows_delta(
     windows: &mut OrdMap<u16, Window>,
     delta: &GuiWindowRowsDelta,
+    max_window_rows: usize,
 ) -> Result<(), Fault> {
     let Some(wire) = &delta.header else {
         return Err(INVALID_SPLICE);
@@ -701,6 +728,9 @@ pub fn stage_rows_delta(
     let window = delta_target(windows, header.window_id, header.content_epoch)?;
     match (&delta.row_splices, &delta.rows) {
         (Some(splices), _) => {
+            if splice_exceeds_row_limit(window.store.len(), splices, max_window_rows)? {
+                return Err(Fault::Reject(FrameRejectionReason::ResourcePolicy));
+            }
             let (store, moved) = window
                 .store
                 .splice(splices, window.mode)
@@ -717,6 +747,9 @@ pub fn stage_rows_delta(
         (None, Some(list)) => {
             if window.mode == StoreMode::ResidentWrapped {
                 return Err(INVALID_ROWS);
+            }
+            if list.entries.len() > max_window_rows {
+                return Err(Fault::Reject(FrameRejectionReason::ResourcePolicy));
             }
             let store = snapshot_store(window, list)?;
             finish_rows_delta(window, &header, store, None, &delta.sections, INVALID_ROWS)

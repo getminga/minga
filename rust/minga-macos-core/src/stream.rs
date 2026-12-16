@@ -138,6 +138,16 @@ impl Assembler {
                         commands: Vec::new(),
                     });
                 }
+                Command::ResetProbe(probe) => {
+                    self.open = None;
+                    self.discarding = false;
+                    if !outside.is_empty() {
+                        return Some(Delivery::Commands(outside));
+                    }
+                    self.pos = span.end;
+                    outside.push(Command::ResetProbe(probe));
+                    return Some(Delivery::Commands(outside));
+                }
                 Command::CommitFrame(commit) if self.open.is_some() => {
                     self.pos = span.end;
                     let staged = self.open.take()?;
@@ -175,7 +185,11 @@ impl Assembler {
 
     fn discard(&mut self, packet: &[u8]) {
         match next_command(packet, self.pos) {
-            Ok(span) if span.opcode == opcodes::BEGIN_FRAME => self.discarding = false,
+            Ok(span)
+                if span.opcode == opcodes::BEGIN_FRAME || span.opcode == opcodes::RESET_PROBE =>
+            {
+                self.discarding = false
+            }
             Ok(span) => {
                 self.pos = span.end;
                 self.discarding = span.opcode != opcodes::COMMIT_FRAME;

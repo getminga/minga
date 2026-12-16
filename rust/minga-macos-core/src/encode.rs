@@ -79,6 +79,32 @@ pub fn encode_ready_packet4(
     }))
 }
 
+/// Encodes a `{:packet, 4}`-framed `ready` message with `text_inset` and echoed `conn_epoch`.
+pub fn encode_ready_with_epoch_packet4(
+    width: u16,
+    height: u16,
+    capabilities: Capabilities,
+    protocol_version: u16,
+    text_inset: u8,
+    conn_epoch: u32,
+) -> Option<Vec<u8>> {
+    let version = if protocol_version == 0 {
+        op::PROTOCOL_VERSION
+    } else {
+        protocol_version
+    };
+    encode_packet4(&Outbound::Ready(Ready {
+        width,
+        height,
+        body: ReadyBody::VersionedWithEpoch {
+            capabilities,
+            protocol_version: version,
+            text_inset,
+            conn_epoch,
+        },
+    }))
+}
+
 /// Builds `Capabilities` from C ABI components.
 #[allow(clippy::too_many_arguments)]
 pub fn make_capabilities(

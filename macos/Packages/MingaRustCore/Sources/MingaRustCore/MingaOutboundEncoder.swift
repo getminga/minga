@@ -166,6 +166,33 @@ public enum MingaOutboundEncoder {
         return consumeBytes(out)
     }
 
+    /// Encodes a `{:packet, 4}`-framed `ready` (0x03) packet with `text_inset` and echoed `connEpoch`.
+    ///
+    /// Pass `protocolVersion = 0` to use `MingaCoreSession.protocolVersion`.
+    public static func encodeReady(
+        width: UInt16,
+        height: UInt16,
+        capabilities: MingaCapabilities = .macOSDefault,
+        protocolVersion: UInt16 = 0,
+        textInset: UInt8 = 0,
+        connEpoch: UInt32
+    ) -> Data? {
+        var cCaps = capabilities.cValue
+        var out = CMingaMacosCore.MingaByteBuffer()
+        guard minga_core_encode_ready_with_epoch(
+            width,
+            height,
+            &cCaps,
+            protocolVersion,
+            textInset,
+            connEpoch,
+            &out
+        ) else {
+            return nil
+        }
+        return consumeBytes(out)
+    }
+
     /// Encodes a `{:packet, 4}`-framed `key_press` (0x01) packet.
     public static func encodeKey(
         codepoint: UnicodeScalar,

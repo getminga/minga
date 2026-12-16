@@ -242,7 +242,7 @@ typedef struct MingaAuthorshipStrand {
  * Release buffers with `minga_core_free_effect`.
  */
 typedef struct MingaCoreEffect {
-    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount. */
+    /** 0=Title, 1=WindowBackground, 2=Clipboard, 3=Font, 4=FontFallback, 5=ProtocolError, 6=QuitResponse, 7=AgentDesktopNotification, 8=Shutdown, 9=NeedsYouCount, 10=ResetProbe. */
     uint8_t kind;
     uint32_t u32_arg;
     uint32_t u32_aux;
@@ -310,6 +310,9 @@ MingaCoreHandle *minga_core_new(void);
 
 /** Frees a session handle created by `minga_core_new`. Safe to call with NULL. */
 void minga_core_free(MingaCoreHandle *handle);
+
+/** Resets admission identity and quit handshake after `reset_probe` while preserving committed content until replacement publishes. */
+void minga_core_reset_connection(MingaCoreHandle *handle);
 
 /* --- Protocol constants --- */
 
@@ -498,6 +501,17 @@ bool minga_core_encode_ready(
     uint16_t height,
     const MingaCapabilities *caps,
     uint16_t protocol_version,
+    MingaByteBuffer *out_buf
+);
+
+/** Encodes a `{:packet, 4}`-framed `ready` (0x03) packet with `text_inset` and echoed `conn_epoch`. */
+bool minga_core_encode_ready_with_epoch(
+    uint16_t width,
+    uint16_t height,
+    const MingaCapabilities *caps,
+    uint16_t protocol_version,
+    uint8_t text_inset,
+    uint32_t conn_epoch,
     MingaByteBuffer *out_buf
 );
 
