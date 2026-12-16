@@ -80,10 +80,10 @@ aggregateTargets:
               echo "warning: cargo not found; reusing existing libminga_macos_core.a"
               exit 0
             fi
-            echo "error: cargo is required to build libminga_macos_core.a. Install Rust, then run: cargo build --locked --release --manifest-path rust/Cargo.toml -p minga-macos-core"
+            echo "error: cargo is required to build libminga_macos_core.a. Install Rust, then run: (cd rust && cargo build --locked --release -p minga-macos-core)"
             exit 1
           fi
-          cargo build --locked --release --manifest-path rust/Cargo.toml -p minga-macos-core
+          (cd rust && cargo build --locked --release -p minga-macos-core)
         basedOnDependencyAnalysis: false
 
 targets:

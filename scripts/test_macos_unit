@@ -101,6 +101,25 @@ def verify_rust_core_inputs(root):
     return verify_generated_protocol_files(root) + verify_prebuilt_rust_core(root)
 
 
+RUST_CORE_BUILD = ["cargo", "build", "--locked", "--release", "-p", "minga-macos-core"]
+
+
+def build_rust_core(root, run):
+    """Build the static library the MingaRustCore package links, so a cold checkout can run the package suite before Xcode's aggregate target has built it. CI prebuilds and caches it and sets MINGA_RUST_CORE_PREBUILT=1, which only verifies it."""
+    if os.environ.get("MINGA_RUST_CORE_PREBUILT") == "1":
+        return []
+    log = run / "rust-core-build.log"
+    started = time.monotonic()
+    with log.open("w") as stream:
+        try:
+            # From rust/, so rustup picks the toolchain rust/rust-toolchain.toml pins.
+            exit_code = subprocess.run(RUST_CORE_BUILD, cwd=root / "rust", stdout=stream, stderr=subprocess.STDOUT, check=False).returncode
+        except FileNotFoundError:
+            return [f"cargo not found; install Rust, then run: (cd rust && {' '.join(RUST_CORE_BUILD)})"]
+    print(f"[timing] Rust core build: {time.monotonic() - started:.1f}s (exit {exit_code})", flush=True)
+    return [] if exit_code == 0 else [f"Rust core build failed (exit {exit_code}); see {log}"]
+
+
 def validate_swift_package_action(log, exit_code, generated_errors=()):
     """Classify swift test results from real output instead of exit status alone."""
     errors = list(generated_errors)
@@ -192,7 +211,7 @@ def run_rust_core_package(root, output, run):
     return _run_swift_package(
         "rust-core-package",
         RUST_CORE_PACKAGE_DIR,
-        verify_rust_core_inputs(root),
+        build_rust_core(root, run) or verify_rust_core_inputs(root),
         root,
         output,
         run,

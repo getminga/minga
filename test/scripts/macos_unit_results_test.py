@@ -602,6 +602,35 @@ class MacOSUnitResultsTest(unittest.TestCase):
             release_lib.write_bytes(b"!<arch>\n")
             self.assertEqual(native.verify_rust_core_inputs(root), [])
 
+    def test_a_local_run_builds_the_rust_core_from_the_pinned_toolchain_directory_first(self):
+        calls = []
+
+        def cargo(command, cwd, **_):
+            calls.append((command, cwd))
+            return SimpleNamespace(returncode=0)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=False), patch.object(native.subprocess, "run", cargo):
+            os.environ.pop("MINGA_RUST_CORE_PREBUILT", None)
+            root = Path(directory)
+            self.assertEqual(native.build_rust_core(root, root), [])
+            self.assertEqual(calls, [(native.RUST_CORE_BUILD, root / "rust")])
+
+    def test_a_failed_or_impossible_rust_core_build_is_reported_before_the_package_suite(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MINGA_RUST_CORE_PREBUILT", None)
+            root = Path(directory)
+            with patch.object(native.subprocess, "run", return_value=SimpleNamespace(returncode=101)):
+                [error] = native.build_rust_core(root, root)
+                self.assertIn("Rust core build failed (exit 101)", error)
+            with patch.object(native.subprocess, "run", side_effect=FileNotFoundError("cargo")):
+                [error] = native.build_rust_core(root, root)
+                self.assertIn("(cd rust && cargo build --locked --release -p minga-macos-core)", error)
+
+    def test_a_prebuilt_rust_core_is_only_verified(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MINGA_RUST_CORE_PREBUILT": "1"}), patch.object(native.subprocess, "run", side_effect=AssertionError("cargo ran")):
+            root = Path(directory)
+            self.assertEqual(native.build_rust_core(root, root), [])
+
     def test_manifest_preserves_actual_results_and_aggregates_only_actual_counts(self):
         actions = [
             {"name": "swift-package", "summary": summary(400), "tests": None, "success": True},

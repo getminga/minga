@@ -175,11 +175,11 @@ defmodule Mix.Tasks.App.Assemble do
                "build",
                "--locked",
                "--release",
-               "--manifest-path",
-               "rust/Cargo.toml",
                "-p",
                "minga-macos-core"
              ],
+             # Run from rust/ so rustup picks the toolchain rust/rust-toolchain.toml pins.
+             cd: "rust",
              stderr_to_stdout: true
            ) do
         {_output, 0} -> :ok

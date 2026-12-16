@@ -438,7 +438,7 @@ jobs:
         run: '"$GITHUB_WORKSPACE/trusted/scripts/install_xcodegen" "$CANDIDATE_ROOT/xcodegen" >> "$GITHUB_PATH"'
       - name: Prebuild Rust macOS core static library
         if: matrix.gui
-        run: cargo build --locked --release --manifest-path rust/Cargo.toml -p minga-macos-core
+        run: (cd rust && cargo build --locked --release -p minga-macos-core)
       - name: Assemble authoritative plain-release app product
         if: matrix.gui
         env:
