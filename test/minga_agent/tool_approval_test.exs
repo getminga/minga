@@ -2,6 +2,7 @@ defmodule MingaAgent.ToolApprovalTest do
   use ExUnit.Case, async: true
 
   alias Minga.Buffer
+  alias Minga.Buffer.ControllableFileSystem
   alias MingaAgent.ProjectView
   alias MingaAgent.Test.RetainedContextFixture
   alias MingaAgent.Tool.Context
@@ -208,6 +209,156 @@ defmodule MingaAgent.ToolApprovalTest do
       assert Buffer.content(buffer) == "same"
       assert File.read!(first) == "same"
       assert File.read!(link) == "same"
+    end
+
+    for route <- [:project, :buffer] do
+      @route route
+      test "a retargeted buffer cannot disclose loaded bytes in a #{@route} diff" do
+        root = Minga.Test.TempDir.create!()
+        first = Path.join(root, "first.txt")
+        second = Path.join(root, "second.txt")
+        link = Path.join(root, "alias.txt")
+        File.write!(first, "original loaded text")
+        File.write!(second, "current destination text")
+        File.ln_s!(Path.basename(first), link)
+        buffer = start_supervised!({Buffer.Process, file_path: link})
+
+        context =
+          if @route == :project, do: project_context(root), else: Context.new(project_root: root)
+
+        args = replace_args(context, link, "proposed text")
+
+        File.rm!(link)
+        File.ln_s!(Path.basename(second), link)
+
+        assert {:ok, ^buffer} = Buffer.pid_for_file(link)
+
+        assert {%Preview{kind: :target, lines: lines}, {:error, message}} =
+                 ToolApproval.prepare_preview("write_file", args, context)
+
+        assert message =~ "write target changed"
+        refute Enum.any?(lines, &String.contains?(&1, ["original loaded text", "proposed text"]))
+        assert File.read!(first) == "original loaded text"
+        assert File.read!(second) == "current destination text"
+      end
+    end
+
+    test "admission refuses a buffer that loaded another backing after the diff was offered" do
+      root = Minga.Test.TempDir.create!()
+      first = Path.join(root, "first.txt")
+      second = Path.join(root, "second.txt")
+      link = Path.join(root, "alias.txt")
+      File.write!(first, "same text")
+      File.write!(second, "same text")
+      File.ln_s!(Path.basename(first), link)
+      buffer = start_supervised!({Buffer.Process, file_path: link})
+      context = project_context(root)
+      args = replace_args(context, link, "proposed text")
+      write = approved_callback(context, "write_file", args)
+
+      File.rm!(link)
+      File.ln_s!(Path.basename(second), link)
+      assert :ok = Buffer.reload(buffer)
+      File.rm!(link)
+      File.ln_s!(Path.basename(first), link)
+
+      assert {:error, message} = write.(args)
+      assert message =~ "write target"
+      assert File.read!(first) == "same text"
+      assert File.read!(second) == "same text"
+      assert Buffer.content(buffer) == "same text"
+    end
+
+    for release <- [:undo, :reload, :save, :force_save] do
+      @release release
+      test "a parked approval released by #{@release} only follows a proven save" do
+        path = "source.txt"
+        root = Minga.Test.TempDir.create!()
+        file = Path.join(root, path)
+        File.write!(file, "base\n")
+        buffer = start_supervised!({Buffer.Process, file_path: file})
+        assert {:ok, 0} = Buffer.set_option(buffer, :auto_save_delay_ms, 0)
+        assert :ok = Buffer.replace_content(buffer, "base\nuser edit\n", :user)
+
+        parent = self()
+        context = project_context(root)
+        context = %{context | metadata: %{save_wait_callback: &send(parent, {:waiting, &1, &2})}}
+
+        args = %{
+          "path" => path,
+          "expected_revision" => revision(context, path),
+          "edits" => [%{"old_text" => "base", "new_text" => "approved"}]
+        }
+
+        write = approved_callback(context, "edit_file", args)
+        writer = Task.async(fn -> write.(args) end)
+        assert_receive {:waiting, ^path, ^buffer}
+
+        if @release != :save do
+          replacement = Path.join(root, "incoming.txt")
+          File.write!(replacement, "base\nexternal edit\n")
+          File.rename!(replacement, file)
+        end
+
+        replacement_inode = File.stat!(file).inode
+
+        case @release do
+          :undo -> assert :ok = Buffer.undo(buffer)
+          :reload -> assert :ok = Buffer.reload(buffer)
+          :save -> assert :ok = Buffer.save(buffer)
+          :force_save -> assert :ok = Buffer.force_save(buffer)
+        end
+
+        result = Task.await(writer, wait_timeout())
+
+        case @release do
+          :save ->
+            assert {:ok, _} = result
+            assert File.read!(file) == "approved\nuser edit\n"
+
+          :force_save ->
+            assert {:error, message} = result
+            assert message =~ "write target"
+            assert File.read!(file) == "base\nuser edit\n"
+
+          _no_save ->
+            assert {:error, message} = result
+            assert message =~ "write target"
+            assert File.read!(file) == "base\nexternal edit\n"
+            assert File.stat!(file).inode == replacement_inode
+        end
+      end
+    end
+
+    test "an approved replacement does not overwrite a file replaced while staging" do
+      {context, path} = edit_target("base\n")
+      file = Path.join(context.project_root, path)
+
+      buffer =
+        start_supervised!(
+          {Buffer.Process,
+           file_path: file,
+           persistence_file_system: ControllableFileSystem,
+           persistence_file_system_options: [open_controller: self()]}
+        )
+
+      args = replace_args(context, path, "approved\n")
+      write = approved_callback(context, "write_file", args)
+      writer = Task.async(fn -> write.(args) end)
+      assert_receive {:local_save_temp_opened, ^buffer, temporary}
+
+      replacement = Path.join(context.project_root, "incoming.txt")
+      File.write!(replacement, "external replacement\n")
+      File.rename!(replacement, file)
+      replacement_inode = File.stat!(file).inode
+      send(buffer, :continue_local_save_write)
+
+      assert {:error, message} = Task.await(writer, wait_timeout())
+      assert message =~ "write target"
+      assert File.read!(file) == "external replacement\n"
+      assert File.stat!(file).inode == replacement_inode
+      assert Buffer.content(buffer) == "base\n"
+      refute File.exists?(temporary)
     end
 
     test "keeps a real blank line visible without counting a final newline as one" do
@@ -504,6 +655,25 @@ defmodule MingaAgent.ToolApprovalTest do
       assert "commit message: fix approval flow" in preview.lines
     end
   end
+
+  defp approved_callback(context, name, args) do
+    assert {%Preview{kind: :diff}, {:ok, binding}} =
+             ToolApproval.prepare_preview(name, args, context)
+
+    tool = Enum.find(Tools.all(), &(&1.name == name))
+    Spec.build_callback(tool, Context.bind_file_approval(context, binding))
+  end
+
+  defp replace_args(context, path, content) do
+    %{
+      "path" => path,
+      "mode" => "replace",
+      "content" => content,
+      "expected_revision" => revision(context, path)
+    }
+  end
+
+  defp wait_timeout, do: Application.fetch_env!(:ex_unit, :assert_receive_timeout)
 
   defp edit_target(content) do
     context = project_context()

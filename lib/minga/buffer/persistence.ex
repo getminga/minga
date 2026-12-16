@@ -5,6 +5,7 @@ defmodule Minga.Buffer.Persistence do
   `Minga.Buffer.Process` owns the process transaction: undo state, dirty state, events, timers, and registry updates. This module owns the file-system and remote-storage details that make those transactions possible: reading content, writing content, collecting file metadata, fingerprinting saved content, and deciding whether the backing file changed since the buffer last saved or loaded it.
   """
 
+  alias Minga.Buffer.Persistence.Backing
   alias Minga.Buffer.Persistence.LocalWriter
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Buffer.SaveState
@@ -20,32 +21,98 @@ defmodule Minga.Buffer.Persistence do
 
   @doc "Loads initial buffer content from storage or returns the supplied scratch content when no path is set."
   @spec load_content(storage(), String.t() | nil, String.t()) ::
-          {:ok, String.t(), String.t() | nil, metadata()} | {:error, term()}
+          {:ok, String.t(), metadata(), Backing.snapshot() | nil} | {:error, term()}
   @spec load_content(storage(), String.t() | nil, String.t(), boolean()) ::
-          {:ok, String.t(), String.t() | nil, metadata()} | {:error, term()}
+          {:ok, String.t(), metadata(), Backing.snapshot() | nil} | {:error, term()}
   def load_content(storage, path, initial_content, allow_missing? \\ true)
 
   def load_content(_storage, nil, initial_content, _allow_missing?),
-    do: {:ok, initial_content, nil, {nil, nil}}
+    do: {:ok, initial_content, {nil, nil}, nil}
 
   def load_content(storage, file_path, _initial_content, allow_missing?) do
-    case read_text(storage, file_path) do
-      {:ok, text} ->
-        {:ok, text, file_path, file_metadata(storage, file_path)}
+    case read_backed_text(storage, file_path) do
+      {{:ok, text}, backing} ->
+        {:ok, text, file_metadata(storage, file_path), backing}
 
-      {:error, :enoent} when allow_missing? ->
-        {:ok, "", file_path, {nil, nil}}
+      {{:error, :enoent}, backing} when allow_missing? ->
+        {:ok, "", {nil, nil}, backing}
 
-      {:error, reason} ->
+      {{:error, reason}, _backing} ->
         {:error, reason}
     end
   end
 
-  @doc "Reads text eligible for opening in a buffer."
-  @spec read_text(storage(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def read_text(storage, path) do
-    with {:ok, text} <- read_content(storage, path) do
-      if Unicode.valid_utf8?(text), do: {:ok, text}, else: {:error, :binary_file}
+  @doc "Reads text and the identity of the backing that supplied it, when provable."
+  @spec read_backed_text(storage(), String.t()) ::
+          {{:ok, binary()} | {:error, term()}, Backing.snapshot() | nil}
+  def read_backed_text(storage, path) do
+    case read_backed(storage, path) do
+      {{:ok, bytes}, _backing} = read ->
+        if Unicode.valid_utf8?(bytes), do: read, else: {{:error, :binary_file}, nil}
+
+      error ->
+        error
+    end
+  end
+
+  @doc "Reads file bytes together with the observation that can authorize their use as a local backing."
+  @spec read_backed(state_or_storage(), String.t()) ::
+          {{:ok, binary()} | {:error, term()}, Backing.snapshot() | nil}
+  def read_backed(%BufState{storage: storage}, path), do: read_backed(storage, path)
+
+  def read_backed(:local, path) do
+    case Backing.observe(path) do
+      {:ok, {_resolved, :absent} = absent} ->
+        read = read_content(:local, path)
+
+        backing =
+          if read == {:error, :enoent} and Backing.observe(path) == {:ok, absent}, do: absent
+
+        {read, backing}
+
+      {:ok, snapshot} ->
+        case File.open(path, [:read, :binary, :raw], &read_opened(&1, snapshot)) do
+          {:ok, result} -> result
+          {:error, _reason} = error -> {error, nil}
+        end
+
+      {:error, _reason} ->
+        {read_content(:local, path), nil}
+    end
+  end
+
+  def read_backed(storage, path), do: {read_content(storage, path), nil}
+
+  @spec read_opened(IO.device(), Backing.snapshot()) ::
+          {{:ok, binary()} | {:error, term()}, Backing.snapshot() | nil}
+  defp read_opened(device, {_resolved, stamp} = snapshot) do
+    with {:ok, ^stamp} <- Backing.descriptor_stamp(device),
+         size = elem(stamp, 5),
+         {:ok, bytes} when byte_size(bytes) == size <- read_bytes(device, size),
+         {:ok, ^stamp} <- Backing.descriptor_stamp(device) do
+      {{:ok, bytes}, snapshot}
+    else
+      {:error, _reason} = error -> {error, nil}
+      {:ok, _changed} -> {read_unproven(device), nil}
+    end
+  end
+
+  @spec read_bytes(IO.device(), non_neg_integer()) :: {:ok, binary()} | {:error, term()}
+  defp read_bytes(device, size) do
+    case :file.read(device, size) do
+      :eof -> {:ok, ""}
+      result -> result
+    end
+  end
+
+  @spec read_unproven(IO.device()) :: {:ok, binary()} | {:error, term()}
+  defp read_unproven(device) do
+    with {:ok, _offset} <- :file.position(device, :bof) do
+      case IO.binread(device, :eof) do
+        :eof -> {:ok, ""}
+        bytes when is_binary(bytes) -> {:ok, bytes}
+        {:error, _reason} = error -> error
+      end
     end
   end
 
@@ -67,9 +134,9 @@ defmodule Minga.Buffer.Persistence do
     :error, {:erpc, _reason} = reason -> remote_unavailable(reason)
   end
 
-  @doc "Writes file content, optionally rechecking its authority immediately before commit."
+  @doc "Writes file content, with backing evidence for verified local commits."
   @spec write_content(BufState.t(), String.t(), String.t(), write_policy(), keyword()) ::
-          :ok | {:error, term()}
+          {:ok, Backing.commit() | nil} | {:error, term()}
   def write_content(state, file_path, content, policy \\ :replace, opts \\ [])
 
   def write_content(
@@ -89,8 +156,9 @@ defmodule Minga.Buffer.Persistence do
         policy,
         opts
       ) do
-    with :ok <- LocalWriter.check_commit(opts) do
-      :erpc.call(node, File, :write, [file_path, content, write_modes(policy)], 10_000)
+    with :ok <- LocalWriter.check_commit(file_path, opts),
+         :ok <- :erpc.call(node, File, :write, [file_path, content, write_modes(policy)], 10_000) do
+      {:ok, nil}
     end
   catch
     :exit, reason -> remote_unavailable(reason)
@@ -98,7 +166,7 @@ defmodule Minga.Buffer.Persistence do
   end
 
   @spec write_local(LocalPersistence.t(), String.t(), String.t(), write_policy(), keyword()) ::
-          :ok | {:error, term()}
+          {:ok, Backing.commit() | nil} | {:error, term()}
   defp write_local(
          %LocalPersistence{file_system: nil},
          file_path,

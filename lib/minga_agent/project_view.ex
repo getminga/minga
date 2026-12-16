@@ -16,6 +16,7 @@ defmodule MingaAgent.ProjectView do
   alias Minga.Buffer.EditSource
   alias Minga.Buffer.FileMutation
   alias Minga.Buffer.Persistence
+  alias Minga.Buffer.Persistence.Backing
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Project.WriteTarget
   alias MingaAgent.ProjectView.PathResolver
@@ -145,7 +146,7 @@ defmodule MingaAgent.ProjectView do
          {:ok, relative} <- normalize_relative_path(relative),
          :ok <- check_root(view),
          {:ok, {_, backing} = target} <- destination(view, relative, operation),
-         {:ok, stamp} <- approval_stamp(backing),
+         {:ok, stamp} <- Backing.stamp(backing),
          source_id = source_id(view, relative),
          identity = {route, source_id},
          {:ok, owner} <- preview_owner(identity),
@@ -153,7 +154,7 @@ defmodule MingaAgent.ProjectView do
            approval_target(view, relative, operation, identity, target, launch, owner, stamp),
          {:ok, before, proposed} <-
            prepare_at_owner(owner, backing, expected, operation, identity, checked),
-         :ok <- validate_approved_target(checked, target, source_id, :admit),
+         :ok <- Backing.check_target(checked, source_id, :admit),
          {:ok, ^owner} <- preview_owner(identity) do
       {:ok, before, proposed, {identity, checked}}
     else
@@ -187,25 +188,26 @@ defmodule MingaAgent.ProjectView do
          {:ok, approved} <- approved_file_target(Keyword.get(opts, :approved_target), identity),
          :ok <- check_root(view),
          {:ok, target} <- destination(view, relative_path, operation),
-         :ok <- validate_approved_target(approved, target, source_id, :admit),
+         :ok <- validate_approved_path(approved, target),
+         :ok <- Backing.check_target(approved, source_id, :admit),
          :ok <- validate_planned_path(view, target, planned),
          :ok <- validate_planned_stamp(planned, :admit),
          {:ok, buffer} <- acquire_buffer(view, source_id, operation, opts),
          :ok <- validate_planned_owner(buffer, planned) do
       if view.worktree_metadata, do: Minga.Session.ReviewIndex.ensure_started(view.project_root)
 
-      checked =
-        {target,
-         fn path, phase ->
-           with :ok <- check_root(view),
-                :ok <- validate_edit_owner(source_id, buffer),
-                {:ok, current} <-
-                  checked_destination(view, relative_path, operation, source_id, path),
-                :ok <- validate_approved_target(approved, current, path, phase),
-                :ok <- validate_planned_path(view, current, planned),
-                :ok <- validate_planned_stamp(planned, phase),
-                do: {:ok, current}
-         end}
+      {resolve, stamp} =
+        case approved do
+          {_, resolve, stamp} ->
+            {resolve, stamp}
+
+          nil ->
+            {fn path, _phase ->
+               checked_destination(view, relative_path, operation, source_id, path)
+             end, nil}
+        end
+
+      checked = {target, mutation_target_check(view, source_id, buffer, planned, resolve), stamp}
 
       mutate_buffer(
         buffer,
@@ -214,6 +216,23 @@ defmodule MingaAgent.ProjectView do
         view,
         Keyword.put(opts, :target, checked)
       )
+    end
+  end
+
+  @typep resolve_target ::
+           (String.t(), FileMutation.target_phase() ->
+              {:ok, FileMutation.destination()} | {:error, term()})
+
+  @spec mutation_target_check(t(), String.t(), pid(), planned_target() | nil, resolve_target()) ::
+          resolve_target()
+  defp mutation_target_check(view, source_id, buffer, planned, resolve) do
+    fn path, phase ->
+      with :ok <- check_root(view),
+           :ok <- validate_edit_owner(source_id, buffer),
+           {:ok, current} <- resolve.(path, phase),
+           :ok <- validate_planned_path(view, current, planned),
+           :ok <- validate_planned_stamp(planned, phase),
+           do: {:ok, current}
     end
   end
 
@@ -373,13 +392,17 @@ defmodule MingaAgent.ProjectView do
          expected,
          operation,
          {_, path} = identity,
-         {target, _} = checked
+         {_, _, stamp} = checked
        ) do
-    with :ok <- validate_approved_target(checked, target, path, :admit),
-         read = Persistence.read_text(:local, backing),
+    with :ok <- Backing.check_target(checked, path, :admit),
+         {read, {^backing, ^stamp}} <- Persistence.read_backed_text(:local, backing),
          {:ok, proposed, _geometry} <-
            FileMutation.prepare(read, nil, identity, expected, operation) do
       {:ok, read, proposed}
+    else
+      {{:error, reason}, _} -> {:error, reason}
+      {{:ok, _}, _unproven} -> {:error, :write_target_changed}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -394,7 +417,7 @@ defmodule MingaAgent.ProjectView do
           FileMutation.destination(),
           WorkingFolder.launch_selection(),
           pid() | nil,
-          WriteTarget.stamp() | :absent
+          Backing.stamp()
         ) :: FileMutation.target()
   defp approval_target(
          view,
@@ -407,16 +430,12 @@ defmodule MingaAgent.ProjectView do
          stamp
        ) do
     {target,
-     fn path, phase ->
+     fn path, _phase ->
        with :ok <- check_launch(launch, view.project_root),
             :ok <- check_root(view),
             :ok <- validate_approved_owner(identity, owner),
-            {:ok, {_, backing} = current} <-
-              checked_destination(view, relative, operation, source_id, path),
-            :ok <- validate_approval_stamp(backing, stamp, phase) do
-         {:ok, current}
-       end
-     end}
+            do: checked_destination(view, relative, operation, source_id, path)
+     end, stamp}
   end
 
   @spec validate_approved_owner(FileMutation.identity(), pid() | nil) ::
@@ -431,45 +450,11 @@ defmodule MingaAgent.ProjectView do
     end
   end
 
-  @spec approval_stamp(String.t()) :: {:ok, WriteTarget.stamp() | :absent} | {:error, term()}
-  defp approval_stamp(backing) do
-    case WriteTarget.file_stamp(backing) do
-      {:error, :enoent} -> {:ok, :absent}
-      result -> result
-    end
-  end
-
-  @spec validate_approval_stamp(
-          String.t(),
-          WriteTarget.stamp() | :absent,
-          FileMutation.target_phase()
-        ) :: :ok | {:error, :write_target_changed}
-  # A save the write was waiting for may replace the entry's inode. Keep checking the original
-  # checkout, name and owner; after admission the existing buffer protocol handles the new text.
-  defp validate_approval_stamp(backing, stamp, :admit) do
-    if approval_stamp(backing) == {:ok, stamp}, do: :ok, else: {:error, :write_target_changed}
-  end
-
-  defp validate_approval_stamp(_backing, _stamp, :recheck), do: :ok
-
-  @spec validate_approved_target(
-          FileMutation.target() | nil,
-          FileMutation.destination(),
-          String.t(),
-          FileMutation.target_phase()
-        ) :: :ok | {:error, :write_target_changed | :ambiguous_file_owner}
-  defp validate_approved_target(nil, _current, _path, _phase), do: :ok
-
-  defp validate_approved_target({current, resolve}, current, path, phase) do
-    case resolve.(path, phase) do
-      {:ok, ^current} -> :ok
-      {:error, :ambiguous_file_owner} = error -> error
-      _changed -> {:error, :write_target_changed}
-    end
-  end
-
-  defp validate_approved_target(_approved, _current, _path, _phase),
-    do: {:error, :write_target_changed}
+  @spec validate_approved_path(FileMutation.target() | nil, FileMutation.destination()) ::
+          :ok | {:error, :write_target_changed}
+  defp validate_approved_path(nil, _current), do: :ok
+  defp validate_approved_path({current, _resolve, _stamp}, current), do: :ok
+  defp validate_approved_path(_approved, _current), do: {:error, :write_target_changed}
 
   @spec validate_edit_owner(String.t(), pid()) ::
           :ok | {:error, :ambiguous_file_owner | :write_target_changed}
