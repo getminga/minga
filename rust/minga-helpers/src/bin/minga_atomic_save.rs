@@ -5,16 +5,21 @@ mod file;
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+use std::process::ExitCode;
 
 use minga_helpers::frame::{MAX_PAYLOAD, decode_length, encode_header};
 
 use file::{Error, Policy, Save, SyncMode};
 
-fn main() {
+fn main() -> ExitCode {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
-    if let Err(error) = run(std::env::args_os().skip(1), &mut input, &mut output) {
-        let _ = reply(&mut output, b'E', error.reason());
+    match run(std::env::args_os().skip(1), &mut input, &mut output) {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = reply(&mut output, b'E', error.reason());
+            ExitCode::SUCCESS
+        }
     }
 }
 
@@ -22,7 +27,7 @@ fn run(
     mut args: impl Iterator<Item = OsString>,
     input: &mut impl Read,
     output: &mut impl Write,
-) -> Result<(), Error> {
+) -> Result<ExitCode, Error> {
     let (Some(policy), Some(sync), Some(target), Some(stage), None) = (
         args.next(),
         args.next(),
@@ -52,7 +57,7 @@ fn run(
             Some([1, bytes @ ..]) => save.write(bytes)?,
             Some([2]) => break,
             Some([4]) => return reply_aborted(output, save.abort()),
-            None => return Ok(()),
+            None => return Ok(ExitCode::SUCCESS),
             _ => return Err(Error::invalid_input()),
         }
     }
@@ -60,18 +65,25 @@ fn run(
     let prepared = save.prepare(sync)?;
     reply(output, b'P', b"")?;
     match read_packet(input, &mut packet)? {
-        Some([3]) => reply(output, prepared.install()?, b"")?,
+        Some([3]) => {
+            let status = prepared.install(&mut packet)?;
+            // Once installed, a failed receipt is not a refusal. Do not try
+            // to append an error packet to an already broken reply stream.
+            if reply(output, status, b"").is_err() {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Some([4]) => return reply_aborted(output, prepared.abort()),
         None => (),
         _ => return Err(Error::invalid_input()),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-fn reply_aborted(output: &mut impl Write, result: Result<(), Error>) -> Result<(), Error> {
+fn reply_aborted(output: &mut impl Write, result: Result<(), Error>) -> Result<ExitCode, Error> {
     result?;
     reply(output, b'A', b"")?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn read_packet<'a>(
