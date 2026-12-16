@@ -1032,6 +1032,7 @@ struct GUIGutterDecoderTests {
             dense + [(0x03, entries([5])), (0x06, shortHeader)],
             dense + [(0x03, entries([5])), (0x09, Data([0, 5, 0x61]))],
             dense + [(0x03, entries([5])), (0x0A, Data([0, 0, 0, 0, 0, 0, 0, 9]))],
+            dense + [(0x03, entries([1]) + Data([0])), (0x03, entries([5]))],
         ] {
             #expect(throws: ProtocolDecodeError.self) { _ = try decode(malformed) }
         }

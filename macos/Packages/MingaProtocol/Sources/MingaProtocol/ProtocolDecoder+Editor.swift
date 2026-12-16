@@ -1379,7 +1379,8 @@ private func decodeGutterEntries(data: Data, start: Int, end: Int, strict: Bool)
         entries.append(entry)
     }
 
-    guard !strict || pos == end else { throw ProtocolDecodeError.malformed }
+    // Every entry list must fill its section, as the core's generated decoder requires of every section copy; `strict` only governs the entry values.
+    guard pos == end else { throw ProtocolDecodeError.malformed }
     return entries
 }
 
