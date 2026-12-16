@@ -1266,6 +1266,10 @@ PreserveCpPending(f) ==
     /\ buf[f].open
     /\ rec[f] # [committed |-> buf[f].memCp, pending |-> NoCp, dirty |-> NoCp]
     /\ DirtySwapSeed \/ ((cnt.crashes < MaxCrash \/ cnt.closes < MaxClose) /\ CommitOnOpen)
+UndoValid ==
+    /\ \A f \in g.undoSkip : ~g.undoRejected[f]
+    /\ (g.undoHold /\ g.undoOrigin \in Files) => ~g.undoRejected[g.undoOrigin]
+KeepUndoGhost == editor.mode = "undo_task" \/ ~UndoValid
 View ==
     <<cfg, disk, rec,
       [f \in Files |->
@@ -1274,6 +1278,10 @@ View ==
       [r \in Reqs |-> IF DoneR(r) THEN [st |-> IF req[r].st = "applied" THEN "applied" ELSE "other"] ELSE req[r]],
       [g EXCEPT !.userSaved = [f \in Files |-> {u \in @[f] : ActiveUser(f, u)}],
                 !.undoPassed = [f \in Files |-> @[f] /\ ~FileDone(f)],
+                !.undoOrigin = IF KeepUndoGhost THEN @ ELSE "none",
+                !.undoHold = IF KeepUndoGhost THEN @ ELSE FALSE,
+                !.undoSkip = IF KeepUndoGhost THEN @ ELSE {},
+                !.undoRejected = IF KeepUndoGhost THEN @ ELSE [f \in Files |-> FALSE],
                 !.parkLog = [f \in Files |-> IF buf[f].parked = <<>> /\ buf[f].retryQ = <<>> THEN <<>> ELSE @[f]],
                 !.resolveLog = [f \in Files |-> IF buf[f].parked = <<>> /\ buf[f].retryQ = <<>> THEN <<>> ELSE @[f]]]>>
 
