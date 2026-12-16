@@ -7,6 +7,7 @@ defmodule Minga.Buffer.Persistence.NativeAtomicSave do
   @write_size 65_536
   @refusals %{
     "write_target_changed" => :write_target_changed,
+    "unsupported_acl" => :unsupported_acl,
     "eexist" => :eexist,
     "eacces" => :eacces,
     "eperm" => :eperm,

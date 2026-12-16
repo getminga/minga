@@ -70,6 +70,24 @@ defmodule Minga.Buffer.GuardedAtomicSaveTest do
     assert File.ls!(root) == ["destination.txt"]
   end
 
+  if :os.type() == {:unix, :darwin} do
+    test "an approved replacement refuses a file whose access controls it cannot preserve", %{
+      root: root
+    } do
+      target = Path.join(root, "destination.txt")
+      File.write!(target, "original")
+      assert {_, 0} = System.cmd("/bin/chmod", ["+a", "everyone deny write", target])
+
+      assert {:error, :unsupported_acl} =
+               LocalWriter.write(target, "new bytes", :replace, SystemFileSystem,
+                 authorize_target: fn ^target -> :ok end
+               )
+
+      assert File.read!(target) == "original"
+      assert File.ls!(root) == ["destination.txt"]
+    end
+  end
+
   test "a final BEAM refusal aborts the prepared save and leaves no staging file", %{root: root} do
     target = Path.join(root, "destination.txt")
     File.write!(target, "original")

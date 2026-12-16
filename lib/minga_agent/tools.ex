@@ -719,6 +719,9 @@ defmodule MingaAgent.Tools do
       :write_outcome_unconfirmed ->
         "Could not confirm whether the write to #{path} finished. Reopen and read the file before retrying."
 
+      :unsupported_acl ->
+        "Did not write #{path}: Minga cannot preserve the file's access controls during an approved replacement."
+
       {:edit_failed, index, :empty_edit} ->
         "edit #{index} failed for #{path}: old_text and new_text are both empty, so the edit changes nothing; no edits committed"
 
