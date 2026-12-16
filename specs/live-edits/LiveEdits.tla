@@ -50,37 +50,47 @@
 (* HRevert           | 10 :e! takes the reload path | Buffer.Process :reload (process.ex:3217), UndoHistory.reload/3 (undo_history.ex:303) *)
 (* HUndo             | 2 undo by author (#4048)     | Buffer.Process :undo/:redo (process.ex:4312), move_history/3 (process.ex:8617), restore_swap/1 (process.ex:9024), SaveState.restore_version/2 (save_state.ex:64) *)
 (* OutsideWrite      | 7 outside change             | the environment *)
-(* Crash             | 7 what survives a crash      | disk and Minga.Session.Swap (swap.ex) survive, flush_pending_checkpoint_for_crash/1 (process.ex:6568) *)
-(* Restart, OpenAuth | 7 "Opening a file"           | Swap.Recovery.clean_for/3 (recovery.ex:301), UndoHistory.restore_snapshot/3 (undo_history.ex:422), Buffer.Process.attach_saved_review/2 (process.ex:6790), commit_saved_review_takeover/2 (process.ex:6883) *)
+(* OrderlyTerminate  | 8, 7 buffer close/terminate   | Buffer.Process.terminate/2 (process.ex:6678), discard_configured_swap/1 (process.ex:6864), flush_swap_for_crash/2 (process.ex:6758) *)
+(* Crash             | 7 abrupt OS death             | disk and Minga.Session.Swap (swap.ex) survive without running terminate/2 *)
+(* Restart, Reopen   | 7 "Opening a file"           | Swap.Recovery.clean_for/3 (recovery.ex:301), UndoHistory.restore_snapshot/3 (undo_history.ex:422), Buffer.Process.attach_saved_review/2 (process.ex:6790), commit_saved_review_takeover/2 (process.ex:6883) *)
 (*                                                                         *)
 (* Switches. The reversed orderings of AC 4 are FileBeforePending,         *)
 (* SaveBeforeDrop and StopWaitsForSave. MatchBeforeReload,                 *)
-(* CancelOnlyParked and AutoSaveSkipsOnConflict guard the model's bug      *)
-(* checks. The resolution switches (RetryOnClean, CommitOnOpen,            *)
-(* RestoreNearest, DropAndSaveAtomic, CancelFlags, UndoWaitsForHalt) are   *)
-(* all enabled in every must-pass config (LiveEdits.cfg, checks/*.cfg,     *)
-(* simulate.cfg). Turning any one off is checked under bugs/*.cfg.         *)
+(* CancelOnlyParked, AutoSaveSkipsOnConflict, ClearYGateOnSave and         *)
+(* MarkPendingOnStagedFail=FALSE guard the model's bug checks. The         *)
+(* resolution switches (RetryOnClean, CommitOnOpen, RestoreNearest,        *)
+(* DropAndSaveAtomic, CancelFlags, UndoWaitsForHalt,                       *)
+(* MarkPendingOnStagedFail) are all enabled in every must-pass config      *)
+(* (LiveEdits.cfg, checks/*.cfg, simulate.cfg). Turning any one off (or    *)
+(* setting ClearYGateOnSave=TRUE) is checked under bugs/*.cfg.             *)
 (*                                                                         *)
 (* Both Stop (Cmd-.) and reject confirmation (y on SPC a d or SPC a u)     *)
-(* enforce press-time cancellation (CancelFlags). SPC a d holds yPending   *)
-(* across save and reject completion or refusal so newly clean buffers     *)
-(* still drop queued edits. Both reject workflows capture offered files    *)
-(* and revisions, finish required saves before rejecting, hold the origin  *)
-(* file if any non-origin save or reject fails, and refuse stale offers.   *)
+(* enforce press-time cancellation (CancelFlags). OfferRejectHere and      *)
+(* OfferUndoTask capture presented file revisions before y confirmation.   *)
+(* SPC a d holds yPending across save and reject completion or refusal so  *)
+(* newly clean buffers still drop queued edits. SPC a u waits for Stop,    *)
+(* finishes required saves before any reject, skips failed saves and holds *)
+(* the origin file whenever another file fails while permitting partial    *)
+(* rejection of succeeded non-origin files (UndoTaskContract). Both reject *)
+(* paths refuse stale revisions or external disk changes in HReject.       *)
 (* AutoSaveFires clears a one-shot autoSaveArmed timer on failure or       *)
-(* conflict until a user edit or explicit recovery action runs. Minga      *)
-(* writes distinguish pre-rename cancellation checks from OS rename, and   *)
-(* checkpoint publication can fail and stay pending until flushed or       *)
-(* replaced.                                                               *)
+(* conflict, and HForce clears blocked only after the force-save succeeds. *)
+(* Minga writes distinguish pre-rename cancellation checks from OS rename, *)
+(* checkpoint rollback on failure/cancellation is fallible and carries     *)
+(* surviving pending records until deferred dirty swap republish, next     *)
+(* write, or termination, and OrderlyTerminate (which can flush cpPending  *)
+(* on close or BEAM crash) is distinct from abrupt OS Crash.               *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     AutoSave,             \* auto-save is on (the default, decision 4)
-    MaxCrash,             \* crashes of the whole OS process
+    MaxCrash,             \* abrupt crashes of the whole OS process (no terminate/2 flush)
+    MaxClose,             \* orderly buffer terminations that can run terminate/2 flush
     MaxOutside,           \* outside writes
     MaxFail,              \* failed atomic file writes
     MaxReview,            \* keep / SPC a d / SPC a u commands
+    DirtySwapSeed,        \* allow a dirty-only swap with Minga attribution and no saved checkpoint (#5780 witness)
     Shapes,               \* the task's call shapes: "multi" sends the second edit only after the first is done; "parallel"
                           \* may send it at any time, so its runs include every "multi" run
     AtomFiles,            \* the files edits may be placed in: {"f1"} or {"f1", "f2"}
@@ -101,6 +111,7 @@ CONSTANTS
     MatchBeforeReload,    \* a Minga edit is matched against the buffer from before the disk check's reload
     CancelOnlyParked,     \* with CancelFlags, stop marks only requests already parked at the press
     AutoSaveSkipsOnConflict, \* auto-save skips silently when disk changed instead of raising the conflict prompt
+    ClearYGateOnSave,     \* SPC a d clears yPending right after save completion before reject runs
     \* Proposed resolutions. FALSE is ADR-0012 as written.
     RetryOnClean,         \* retry parked requests whenever the buffer becomes clean, not only after a save
     CommitOnOpen,         \* opening a file writes what the buffer restored as the committed checkpoint and clears pending
@@ -108,6 +119,7 @@ CONSTANTS
     DropAndSaveAtomic,    \* SPC a d's y drops the parked requests and saves in one buffer call, so nothing parks in between
     CancelFlags,          \* the alternative stop resolution: stop and y mark the request cancelled at the press
     UndoWaitsForHalt,     \* SPC a u's y waits until the stopped task has halted before rejecting
+    MarkPendingOnStagedFail, \* failed staged-save checkpoint promotion sets cpPending=TRUE (#5780)
     UserAnswersPrompts    \* liveness assumes you eventually save (:w when auto-save is off or disk changed) and answer save prompts (:w! or :e!)
 
 Files   == {"f1", "f2"}
@@ -144,15 +156,16 @@ ClosedBuf == [open |-> FALSE, au |-> EmptyAuth, saved |-> {}, rev |-> 0, inbox |
               parked |-> <<>>, retryQ |-> <<>>, ph |-> IdlePh, blocked |-> FALSE,
               autoSaveArmed |-> FALSE, memCp |-> NoCp, cpPending |-> FALSE]
 
-IdleEditor == [prog |-> <<>>, wait |-> FALSE, mode |-> "none", skip |-> {}, hold |-> FALSE, offered |-> {}, origin |-> "none"]
+IdleEditor == [prog |-> <<>>, wait |-> FALSE, mode |-> "none", skip |-> {}, hold |-> FALSE,
+               offered |-> {}, origin |-> "none", offerRev |-> [f \in Files |-> 0], unsaved |-> {}]
 NormEd(ed) == IF ~ed.wait /\ ed.prog = <<>> THEN IdleEditor ELSE ed
 
 VARIABLES
     cfg,     \* [place, shape]: where each atom lands, and whether the task's two edits are one multi-file call or two parallel calls
     disk,    \* [Files -> SUBSET Atoms]
-    rec,     \* [Files -> [committed, pending]]
+    rec,     \* [Files -> [committed, pending, dirty]]
     buf,     \* [Files -> buffer process state]
-    editor,  \* [prog, wait]: the editor's current command, one synchronous call at a time
+    editor,  \* [prog, wait, mode, ...]: the editor's current offer or command, one synchronous call at a time
     task,    \* [alive, pressed, handled]
     req,     \* [Reqs -> [st, read, cancel]]
     cnt,     \* bounded counters
@@ -168,8 +181,8 @@ ReqFile(r) == FileOf(Atom(r))
 RegionText(au, r) == {a \in Text(au) : RegOf(a) = RegOf(Atom(r))}
 Dirty(b) == Text(b.au) # b.saved
 Busy(b) == b.ph.st # "idle" \/ b.retryQ # <<>>
-EditorIdle == ~editor.wait /\ editor.prog = <<>>
-HasOffer(ed, f) == \E i \in 1..Len(ed.prog) : ed.prog[i].f = f
+EditorIdle == ~editor.wait /\ editor.prog = <<>> /\ editor.mode = "none"
+HasOffer(ed, f) == f \in ed.offered \/ (\E i \in 1..Len(ed.prog) : ed.prog[i].f = f)
 BumpRev(f, ed) == IF HasOffer(ed, f) THEN 1 ELSE 0
 
 \* Decision 7, "Opening a file".
@@ -194,7 +207,7 @@ OpenAuth(r, d) ==
     \* Proposed (RestoreNearest heuristic): when neither checkpoint matches disk, restore whichever checkpoint is nearer
     \* the disk by edit distance. Ties fall back to the committed checkpoint, which can leave surviving pending text untracked
     \* when an external edit puts the file equidistant between committed and pending checkpoints.
-    ELSE IF RestoreNearest /\ r.pending.has /\ Dist(r.pending, d) < Dist(r.committed, d)
+    ELSE IF RestoreNearest /\ r.pending.has /\ (~r.committed.has \/ Dist(r.pending, d) < Dist(r.committed, d))
          THEN RestoreAgainst(r.pending.au, d)
     \* Otherwise restore the committed checkpoint (an absent one has no text and no authors).
     ELSE RestoreAgainst(r.committed.au, d)
@@ -243,17 +256,28 @@ EdDone(ed, res, f, kind, gg) ==
     IF ed.mode = "reject_here"
     THEN IF res \in Bad \/ kind = "reject"
          THEN /\ editor' = IdleEditor
+              /\ g' = [gg EXCEPT !.yPending[f] = FALSE,
+                                 !.yPark = [r \in Reqs |-> @[r] /\ ~(ReqFile(r) = f /\ req[r].st = "sent")]]
+         ELSE IF ClearYGateOnSave /\ kind \in {"save", "drop_save"}
+         THEN /\ editor' = NormEd([ed EXCEPT !.wait = FALSE])
               /\ g' = [gg EXCEPT !.yPending[f] = FALSE]
          ELSE /\ editor' = NormEd([ed EXCEPT !.wait = FALSE])
               /\ g' = gg
     ELSE IF ed.mode = "undo_task"
          THEN LET skip1 == IF res \in Bad THEN ed.skip \cup {f} ELSE ed.skip
                   hold1 == ed.hold \/ (res \in Bad)
+                  edNext == NormEd([ed EXCEPT !.wait = FALSE, !.skip = skip1, !.hold = hold1])
                   gg1 == IF kind = "save" THEN [gg EXCEPT !.yPending[f] = FALSE]
-                         ELSE IF kind = "reject" THEN [gg EXCEPT !.undoPassed[f] = TRUE]
+                         ELSE IF kind = "reject"
+                              THEN [gg EXCEPT !.undoPassed[f] = TRUE,
+                                               !.undoRejected[f] = (res \notin Bad \cup {"noop"})]
                          ELSE gg
-              IN /\ editor' = NormEd([ed EXCEPT !.wait = FALSE, !.skip = skip1, !.hold = hold1])
-                 /\ g' = gg1
+                  gg2 == IF edNext = IdleEditor
+                         THEN [gg1 EXCEPT !.undoRejectStarted = FALSE,
+                                          !.undoRejected = [x \in Files |-> FALSE]]
+                         ELSE gg1
+              IN /\ editor' = edNext
+                 /\ g' = gg2
          ELSE /\ editor' = IdleEditor
               /\ g' = gg
 
@@ -291,7 +315,7 @@ Cancelled(f, r) ==
 StartWrite(f, b, kind, nxt, r, from, gg, ed) ==
     LET baseCp == BaseCp(f, b)
         isStaged == kind \in {"save", "force"} /\ (HasMingaAu(b.au) \/ HasMingaAu(baseCp.au))
-        pendRec == [committed |-> baseCp, pending |-> Cp(nxt)]
+        pendRec == [committed |-> baseCp, pending |-> Cp(nxt), dirty |-> IF Dirty(b) THEN Cp(b.au) ELSE NoCp]
     IN IF ~FileBeforePending
        THEN IF kind \in {"minga", "reject"}
             THEN \/ /\ rec' = [rec EXCEPT ![f] = pendRec]
@@ -396,15 +420,22 @@ Placements ==
                \A u \in UAtoms : p[u][1] \in {p["M1"][1], p["M2"][1]} \cup (IF MaxOutside > 0 THEN {p["O1"][1]} ELSE {})}
 
 Init ==
-    /\ cfg \in [place : Placements, shape : Shapes]
-    /\ disk = [f \in Files |-> {}]
-    /\ rec = [f \in Files |-> [committed |-> NoCp, pending |-> NoCp]]
-    /\ buf = [f \in Files |-> [ClosedBuf EXCEPT !.open = TRUE]]
-    /\ editor = IdleEditor
-    /\ task = [alive |-> TRUE, pressed |-> FALSE, handled |-> FALSE]
-    /\ req = [r \in Reqs |-> [st |-> "idle", read |-> {}, cancel |-> FALSE]]
-    /\ cnt = [crashes |-> 0, outsides |-> 0, fails |-> 0, reviews |-> 0]
-    /\ typed = [u \in UAtoms |-> FALSE]
+    LET initAu == [EmptyAuth EXCEPT !["M1"] = "minga"]
+    IN /\ cfg \in [place : Placements, shape : Shapes]
+       /\ disk = [f \in Files |-> {}]
+       /\ rec = [f \in Files |-> IF DirtySwapSeed /\ f = "f1"
+                                  THEN [committed |-> NoCp, pending |-> NoCp, dirty |-> Cp(initAu)]
+                                  ELSE [committed |-> NoCp, pending |-> NoCp, dirty |-> NoCp]]
+       /\ buf = [f \in Files |-> IF DirtySwapSeed /\ f = "f1"
+                                  THEN [ClosedBuf EXCEPT !.open = TRUE, !.au = initAu, !.autoSaveArmed = AutoSave]
+                                  ELSE [ClosedBuf EXCEPT !.open = TRUE]]
+       /\ editor = IdleEditor
+       /\ task = [alive |-> TRUE, pressed |-> FALSE, handled |-> FALSE]
+       /\ req = [r \in Reqs |-> IF DirtySwapSeed /\ r = "r1"
+                                  THEN RetireReq("skipped")
+                                  ELSE [st |-> "idle", read |-> {}, cancel |-> FALSE]]
+       /\ cnt = [crashes |-> 0, closes |-> 0, outsides |-> 0, fails |-> 0, reviews |-> 0]
+       /\ typed = [u \in UAtoms |-> FALSE]
     /\ g = [kept |-> {},
             stale |-> FALSE,
             yPending |-> [f \in Files |-> FALSE],
@@ -420,6 +451,9 @@ Init ==
             yPark |-> [r \in Reqs |-> FALSE],
             pressPark |-> [r \in Reqs |-> FALSE],
             undoPassed |-> [f \in Files |-> FALSE],
+            undoRejectStarted |-> FALSE,
+            undoRejected |-> [f \in Files |-> FALSE],
+            unflushedLostCp |-> [f \in Files |-> FALSE],
             lateStop |-> [r \in Reqs |-> FALSE],
             lateY |-> [r \in Reqs |-> FALSE],
             latePress |-> [r \in Reqs |-> FALSE],
@@ -451,7 +485,8 @@ HType(f, b, m, from, ed) ==
 \* Undo by author (#4048) takes out your own unsaved edit. The buffer can become clean without a save.
 HUndo(f, b, m, from, ed) ==
     LET b1 == [b EXCEPT !.au[m.a] = "none", !.rev = BumpRev(f, ed)]
-        b2 == [b1 EXCEPT !.autoSaveArmed = AutoSave /\ Dirty(b1) /\ ~b1.blocked]
+        b2 == [b1 EXCEPT !.blocked = b.blocked /\ Dirty(b1),
+                         !.autoSaveArmed = AutoSave /\ Dirty(b1) /\ ~b1.blocked]
     IN /\ buf' = [buf EXCEPT ![f] = MaybeRetryOnClean(b2)]
        /\ EdNow(from, ed, "ok", f, "undo", g)
        /\ UNCHANGED <<disk, rec, req, cnt>>
@@ -481,9 +516,9 @@ HUndoSave(f, b, m, from, ed) ==
     IN /\ req' = [r \in Reqs |-> IF r \in P THEN RetireReq("dropped") ELSE req[r]]
        /\ HSaveWith(f, b1, from, ed, gg)
 
-\* Answering the save prompt by writing anyway.
+\* Answering the save prompt by writing anyway; blocked clears only after the write succeeds.
 HForce(f, b, m, from, ed) ==
-    /\ StartWrite(f, [b EXCEPT !.blocked = FALSE], "force", b.au, "none", from, g, ed)
+    /\ StartWrite(f, b, "force", b.au, "none", from, g, ed)
     /\ UNCHANGED req
 
 \* Answering the save prompt with :e! (decision 10).
@@ -495,11 +530,13 @@ HRevert(f, b, m, from, ed) ==
 \* SPC a y: marks the change kept, writes the checkpoint (which may fail under MaxFail), writes no project bytes (decision 6).
 HKeep(f, b, m, from, ed) ==
     LET relAu == Relabel(b.au)
-        relRec == [committed |-> [rec[f].committed EXCEPT !.au = Relabel(@)],
-                   pending   |-> [rec[f].pending   EXCEPT !.au = Relabel(@)]]
+        baseCp == BaseCp(f, b)
+        relBase == IF baseCp.has THEN Cp(Relabel(baseCp.au)) ELSE NoCp
+        dirtyRec == [committed |-> relBase, pending |-> NoCp, dirty |-> Cp(relAu)]
+        cleanRec == [committed |-> Cp(relAu), pending |-> NoCp, dirty |-> NoCp]
         newMem == IF b.memCp.has THEN Cp(Relabel(b.memCp.au)) ELSE NoCp
     IN \/ /\ cnt' = [cnt EXCEPT !.reviews = @ + 1]
-          /\ rec' = [rec EXCEPT ![f] = IF Dirty(b) THEN relRec ELSE [committed |-> Cp(relAu), pending |-> NoCp]]
+          /\ rec' = [rec EXCEPT ![f] = IF Dirty(b) THEN dirtyRec ELSE cleanRec]
           /\ buf' = [buf EXCEPT ![f] = [b EXCEPT !.au = relAu, !.rev = BumpRev(f, ed),
                                                  !.memCp = IF Dirty(b) THEN newMem ELSE Cp(relAu),
                                                  !.cpPending = IF Dirty(b) THEN b.cpPending ELSE FALSE]]
@@ -512,20 +549,21 @@ HKeep(f, b, m, from, ed) ==
           /\ UNCHANGED <<disk, rec, req>>
 
 \* SPC a d / SPC a u reject in one buffer (decision 6), written in decision 7's order.
-\* On SPC a u (undo_reject), if disk_ready reloads an external change, reject refuses :stale_review while keeping the reload (process.ex:5840,5960).
+\* On either reject path, if disk_ready reloads an external change, reject refuses :stale_review while keeping the reload (process.ex:6048,6168,2739).
 HReject(f, b, m, from, ed) ==
     LET b2 == IF disk[f] # b.saved THEN Reload(f, b, disk[f], IdleEditor) ELSE [b EXCEPT !.rev = 0]
         nxt == RejectAu(b2.au)
-        staleUndo == m.k = "undo_reject" /\ disk[f] # b.saved
-    IN IF Dirty(b) \/ staleUndo
+        staleDisk == disk[f] # b.saved
+        gg == IF from = "editor" /\ ed.mode = "undo_task" THEN [g EXCEPT !.undoRejectStarted = TRUE] ELSE g
+    IN IF Dirty(b) \/ staleDisk
        THEN /\ buf' = [buf EXCEPT ![f] = IF Dirty(b) THEN [b EXCEPT !.rev = 0] ELSE b2]
-            /\ EdNow(from, ed, "refused", f, "reject", g)
+            /\ EdNow(from, ed, "refused", f, "reject", gg)
             /\ UNCHANGED <<disk, rec, req, cnt>>
        ELSE IF nxt = b2.au
        THEN /\ buf' = [buf EXCEPT ![f] = b2]
-            /\ EdNow(from, ed, "noop", f, "reject", g)
+            /\ EdNow(from, ed, "noop", f, "reject", gg)
             /\ UNCHANGED <<disk, rec, req, cnt>>
-       ELSE /\ StartWrite(f, b2, "reject", nxt, "none", from, g, ed)
+       ELSE /\ StartWrite(f, b2, "reject", nxt, "none", from, gg, ed)
             /\ UNCHANGED req
 
 \* SPC a d's y drops the task's parked requests in this buffer (decision 6), keeping yPending active through reject completion.
@@ -611,51 +649,98 @@ PhaseStep(f) ==
     LET b == buf[f]
         ph == b.ph
         baseCp == BaseCp(f, b)
-        fallbackRec == [committed |-> baseCp, pending |-> NoCp]
+        fallbackRec == [committed |-> baseCp, pending |-> NoCp, dirty |-> NoCp]
         newCp == Cp(ph.nxt)
-        targetRec == [committed |-> newCp, pending |-> NoCp]
+        targetRec == [committed |-> newCp, pending |-> NoCp, dirty |-> NoCp]
         revBump == IF ph.kind = "minga" THEN BumpRev(f, editor) ELSE IF ph.kind = "reject" THEN 0 ELSE b.rev
         revFail == IF ph.kind = "reject" \/ (ph.from = "editor" /\ editor.mode = "reject_here") THEN 0 ELSE b.rev
         bCore == [b EXCEPT !.au = ph.nxt, !.saved = Text(ph.nxt), !.rev = revBump, !.ph = IdlePh,
-                           !.autoSaveArmed = FALSE, !.memCp = IF CommitOnOpen THEN newCp ELSE b.memCp]
+                           !.autoSaveArmed = FALSE,
+                           !.blocked = IF ph.kind \in {"save", "force"} THEN FALSE ELSE b.blocked,
+                           !.memCp = IF CommitOnOpen THEN newCp ELSE b.memCp]
         gSave == IF ph.kind = "save" /\ ph.from = "editor" /\ editor.prog # <<>>
                  THEN [g EXCEPT !.yReleased = [r \in Reqs |-> @[r] \/ r \in TaskParked(b)]]
                  ELSE g
+        markUncommitted == IF ph.staged THEN MarkPendingOnStagedFail ELSE TRUE
     IN /\ b.open
        /\ \/ /\ ph.st = "pend" /\ ph.kind = "minga"
              /\ \/ \* LocalWriter before_commit cancellation check catches stop or active reject gate before rename.
+                   \* Rollback I/O (publish_saved_checkpoint / delete_swap_file) is itself fallible under MaxFail.
                    /\ Cancelled(f, ph.r)
-                   /\ rec' = [rec EXCEPT ![f] = fallbackRec]
-                   /\ buf' = [buf EXCEPT ![f].ph = IdlePh]
+                   /\ IF FileBeforePending
+                      THEN /\ rec' = rec
+                           /\ buf' = [buf EXCEPT ![f].ph = IdlePh]
+                           /\ UNCHANGED cnt
+                      ELSE \/ /\ rec' = [rec EXCEPT ![f] = fallbackRec]
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh,
+                                                    ![f].cpPending = IF baseCp.has THEN FALSE ELSE b.cpPending]
+                              /\ UNCHANGED cnt
+                           \/ /\ cnt.fails < MaxFail
+                              /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+                              /\ rec' = rec
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh,
+                                                    ![f].cpPending = IF baseCp.has THEN TRUE ELSE b.cpPending]
                    /\ req' = [req EXCEPT ![ph.r] = RetireReq("dropped")]
                    /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE], {ph.r})
-                   /\ UNCHANGED <<disk, editor, cnt>>
+                   /\ UNCHANGED <<disk, editor>>
                 \/ /\ ~Cancelled(f, ph.r)
                    /\ buf' = [buf EXCEPT ![f].ph.st = "readyRename"]
                    /\ UNCHANGED <<disk, rec, editor, req, cnt, g>>
                 \/ /\ cnt.fails < MaxFail
-                   /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
-                   /\ rec' = [rec EXCEPT ![f] = fallbackRec]
-                   /\ buf' = [buf EXCEPT ![f].ph = IdlePh]
+                   /\ IF FileBeforePending
+                      THEN /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+                           /\ rec' = rec
+                           /\ buf' = [buf EXCEPT ![f].ph = IdlePh]
+                      ELSE \/ /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+                              /\ rec' = [rec EXCEPT ![f] = fallbackRec]
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh,
+                                                    ![f].cpPending = IF baseCp.has THEN FALSE ELSE b.cpPending]
+                           \/ /\ cnt.fails + 2 <= MaxFail
+                              /\ cnt' = [cnt EXCEPT !.fails = @ + 2]
+                              /\ rec' = rec
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh,
+                                                    ![f].cpPending = IF baseCp.has THEN TRUE ELSE b.cpPending]
                    /\ req' = [req EXCEPT ![ph.r] = RetireReq("failed")]
                    /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE], {ph.r})
                    /\ UNCHANGED <<disk, editor>>
           \/ /\ ph.st = "pend" /\ ph.kind # "minga"
              /\ \/ \* check_reject_disk in reject_task_offer refuses if disk changed before rename (process.ex:5966).
                    /\ ph.kind = "reject" /\ ph.from = "editor" /\ editor.mode = "undo_task" /\ disk[f] # b.saved
-                   /\ rec' = [rec EXCEPT ![f] = fallbackRec]
-                   /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = 0]
+                   /\ IF FileBeforePending
+                      THEN /\ rec' = rec
+                           /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = 0]
+                           /\ UNCHANGED cnt
+                      ELSE \/ /\ rec' = [rec EXCEPT ![f] = fallbackRec]
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = 0,
+                                                    ![f].cpPending = IF baseCp.has THEN FALSE ELSE b.cpPending]
+                              /\ UNCHANGED cnt
+                           \/ /\ cnt.fails < MaxFail
+                              /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+                              /\ rec' = rec
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = 0,
+                                                    ![f].cpPending = IF baseCp.has THEN TRUE ELSE b.cpPending]
                    /\ EdLater(ph.from, "refused", f, ph.kind, [g EXCEPT !.windowHit[f] = FALSE])
-                   /\ UNCHANGED <<disk, req, cnt>>
+                   /\ UNCHANGED <<disk, req>>
                 \/ /\ ~(ph.kind = "reject" /\ ph.from = "editor" /\ editor.mode = "undo_task" /\ disk[f] # b.saved)
                    /\ disk' = [disk EXCEPT ![f] = Text(ph.nxt)]
                    /\ g' = LandG(g, f, ph.kind, ph.nxt, ph.r)
                    /\ buf' = [buf EXCEPT ![f].ph.st = "file"]
                    /\ UNCHANGED <<rec, editor, req, cnt>>
                 \/ /\ cnt.fails < MaxFail
-                   /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
-                   /\ rec' = IF ph.staged \/ ph.kind = "reject" THEN [rec EXCEPT ![f] = fallbackRec] ELSE rec
-                   /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = revFail]
+                   /\ IF ph.kind = "reject" /\ ~FileBeforePending
+                      THEN \/ /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+                              /\ rec' = [rec EXCEPT ![f] = fallbackRec]
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = revFail,
+                                                    ![f].cpPending = IF baseCp.has THEN FALSE ELSE b.cpPending]
+                           \/ /\ cnt.fails + 2 <= MaxFail
+                              /\ cnt' = [cnt EXCEPT !.fails = @ + 2]
+                              /\ rec' = rec
+                              /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = revFail,
+                                                    ![f].cpPending = IF baseCp.has THEN TRUE ELSE b.cpPending]
+                      ELSE /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+                           \* Failed staged save leaves any surviving pending checkpoint on disk and schedules deferred swap write.
+                           /\ rec' = rec
+                           /\ buf' = [buf EXCEPT ![f].ph = IdlePh, ![f].rev = revFail]
                    /\ EdLater(ph.from, "fail", f, ph.kind, [g EXCEPT !.windowHit[f] = FALSE])
                    /\ UNCHANGED <<disk, req>>
           \/ /\ ph.st = "readyRename"
@@ -677,12 +762,12 @@ PhaseStep(f) ==
                            /\ UNCHANGED editor
                       ELSE /\ EdLater(ph.from, "ok", f, ph.kind, gSave)
                            /\ UNCHANGED req
-                \/ \* Checkpoint promotion fails after file write: keeps previous swap record and sets cpPending = TRUE until flushed or replaced.
+                \/ \* Checkpoint promotion fails after file write: keeps previous swap record and sets cpPending when MarkPendingOnStagedFail holds (#5780).
                    /\ cnt.fails < MaxFail
                    /\ rec[f] # targetRec
                    /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
                    /\ rec' = rec
-                   /\ buf' = [buf EXCEPT ![f] = MaybeRetryAfterCommit(ph.kind, [bCore EXCEPT !.cpPending = TRUE])]
+                   /\ buf' = [buf EXCEPT ![f] = MaybeRetryAfterCommit(ph.kind, [bCore EXCEPT !.cpPending = markUncommitted \/ b.cpPending])]
                    /\ UNCHANGED disk
                    /\ IF ph.kind = "minga"
                       THEN /\ req' = [req EXCEPT ![ph.r] = RetireReq("applied")]
@@ -691,6 +776,18 @@ PhaseStep(f) ==
                       ELSE /\ EdLater(ph.from, "ok", f, ph.kind, gSave)
                            /\ UNCHANGED req
        /\ UNCHANGED <<cfg, task, typed>>
+
+\* Deferred dirty swap publication (admit_current_swap / write_swap): replaces any surviving pending record on a dirty buffer, or fails.
+WriteDirtySwap(f) ==
+    /\ buf[f].open /\ ~Busy(buf[f]) /\ Dirty(buf[f])
+    /\ (rec[f].pending.has \/ (DirtySwapSeed /\ rec[f].dirty # Cp(buf[f].au)))
+    /\ LET dirtyRec == [committed |-> BaseCp(f, buf[f]), pending |-> NoCp, dirty |-> Cp(buf[f].au)]
+       IN \/ /\ rec' = [rec EXCEPT ![f] = dirtyRec]
+             /\ UNCHANGED cnt
+          \/ /\ cnt.fails < MaxFail
+             /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+             /\ UNCHANGED rec
+    /\ UNCHANGED <<cfg, disk, buf, editor, task, req, typed, g>>
 
 \* The file watcher takes an outside change into a clean buffer (decision 10).
 Watcher(f) ==
@@ -790,30 +887,51 @@ Keep(f) ==
     /\ Call(f, [k |-> "keep"], editor)
     /\ UNCHANGED <<cfg, task, typed>>
 
-\* SPC a d. Captures the offered revision; with unsaved edits you answer y and yPending stays active through reject completion or refusal.
-StartRejectHere(f) ==
-    /\ EditorIdle /\ buf[f].open /\ HasMinga(f) /\ cnt.reviews < MaxReview
+\* SPC a d on a clean buffer rejects immediately without a y prompt (InFileReview.decide).
+StartRejectHereClean(f) ==
+    /\ EditorIdle /\ buf[f].open /\ ~Dirty(buf[f]) /\ HasMinga(f) /\ cnt.reviews < MaxReview
     /\ cnt' = [cnt EXCEPT !.reviews = @ + 1]
     /\ LET r0 == buf[f].rev
+       IN editor' = [IdleEditor EXCEPT !.prog = <<[k |-> "reject", f |-> f, rev |-> r0]>>,
+                                      !.mode = "reject_here", !.offered = {f}, !.origin = f,
+                                      !.offerRev = [x \in Files |-> IF x = f THEN r0 ELSE 0]]
+    /\ UNCHANGED <<cfg, disk, rec, buf, task, req, typed, g>>
+
+\* SPC a d on a dirty buffer shows the SaveAndRejectChange offer first, capturing the offered file and revision when shown.
+OfferRejectHere(f) ==
+    /\ EditorIdle /\ buf[f].open /\ Dirty(buf[f]) /\ HasMinga(f) /\ cnt.reviews < MaxReview
+    /\ cnt' = [cnt EXCEPT !.reviews = @ + 1]
+    /\ LET r0 == buf[f].rev
+       IN editor' = [IdleEditor EXCEPT !.mode = "offer_reject_here", !.offered = {f}, !.origin = f,
+                                      !.offerRev = [x \in Files |-> IF x = f THEN r0 ELSE 0],
+                                      !.unsaved = {f}]
+    /\ UNCHANGED <<cfg, disk, rec, buf, task, req, typed, g>>
+
+\* Answering y on SPC a d: validates the presented offer, records queued requests independently of yPending, and starts save+reject.
+ConfirmRejectHere ==
+    /\ editor.mode = "offer_reject_here" /\ ~editor.wait /\ editor.prog = <<>>
+    /\ LET f == editor.origin
+           r0 == editor.offerRev[f]
+           P == TaskParked(buf[f])
+           yAtPress == {r \in Reqs : ReqFile(r) = f /\ (req[r].st \in {"sent", "parked"} \/ InflightPreCheck(r))}
            drop == [k |-> "drop_y", f |-> f, rev |-> r0]
            dropsave == [k |-> "drop_save", f |-> f, rev |-> r0]
            save == [k |-> "save", f |-> f, rev |-> r0]
            rej == [k |-> "reject", f |-> f, rev |-> r0]
-           P == TaskParked(buf[f])
-       IN IF Dirty(buf[f])
-          THEN /\ editor' = [prog |-> IF SaveBeforeDrop THEN <<save, drop, rej>>
-                                      ELSE IF DropAndSaveAtomic THEN <<dropsave, rej>>
-                                      ELSE <<drop, save, rej>>,
-                             wait |-> FALSE, mode |-> "reject_here", skip |-> {}, hold |-> FALSE,
-                             offered |-> {f}, origin |-> f]
-               /\ g' = [g EXCEPT !.yPark = [r \in Reqs |-> @[r] \/ r \in P],
+       IN IF ~buf[f].open \/ buf[f].rev # r0 \/ ~HasMinga(f)
+          THEN /\ editor' = IdleEditor
+               /\ buf' = [buf EXCEPT ![f].rev = 0]
+               /\ UNCHANGED <<g, req>>
+          ELSE /\ editor' = [editor EXCEPT !.prog = IF SaveBeforeDrop THEN <<save, drop, rej>>
+                                                    ELSE IF DropAndSaveAtomic THEN <<dropsave, rej>>
+                                                    ELSE <<drop, save, rej>>,
+                                           !.mode = "reject_here"]
+               /\ g' = [g EXCEPT !.yPark = [r \in Reqs |-> @[r] \/ (r \in yAtPress)],
                                  !.yPending[f] = (CancelFlags /\ ~SaveBeforeDrop)]
                /\ req' = [r \in Reqs |-> IF CancelFlags /\ ~SaveBeforeDrop /\ r \in P
                                          THEN [req[r] EXCEPT !.cancel = TRUE] ELSE req[r]]
-          ELSE /\ editor' = [prog |-> <<rej>>, wait |-> FALSE, mode |-> "reject_here",
-                             skip |-> {}, hold |-> FALSE, offered |-> {f}, origin |-> f]
-               /\ UNCHANGED <<g, req>>
-    /\ UNCHANGED <<cfg, disk, rec, buf, task, typed>>
+               /\ UNCHANGED buf
+    /\ UNCHANGED <<cfg, disk, rec, task, cnt, typed>>
 
 \* Cmd-. The task hears it asynchronously. Under CancelFlags its requests are marked cancelled at once.
 PressStopG ==
@@ -829,30 +947,52 @@ PressStop ==
     /\ req' = PressStopReq
     /\ UNCHANGED <<cfg, disk, rec, buf, editor, cnt, typed>>
 
-\* SPC a u. You answer y: ALWAYS issues Stop to a live task, waits for halt under UndoWaitsForHalt,
-\* saves all offered unsaved files first, then rejects non-origin files and rejects origin iff all succeeded.
-StartUndoTask ==
+\* SPC a u offer: observes offered files, dirty set, and revisions when the RejectTask prompt is presented.
+OfferUndoTask ==
     /\ EditorIdle /\ (\A f \in Files : buf[f].open) /\ (\E f \in Files : HasMinga(f))
     /\ cnt.reviews < MaxReview
     /\ cnt' = [cnt EXCEPT !.reviews = @ + 1]
     /\ \E origin \in {f \in Files : HasMinga(f)} :
          LET offered == {f \in Files : HasMinga(f)}
-             other == CHOOSE x \in Files : x # origin
-             order == IF other \in offered THEN <<other, origin>> ELSE <<origin>>
-             saves == SelectSeq([i \in 1..Len(order) |-> [k |-> "undo_save", f |-> order[i], rev |-> buf[order[i]].rev]],
-                                LAMBDA c : Dirty(buf[c.f]))
-             rejects == [i \in 1..Len(order) |-> [k |-> "undo_reject", f |-> order[i], rev |-> buf[order[i]].rev]]
-         IN editor' = [prog |-> <<[k |-> "halt", f |-> "none", rev |-> 0]>> \o saves \o rejects,
-                       wait |-> FALSE, mode |-> "undo_task", skip |-> {}, hold |-> FALSE,
-                       offered |-> offered, origin |-> origin]
-    /\ LET yAtPress == [r \in Reqs |-> req[r].st \in {"sent", "parked"} \/ InflightPreCheck(r)]
-       IN IF task.alive /\ ~task.pressed
-          THEN /\ task' = [task EXCEPT !.pressed = TRUE]
-               /\ g' = [PressStopG EXCEPT !.yPark = [r \in Reqs |-> @[r] \/ yAtPress[r]]]
-               /\ req' = PressStopReq
-          ELSE /\ g' = [g EXCEPT !.yPark = [r \in Reqs |-> @[r] \/ yAtPress[r]]]
-               /\ UNCHANGED <<task, req>>
-    /\ UNCHANGED <<cfg, disk, rec, buf, typed>>
+             unsaved == {f \in offered : Dirty(buf[f])}
+             offerRev == [f \in Files |-> IF f \in offered THEN buf[f].rev ELSE 0]
+         IN editor' = [IdleEditor EXCEPT !.mode = "offer_undo_task", !.offered = offered,
+                                        !.origin = origin, !.offerRev = offerRev, !.unsaved = unsaved]
+    /\ UNCHANGED <<cfg, disk, rec, buf, task, req, typed, g>>
+
+\* Answering y on SPC a u: checks origin offer currency, stops any live task, waits for halt under UndoWaitsForHalt,
+\* saves all offered unsaved files first, then rejects non-origin files and rejects origin iff all succeeded.
+ConfirmUndoTask ==
+    /\ editor.mode = "offer_undo_task" /\ ~editor.wait /\ editor.prog = <<>>
+    /\ LET origin == editor.origin
+           offered == editor.offered
+       IN IF ~buf[origin].open \/ buf[origin].rev # editor.offerRev[origin] \/ ~HasMinga(origin)
+          THEN /\ editor' = IdleEditor
+               /\ buf' = [f \in Files |-> [buf[f] EXCEPT !.rev = 0]]
+               /\ UNCHANGED <<task, req, g>>
+          ELSE /\ LET other == CHOOSE x \in Files : x # origin
+                      order == IF other \in offered THEN <<other, origin>> ELSE <<origin>>
+                      saves == SelectSeq([i \in 1..Len(order) |-> [k |-> "undo_save", f |-> order[i], rev |-> editor.offerRev[order[i]]]],
+                                         LAMBDA c : c.f \in editor.unsaved)
+                      rejects == [i \in 1..Len(order) |-> [k |-> "undo_reject", f |-> order[i], rev |-> editor.offerRev[order[i]]]]
+                  IN editor' = [editor EXCEPT !.prog = <<[k |-> "halt", f |-> "none", rev |-> 0]>> \o saves \o rejects,
+                                              !.mode = "undo_task"]
+               /\ LET yAtPress == [r \in Reqs |-> req[r].st \in {"sent", "parked"} \/ InflightPreCheck(r)]
+                  IN IF task.alive /\ ~task.pressed
+                     THEN /\ task' = [task EXCEPT !.pressed = TRUE]
+                          /\ g' = [PressStopG EXCEPT !.yPark = [r \in Reqs |-> @[r] \/ yAtPress[r]]]
+                          /\ req' = PressStopReq
+                     ELSE /\ g' = [g EXCEPT !.yPark = [r \in Reqs |-> @[r] \/ yAtPress[r]]]
+                          /\ UNCHANGED <<task, req>>
+               /\ UNCHANGED buf
+    /\ UNCHANGED <<cfg, disk, rec, cnt, typed>>
+
+\* Answering n / Esc on a presented SPC a d or SPC a u offer dismisses the prompt without acting.
+CancelOffer ==
+    /\ editor.mode \in {"offer_reject_here", "offer_undo_task"} /\ ~editor.wait /\ editor.prog = <<>>
+    /\ editor' = IdleEditor
+    /\ buf' = [f \in Files |-> [buf[f] EXCEPT !.rev = 0]]
+    /\ UNCHANGED <<cfg, disk, rec, task, req, cnt, typed, g>>
 
 \* The editor runs the next step of a multi-step command.
 EditorStep ==
@@ -865,39 +1005,64 @@ EditorStep ==
                  /\ g' = [g EXCEPT !.undoPassed = [f \in Files |-> @[f] \/ f \notin editor.offered]]
                  /\ UNCHANGED <<buf, disk, rec, task, req, cnt>>
             [] c.k = "undo_save" ->
-                 /\ buf[c.f].open /\ ~Busy(buf[c.f])
-                 /\ IF buf[c.f].rev # c.rev
-                    THEN /\ editor' = NormEd([rest EXCEPT !.skip = @ \cup {c.f}, !.hold = TRUE])
-                         /\ UNCHANGED <<buf, disk, rec, task, g, req, cnt>>
-                    ELSE /\ Handle(c.f, buf[c.f], [k |-> "undo_save"], "editor", [rest EXCEPT !.wait = TRUE])
-                         /\ UNCHANGED task
-            [] c.k = "undo_reject" ->
-                 IF c.f \in editor.skip \/ (c.f = editor.origin /\ editor.hold)
-                 THEN /\ editor' = NormEd(rest)
-                      /\ buf' = [buf EXCEPT ![c.f].rev = 0]
-                      /\ g' = [g EXCEPT !.undoPassed[c.f] = TRUE]
-                      /\ UNCHANGED <<disk, rec, task, req, cnt>>
-                 ELSE /\ buf[c.f].open /\ ~Busy(buf[c.f])
+                 IF ~buf[c.f].open
+                 THEN /\ editor' = NormEd([rest EXCEPT !.skip = @ \cup {c.f}, !.hold = TRUE])
+                      /\ UNCHANGED <<buf, disk, rec, task, g, req, cnt>>
+                 ELSE /\ ~Busy(buf[c.f])
                       /\ IF buf[c.f].rev # c.rev
                          THEN /\ editor' = NormEd([rest EXCEPT !.skip = @ \cup {c.f}, !.hold = TRUE])
-                              /\ buf' = [buf EXCEPT ![c.f].rev = 0]
-                              /\ g' = [g EXCEPT !.undoPassed[c.f] = TRUE]
-                              /\ UNCHANGED <<disk, rec, task, req, cnt>>
+                              /\ UNCHANGED <<buf, disk, rec, task, g, req, cnt>>
+                         ELSE /\ Handle(c.f, buf[c.f], [k |-> "undo_save"], "editor", [rest EXCEPT !.wait = TRUE])
+                              /\ UNCHANGED task
+            [] c.k = "undo_reject" ->
+                 IF c.f \in editor.skip \/ (c.f = editor.origin /\ editor.hold)
+                 THEN LET edNext == NormEd(rest)
+                          gg1 == [g EXCEPT !.undoPassed[c.f] = TRUE]
+                      IN /\ editor' = edNext
+                         /\ buf' = [buf EXCEPT ![c.f].rev = 0]
+                         /\ g' = IF edNext = IdleEditor
+                                 THEN [gg1 EXCEPT !.undoRejectStarted = FALSE, !.undoRejected = [x \in Files |-> FALSE]]
+                                 ELSE gg1
+                         /\ UNCHANGED <<disk, rec, task, req, cnt>>
+                 ELSE IF ~buf[c.f].open
+                 THEN LET edNext == NormEd([rest EXCEPT !.skip = @ \cup {c.f}, !.hold = TRUE])
+                          gg1 == [g EXCEPT !.undoPassed[c.f] = TRUE]
+                      IN /\ editor' = edNext
+                         /\ g' = IF edNext = IdleEditor
+                                 THEN [gg1 EXCEPT !.undoRejectStarted = FALSE, !.undoRejected = [x \in Files |-> FALSE]]
+                                 ELSE gg1
+                         /\ UNCHANGED <<buf, disk, rec, task, req, cnt>>
+                 ELSE /\ ~Busy(buf[c.f])
+                      /\ IF buf[c.f].rev # c.rev
+                         THEN LET edNext == NormEd([rest EXCEPT !.skip = @ \cup {c.f}, !.hold = TRUE])
+                                  gg1 == [g EXCEPT !.undoPassed[c.f] = TRUE]
+                              IN /\ editor' = edNext
+                                 /\ buf' = [buf EXCEPT ![c.f].rev = 0]
+                                 /\ g' = IF edNext = IdleEditor
+                                         THEN [gg1 EXCEPT !.undoRejectStarted = FALSE, !.undoRejected = [x \in Files |-> FALSE]]
+                                         ELSE gg1
+                                 /\ UNCHANGED <<disk, rec, task, req, cnt>>
                          ELSE /\ Call(c.f, [k |-> "undo_reject"], rest)
                               /\ UNCHANGED task
             [] OTHER ->
                  \* reject_here steps: save / drop_y / drop_save / reject
-                 /\ buf[c.f].open /\ ~Busy(buf[c.f])
-                 /\ IF buf[c.f].rev # c.rev
-                    THEN /\ editor' = IdleEditor
-                         /\ buf' = [buf EXCEPT ![c.f].rev = 0]
-                         /\ g' = [g EXCEPT !.yPending[c.f] = FALSE]
-                         /\ UNCHANGED <<disk, rec, task, req, cnt>>
-                    ELSE /\ Call(c.f, [k |-> c.k], rest)
-                         /\ UNCHANGED task
+                 IF ~buf[c.f].open
+                 THEN /\ editor' = IdleEditor
+                      /\ g' = [g EXCEPT !.yPending[c.f] = FALSE,
+                                        !.yPark = [r \in Reqs |-> @[r] /\ ~(ReqFile(r) = c.f /\ req[r].st = "sent")]]
+                      /\ UNCHANGED <<buf, disk, rec, task, req, cnt>>
+                 ELSE /\ ~Busy(buf[c.f])
+                      /\ IF buf[c.f].rev # c.rev
+                         THEN /\ editor' = IdleEditor
+                              /\ buf' = [buf EXCEPT ![c.f].rev = 0]
+                              /\ g' = [g EXCEPT !.yPending[c.f] = FALSE,
+                                                !.yPark = [r \in Reqs |-> @[r] /\ ~(ReqFile(r) = c.f /\ req[r].st = "sent")]]
+                              /\ UNCHANGED <<disk, rec, task, req, cnt>>
+                         ELSE /\ Call(c.f, [k |-> c.k], rest)
+                              /\ UNCHANGED task
     /\ UNCHANGED <<cfg, typed>>
 ---------------------------------------------------------------------------
-(* The world: an outside writer, a crash, a restart.                      *)
+(* The world: an outside writer, orderly buffer close, abrupt OS crash, restart. *)
 
 \* A git checkout or a formatter in your terminal. It adds O1, and a checkout may also take Minga's lines out.
 OutsideWrite ==
@@ -913,39 +1078,80 @@ OutsideWrite ==
                           !.windowHit[f] = @ \/ (buf[f].ph.st \in {"pend", "readyRename"})]
     /\ UNCHANGED <<cfg, rec, buf, editor, task, req, typed>>
 
-\* The whole OS process dies. Disk and records survive (flushing uncommitted clean checkpoints on terminate, unless swap write fails).
 NeedCrashFlush(f) ==
     buf[f].open /\ buf[f].ph.st = "idle" /\ ~Dirty(buf[f]) /\ buf[f].cpPending /\ buf[f].memCp.has /\ CommitOnOpen
-    /\ rec[f] # [committed |-> buf[f].memCp, pending |-> NoCp]
+    /\ rec[f] # [committed |-> buf[f].memCp, pending |-> NoCp, dirty |-> NoCp]
 
+\* Orderly buffer termination (GenServer.stop or BEAM terminate/2): flushes uncommitted clean checkpoints or dirty/saved swap unless swap I/O fails.
+OrderlyTerminate(f) ==
+    /\ cnt.closes < MaxClose
+    /\ buf[f].open /\ ~Busy(buf[f])
+    /\ LET b == buf[f]
+           baseCp == BaseCp(f, b)
+       IN /\ IF NeedCrashFlush(f)
+             THEN \/ /\ rec' = [rec EXCEPT ![f] = [committed |-> b.memCp, pending |-> NoCp, dirty |-> NoCp]]
+                     /\ cnt' = [cnt EXCEPT !.closes = @ + 1]
+                     /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE, !.yPending[f] = FALSE,
+                                               !.parkLog[f] = <<>>, !.resolveLog[f] = <<>>],
+                                     {r \in Reqs : ReqFile(r) = f})
+                  \/ /\ cnt.fails < MaxFail
+                     /\ cnt' = [cnt EXCEPT !.closes = @ + 1, !.fails = @ + 1]
+                     /\ UNCHANGED rec
+                     /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE, !.yPending[f] = FALSE,
+                                               !.unflushedLostCp[f] = @ \/ (DirtySwapSeed /\ ~rec[f].committed.has /\ ~rec[f].pending.has),
+                                               !.parkLog[f] = <<>>, !.resolveLog[f] = <<>>],
+                                     {r \in Reqs : ReqFile(r) = f})
+             ELSE IF Dirty(b)
+             THEN \/ /\ rec' = [rec EXCEPT ![f] = [committed |-> baseCp, pending |-> NoCp, dirty |-> Cp(b.au)]]
+                     /\ cnt' = [cnt EXCEPT !.closes = @ + 1]
+                     /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE, !.yPending[f] = FALSE,
+                                               !.parkLog[f] = <<>>, !.resolveLog[f] = <<>>],
+                                     {r \in Reqs : ReqFile(r) = f})
+                  \/ /\ rec' = [rec EXCEPT ![f] = [committed |-> baseCp, pending |-> NoCp, dirty |-> NoCp]]
+                     /\ cnt' = [cnt EXCEPT !.closes = @ + 1]
+                     /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE, !.yPending[f] = FALSE,
+                                               !.parkLog[f] = <<>>, !.resolveLog[f] = <<>>],
+                                     {r \in Reqs : ReqFile(r) = f})
+                  \/ /\ cnt.fails < MaxFail
+                     /\ cnt' = [cnt EXCEPT !.closes = @ + 1, !.fails = @ + 1]
+                     /\ UNCHANGED rec
+                     /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE, !.yPending[f] = FALSE,
+                                               !.unflushedLostCp[f] = @ \/ (DirtySwapSeed /\ b.cpPending /\ b.memCp.has /\ ~rec[f].committed.has /\ ~rec[f].pending.has),
+                                               !.parkLog[f] = <<>>, !.resolveLog[f] = <<>>],
+                                     {r \in Reqs : ReqFile(r) = f})
+             ELSE /\ cnt' = [cnt EXCEPT !.closes = @ + 1]
+                  /\ UNCHANGED rec
+                  /\ g' = RetireG([g EXCEPT !.windowHit[f] = FALSE, !.yPending[f] = FALSE,
+                                            !.parkLog[f] = <<>>, !.resolveLog[f] = <<>>],
+                                  {r \in Reqs : ReqFile(r) = f})
+          /\ buf' = [buf EXCEPT ![f] = ClosedBuf]
+          /\ req' = [r \in Reqs |-> IF ReqFile(r) = f /\ req[r].st \notin Done THEN RetireReq("refused") ELSE req[r]]
+    /\ UNCHANGED <<cfg, disk, editor, task, typed>>
+
+\* Abrupt OS process death (SIGKILL / power loss). Disk and records survive as written; terminate/2 cannot run to flush memCp.
 Crash ==
     /\ cnt.crashes < MaxCrash
-    /\ IF \A f \in Files : ~NeedCrashFlush(f)
-       THEN /\ cnt' = [cnt EXCEPT !.crashes = @ + 1]
-            /\ UNCHANGED rec
-       ELSE \E failSet \in SUBSET {f \in Files : NeedCrashFlush(f)} :
-             /\ cnt.fails + Cardinality(failSet) <= MaxFail
-             /\ cnt' = [cnt EXCEPT !.crashes = @ + 1, !.fails = @ + Cardinality(failSet)]
-             /\ rec' = [f \in Files |->
-                          IF NeedCrashFlush(f) /\ f \notin failSet
-                          THEN [committed |-> buf[f].memCp, pending |-> NoCp]
-                          ELSE rec[f]]
+    /\ cnt' = [cnt EXCEPT !.crashes = @ + 1]
+    /\ g' = RetireG([g EXCEPT !.windowHit = [f \in Files |-> FALSE], !.yPending = [f \in Files |-> FALSE],
+                              !.undoPassed = [f \in Files |-> FALSE],
+                              !.undoRejectStarted = FALSE,
+                              !.undoRejected = [f \in Files |-> FALSE],
+                              !.unflushedLostCp = [f \in Files |->
+                                  @[f] \/ (DirtySwapSeed /\ buf[f].open /\ ~rec[f].committed.has /\ ~rec[f].pending.has
+                                           /\ ((buf[f].cpPending /\ buf[f].memCp.has) \/ (buf[f].ph.st = "file" /\ buf[f].ph.kind \in {"save", "force"})))],
+                              !.parkLog = [f \in Files |-> <<>>], !.resolveLog = [f \in Files |-> <<>>]], Reqs)
     /\ buf' = [f \in Files |-> ClosedBuf]
     /\ editor' = IdleEditor
     /\ task' = [alive |-> FALSE, pressed |-> FALSE, handled |-> FALSE]
     /\ req' = [r \in Reqs |-> IF req[r].st \in Done THEN req[r] ELSE RetireReq("lost")]
-    \* The park and retry logs describe buffers that no longer exist.
-    /\ g' = RetireG([g EXCEPT !.windowHit = [f \in Files |-> FALSE], !.yPending = [f \in Files |-> FALSE],
-                              !.undoPassed = [f \in Files |-> FALSE],
-                              !.parkLog = [f \in Files |-> <<>>], !.resolveLog = [f \in Files |-> <<>>]], Reqs)
-    /\ UNCHANGED <<cfg, disk, typed>>
+    /\ UNCHANGED <<cfg, disk, rec, typed>>
 
 \* Decision 7, "Opening a file". Takeover checkpoint publish can fail under MaxFail, leaving cpPending = TRUE until flushed or replaced.
 Restart ==
     /\ \A f \in Files : ~buf[f].open
-    /\ cnt.crashes > 0
+    /\ (cnt.crashes > 0 \/ cnt.closes > 0)
     /\ LET openAu == [f \in Files |-> OpenAuth(rec[f], disk[f])]
-           target == [f \in Files |-> [committed |-> Cp(openAu[f]), pending |-> NoCp]]
+           target == [f \in Files |-> [committed |-> Cp(openAu[f]), pending |-> NoCp, dirty |-> NoCp]]
            needTakeover == {f \in Files : CommitOnOpen /\ rec[f] # target[f]}
        IN \E failSet \in SUBSET needTakeover :
             /\ cnt.fails + Cardinality(failSet) <= MaxFail
@@ -958,16 +1164,36 @@ Restart ==
                          IF CommitOnOpen /\ f \notin failSet THEN target[f] ELSE rec[f]]
     /\ UNCHANGED <<cfg, disk, editor, task, req, typed, g>>
 
+Reopen(f) ==
+    /\ ~buf[f].open /\ (\E x \in Files : buf[x].open)
+    /\ cnt.closes > 0
+    /\ LET openAu == OpenAuth(rec[f], disk[f])
+           target == [committed |-> Cp(openAu), pending |-> NoCp, dirty |-> NoCp]
+           needTakeover == CommitOnOpen /\ rec[f] # target
+       IN \/ /\ buf' = [buf EXCEPT ![f] = [ClosedBuf EXCEPT !.open = TRUE, !.au = openAu, !.saved = disk[f],
+                                                            !.memCp = IF CommitOnOpen THEN Cp(openAu) ELSE rec[f].committed,
+                                                            !.cpPending = FALSE]]
+             /\ rec' = [rec EXCEPT ![f] = IF needTakeover THEN target ELSE rec[f]]
+             /\ UNCHANGED cnt
+          \/ /\ needTakeover /\ cnt.fails < MaxFail
+             /\ cnt' = [cnt EXCEPT !.fails = @ + 1]
+             /\ buf' = [buf EXCEPT ![f] = [ClosedBuf EXCEPT !.open = TRUE, !.au = openAu, !.saved = disk[f],
+                                                            !.memCp = Cp(openAu), !.cpPending = TRUE]]
+             /\ UNCHANGED rec
+    /\ UNCHANGED <<cfg, disk, editor, task, req, typed, g>>
+
 ---------------------------------------------------------------------------
 
 UserStep ==
     \/ \E u \in UAtoms : Type(u) \/ Undo(u)
-    \/ \E f \in Files : Save(f) \/ AnswerPrompt(f) \/ Keep(f) \/ StartRejectHere(f)
-    \/ StartUndoTask
+    \/ \E f \in Files : Save(f) \/ AnswerPrompt(f) \/ Keep(f) \/ StartRejectHereClean(f) \/ OfferRejectHere(f)
+    \/ OfferUndoTask \/ ConfirmRejectHere \/ ConfirmUndoTask \/ CancelOffer
     \/ PressStop
 
+AnswerReviewPrompt == ConfirmRejectHere \/ ConfirmUndoTask \/ CancelOffer
+
 Next ==
-    \/ \E f \in Files : BufStep(f) \/ Watcher(f) \/ AutoSaveFires(f)
+    \/ \E f \in Files : BufStep(f) \/ Watcher(f) \/ AutoSaveFires(f) \/ WriteDirtySwap(f) \/ OrderlyTerminate(f) \/ Reopen(f)
     \/ \E r \in Reqs : TaskIssue(r)
     \/ TaskHandleStop
     \/ EditorStep
@@ -983,20 +1209,21 @@ Fairness ==
     /\ \A r \in Reqs : WF_vars(TaskIssue(r))
     /\ WF_vars(TaskHandleStop)
     /\ WF_vars(EditorStep)
-    /\ MaxCrash > 0 => WF_vars(Restart)
-    /\ UserAnswersPrompts => \A f \in AtomFiles : WF_vars(AnswerPrompt(f)) /\ WF_vars(RecoverSave(f))
+    /\ (MaxCrash > 0 \/ MaxClose > 0) => WF_vars(Restart)
+    /\ MaxClose > 0 => \A f \in AtomFiles : WF_vars(Reopen(f))
+    /\ UserAnswersPrompts => (\A f \in AtomFiles : WF_vars(AnswerPrompt(f)) /\ WF_vars(RecoverSave(f))) /\ WF_vars(AnswerReviewPrompt)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
-\* TLC VIEW for the safety-only configs. Once a request is done, nothing reads the text it read, its cancel mark or its per-request ghost flags (which RetireReq/RetireG already clear), and non-applied terminal outcomes are indistinguishable. cpPending is unobservable once crashes cannot occur or rec already matches memCp, and user atoms absent from disk and buffer state cannot violate UnsavedNeverOnDisk again.
+\* TLC VIEW for the safety-only configs. Once a request is done, nothing reads the text it read, its cancel mark or its per-request ghost flags (which RetireReq/RetireG already clear), and non-applied terminal outcomes are indistinguishable. cpPending is unobservable once termination/crashes cannot occur or rec already matches memCp, and user atoms absent from disk and buffer state cannot violate UnsavedNeverOnDisk again.
 DoneR(r) == req[r].st \in Done
 FileDone(f) == \A r \in Reqs : ReqFile(r) = f => DoneR(r)
 ActiveUser(f, u) == ~typed[u] \/ u \in disk[f] \/ buf[f].au[u] # "none" \/ buf[f].ph.nxt[u] # "none"
 View ==
     <<cfg, disk, rec,
       [f \in Files |->
-          [buf[f] EXCEPT !.cpPending = IF cnt.crashes < MaxCrash /\ buf[f].open /\ CommitOnOpen
-                                           /\ rec[f] # [committed |-> buf[f].memCp, pending |-> NoCp]
+          [buf[f] EXCEPT !.cpPending = IF (cnt.crashes < MaxCrash \/ cnt.closes < MaxClose) /\ buf[f].open /\ CommitOnOpen
+                                           /\ rec[f] # [committed |-> buf[f].memCp, pending |-> NoCp, dirty |-> NoCp]
                                         THEN buf[f].cpPending ELSE FALSE]],
       editor, task, cnt, typed,
       [r \in Reqs |-> IF DoneR(r) THEN [st |-> IF req[r].st = "applied" THEN "applied" ELSE "other"] ELSE req[r]],
@@ -1028,6 +1255,13 @@ AppliesOnlyWhenTargetMatches == ~g.stale
 \* Decision 6: SPC a u's y stops the task first, "so it cannot write files the reject has already passed".
 NoLandAfterUndoPassed == \A r \in Reqs : ~g.lateUndo[r]
 
+\* Decision 6: SPC a u runs all required saves before any reject, skips files whose save failed, holds origin whenever any file fails, and allows succeeded non-origin files to reject cleanly.
+UndoTaskContract ==
+    editor.mode = "undo_task" =>
+        /\ ((\E i \in 1..Len(editor.prog) : editor.prog[i].k = "undo_save") => ~g.undoRejectStarted)
+        /\ \A f \in editor.skip : ~g.undoRejected[f]
+        /\ (editor.hold => ~g.undoRejected[editor.origin])
+
 \* AC 1, decision 5: parked requests are retried in the order they parked.
 PosIn(s, x) == CHOOSE i \in 1..Len(s) : s[i] = x
 ArrivalOrder ==
@@ -1045,9 +1279,13 @@ StopHaltsCleanly ==
        /\ \A r \in Reqs : req[r].st \in Done
 
 \* AC 2, decision 7: if the process died now, opening each file would attribute every line correctly.
-\* A line Minga wrote and you have not reviewed keeps its mark; no line gets a wrong author.
+\* Under DirtySwapSeed (a dirty-only swap with no saved checkpoint where both staged save swap writes failed),
+\* cpPending holds the checkpoint in memory until OrderlyTerminate flushes it; abrupt SIGKILL cannot flush it.
+PendingInMemoryOnly(f) ==
+    buf[f].open /\ ((buf[f].cpPending /\ buf[f].memCp.has) \/ (buf[f].ph.st = "file" /\ buf[f].ph.kind \in {"save", "force"}))
 CrashSafeNow ==
     \A f \in Files :
+        (DirtySwapSeed => (~PendingInMemoryOnly(f) /\ ~g.unflushedLostCp[f])) =>
         LET o == OpenAuth(rec[f], disk[f])
         IN \A a \in disk[f] :
               /\ o[a] \in {"minga", "kept"} => a \in MAtoms
