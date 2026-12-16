@@ -1570,7 +1570,7 @@ struct SwiftRustDifferentialTests {
         let added: [Region] = [(0, 77, 0, 0, 0), (0, 78, 6, 0, 6)]
         func copy(_ n: Int) -> [(UInt8, Data)] {
             [
-                (0x01, window(row: UInt16(n))),
+                (0x01, window(row: n == 1 ? 7 : 0)),
                 (0x02, config(cursorLine: UInt32(n))),
                 (0x04, n == 1 ? resident(epoch: 5, lineCount: 3, retain: 0) : resident(epoch: 9, lineCount: 12, retain: 0)),
                 (0x05, overrides(line: UInt32(n + 2))),
@@ -1580,7 +1580,7 @@ struct SwiftRustDifferentialTests {
                 (0x09, message("message \(n)")),
                 (0x0A, overview(revision: UInt64(40 + n), retain: n == 1 ? 1 : 0)),
                 (0x0B, marks(line: UInt32(4 + n))),
-                (0x0C, review(rowID: UInt64(60 + n))),
+                (0x0C, review(rowID: UInt64(2 + n))),
                 (0x0D, n == 1 ? labels(unit: 42, "label 1") : labels(unit: 78, "label 2")),
             ]
         }
@@ -1597,16 +1597,17 @@ struct SwiftRustDifferentialTests {
         #expect(committed.mark(line: 8, pin: false, continuation: false) == nil)
 
         let update = try swiftGutter(twice, context: "every section twice")
-        #expect(update.windowId == 1 && update.contentRow == 2 && update.cursorLine == 2)
+        #expect(update.windowId == 1 && update.contentRow == 0 && update.cursorLine == 2)
         #expect(update.cursorDiagnostic == "message 2")
         #expect(update.replacementEntries?.residentIdentity == Wire.ResidentGutterIdentity(contentEpoch: 9, lineCount: 12))
         let resolved = try #require(update.resolved(reusing: nil))
         #expect(resolved.diagnosticOverview == Wire.DiagnosticOverview(revision: 42, marks: [
             .init(line: 5, severity: .error), .init(line: 6, severity: .error),
         ]))
-        #expect(resolved.reviewMarks == [61: .added, 62: .added])
+        #expect(resolved.reviewMarks == [3: .added, 4: .added])
 
         // Overview marks before their header: the core reads sections into fields whatever their order, and so does Swift.
+        // Production staging of both frames, review rows included, is in MingaTests' VerdictParityTests.
         let marksFirst = Self.gutterBytes([
             (0x01, window(row: 0)), (0x02, config(cursorLine: 0)), (0x04, resident(epoch: 9, lineCount: 12, retain: 1)),
             (0x06, authorship(kind: 1, base: 12, revision: 12)), (0x0B, marks(line: 3)), (0x0A, overview(revision: 43, retain: 0)),

@@ -34,9 +34,10 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
 
     // A repeated section follows the rule the shared Rust core's generated decoder follows (rust/reference/src/gutter.rs):
     // a chunk (0x05, 0x07, 0x08, 0x0B, 0x0C) adds its entries to the copies before it, and any other section takes its
-    // last copy. So each copy is read for its framing as it arrives, but what the command means (a retain flag, a revision,
-    // the cursor message) is checked once, on the last copy, after the loop; a replaced list is charged to the frame's
-    // decode budget only if it is the last copy; and no check depends on the order of the sections.
+    // last copy. So every copy's framing is checked as it arrives, as the generated decoder reads every copy whole, but
+    // what the command means (a retain flag, a revision, the cursor message) is checked once, on the last copy, after
+    // the loop; a replaced list is charged to the frame's decode budget only if it is the last copy; and no check
+    // depends on the order of the sections.
     for _ in 0..<gutterSectionCount {
         guard data.count >= gutterPos + 3 else { throw ProtocolDecodeError.malformed }
         let gsId = data[gutterPos]
@@ -46,18 +47,18 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         guard data.count >= gsEnd else { throw ProtocolDecodeError.malformed }
 
         switch gsId {
-        case 0x01: // Window: window_id(2) + row(2) + col(2) + height(2) + is_active(1) [+ width(2)]
-            guard gsLen >= 9 else { break }
+        case 0x01: // Window: window_id(2) + row(2) + col(2) + height(2) + is_active(1) + width(2)
+            guard gsLen == 11 else { throw ProtocolDecodeError.malformed }
             sawWindow = true
             windowId = try readU16(data, gsStart)
             contentRow = try readU16(data, gsStart + 2)
             contentCol = try readU16(data, gsStart + 4)
             contentHeight = try readU16(data, gsStart + 6)
             isActive = data[gsStart + 8] != 0
-            contentWidth = gsLen >= 11 ? try readU16(data, gsStart + 9) : 0
+            contentWidth = try readU16(data, gsStart + 9)
 
         case 0x02: // Config: cursor_line(4) + style(1) + ln_width(1) + sign_width(1)
-            guard gsLen >= 7 else { break }
+            guard gsLen == 7 else { throw ProtocolDecodeError.malformed }
             sawConfig = true
             cursorLine = try readU32(data, gsStart)
             style = Wire.LineNumberStyle(rawValue: data[gsStart + 4]) ?? .hybrid
@@ -86,8 +87,8 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         // 0x06 to 0x08 and 0x0D (authorship) are the shared Rust core's: Swift reads authorship from its chrome snapshot.
         // Swift still charges their collections to this frame's decode budget, as it did when it decoded them, so authorship
         // and every other collection in the frame stay under one aggregate limit. It reads only the counts and lengths.
-        case 0x06:
-            break
+        case 0x06: // Authorship revision: kind(1) + base_revision(8) + revision(8); the core checks the last copy's meaning
+            guard gsLen == 17 else { throw ProtocolDecodeError.malformed }
 
         case 0x07, 0x08:
             try chargeAuthoredRegions(data: data, start: gsStart, end: gsEnd)
@@ -1313,10 +1314,13 @@ private func chargeAuthorshipLabels(data: Data, start: Int, end: Int) throws {
     try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, textBytes)
 }
 
-/// Runs `body` with its decode-budget charges held back and returns them, for a gutter section a later copy may replace: the caller charges only the last copy's, with `chargeDeferredDecode`, as the core's decoder keeps only that copy. Without a decode pass in progress nothing is charged.
+/// Runs `body` with its decode-budget charges held back and returns them, for a gutter section a later copy may replace: the caller charges only the last copy's, with `chargeDeferredDecode`, as the core's decoder keeps only that copy. The held charges have no limit of their own, so a replaced copy larger than the frame's budget still only has its framing checked; the packet's size bounds it. Without a decode pass in progress nothing is charged.
 private func withDeferredDecodeCharge<T>(_ body: () throws -> T) throws -> (T, FrameResourceWeight) {
-    guard let usage = FrameDecodeAccounting.currentUsage else { return (try body(), FrameResourceWeight()) }
-    let held = FrameResourceUsageBuilder(limit: usage.limit)
+    guard FrameDecodeAccounting.currentUsage != nil else { return (try body(), FrameResourceWeight()) }
+    let held = FrameResourceUsageBuilder(limit: FrameResourceWeight(
+        commands: .max, ownedUTF8Bytes: .max, arrayEntries: .max, rows: .max,
+        spans: .max, overlays: .max, spliceEntries: .max, locatorEntries: .max
+    ))
     let value = try FrameDecodeAccounting.$current.withValue(held, operation: body)
     return (value, held.weight)
 }

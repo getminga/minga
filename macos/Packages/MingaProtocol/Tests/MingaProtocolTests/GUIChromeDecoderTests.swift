@@ -820,8 +820,8 @@ struct GUIGutterDecoderTests {
         #expect(decodedEntries[3].signType == .gitRemoved)
     }
 
-    @Test("Decode gui_gutter with legacy window section layout")
-    func decodeGutterLegacyWindowSection() throws {
+    @Test("A gui_gutter window section without content_width is malformed, as the core's generated decoder reads it")
+    func gutterWindowSectionWithoutWidthIsMalformed() throws {
         var window = Data()
         appendU16(&window, 1)
         appendU16(&window, 0)
@@ -846,16 +846,7 @@ struct GUIGutterDecoderTests {
         data.append(contentsOf: buildSectionData(0x02, config))
         data.append(contentsOf: buildSectionData(0x03, entries))
 
-        let (cmd, _) = try decodeCommand(data: data, offset: 0)
-        guard case .guiGutter(let gutterData) = cmd else {
-            Issue.record("Expected .guiGutter"); return
-        }
-
-        #expect(gutterData.windowId == 1)
-        #expect(gutterData.contentHeight == 24)
-        #expect(gutterData.isActive == true)
-        #expect(gutterData.contentWidth == 0)
-        #expect(gutterData.replacementEntries?.count == 1)
+        #expect(throws: ProtocolDecodeError.self) { _ = try decodeCommand(data: data, offset: 0) }
     }
 
     @Test("Decode resident gutter replacement and retain transitions")
@@ -1033,6 +1024,18 @@ struct GUIGutterDecoderTests {
         let once = try decodeFrame(from: gutter(dense + [(0x03, entries([5]))])).resourceWeight
         #expect(try decodeFrame(from: gutter(repeated)).resourceWeight == once)
 
+        // Every copy is framed whole, as the core's decoder reads it, so a short earlier copy is malformed even when a later one is whole.
+        let shortHeader = Data(repeating: 0, count: 9)
+        for malformed in [
+            [(UInt8(0x01), Data(window(2).prefix(9)))] + dense + [(0x03, entries([5]))],
+            [(UInt8(0x02), Data(config(3).prefix(6)))] + dense + [(0x03, entries([5]))],
+            dense + [(0x03, entries([5])), (0x06, shortHeader)],
+            dense + [(0x03, entries([5])), (0x09, Data([0, 5, 0x61]))],
+            dense + [(0x03, entries([5])), (0x0A, Data([0, 0, 0, 0, 0, 0, 0, 9]))],
+        ] {
+            #expect(throws: ProtocolDecodeError.self) { _ = try decode(malformed) }
+        }
+
         // Dense and resident entries in one command stay malformed in either order.
         for malformed in [
             dense + [(0x03, entries([5])), (0x04, resident(8, 120, retain: 1))],
@@ -1143,6 +1146,17 @@ struct GUIGutterDecoderTests {
         }
         // At the limit the mixed frame decodes; one entry under it, the authorship pushes the frame over.
         _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries))
+        // A replaced label table larger than the whole budget is only checked for framing: the last table fits, so the frame decodes.
+        var oversized = Data()
+        appendU16(&oversized, UInt16(authored.arrayEntries + 1))
+        for unit in 0...UInt64(authored.arrayEntries) {
+            oversized.append(contentsOf: withUnsafeBytes(of: (unit + 100).bigEndian, Array.init))
+            appendString16(&oversized, "x")
+        }
+        _ = try decodeFrame(
+            from: packet(authorship: true, extraSections: [(0x0D, oversized)]),
+            policy: policy(arrayEntries: authored.arrayEntries)
+        )
         _ = try decodeFrame(from: packet(authorship: false), policy: policy(arrayEntries: authored.arrayEntries - 1))
         do {
             _ = try decodeFrame(from: packet(authorship: true), policy: policy(arrayEntries: authored.arrayEntries - 1))

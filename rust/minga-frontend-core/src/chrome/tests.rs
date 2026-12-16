@@ -190,6 +190,28 @@ fn a_gutter_that_does_not_match_its_window_refuses_the_frame() {
 }
 
 #[test]
+fn a_resident_retain_byte_the_protocol_does_not_name_refuses_the_frame() {
+    let mut model = Model::new();
+    let Command::GuiGutter(mut gutter) = resident_gutter(1, 3, Some(Vec::new())) else {
+        unreachable!("resident_gutter builds a gui_gutter")
+    };
+    gutter
+        .resident
+        .as_mut()
+        .expect("a resident header")
+        .retain_overrides = 2;
+    let refused = stage(
+        &mut model,
+        &Chrome::default(),
+        &keyframe(1, vec![resident_window(1), Command::GuiGutter(gutter)]),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        FrameRejectionReason::InvalidRetainedRows
+    );
+}
+
+#[test]
 fn a_retain_with_nothing_committed_to_retain_refuses_the_frame() {
     let mut model = Model::new();
     let refused = stage(
