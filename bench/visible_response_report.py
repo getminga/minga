@@ -1,7 +1,7 @@
 """Reduce private traces offline. Only a matching window sample can close a visible interval."""
 
-from bisect import bisect_left, bisect_right
-from collections import Counter, defaultdict
+from bisect import bisect_left
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -107,7 +107,13 @@ def observe(start, before, frames, matches, period, *, superseded=False, require
     if period:
         result["missed_refreshes"] = [max(0, math.ceil(result[k] / period) - 1) for k in ("lower_ms", "upper_ms")]
     if require_final and stable:
-        result.update(settled_sample=stable["id"], settled_ms=delta(start, stable["time"]))
+        # A row can still be sliding after its digits become legible. Similarly the drawer fades in.
+        # Measure settling only on frames which already satisfy the independent state predicate.
+        for candidate in reversed(frames):
+            if candidate["id"] < stable["id"] or not candidate.get("at_rest", True):
+                break
+            settled = candidate
+        result.update(settled_sample=settled["id"], settled_ms=delta(start, settled["time"]))
     return result
 
 
@@ -148,8 +154,8 @@ class Pixels:
         self.starts = self.y + np.rint(np.arange(18) * rh).astype(int)
         self.reference = self.digits(first, self.starts[np.arange(10)[:, None] + np.arange(1, 8)])
         self.glyph = self.tile(first, 0, "000 one two three four five six".index("x"))
-        if not near(self.normal, [140, 170, 238], 14).sum() > 100 or near(self.accent, [65, 69, 89], 15):
-            raise ValueError("No Normal pill or block cursor in the initial numbered window")
+        if near(self.normal, [140, 170, 238], 14).sum() <= 100 or near(self.accent, [65, 69, 89], 15):
+            raise ValueError("No Normal pill or block cursor in the initial window")
 
     @staticmethod
     def pill(image):
@@ -176,7 +182,15 @@ class Pixels:
         best = int(np.argmin(errors))
         return best if errors[best] < 8 and np.partition(errors, 1)[1] > errors[best] + 2 else None
 
-    def read(self, image, case):
+    def read(self, image, case, last):
+        if case in ("open", "dismiss"):
+            region = self.tray(image).astype(int)
+            bright = np.max(region - self.drawer, axis=2)
+            return dict(drawer_ink=int((bright > 18).sum()), at_rest=bool(np.abs(region - self.tray(last)).mean() < .5))
+        if case == "scroll":
+            # Exclude the caret, title bar, modeline and fading scroll indicator.
+            region = np.s_[self.y + 30:self.y + 150, 10:self.x + 80, 1]
+            return dict(top=self.rank(image), at_rest=bool(np.abs(image[region].astype(int) - last[region]).mean() < .5))
         cells = image[self.rows[:, None], self.cols]
         cursors = np.argwhere(near(cells, self.accent, 16))
         selection = near(cells, [98, 104, 128], 6)
@@ -189,11 +203,6 @@ class Pixels:
         normal = np.abs(self.normal - pill).mean() < 9
         mode = "normal" if normal else "visual" if blue else "insert" if near(pill, [166, 209, 137], 14).sum() > 100 else None
         result = dict(cursor=cursors[0].tolist() if len(cursors) == 1 else None, selection=ranges, mode=mode)
-        if case in ("open", "dismiss"):
-            bright = np.max(self.tray(image).astype(int) - self.drawer, axis=2)
-            result["drawer_ink"] = int((bright > 18).sum())
-        if case in ("scroll", "reset"):
-            result["top"] = self.rank(image)
         if case in ("insert_mode", "insert", "normal_mode"):
             tile = self.tile(image, 0, 0)
             result["x_error"] = round(float(np.abs(tile - self.glyph).mean()), 2)
@@ -240,7 +249,9 @@ def matches(frame, target):
         return frame["cursor"] == [row, right] and frame["selection"] == [[row, left, right - 1, right - left]]
     if "lines" in target:
         rows = frame["selection"]
-        return [r[0] for r in rows] == target["lines"] and all(r[1] <= 1 and r[3] >= 90 for r in rows)
+        cursor = [target["lines"][-1], 0]
+        expected = [[row, int(row == cursor[0]), 95, 96 - int(row == cursor[0])] for row in target["lines"]]
+        return frame["cursor"] == cursor and rows == expected
     if "drawer" in target:
         return frame["drawer_ink"] >= 90 if target["drawer"] else frame["drawer_ink"] <= 2
     if "glyph" in target:
@@ -248,7 +259,7 @@ def matches(frame, target):
     return all(frame[key] == wanted for key, wanted in target.items())
 
 
-MODES = dict(insert_mode="insert", visual="visual", normal_mode="normal", escape="normal", drag_escape="normal", drag="visual")
+MODES = dict(insert_mode="insert", visual="visual", normal_mode="normal", escape="normal", drag_escape="normal")
 
 
 def read_pixels(folder, window, events):
@@ -275,14 +286,18 @@ def sample_action(index, action, dispatches, frames, period, stages_by_input):
         sent = dispatches[step]["sent"]
         before = next((f for f in reversed(frames) if f["time"] < sent), None)
         after = [f for f in frames if f["time"] >= sent]
-        superseded = position < final and any(matches(f, later) for _, later in targets[position + 1:] for f in after)
+        # A visible caret at the requested endpoint with the wrong range isn't a skipped input.
+        painted_wrong_range = "range" in target and any(f["cursor"] == [target["range"][0], target["range"][2]] for f in after)
+        superseded = not painted_wrong_range and position < final and any(
+            matches(f, later) for _, later in targets[position + 1:] for f in after
+        )
         visible = observe(sent, before, after, lambda f: matches(f, target), period,
                           superseded=superseded, require_final=position == final)
         record = dict(action=index, case=case, run=run, step=step, requested=target, sent=sent, visible=visible,
                       stages=stages_by_input(dispatches[step], target), status=visible["status"])
         if position == final and after:
             record["last_observation"] = after[-1]
-        if position == 0 and case in MODES and case != "drag":
+        if position == 0 and case in MODES:
             mode = MODES[case]
             modeline = observe(sent, before, after, lambda f: f["mode"] == mode, period)
             record.update(requested_mode=mode, modeline=modeline)
@@ -297,6 +312,10 @@ def sample_action(index, action, dispatches, frames, period, stages_by_input):
             record["intentional_ms"] = action["delay"]
             if "time" in visible:
                 record["beyond_delay_ms"] = visible["upper_ms"] - action["delay"]
+                if period:
+                    record["missed_after_delay_upper"] = max(0, math.ceil(record["beyond_delay_ms"] / period) - 1)
+        if case in ("open", "dismiss") and "time" in visible:
+            record["drawer_commit_to_sample_ms"] = delta(record["stages"].get("apply"), visible["time"])
         yield record
 
 
@@ -348,6 +367,9 @@ def interaction(action, records, frames, dispatches, period):
     sent = records[0]["sent"]
     matched = sorted((r for r in records if r["status"] == "matched"), key=lambda r: r["visible"]["time"])
     result = dict(case=case, run=action["run"], action=records[0]["action"], status=records[-1]["status"])
+    failure = next((r for r in records if r["status"] not in ("matched", "superseded")), None)
+    if failure:
+        result["status"] = failure["status"]
     if not matched or result["status"] != "matched":
         return result
     first = matched[0]["visible"]
@@ -359,8 +381,7 @@ def interaction(action, records, frames, dispatches, period):
         before = next((f for f in reversed(frames) if f["time"] < sent), None)
         after = [f for f in frames if f["time"] >= sent]
         mode = observe(sent, before, after, lambda f: f["mode"] == "visual", period)
-        result["modeline"] = mode
-        result["press_to_first_ms"] = delta(dispatches[0]["sent"], first["time"])
+        result.update(modeline=mode, requested_mode="visual", press_to_first_ms=delta(dispatches[0]["sent"], first["time"]))
         if mode["status"] != "matched":
             result["status"] = "modeline_" + mode["status"]
         elif period:
@@ -377,6 +398,8 @@ def summarize(records, interactions):
                 modeline_upper_ms=stats(r["modeline"]["upper_ms"] for r in ok + groups if "modeline" in r),
                 modeline_minus_editor_refreshes=stats(r.get("modeline_minus_editor_refreshes") for r in ok + groups),
                 beyond_delay_ms=stats(r.get("beyond_delay_ms") for r in ok),
+                drawer_commit_to_sample_ms=stats(r.get("drawer_commit_to_sample_ms") for r in ok),
+                missed_after_delay_upper=stats(r.get("missed_after_delay_upper") for r in ok),
                 first_ms=stats(g["first_ms"] for g in groups), cadence_ms=stats(v for g in groups for v in g["cadence_ms"]),
                 settle_ms=stats(g["settle_ms"] for g in groups), drawable_ms=stats(r["stages"].get("input_to_drawable_ms") for r in ok))
 
@@ -421,8 +444,9 @@ def reduce_run(folder):
                 control.append(link(inputs[index, 0], {"cursor": [action["row"], 0]}).get("input_to_drawable_ms"))
             continue
         dispatches = {i: d for (j, i), d in inputs.items() if j == index}
-        frames = [dict(id=i, time=times[i], **pixels.read(images[i], case))
-                  for i in range(max(0, bisect_left(times, start) - 1), bisect_left(times, end))]
+        stop = bisect_left(times, end)
+        frames = [dict(id=i, time=times[i], **pixels.read(images[i], case, images[stop - 1]))
+                  for i in range(max(0, bisect_left(times, start) - 1), stop)]
         records = list(sample_action(index, action, dispatches, frames, period, link))
         samples.extend(records)
         groups.append(interaction(action, records, frames, dispatches, period))
