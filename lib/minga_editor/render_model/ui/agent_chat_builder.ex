@@ -34,6 +34,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   alias Minga.RenderModel.UI.AgentChat.PromptCompletion
   alias MingaEditor.Agent.MentionCompletion
   alias Minga.RenderModel.UI.AgentChat.StartRemedy
+  alias Minga.Keymap.Defaults, as: DefaultKeys
   alias Minga.Keymap.Scope.Agent, as: AgentScope
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
   alias Minga.RenderModel.UI.AgentChat.ToolCallView
@@ -333,7 +334,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp measure_entry({id, _body} = message) do
     {:ok, AgentChatMessageCodec.resident_entry_size(message)}
   rescue
-    error in EncodingError ->
+    error in [EncodingError, Minga.Protocol.EncodingError] ->
       fallback = {id, {:system, "Message too large to display", :error}}
       {:fallback, fallback, AgentChatMessageCodec.resident_entry_size(fallback), error.field}
   end
@@ -892,6 +893,9 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       is_error: tc.is_error,
       collapsed: tc.collapsed,
       duration_ms: tc.duration_ms,
+      started_at_unix_ms: if(status == :running, do: tc.started_at_unix_ms),
+      stop_key: if(status == :running, do: DefaultKeys.platform_key(:agent_abort)),
+      diff_counts: if(status == :complete, do: tc.diff_counts),
       auto_approved_scope: tc.auto_approved_scope,
       preview_kind: Map.get(preview, :kind, :args),
       preview_lines: Map.get(preview, :lines, []),
@@ -917,8 +921,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
   defp tool_call_step(%ToolCall{name: @tool_group, args: %{"sentence" => sentence}}, _status),
     do: sentence
 
-  defp tool_call_step(%ToolCall{name: name, args: args}, status),
-    do: ToolStep.sentence(name, args, status)
+  defp tool_call_step(%ToolCall{name: name, args: args, failure_summary: summary}, status),
+    do: ToolStep.sentence(name, args, status, summary)
 
   @spec tool_call_status(ToolCall.t()) :: ToolCallView.status()
   defp tool_call_status(%ToolCall{status: :error, terminal_reason: :approval_timeout}),
@@ -948,6 +952,8 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilder do
       request_id: request_id,
       # The card's headline: the question in the decision's words, from the admitted call.
       summary: ToolStep.question(approval.name, approval.args),
+      filename: if(preview.kind == :diff, do: Path.basename(preview.summary)),
+      diff_counts: if(preview.kind == :diff, do: {preview.added, preview.removed}),
       preview_kind: preview.kind,
       preview_lines: preview.lines,
       access_lines: approval.offer.access_lines,

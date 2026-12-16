@@ -25,12 +25,62 @@ defmodule Minga.Frontend.Adapter.GUI.AgentChatMessageCodec do
   def message_id({id, _body}) when is_integer(id), do: id
   def message_id(_body), do: 0
 
-  @doc "Returns the 0x86 byte cost of one resident transcript entry."
+  @doc "Returns the byte cost of one resident entry, including its optional details."
   @spec resident_entry_size(AgentChat.message()) :: pos_integer()
   def resident_entry_size({id, body}) when is_integer(id),
-    do: 8 + byte_size(encode_message_body(body))
+    do: 8 + byte_size(encode_message_body(body)) + details_size(resident_details(id, body))
 
-  def resident_entry_size(body), do: 8 + byte_size(encode_message_body(body))
+  def resident_entry_size(body), do: resident_entry_size({0, body})
+
+  @doc "Projects the entry's optional native presentation facts into the schema record."
+  @spec resident_details(non_neg_integer(), AgentChat.message_body()) :: map() | nil
+  def resident_details(id, {:tool_call, %ToolCallView{} = tool}), do: tool_details(id, tool)
+
+  def resident_details(id, {:styled_tool_call, %ToolCallView{} = tool, _}),
+    do: tool_details(id, tool)
+
+  def resident_details(id, {:approval_tool_call, %ApprovalView{diff_counts: {_, _}} = approval}),
+    do: details(id, approval.diff_counts, approval.filename, nil, nil)
+
+  def resident_details(_id, _body), do: nil
+
+  @spec tool_details(non_neg_integer(), ToolCallView.t()) :: map() | nil
+  defp tool_details(id, %ToolCallView{
+         diff_counts: counts,
+         started_at_unix_ms: started,
+         stop_key: key
+       })
+       when counts != nil or started != nil,
+       do: details(id, counts, nil, started, key)
+
+  defp tool_details(_id, %ToolCallView{}), do: nil
+
+  @spec details(
+          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer()} | nil,
+          String.t() | nil,
+          non_neg_integer() | nil,
+          String.t() | nil
+        ) :: map()
+  defp details(id, counts, filename, started, key) do
+    {added, removed} = counts || {0, 0}
+
+    %{
+      id: id,
+      has_diff: bool_byte(counts != nil),
+      lines_added: added,
+      lines_removed: removed,
+      edit_filename: filename || "",
+      started_at_unix_ms: started || 0,
+      stop_key: key || ""
+    }
+  end
+
+  @spec details_size(map() | nil) :: non_neg_integer()
+  defp details_size(nil), do: 0
+
+  defp details_size(details),
+    do: IO.iodata_length(Minga.Protocol.Encode.encode_agent_transcript_entry_details(details))
 
   @spec encode_message_body(AgentChat.message_body()) :: binary()
   def encode_message_body({:user, text}), do: encode_text_message(0x01, text)

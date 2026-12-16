@@ -52,11 +52,22 @@ defmodule MingaAgent.ToolCallTest do
     assert ToolCall.expire_approval(running, "too late").collapsed
   end
 
-  test "approval resets only a running call's pre-approval elapsed clock" do
+  test "approval resets both execution clocks only on a running call" do
     before = System.monotonic_time(:millisecond)
-    call = ToolCall.restore(id: "id", name: "shell", started_at: before - 300_000)
+    unix_before = System.system_time(:millisecond)
+
+    call =
+      ToolCall.restore(
+        id: "id",
+        name: "shell",
+        started_at: before - 300_000,
+        started_at_unix_ms: unix_before - 300_000
+      )
+
     approved = ToolCall.approve_execution(call)
     assert approved.started_at >= before
+    assert is_integer(approved.started_at_unix_ms)
+    assert approved.started_at_unix_ms >= unix_before
     assert approved.duration_ms == nil
     assert approved.status == :running
 
@@ -177,7 +188,8 @@ defmodule MingaAgent.ToolCallTest do
   end
 
   describe "new/3" do
-    test "creates a running tool call with monotonic timestamp" do
+    test "starts monotonic elapsed accounting and exposes Unix time for a running call" do
+      unix_before = System.system_time(:millisecond)
       tc = ToolCall.new("tc1", "bash", %{"command" => "ls"})
 
       assert tc.id == "tc1"
@@ -190,6 +202,8 @@ defmodule MingaAgent.ToolCallTest do
       assert tc.collapsed == true
       assert tc.auto_approved_scope == nil
       assert is_integer(tc.started_at)
+      assert is_integer(tc.started_at_unix_ms)
+      assert tc.started_at_unix_ms >= unix_before
       assert tc.duration_ms == nil
     end
 
@@ -244,6 +258,33 @@ defmodule MingaAgent.ToolCallTest do
       assert errored.result == "partial"
       assert errored.output == output
       assert errored.is_error
+    end
+  end
+
+  test "summarizes only an observed failing command, and only a final ExUnit report as a count" do
+    cases = [
+      {"mix test test/retry_test.exs",
+       "Result: 1/2 passed, 3 excluded\n\e[31mFailed: 1 test\e[0m\n\n[exit code: 2]",
+       "1 failure"},
+      {"mix test", "1 doctest, 5 tests, 2 failures, 1 excluded\n\n[exit code: 2]", "2 failures"},
+      {"mix test", "4 tests, 0 failures\n\n[exit code: 2]", "Exit status 2"},
+      {"mix test", "5 tests, 2 failures\nordinary log after that line\n[exit code: 2]",
+       "Exit status 2"},
+      {"make check", "5 tests, 2 failures\n[exit code: 2]", "Exit status 2"},
+      {"mix test && mix compile", "5 tests, 2 failures\n[exit code: 2]", "Exit status 2"}
+    ]
+
+    for {command, view, expected} <- cases do
+      tool = ToolCall.new("call", "shell", %{"command" => command})
+      {:ok, range} = Range.new(:full, :bytes, 0, byte_size(view), byte_size(view))
+      {:ok, output} = Output.new(view, :complete, range)
+
+      failed = ToolCall.error(tool, view, Output.with_job_verdict(output, {:failed, 2}))
+      assert failed.failure_summary == expected
+      assert ToolCall.error(tool, view, output).failure_summary == nil
+
+      passed = ToolCall.complete(tool, view, Output.with_job_verdict(output, {:completed, 0}))
+      assert passed.failure_summary == nil
     end
   end
 

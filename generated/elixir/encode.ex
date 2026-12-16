@@ -957,6 +957,22 @@ defmodule Minga.Protocol.Encode do
     ]
   end
 
+  @spec encode_agent_transcript_entry_details(map()) :: iodata()
+  def encode_agent_transcript_entry_details(model), do: encode_agent_transcript_entry_details(model, :agent_transcript_entry_details, [])
+
+  @spec encode_agent_transcript_entry_details(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_agent_transcript_entry_details(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:id | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :id)),
+      (fn value -> validate_uint!(command, [:has_diff | path], value, 255); <<value::8>> end).(Map.fetch!(model, :has_diff)),
+      (fn value -> validate_uint!(command, [:lines_added | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :lines_added)),
+      (fn value -> validate_uint!(command, [:lines_removed | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :lines_removed)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:edit_filename | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :edit_filename)),
+      (fn value -> validate_uint!(command, [:started_at_unix_ms | path], value, 18446744073709551615); <<value::64>> end).(Map.fetch!(model, :started_at_unix_ms)),
+      (fn value -> bin = :erlang.iolist_to_binary([value]); validate_uint!(command, [:stop_key | path], byte_size(bin), 65535); <<byte_size(bin)::16, bin::binary>> end).(Map.fetch!(model, :stop_key)),
+    ]
+  end
+
   @spec encode_subagent_peek_step(map()) :: iodata()
   def encode_subagent_peek_step(model), do: encode_subagent_peek_step(model, :subagent_peek_step, [])
 
@@ -2226,6 +2242,17 @@ defmodule Minga.Protocol.Encode do
       else
         []
       end
+    ]
+  end
+
+  @spec encode_gui_agent_transcript_details(map()) :: iodata()
+  def encode_gui_agent_transcript_details(model), do: encode_gui_agent_transcript_details(model, :gui_agent_transcript_details, [])
+
+  @spec encode_gui_agent_transcript_details(map(), atom(), [atom() | non_neg_integer()]) :: iodata()
+  defp encode_gui_agent_transcript_details(model, command, path) do
+    [
+      (fn value -> validate_uint!(command, [:epoch | path], value, 4294967295); <<value::32>> end).(Map.fetch!(model, :epoch)),
+      (fn items -> count = Enum.count(items); validate_uint!(command, [:entries | path], count, 4294967295); [<<count::32>> | Enum.map(Stream.with_index(items), fn {value, index} -> encode_agent_transcript_entry_details(value, command, [index | [:entries | path]]) end)] end).(Map.fetch!(model, :entries)),
     ]
   end
 

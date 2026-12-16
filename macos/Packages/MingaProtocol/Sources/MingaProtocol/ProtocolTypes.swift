@@ -2227,16 +2227,33 @@ public enum Wire {
         }
     }
 
+    /// The BEAM's line counts for a committed edit or proposed edit.
+    public struct LineDiffCounts: Equatable, Sendable {
+        public let added: UInt32
+        public let removed: UInt32
+
+        public init(added: UInt32, removed: UInt32) {
+            self.added = added
+            self.removed = removed
+        }
+    }
+
     /// A tool call's sentence, shared state byte and optional recovery action; frontends render them as sent.
     public struct ToolStep: Equatable, Sendable {
         public let text: String
         public let state: UInt8
         public let folderRecovery: FolderRecoveryOffer?
+        public let diffCounts: LineDiffCounts?
+        public let startedAtUnixMs: UInt64?
+        public let stopKey: String?
 
-        public init(text: String = "", state: UInt8 = 0, folderRecovery: FolderRecoveryOffer? = nil) {
+        public init(text: String = "", state: UInt8 = 0, folderRecovery: FolderRecoveryOffer? = nil, diffCounts: LineDiffCounts? = nil, startedAtUnixMs: UInt64? = nil, stopKey: String? = nil) {
             self.text = text
             self.state = state
             self.folderRecovery = folderRecovery
+            self.diffCounts = diffCounts
+            self.startedAtUnixMs = startedAtUnixMs
+            self.stopKey = stopKey
         }
     }
 
@@ -2261,12 +2278,16 @@ public enum Wire {
         public let ruleText: String
         public let actions: [ApprovalAction]
         public let keyHint: AgentComposerHint?
+        public let filename: String?
+        public let diffCounts: LineDiffCounts?
 
-        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction], keyHint: AgentComposerHint? = nil) {
+        public init(accessLines: [String], ruleText: String, actions: [ApprovalAction], keyHint: AgentComposerHint? = nil, filename: String? = nil, diffCounts: LineDiffCounts? = nil) {
             self.accessLines = accessLines
             self.ruleText = ruleText
             self.actions = actions
             self.keyHint = keyHint
+            self.filename = filename
+            self.diffCounts = diffCounts
         }
     }
 

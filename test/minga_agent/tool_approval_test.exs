@@ -116,6 +116,14 @@ defmodule MingaAgent.ToolApprovalTest do
              ]
     end
 
+    test "empty file sides do not count as a line in an unterminated change" do
+      created = ToolApproval.build_file_diff_preview("file.txt", "", "one line")
+      removed = ToolApproval.build_file_diff_preview("file.txt", "one line", "")
+
+      assert {created.added, created.removed} == {1, 0}
+      assert {removed.added, removed.removed} == {0, 1}
+    end
+
     test "a replaced file's preview numbers removed lines where they were and added lines where they will be" do
       preview = ToolApproval.build_write_preview("a.txt", "a\nb\nc\n", "a\nB\nc\nd\n")
 

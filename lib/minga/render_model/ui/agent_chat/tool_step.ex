@@ -54,11 +54,17 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
   Shell commands are quoted in backticks; any other target is the argument summary. A multi-line argument keeps its first line, and a long target is cut with an ellipsis.
   """
   @spec sentence(String.t(), map(), status()) :: String.t()
-  def sentence(name, args, status) when is_binary(name) and is_map(args) do
+  @spec sentence(String.t(), map(), status(), String.t() | nil) :: String.t()
+  def sentence(name, args, status, failure_summary \\ nil)
+      when is_binary(name) and is_map(args) do
     name = String.trim(name)
     {gerund, past, infinitive} = verbs(name)
     target = target(name, args)
-    phrase(status, gerund, past, infinitive, target)
+
+    case {status, failure_summary} do
+      {:error, detail} when is_binary(detail) -> join(past, target) <> " · " <> detail
+      _ -> phrase(status, gerund, past, infinitive, target)
+    end
   end
 
   @doc "The completed action's words when its verified target is rendered as a separate link."

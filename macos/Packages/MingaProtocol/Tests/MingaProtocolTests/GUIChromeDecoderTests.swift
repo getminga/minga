@@ -2994,6 +2994,42 @@ struct AgentTranscriptDecoderTests {
         return d
     }
 
+    private func toolDetails(epoch: UInt32, id: UInt32) -> Data {
+        var payload = Data()
+        appendU32(&payload, epoch)
+        appendU32(&payload, 1)
+        appendU32(&payload, id)
+        payload.append(1)
+        appendU32(&payload, 0)
+        appendU32(&payload, 1)
+        appendString16(&payload, "λ.ex")
+        payload.append(contentsOf: [0, 0, 0, 0, 0, 0, 0, 0])
+        appendString16(&payload, "")
+        var result = Data([OP_GUI_AGENT_TRANSCRIPT_DETAILS])
+        appendU32(&result, UInt32(payload.count))
+        result.append(payload)
+        return result
+    }
+
+    @Test("Approval details attach to the exact row of a matching delta")
+    func approvalDetailsApplyOnlyWithMatchingDelta() throws {
+        let delta = buildAppend(epoch: 7, trimFront: 0, baseCount: 4, entries: [(id: 5, body: approvalBody())])
+        let companion = toolDetails(epoch: 7, id: 5)
+        let packet = try decodeFrame(from: companion + delta)
+        #expect(packet.commands.count == 1)
+        #expect(packet.resourceWeight.commands == 2)
+        guard case .guiAgentTranscript(1, 7, _, 0, 4, let rows) = packet.commands.first?.command,
+              case .approvalToolCall(_, _, _, _, _, _, _, let offer) = rows.first?.content else {
+            Issue.record("Expected the annotated approval delta"); return
+        }
+        #expect(offer.filename == "λ.ex")
+        #expect(offer.diffCounts == .init(added: 0, removed: 1))
+
+        for malformed in [companion, toolDetails(epoch: 6, id: 5) + delta, toolDetails(epoch: 7, id: 4) + delta, companion + companion + delta] {
+            #expect(throws: ProtocolDecodeError.self) { _ = try decodeFrame(from: malformed) }
+        }
+    }
+
     @Test("A message sent now decodes as its own kind, so it draws inside the reply that read it")
     func sentNowMessage() throws {
         var body = Data([0x10])

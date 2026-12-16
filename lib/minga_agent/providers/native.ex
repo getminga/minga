@@ -86,6 +86,8 @@ defmodule MingaAgent.Providers.Native do
   alias MingaAgent.Tool.Invocation
   alias MingaAgent.Tool.Limitation
   alias MingaAgent.Tool.Output.Range
+  alias MingaAgent.ToolApproval
+  alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.Tool.Context, as: ToolContext
   alias MingaAgent.Tool.Executor, as: ToolExecutor
   alias MingaAgent.Tool.Registry, as: ToolRegistry
@@ -2919,20 +2921,19 @@ defmodule MingaAgent.Providers.Native do
   defp settle_tool_execution_result(
          lctx,
          checkpoint_id,
-         %{tool_call: tool_call, admitted?: true} = result
+         %{tool_call: tool_call, admitted?: true, mutation: mutation} = result
        ) do
-    {store, change} =
-      capture_file_change(lctx, checkpoint_id, tool_call, Map.get(result, :mutation))
-
+    {store, change} = capture_file_change(lctx, checkpoint_id, tool_call, mutation)
+    preview = committed_file_preview(mutation)
     message = tool_result_message(result)
 
     completion =
       {:complete_tool_effect, lctx.request.request_id, checkpoint_id, to_string(tool_call.id),
-       message, change}
+       message, change, preview}
 
     case persist_tool_execution_result(lctx, completion, 3) do
       :ok ->
-        emit_receipt_preview(lctx, tool_call, Map.get(result, :mutation))
+        emit_file_changed(lctx, tool_call, mutation)
         emit_tool_end(lctx, tool_call, result)
         result
 
@@ -3286,9 +3287,19 @@ defmodule MingaAgent.Providers.Native do
     {admitted?, payload}
   end
 
-  @spec emit_receipt_preview(loop_ctx(), map(), MingaAgent.Tool.FileMutationResult.t() | nil) ::
-          :ok
-  defp emit_receipt_preview(
+  @spec committed_file_preview(FileMutationResult.t() | nil) :: Preview.t() | nil
+  defp committed_file_preview(%FileMutationResult{path: path, receipt: receipt}) do
+    ToolApproval.build_file_diff_preview(
+      path,
+      if(receipt.before == :absent, do: "", else: receipt.before),
+      if(receipt.after == :absent, do: "", else: receipt.after)
+    )
+  end
+
+  defp committed_file_preview(nil), do: nil
+
+  @spec emit_file_changed(loop_ctx(), map(), FileMutationResult.t() | nil) :: :ok
+  defp emit_file_changed(
          lctx,
          tool_call,
          %MingaAgent.Tool.FileMutationResult{
@@ -3305,7 +3316,7 @@ defmodule MingaAgent.Providers.Native do
     })
   end
 
-  defp emit_receipt_preview(_lctx, _tool_call, _mutation), do: :ok
+  defp emit_file_changed(_lctx, _tool_call, _mutation), do: :ok
 
   @spec tool_context_with_call_metadata(ToolContext.t(), map(), loop_ctx()) :: ToolContext.t()
   defp tool_context_with_call_metadata(%ToolContext{} = context, tool_call, lctx) do
@@ -3364,6 +3375,11 @@ defmodule MingaAgent.Providers.Native do
           formatted_tool_result()
   defp format_executor_result({:storage_error, reason}, _bound),
     do: throw({:tool_storage_failed, reason})
+
+  # A complete output capture doesn't make a nonzero command exit a success.
+  defp format_executor_result({:ok, %Output{job_verdict: {:failed, code}} = output}, bound)
+       when is_integer(code) and code != 0,
+       do: format_executor_result({:error, output}, bound)
 
   defp format_executor_result({:ok, %Output{} = output}, bound),
     do: {format_output(output, bound), :complete, nil, false, output}

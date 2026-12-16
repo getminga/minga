@@ -237,7 +237,8 @@ defmodule MingaAgent.Providers.NativeTest do
         )
 
       {:"$gen_call", from,
-       {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, _change}} ->
+       {:complete_tool_effect, request_id, checkpoint_id, tool_call_id, result_message, _change,
+        _preview}} ->
         remaining_replies =
           handle_terminal_persistence(
             owner,

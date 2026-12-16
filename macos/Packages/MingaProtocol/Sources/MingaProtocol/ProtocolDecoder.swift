@@ -338,10 +338,11 @@ public func decodeFrame(
             var cursor = ByteCursor(data)
             var commands: [DecodedCommand] = []
             var ownedMetrics = DecoderOwnedMetrics()
+            var pendingDetails: (fields: GeneratedProtocol.GuiAgentTranscriptDetailsFields, weightBefore: FrameResourceWeight)?
 
             while !cursor.isAtEnd {
                 let commandOffset = cursor.offset
-                let commandStartWeight = usage.checkpoint()
+                let commandStartWeight = pendingDetails?.weightBefore ?? usage.checkpoint()
                 let opcode: UInt8
                 do {
                     opcode = try cursor.readUInt8()
@@ -357,7 +358,19 @@ public func decodeFrame(
 
                 let commandAndSize: (RenderCommand?, Int)
                 do {
-                    commandAndSize = try decodeCommand(data: data, offset: commandOffset)
+                    if let details = pendingDetails {
+                        guard opcode == OP_GUI_AGENT_TRANSCRIPT || opcode == OP_GUI_SUBAGENT_PEEK_TRANSCRIPT else {
+                            throw ProtocolDecodeError.malformed
+                        }
+                        commandAndSize = try decodeGUIAgentTranscriptCommand(data: data, rest: cursor.offset, isSubagentPeek: opcode == OP_GUI_SUBAGENT_PEEK_TRANSCRIPT, details: details.fields)
+                        pendingDetails = nil
+                    } else if opcode == OP_GUI_AGENT_TRANSCRIPT_DETAILS {
+                        let (details, size) = try decodeGUIAgentTranscriptDetails(data: data, rest: cursor.offset)
+                        pendingDetails = (details, commandStartWeight)
+                        commandAndSize = (nil, size)
+                    } else {
+                        commandAndSize = try decodeCommand(data: data, offset: commandOffset)
+                    }
                 } catch let error as ProtocolDecodeError {
                     throw error.contextualized(
                         opcode: opcode, offset: commandOffset,
@@ -401,6 +414,7 @@ public func decodeFrame(
                 }
             }
 
+            guard pendingDetails == nil else { throw ProtocolDecodeError.malformed }
             if collectOwnedMetrics { ownedMetrics.recordFrameCommandStorage(count: commands.count) }
             return DecodedFrame(
                 commands: commands,
@@ -423,7 +437,7 @@ public func decodeFrame(
 }
 
 /// Compatibility adapter for tests and harness clients. Delivery is atomic:
-/// handlers run only after the entire packet has decoded successfully. It keeps shell effects, so it reports every command on the wire.
+/// handlers run only after the entire packet has decoded successfully. It keeps shell effects and folds transcript details into their transcript update.
 public func decodeCommands(from data: Data, handler: (RenderCommand) -> Void) throws {
     let frame = try decodeCompatibilityFrame(from: data)
     for decoded in frame.commands {
@@ -573,6 +587,9 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiSurfaceLayout: return try decodeGUISurfaceLayoutCommand(data: data, offset: offset, rest: rest)
     case .guiSubagentPeek: return try decodeGUISubagentPeekCommand(data: data, rest: rest)
     case .guiAgentTranscript: return try decodeGUIAgentTranscriptCommand(data: data, rest: rest, isSubagentPeek: false)
+    case .guiAgentTranscriptDetails:
+        let (_, size) = try decodeGUIAgentTranscriptDetails(data: data, rest: rest)
+        return (nil, size)
     case .guiSubagentPeekTranscript: return try decodeGUIAgentTranscriptCommand(data: data, rest: rest, isSubagentPeek: true)
     case .guiGutterSep:
         // col:2, r:1, g:1, b:1 = 5 bytes after opcode

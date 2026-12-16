@@ -17,6 +17,23 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
   @source {:extension, :prefix_authority_fixture}
 
+  defmodule FailedTestBackend do
+    @moduledoc false
+    @behaviour MingaAgent.Tools.ProcessBackend
+
+    @impl true
+    def find(_pattern, _path, _opts, _exec_opts), do: {:error, "unsupported"}
+
+    @impl true
+    def grep(_pattern, _path, _opts, _exec_opts), do: {:error, "unsupported"}
+
+    @impl true
+    def shell("mix test test/retry_test.exs", _cwd, _timeout_secs, opts) do
+      Keyword.fetch!(opts, :on_exit_status).(2)
+      {:ok, "Result: 3/4 passed\nFailed: 1 test\n[exit code: 2]"}
+    end
+  end
+
   test "the broker requires private driver proof and preserves the exact question across detach",
        context do
     alias MingaAgent.RemoteAPI
@@ -1163,6 +1180,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   test "a live write and its recorded file change survive a Session and its provider exiting",
        context do
     path = Path.join(context.project, "buffer.txt")
+    draft = Enum.map_join(1..40, &"draft #{&1}\n")
     File.write!(path, "original\n")
     {:ok, path} = Minga.Project.Root.canonical_path(path)
     {:ok, buffer} = start_supervised({BufferProcess, content: "original\n", file_path: path})
@@ -1185,7 +1203,8 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     debug = fn
       acc,
-      {:in, {:"$gen_call", _, {:complete_tool_effect, _, _, _, _, %{path: ^path}} = call}},
+      {:in,
+       {:"$gen_call", _, {:complete_tool_effect, _, _, _, _, %{path: ^path}, _preview} = call}},
       _ ->
         send(owner, {:mutation_completion, call})
         acc
@@ -1201,7 +1220,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
     assert :ok = :sys.install(session, {debug, nil})
 
-    assert :ok = Session.send_prompt(session, "draft\n")
+    assert :ok = Session.send_prompt(session, draft)
 
     assert_receive {:agent_event, ^session,
                     {:tool_ended, %Event.ToolEnd{name: "write_file", is_error: false}}}
@@ -1219,11 +1238,12 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       File.rename!(backup, context.store_dir)
     end
 
-    {:complete_tool_effect, request, checkpoint, call_id, message, change} = completion
+    {:complete_tool_effect, request, checkpoint, call_id, message, change, preview} = completion
     identity = {request, checkpoint, call_id}
     expected_source = %{identity: identity, path: path}
 
-    assert {:tool_call, %ToolCall{status: :complete, source: ^expected_source}} =
+    assert {:tool_call,
+            %ToolCall{status: :complete, source: ^expected_source, diff_counts: {40, 1}}} =
              Enum.find(
                Session.messages(session),
                &match?({:tool_call, %{name: "write_file"}}, &1)
@@ -1234,15 +1254,25 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert {:error, {:tool_outcome_persistence_failed, :file_change_identity_conflict}} =
              Call.call(
                session,
-               {:complete_tool_effect, request, checkpoint, call_id, message, conflicting}
+               {:complete_tool_effect, request, checkpoint, call_id, message, conflicting,
+                preview}
              )
 
     record_id = Session.session_id(session)
-    assert {:ok, "draft\n"} = ProjectView.read_file(view, "buffer.txt")
-    assert :ok = stop_supervised({:session, context.suffix})
+    assert {:ok, ^draft} = ProjectView.read_file(view, "buffer.txt")
 
-    assert {:ok, %{file_changes: [%{path: ^path, before: before, after: after_content}]}} =
+    # The next model round is still blocked: this is the outcome snapshot, not the final turn save.
+    assert {:ok, saved} =
              SessionStore.load(record_id, context.store_dir, artifact_runtime: context.runtime)
+
+    assert [%{path: ^path, before: before, after: after_content}] = saved.file_changes
+
+    assert {:tool_call, %ToolCall{diff_counts: {40, 1}, preview: %{lines: lines}}} =
+             Enum.find(saved.messages, &match?({:tool_call, %{name: "write_file"}}, &1))
+
+    assert List.last(lines) =~ "more changed lines are not shown"
+
+    assert :ok = stop_supervised({:session, context.suffix})
 
     reopened = start_session(%{context | suffix: {context.suffix, :reopened}})
     :ok = Session.subscribe(reopened)
@@ -1259,17 +1289,18 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
       wait_timeout() -> flunk("restored connection target was not published")
     end
 
-    assert {:tool_call, %ToolCall{status: :complete, source: ^expected_source}} =
+    assert {:tool_call,
+            %ToolCall{status: :complete, source: ^expected_source, diff_counts: {40, 1}}} =
              Enum.find(
                Session.messages(reopened),
                &match?({:tool_call, %{name: "write_file"}}, &1)
              )
 
-    assert {:ok, "draft\n"} = ProjectView.read_file(view, "buffer.txt")
+    assert {:ok, ^draft} = ProjectView.read_file(view, "buffer.txt")
 
     %{connection: %{target: target}} = Session.editor_snapshot(reopened)
     assert {:ok, %{^path => 1}} = Session.changed_file_counts(target)
-    assert {:ok, {"original\n", "draft\n"}} = Session.read_cumulative_file_change(target, path)
+    assert {:ok, {"original\n", ^draft}} = Session.read_cumulative_file_change(target, path)
 
     assert {:error, :no_file_change} =
              Session.read_cumulative_file_change(target, path <> ".other")
@@ -1279,7 +1310,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert {:error, :stale_target} = Session.changed_file_counts(target)
     assert {:ok, artifacts} = Session.artifact_store(reopened)
 
-    for {reference, expected} <- [{before, "original\n"}, {after_content, "draft\n"}] do
+    for {reference, expected} <- [{before, "original\n"}, {after_content, draft}] do
       assert {:ok, range} =
                MingaAgent.Tool.Output.Range.new(
                  :full,
@@ -1293,9 +1324,61 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
                MingaAgent.ArtifactStore.fetch(artifacts, reference, range)
     end
 
-    assert {:ok, "draft\n"} = ProjectView.read_file(view, "buffer.txt")
-    assert File.read!(path) == "draft\n"
-    assert Minga.Buffer.content(buffer) == "draft\n"
+    assert {:ok, ^draft} = ProjectView.read_file(view, "buffer.txt")
+    assert File.read!(path) == draft
+    assert Minga.Buffer.content(buffer) == draft
+  end
+
+  test "a no-op native write saves known zero counts without recording a file change", context do
+    path = Path.join(context.project, "no-op.txt")
+    File.write!(path, "same content\n")
+    assert {:ok, view} = ProjectView.direct(context.project)
+
+    session =
+      start_session(context,
+        provider_opts: [project_view: view, llm_client: file_writer_client("no-op.txt")]
+      )
+
+    assert :ok = Session.send_prompt(session, "same content\n")
+    await_done(session, "write_file")
+
+    assert {:ok, %{messages: messages, file_changes: []}} =
+             SessionStore.load(Session.session_id(session), context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    assert {:tool_call, %ToolCall{status: :complete, diff_counts: {0, 0}, source: nil}} =
+             Enum.find(messages, &match?({:tool_call, %{name: "write_file"}}, &1))
+  end
+
+  test "a nonzero test job saves a failed tool step and its exact failure count", context do
+    session =
+      start_session(context,
+        tool_calls: [{"shell", %{"command" => "mix test test/retry_test.exs"}, "failed-tests"}],
+        provider_opts: [process_backend: FailedTestBackend],
+        hold_transport: 2
+      )
+
+    assert :ok = Session.send_prompt(session, "Run the test")
+
+    assert_receive {:agent_event, ^session,
+                    {:tool_ended, %Event.ToolEnd{name: "shell", outcome: :error}}}
+
+    assert_receive {:transport_held, 2, worker}
+
+    assert {:ok, %{messages: messages}} =
+             SessionStore.load(Session.session_id(session), context.store_dir,
+               artifact_runtime: context.runtime
+             )
+
+    assert {:tool_call, %ToolCall{status: :error, failure_summary: "1 failure"} = failed} =
+             Enum.find(messages, &match?({:tool_call, %{id: "failed-tests"}}, &1))
+
+    assert ToolCall.reconcile(failed, :error, nil, failed.result, failed.output).failure_summary ==
+             "1 failure"
+
+    send(worker, :release_transport)
+    await_idle(session)
   end
 
   test "reused native call IDs retain their own committed source and transcript revision",

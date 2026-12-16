@@ -218,10 +218,14 @@ defmodule MingaAgent.ToolApproval do
 
   defp transcript_safe_preview(%Preview{} = preview), do: preview
 
-  # A sample is not the whole change, so it keeps only the change's lines, not its numbering.
+  # A transcript sample omits numbering but carries the whole-change counts.
   @spec sample_preview(preview()) :: preview()
-  defp sample_preview(%Preview{} = preview),
-    do: Preview.new(:diff, preview.summary, preview.lines)
+  defp sample_preview(%Preview{} = preview) do
+    Preview.new(:diff, preview.summary, preview.lines,
+      added: preview.added,
+      removed: preview.removed
+    )
+  end
 
   # Whether the request creates its file is decided once, from the file as it is when the request is presented.
   @spec read_target(String.t()) :: String.t() | :absent | :unreadable
@@ -268,6 +272,8 @@ defmodule MingaAgent.ToolApproval do
 
   # The added and removed lines of a whole-file change, each numbered in the file it belongs to.
   @spec file_diff(String.t(), String.t()) :: [numbered()]
+  defp file_diff(same, same), do: []
+
   defp file_diff(before, after_text) do
     {before_lines, after_lines} = diff_lines(before, after_text)
     numbered_changes(before_lines, after_lines, 1)
@@ -285,7 +291,7 @@ defmodule MingaAgent.ToolApproval do
   end
 
   @spec text_lines(String.t(), boolean()) :: [String.t()]
-  defp text_lines("", true), do: []
+  defp text_lines("", _terminated?), do: []
 
   defp text_lines(text, true),
     do: text |> String.split("\n") |> Enum.drop(-1)

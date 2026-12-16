@@ -11,13 +11,17 @@ defmodule MingaAgent.ToolCall do
   expiry retain distinct terminal facts. Ordinary late events never reopen a call.
   """
 
-  alias MingaAgent.ToolApproval.Preview
+  alias MingaAgent.ShellRules
   alias MingaAgent.Tool.Output
+  alias MingaAgent.ToolApproval.Preview
+
+  @edit_tools ~w(edit_file multi_edit_file write_file apply_diff)
 
   @typedoc "Tool call execution status."
   @type status :: :running | :complete | :denied | :cancelled | :error
   @type outcome :: :complete | :denied | :cancelled | :error
   @type terminal_reason :: :approval_timeout | :no_working_folder | nil
+  @type diff_counts :: {added :: non_neg_integer(), removed :: non_neg_integer()}
 
   @typedoc "Exact historical file receipt for a successfully committed tool occurrence."
   @type source :: %{identity: MingaAgent.Tool.Invocation.key(), path: String.t()}
@@ -46,8 +50,11 @@ defmodule MingaAgent.ToolCall do
           collapsed: boolean(),
           auto_approved_scope: auto_approved_scope() | nil,
           preview: Preview.t() | nil,
+          diff_counts: diff_counts() | nil,
           started_at: integer() | nil,
-          duration_ms: non_neg_integer() | nil
+          started_at_unix_ms: non_neg_integer() | nil,
+          duration_ms: non_neg_integer() | nil,
+          failure_summary: String.t() | nil
         }
 
   @enforce_keys [:id, :name]
@@ -65,8 +72,11 @@ defmodule MingaAgent.ToolCall do
             collapsed: true,
             auto_approved_scope: nil,
             preview: nil,
+            diff_counts: nil,
             started_at: nil,
-            duration_ms: nil
+            started_at_unix_ms: nil,
+            duration_ms: nil,
+            failure_summary: nil
 
   @doc "Creates a running tool call, optionally linked to its live invocation."
   @spec new(String.t(), String.t(), map(), MingaAgent.Tool.Invocation.key() | nil) :: t()
@@ -76,7 +86,8 @@ defmodule MingaAgent.ToolCall do
       name: name,
       args: args,
       invocation_key: invocation_key,
-      started_at: System.monotonic_time(:millisecond)
+      started_at: System.monotonic_time(:millisecond),
+      started_at_unix_ms: System.system_time(:millisecond)
     }
   end
 
@@ -97,8 +108,13 @@ defmodule MingaAgent.ToolCall do
 
   @doc "Starts elapsed timing at the exact authorized approval decision, before work resumes."
   @spec approve_execution(t()) :: t()
-  def approve_execution(%__MODULE__{status: :running} = tc),
-    do: %{tc | started_at: System.monotonic_time(:millisecond)}
+  def approve_execution(%__MODULE__{status: :running} = tc) do
+    %{
+      tc
+      | started_at: System.monotonic_time(:millisecond),
+        started_at_unix_ms: System.system_time(:millisecond)
+    }
+  end
 
   def approve_execution(%__MODULE__{status: status} = tc)
       when status in [:complete, :denied, :cancelled, :error], do: tc
@@ -232,13 +248,15 @@ defmodule MingaAgent.ToolCall do
       tc
       | status: outcome,
         source: if(outcome == :complete, do: tc.source),
+        diff_counts: if(outcome == :complete, do: tc.diff_counts),
         terminal_reason: reason,
         recovery_text: if(reason == :no_working_folder, do: authored_text || recovery_text(tc)),
         result: result,
         output: output,
         collapsed: terminal_collapsed(tc, outcome, reason),
         is_error: outcome != :complete,
-        duration_ms: terminal_duration(tc, outcome, reason)
+        duration_ms: terminal_duration(tc, outcome, reason),
+        failure_summary: failure_summary(tc, outcome, reason, result, output)
     }
   end
 
@@ -250,13 +268,87 @@ defmodule MingaAgent.ToolCall do
       tc
       | status: :error,
         source: nil,
+        diff_counts: nil,
         terminal_reason: nil,
         recovery_text: nil,
         result: result,
         output: output,
         is_error: true,
-        duration_ms: nil
+        duration_ms: nil,
+        failure_summary: nil
     }
+  end
+
+  @spec failure_summary(t(), outcome(), terminal_reason(), String.t(), Output.t() | nil) ::
+          String.t() | nil
+  defp failure_summary(
+         %__MODULE__{name: "shell", args: args},
+         :error,
+         nil,
+         _result,
+         %Output{job_verdict: {:failed, code}, view: view}
+       )
+       when is_integer(code) and code != 0 do
+    case test_failure_count(args, view) do
+      nil -> "Exit status #{code}"
+      1 -> "1 failure"
+      count -> "#{count} failures"
+    end
+  end
+
+  defp failure_summary(
+         %__MODULE__{name: "shell"},
+         :error,
+         nil,
+         _result,
+         %Output{job_verdict: {:timeout, nil}}
+       ),
+       do: "Timed out"
+
+  # Output's live job verdict is not encoded. Keep the summary when reconciling the same
+  # saved error after a restart rather than trying to reconstruct it from untyped output.
+  defp failure_summary(
+         %__MODULE__{status: :error, terminal_reason: reason, result: result, output: output} = tc,
+         :error,
+         reason,
+         result,
+         output
+       ),
+       do: tc.failure_summary
+
+  defp failure_summary(_tc, _outcome, _reason, _result, _output), do: nil
+
+  @spec test_failure_count(map(), String.t()) :: pos_integer() | nil
+  defp test_failure_count(%{"command" => command}, view) when is_binary(command) do
+    if ShellRules.analyze(command) == {:ok, [["mix", "test"]]} do
+      view
+      |> String.replace(~r/\e\[[0-9;]*m/, "")
+      |> String.replace(~r/\n\[exit code: \d+\]\s*\z/, "")
+      |> String.trim_trailing()
+      |> ex_unit_failures()
+    end
+  end
+
+  defp test_failure_count(_args, _view), do: nil
+
+  # ExUnit 1.20 prints the passing fraction above its Failed line; older ExUnit
+  # prints the count directly. Only a final summary, not a line in the test log, qualifies.
+  @spec ex_unit_failures(String.t()) :: pos_integer() | nil
+  defp ex_unit_failures(text) do
+    case Regex.run(~r/(?:\A|\n)Result: (\d+)\/(\d+) passed[^\r\n]*\r?\nFailed: [^\r\n]+\z/, text) do
+      [_, passed, total] ->
+        count = String.to_integer(total) - String.to_integer(passed)
+        if count > 0, do: count
+
+      nil ->
+        case Regex.run(
+               ~r/(?:\A|\n)(?:\d+ (?:doctests?|properties|property|tests?), )+([1-9]\d*) failures?(?:, \d+ (?:invalid|skipped|excluded))*\z/,
+               text
+             ) do
+          [_, count] -> String.to_integer(count)
+          nil -> nil
+        end
+    end
   end
 
   @doc "Reads canonical saved outcomes; legacy defaults belong only to the versioned reader."
@@ -355,6 +447,20 @@ defmodule MingaAgent.ToolCall do
   def set_preview(%__MODULE__{} = tc, %Preview{} = preview) do
     %{tc | preview: preview}
   end
+
+  @doc "Keeps the sample and whole-change counts from a successful, committed file receipt."
+  @spec record_committed_file_preview(t(), Preview.t() | nil) :: t()
+  def record_committed_file_preview(
+        %__MODULE__{status: :complete, name: name} = tc,
+        %Preview{kind: :diff, added: added, removed: removed} = preview
+      )
+      when name in @edit_tools,
+      do: %{tc | preview: preview, diff_counts: {added, removed}}
+
+  def record_committed_file_preview(%__MODULE__{status: :complete} = tc, %Preview{} = preview),
+    do: set_preview(tc, preview)
+
+  def record_committed_file_preview(%__MODULE__{} = tc, _preview), do: tc
 
   @doc "Returns true when the tool call has a terminal outcome."
   @spec finished?(t()) :: boolean()

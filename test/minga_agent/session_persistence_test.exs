@@ -42,7 +42,7 @@ defmodule MingaAgent.SessionPersistenceTest do
   end
 
   defp wire_transcript_rows(session) do
-    {<<1, 0, _epoch::32, 0, _count::32, entries::binary>>, _sent} =
+    {<<1, 0, _epoch::32, 0, _count::32, entries::binary>>, _details, _sent} =
       AgentTranscriptEncoder.encode_payload(
         {0, Session.messages_with_ids(session), false},
         %AgentTranscriptSentState{}
@@ -1276,7 +1276,8 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok =
              Call.call(
                session,
-               {:complete_tool_effect, request.request_id, checkpoint_id, "silent", result, nil}
+               {:complete_tool_effect, request.request_id, checkpoint_id, "silent", result, nil,
+                nil}
              )
 
     messages =
@@ -1754,7 +1755,7 @@ defmodule MingaAgent.SessionPersistenceTest do
              Call.call(
                session,
                {:complete_tool_effect, request.request_id, checkpoint_id, "expiry-call", result,
-                nil}
+                nil, nil}
              )
 
     send_provider_event(session, %Event.ToolEnd{
@@ -1933,7 +1934,7 @@ defmodule MingaAgent.SessionPersistenceTest do
         if admission == :pending and outcome == :denied do
           {:cancel_unadmitted_tool, request.request_id, checkpoint_id, id, result}
         else
-          {:complete_tool_effect, request.request_id, checkpoint_id, id, result, change}
+          {:complete_tool_effect, request.request_id, checkpoint_id, id, result, change, nil}
         end
 
       cond do
@@ -2275,7 +2276,7 @@ defmodule MingaAgent.SessionPersistenceTest do
                Call.call(
                  session,
                  {:complete_tool_effect, request.request_id, checkpoint_id, "saved-stop",
-                  saved_result, nil}
+                  saved_result, nil, nil}
                )
 
       message_ids =
@@ -3517,7 +3518,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:error, {:tool_outcome_persistence_failed, _reason}} =
                Call.call(
                  session2,
-                 {:complete_tool_effect, req2.request_id, s2_cp2, "g2-call", result2, nil}
+                 {:complete_tool_effect, req2.request_id, s2_cp2, "g2-call", result2, nil, nil}
                )
 
       assert Call.state(session2).continuation.tool_checkpoint.checkpoint_id == s2_cp2
@@ -3642,7 +3643,7 @@ defmodule MingaAgent.SessionPersistenceTest do
       assert {:error, {:tool_outcome_persistence_failed, _reason}} =
                Call.call(
                  blocked_session,
-                 {:complete_tool_effect, req.request_id, cp_id, "pa-1", result, nil}
+                 {:complete_tool_effect, req.request_id, cp_id, "pa-1", result, nil, nil}
                )
 
       send_provider_event(blocked_session, %Event.Error{
@@ -4034,7 +4035,7 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert :ok =
              Call.call(
                session,
-               {:complete_tool_effect, req.request_id, cp1_id, "g1-call", result1, nil}
+               {:complete_tool_effect, req.request_id, cp1_id, "g1-call", result1, nil, nil}
              )
 
     send_provider_event(session, %Event.ToolEnd{

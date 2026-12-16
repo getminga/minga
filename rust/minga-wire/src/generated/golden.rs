@@ -515,6 +515,18 @@ pub fn golden_agent_queue_row(value: &AgentQueueRow) -> GoldenValue {
     ])
 }
 
+pub fn golden_agent_transcript_entry_details(value: &AgentTranscriptEntryDetails) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("ID", GoldenValue::Int(u64::from(value.id))),
+        ("HasDiff", GoldenValue::Int(u64::from(value.has_diff))),
+        ("LinesAdded", GoldenValue::Int(u64::from(value.lines_added))),
+        ("LinesRemoved", GoldenValue::Int(u64::from(value.lines_removed))),
+        ("EditFilename", GoldenValue::Bytes(value.edit_filename.clone())),
+        ("StartedAtUnixMs", GoldenValue::Int(value.started_at_unix_ms)),
+        ("StopKey", GoldenValue::Bytes(value.stop_key.clone())),
+    ])
+}
+
 pub fn golden_subagent_peek_step(value: &SubagentPeekStep) -> GoldenValue {
     GoldenValue::Map(vec![
         ("EntryID", GoldenValue::Int(u64::from(value.entry_id))),
@@ -1191,6 +1203,13 @@ pub fn golden_gui_which_key_panel(value: &GuiWhichKeyPanel) -> GoldenValue {
     ])
 }
 
+pub fn golden_gui_agent_transcript_details(value: &GuiAgentTranscriptDetails) -> GoldenValue {
+    GoldenValue::Map(vec![
+        ("Epoch", GoldenValue::Int(u64::from(value.epoch))),
+        ("Entries", GoldenValue::List(value.entries.iter().map(golden_agent_transcript_entry_details).collect())),
+    ])
+}
+
 pub fn golden_gui_focus_owner(value: &GuiFocusOwner) -> GoldenValue {
     GoldenValue::Map(vec![
         ("Responder", GoldenValue::Int(u64::from(value.responder))),
@@ -1558,6 +1577,7 @@ pub fn golden_decode(unit: &str, bytes: &[u8]) -> Option<Result<(GoldenValue, us
         "GuiAgentChatQueueTarget" => decode_gui_agent_chat_queue_target(&mut cursor).map(|v| golden_gui_agent_chat_queue_target(&v)),
         "GuiAgentChatThinkingOptions" => decode_gui_agent_chat_thinking_options(&mut cursor).map(|v| golden_gui_agent_chat_thinking_options(&v)),
         "GuiAgentQueueFields" => decode_gui_agent_queue(&mut cursor).map(|v| golden_gui_agent_queue(&v)),
+        "GuiAgentTranscriptDetailsFields" => decode_gui_agent_transcript_details(&mut cursor).map(|v| golden_gui_agent_transcript_details(&v)),
         "GuiCompletionFields" => decode_gui_completion(&mut cursor).map(|v| golden_gui_completion(&v)),
         "GuiCursorlineFields" => decode_gui_cursorline(&mut cursor).map(|v| golden_gui_cursorline(&v)),
         "GuiDiagnosticsDrawerFields" => decode_gui_diagnostics_drawer(&mut cursor).map(|v| golden_gui_diagnostics_drawer(&v)),
@@ -1857,6 +1877,18 @@ pub fn golden_roundtrip(unit: &str, bytes: &[u8]) -> Option<bool> {
                 } else {
                     let mut again = Cursor::new(&out);
                     decode_gui_agent_queue(&mut again) == Ok(v) && again.is_at_end()
+                }
+            }
+            Err(_) => false,
+        }),
+        "GuiAgentTranscriptDetailsFields" => Some(match decode_gui_agent_transcript_details(&mut Cursor::new(bytes)) {
+            Ok(v) => {
+                let mut out = Vec::new();
+                if encode_gui_agent_transcript_details(&v, &mut out).is_err() {
+                    false
+                } else {
+                    let mut again = Cursor::new(&out);
+                    decode_gui_agent_transcript_details(&mut again) == Ok(v) && again.is_at_end()
                 }
             }
             Err(_) => false,

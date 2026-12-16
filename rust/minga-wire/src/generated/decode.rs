@@ -725,6 +725,26 @@ fn read_array_u16_which_key_panel_entry(cursor: &mut Cursor<'_>) -> Result<Vec<W
     Ok(items)
 }
 
+fn read_array_u32_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Result<Vec<AgentTranscriptEntryDetails>, ErrorKind> {
+    let count = match cursor.read_u32() {
+        Ok(v) => v as usize,
+        Err(e) => return Err(e),
+    };
+    if count > cursor.remaining() / 25 {
+        return Err(ErrorKind::CountExceedsWindow);
+    }
+    let mut items = Vec::new();
+    let mut index = 0;
+    while index < count {
+        match decode_agent_transcript_entry_details(cursor) {
+            Ok(v) => items.push(v),
+            Err(e) => return Err(e),
+        }
+        index += 1;
+    }
+    Ok(items)
+}
+
 fn read_array_u32_diagnostics_drawer_row(cursor: &mut Cursor<'_>) -> Result<Vec<DiagnosticsDrawerRow>, ErrorKind> {
     let count = match cursor.read_u32() {
         Ok(v) => v as usize,
@@ -2869,6 +2889,47 @@ pub fn decode_agent_queue_row(cursor: &mut Cursor<'_>) -> Result<AgentQueueRow, 
     })
 }
 
+/// Decodes one `AgentTranscriptEntryDetails`.
+pub fn decode_agent_transcript_entry_details(cursor: &mut Cursor<'_>) -> Result<AgentTranscriptEntryDetails, ErrorKind> {
+    let f_id = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_has_diff = match cursor.read_u8() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_lines_added = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_lines_removed = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_edit_filename = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_started_at_unix_ms = match cursor.read_u64() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_stop_key = match cursor.read_string16() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(AgentTranscriptEntryDetails {
+        id: f_id,
+        has_diff: f_has_diff,
+        lines_added: f_lines_added,
+        lines_removed: f_lines_removed,
+        edit_filename: f_edit_filename,
+        started_at_unix_ms: f_started_at_unix_ms,
+        stop_key: f_stop_key,
+    })
+}
+
 /// Decodes one `SubagentPeekStep`.
 pub fn decode_subagent_peek_step(cursor: &mut Cursor<'_>) -> Result<SubagentPeekStep, ErrorKind> {
     let f_entry_id = match cursor.read_u32() {
@@ -4933,6 +4994,22 @@ pub fn decode_gui_which_key_panel(cursor: &mut Cursor<'_>) -> Result<GuiWhichKey
         count: f_count,
         count_tone: f_count_tone,
         hints: f_hints,
+        entries: f_entries,
+    })
+}
+
+/// Decodes one `GuiAgentTranscriptDetails`.
+pub fn decode_gui_agent_transcript_details(cursor: &mut Cursor<'_>) -> Result<GuiAgentTranscriptDetails, ErrorKind> {
+    let f_epoch = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    let f_entries = match read_array_u32_agent_transcript_entry_details(cursor) {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(GuiAgentTranscriptDetails {
+        epoch: f_epoch,
         entries: f_entries,
     })
 }

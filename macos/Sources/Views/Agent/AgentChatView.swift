@@ -243,8 +243,7 @@ public struct AgentChatView: View {
 }
 
 /// The conversation transcript, the follow-output gating, and the Follow
-/// output pill. Its body reads only transcript state, so chrome and composer
-/// frames do not re-evaluate it.
+/// output pill. Tool rows also read whether the displayed turn may be stopped.
 struct AgentConversationList: View {
     let state: AgentChatState
     let sendAction: ViewActionHandler<AgentChatView.Action>?
@@ -442,6 +441,7 @@ struct AgentConversationList: View {
                         isActivePhase: isActivePhase,
                         followedByProse: followedByProse,
                         animateIncremental: animateIncremental,
+                        canStop: state.stopTarget != nil,
                         sendAction: toolCallAction
                     )
                 case .milestoneGroup(_, let labels):
@@ -652,9 +652,9 @@ struct AgentConversationList: View {
                 live: !collapsed && durationMs == 0 && state.hasActiveTurn && index == state.messages.count - 1
             )
         case .toolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let result, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
+            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: result, resultLines: nil, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, canStop: state.stopTarget != nil, sendAction: toolCallAction)
         case .styledToolCall(let id, let name, let summary, let status, let isError, let collapsed, let autoApprovedScope, let durationMs, let resultLines, _, let previewLines, let offer, let sourceOffer, let step):
-            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, sendAction: toolCallAction)
+            AgentToolCallCard(messageID: id, name: name, summary: summary, status: status, isError: isError, step: step, collapsed: collapsed, autoApprovedScope: autoApprovedScope, result: nil, resultLines: resultLines, previewLines: previewLines, retainedOutputOffer: offer, sourceOffer: sourceOffer, durationMs: durationMs, canStop: state.stopTarget != nil, sendAction: toolCallAction)
         case .approvalToolCall(_, let name, let summary, let toolCallId, let sessionId, let requestId, let previewKind, let previewLines, let offer):
             AgentApprovalCard(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer, sendAction: childAction { .toolApproval($0) })
         case .system(_, let text, let isError):

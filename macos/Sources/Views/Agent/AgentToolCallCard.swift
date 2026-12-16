@@ -1,8 +1,8 @@
 import SwiftUI
 import MingaProtocol
 
-/// One tool call in the conversation, on one row: the BEAM's state mark and sentence, then how long a finished call took
-/// and, when the BEAM kept its full output, an icon that reads it. A running call's mark turns. Clicking the step toggles
+/// One tool call in the conversation: the BEAM's state mark and sentence, then elapsed time and any line counts
+/// or stop hint. When the BEAM kept full output, an icon reads it. Clicking the step toggles
 /// its output; a call that failed arrives with its output open. An offered folder recovery stays below the step.
 public struct AgentToolCallCard: View {
     public enum Action: Equatable, Sendable {
@@ -12,7 +12,7 @@ public struct AgentToolCallCard: View {
         case folderRecovery(messageID: UInt32, offer: Wire.FolderRecoveryOffer)
     }
 
-    public init(messageID: Int, name: String, summary: String, status: UInt8 = 0, isError: Bool = false, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, durationMs: UInt32 = 0, insideRail: Bool = false, sendAction: ViewActionHandler<Action>?) {
+    public init(messageID: Int, name: String, summary: String, status: UInt8 = 0, isError: Bool = false, step: Wire.ToolStep, collapsed: Bool, autoApprovedScope: UInt8, result: String? = nil, resultLines: [[Wire.StyledTextRun]]? = nil, previewLines: [String], retainedOutputOffer: Wire.RetainedOutputOffer? = nil, sourceOffer: Wire.TranscriptSourceOffer? = nil, durationMs: UInt32 = 0, insideRail: Bool = false, canStop: Bool = false, sendAction: ViewActionHandler<Action>?) {
         self.durationMs = durationMs
         self.messageID = messageID
         self.name = name
@@ -28,6 +28,7 @@ public struct AgentToolCallCard: View {
         self.retainedOutputOffer = retainedOutputOffer
         self.sourceOffer = sourceOffer
         self.insideRail = insideRail
+        self.canStop = canStop
         self.sendAction = sendAction
     }
     public let messageID: Int
@@ -47,6 +48,7 @@ public struct AgentToolCallCard: View {
     public let durationMs: UInt32
     /// Whether this step sits inside a grouped activity rail.
     public let insideRail: Bool
+    private let canStop: Bool
     @Environment(\.themeColors) private var theme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.motionPaused) private var motionPaused
@@ -161,14 +163,14 @@ public struct AgentToolCallCard: View {
     }
 
     private var stepText: some View {
-        Text(styledSentence)
+        Text(Self.styledSentence(sentence, state: state, theme: theme))
             .lineLimit(step.folderRecovery == nil ? 1 : nil)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: step.folderRecovery != nil)
             .layoutPriority(1)
     }
 
-    private var styledSentence: AttributedString {
+    static func styledSentence(_ sentence: String, state: SpineState, theme: ThemeColors) -> AttributedString {
         let (verb, target) = Self.splitSentence(sentence)
         let verbWeight: Font.Weight = (state == .working || state == .failed) ? .medium : .regular
         let verbColor: Color
@@ -177,10 +179,10 @@ public struct AgentToolCallCard: View {
         switch state {
         case .working:
             verbColor = theme.roleColor(.minga)
-            targetColor = theme.agentTextFg
+            targetColor = verbColor
         case .failed:
             verbColor = theme.roleColor(.failure)
-            targetColor = theme.roleColor(.failure)
+            targetColor = verbColor
         case .done, .stopped, .needsYou, .waiting:
             verbColor = theme.agentSecondaryFg
             targetColor = theme.agentMutedFg
@@ -304,12 +306,14 @@ public struct AgentToolCallCard: View {
         return (trimmed, "")
     }
 
-    static func stripEnclosingBackticks(_ text: String) -> String {
+    private static func stripEnclosingBackticks(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("`"), trimmed.hasSuffix("`"), trimmed.count >= 2 {
-            return String(trimmed.dropFirst().dropLast())
-        }
-        return trimmed
+        guard trimmed.hasPrefix("`") else { return trimmed }
+        let start = trimmed.index(after: trimmed.startIndex)
+        guard let closing = trimmed[start...].lastIndex(of: "`") else { return trimmed }
+        let suffix = trimmed[trimmed.index(after: closing)...]
+        guard suffix.isEmpty || suffix.hasPrefix(" · ") else { return trimmed }
+        return "\(trimmed[start..<closing])\(suffix)"
     }
 
     private var resultChevron: some View {
@@ -360,7 +364,7 @@ public struct AgentToolCallCard: View {
         .frame(minHeight: ConversationMetrics.toolStepMinHeight)
     }
 
-    /// The end of the row: the retained-output reader as an icon with a tooltip, then the finished call's duration.
+    /// Both the plain and source-linked rows reserve the trailing edge for status and line counts.
     @ViewBuilder
     private var rowTrailing: some View {
         if let offer = retainedOutputOffer, let sendAction, let id = UInt32(exactly: messageID), id != 0 {
@@ -378,12 +382,17 @@ public struct AgentToolCallCard: View {
             .help("Read retained output")
             .accessibilityLabel("Read retained output")
         }
-        if state != .working, let duration = Self.durationLabel(durationMs) {
+        if state == .working {
+            AgentToolRunningMetadata(startedAtUnixMs: step.startedAtUnixMs, stopKey: canStop ? step.stopKey : nil)
+        } else if let duration = Self.durationLabel(durationMs) {
             Text(duration)
                 .font(Typography.font(.body).monospacedDigit())
                 .foregroundStyle(theme.agentMutedFg)
                 .fixedSize()
                 .accessibilityLabel("took \(duration)")
+        }
+        if state == .done, let counts = step.diffCounts {
+            AgentLineDiffCountLabel(counts: counts)
         }
     }
 
@@ -478,5 +487,64 @@ public struct AgentToolCallCard: View {
         if line.hasPrefix("+") { return theme.roleColor(.done) }
         if line.hasPrefix("-") { return theme.roleColor(.failure) }
         return theme.agentSecondaryFg
+    }
+}
+
+/// The transcript's shared add/remove label. Unlike a preview, this shows the complete diff's counts.
+struct AgentLineDiffCountLabel: View {
+    let counts: Wire.LineDiffCounts
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Text("+\(counts.added)").foregroundStyle(theme.roleColor(.done))
+            Text("−\(counts.removed)").foregroundStyle(theme.roleColor(.failure))
+        }
+        .font(Typography.font(.body).monospacedDigit())
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(counts.added) lines added, \(counts.removed) lines removed")
+    }
+}
+
+/// This timeline redraws only its clock, not the step row or the conversation.
+struct AgentToolRunningMetadata: View {
+    let startedAtUnixMs: UInt64?
+    let stopKey: String?
+    @Environment(\.themeColors) private var theme
+
+    var body: some View {
+        if startedAtUnixMs != nil || stopKey != nil {
+            HStack(spacing: Spacing.xs) {
+                if let startedAtUnixMs {
+                    let start = Date(timeIntervalSince1970: Double(startedAtUnixMs) / 1_000)
+                    TimelineView(.periodic(from: start, by: 1)) { context in
+                        let age = Self.elapsedLabel(start: start, now: context.date)
+                        Text(age)
+                            .monospacedDigit()
+                            .accessibilityLabel("Elapsed \(age)")
+                    }
+                }
+                if let stopKey {
+                    if startedAtUnixMs != nil {
+                        Text("·").accessibilityHidden(true)
+                    }
+                    Text(stopKey)
+                        .font(Typography.font(.body, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(theme.accent)
+                    Text("stop")
+                }
+            }
+            .font(Typography.font(.body))
+            .foregroundStyle(theme.agentMutedFg)
+            .fixedSize()
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    static func elapsedLabel(start: Date, now: Date) -> String {
+        let seconds = Int(max(0, now.timeIntervalSince(start)))
+        if seconds < 60 { return "\(seconds) s" }
+        return seconds % 60 == 0 ? "\(seconds / 60) min" : "\(seconds / 60) min \(seconds % 60) s"
     }
 }

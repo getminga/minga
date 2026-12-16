@@ -68,6 +68,7 @@ public enum ChatMessageEntry: Identifiable {
             try tally.add(previewLines)
             try tally.add(offer.accessLines)
             try tally.add(offer.ruleText)
+            try tally.add(offer.filename)
             try tally.addEntries(offer.actions.count)
             for action in offer.actions {
                 try tally.add(action.key)

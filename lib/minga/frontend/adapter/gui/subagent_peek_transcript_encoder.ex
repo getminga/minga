@@ -2,7 +2,6 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekTranscriptEncoder do
   @moduledoc "Emits the child transcript without sharing the parent's resident wire base."
 
   alias Minga.Frontend.Adapter.GUI.{AgentTranscriptEncoder, AgentTranscriptSentState, Caches}
-  alias Minga.Frontend.Adapter.GUI.Wire.Writer
   alias Minga.Protocol.Opcodes
   alias Minga.RenderModel.UI.SubagentPeek
 
@@ -20,19 +19,8 @@ defmodule Minga.Frontend.Adapter.GUI.SubagentPeekTranscriptEncoder do
         _other -> %AgentTranscriptSentState{}
       end
 
-    {payload, next} = AgentTranscriptEncoder.encode_payload(transcript, previous)
+    {payload, details, next} = AgentTranscriptEncoder.encode_payload(transcript, previous)
     updated = %{caches | last_subagent_transcript: {token, next}}
-    {frame(payload), updated}
-  end
-
-  @spec frame(binary() | nil) :: binary() | nil
-  defp frame(nil), do: nil
-
-  defp frame(payload) do
-    :gui_subagent_peek_transcript
-    |> Writer.new()
-    |> Writer.uint8(:opcode, @opcode)
-    |> Writer.payload32(:payload, payload)
-    |> Writer.finish()
+    {AgentTranscriptEncoder.frame(payload, details, @opcode), updated}
   end
 end

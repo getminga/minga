@@ -427,7 +427,17 @@ func decodeGUISubagentPeekCommand(data: Data, rest: Int) throws -> (RenderComman
     return (.guiSubagentPeek(.init(parentWindowID: peek.parentWindowID, steps: steps, pane: pane)), 5 + count)
 }
 
-func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool) throws -> (RenderCommand?, Int) {
+func decodeGUIAgentTranscriptDetails(data: Data, rest: Int) throws -> (GeneratedProtocol.GuiAgentTranscriptDetailsFields, Int) {
+    let length = Int(try readU32(data, rest))
+    let start = rest + 4
+    let end = start + length
+    guard end <= data.endIndex else { throw ProtocolDecodeError.malformed }
+    let (details, next) = try GeneratedProtocol.decodeGuiAgentTranscriptDetailsFields(data, start, end)
+    guard next == end, !details.entries.isEmpty else { throw ProtocolDecodeError.malformed }
+    return (details, 5 + length)
+}
+
+func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool, details: GeneratedProtocol.GuiAgentTranscriptDetailsFields? = nil) throws -> (RenderCommand?, Int) {
     // len32 framing: opcode(1) + payload_len(4) + payload (GUI_PROTOCOL.md 0x86).
     //   header: version(1)=1 + mode(1) + epoch(4) + truncated(1)
     //   full_replace (mode 0): count(4)
@@ -451,6 +461,7 @@ func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool
     guard transcriptMode <= 1 else { throw ProtocolDecodeError.malformed }
     let transcriptEpoch = try readU32(data, transcriptPayloadStart + 2)
     let transcriptTruncated = data[transcriptPayloadStart + 6] != 0
+    if let details, details.epoch != transcriptEpoch { throw ProtocolDecodeError.malformed }
 
     let transcriptTrimFront: UInt32
     let transcriptBaseCount: UInt32
@@ -479,6 +490,8 @@ func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool
     var transcriptMessages: [Wire.ChatMessage] = []
     try FrameDecodeAccounting.reserve(.arrayEntries, transcriptCount)
     transcriptMessages.reserveCapacity(transcriptCount)
+    let entries = details?.entries ?? []
+    var detailIndex = 0
     for _ in 0..<transcriptCount {
         guard transcriptPos + 8 <= transcriptEnd else { throw ProtocolDecodeError.malformed }
         let entryId = try readU32(data, transcriptPos)
@@ -487,7 +500,14 @@ func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool
         let bodyEnd = bodyStart + bodyLen
         guard bodyEnd <= transcriptEnd else { throw ProtocolDecodeError.malformed }
 
-        let candidates = try decodeChatMessageBodyCandidates(data: data, beamId: entryId, bodyStart: bodyStart, end: bodyEnd)
+        let detail: GeneratedProtocol.AgentTranscriptEntryDetails?
+        if detailIndex < entries.count, entries[detailIndex].id == entryId {
+            detail = entries[detailIndex]
+            detailIndex += 1
+        } else {
+            detail = nil
+        }
+        let candidates = try decodeChatMessageBodyCandidates(data: data, beamId: entryId, bodyStart: bodyStart, end: bodyEnd, detail: detail)
         guard let candidate = candidates.first(where: { $0.nextOffset == bodyEnd }) else {
             throw ProtocolDecodeError.malformed
         }
@@ -496,7 +516,7 @@ func decodeGUIAgentTranscriptCommand(data: Data, rest: Int, isSubagentPeek: Bool
         transcriptPos = bodyEnd
     }
 
-    guard transcriptPos == transcriptEnd else { throw ProtocolDecodeError.malformed }
+    guard transcriptPos == transcriptEnd, detailIndex == entries.count else { throw ProtocolDecodeError.malformed }
     if isSubagentPeek {
         return (.guiSubagentPeekTranscript(mode: transcriptMode, epoch: transcriptEpoch, truncated: transcriptTruncated, trimFront: transcriptTrimFront, baseCount: transcriptBaseCount, messages: transcriptMessages), 5 + transcriptPayloadLen)
     }
@@ -736,7 +756,7 @@ private func decodeAgentMarkdownBlocks(data: Data, start: Int, end: Int) throws 
 /// Decodes a single chat-message body (no leading id) with an externally supplied
 /// `beamId`. The 0x86 `gui_agent_transcript` stream frames each entry as
 /// `<<id::32, body_len::32, body>>`, carrying the id and length separately.
-private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodyStart: Int, end: Int) throws -> [DecodedChatMessageCandidate] {
+private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodyStart: Int, end: Int, detail: GeneratedProtocol.AgentTranscriptEntryDetails?) throws -> [DecodedChatMessageCandidate] {
     guard bodyStart + 1 <= end else { throw ProtocolDecodeError.malformed }
 
     let encodedKind = data[bodyStart]
@@ -801,6 +821,18 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
         sourceOffer = nil
     }
 
+    if let detail {
+        guard beamId != 0, detail.hasDiff <= 1,
+              msgType == 0x04 || msgType == 0x08 || msgType == 0x09 else {
+            throw ProtocolDecodeError.malformed
+        }
+    }
+    let diffCounts: Wire.LineDiffCounts? = detail.flatMap {
+        $0.hasDiff == 1 ? .init(added: $0.linesAdded, removed: $0.linesRemoved) : nil
+    }
+    let startedAt = detail.flatMap { $0.startedAtUnixMs == 0 ? nil : $0.startedAtUnixMs }
+    let stopKey = detail.flatMap { $0.stopKey.isEmpty ? nil : $0.stopKey }
+
     switch msgType {
     case 0x01: // user
         guard end >= pos + 5 else { throw ProtocolDecodeError.malformed }
@@ -845,7 +877,7 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
         guard end >= toolPos + 1 else { throw ProtocolDecodeError.malformed }
         let stepState = data[toolPos]
         toolPos += 1
-        let step = Wire.ToolStep(text: try readRequiredString16(data: data, pos: &toolPos, end: end), state: stepState, folderRecovery: folderRecovery)
+        let step = Wire.ToolStep(text: try readRequiredString16(data: data, pos: &toolPos, end: end), state: stepState, folderRecovery: folderRecovery, diffCounts: diffCounts, startedAtUnixMs: startedAt, stopKey: stopKey)
         guard end >= toolPos + 4 else { throw ProtocolDecodeError.malformed }
         let resultLen = Int(try readU32(data, toolPos))
         let resultStart = toolPos + 4
@@ -959,7 +991,7 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
         guard end >= stcNamePos + 1 else { throw ProtocolDecodeError.malformed }
         let stcStepState = data[stcNamePos]
         stcNamePos += 1
-        let stcStep = Wire.ToolStep(text: try readRequiredString16(data: data, pos: &stcNamePos, end: end), state: stcStepState)
+        let stcStep = Wire.ToolStep(text: try readRequiredString16(data: data, pos: &stcNamePos, end: end), state: stcStepState, diffCounts: diffCounts, startedAtUnixMs: startedAt, stopKey: stopKey)
         guard end >= stcNamePos + 2 else { throw ProtocolDecodeError.malformed }
         let stcLineCount = Int(try readU16(data, stcNamePos))
         var stcLines: [[Wire.StyledTextRun]] = []
@@ -1060,7 +1092,8 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
             previewLines.append(line)
             approvalPos += 2 + lineLen
         }
-        let offer = try decodeApprovalOffer(data: data, pos: &approvalPos, end: end)
+        let filename = detail.flatMap { $0.editFilename.isEmpty ? nil : $0.editFilename }
+        let offer = try decodeApprovalOffer(data: data, pos: &approvalPos, end: end, filename: filename, diffCounts: diffCounts)
         return [DecodedChatMessageCandidate(message: Wire.ChatMessage(beamId: beamId, content: .approvalToolCall(name: name, summary: summary, toolCallId: toolCallId, sessionId: sessionId, requestId: requestId, previewKind: previewKind, previewLines: previewLines, offer: offer)), nextOffset: approvalPos)]
 
     default:
@@ -1070,7 +1103,7 @@ private func decodeChatMessageBodyCandidates(data: Data, beamId: UInt32, bodySta
 
 /// Reads what an approval card asks for and its controls, all authored by the BEAM: access lines, the rule text, each action's key, decision byte and label, then the key hint (empty while the card's keys answer it).
 /// A missing key or a decision byte the protocol does not define is malformed, so the card never shows a control that sends nothing the BEAM accepts.
-private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws -> Wire.ApprovalOffer {
+private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int, filename: String?, diffCounts: Wire.LineDiffCounts?) throws -> Wire.ApprovalOffer {
     guard end >= pos + 2 else { throw ProtocolDecodeError.malformed }
     let accessCount = Int(try readU16(data, pos))
     pos += 2
@@ -1098,7 +1131,7 @@ private func decodeApprovalOffer(data: Data, pos: inout Int, end: Int) throws ->
     let hintKeys = try readString16(data: data, pos: &pos, end: end)
     let hintAction = try readString16(data: data, pos: &pos, end: end)
     let keyHint = hintKeys.isEmpty ? nil : AgentComposerHint(keys: hintKeys, action: hintAction)
-    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions, keyHint: keyHint)
+    return Wire.ApprovalOffer(accessLines: accessLines, ruleText: ruleText, actions: actions, keyHint: keyHint, filename: filename, diffCounts: diffCounts)
 }
 
 /// The semantic decision for a wire `agent_approval_decision` byte; 0 and unknown values are malformed.

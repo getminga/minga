@@ -295,6 +295,7 @@ extension Wire.ToolStep {
     /// Adds the sentence and any recovery label and hint to `tally`.
     public func measureOwnedPayload(into tally: inout FrameOwnedPayloadTally) throws {
         try tally.add(text)
+        try tally.add(stopKey)
         if let folderRecovery {
             try tally.add(folderRecovery.label)
             try tally.add(folderRecovery.keyHint)

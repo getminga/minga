@@ -1261,13 +1261,13 @@ struct AgentChatViewTests {
         #expect(spy.actions == [.agentFolderRecovery(messageID: id, offer: offer)])
     }
 
-    @Test("The completed filename remains independently actionable when a plain or styled result is collapsed or expanded",
+    @Test("Completed source-linked edits show line counts without changing filename or output actions",
           arguments: [false, true], [false, true])
     @MainActor func toolSourceLink(styled: Bool, collapsed: Bool) throws {
         let id: UInt32 = 0xA1020304
         let offer = Wire.TranscriptSourceOffer(high: 27, low: 41, label: "café.ex")
         let retained = Wire.RetainedOutputOffer(high: 53, low: 61)
-        let step = Wire.ToolStep(text: "Edited", state: 6)
+        let step = Wire.ToolStep(text: "Edited", state: 6, diffCounts: .init(added: 0, removed: 3))
         let output = "Changed content"
         let run = Wire.StyledTextRun(text: output, fgR: 255, fgG: 255, fgB: 255,
                                     bgR: 0, bgG: 0, bgB: 0, bold: false, italic: false, underline: false)
@@ -1285,6 +1285,8 @@ struct AgentChatViewTests {
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
         #expect(strings.contains(step.text))
         #expect(strings.filter { $0 == offer.label }.count == 1)
+        #expect(strings.contains("+0"))
+        #expect(strings.contains("−3"))
         #expect(strings.contains(output) == !collapsed)
         let buttons = try body.findAll(ViewType.Button.self)
         let link = try #require(buttons.first { (try? $0.labelView().text().string()) == offer.label })
@@ -1663,6 +1665,117 @@ struct AgentChatViewTests {
         #expect(AgentApprovalCard.diffRole("-bye") == .failure)
         #expect(AgentApprovalCard.diffRole(" same") == nil)
         #expect(AgentApprovalCard.diffRole("+++ b/notes.txt") == nil)
+    }
+
+    @Test("The edit approval question keeps its width and the filename and counts move below it on a narrow card",
+          arguments: [CGFloat(220), CGFloat(760)])
+    @MainActor func editApprovalHeaderLayout(width: CGFloat) throws {
+        let summary = "Edit retry_backoff.ex?"
+        let filename = "retry_backoff.ex"
+        let offer = Wire.ApprovalOffer(
+            accessLines: [], ruleText: "", actions: Self.standardApprovalOffer.actions,
+            filename: filename, diffCounts: .init(added: 18, removed: 2)
+        )
+        let recorder = AnatomyPartRecorder()
+        AnatomyPartRecorder.shared = recorder
+        defer { AnatomyPartRecorder.shared = nil }
+
+        let card = AgentApprovalCard(
+            name: "edit_file", summary: summary, toolCallId: "call-1", sessionId: "session-a", requestId: "request-a",
+            previewKind: 1, previewLines: [], offer: offer, sendAction: nil
+        )
+        .environment(\.themeColors, ThemeColors())
+        .frame(width: width)
+        let host = NSHostingView(rootView: card)
+        host.frame = CGRect(x: 0, y: 0, width: width, height: host.fittingSize.height)
+        host.layoutSubtreeIfNeeded()
+
+        let question = try #require(recorder.frames.first { $0.name == "conversation.approvalQuestion" })
+        let change = try #require(recorder.frames.first { $0.name == "conversation.approvalChange" })
+        #expect(question.text == summary)
+        #expect(abs(change.frame.maxX - (width - Spacing.lg)) < 1)
+        if width == 220 {
+            #expect(question.frame.maxY <= change.frame.minY)
+        } else {
+            #expect(question.frame.maxX + Spacing.xl <= change.frame.minX + 1)
+            #expect(question.frame.minY < change.frame.maxY && change.frame.minY < question.frame.maxY)
+        }
+
+        let texts = try card.inspect().findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains(filename))
+        #expect(texts.contains("+18"))
+        #expect(texts.contains("−2"))
+    }
+
+    @Test("An edit retains its line counts beside its finished row after the reply arrives")
+    @MainActor func completedEditRailShowsCounts() throws {
+        let state = chatState(messages: [
+            .user(id: 1, text: "Update the backoff"),
+            .toolCall(
+                id: 2, name: "edit_file", summary: "retry.ex", status: 1, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 320, result: "changed", previewKind: 1, previewLines: [],
+                step: .init(text: "Edited retry.ex", state: 6, diffCounts: .init(added: 12, removed: 4))
+            ),
+            .assistant(id: 3, text: "Updated.")
+        ])
+        let body = try AgentChatView(state: state, isInsertMode: false, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let texts = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Edited retry.ex"))
+        #expect(texts.contains("+12"))
+        #expect(texts.contains("−4"))
+        #expect(!texts.contains("changed"))
+    }
+
+    @Test("Stop hints show the offered key only while the displayed turn can stop",
+          arguments: [false, true])
+    @MainActor func runningStepStopHint(canStop: Bool) throws {
+        let state = chatState(messages: [
+            .toolCall(
+                id: 1, name: "run_command", summary: "mix test", status: 0, isError: false, collapsed: true,
+                autoApprovedScope: 1, durationMs: 0, result: "", previewKind: 0, previewLines: [],
+                step: .init(text: "Running `mix test`", state: 1, stopKey: "⌘.")
+            )
+        ])
+        let target = canStop ? AgentStopTarget(sessionID: "session", requestID: "request") : nil
+        state.update(
+            visible: true, status: .thinking, model: "", thinkingLevel: "",
+            prompt: "", promptLineCount: 1, promptCursorLine: 0, promptCursorCol: 0,
+            promptMode: .normal, promptVisibleRows: 1, promptCompletion: nil, stopTarget: target
+        )
+        let body = try AgentConversationList(state: state, sendAction: nil)
+            .environment(\.themeColors, ThemeColors())
+            .inspect()
+        let texts = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
+        #expect(texts.contains("Running mix test"))
+        #expect(texts.contains("⌘.") == canStop)
+        #expect(texts.contains("stop") == canStop)
+    }
+
+    @Test("Running time stays at zero for a future start and advances in whole seconds")
+    @MainActor func liveToolClockFormatting() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        func elapsed(_ offset: TimeInterval) -> String {
+            AgentToolRunningMetadata.elapsedLabel(start: start, now: start.addingTimeInterval(offset))
+        }
+
+        #expect(elapsed(-1) == "0 s")
+        #expect(elapsed(12.9) == "12 s")
+        #expect(elapsed(13) == "13 s")
+        #expect(elapsed(60) == "1 min")
+        #expect(elapsed(125) == "2 min 5 s")
+    }
+
+    @Test("The verb, command and failure details share their status ink")
+    @MainActor func toolSentenceStatusInk() {
+        let theme = ThemeColors()
+        let running = AgentToolCallCard.styledSentence("Running `mix test`", state: .working, theme: theme)
+        let failed = AgentToolCallCard.styledSentence("Ran `mix test` · 1 failure", state: .failed, theme: theme)
+        #expect(String(running.characters) == "Running mix test")
+        #expect(String(failed.characters) == "Ran mix test · 1 failure")
+        #expect(running.runs.allSatisfy { $0.foregroundColor == theme.roleColor(.minga) })
+        #expect(failed.runs.allSatisfy { $0.foregroundColor == theme.roleColor(.failure) })
     }
 
     @Test("A finished tool call shows how long it took on its own row")
@@ -2061,7 +2174,7 @@ struct AgentChatViewTests {
         #expect(!doneStrings.contains("Read file_3.ex"))
     }
 
-    @Test("Failed rails stay open by default with failure details visible and plain xmark marks")
+    @Test("Failed rails stay open by default with failure counts, full details and plain xmark marks")
     @MainActor func failedRailStaysOpen() throws {
         let state = chatState(messages: [
             .user(id: 1, text: "Run tests"),
@@ -2069,7 +2182,7 @@ struct AgentChatViewTests {
                 id: 2, name: "run_command", summary: "mix test", status: 2, isError: true,
                 collapsed: false, autoApprovedScope: 1, durationMs: 1400, result: "exit status 1",
                 previewKind: 0, previewLines: [],
-                step: Wire.ToolStep(text: "Could not run `mix test`", state: 5)
+                step: Wire.ToolStep(text: "Ran `mix test` · 1 failure", state: 5)
             ),
             .assistant(id: 3, text: "The test failed.")
         ])
@@ -2079,7 +2192,8 @@ struct AgentChatViewTests {
             .environment(\.themeColors, ThemeColors())
             .inspect()
         let strings = body.findAll(ViewInspectorQuery.text).compactMap { try? $0.string() }
-        #expect(strings.contains("Could not run mix test"))
+        #expect(strings.contains("Failed 1 step"))
+        #expect(strings.contains("Ran mix test · 1 failure"))
         #expect(strings.contains("exit status 1"))
 
         let rail = try body.find(AgentActivityRailView.self)

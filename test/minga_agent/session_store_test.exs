@@ -138,6 +138,38 @@ defmodule MingaAgent.SessionStoreTest do
     Path.join(sessions_dir, "#{id}.json")
   end
 
+  test "legacy outcomes do not reconstruct missing counts or summaries from display text",
+       %{tmp_dir: dir} do
+    id = "legacy-outcomes"
+
+    edit =
+      legacy_tool_message("edit", "complete", "Edited file")
+      |> Map.put("name", "edit_file")
+      |> Map.put("preview", %{
+        "kind" => "diff",
+        "summary" => "file.txt",
+        "lines" => ["file: file.txt", "-previous", "+next"]
+      })
+
+    shell = legacy_tool_message("shell", "error", "10 tests, 1 failure\n[exit code: 2]")
+
+    record =
+      id
+      |> version_two_record()
+      |> Map.put("messages", [edit, shell])
+      |> Map.put("message_ids", [1, 2])
+
+    File.write!(fixture_path(dir, id), JSON.encode!(record))
+
+    assert {:ok,
+            %{
+              messages: [
+                {:tool_call, %ToolCall{diff_counts: nil, preview: %{kind: :diff}}},
+                {:tool_call, %ToolCall{failure_summary: nil, status: :error}}
+              ]
+            }} = SessionStore.load(id, dir)
+  end
+
   describe "persisted tool sources" do
     test "restores each reused call ID from its own committed receipt", %{tmp_dir: dir} do
       first = %FileChange{
