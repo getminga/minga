@@ -103,10 +103,11 @@ EOF
 mkdir -p "$work/tree"/{apt,rpm,arch}
 
 (
-  docker run --rm --platform linux/amd64 \
+  image=$(repository_image "$ubuntu_image")
+  docker run --rm --pull=never --platform linux/amd64 \
     -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
     -e VERSION="$version" -e SOURCE_SHA="$source_sha" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
-    "$ubuntu_image" bash -euo pipefail -c '
+    "$image" bash -euo pipefail -c '
       apt-get update -qq >/dev/null
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         apt-utils createrepo-c rpm gnupg >/dev/null
@@ -203,10 +204,11 @@ pid_ubuntu=$!
 
 # pacman: Arch itself builds, signs and indexes the packages.
 (
-  docker run --rm --platform linux/amd64 \
+  image=$(repository_image "$arch_image")
+  docker run --rm --pull=never --platform linux/amd64 \
     -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
     -e VERSION="$version" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
-    "$arch_image" bash -euo pipefail -c '
+    "$image" bash -euo pipefail -c '
       export GNUPGHOME=$(mktemp -d)
       gpg --batch --quiet --import /key.asc
       fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ { print \$10; exit }")
