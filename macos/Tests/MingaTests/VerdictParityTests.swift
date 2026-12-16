@@ -217,4 +217,157 @@ struct VerdictParityTests {
         #expect(checked > 0)
         #expect(disputed < checked)
     }
+    /// rust/reference/src/gutter.rs: a gutter chunk (0x05, 0x07, 0x08, 0x0B, 0x0C) adds its entries and any other section takes its last copy, in any order. Both validators read a repeated gutter that way, so production staging and the core commit the same frames.
+    @Test("a gutter that sends every section twice, and one that sends overview marks before their header, commit through Swift's staging and the core alike")
+    func repeatedGutterSectionsCommitOnBothSides() throws {
+        func u16(_ value: UInt16, _ data: inout Data) { CoreFrameHarness.appendU16(value, to: &data) }
+        func u32(_ value: UInt32, _ data: inout Data) { CoreFrameHarness.appendU32(value, to: &data) }
+        func u64(_ value: UInt64, _ data: inout Data) { CoreFrameHarness.appendU64(value, to: &data) }
+        func gutter(_ sections: [(UInt8, Data)]) -> Data {
+            var out = Data([OP_GUI_GUTTER, UInt8(sections.count)])
+            for (id, body) in sections {
+                out.append(id)
+                u16(UInt16(body.count), &out)
+                out.append(body)
+            }
+            return out
+        }
+        func window(row: UInt16) -> Data {
+            var body = Data()
+            for value: UInt16 in [1, row, 0, 24] { u16(value, &body) }
+            body.append(1)
+            u16(80, &body)
+            return body
+        }
+        func config(cursorLine: UInt32) -> Data {
+            var body = Data()
+            u32(cursorLine, &body)
+            body.append(contentsOf: [0, 4, 2])
+            return body
+        }
+        func resident(epoch: UInt32, lineCount: UInt32, retain: UInt8) -> Data {
+            var body = Data()
+            u32(epoch, &body)
+            u32(lineCount, &body)
+            body.append(retain)
+            return body
+        }
+        func overrides(line: UInt32) -> Data {
+            var body = Data()
+            u16(1, &body)
+            u32(line, &body)
+            body.append(contentsOf: [0, 1])
+            u32(0xFFFF_FFFF, &body)
+            return body
+        }
+        func authorship(kind: UInt8, base: UInt64, revision: UInt64) -> Data {
+            var body = Data([kind])
+            u64(base, &body)
+            u64(revision, &body)
+            return body
+        }
+        typealias Region = (role: UInt8, unit: UInt64, firstLine: UInt32, lastLine: UInt32)
+        func regions(_ list: [Region]) -> Data {
+            var body = Data()
+            u16(UInt16(list.count), &body)
+            for region in list {
+                body.append(region.role)
+                u64(region.unit, &body)
+                u32(region.firstLine, &body)
+                u32(0, &body)
+                u32(region.lastLine, &body)
+            }
+            return body
+        }
+        func text16(_ text: String) -> Data {
+            var body = Data()
+            let bytes = Data(text.utf8)
+            u16(UInt16(bytes.count), &body)
+            body.append(bytes)
+            return body
+        }
+        func overview(revision: UInt64, retain: UInt8) -> Data {
+            var body = Data()
+            u64(revision, &body)
+            body.append(retain)
+            return body
+        }
+        func marks(line: UInt32) -> Data {
+            var body = Data()
+            u16(1, &body)
+            u32(line, &body)
+            body.append(0)
+            return body
+        }
+        func review(rowID: UInt64) -> Data {
+            var body = Data()
+            u16(1, &body)
+            u64(rowID, &body)
+            body.append(2)
+            return body
+        }
+        func labels(unit: UInt64, _ text: String) -> Data {
+            var body = Data()
+            u16(1, &body)
+            u64(unit, &body)
+            body.append(text16(text))
+            return body
+        }
+        func frame(_ seq: UInt32, base: UInt32, _ content: Data) -> Data {
+            var payload = CoreFrameHarness.wire(.beginFrame(frameSeq: seq, baseFrameSeq: base, generation: 1))
+            if base == 0 { payload.append(CoreFrameHarness.wire(.guiTheme(slots: CoreFrameHarness.completeTheme()))) }
+            payload.append(content)
+            payload.append(CoreFrameHarness.wire(.commitFrame(frameSeq: seq, seq: 0)))
+            return payload
+        }
+
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        // Rows 1 to 12 hold lines 0 to 11, so the review marks name rows the window has.
+        let first: Region = (0, 42, 2, 5)
+        let second: Region = (4, 0, 8, 9)
+        dispatcher.dispatch(harness.recorded(frame(1, base: 0,
+            CoreFrameHarness.residentWindowContent(windowID: 1, epoch: 9, lineCount: 12) + gutter([
+                (0x01, window(row: 0)), (0x02, config(cursorLine: 0)), (0x04, resident(epoch: 9, lineCount: 12, retain: 0)),
+                (0x05, overrides(line: 0)), (0x06, authorship(kind: 0, base: 0, revision: 10)), (0x07, regions([first, second])),
+            ]))))
+
+        // every_section_twice's layout, without dense entries (0x03), which a gutter cannot carry with resident ones. The
+        // first copies would not stand alone: a pane origin the window's geometry does not have, another epoch and line
+        // count, an overview retaining a revision nothing committed, a label for a unit the frame drops.
+        let added: [Region] = [(0, 77, 0, 0), (0, 78, 6, 6)]
+        func copy(_ n: Int) -> [(UInt8, Data)] {
+            [
+                (0x01, window(row: n == 1 ? 7 : 0)),
+                (0x02, config(cursorLine: UInt32(n))),
+                (0x04, n == 1 ? resident(epoch: 5, lineCount: 3, retain: 0) : resident(epoch: 9, lineCount: 12, retain: 0)),
+                (0x05, overrides(line: UInt32(n + 2))),
+                (0x06, authorship(kind: 2, base: 10, revision: UInt64(10 + n))),
+                (0x07, regions([added[n - 1]])),
+                (0x08, regions([n == 1 ? first : second])),
+                (0x09, text16("message \(n)")),
+                (0x0A, overview(revision: UInt64(40 + n), retain: n == 1 ? 1 : 0)),
+                (0x0B, marks(line: UInt32(4 + n))),
+                (0x0C, review(rowID: UInt64(2 + n))),
+                (0x0D, n == 1 ? labels(unit: 42, "label 1") : labels(unit: 78, "label 2")),
+            ]
+        }
+        dispatcher.dispatch(harness.recorded(frame(2, base: 1, gutter(copy(1) + copy(2)))))
+
+        // Overview marks before their header.
+        dispatcher.dispatch(harness.recorded(frame(3, base: 2, gutter([
+            (0x01, window(row: 0)), (0x02, config(cursorLine: 0)), (0x04, resident(epoch: 9, lineCount: 12, retain: 1)),
+            (0x06, authorship(kind: 1, base: 12, revision: 12)), (0x0B, marks(line: 3)), (0x0A, overview(revision: 43, retain: 0)),
+        ]))))
+
+        #expect(results == [.applied(generation: 1, frameSeq: 1), .applied(generation: 1, frameSeq: 2), .applied(generation: 1, frameSeq: 3)])
+        #expect(harness.core.disagreements.isEmpty, "\(harness.core.disagreements.map(EditorCoreSession.disagreementMessage))")
+        #expect(dispatcher.lastCommittedFrameSeq == 3)
+        let surface = try #require(dispatcher.committedEditorSnapshot?.surface(for: 1))
+        #expect(surface.authorship?.revision == 12)
+        #expect(surface.authorship?.unitLabel(for: 78) == "label 2" && surface.authorship?.unitLabel(for: 42) == nil)
+    }
 }

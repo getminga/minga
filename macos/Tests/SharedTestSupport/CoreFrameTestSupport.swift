@@ -116,7 +116,8 @@ final class CoreFrameHarness {
         CommandDispatcher.requiredThemeSlots.map { ($0, $0, $0, $0) }
     }
 
-    private static func wire(_ command: RenderCommand) -> Data {
+    /// The wire bytes of a command the core reads for identity, theme and shell effects, as `packet` encodes it.
+    static func wire(_ command: RenderCommand) -> Data {
         var data = Data()
         switch command {
         case .beginFrame(let frameSeq, let base, let generation):
@@ -229,53 +230,57 @@ final class CoreFrameHarness {
         var lastLine: UInt32
     }
 
+    /// `gui_window_content` for a resident window of `lineCount` one-line rows in `epoch`, whose rows have IDs 1 to `lineCount`.
+    static func residentWindowContent(windowID: UInt16, epoch: UInt32, lineCount: UInt32) -> Data {
+        var data = Data()
+        var header = Data()
+        appendU16(windowID, to: &header)
+        header.append(0x01 | 0x02 | 0x04)
+        header.append(contentsOf: [0, 0, 0, 0, 0, 0, 0])
+        appendU32(epoch, to: &header)
+        var rows = Data()
+        appendU32(lineCount, to: &rows)
+        for line in 0..<lineCount {
+            rows.append(0)
+            appendU64(UInt64(line + 1), to: &rows)
+            appendU32(line, to: &rows)
+            appendU32(line + 10, to: &rows)
+            appendU32(1, to: &rows)
+            let text = Data("line \(line)".utf8)
+            appendU32(UInt32(text.count), to: &rows)
+            rows.append(text)
+            rows.append(contentsOf: [0, 0, 0, 0])
+        }
+        var geometry = Data()
+        appendU16(windowID, to: &geometry)
+        for _ in 0..<5 { for value: UInt16 in [0, 0, 80, 24] { appendU16(value, to: &geometry) } }
+        appendU32(0, to: &geometry)
+        for value: UInt16 in [0, 24, 80] { appendU16(value, to: &geometry) }
+        appendU32(lineCount, to: &geometry)
+        appendU32(0, to: &geometry)
+        appendU32(lineCount, to: &geometry)
+        appendU16(4, to: &geometry)
+        appendU16(2, to: &geometry)
+        geometry.append(0)
+        var payload = Data([3])
+        for (id, section) in [(UInt8(0x01), header), (0x02, rows), (0x08, geometry)] {
+            payload.append(id)
+            appendU32(UInt32(section.count), to: &payload)
+            payload.append(section)
+        }
+        data.append(OP_GUI_WINDOW_CONTENT)
+        appendU32(UInt32(payload.count), to: &data)
+        data.append(payload)
+        return data
+    }
+
     /// A resident `gui_window_content` with `lineCount` plain rows and its `gui_gutter`, which carries authorship when `authorship` is set: `kind` 0 (snapshot), 1 (retain) or 2 (patch). Only the core needs these bytes; Swift gets the window as commands.
     static func authoredWindow(
         windowID: UInt16, epoch: UInt32, lineCount: UInt32, includeContent: Bool = true,
         authorship: (kind: UInt8, base: UInt64, revision: UInt64)?,
         added: [AuthoredRegion] = [], labels: [(unit: UInt64, label: String)]? = nil
     ) -> Data {
-        var data = Data()
-        if includeContent {
-            var header = Data()
-            appendU16(windowID, to: &header)
-            header.append(0x01 | 0x02 | 0x04)
-            header.append(contentsOf: [0, 0, 0, 0, 0, 0, 0])
-            appendU32(epoch, to: &header)
-            var rows = Data()
-            appendU32(lineCount, to: &rows)
-            for line in 0..<lineCount {
-                rows.append(0)
-                appendU64(UInt64(line + 1), to: &rows)
-                appendU32(line, to: &rows)
-                appendU32(line + 10, to: &rows)
-                appendU32(1, to: &rows)
-                let text = Data("line \(line)".utf8)
-                appendU32(UInt32(text.count), to: &rows)
-                rows.append(text)
-                rows.append(contentsOf: [0, 0, 0, 0])
-            }
-            var geometry = Data()
-            appendU16(windowID, to: &geometry)
-            for _ in 0..<5 { for value: UInt16 in [0, 0, 80, 24] { appendU16(value, to: &geometry) } }
-            appendU32(0, to: &geometry)
-            for value: UInt16 in [0, 24, 80] { appendU16(value, to: &geometry) }
-            appendU32(lineCount, to: &geometry)
-            appendU32(0, to: &geometry)
-            appendU32(lineCount, to: &geometry)
-            appendU16(4, to: &geometry)
-            appendU16(2, to: &geometry)
-            geometry.append(0)
-            var payload = Data([3])
-            for (id, section) in [(UInt8(0x01), header), (0x02, rows), (0x08, geometry)] {
-                payload.append(id)
-                appendU32(UInt32(section.count), to: &payload)
-                payload.append(section)
-            }
-            data.append(OP_GUI_WINDOW_CONTENT)
-            appendU32(UInt32(payload.count), to: &data)
-            data.append(payload)
-        }
+        var data = includeContent ? residentWindowContent(windowID: windowID, epoch: epoch, lineCount: lineCount) : Data()
 
         var sections: [(UInt8, Data)] = []
         var window = Data()

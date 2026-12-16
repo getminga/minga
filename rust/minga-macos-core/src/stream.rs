@@ -7,42 +7,10 @@
 use crate::weight::{StructuralWeight, TransactionLimits};
 use minga_model::connection::{DecodeFailure, Delivery, FailureCause, Frame};
 use minga_model::limits::{checked_budget_add, command_staged_bytes};
-use minga_wire::codec::{Cursor, ErrorKind};
-use minga_wire::framing::{CommandSpan, next_section};
+use minga_wire::codec::ErrorKind;
 use minga_wire::generated::opcodes;
 use minga_wire::hand::begin_frame::BeginFrame;
 use minga_wire::{Command, DecodeError, MAX_PACKET_BYTES, decode_command, next_command};
-
-/// The `gui_gutter` sections a command may carry only once: the authorship header and the unit-label table. Region chunks (0x07, 0x08) repeat.
-const GUTTER_SINGLETON_SECTIONS: [u8; 2] = [0x06, 0x0D];
-
-/// Where a `gui_gutter` command repeats a section in [`GUTTER_SINGLETON_SECTIONS`], or `None` when it does not (or is not a `gui_gutter`).
-///
-/// `minga_wire`'s sectioned decoder keeps the last copy of a section, so a second authorship header or label table would silently replace the first and validation would never see the first one. This walks the section headers before the command is decoded so the frame is refused instead, as Swift's decoder refused it before the core owned authorship. The check lives here rather than in `minga_wire` because the wire crate's decoders are proved by the Aeneas round-trip proofs, which a change to them would have to update.
-///
-/// A header the walk cannot read is left to `decode_command`, which reports it with its own error. The offset returned is where the repeated section's id byte sits in `packet`.
-fn repeated_gutter_singleton(packet: &[u8], span: &CommandSpan) -> Option<usize> {
-    if span.opcode != opcodes::GUI_GUTTER {
-        return None;
-    }
-    let mut cursor = Cursor {
-        bytes: packet.get(..span.end)?,
-        pos: span.start + 1,
-    };
-    let count = cursor.read_u8().ok()?;
-    let mut seen = [false; GUTTER_SINGLETON_SECTIONS.len()];
-    for _ in 0..count {
-        let at = cursor.pos;
-        let (id, _) = next_section(&mut cursor, false).ok()?;
-        if let Some(slot) = GUTTER_SINGLETON_SECTIONS.iter().position(|&s| s == id) {
-            if seen[slot] {
-                return Some(at);
-            }
-            seen[slot] = true;
-        }
-    }
-    None
-}
 
 /// Fatal stream framing error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,17 +193,6 @@ impl Assembler {
             if span.name().is_none() {
                 self.pos = span.end;
                 continue;
-            }
-            // `minga_wire::ErrorKind` has no duplicate-section kind and is part of the proved wire crate; a repeated singleton id is a section id the message cannot take at that point, so it is reported as a value outside the vocabulary.
-            if let Some(offset) = repeated_gutter_singleton(packet, &span) {
-                return Some(self.fail(
-                    packet.len(),
-                    DecodeError {
-                        opcode: Some(span.opcode),
-                        offset,
-                        kind: ErrorKind::UnknownEnumValue,
-                    },
-                ));
             }
             let command = match decode_command(packet, span.start) {
                 Ok((command, _)) => command,

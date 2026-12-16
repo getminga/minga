@@ -1007,6 +1007,10 @@ fn stage_gutter(
             {
                 return Err(INVALID_ROWS);
             }
+            // `retain_overrides` is 0 (replace the overrides) or 1 (keep them); any other value is not one the protocol names.
+            if resident.retain_overrides > 1 {
+                return Err(INVALID_ROWS);
+            }
             let identity = (resident.content_epoch, resident.line_count);
             let entries = if resident.retain_overrides == 1 {
                 if gutter.resident_overrides.is_some() {

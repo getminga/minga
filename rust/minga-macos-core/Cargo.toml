@@ -14,5 +14,8 @@ minga-wire = { path = "../minga-wire" }
 minga-model = { path = "../minga-model" }
 minga-frontend-core = { path = "../minga-frontend-core" }
 
+[dev-dependencies]
+minga-reference = { path = "../reference" }
+
 [lints]
 workspace = true

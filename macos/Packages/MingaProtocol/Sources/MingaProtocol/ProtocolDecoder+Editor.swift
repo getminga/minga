@@ -18,19 +18,26 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
     var lnWidth: UInt8 = 0
     var signWidth: UInt8 = 0
     var denseEntries: [Wire.GutterEntry]?
+    var denseEntriesCharge = FrameResourceWeight()
     var residentIdentity: Wire.ResidentGutterIdentity?
-    var retainResident = false
+    var residentRetainByte: UInt8 = 0
     var residentOverrides: [Wire.GutterEntry] = []
     var sawWindow = false
     var sawConfig = false
     var sawResidentOverrides = false
-    var sawAuthorshipHeader = false
-    var sawAuthorshipLabels = false
-    var overviewHeader: (revision: UInt64, retain: Bool)?
+    var authorshipLabelsCharge = FrameResourceWeight()
+    var cursorDiagnosticBytes: Range<Int>?
+    var overviewHeader: (revision: UInt64, retainByte: UInt8)?
     var overviewMarks: [Wire.DiagnosticOverviewMark] = []
     var sawOverviewMarks = false
     var reviewMarks: [UInt64: Wire.GutterReviewMark] = [:]
 
+    // A repeated section follows the rule the shared Rust core's generated decoder follows (rust/reference/src/gutter.rs):
+    // a chunk (0x05, 0x07, 0x08, 0x0B, 0x0C) adds its entries to the copies before it, and any other section takes its
+    // last copy. So every copy's framing is checked as it arrives, as the generated decoder reads every copy whole, but
+    // what the command means (a retain flag, a revision, the cursor message) is checked once, on the last copy, after
+    // the loop; a replaced list is charged to the frame's decode budget only if it is the last copy; and no check
+    // depends on the order of the sections.
     for _ in 0..<gutterSectionCount {
         guard data.count >= gutterPos + 3 else { throw ProtocolDecodeError.malformed }
         let gsId = data[gutterPos]
@@ -40,18 +47,18 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         guard data.count >= gsEnd else { throw ProtocolDecodeError.malformed }
 
         switch gsId {
-        case 0x01: // Window: window_id(2) + row(2) + col(2) + height(2) + is_active(1) [+ width(2)]
-            guard gsLen >= 9 else { break }
+        case 0x01: // Window: window_id(2) + row(2) + col(2) + height(2) + is_active(1) + width(2)
+            guard gsLen == 11 else { throw ProtocolDecodeError.malformed }
             sawWindow = true
             windowId = try readU16(data, gsStart)
             contentRow = try readU16(data, gsStart + 2)
             contentCol = try readU16(data, gsStart + 4)
             contentHeight = try readU16(data, gsStart + 6)
             isActive = data[gsStart + 8] != 0
-            contentWidth = gsLen >= 11 ? try readU16(data, gsStart + 9) : 0
+            contentWidth = try readU16(data, gsStart + 9)
 
         case 0x02: // Config: cursor_line(4) + style(1) + ln_width(1) + sign_width(1)
-            guard gsLen >= 7 else { break }
+            guard gsLen == 7 else { throw ProtocolDecodeError.malformed }
             sawConfig = true
             cursorLine = try readU32(data, gsStart)
             style = Wire.LineNumberStyle(rawValue: data[gsStart + 4]) ?? .hybrid
@@ -59,27 +66,19 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
             signWidth = data[gsStart + 6]
 
         case 0x03: // Entries: count(2) + entries...
-            guard denseEntries == nil, residentIdentity == nil, !sawResidentOverrides else {
-                throw ProtocolDecodeError.malformed
+            (denseEntries, denseEntriesCharge) = try withDeferredDecodeCharge {
+                try decodeGutterEntries(data: data, start: gsStart, end: gsEnd, strict: false)
             }
-            denseEntries = try decodeGutterEntries(
-                data: data, start: gsStart, end: gsEnd, strict: false
-            )
 
         case 0x04: // Resident header: content_epoch(4) + line_count(4) + retain_overrides(1)
-            guard residentIdentity == nil, denseEntries == nil, gsLen == 9 else {
-                throw ProtocolDecodeError.malformed
-            }
-            let retainByte = data[gsStart + 8]
-            guard retainByte == 0 || retainByte == 1 else { throw ProtocolDecodeError.malformed }
+            guard gsLen == 9 else { throw ProtocolDecodeError.malformed }
             residentIdentity = Wire.ResidentGutterIdentity(
                 contentEpoch: try readU32(data, gsStart),
                 lineCount: try readU32(data, gsStart + 4)
             )
-            retainResident = retainByte == 1
+            residentRetainByte = data[gsStart + 8]
 
         case 0x05: // Complete sparse resident override snapshot, repeatable for chunking.
-            guard denseEntries == nil else { throw ProtocolDecodeError.malformed }
             sawResidentOverrides = true
             residentOverrides.append(contentsOf: try decodeGutterEntries(
                 data: data, start: gsStart, end: gsEnd, strict: true
@@ -88,35 +87,27 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         // 0x06 to 0x08 and 0x0D (authorship) are the shared Rust core's: Swift reads authorship from its chrome snapshot.
         // Swift still charges their collections to this frame's decode budget, as it did when it decoded them, so authorship
         // and every other collection in the frame stay under one aggregate limit. It reads only the counts and lengths.
-        // A second header or label table is malformed here, as the core's stream refuses it, so both sides reject the same frame.
-        case 0x06:
-            guard !sawAuthorshipHeader else { throw ProtocolDecodeError.malformed }
-            sawAuthorshipHeader = true
+        case 0x06: // Authorship revision: kind(1) + base_revision(8) + revision(8); the core checks the last copy's meaning
+            guard gsLen == 17 else { throw ProtocolDecodeError.malformed }
 
         case 0x07, 0x08:
             try chargeAuthoredRegions(data: data, start: gsStart, end: gsEnd)
 
         case 0x0D:
-            guard !sawAuthorshipLabels else { throw ProtocolDecodeError.malformed }
-            sawAuthorshipLabels = true
-            try chargeAuthorshipLabels(data: data, start: gsStart, end: gsEnd)
-        case 0x09:
-            guard cursorDiagnostic == nil, (3...4098).contains(gsLen),
-                  Int(try readU16(data, gsStart)) == gsLen - 2,
-                  let message = try decodeUTF8(data[(gsStart + 2)..<gsEnd]),
-                  !message.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
-            else { throw ProtocolDecodeError.malformed }
-            cursorDiagnostic = message
+            authorshipLabelsCharge = try withDeferredDecodeCharge {
+                try chargeAuthorshipLabels(data: data, start: gsStart, end: gsEnd)
+            }.1
+
+        case 0x09: // Cursor diagnostic: message(string16), checked as text once it is the last copy
+            guard gsLen >= 2, Int(try readU16(data, gsStart)) == gsLen - 2 else { throw ProtocolDecodeError.malformed }
+            cursorDiagnosticBytes = (gsStart + 2)..<gsEnd
 
         case 0x0A: // Diagnostic overview: revision(8) + retain(1)
-            guard overviewHeader == nil, gsLen == 9 else { throw ProtocolDecodeError.malformed }
-            let revision = try readU64(data, gsStart)
-            let retainByte = data[gsStart + 8]
-            guard revision != 0, retainByte <= 1 else { throw ProtocolDecodeError.malformed }
-            overviewHeader = (revision, retainByte == 1)
+            guard gsLen == 9 else { throw ProtocolDecodeError.malformed }
+            overviewHeader = (try readU64(data, gsStart), data[gsStart + 8])
 
         case 0x0B: // Overview marks: count(2) + (line(4) + severity(1))..., strictly ascending across chunks
-            guard let header = overviewHeader, !header.retain, gsLen >= 2 else { throw ProtocolDecodeError.malformed }
+            guard gsLen >= 2 else { throw ProtocolDecodeError.malformed }
             let count = Int(try readU16(data, gsStart))
             guard gsLen == 2 + count * 5 else { throw ProtocolDecodeError.malformed }
             try FrameDecodeAccounting.reserve(.arrayEntries, count)
@@ -151,6 +142,17 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
 
         gutterPos = gsStart + gsLen
     }
+    try chargeDeferredDecode(denseEntriesCharge)
+    try chargeDeferredDecode(authorshipLabelsCharge)
+    if let cursorDiagnosticBytes {
+        guard (1...4096).contains(cursorDiagnosticBytes.count),
+              let message = try decodeUTF8(data[cursorDiagnosticBytes]),
+              !message.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        else { throw ProtocolDecodeError.malformed }
+        cursorDiagnostic = message
+    }
+    guard residentRetainByte <= 1 else { throw ProtocolDecodeError.malformed }
+    let retainResident = residentRetainByte == 1
 
     let entryUpdate: Wire.GutterEntryUpdate
     if let denseEntries {
@@ -177,8 +179,12 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
     }
 
     var overviewUpdate: Wire.DiagnosticOverviewUpdate?
+    if sawOverviewMarks {
+        guard overviewHeader?.retainByte == 0 else { throw ProtocolDecodeError.malformed }
+    }
     if let overviewHeader {
-        if overviewHeader.retain {
+        guard overviewHeader.revision != 0, overviewHeader.retainByte <= 1 else { throw ProtocolDecodeError.malformed }
+        if overviewHeader.retainByte == 1 {
             overviewUpdate = .retain(revision: overviewHeader.revision)
         } else {
             guard sawOverviewMarks else { throw ProtocolDecodeError.malformed }
@@ -1308,6 +1314,23 @@ private func chargeAuthorshipLabels(data: Data, start: Int, end: Int) throws {
     try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, textBytes)
 }
 
+/// Runs `body` with its decode-budget charges held back and returns them, for a gutter section a later copy may replace: the caller charges only the last copy's, with `chargeDeferredDecode`, as the core's decoder keeps only that copy. The held charges have no limit of their own, so a replaced copy larger than the frame's budget still only has its framing checked; the packet's size bounds it. Without a decode pass in progress nothing is charged.
+private func withDeferredDecodeCharge<T>(_ body: () throws -> T) throws -> (T, FrameResourceWeight) {
+    guard FrameDecodeAccounting.currentUsage != nil else { return (try body(), FrameResourceWeight()) }
+    let held = FrameResourceUsageBuilder(limit: FrameResourceWeight(
+        commands: .max, ownedUTF8Bytes: .max, arrayEntries: .max, rows: .max,
+        spans: .max, overlays: .max, spliceEntries: .max, locatorEntries: .max
+    ))
+    let value = try FrameDecodeAccounting.$current.withValue(held, operation: body)
+    return (value, held.weight)
+}
+
+/// Charges what `withDeferredDecodeCharge` held back for the last copy of a section. Only the dimensions gutter sections use can be nonzero.
+private func chargeDeferredDecode(_ charge: FrameResourceWeight) throws {
+    try FrameDecodeAccounting.reserve(.arrayEntries, charge.arrayEntries)
+    try FrameDecodeAccounting.reserve(.ownedUTF8Bytes, charge.ownedUTF8Bytes)
+}
+
 private func decodeGutterEntries(data: Data, start: Int, end: Int, strict: Bool) throws -> [Wire.GutterEntry] {
     guard start + 2 <= end else { throw ProtocolDecodeError.malformed }
     let count = Int(try readU16(data, start))
@@ -1356,7 +1379,8 @@ private func decodeGutterEntries(data: Data, start: Int, end: Int, strict: Bool)
         entries.append(entry)
     }
 
-    guard !strict || pos == end else { throw ProtocolDecodeError.malformed }
+    // Every entry list must fill its section, as the core's generated decoder requires of every section copy; `strict` only governs the entry values.
+    guard pos == end else { throw ProtocolDecodeError.malformed }
     return entries
 }
 

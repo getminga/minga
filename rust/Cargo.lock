@@ -590,6 +590,7 @@ version = "0.0.0"
 dependencies = [
  "minga-frontend-core",
  "minga-model",
+ "minga-reference",
  "minga-wire",
 ]
 
