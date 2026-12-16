@@ -5776,6 +5776,17 @@ pub fn decode_gui_file_tree_prefix(cursor: &mut Cursor<'_>) -> Result<GuiFileTre
     })
 }
 
+/// Decodes one `ResetProbe`.
+pub fn decode_reset_probe(cursor: &mut Cursor<'_>) -> Result<ResetProbe, ErrorKind> {
+    let f_epoch = match cursor.read_u32() {
+        Ok(v) => v,
+        Err(e) => return Err(e),
+    };
+    Ok(ResetProbe {
+        epoch: f_epoch,
+    })
+}
+
 /// Decodes the body of one `gui_picker` command: a section count, then its sections. A section id the schema does not have is skipped.
 pub fn decode_gui_picker(cursor: &mut Cursor<'_>) -> Result<GuiPicker, ErrorKind> {
     let section_count = match cursor.read_u8() {

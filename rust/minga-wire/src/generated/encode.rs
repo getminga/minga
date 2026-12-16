@@ -3412,6 +3412,12 @@ pub fn encode_gui_file_tree_prefix(value: &GuiFileTreePrefix, out: &mut Vec<u8>)
     Ok(())
 }
 
+/// Encodes one `ResetProbe`.
+pub fn encode_reset_probe(value: &ResetProbe, out: &mut Vec<u8>) -> Result<(), TooLarge> {
+    write_u32(out, value.epoch);
+    Ok(())
+}
+
 /// Encodes the body of one `gui_picker` command, its sections in id order.
 pub fn encode_gui_picker(value: &GuiPicker, out: &mut Vec<u8>) -> Result<(), TooLarge> {
     let count_at = out.len();
