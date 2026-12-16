@@ -1203,7 +1203,7 @@ defmodule MingaEditor.RenderModel.UI.AgentChatBuilderTest do
     for {name, args, headline} <- [
           {"write_file", %{"path" => "./notes.txt", "content" => "hello"}, "Write ./notes.txt?"},
           {"shell", %{"command" => "mix ecto.reset"}, "Run `mix ecto.reset`?"},
-          {"multi_edit_file", %{"path" => "lib/a.ex"}, "Edit lib/a.ex?"},
+          {"edit_file", %{"path" => "lib/a.ex"}, "Edit lib/a.ex?"},
           {"lsp_rename", %{}, "Run lsp rename?"}
         ] do
       target = ApprovalTarget.new("session-A", "request-1", "tool-1")
