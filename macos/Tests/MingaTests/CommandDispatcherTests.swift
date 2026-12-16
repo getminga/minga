@@ -5081,11 +5081,11 @@ struct CommandDispatcherStagingTests {
         ))
         #expect(gui.windowContents[1] != nil)
 
-        // A rejected replacement keyframe still preserves the live committed presentation.
+        // A rejected replacement keyframe, sent without a theme, still preserves the live committed presentation.
         harness.send([
             .beginFrame(frameSeq: 1, baseFrameSeq: 0, generation: 1),
             .commitFrame(frameSeq: 1, seq: 0),
-        ], to: dispatcher)
+        ], to: dispatcher, theme: Data())
         #expect(dispatcher.lastCommittedFrameSeq == 0)
         #expect(gui.windowContents[1] != nil)
         #expect(gui.themeColors.editorBg == originalBg)
