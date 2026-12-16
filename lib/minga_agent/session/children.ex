@@ -61,8 +61,8 @@ defmodule MingaAgent.Session.Children do
     %{children | ledger: ChildLedger.attach(children.ledger, id, runner, session_id, model, meta)}
   end
 
-  def event(%__MODULE__{} = children, id, runner, {:settled, outcome, text}, now) do
-    ledger = ChildLedger.settle(children.ledger, id, runner, outcome, text, now)
+  def event(%__MODULE__{} = children, id, runner, {:settled, outcome, text, rep_seq}, now) do
+    ledger = ChildLedger.settle(children.ledger, id, runner, rep_seq, outcome, text, now)
 
     %{children | ledger: ledger}
     |> start_ready(now)
@@ -205,6 +205,14 @@ defmodule MingaAgent.Session.Children do
   @spec fetch(t(), Record.id()) :: {:ok, Record.t()} | {:error, :child_not_found}
   def fetch(%__MODULE__{ledger: ledger}, id), do: ChildLedger.fetch(ledger, id)
 
+  @doc "Cancels open waiter timers and demonitors runner references during session teardown without dropping pending notices."
+  @spec teardown(t()) :: t()
+  def teardown(%__MODULE__{} = children) do
+    Enum.each(children.waiters, &Process.cancel_timer(&1.timer))
+    Enum.each(Map.keys(children.refs), &Process.demonitor(&1, [:flush]))
+    %{children | waiters: [], refs: %{}}
+  end
+
   @doc "Returns every retained child, oldest first."
   @spec list(t()) :: [Record.t()]
   def list(%__MODULE__{ledger: ledger}), do: ChildLedger.list(ledger)
@@ -226,8 +234,8 @@ defmodule MingaAgent.Session.Children do
     children = %{children | ledger: ledger}
 
     Enum.each(started, fn
-      {%Record{runner: runner}, prompt} when is_pid(runner) and is_binary(prompt) ->
-        Runner.follow_up(runner, prompt)
+      {%Record{runner: runner} = record, prompt} when is_pid(runner) and is_binary(prompt) ->
+        Runner.follow_up(runner, prompt, record.run_seq)
 
       _initial_start ->
         :ok
@@ -267,7 +275,8 @@ defmodule MingaAgent.Session.Children do
       platform: record.platform,
       worktree: record.worktree,
       prompt: AgentType.prompt(record.agent, record.context, record.task),
-      session_manager: children.manager
+      session_manager: children.manager,
+      run_seq: record.run_seq
     ]
 
     case DynamicSupervisor.start_child(children.supervisor, {Runner, opts}) do

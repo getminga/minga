@@ -938,6 +938,36 @@ defmodule MingaAgent.Session.ConnectionAuthorityTest do
     send(unsubscribed, :stop)
   end
 
+  test "session credential commit enforces exact registered writer and admitted method without dropping pending work",
+       context do
+    session = start_session(context)
+    assert :ok = Session.subscribe(session)
+    current = target(session)
+    {:ok, ref} = Session.begin_connection(session, current, {:api_key, "openai"}, self())
+    assert :ok = Session.register_connection_worker(session, current, ref, self())
+
+    wrong_caller_task =
+      Task.async(fn ->
+        Session.commit_api_key(session, current, ref, "openai", Secret.new("wrong-writer"))
+      end)
+
+    assert {:error, :not_connection_actor} = Task.await(wrong_caller_task)
+
+    assert {:error, :method_mismatch} =
+             Session.commit_api_key(
+               session,
+               current,
+               ref,
+               "anthropic",
+               Secret.new("wrong-method")
+             )
+
+    assert {:ok, snapshot} =
+             Session.commit_api_key(session, current, ref, "openai", Secret.new("valid-key"))
+
+    assert snapshot.operation == :idle
+  end
+
   defp resolver_opts do
     Keyword.delete(ModelSelectionFixture.resolver_opts(), :credential_snapshot)
   end

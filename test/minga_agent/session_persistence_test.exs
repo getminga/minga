@@ -1501,6 +1501,58 @@ defmodule MingaAgent.SessionPersistenceTest do
     assert Call.state(session).continuation.active_request.request_id == request.request_id
   end
 
+  test "Session.terminate cancels a pending persistence timer without dropping dirty state", %{
+    tmp_dir: dir
+  } do
+    alias MingaAgent.Session.Persistence
+    alias MingaAgent.Session.ProviderLifecycle
+    alias MingaAgent.Session.SubscriberLifecycle
+
+    session =
+      start_test_session(
+        provider: Minga.Test.StubProvider,
+        provider_opts: [],
+        persist?: true,
+        session_store_dir: dir
+      )
+
+    assert :ok = Call.call(session, {:toggle_pin, 1})
+    live_state = Call.state(session)
+    assert {_live_token, live_timer_ref} = live_state.persistence.timer
+    assert is_integer(Process.read_timer(live_timer_ref))
+    assert :ok = GenServer.stop(session, :normal)
+    assert Process.read_timer(live_timer_ref) == false
+
+    # Install a real timer owned by this test process so Process.read_timer/1 proves Session.terminate/2 cancels it.
+    token = make_ref()
+    timer_ref = Process.send_after(self(), {:save_session, token}, 30_000)
+    {dirty, _prev} = Persistence.changed(live_state.persistence)
+    {:ok, scheduled} = Persistence.scheduled(dirty, token, timer_ref)
+    assert is_integer(Process.read_timer(timer_ref))
+
+    detached_provider =
+      ProviderLifecycle.new(
+        module: Minga.Test.StubProvider,
+        id: "stub",
+        source: :config,
+        provider_opts: [],
+        model_name: "stub",
+        provider_name: "stub"
+      )
+
+    stopped_state = %{
+      live_state
+      | persistence: scheduled,
+        provider: detached_provider,
+        job_owner: nil,
+        subscriber_lifecycle: SubscriberLifecycle.new()
+    }
+
+    assert :ok = Session.terminate(:normal, stopped_state)
+    assert Process.read_timer(timer_ref) == false
+    refute_receive {:save_session, ^token}, 20
+  end
+
   test "a seeded finished tool call is the assistant's call and its paired result; a running one is refused" do
     session =
       start_test_session(

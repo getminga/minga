@@ -8,16 +8,23 @@ defmodule MingaAgent.Session.ConnectionTest do
     connection = Connection.new()
     target = ConnectionTarget.new(self(), "conversation", nil, connection.epoch)
     owner = {self(), make_ref()}
+    worker = {self(), make_ref()}
     {:ok, pending, ref} = Connection.begin(connection, target, {:api_key, "openai"}, owner)
+    {:ok, registered_pending} = Connection.register_worker(pending, worker)
     {:cancelled, cancelled} = Connection.cancel(pending)
-    {:committed, committed} = Connection.committed(pending)
+
+    {:committed, committed} =
+      Connection.committed(registered_pending, target, ref, worker, {:api_key, "openai"}, :ok)
+
     {:failed, failed} = Connection.failed(pending)
 
     %{
       target: target,
       owner: owner,
+      worker: worker,
       ref: ref,
       pending: pending,
+      registered_pending: registered_pending,
       tags: [
         none: connection,
         pending: pending,
@@ -65,7 +72,17 @@ defmodule MingaAgent.Session.ConnectionTest do
       case tag do
         :pending ->
           assert {:cancelled, _} = Connection.cancel(connection)
-          assert {:committed, _} = Connection.committed(connection)
+
+          assert {:committed, _} =
+                   Connection.committed(
+                     context.registered_pending,
+                     context.target,
+                     context.ref,
+                     context.worker,
+                     {:api_key, "openai"},
+                     :ok
+                   )
+
           assert {:failed, _} = Connection.failed(connection)
 
         _terminal ->
@@ -77,11 +94,137 @@ defmodule MingaAgent.Session.ConnectionTest do
               failed: :credential_store_failed
             }[tag]
 
+          expected_commit = if tag == :none, do: :invalid_ref, else: reason
+
           assert Connection.cancel(connection) == {:error, reason}
-          assert Connection.committed(connection) == {:error, reason}
+
+          assert Connection.committed(
+                   connection,
+                   context.target,
+                   context.ref,
+                   context.worker,
+                   {:api_key, "openai"},
+                   :ok
+                 ) == {:error, expected_commit}
+
           assert Connection.failed(connection) == {:error, reason}
       end
     end
+  end
+
+  test "committed enforces registered worker, exact writer, admitted method, store result, and ref fencing",
+       context do
+    # Unregistered pending operation rejects commit without changing state.
+    assert Connection.committed(
+             context.pending,
+             context.target,
+             context.ref,
+             context.worker,
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :unauthorized_writer}
+
+    assert Connection.activity(context.pending) == {:connecting, context.ref}
+
+    other_pid = spawn(fn -> :ok end)
+    wrong_worker = {other_pid, make_ref()}
+
+    # Wrong writer pid or monitor ref is rejected.
+    assert Connection.committed(
+             context.registered_pending,
+             context.target,
+             context.ref,
+             wrong_worker,
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :unauthorized_writer}
+
+    assert Connection.committed(
+             context.registered_pending,
+             context.target,
+             context.ref,
+             {elem(context.worker, 0), make_ref()},
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :unauthorized_writer}
+
+    # Registered worker pid alone succeeds when matched against {worker_pid, _mon}.
+    assert {:committed, _} =
+             Connection.committed(
+               context.registered_pending,
+               context.target,
+               context.ref,
+               self(),
+               {:api_key, "openai"},
+               :ok
+             )
+
+    # Wrong method is rejected without mutating pending operation.
+    assert Connection.committed(
+             context.registered_pending,
+             context.target,
+             context.ref,
+             context.worker,
+             {:api_key, "anthropic"},
+             :ok
+           ) == {:error, :method_mismatch}
+
+    assert Connection.committed(
+             context.registered_pending,
+             context.target,
+             context.ref,
+             context.worker,
+             :oauth,
+             :ok
+           ) == {:error, :method_mismatch}
+
+    # Storage failure leaves pending unchanged rather than committing.
+    assert Connection.committed(
+             context.registered_pending,
+             context.target,
+             context.ref,
+             context.worker,
+             {:api_key, "openai"},
+             {:error, :eacces}
+           ) == {:error, :credential_store_failed}
+
+    assert Connection.activity(context.registered_pending) == {:connecting, context.ref}
+
+    # Unissued ref and superseded ref are distinguished.
+    assert Connection.committed(
+             context.registered_pending,
+             context.target,
+             make_ref(),
+             context.worker,
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :invalid_ref}
+
+    {:cancelled, cancelled} = Connection.cancel(context.registered_pending)
+
+    {:ok, next_pending, next_ref} =
+      Connection.begin(cancelled, context.target, {:api_key, "openai"}, context.owner)
+
+    {:ok, next_registered} = Connection.register_worker(next_pending, context.worker)
+
+    assert Connection.committed(
+             next_registered,
+             context.target,
+             context.ref,
+             context.worker,
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :superseded}
+
+    assert {:committed, _} =
+             Connection.committed(
+               next_registered,
+               context.target,
+               next_ref,
+               context.worker,
+               {:api_key, "openai"},
+               :ok
+             )
   end
 
   test "authorization distinguishes all tags and rejects wrong target or receipt", context do
@@ -176,13 +319,41 @@ defmodule MingaAgent.Session.ConnectionTest do
                expected_current
     end
 
-    {:committed, committed} = Connection.committed(context.pending, context.target)
+    {:committed, committed} =
+      Connection.committed(
+        context.registered_pending,
+        context.target,
+        context.ref,
+        context.worker,
+        {:api_key, "openai"},
+        :ok
+      )
+
     refreshed = Connection.selection_changed(committed)
     stale_current = ConnectionTarget.new(self(), "conversation", nil, refreshed.epoch)
-    assert Connection.committed(refreshed, stale_current) == {:error, :stale_target}
 
-    assert Connection.committed(Connection.selection_changed(context.pending)) ==
-             {:error, :stale_target}
+    assert Connection.committed(
+             refreshed,
+             stale_current,
+             context.ref,
+             context.worker,
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :stale_target}
+
+    pending_refreshed = Connection.selection_changed(context.registered_pending)
+
+    pending_stale_current =
+      ConnectionTarget.new(self(), "conversation", nil, pending_refreshed.epoch)
+
+    assert Connection.committed(
+             pending_refreshed,
+             pending_stale_current,
+             context.ref,
+             context.worker,
+             {:api_key, "openai"},
+             :ok
+           ) == {:error, :stale_target}
   end
 
   test "problem facts retain typed resolution and provider kinds but ignore ordinary turn errors" do

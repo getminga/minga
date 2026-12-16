@@ -6181,22 +6181,16 @@ defmodule MingaAgent.Session do
   end
 
   def handle_info({:timeout, timer_ref, :provider_health}, state) do
-    case ProviderLifecycle.health_check_due(state.provider, timer_ref) do
-      {:check, pid, lifecycle} ->
-        # A queued DOWN carries no uptime. The matching process must still be alive at the check.
-        lifecycle =
-          if Process.alive?(pid) do
-            {:reset, healthy, nil} = ProviderLifecycle.reset_retry(lifecycle)
-            healthy
-          else
-            lifecycle
-          end
+    lifecycle =
+      case ProviderLifecycle.health_check_due(state.provider, timer_ref) do
+        {:check, pid, gen, due_lifecycle} ->
+          maybe_reset_provider_retry(due_lifecycle, pid, gen)
 
-        {:noreply, %{state | provider: lifecycle}}
+        :stale ->
+          state.provider
+      end
 
-      :stale ->
-        {:noreply, state}
-    end
+    {:noreply, %{state | provider: lifecycle}}
   end
 
   def handle_info({:agent_provider_event, request_id, event}, state)
@@ -6284,19 +6278,18 @@ defmodule MingaAgent.Session do
           }
         } = state
       ) do
-    {:noreply, handle_provider_death(state, reason)}
+    {:noreply, handle_provider_death(state, pid, monitor_ref, reason)}
   end
 
   def handle_info(
-        {:EXIT, pid, reason},
+        {:DOWN, monitor_ref, :process, pid, reason},
         %{
           provider: %ProviderLifecycle{
-            phase: {:running, pid, monitor_ref, _lease, _retry}
+            phase: {:stopping, pid, monitor_ref, _lease, _stop_reason, _retry}
           }
         } = state
       ) do
-    Process.demonitor(monitor_ref, [:flush])
-    {:noreply, handle_provider_death(state, reason)}
+    {:noreply, handle_provider_death(state, pid, monitor_ref, reason)}
   end
 
   def handle_info({:EXIT, _pid, _reason}, state) do
@@ -11024,8 +11017,8 @@ defmodule MingaAgent.Session do
     with :ok <- Connection.authorize(state.connection, target, ref, connection_target(state)),
          :ok <- authorize_connection_actor(state, caller, :writer),
          :ok <- Connection.match_method(state.connection, {:api_key, provider}) do
-      {state, Secret.write_api_key(secret, provider, connection_credential_opts(state))}
-      |> finish_connection_writer()
+      result = Secret.write_api_key(secret, provider, connection_credential_opts(state))
+      commit_connection_writer(state, ref, caller, {:api_key, provider}, result)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -11040,8 +11033,7 @@ defmodule MingaAgent.Session do
       result =
         Secret.write_oauth(secret, connection_oauth_path(state), connection_oauth_account(state))
 
-      {state, result}
-      |> finish_connection_writer()
+      commit_connection_writer(state, ref, caller, :oauth, result)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -11076,23 +11068,47 @@ defmodule MingaAgent.Session do
   defp connection_credential_opts(state),
     do: Keyword.get(state.provider.opts, :credential_opts, [])
 
-  @spec finish_connection_writer({state(), :ok | {:error, atom()}}) :: {:reply, term(), state()}
-  defp finish_connection_writer({state, :ok}) do
-    {ref, _target, method, {_owner, notify}, _worker} = Connection.pending(state.connection)
-    retire_connection_dependencies(state.connection, :committed)
-    {:committed, connection} = Connection.committed(state.connection, connection_target(state))
+  @spec commit_connection_writer(
+          state(),
+          reference(),
+          pid(),
+          Connection.method() | :oauth,
+          :ok | {:error, atom()}
+        ) :: {:reply, term(), state()}
+  defp commit_connection_writer(state, ref, writer, method, :ok) do
+    {_ref, _target, admitted_method, {_owner, notify}, _worker} =
+      Connection.pending(state.connection)
 
-    {state, _readiness_result} =
-      %{state | connection: connection}
-      |> refresh_credentials_state_result()
+    case Connection.committed(
+           state.connection,
+           connection_target(state),
+           ref,
+           writer,
+           method,
+           :ok
+         ) do
+      {:committed, connection} ->
+        retire_connection_dependencies(state.connection, :committed)
 
-    state = publish_connection(state)
-    snapshot = connection_snapshot(state)
-    notify_connection_saved(method, notify, snapshot.target, ref)
-    {:reply, {:ok, snapshot}, state}
+        {state, _readiness_result} =
+          %{state | connection: connection}
+          |> refresh_credentials_state_result()
+
+        state = publish_connection(state)
+        snapshot = connection_snapshot(state)
+        notify_connection_saved(admitted_method, notify, snapshot.target, ref)
+        {:reply, {:ok, snapshot}, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
   end
 
-  defp finish_connection_writer({state, {:error, reason}}) do
+  defp commit_connection_writer(state, _ref, _writer, _method, {:error, reason}),
+    do: fail_connection_writer(state, reason)
+
+  @spec fail_connection_writer(state(), atom()) :: {:reply, {:error, atom()}, state()}
+  defp fail_connection_writer(state, reason) do
     {ref, target, method, {_owner, notify}, _worker} = Connection.pending(state.connection)
 
     if method in [:oauth_browser, :oauth_manual],
@@ -11110,7 +11126,7 @@ defmodule MingaAgent.Session do
          true <-
            authorize_connection_actor(state, caller, :writer) == :ok or
              authorize_connection_actor(state, caller, :owner) == :ok do
-      {:reply, {:error, ^reason}, state} = finish_connection_writer({state, {:error, reason}})
+      {:reply, {:error, ^reason}, state} = fail_connection_writer(state, reason)
       state
     else
       _refused -> state
@@ -11162,7 +11178,7 @@ defmodule MingaAgent.Session do
 
   @spec restart_provider_workflow(state()) :: {:reply, term(), state()}
   defp restart_provider_workflow(state) do
-    {:reset, lifecycle, retry_timer} = ProviderLifecycle.reset_retry(state.provider)
+    {lifecycle, retry_timer} = reset_retry_for_restart(state.provider)
     cancel_provider_timer(retry_timer)
     connection = Connection.provider_recovered(state.connection)
 
@@ -11185,6 +11201,23 @@ defmodule MingaAgent.Session do
 
       {_provider, {:error, reason}} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  @spec reset_retry_for_restart(ProviderLifecycle.t()) ::
+          {ProviderLifecycle.t(), ProviderLifecycle.retry_timer() | reference() | nil}
+  defp reset_retry_for_restart(
+         %ProviderLifecycle{phase: {:running, pid, _mon, _lease, _retry}, generation: gen} =
+           lifecycle
+       ) do
+    {:reset, updated, health_timer} = ProviderLifecycle.reset_retry(lifecycle, {pid, gen})
+    {updated, health_timer}
+  end
+
+  defp reset_retry_for_restart(lifecycle) do
+    case ProviderLifecycle.reset_retry(lifecycle) do
+      {:reset, updated, timer} -> {updated, timer}
+      {:stale, unchanged} -> {unchanged, nil}
     end
   end
 
@@ -11846,18 +11879,8 @@ defmodule MingaAgent.Session do
 
   @spec stop_detached_or_running_provider(ProviderLifecycle.t()) :: :ok
   defp stop_detached_or_running_provider(provider) do
-    case ProviderLifecycle.stop(provider) do
-      {:stop_provider, _lifecycle, pid, monitor_ref, lease, health_timer} ->
-        cancel_provider_timer(health_timer)
-        await_provider_stop(pid, monitor_ref)
-        release_provider_lease(lease)
-        :ok
-
-      {:stop_detached, _lifecycle, lease, retry_timer} ->
-        cancel_provider_timer(retry_timer)
-        release_provider_lease(lease)
-        :ok
-    end
+    _stopped = stop_provider_process(provider)
+    :ok
   end
 
   @spec maybe_subscribe_provider_status(Minga.Events.registry()) :: :ok
@@ -12302,9 +12325,15 @@ defmodule MingaAgent.Session do
 
   # Tells the editor a child's request ended, with its final answer, once the ledger has taken the report.
   @spec announce_child_settled(state(), ChildRecord.id(), pid(), term()) :: state()
-  defp announce_child_settled(state, id, runner, {:settled, _outcome, text}) do
+  defp announce_child_settled(state, id, runner, {:settled, _outcome, text, rep_seq}) do
     case Children.fetch(state.children, id) do
-      {:ok, %ChildRecord{runner: ^runner, session_id: session_id, status: {:ended, outcome}}}
+      {:ok,
+       %ChildRecord{
+         runner: ^runner,
+         run_seq: ^rep_seq,
+         session_id: session_id,
+         status: {:ended, outcome}
+       }}
       when is_binary(session_id) ->
         broadcast(state, {:child_agent_settled, session_id, outcome, text})
 
@@ -13887,24 +13916,48 @@ defmodule MingaAgent.Session do
     mark_provider_failed(state, format_error(reason))
   end
 
-  @spec handle_provider_death(state(), term()) :: state()
-  defp handle_provider_death(state, reason) do
-    cancel_provider_timer(ProviderLifecycle.health_timer(state.provider))
-    Minga.Log.warning(:agent, "[Agent.Session] provider process died: #{inspect(reason)}")
-    state = end_admission_without_provider(state)
-    {:failed, lifecycle, lease} = ProviderLifecycle.failure(state.provider, reason)
-    release_provider_lease(lease)
+  @spec maybe_reset_provider_retry(ProviderLifecycle.t(), pid(), ProviderLifecycle.generation()) ::
+          ProviderLifecycle.t()
+  defp maybe_reset_provider_retry(lifecycle, pid, gen) do
+    # A queued DOWN carries no uptime. The matching process must still be alive at the check.
+    if Process.alive?(pid) do
+      case ProviderLifecycle.reset_retry(lifecycle, {pid, gen}) do
+        {:reset, healthy, nil} -> healthy
+        {:stale, current} -> current
+      end
+    else
+      lifecycle
+    end
+  end
 
-    state =
-      state
-      |> Map.put(:provider, lifecycle)
-      |> mark_connection_provider_failed()
-      |> mark_provider_failed("Agent provider crashed")
-      |> recover_interrupted_request()
+  @spec handle_provider_death(state(), pid(), reference(), term()) :: state()
+  defp handle_provider_death(state, pid, monitor_ref, reason) do
+    case ProviderLifecycle.process_down(state.provider, pid, monitor_ref, reason) do
+      {:failed, lifecycle, lease, health_timer} ->
+        cancel_provider_timer(health_timer)
+        Minga.Log.warning(:agent, "[Agent.Session] provider process died: #{inspect(reason)}")
+        state = end_admission_without_provider(state)
+        release_provider_lease(lease)
 
-    state = maybe_schedule_provider_restart(state)
-    broadcast(state, {:error, TurnExecution.error(state.turn_execution)})
-    state
+        state =
+          state
+          |> Map.put(:provider, lifecycle)
+          |> mark_connection_provider_failed()
+          |> mark_provider_failed("Agent provider crashed")
+          |> recover_interrupted_request()
+
+        state = maybe_schedule_provider_restart(state)
+        broadcast(state, {:error, TurnExecution.error(state.turn_execution)})
+        state
+
+      {:stopped, lifecycle, lease, health_timer} ->
+        cancel_provider_timer(health_timer)
+        release_provider_lease(lease)
+        %{state | provider: lifecycle}
+
+      {:stale, _lifecycle} ->
+        state
+    end
   end
 
   @spec recover_interrupted_request(state()) :: state()
@@ -13970,18 +14023,26 @@ defmodule MingaAgent.Session do
   end
 
   @spec stop_provider_lifecycle(state()) :: state()
-  defp stop_provider_lifecycle(state) do
-    case ProviderLifecycle.stop(state.provider) do
-      {:stop_provider, lifecycle, pid, monitor_ref, lease, health_timer} ->
+  defp stop_provider_lifecycle(state),
+    do: %{state | provider: stop_provider_process(state.provider)}
+
+  @spec stop_provider_process(ProviderLifecycle.t()) :: ProviderLifecycle.t()
+  defp stop_provider_process(provider) do
+    case ProviderLifecycle.stop(provider) do
+      {:stop_provider, stopping, pid, monitor_ref, health_timer} ->
         cancel_provider_timer(health_timer)
         await_provider_stop(pid, monitor_ref)
-        release_provider_lease(lease)
-        %{state | provider: lifecycle}
 
-      {:stop_detached, lifecycle, lease, retry_timer} ->
+        {:stopped, stopped, lease, _timer} =
+          ProviderLifecycle.process_down(stopping, pid, monitor_ref)
+
+        release_provider_lease(lease)
+        stopped
+
+      {:stop_detached, stopped, lease, retry_timer} ->
         cancel_provider_timer(retry_timer)
         release_provider_lease(lease)
-        %{state | provider: lifecycle}
+        stopped
     end
   end
 
@@ -16022,19 +16083,18 @@ defmodule MingaAgent.Session do
     do: finish_loaded_provider_attachment(state, previous)
 
   @spec finish_loaded_provider_attachment(state(), ProviderLifecycle.t()) :: state()
-  defp finish_loaded_provider_attachment(state, previous)
-       when ProviderLifecycle.is_detached(previous) do
-    {:reset, _lifecycle, retry_timer} = ProviderLifecycle.reset_retry(previous)
-    cancel_provider_timer(retry_timer)
-    finish_provider_attachment(state)
-  end
-
   defp finish_loaded_provider_attachment(state, previous) do
-    if ProviderLifecycle.pid(state.provider) != ProviderLifecycle.pid(previous) do
-      stop_detached_or_running_provider(previous)
-      finish_provider_attachment(state)
+    if ProviderLifecycle.phase(previous) in [:running, :stopping] do
+      if ProviderLifecycle.pid(state.provider) != ProviderLifecycle.pid(previous) do
+        stop_detached_or_running_provider(previous)
+        finish_provider_attachment(state)
+      else
+        state
+      end
     else
-      state
+      {:reset, _lifecycle, retry_timer} = ProviderLifecycle.reset_retry(previous)
+      cancel_provider_timer(retry_timer)
+      finish_provider_attachment(state)
     end
   end
 
@@ -16489,6 +16549,8 @@ defmodule MingaAgent.Session do
     })
 
     dispatch_session_end(state, reason)
+    state = cancel_save_timer(state)
+    state = %{state | children: Children.teardown(state.children)}
     reap_job_owner(state.job_owner)
     retire_connection_dependencies(state.connection, :cancel)
     state = release_subscriber_lifecycle(state)
