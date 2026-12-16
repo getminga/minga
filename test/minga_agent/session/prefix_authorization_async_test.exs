@@ -8,6 +8,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
   alias MingaAgent.ProjectView
   alias MingaAgent.Session
   alias MingaAgent.SessionStore
+  alias MingaAgent.Tool.Output
   alias MingaAgent.Tool.Registry, as: ToolRegistry
   alias MingaAgent.Tool.Spec
   alias MingaAgent.ToolApproval.Public
@@ -17,7 +18,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
 
   @source {:extension, :prefix_authority_fixture}
 
-  defmodule FailedTestBackend do
+  defmodule ShellResultBackend do
     @moduledoc false
     @behaviour MingaAgent.Tools.ProcessBackend
 
@@ -31,6 +32,12 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     def shell("mix test test/retry_test.exs", _cwd, _timeout_secs, opts) do
       Keyword.fetch!(opts, :on_exit_status).(2)
       {:ok, "Result: 3/4 passed\nFailed: 1 test\n[exit code: 2]"}
+    end
+
+    def shell("exit " <> code, _cwd, _timeout_secs, opts) do
+      status = String.to_integer(code)
+      Keyword.fetch!(opts, :on_exit_status).(status)
+      {:error, {:incomplete, :capture_byte_limit, "retained command output"}}
     end
   end
 
@@ -1270,7 +1277,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     assert {:tool_call, %ToolCall{diff_counts: {40, 1}, preview: %{lines: lines}}} =
              Enum.find(saved.messages, &match?({:tool_call, %{name: "write_file"}}, &1))
 
-    assert List.last(lines) =~ "more changed lines are not shown"
+    assert Enum.any?(lines, &String.contains?(&1, "more changed lines are not shown"))
 
     assert :ok = stop_supervised({:session, context.suffix})
 
@@ -1355,7 +1362,7 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
     session =
       start_session(context,
         tool_calls: [{"shell", %{"command" => "mix test test/retry_test.exs"}, "failed-tests"}],
-        provider_opts: [process_backend: FailedTestBackend],
+        provider_opts: [process_backend: ShellResultBackend],
         hold_transport: 2
       )
 
@@ -1378,6 +1385,46 @@ defmodule MingaAgent.Session.PrefixAuthorizationAsyncTest do
              "1 failure"
 
     send(worker, :release_transport)
+    await_idle(session)
+  end
+
+  test "an output capture cutoff does not change the command's observed exit verdict", context do
+    commands = [{"passed", 0, :completed, :complete}, {"failed", 7, :failed, :error}]
+
+    tool_calls =
+      for {id, code, _verdict, _outcome} <- commands do
+        {"shell", %{"command" => "exit #{code}"}, id}
+      end
+
+    session =
+      start_session(context,
+        tool_calls: tool_calls,
+        provider_opts: [process_backend: ShellResultBackend]
+      )
+
+    assert :ok = Session.send_prompt(session, "Run both commands")
+
+    for {id, code, verdict, outcome} <- commands do
+      is_error = outcome == :error
+
+      assert_receive {:agent_event, ^session,
+                      {:tool_ended,
+                       %Event.ToolEnd{
+                         tool_call_id: ^id,
+                         outcome: ^outcome,
+                         is_error: ^is_error,
+                         result: result,
+                         output: %Output{
+                           capture: {:incomplete, :capture_byte_limit},
+                           job_verdict: {^verdict, ^code}
+                         }
+                       }}}
+
+      assert result =~ "exited with status #{code}"
+      assert result =~ "Output capture is incomplete"
+      assert result =~ "retained command output"
+    end
+
     await_idle(session)
   end
 

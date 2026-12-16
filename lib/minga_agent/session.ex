@@ -9960,6 +9960,7 @@ defmodule MingaAgent.Session do
         args: event.args,
         reply_to: event.reply_to,
         working_directory: event.working_directory,
+        preview: event.preview,
         offer: offer,
         policy_generation: generation
       )

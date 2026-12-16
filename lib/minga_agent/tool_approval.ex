@@ -8,12 +8,13 @@ defmodule MingaAgent.ToolApproval do
   handling, chat decorations, and GUI protocol encoding.
   """
 
+  alias Minga.Buffer.FileMutation
   alias Minga.RenderModel.UI.AgentChat.ToolArgSummary
+  alias MingaAgent.Tool.Context
   alias MingaAgent.ToolApproval.Offer
   alias MingaAgent.ToolApproval.Preview
   alias MingaAgent.ToolApproval.Public
   alias MingaAgent.ToolApproval.Target
-  alias MingaAgent.ToolRouter
 
   @typedoc "Structured preview kind for an approval card."
   @type preview_kind :: Preview.kind()
@@ -53,6 +54,7 @@ defmodule MingaAgent.ToolApproval do
   @doc """
   Creates a pending approval with a structured preview card.
 
+  `:preview` is calculated by the provider when it has the invocation's file route. Without it, no file is read.
   `:offer` is what the card offers (`MingaAgent.ToolApproval.Offer`); it defaults to the standard four decisions. `:policy_generation` is the sandbox policy generation a shell card was shown under (`MingaAgent.Tools.SandboxPolicy.generation/1`): an answer given after the sandbox settings changed is refused, and so is any trust it would grant.
   """
   @spec new(keyword()) :: t()
@@ -64,7 +66,7 @@ defmodule MingaAgent.ToolApproval do
       tool_call_id: Keyword.fetch!(opts, :tool_call_id),
       name: name,
       args: args,
-      preview: build_preview(name, args, Keyword.get(opts, :working_directory)),
+      preview: Keyword.get(opts, :preview) || build_preview(name, args, opts[:working_directory]),
       offer: Keyword.get_lazy(opts, :offer, &Offer.standard/0),
       policy_generation: Keyword.get(opts, :policy_generation),
       reply_to: Keyword.get(opts, :reply_to)
@@ -83,16 +85,22 @@ defmodule MingaAgent.ToolApproval do
   @doc """
   Builds the structured preview shown in inline approval cards.
 
-  `working_directory` is the session's folder, where a shell command runs. The command's arguments never name it: an argument the tool ignores must not decide what the person is shown.
+  A tool context supplies the same project and worktree route the invocation will use.
+  A directory alone supplies the shell command's working directory, never a file route.
+  The tool's arguments cannot override either.
   """
-  @spec build_preview(String.t(), map(), String.t() | nil) :: preview()
-  def build_preview(name, args, working_directory \\ nil) when is_binary(name) and is_map(args) do
+  @spec build_preview(String.t(), map(), Context.t() | String.t() | nil) :: preview()
+  def build_preview(name, args, scope \\ nil) when is_binary(name) and is_map(args) do
     name
-    |> do_build_preview(stringify_keys(args))
-    |> with_working_directory(name, working_directory)
+    |> approval_preview(stringify_keys(args), scope)
+    |> with_working_directory(name, scope)
   end
 
-  @spec with_working_directory(preview(), String.t(), String.t() | nil) :: preview()
+  @spec with_working_directory(preview(), String.t(), Context.t() | String.t() | nil) ::
+          preview()
+  defp with_working_directory(preview, name, %Context{project_root: directory}),
+    do: with_working_directory(preview, name, directory)
+
   defp with_working_directory(%Preview{kind: :command} = preview, "shell", directory)
        when is_binary(directory),
        do: Preview.new(:command, preview.summary, preview.lines ++ ["cwd: #{directory}"])
@@ -115,12 +123,11 @@ defmodule MingaAgent.ToolApproval do
   end
 
   @doc """
-  Builds the approval preview of a write that puts `content` at `path`, from the file as the request found it: its content, `:absent` when it does not exist (the write creates it), or `:unreadable`.
+  Builds the approval preview of a write that puts `content` at `path`, from the file as the request found it: its content, or `:absent` when the write creates it.
 
   It is IO-free: every changed line, numbered in its file, up to a bound, with the exact added and removed counts.
   """
-  @spec build_write_preview(String.t(), String.t() | :absent | :unreadable, String.t()) ::
-          preview()
+  @spec build_write_preview(String.t(), String.t() | :absent, String.t()) :: preview()
   def build_write_preview(path, before, content)
       when is_binary(path) and is_binary(content) do
     before_text = if is_binary(before), do: before, else: ""
@@ -130,45 +137,66 @@ defmodule MingaAgent.ToolApproval do
     )
   end
 
-  @spec do_build_preview(String.t(), map()) :: preview()
-  defp do_build_preview("shell", %{"command" => command}) do
+  @spec approval_preview(String.t(), map(), Context.t() | String.t() | nil) :: preview()
+  defp approval_preview(
+         "write_file",
+         %{"path" => path, "mode" => mode, "content" => content},
+         scope
+       )
+       when is_binary(path) and is_binary(content) and mode in ["create", "replace"] do
+    operation = if mode == "create", do: {:create, content}, else: {:replace, content}
+    source = read_target(scope, path)
+
+    case {source, FileMutation.proposed_content(source, operation)} do
+      {{:ok, before}, {:ok, after_text}} -> build_write_preview(path, before, after_text)
+      {{:error, :enoent}, {:ok, after_text}} -> build_write_preview(path, :absent, after_text)
+      {_source, {:error, _reason}} -> diff_unavailable(path, "write")
+    end
+  end
+
+  defp approval_preview("edit_file", %{"path" => path} = args, scope) when is_binary(path) do
+    edits = edit_pairs(Map.get(args, "edits"))
+    source = read_target(scope, path)
+
+    with {:ok, before} <- source,
+         {:ok, after_text} <- FileMutation.proposed_content(source, {:edit, edits}) do
+      diff_preview(path, file_diff(before, after_text), @approval_diff_lines)
+    else
+      {:error, _reason} -> diff_unavailable(path, "edit")
+    end
+  end
+
+  defp approval_preview(name, args, _scope), do: simple_preview(name, args)
+
+  @spec simple_preview(String.t(), map()) :: preview()
+  defp simple_preview("shell", %{"command" => command}) do
     command = stringify_value(command)
     Preview.new(:command, command, command_preview_lines(command))
   end
 
-  defp do_build_preview("write_file", %{"path" => path} = args) when is_binary(path) do
-    build_write_preview(path, read_target(path), stringify_value(Map.get(args, "content", "")))
-  end
-
-  defp do_build_preview(name, args)
+  defp simple_preview(name, args)
        when name in ["read_file", "grep", "find", "list_directory"] do
     read_only_preview(name, args)
   end
 
-  defp do_build_preview("edit_file", %{"path" => path} = args) do
-    path = stringify_value(path)
-    content = read_existing(path)
-    diff_preview(path, edit_diff(Map.get(args, "edits", []), content), @approval_diff_lines)
-  end
-
-  defp do_build_preview(name, %{"paths" => paths})
+  defp simple_preview(name, %{"paths" => paths})
        when is_list(paths) and name in ["git_stage"] do
     joined = Enum.map_join(paths, ", ", &stringify_value/1)
 
     Preview.new(:target, joined, preview_lines(["paths: #{joined}"]))
   end
 
-  defp do_build_preview("git_commit", %{"message" => message}) do
+  defp simple_preview("git_commit", %{"message" => message}) do
     message = stringify_value(message)
 
     Preview.new(:target, message, preview_lines(["commit message: #{message}"]))
   end
 
-  defp do_build_preview(_name, args) when map_size(args) == 0 do
+  defp simple_preview(_name, args) when map_size(args) == 0 do
     Preview.new(:args, "", [])
   end
 
-  defp do_build_preview(_name, args) do
+  defp simple_preview(_name, args) do
     summary = inspect(args, limit: 20, printable_limit: 120)
     Preview.new(:args, summary, [summary])
   end
@@ -195,14 +223,13 @@ defmodule MingaAgent.ToolApproval do
   defp do_build_transcript_preview("edit_file", %{"path" => path} = args) do
     path = stringify_value(path)
 
-    path
-    |> diff_preview(edit_diff(Map.get(args, "edits", []), nil), @sample_diff_lines)
-    |> sample_preview()
+    changes = args |> Map.get("edits") |> edit_pairs() |> requested_edit_diff()
+    path |> diff_preview(changes, @sample_diff_lines) |> sample_preview()
   end
 
   defp do_build_transcript_preview(name, args) do
     name
-    |> do_build_preview(args)
+    |> simple_preview(args)
     |> transcript_safe_preview()
   end
 
@@ -227,23 +254,21 @@ defmodule MingaAgent.ToolApproval do
     )
   end
 
-  # Whether the request creates its file is decided once, from the file as it is when the request is presented.
-  @spec read_target(String.t()) :: String.t() | :absent | :unreadable
-  defp read_target(path) do
-    case ToolRouter.read_file(ToolRouter.context(), path) do
-      {:ok, content} -> content
-      {:error, :enoent} -> :absent
-      _other -> :unreadable
-    end
+  @spec read_target(Context.t() | String.t() | nil, String.t()) :: FileMutation.source()
+  defp read_target(%Context{} = context, path) do
+    {context, path} = Context.for_path(context, path)
+    Context.read_file(context, path)
   end
 
-  # An edit names its lines by where its text is in the file the request found; an unreadable file numbers nothing.
-  @spec read_existing(String.t()) :: String.t() | nil
-  defp read_existing(path) do
-    case ToolRouter.read_file(ToolRouter.context(), path) do
-      {:ok, content} -> content
-      _missing -> nil
-    end
+  defp read_target(_scope, _path), do: {:error, :approval_scope_unavailable}
+
+  @spec diff_unavailable(String.t(), String.t()) :: preview()
+  defp diff_unavailable(path, operation) do
+    Preview.new(
+      :target,
+      path,
+      preview_lines(["file: #{path}", "No diff is available for the proposed #{operation}."])
+    )
   end
 
   # A changed line and its file line number, 0 when the line's place in the file is not known.
@@ -270,33 +295,35 @@ defmodule MingaAgent.ToolApproval do
   defp left_out(_shown, 0), do: []
   defp left_out(_shown, count), do: [{0, "… #{count} more changed lines are not shown"}]
 
-  # The added and removed lines of a whole-file change, each numbered in the file it belongs to.
-  @spec file_diff(String.t(), String.t()) :: [numbered()]
-  defp file_diff(same, same), do: []
+  # A final newline ends a line; it never creates another one. If only the terminator
+  # changed, show that fact without counting a line that neither version has.
+  @spec file_diff(String.t(), String.t(), non_neg_integer()) :: [numbered()]
+  defp file_diff(before, after_text, first \\ 1)
+  defp file_diff(same, same, _first), do: []
 
-  defp file_diff(before, after_text) do
-    {before_lines, after_lines} = diff_lines(before, after_text)
-    numbered_changes(before_lines, after_lines, 1)
+  defp file_diff(before, after_text, first) do
+    case numbered_changes(text_lines(before), text_lines(after_text), first) do
+      [] ->
+        note =
+          if :binary.last(after_text) == ?\n,
+            do: "Final newline added",
+            else: "Final newline removed"
+
+        [{0, note}]
+
+      changes ->
+        changes
+    end
   end
 
-  # A final newline ends the last line rather than starting another, when both sides end with one or a side is empty.
-  # A change that only adds or removes the final newline still shows as a changed line.
-  @spec diff_lines(String.t(), String.t()) :: {[String.t()], [String.t()]}
-  defp diff_lines(before, after_text) do
-    terminated? =
-      (before == "" or String.ends_with?(before, "\n")) and
-        (after_text == "" or String.ends_with?(after_text, "\n"))
+  @spec text_lines(String.t()) :: [String.t()]
+  defp text_lines(""), do: []
 
-    {text_lines(before, terminated?), text_lines(after_text, terminated?)}
+  defp text_lines(text) do
+    size = byte_size(text)
+    body = if :binary.last(text) == ?\n, do: binary_part(text, 0, size - 1), else: text
+    String.split(body, "\n")
   end
-
-  @spec text_lines(String.t(), boolean()) :: [String.t()]
-  defp text_lines("", _terminated?), do: []
-
-  defp text_lines(text, true),
-    do: text |> String.split("\n") |> Enum.drop(-1)
-
-  defp text_lines(text, false), do: String.split(text, "\n")
 
   # A removed line keeps the number it had, an added line takes the number it will have; both start at `first`.
   @spec numbered_changes([String.t()], [String.t()], non_neg_integer()) :: [numbered()]
@@ -330,63 +357,22 @@ defmodule MingaAgent.ToolApproval do
     |> elem(0)
   end
 
-  # The edits apply in order, each to the content the earlier ones left, as edit_file applies them. When every edit
-  # lands on exactly one place in the current file, the preview is the diff of the whole file before and after them,
-  # so a removed line keeps its number in the current file and an added line takes its number in the edited one. When
-  # any edit cannot be placed (no current file, an empty, missing or ambiguous old text), edit_file would reject the
-  # batch, so each edit shows its own lines, unnumbered.
-  @spec edit_diff(term(), String.t() | nil) :: [numbered()]
-  defp edit_diff(edits, content) when is_list(edits) do
-    edits =
-      edits
-      |> Enum.filter(&is_map/1)
-      |> Enum.map(fn edit ->
-        edit = stringify_keys(edit)
+  @spec edit_pairs(term()) :: [{String.t(), String.t()}]
+  defp edit_pairs(edits) when is_list(edits) do
+    for edit <- edits, is_map(edit) do
+      edit = stringify_keys(edit)
 
-        {stringify_value(Map.get(edit, "old_text", "")),
-         stringify_value(Map.get(edit, "new_text", ""))}
-      end)
-
-    case apply_edits(edits, content) do
-      {:ok, edited} ->
-        file_diff(content, edited)
-
-      :error ->
-        Enum.flat_map(edits, fn {old_text, new_text} ->
-          {before_lines, after_lines} = diff_lines(old_text, new_text)
-          numbered_changes(before_lines, after_lines, 0)
-        end)
+      {stringify_value(Map.get(edit, "old_text", "")),
+       stringify_value(Map.get(edit, "new_text", ""))}
     end
   end
 
-  defp edit_diff(_edits, _content), do: []
+  defp edit_pairs(_edits), do: []
 
-  @spec apply_edits([{String.t(), String.t()}], String.t() | nil) :: {:ok, String.t()} | :error
-  defp apply_edits(_edits, nil), do: :error
-
-  defp apply_edits(edits, content) do
-    Enum.reduce_while(edits, {:ok, content}, fn {old_text, new_text}, {:ok, content} ->
-      case apply_edit(content, old_text, new_text) do
-        {:ok, next} -> {:cont, {:ok, next}}
-        :error -> {:halt, :error}
-      end
-    end)
-  end
-
-  # Replaces the one place `old_text` occurs; an empty, missing or ambiguous old text has no place.
-  @spec apply_edit(String.t(), String.t(), String.t()) :: {:ok, String.t()} | :error
-  defp apply_edit(_content, "", _new_text), do: :error
-
-  defp apply_edit(content, old_text, new_text) do
-    case :binary.matches(content, old_text) do
-      [{at, length}] ->
-        prefix = binary_part(content, 0, at)
-        suffix = binary_part(content, at + length, byte_size(content) - at - length)
-        {:ok, prefix <> new_text <> suffix}
-
-      _missing_or_ambiguous ->
-        :error
-    end
+  # Historical cards can sample requested replacements without claiming placement or exact counts.
+  @spec requested_edit_diff([{String.t(), String.t()}]) :: [numbered()]
+  defp requested_edit_diff(edits) do
+    Enum.flat_map(edits, fn {old_text, new_text} -> file_diff(old_text, new_text, 0) end)
   end
 
   @spec stringify_keys(map()) :: map()

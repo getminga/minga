@@ -15,7 +15,7 @@ defmodule MingaAgent.ToolCall do
   alias MingaAgent.Tool.Output
   alias MingaAgent.ToolApproval.Preview
 
-  @edit_tools ~w(edit_file multi_edit_file write_file apply_diff)
+  @edit_tools ~w(edit_file write_file)
 
   @typedoc "Tool call execution status."
   @type status :: :running | :complete | :denied | :cancelled | :error

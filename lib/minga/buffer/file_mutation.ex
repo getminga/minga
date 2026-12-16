@@ -77,6 +77,15 @@ defmodule Minga.Buffer.FileMutation do
   def prepare(_source, _generation, _identity, _expected, _operation),
     do: {:error, :revision_required}
 
+  @doc "Projects the content an operation proposes, without checking a revision or changing its owner."
+  @spec proposed_content(source(), operation()) :: {:ok, binary() | :deleted} | {:error, term()}
+  def proposed_content(source, operation) do
+    case rebase(source, source, operation) do
+      {:ok, content, _geometry} -> {:ok, content}
+      {:error, _reason} = error -> error
+    end
+  end
+
   @doc """
   Prepares an operation the writer's revision already validated against `read` again, against the text the owner holds `now`.
 
