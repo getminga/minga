@@ -93,28 +93,31 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
             state: %ShellState{modal: :none, act_menu: nil, whichkey: %{node: nil}}
           }
         } = state,
-        %{buffer: buffer, position: {_, col} = position} = source
+        %{} = source
       ) do
-    identity = source_identity(source)
-
-    if source_viewport_current?(state, source) and same_position?(state, source) do
-      case Buffer.hover_observation(buffer, position) do
-        {^identity, ^position, editor_line_text, text, offset} ->
-          if visible_character?(editor_line_text, col),
-            do: open_at(state, source, editor_line_text, text, offset),
-            else: state
-
-        _stale ->
-          state
-      end
-    else
-      state
-    end
+    if source_viewport_current?(state, source) and same_position?(state, source),
+      do: open_observed_pointer(state, source),
+      else: state
   catch
     :exit, _gone -> state
   end
 
   def open_pointer(state, _source), do: state
+
+  @spec open_observed_pointer(State.t(), HoverPopup.code_source()) :: State.t()
+  defp open_observed_pointer(state, %{buffer: buffer, position: {_, col} = position} = source) do
+    identity = source_identity(source)
+
+    case Buffer.hover_observation(buffer, position) do
+      {^identity, ^position, line, text, offset} ->
+        if visible_character?(line, col),
+          do: open_at(state, source, line, text, offset),
+          else: state
+
+      _stale ->
+        state
+    end
+  end
 
   @spec finish(
           State.t(),
@@ -714,22 +717,23 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
 
   @spec legacy_pointer_source(State.t(), integer(), integer()) :: HoverPopup.code_source() | nil
   defp legacy_pointer_source(state, row, col) do
-    with {:buffer, %{snapshot: {path, version, sequence}} = target} <-
-           HitTest.resolve_text(state, row, col) do
-      %{
-        trigger: :pointer,
-        tab: active_tab(state),
-        window: target.window_id,
-        viewport: target.viewport,
-        buffer: target.buffer,
-        version: version,
-        sequence: sequence,
-        position: {target.line, target.col},
-        anchor: {row, col},
-        path: path
-      }
-    else
-      _ -> nil
+    case HitTest.resolve_text(state, row, col) do
+      {:buffer, %{snapshot: {path, version, sequence}} = target} ->
+        %{
+          trigger: :pointer,
+          tab: active_tab(state),
+          window: target.window_id,
+          viewport: target.viewport,
+          buffer: target.buffer,
+          version: version,
+          sequence: sequence,
+          position: {target.line, target.col},
+          anchor: {row, col},
+          path: path
+        }
+
+      _other ->
+        nil
     end
   end
 
