@@ -186,7 +186,8 @@ defmodule MingaEditor.Effects.ExternalFormat do
   defp apply_formatted_content(state, outcome, result) do
     log_formatter_diagnostics(result)
 
-    with :ok <- admit_worker_result(outcome.request.effect, result),
+    with :ok <- admit_worker_owner(state, outcome.request.effect),
+         :ok <- admit_worker_result(outcome.request.effect, result),
          {:ok, committed_identity} <- replace_if_current(result) do
       operation = if outcome.request.effect.continuation, do: "Format on save", else: "Formatted"
       {path, _version, _sequence} = result.identity
@@ -203,6 +204,9 @@ defmodule MingaEditor.Effects.ExternalFormat do
         {:committed, committed_identity}
       )
     else
+      :owner_canceled ->
+        owner_canceled_format(state, outcome)
+
       :stale ->
         stale_format(state, outcome)
 
@@ -223,6 +227,12 @@ defmodule MingaEditor.Effects.ExternalFormat do
     :exit, _reason -> {:error, :not_alive}
   end
 
+  defp admit_worker_owner(state, %{continuation: continuation}) do
+    if BufferManagement.format_continuation_current?(state, continuation),
+      do: :ok,
+      else: :owner_canceled
+  end
+
   defp admit_worker_result(
          %{identity: identity, continuation: {:save_after_format, _buf, identity, _action}},
          %{identity: identity}
@@ -233,6 +243,17 @@ defmodule MingaEditor.Effects.ExternalFormat do
     do: :ok
 
   defp admit_worker_result(_effect, _result), do: :stale
+
+  defp owner_canceled_format(state, outcome) do
+    outcome = Outcome.stale(outcome, :owner_canceled)
+
+    {EffectFeedback.finished(
+       state,
+       outcome.request.operation_id,
+       :canceled,
+       "Format canceled"
+     ), outcome}
+  end
 
   defp stale_format(state, outcome) do
     outcome = Outcome.stale(outcome, :buffer_snapshot_changed)
@@ -271,9 +292,13 @@ defmodule MingaEditor.Effects.ExternalFormat do
            outcome,
          terminal
        ) do
-    {BufferManagement.continue_after_format(state, continuation, terminal,
-       expected_snapshot: identity
-     ), outcome}
+    if BufferManagement.format_continuation_current?(state, continuation) do
+      {BufferManagement.continue_after_format(state, continuation, terminal,
+         expected_snapshot: identity
+       ), outcome}
+    else
+      {state, outcome}
+    end
   end
 
   @spec log_formatter_diagnostics(ExternalFormatResult.t()) :: :ok

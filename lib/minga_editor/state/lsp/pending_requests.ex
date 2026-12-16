@@ -735,6 +735,28 @@ defmodule MingaEditor.State.LSP.PendingRequests do
     end
   end
 
+  @doc "Takes and removes every pending format operation owned by a native quit request."
+  @spec take_application_quit_formats(t(), non_neg_integer()) :: {[FormatOperation.t()], t()}
+  def take_application_quit_formats(%__MODULE__{} = pending, request_id)
+      when is_integer(request_id) do
+    matching_refs =
+      for {ref,
+           {:format,
+            %FormatOperation{
+              continuation:
+                {:save_after_format, _, _, {:quit_save, {:application, ^request_id}, _, _}}
+            }}} <- pending.by_ref do
+        ref
+      end
+
+    Enum.reduce(matching_refs, {[], pending}, fn ref, {ops, acc} ->
+      case take(acc, ref) do
+        {:ok, {:format, op}, next} -> {[op | ops], next}
+        :error -> {ops, acc}
+      end
+    end)
+  end
+
   @spec format_active?(t(), reference()) :: boolean()
   def format_active?(%__MODULE__{} = pending, ref) when is_reference(ref),
     do: match?({:ok, %FormatOperation{}}, fetch_format(pending, ref))

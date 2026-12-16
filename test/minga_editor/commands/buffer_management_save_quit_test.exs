@@ -989,6 +989,194 @@ defmodule MingaEditor.Commands.BufferManagementSaveQuitTest do
     assert_received {:shutdown, 0}
   end
 
+  test "native Save canceled by a disk conflict drops A's delayed LSP formatter reply and keeps A unchanged",
+       %{tmp_dir: root} do
+    path_a = Path.join(root, "native-conflict-delayed-a.txt")
+    path_b = Path.join(root, "native-conflict-delayed-b.txt")
+    File.write!(path_a, "original A")
+    File.write!(path_b, "original B")
+    ctx = start_editor("original A", file_path: path_a)
+    buf_a = active_buffer(ctx)
+    proxy = lifecycle_and_render_port(self(), ctx.port, [:accepted, :accepted])
+    :sys.replace_state(ctx.editor, &install_lifecycle_port(&1, proxy))
+
+    client = fake_lsp_client(self())
+    Minga.LSP.SyncServer.put_clients(buf_a, [client])
+    on_exit(fn -> Minga.LSP.SyncServer.remove_buffer(buf_a) end)
+    assert {:ok, _previous} = BufferProcess.set_option(buf_a, :format_on_save, true)
+
+    assert :ok = MingaEditor.open_file(ctx.editor, path_b)
+    buf_b = active_buffer(ctx)
+    :ok = Buffer.insert_text(buf_a, " edited")
+    :ok = Buffer.insert_text(buf_b, " dirty")
+    expected_a = Buffer.content(buf_a)
+
+    assert {:ok, request} = Protocol.decode_event(<<0x0D, 20::32>>)
+    assert {:ok, save} = Protocol.decode_event(<<0x0E, 20::32, 0>>)
+    send(ctx.editor, {:minga_input, request})
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 20::32, 0, _::binary>>}
+    assert editor_state(ctx).session.application_quit == {:awaiting_decision, 20}
+    send(ctx.editor, {:minga_input, save})
+
+    assert_receive {:format_request, ref, _caller}
+    assert editor_state(ctx).session.application_quit == {:saving, 20}
+    assert File.read!(path_a) == "original A"
+
+    # A disk conflict on file B supersedes and cancels the native quit while A is formatting.
+    File.write!(path_b, "disk B")
+
+    send(
+      ctx.editor,
+      {:minga_event, :buffer_save_conflict,
+       %Minga.Events.BufferSaveConflictEvent{
+         buffer: buf_b,
+         path: path_b,
+         reason: :file_changed
+       }}
+    )
+
+    assert_receive {:cancel_request, ^ref}
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 20::32, 2, _::binary>>}
+
+    canceled_state = editor_state(ctx)
+    assert canceled_state.session.application_quit == :idle
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = canceled_state.shell_runtime.state.modal
+    assert MingaEditor.State.LSP.fetch_format(canceled_state.lsp, ref) == :error
+
+    # Deliver A's delayed successful formatter reply without changing A's buffer snapshot.
+    edits = [
+      %{
+        "range" => %{
+          "start" => %{"line" => 0, "character" => 0},
+          "end" => %{"line" => 0, "character" => String.length(expected_a)}
+        },
+        "newText" => "FORMATTED A"
+      }
+    ]
+
+    send(ctx.editor, {:lsp_response, ref, {:ok, edits}})
+    after_reply = editor_state(ctx)
+
+    assert after_reply.session.application_quit == :idle
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = after_reply.shell_runtime.state.modal
+    assert Buffer.content(buf_a) == expected_a
+    assert Buffer.dirty?(buf_a)
+    assert File.read!(path_a) == "original A"
+    assert File.read!(path_b) == "disk B"
+    refute_received {:shutdown, 0}
+  end
+
+  test "native Save canceled by a disk conflict cancels external formatting and drops stale edits",
+       %{tmp_dir: root} do
+    path_a = Path.join(root, "native-ext-a.ex")
+    path_b = Path.join(root, "native-ext-b.ex")
+    slow_formatter = Path.join(root, "slow-fmt.sh")
+    File.write!(path_a, "a = 1\n")
+    File.write!(path_b, "b = 1\n")
+    File.write!(slow_formatter, "#!/bin/sh\nsleep 2\ncat\n")
+    File.chmod!(slow_formatter, 0o755)
+    Options.set_for_filetype(:elixir, :formatter, slow_formatter)
+    on_exit(&reset_options/0)
+
+    tasks = start_supervised!(Task.Supervisor)
+
+    scheduler =
+      start_supervised!({MingaEditor.EffectScheduler, task_supervisor: tasks, observer: self()})
+
+    ctx = start_editor("a = 1\n", file_path: path_a)
+    :ok = MingaEditor.EffectScheduler.attach(scheduler, self())
+    buf_a = active_buffer(ctx)
+    assert {:ok, _previous} = BufferProcess.set_option(buf_a, :format_on_save, true)
+    assert :ok = MingaEditor.open_file(ctx.editor, path_b)
+    buf_b = active_buffer(ctx)
+
+    :ok = Buffer.insert_text(buf_a, "# edited\n")
+    :ok = Buffer.insert_text(buf_b, "# dirty B\n")
+    expected_a = Buffer.content(buf_a)
+    identity_a = Buffer.file_sync_revision(buf_a)
+    port = lifecycle_port(self(), [:accepted, :accepted])
+
+    state =
+      ctx
+      |> editor_state()
+      |> install_lifecycle_port(port)
+      |> Map.put(:effect_scheduler, scheduler)
+
+    state = BufferManagement.handle_application_quit_request(state, 21)
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 21::32, 0, _::binary>>}
+
+    saving = BufferManagement.handle_application_quit_decision(state, 21, :save)
+    assert saving.session.application_quit == {:saving, 21}
+
+    assert_receive {:effect_lifecycle,
+                    %MingaEditor.Effect.Outcome{
+                      value: :running,
+                      request:
+                        %MingaEditor.Effect.Request{
+                          handler: MingaEditor.Effects.ExternalFormat,
+                          resource: {:buffer, ^buf_a}
+                        } = request
+                    }}
+
+    assert MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
+
+    canceled =
+      ModalWorkflow.open(saving, {:conflict, Conflict.new(buf_b, path_b)})
+
+    assert_receive {:lifecycle_attempt, :accepted, <<0x1A, _::16, 21::32, 2, _::binary>>}
+
+    assert_receive {:effect_result, ^scheduler,
+                    %MingaEditor.Effect.Outcome{
+                      value: {:canceled, :requested},
+                      request: ^request
+                    } = canceled_outcome}
+
+    assert :ok = MingaEditor.EffectScheduler.claim(scheduler, canceled_outcome)
+
+    {canceled, final_canceled} =
+      MingaEditor.Effects.ExternalFormat.apply(canceled, canceled_outcome)
+
+    :ok = MingaEditor.EffectScheduler.finalize(scheduler, final_canceled)
+
+    refute MingaEditor.EffectScheduler.active?(scheduler, MingaEditor.Effects.ExternalFormat)
+    assert canceled.session.application_quit == :idle
+
+    # Even if a completed external formatter outcome is applied directly, it neither edits nor saves A.
+    result =
+      MingaEditor.Effects.ExternalFormatResult.new(
+        buf_a,
+        identity_a,
+        "FORMATTED = 2\n",
+        "native-ext-a.ex",
+        ""
+      )
+
+    completed_outcome = MingaEditor.Effect.Outcome.completed(request, result)
+
+    {after_external, %MingaEditor.Effect.Outcome{value: {:stale, :owner_canceled}}} =
+      MingaEditor.Effects.ExternalFormat.apply(canceled, completed_outcome)
+
+    assert Buffer.content(buf_a) == expected_a
+    assert File.read!(path_a) == "a = 1\n"
+    assert File.read!(path_b) == "b = 1\n"
+
+    # Even calling continue_after_format directly refuses the canceled :quit_save chain.
+    after_continue =
+      BufferManagement.continue_after_format(
+        after_external,
+        request.effect.continuation,
+        {:committed, identity_a},
+        expected_snapshot: identity_a
+      )
+
+    assert after_continue.session.application_quit == :idle
+    assert Buffer.content(buf_a) == expected_a
+    assert File.read!(path_a) == "a = 1\n"
+    assert File.read!(path_b) == "b = 1\n"
+    refute_received {:shutdown, 0}
+  end
+
   test "native Save cancels when an LSP edit arrives after a newer user edit", %{tmp_dir: root} do
     path = Path.join(root, "native-stale-format.txt")
     File.write!(path, "original")

@@ -281,16 +281,20 @@ defmodule MingaEditor.Handlers.LspEventHandler do
         state = %{state | lsp: LSPState.drop_format(lsp, ref)}
         FormatLifecycle.cancel(operation)
 
-        state =
-          if operation.admitted? do
-            state
-            |> NoticeWorkflow.publish("Format timed out [r to retry]")
-            |> continue_format_save(operation, {:failed, :timeout})
-          else
-            reject_format(state, operation, :timeout)
-          end
+        if BufferManagement.format_continuation_current?(state, operation.continuation) do
+          state =
+            if operation.admitted? do
+              state
+              |> NoticeWorkflow.publish("Format timed out [r to retry]")
+              |> continue_format_save(operation, {:failed, :timeout})
+            else
+              reject_format(state, operation, :timeout)
+            end
 
-        {state, [:render_now]}
+          {state, [:render_now]}
+        else
+          {state, []}
+        end
     end
   end
 
@@ -394,33 +398,22 @@ defmodule MingaEditor.Handlers.LspEventHandler do
          {:error, reason}
        ) do
     FormatLifecycle.finish(operation)
-    reject_format(state, operation, reason)
+
+    if BufferManagement.format_continuation_current?(state, operation.continuation) do
+      reject_format(state, operation, reason)
+    else
+      state
+    end
   end
 
   defp dispatch_pending_response({:format, operation}, state, result) do
     FormatLifecycle.finish(operation)
-    {path, _version, _sequence} = operation.identity
 
-    {state, terminal} =
-      LspActions.handle_formatting_response(
-        state,
-        result,
-        operation.buffer,
-        operation.identity,
-        operation.encoding
-      )
-
-    state =
-      case terminal do
-        {:committed, _identity} ->
-          label = if operation.continuation, do: "Format on save", else: "Formatted (LSP)"
-          MessageLog.record_file(state, label, path)
-
-        _other ->
-          state
-      end
-
-    continue_format_save(state, operation, terminal)
+    if BufferManagement.format_continuation_current?(state, operation.continuation) do
+      dispatch_current_format_response(operation, state, result)
+    else
+      state
+    end
   end
 
   defp dispatch_pending_response(
@@ -663,6 +656,36 @@ defmodule MingaEditor.Handlers.LspEventHandler do
   defp reject_format(state, operation, reason) do
     state = LspActions.handle_rejected_formatting(state, reason)
     terminal = if reason == :stale_document, do: :stale, else: {:rejected, reason}
+    continue_format_save(state, operation, terminal)
+  end
+
+  @spec dispatch_current_format_response(
+          MingaEditor.State.LSP.FormatOperation.t(),
+          EditorState.t(),
+          term()
+        ) :: EditorState.t()
+  defp dispatch_current_format_response(operation, state, result) do
+    {path, _version, _sequence} = operation.identity
+
+    {state, terminal} =
+      LspActions.handle_formatting_response(
+        state,
+        result,
+        operation.buffer,
+        operation.identity,
+        operation.encoding
+      )
+
+    state =
+      case terminal do
+        {:committed, _identity} ->
+          label = if operation.continuation, do: "Format on save", else: "Formatted (LSP)"
+          MessageLog.record_file(state, label, path)
+
+        _other ->
+          state
+      end
+
     continue_format_save(state, operation, terminal)
   end
 

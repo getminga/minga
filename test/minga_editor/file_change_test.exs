@@ -13,7 +13,9 @@ defmodule MingaEditor.FileChangeTest do
   alias Minga.Test.HeadlessPort
   alias MingaEditor.FileWatcherHelpers
   alias MingaEditor.Handlers.EventDispatcher
+  alias MingaEditor.Input.Router
   alias MingaEditor.RenderModel.UI.StatusBarBuilder
+  alias MingaEditor.Session.State, as: SessionState
   alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Buffers
@@ -573,6 +575,118 @@ defmodule MingaEditor.FileChangeTest do
     # Resolve B cleanly so no conflict remains.
     send_keys_sync(ctx, "f")
     refute conflict_open?(ctx)
+  end
+
+  @tag :tmp_dir
+  test "retiring a dead conflict with deferred live conflict B consumes keys and pastes without modifying the document or answering B",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "dead-a.txt")
+    path_b = Path.join(tmp_dir, "deferred-live-b.txt")
+    path_doc = Path.join(tmp_dir, "active-doc.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :deferred_b)
+    doomed_a = start_supervised!({Minga.Buffer.Process, file_path: path_a}, id: :dead_a)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    state = editor_state(ctx)
+
+    buffers =
+      state.workspace.buffers
+      |> Buffers.add_background(buf_b)
+      |> Buffers.add_background(doomed_a)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(doomed_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    :ok = GenServer.stop(doomed_a)
+
+    # Paste when A is already dead retires A, promotes B, and never leaks pasted text into buf_doc.
+    after_paste = Router.route_paste(state, "INJECTED")
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = after_paste.shell_runtime.state.modal
+    assert rendered_footer_message(after_paste) =~ "deferred-live-b.txt"
+    assert Minga.Buffer.content(buf_doc) == "doc"
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+
+    # An insert key or an answer key (?r) meant for A also consumes instead of passing through or reloading B.
+    for key <- [?x, ?r] do
+      routed = Router.route_key(state, key, 0)
+      assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
+      assert rendered_footer_message(routed) =~ "deferred-live-b.txt"
+      assert Minga.Buffer.content(buf_doc) == "doc"
+      assert Minga.Buffer.content(buf_b) == "dirty beta"
+    end
+  end
+
+  @tag :tmp_dir
+  test "when the active conflict buffer dies during an answer key, deferred conflict B takes over without passing through or answering B",
+       %{tmp_dir: tmp_dir} do
+    path_a = Path.join(tmp_dir, "dying-a.txt")
+    path_b = Path.join(tmp_dir, "deferred-b-during-answer.txt")
+    path_doc = Path.join(tmp_dir, "doc-during-answer.txt")
+    File.write!(path_a, "alpha")
+    File.write!(path_b, "beta")
+    File.write!(path_doc, "doc")
+
+    ctx = start_editor("doc", file_path: path_doc)
+    buf_doc = active_buffer(ctx)
+    buf_b = start_supervised!({Minga.Buffer.Process, file_path: path_b}, id: :deferred_b_answer)
+
+    :ok = Minga.Buffer.insert_text(buf_b, "dirty ")
+    File.write!(path_b, "disk beta")
+    :sys.replace_state(buf_b, &Minga.Buffer.State.block_save_conflict/1)
+
+    # Stay alive past Process.alive?(buf_a) and exit on the first GenServer.call during ?r handling.
+    dying_a =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", _from, _req} -> :ok
+        end
+      end)
+
+    on_exit(fn -> if Process.alive?(dying_a), do: Process.exit(dying_a, :kill) end)
+
+    state = editor_state(ctx)
+    buffers = Buffers.add_background(state.workspace.buffers, buf_b)
+
+    state = %{
+      state
+      | workspace:
+          state.workspace
+          |> SessionState.set_buffers(buffers)
+          |> SessionState.transition_mode(:insert)
+    }
+
+    state =
+      state
+      |> ModalWorkflow.open({:conflict, Conflict.new(dying_a, path_a)})
+      |> EditorState.defer_conflict(buf_b, path_b, :file_changed)
+
+    assert Process.alive?(dying_a)
+
+    routed = Router.route_key(state, ?r, 0)
+    refute Process.alive?(dying_a)
+    assert {:conflict, %Conflict{buffer: ^buf_b}} = routed.shell_runtime.state.modal
+    assert rendered_footer_message(routed) =~ "deferred-b-during-answer.txt"
+    assert Minga.Buffer.content(buf_b) == "dirty beta"
+    assert Minga.Buffer.content(buf_doc) == "doc"
   end
 
   defp rendered_footer_message(state) do

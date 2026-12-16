@@ -23,6 +23,8 @@ defmodule MingaEditor.State.Session do
           | {:responding, application_quit_request_id(), application_quit_policy_intent(),
              application_quit_response_outcome()}
           | {:proceeding, application_quit_request_id()}
+  @type application_quit_format ::
+          {application_quit_request_id(), reference(), pos_integer()} | nil
   @type last_test_command :: {String.t(), String.t()} | nil
   @type mcp_mode :: :read_only | :sessions
   @type mcp_server :: %{
@@ -40,6 +42,7 @@ defmodule MingaEditor.State.Session do
           project_session?: boolean(),
           pending_quit: pending_quit(),
           application_quit: application_quit(),
+          application_quit_format: application_quit_format(),
           pending_extension_updates: [Minga.Mode.ExtensionConfirmState.update_entry()],
           last_test_command: last_test_command(),
           mcp_server: mcp_server() | nil
@@ -52,6 +55,7 @@ defmodule MingaEditor.State.Session do
             project_session?: true,
             pending_quit: nil,
             application_quit: :idle,
+            application_quit_format: nil,
             pending_extension_updates: [],
             last_test_command: nil,
             mcp_server: nil
@@ -82,6 +86,7 @@ defmodule MingaEditor.State.Session do
       | session_started?: true,
         pending_quit: current.pending_quit,
         application_quit: current.application_quit,
+        application_quit_format: current.application_quit_format,
         pending_extension_updates: current.pending_extension_updates,
         last_test_command: current.last_test_command,
         mcp_server: current.mcp_server
@@ -148,9 +153,43 @@ defmodule MingaEditor.State.Session do
         %__MODULE__{application_quit: {:awaiting_decision, request_id}} = session,
         request_id
       ),
-      do: {:ok, %{session | application_quit: {:saving, request_id}}}
+      do:
+        {:ok, %{session | application_quit: {:saving, request_id}, application_quit_format: nil}}
 
   def start_application_quit_save(%__MODULE__{}, _request_id), do: :stale
+
+  @doc "Records the active external format scheduler request for a native quit save."
+  @spec track_application_quit_format(
+          t(),
+          application_quit_request_id(),
+          reference(),
+          pos_integer()
+        ) :: t()
+  def track_application_quit_format(
+        %__MODULE__{application_quit: {:saving, request_id}} = session,
+        request_id,
+        scheduler_request_id,
+        operation_id
+      )
+      when is_reference(scheduler_request_id) and is_integer(operation_id) and operation_id > 0 do
+    %{session | application_quit_format: {request_id, scheduler_request_id, operation_id}}
+  end
+
+  def track_application_quit_format(%__MODULE__{} = session, _req_id, _sched_id, _op_id),
+    do: session
+
+  @doc "Takes and clears the tracked external format metadata for a native quit request."
+  @spec take_application_quit_format(t(), application_quit_request_id()) ::
+          {{reference(), pos_integer()} | nil, t()}
+  def take_application_quit_format(
+        %__MODULE__{application_quit_format: {request_id, scheduler_request_id, operation_id}} =
+          session,
+        request_id
+      ) do
+    {{scheduler_request_id, operation_id}, %{session | application_quit_format: nil}}
+  end
+
+  def take_application_quit_format(%__MODULE__{} = session, _request_id), do: {nil, session}
 
   @doc "Reserves one lifecycle response before attempting nonblocking transport admission."
   @spec prepare_application_quit_response(
@@ -201,7 +240,13 @@ defmodule MingaEditor.State.Session do
         :save,
         :cancelled
       ),
-      do: {:ok, %{session | application_quit: {:responding, request_id, :save, :cancelled}}}
+      do:
+        {:ok,
+         %{
+           session
+           | application_quit: {:responding, request_id, :save, :cancelled},
+             application_quit_format: nil
+         }}
 
   def prepare_application_quit_response(
         %__MODULE__{application_quit: {:responding, request_id, :save, outcome}} = session,
@@ -210,7 +255,13 @@ defmodule MingaEditor.State.Session do
         :cancelled
       )
       when outcome in [:proceeding, :save_failed],
-      do: {:ok, %{session | application_quit: {:responding, request_id, :save, :cancelled}}}
+      do:
+        {:ok,
+         %{
+           session
+           | application_quit: {:responding, request_id, :save, :cancelled},
+             application_quit_format: nil
+         }}
 
   def prepare_application_quit_response(
         %__MODULE__{application_quit: {:saving, request_id}} = session,
@@ -218,7 +269,13 @@ defmodule MingaEditor.State.Session do
         :save,
         :proceeding
       ),
-      do: {:ok, %{session | application_quit: {:responding, request_id, :save, :proceeding}}}
+      do:
+        {:ok,
+         %{
+           session
+           | application_quit: {:responding, request_id, :save, :proceeding},
+             application_quit_format: nil
+         }}
 
   def prepare_application_quit_response(
         %__MODULE__{application_quit: {:awaiting_decision, request_id}} = session,
@@ -242,7 +299,13 @@ defmodule MingaEditor.State.Session do
         :save,
         :save_failed
       ),
-      do: {:ok, %{session | application_quit: {:responding, request_id, :save, :save_failed}}}
+      do:
+        {:ok,
+         %{
+           session
+           | application_quit: {:responding, request_id, :save, :save_failed},
+             application_quit_format: nil
+         }}
 
   def prepare_application_quit_response(%__MODULE__{}, _request_id, _intent, _outcome), do: :stale
 
@@ -311,7 +374,7 @@ defmodule MingaEditor.State.Session do
         outcome
       )
       when outcome in [:cancelled, :save_failed],
-      do: {:ok, %{session | application_quit: :idle}, intent}
+      do: {:ok, %{session | application_quit: :idle, application_quit_format: nil}, intent}
 
   def complete_application_quit_response(%__MODULE__{}, _request_id, _outcome), do: :stale
 
@@ -322,7 +385,9 @@ defmodule MingaEditor.State.Session do
         request_id
       )
       when phase in [:requesting, :awaiting_decision, :saving],
-      do: {:ok, %{session | application_quit: {:proceeding, request_id}}}
+      do:
+        {:ok,
+         %{session | application_quit: {:proceeding, request_id}, application_quit_format: nil}}
 
   def proceed_application_quit(%__MODULE__{}, _request_id), do: :stale
 
@@ -333,13 +398,13 @@ defmodule MingaEditor.State.Session do
         request_id
       )
       when phase in [:requesting, :awaiting_decision, :saving],
-      do: {:ok, %{session | application_quit: :idle}}
+      do: {:ok, %{session | application_quit: :idle, application_quit_format: nil}}
 
   def cancel_application_quit(
         %__MODULE__{application_quit: {:responding, request_id, _intent, _outcome}} = session,
         request_id
       ),
-      do: {:ok, %{session | application_quit: :idle}}
+      do: {:ok, %{session | application_quit: :idle, application_quit_format: nil}}
 
   def cancel_application_quit(%__MODULE__{}, _request_id), do: :stale
 

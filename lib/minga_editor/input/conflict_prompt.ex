@@ -36,7 +36,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
         _mods
       )
       when not is_pid(buf) do
-    {:passthrough, retire_stale_conflict(state, buf)}
+    retire_and_route(state, buf)
   end
 
   def handle_key(
@@ -50,7 +50,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
     if Process.alive?(buf) do
       handle_live_conflict_key(state, conflict, cp, mods)
     else
-      {:passthrough, retire_stale_conflict(state, buf)}
+      retire_and_route(state, buf)
     end
   end
 
@@ -140,7 +140,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
       name = Path.basename(conflict.message)
       publish_conflict_error(state, conflict, "#{name} conflict check failed: #{inspect(reason)}")
     else
-      {:passthrough, retire_stale_conflict(state, buf)}
+      retire_and_route(state, buf)
     end
   end
 
@@ -153,6 +153,19 @@ defmodule MingaEditor.Input.ConflictPrompt do
       |> NoticeWorkflow.publish(message)
 
     {:handled, updated}
+  end
+
+  @spec retire_and_route(state(), term()) :: MingaEditor.Input.Handler.result()
+  defp retire_and_route(state, buf) do
+    next = retire_stale_conflict(state, buf)
+
+    case next do
+      %{shell_runtime: %{state: %{modal: {:conflict, %ConflictPayload{}}}}} ->
+        {:handled, next}
+
+      _no_conflict ->
+        {:passthrough, next}
+    end
   end
 
   @spec retire_stale_conflict(state(), term()) :: state()
@@ -171,7 +184,7 @@ defmodule MingaEditor.Input.ConflictPrompt do
       ) do
     if is_pid(buf) and Process.alive?(buf),
       do: {:handled, state},
-      else: {:passthrough, retire_stale_conflict(state, buf)}
+      else: retire_and_route(state, buf)
   end
 
   def handle_paste(state, _text), do: {:passthrough, state}

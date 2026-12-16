@@ -150,6 +150,7 @@ defmodule MingaEditor.Commands.BufferManagement do
       )
       when outcome != :cancelled and intent != :discard do
     state
+    |> Commands.Formatting.cancel_application_quit_format(request_id)
     |> answer_quit_prompt(:cancel)
     |> prepare_application_quit_response(request_id, intent, :cancelled, 0, "", "")
   end
@@ -158,11 +159,32 @@ defmodule MingaEditor.Commands.BufferManagement do
         %EditorState{session: %{application_quit: {:saving, request_id}}} = state
       ) do
     state
+    |> Commands.Formatting.cancel_application_quit_format(request_id)
     |> answer_quit_prompt(:cancel)
     |> prepare_application_quit_response(request_id, :save, :cancelled, 0, "", "")
   end
 
   def cancel_pending_quit(%EditorState{} = state), do: answer_quit_prompt(state, :cancel)
+
+  @doc "Returns true when a format continuation still belongs to its active quit or save owner."
+  @spec format_continuation_current?(state(), save_continuation() | nil) :: boolean()
+  def format_continuation_current?(
+        state,
+        {:save_after_format, _buffer, _version, {:quit_save, origin, _rest, _name}}
+      ),
+      do: quit_origin_current?(state, origin)
+
+  def format_continuation_current?(_state, _continuation), do: true
+
+  @spec quit_origin_current?(state(), QuitPrompt.origin()) :: boolean()
+  defp quit_origin_current?(
+         %EditorState{session: %{application_quit: {:saving, request_id}}},
+         {:application, request_id}
+       ),
+       do: true
+
+  defp quit_origin_current?(_state, {:application, _request_id}), do: false
+  defp quit_origin_current?(_state, _origin), do: true
 
   @spec decide_application_quit(
           state(),
@@ -2932,6 +2954,42 @@ defmodule MingaEditor.Commands.BufferManagement do
          origin,
          rest,
          name,
+         terminal,
+         opts
+       ) do
+    if quit_origin_current?(state, origin) do
+      finish_active_quit_format(
+        state,
+        buffer,
+        requested_snapshot,
+        origin,
+        rest,
+        name,
+        terminal,
+        opts
+      )
+    else
+      {:error, state}
+    end
+  end
+
+  @spec finish_active_quit_format(
+          state(),
+          pid(),
+          TextSnapshot.identity(),
+          QuitPrompt.origin(),
+          [{pid(), String.t()}],
+          String.t(),
+          format_terminal(),
+          keyword()
+        ) :: save_result()
+  defp finish_active_quit_format(
+         state,
+         buffer,
+         requested_snapshot,
+         origin,
+         rest,
+         name,
          :unchanged,
          opts
        ),
@@ -2944,7 +3002,7 @@ defmodule MingaEditor.Commands.BufferManagement do
            opts
          )
 
-  defp finish_quit_format(
+  defp finish_active_quit_format(
          state,
          buffer,
          _requested_snapshot,
@@ -2963,7 +3021,7 @@ defmodule MingaEditor.Commands.BufferManagement do
            opts
          )
 
-  defp finish_quit_format(
+  defp finish_active_quit_format(
          state,
          _buffer,
          _requested_snapshot,
@@ -3065,31 +3123,11 @@ defmodule MingaEditor.Commands.BufferManagement do
          {:quit_save, origin, rest, name},
          opts
        ) do
-    case save_with_snapshot(buffer, snapshot, opts, &Buffer.save_if_snapshot(buffer, &1, &2)) do
-      :ok ->
-        {:ok, save_quit_buffers(state, origin, rest)}
-
-      {:error, :stale} ->
-        {:error, fail_quit_save(state, origin, name, "buffer changed before save")}
-
-      {:error, :file_changed} ->
-        {:error, fail_quit_save(state, origin, name, "file changed outside Minga")}
-
-      {:error, :no_file_path} ->
-        {:error,
-         fail_quit_save(
-           state,
-           origin,
-           name,
-           "A destination is required. Use :w <filename> before quitting."
-         )}
-
-      {:error, reason} ->
-        {:error, fail_quit_save(state, origin, name, inspect(reason))}
+    if quit_origin_current?(state, origin) do
+      save_active_quit_buffer(state, buffer, snapshot, origin, rest, name, opts)
+    else
+      {:error, state}
     end
-  catch
-    :exit, reason ->
-      {:error, fail_quit_save(state, origin, name, "buffer closed: #{inspect(reason)}")}
   end
 
   defp save_continued(state, buf, snapshot, {:save_as, intent}, opts) do
@@ -3128,6 +3166,34 @@ defmodule MingaEditor.Commands.BufferManagement do
       {:error, reason} ->
         {:error, NoticeWorkflow.publish_failure(state, "Save failed: #{inspect(reason)}")}
     end
+  end
+
+  defp save_active_quit_buffer(state, buffer, snapshot, origin, rest, name, opts) do
+    case save_with_snapshot(buffer, snapshot, opts, &Buffer.save_if_snapshot(buffer, &1, &2)) do
+      :ok ->
+        {:ok, save_quit_buffers(state, origin, rest)}
+
+      {:error, :stale} ->
+        {:error, fail_quit_save(state, origin, name, "buffer changed before save")}
+
+      {:error, :file_changed} ->
+        {:error, fail_quit_save(state, origin, name, "file changed outside Minga")}
+
+      {:error, :no_file_path} ->
+        {:error,
+         fail_quit_save(
+           state,
+           origin,
+           name,
+           "A destination is required. Use :w <filename> before quitting."
+         )}
+
+      {:error, reason} ->
+        {:error, fail_quit_save(state, origin, name, inspect(reason))}
+    end
+  catch
+    :exit, reason ->
+      {:error, fail_quit_save(state, origin, name, "buffer closed: #{inspect(reason)}")}
   end
 
   # A `:wq` whose format finished after you moved to another window or a conversation only saves: closing the window
