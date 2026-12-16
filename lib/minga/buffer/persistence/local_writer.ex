@@ -2,11 +2,11 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
   @moduledoc """
   Owns the complete atomic commit protocol for one local buffer save.
 
-  The workflow resolves a final symlink, creates a unique sibling temporary
-  file, writes the complete content, applies owner/group/mode metadata, flushes
-  it, closes it, and only then commits. Existing targets use atomic rename.
-  Exclusive creation uses a same-directory hard link, which cannot replace a
-  target that appeared after save-intent validation.
+  The workflow resolves a final symlink, stages the content and metadata in a
+  unique sibling, then checks whether the write can still commit. Existing
+  targets use atomic rename; exclusive creation cannot replace a target that
+  appeared after save-intent validation. Approval-bound production saves use
+  the native helper to pin the directory and operate on the staged inode.
 
   A successful commit remains successful when post-commit temporary cleanup
   fails. That failure is logged because the new destination is already
@@ -15,6 +15,7 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
 
   alias Minga.Buffer.Persistence
   alias Minga.Buffer.Persistence.Backing
+  alias Minga.Buffer.Persistence.NativeAtomicSave
   alias Minga.Buffer.Persistence.SystemFileSystem
   alias Minga.Project.WriteTarget
 
@@ -28,9 +29,62 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
           {:ok, Backing.commit() | nil} | {:error, term()}
   def write(path, content, policy, file_system \\ SystemFileSystem, opts \\ [])
       when is_binary(path) and is_binary(content) and is_atom(file_system) and is_list(opts) do
-    with {:ok, target_path} <- resolve_final_symlink(file_system, path, opts),
-         :ok <- authorize_target(target_path, opts),
-         {:ok, target_metadata} <- existing_metadata(file_system, target_path, opts),
+    with {:ok, target} <- resolve_final_symlink(file_system, path, opts),
+         :ok <- authorize_target(target, opts) do
+      write_authorized(file_system, target, content, policy, opts)
+    end
+  end
+
+  @spec write_authorized(module(), String.t(), binary(), Persistence.write_policy(), keyword()) ::
+          {:ok, Backing.commit() | nil} | {:error, term()}
+  defp write_authorized(SystemFileSystem, target, content, policy, opts) do
+    if Keyword.has_key?(opts, :authorize_target) do
+      write_native(target, content, policy, opts)
+    else
+      write_by_path(SystemFileSystem, target, content, policy, opts)
+    end
+  end
+
+  defp write_authorized(file_system, target, content, policy, opts),
+    do: write_by_path(file_system, target, content, policy, opts)
+
+  @spec write_native(String.t(), binary(), Persistence.write_policy(), keyword()) ::
+          {:ok, Backing.commit() | nil} | {:error, term()}
+  defp write_native(target, content, policy, opts) do
+    staging_directory = unique_temporary_path(target)
+    temporary = Path.join(staging_directory, "data")
+
+    result =
+      NativeAtomicSave.write(
+        target,
+        Path.basename(staging_directory),
+        content,
+        policy,
+        opts,
+        fn ->
+          before = observed(Backing.observe(target))
+          staged = observed(WriteTarget.file_stamp(temporary))
+
+          with :ok <- check_staged(staged, opts),
+               :ok <- check_commit(target, opts),
+               do: {:ok, {before, staged}}
+        end
+      )
+
+    case result do
+      {:ok, observation, cleanup} ->
+        {:ok, observation} = finish({:ok, observation}, cleanup, staging_directory)
+        {:ok, installed_backing(target, observation)}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  @spec write_by_path(module(), String.t(), binary(), Persistence.write_policy(), keyword()) ::
+          {:ok, Backing.commit() | nil} | {:error, term()}
+  defp write_by_path(file_system, target_path, content, policy, opts) do
+    with {:ok, target_metadata} <- existing_metadata(file_system, target_path, opts),
          :ok <- file_system.mkdir_p(Path.dirname(target_path), opts),
          temporary_path = unique_temporary_path(target_path),
          {:ok, device} <- file_system.open_exclusive(temporary_path, opts),
@@ -155,7 +209,7 @@ defmodule Minga.Buffer.Persistence.LocalWriter do
   @spec check_commit(String.t(), keyword()) :: :ok | {:error, term()}
   def check_commit(target, opts) do
     check = Keyword.get(opts, :before_commit)
-    with :ok <- if(check, do: check.(), else: :ok), do: authorize_target(target, opts)
+    with :ok <- authorize_target(target, opts), do: if(check, do: check.(), else: :ok)
   end
 
   @spec authorize_target(String.t(), keyword()) :: :ok | {:error, term()}

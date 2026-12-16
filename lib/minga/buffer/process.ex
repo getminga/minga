@@ -1632,7 +1632,7 @@ defmodule Minga.Buffer.Process do
     GenServer.call(server, {:changes_since, sequence})
   end
 
-  @doc "Returns sequence-qualified bounded changes (`{delta, old_last, new_last}`) without advancing a cursor."
+  @doc "Returns sequence-qualified changes with line bounds and edit sources without advancing a cursor."
   @spec bounded_changes_since(GenServer.server(), Minga.Buffer.ChangeLog.sequence()) ::
           Minga.Buffer.ChangeLog.sequence_bounded_changes()
   def bounded_changes_since(server, sequence) do
@@ -4302,14 +4302,10 @@ defmodule Minga.Buffer.Process do
     {bounded_changes, change_log} =
       ChangeLog.take_unseen_bounded_changes(state.change_log, :renderer)
 
-    {changes, scroll_bounds} =
+    {changes, bounded_deltas} =
       case bounded_changes do
-        {:ok, entries} ->
-          {{:ok, Enum.map(entries, &elem(&1, 0))},
-           Enum.map(entries, fn {_delta, old_last, new_last} -> {old_last, new_last} end)}
-
-        :reset_required ->
-          {:reset_required, []}
+        {:ok, entries} -> {{:ok, Enum.map(entries, &elem(&1, 0))}, entries}
+        :reset_required -> {:reset_required, []}
       end
 
     lease = renderer_review_lease(state)
@@ -4333,7 +4329,7 @@ defmodule Minga.Buffer.Process do
       line_count: Document.line_count(state.document),
       change_sequence: sequence,
       changes: changes,
-      scroll_bounds: scroll_bounds,
+      bounded_deltas: bounded_deltas,
       snapshot: renderer_changed_snapshot(state, changes, prior_affected_ranges),
       review_lease: lease,
       review_damage: review_damage,
@@ -5754,7 +5750,7 @@ defmodule Minga.Buffer.Process do
     end
   end
 
-  defp external_change_content_reply(state, disk_metadata, {{:ok, content}, _backing} = disk) do
+  defp external_change_content_reply(state, disk_metadata, {{:ok, content}, backing} = disk) do
     case Persistence.file_metadata(state, state.file_path) do
       metadata when metadata != disk_metadata ->
         {:reply, {:error, :stale}, state}
@@ -5766,6 +5762,7 @@ defmodule Minga.Buffer.Process do
 
         cond do
           unchanged? ->
+            state = %{state | backing: Backing.acknowledged(state.backing, backing)}
             {:reply, :unchanged, BufState.acknowledge_disk_metadata(state, disk_metadata)}
 
           BufState.dirty?(state) ->
@@ -6242,6 +6239,17 @@ defmodule Minga.Buffer.Process do
     {{:ok, receipt}, next}
   end
 
+  defp report_minga_write(
+         {:error, :write_outcome_unconfirmed, previous},
+         _target,
+         _source,
+         admission,
+         _receipt
+       ) do
+    EffectAdmission.settled(admission, :unknown)
+    {{:error, :write_outcome_unconfirmed}, previous}
+  end
+
   defp report_minga_write({:error, reason, previous}, _target, _source, admission, _receipt) do
     EffectAdmission.settled(admission, {:error, reason})
     {{:error, reason}, previous}
@@ -6292,15 +6300,17 @@ defmodule Minga.Buffer.Process do
           Admission.t() | nil
         ) ::
           keyword()
-  defp disk_check(%{file_path: path}, target, source, admission) do
+  defp disk_check(%{file_path: path} = state, target, source, admission) do
     buffer = self()
 
     cancel_check = fn -> CancellationGate.check_mutation(buffer, source, admission) end
 
     case target do
-      {{entry, _backing}, _resolve, stamp} when stamp != nil ->
+      {{entry, backing}, _resolve, stamp} when stamp != nil ->
         [
-          before_commit: cancel_check,
+          before_commit: fn ->
+            with :ok <- check_approved_disk_revision(state, backing, stamp), do: cancel_check.()
+          end,
           authorize_target: fn
             ^entry -> Backing.check_target(target, path, :recheck)
             _other -> {:error, :write_target_changed}
@@ -6310,9 +6320,26 @@ defmodule Minga.Buffer.Process do
       _unapproved ->
         [
           before_commit: fn ->
-            with :ok <- cancel_check.(), do: Backing.check_target(target, path, :recheck)
+            with :ok <- Backing.check_target(target, path, :recheck), do: cancel_check.()
           end
         ]
+    end
+  end
+
+  @spec check_approved_disk_revision(state(), String.t(), Backing.stamp()) ::
+          :ok | {:error, :file_changed | :write_target_changed}
+  defp check_approved_disk_revision(state, backing, stamp) do
+    saved = BufState.file_hash(state)
+
+    case Persistence.read_backed(state, backing) do
+      {{:ok, bytes}, {^backing, ^stamp}} ->
+        if Persistence.content_fingerprint(bytes) == saved, do: :ok, else: {:error, :file_changed}
+
+      {{:error, :enoent}, {^backing, :absent}} when stamp == :absent and is_nil(saved) ->
+        :ok
+
+      _changed ->
+        {:error, :write_target_changed}
     end
   end
 
@@ -6398,6 +6425,10 @@ defmodule Minga.Buffer.Process do
       else
         {:error, {:pending_checkpoint_failed, _reason} = reason} ->
           {:error, reason, base}
+
+        {:error, :write_outcome_unconfirmed} ->
+          held = %{base | swap: SwapState.hold_for_recovery(base.swap)}
+          {:error, :write_outcome_unconfirmed, held}
 
         {:error, reason} ->
           {:error, reason, drop_pending_checkpoint(base)}
@@ -8988,7 +9019,10 @@ defmodule Minga.Buffer.Process do
     stepped = stepped_deltas(deltas, previous.document, state.document)
 
     state =
-      publish_change_log(state, ChangeLog.record_changes_with_bounds(state.change_log, stepped))
+      publish_change_log(
+        state,
+        ChangeLog.record_changes_with_bounds(state.change_log, stepped, source)
+      )
 
     stepped
     |> Enum.with_index(first_sequence)
@@ -9677,7 +9711,9 @@ defmodule Minga.Buffer.Process do
           review_position_index: nil,
           conflict_index: ConflictIndex.new(state.document)
       }
-      |> publish_change_log(ChangeLog.record_changes_with_bounds(state.change_log, stepped))
+      |> publish_change_log(
+        ChangeLog.record_changes_with_bounds(state.change_log, stepped, source)
+      )
       |> adjust_local_marks(Enum.flat_map(deltas, &List.wrap(LocalMarks.geometry(&1))))
 
     stepped
@@ -11001,7 +11037,7 @@ defmodule Minga.Buffer.Process do
     state =
       publish_change_log(
         state,
-        ChangeLog.record_change(state.change_log, delta, old_last, new_last)
+        ChangeLog.record_change(state.change_log, delta, old_last, new_last, source)
       )
 
     track_edit(state, delta, source, ChangeLog.sequence(state.change_log), old_last, new_last)

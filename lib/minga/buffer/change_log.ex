@@ -7,17 +7,17 @@ defmodule Minga.Buffer.ChangeLog do
   This module is pure state. It does not broadcast events, adjust decorations, or know about GenServer calls.
   """
 
-  alias Minga.Buffer.{CursorShift, EditDelta, Position}
+  alias Minga.Buffer.{CursorShift, EditDelta, EditSource, Position}
 
   @max_single_consumer_entries 1000
   @max_cursor_shifts 1000
 
   @type consumer :: atom()
   @type sequence :: non_neg_integer()
-  @type entry ::
-          {sequence(), EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil}
+  @type entry :: {sequence(), bounded_delta()}
+  @typedoc "One edit, its last-text-line bounds, and the source that made it."
   @type bounded_delta ::
-          {EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil}
+          {EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil, EditSource.t()}
   @type unseen_changes :: {:ok, [EditDelta.t()]} | :reset_required
   @type unseen_bounded_changes :: {:ok, [bounded_delta()]} | :reset_required
   @type sequence_changes ::
@@ -58,39 +58,51 @@ defmodule Minga.Buffer.ChangeLog do
           t(),
           EditDelta.t(),
           non_neg_integer() | nil,
-          non_neg_integer() | nil
+          non_neg_integer() | nil,
+          EditSource.t()
         ) :: t()
-  def record_change(%__MODULE__{} = log, %EditDelta{} = delta, old_last \\ nil, new_last \\ nil) do
-    log = append({delta, old_last, new_last}, log)
+  def record_change(
+        %__MODULE__{} = log,
+        %EditDelta{} = delta,
+        old_last \\ nil,
+        new_last \\ nil,
+        source \\ :user
+      ) do
+    log = append({delta, old_last, new_last, source}, log)
     %{log | entries: Enum.take(log.entries, @max_single_consumer_entries)}
   end
 
   @doc "Records edit deltas in application order, exactly as recording each in turn would, but trims retained entries once."
   @spec record_changes(t(), [EditDelta.t()]) :: t()
   def record_changes(%__MODULE__{} = log, deltas) when is_list(deltas) do
-    log = Enum.reduce(deltas, log, &append({&1, nil, nil}, &2))
+    log = Enum.reduce(deltas, log, &append({&1, nil, nil, :user}, &2))
     %{log | entries: Enum.take(log.entries, @max_single_consumer_entries)}
   end
 
-  @doc "Records edit deltas along with per-step last-text-line bounds for exact scroll rebasing."
+  @doc "Records edit deltas from one source along with per-step last-text-line bounds."
   @spec record_changes_with_bounds(
           t(),
-          [{EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil}]
+          [{EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil}],
+          EditSource.t()
         ) :: t()
-  def record_changes_with_bounds(%__MODULE__{} = log, stepped_deltas)
+  def record_changes_with_bounds(%__MODULE__{} = log, stepped_deltas, source)
       when is_list(stepped_deltas) do
-    log = Enum.reduce(stepped_deltas, log, &append/2)
+    log =
+      Enum.reduce(stepped_deltas, log, fn {delta, old_last, new_last}, log ->
+        append({delta, old_last, new_last, source}, log)
+      end)
+
     %{log | entries: Enum.take(log.entries, @max_single_consumer_entries)}
   end
 
-  @spec append({EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil}, t()) :: t()
-  defp append({%EditDelta{} = delta, old_last, new_last}, log) do
+  @spec append(bounded_delta(), t()) :: t()
+  defp append({%EditDelta{} = delta, old_last, new_last, _source} = edit, log) do
     sequence = log.sequence + 1
 
     %{
       log
       | sequence: sequence,
-        entries: [{sequence, delta, old_last, new_last} | log.entries]
+        entries: [{sequence, edit} | log.entries]
     }
     |> remember_shift(CursorShift.from_delta(delta))
     |> maybe_remember_scroll_splice(EditDelta.shift_splice(delta), old_last, new_last)
@@ -109,7 +121,7 @@ defmodule Minga.Buffer.ChangeLog do
   end
 
   @doc """
-  Returns bounded unseen changes (`{delta, old_last_text_line, new_last_text_line}`) for `consumer`
+  Returns bounded unseen changes (`{delta, old_last_text_line, new_last_text_line, source}`) for `consumer`
   in edit order and advances that consumer's cursor.
   """
   @spec take_unseen_bounded_changes(t(), consumer()) :: {unseen_bounded_changes(), t()}
@@ -288,18 +300,14 @@ defmodule Minga.Buffer.ChangeLog do
 
   @spec changes_after([entry()], sequence()) :: [bounded_delta()]
   defp changes_after(entries, cursor) do
-    entries
-    |> Enum.filter(fn {sequence, _delta, _old_last, _new_last} -> sequence > cursor end)
-    |> Enum.sort_by(fn {sequence, _delta, _old_last, _new_last} -> sequence end)
-    |> Enum.map(fn {_sequence, delta, old_last, new_last} -> {delta, old_last, new_last} end)
+    Enum.reduce_while(entries, [], fn
+      {sequence, edit}, acc when sequence > cursor -> {:cont, [edit | acc]}
+      _entry, acc -> {:halt, acc}
+    end)
   end
 
   @spec earliest_retained_sequence([entry()]) :: sequence()
-  defp earliest_retained_sequence(entries) do
-    entries
-    |> Enum.map(fn {sequence, _delta, _old_last, _new_last} -> sequence end)
-    |> Enum.min()
-  end
+  defp earliest_retained_sequence(entries), do: entries |> List.last() |> elem(0)
 
   @spec compact(t()) :: t()
   defp compact(%__MODULE__{consumer_cursors: cursors} = log) when map_size(cursors) >= 2 do
@@ -307,7 +315,7 @@ defmodule Minga.Buffer.ChangeLog do
 
     retained =
       log.entries
-      |> Enum.filter(fn {sequence, _delta, _old_last, _new_last} -> sequence > min_cursor end)
+      |> Enum.filter(fn {sequence, _edit} -> sequence > min_cursor end)
       |> Enum.take(@max_single_consumer_entries)
 
     %{log | entries: retained}

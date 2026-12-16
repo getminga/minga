@@ -11,7 +11,7 @@ defmodule MingaEditor.Window do
   """
 
   alias Minga.Buffer
-  alias Minga.Buffer.{ChangeLog, Cursor, CursorShift, EditDelta}
+  alias Minga.Buffer.{ChangeLog, Cursor, CursorShift, EditDelta, EditSource}
   alias MingaEditor.FoldMap
   alias MingaEditor.JumpList
   alias Minga.Editing.Fold.Range, as: FoldRange
@@ -709,8 +709,11 @@ defmodule MingaEditor.Window do
 
   defp rebase_cursor_entries(cursor, entries) when is_list(entries) do
     Enum.reduce(entries, cursor, fn
-      {delta, _old_last, _new_last}, acc -> CursorShift.move(CursorShift.from_delta(delta), acc)
-      delta, acc -> CursorShift.move(CursorShift.from_delta(delta), acc)
+      {delta, _old_last, _new_last, _source}, acc ->
+        CursorShift.move(CursorShift.from_delta(delta), acc)
+
+      delta, acc ->
+        CursorShift.move(CursorShift.from_delta(delta), acc)
     end)
   end
 
@@ -741,11 +744,10 @@ defmodule MingaEditor.Window do
 
     j_live = rebase_jump_pos(window, win_changes, current_sequence, win_last_line)
     installed = install_observation_base(window, obs, clear_detach?, fence_wheel?)
-    mode = if active?, do: :reveal, else: :move
 
     synced =
       installed
-      |> step_changes(obs_changes, mode, current_sequence, obs_last_line, not active?)
+      |> step_changes(obs_changes, active?, current_sequence, obs_last_line, not active?)
       |> finalize_observation_sync(obs, live_cursor, current_sequence, active?, j_live)
 
     follow_up? = obs.buffer_sequence < current_sequence or fence_wheel?
@@ -762,7 +764,7 @@ defmodule MingaEditor.Window do
 
   defp rebase_jump_pos(window, win_changes, current_sequence, win_last_line) do
     window
-    |> step_changes(win_changes, :move, current_sequence, win_last_line, false)
+    |> step_changes(win_changes, false, current_sequence, win_last_line, false)
     |> Map.fetch!(:last_jump_pos)
   end
 
@@ -1287,37 +1289,33 @@ defmodule MingaEditor.Window do
     if is_integer(seq), do: %{updated | anchor_sequence: seq}, else: updated
   end
 
+  @doc "Only a user edit may reveal a fold, and only in the active pane."
+  @spec fold_edit_mode(boolean(), EditSource.t()) :: FoldMap.edit_mode()
+  def fold_edit_mode(true, :user), do: :reveal
+  def fold_edit_mode(_active?, _source), do: :move
+
   @doc """
   Steps any scroll-anchor carrier (`Window` or `RenderWindow`) forward through ordered buffer deltas up to `final_sequence`.
   """
   @spec step_changes(
           map(),
           [ChangeLog.bounded_delta()] | :reset_required,
-          FoldMap.edit_mode(),
+          boolean(),
           ChangeLog.sequence() | nil,
           non_neg_integer() | nil,
           boolean()
         ) :: map()
   def step_changes(
         target,
-        changes,
-        mode,
-        final_sequence,
-        fallback_last_line \\ nil,
-        follow_inactive_cursor? \\ false
-      )
-
-  def step_changes(
-        target,
         :reset_required,
-        mode,
+        _reveal_user_edits?,
         final_sequence,
         fallback_last_line,
         follow_inactive_cursor?
       ) do
     updated =
       if is_integer(fallback_last_line) do
-        apply_buffer_edit(target, nil, mode, nil, {nil, fallback_last_line})
+        apply_buffer_edit(target, nil, :move, nil, {nil, fallback_last_line})
       else
         target
       end
@@ -1342,7 +1340,7 @@ defmodule MingaEditor.Window do
   def step_changes(
         target,
         [],
-        _mode,
+        _reveal_user_edits?,
         final_sequence,
         _fallback_last_line,
         _follow_inactive_cursor?
@@ -1353,7 +1351,7 @@ defmodule MingaEditor.Window do
   def step_changes(
         target,
         deltas,
-        mode,
+        reveal_user_edits?,
         final_sequence,
         _fallback_last_line,
         follow_inactive_cursor?
@@ -1366,7 +1364,9 @@ defmodule MingaEditor.Window do
 
     {updated, _idx} =
       Enum.reduce(deltas, {target, 1}, fn entry, {acc, idx} ->
-        next = step_one_change(entry, acc, idx, mode, start_seq, follow_inactive_cursor?)
+        next =
+          step_one_change(entry, acc, idx, reveal_user_edits?, start_seq, follow_inactive_cursor?)
+
         {next, idx + 1}
       end)
 
@@ -1376,15 +1376,22 @@ defmodule MingaEditor.Window do
   end
 
   @spec step_one_change(
-          ChangeLog.bounded_delta() | EditDelta.t(),
+          ChangeLog.bounded_delta(),
           map(),
           pos_integer(),
-          FoldMap.edit_mode(),
+          boolean(),
           non_neg_integer() | nil,
           boolean()
         ) :: map()
-  defp step_one_change(entry, acc, idx, mode, start_seq, follow_inactive_cursor?) do
-    {delta, old_last, new_last} = normalize_step_entry(entry)
+  defp step_one_change(
+         {delta, old_last, new_last, source},
+         acc,
+         idx,
+         reveal_user_edits?,
+         start_seq,
+         follow_inactive_cursor?
+       ) do
+    mode = fold_edit_mode(reveal_user_edits?, source)
     shift = CursorShift.from_delta(delta)
     next = apply_buffer_edit(acc, delta, mode, shift, {old_last, new_last})
 
@@ -1395,13 +1402,6 @@ defmodule MingaEditor.Window do
       next
     end
   end
-
-  @spec normalize_step_entry(ChangeLog.bounded_delta() | EditDelta.t()) ::
-          ChangeLog.bounded_delta()
-  defp normalize_step_entry({%EditDelta{} = delta, old_last, new_last}),
-    do: {delta, old_last, new_last}
-
-  defp normalize_step_entry(%EditDelta{} = delta), do: {delta, nil, nil}
 
   @spec step_inactive_cursor(
           map(),

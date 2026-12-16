@@ -22,6 +22,7 @@ defmodule Minga.Extension.Hex do
   alias Minga.Extension.HexIsolatedInstall
   alias Minga.Extension.Registry, as: ExtRegistry
   alias Minga.Extension.Sdk
+  alias Minga.Extension.StderrTee
   alias Minga.Log
   alias Minga.Telemetry.StartupProgress
 
@@ -36,6 +37,8 @@ defmodule Minga.Extension.Hex do
 
   @typedoc "Installer callback for dependency resolution."
   @type installer :: ([mix_dep()], keyword() -> :ok | {:error, String.t()})
+
+  @output_tail_lines 30
 
   # ── Public API ──────────────────────────────────────────────────────────────
 
@@ -121,6 +124,30 @@ defmodule Minga.Extension.Hex do
   @spec sdk_dep() :: mix_dep()
   def sdk_dep do
     {:minga_sdk, "== #{Sdk.version()}", hex: "minga_sdk"}
+  end
+
+  @doc """
+  Installs `deps` into this VM with `Mix.install/2`, the release path for Hex extensions.
+
+  Mix and Hex print progress to the group leader and report errors, conflicts and compiler diagnostics on `:standard_error`. The install runs with its group leader pointed at a buffer and with `:standard_error` teed into the same buffer (`Minga.Extension.StderrTee`), so startup progress records still reach the macOS app. The output is logged at debug level, and a failure carries the last #{@output_tail_lines} lines of it. Both redirections are undone on every path; an exit or throw other than Mix's own compile-failure exit propagates after that.
+
+  Options: `:force` reinstalls even when the Mix cache already has the dependencies, and `:mix_install` replaces `Mix.install/2` (tests use it, since `Mix.install/2` refuses to run inside a Mix project).
+  """
+  @spec install_in_vm([mix_dep()], keyword()) :: :ok | {:error, String.t()}
+  def install_in_vm(deps, opts) do
+    mix_install = Keyword.get(opts, :mix_install, &Mix.install/2)
+    {:ok, capture} = StringIO.open("")
+    original_leader = Process.group_leader()
+
+    try do
+      Process.group_leader(self(), capture)
+      result = StderrTee.run(capture, fn -> run_mix_install(mix_install, deps, opts) end)
+      {_input, output} = StringIO.contents(capture)
+      report_install(result, output)
+    after
+      Process.group_leader(self(), original_leader)
+      {:ok, _contents} = StringIO.close(capture)
+    end
   end
 
   # ── Private ─────────────────────────────────────────────────────────────────
@@ -241,21 +268,41 @@ defmodule Minga.Extension.Hex do
     end
   end
 
-  @spec install_in_vm([mix_dep()], keyword()) :: :ok | {:error, String.t()}
-  defp install_in_vm(deps, opts) do
+  @spec run_mix_install(([mix_dep()], keyword() -> term()), [mix_dep()], keyword()) ::
+          :ok | {:error, String.t()}
+  defp run_mix_install(mix_install, deps, opts) do
     # Source admission starts OTP applications after the compiler status has cleared.
-    Mix.install(deps, force: Keyword.get(opts, :force, false), start_applications: false)
+    mix_install.(deps, force: Keyword.get(opts, :force, false), start_applications: false)
     :ok
   rescue
-    e in [Mix.Error] ->
-      msg = "Mix.install failed: #{Exception.message(e)}"
-      Log.warning(:config, msg)
-      {:error, msg}
+    e in [Mix.Error] -> {:error, "Mix.install failed: #{Exception.message(e)}"}
+    e -> {:error, "Hex extension install error: #{Exception.message(e)}"}
+  catch
+    # Mix exits with {:shutdown, 1} after printing a dependency compile error.
+    :exit, {:shutdown, _status} -> {:error, "Mix.install failed"}
+  end
 
-    e ->
-      msg = "Hex extension install error: #{Exception.message(e)}"
-      Log.warning(:config, msg)
-      {:error, msg}
+  @spec report_install(:ok | {:error, String.t()}, String.t()) :: :ok | {:error, String.t()}
+  defp report_install(:ok, output) do
+    if String.trim(output) != "" do
+      Log.debug(:config, fn -> "Mix.install output:\n" <> String.trim_trailing(output) end)
+    end
+
+    :ok
+  end
+
+  defp report_install({:error, message}, output) do
+    msg =
+      case output
+           |> String.split("\n", trim: true)
+           |> Enum.reject(&StartupProgress.record?/1)
+           |> Enum.take(-@output_tail_lines) do
+        [] -> message
+        tail -> Enum.join([message, "Installer output:" | tail], "\n")
+      end
+
+    Log.warning(:config, msg)
+    {:error, msg}
   end
 
   @spec to_mix_dep(atom(), %{package: String.t(), version: String.t() | nil, app: atom()}) ::

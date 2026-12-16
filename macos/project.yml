@@ -445,7 +445,7 @@ targets:
       base:
         PRODUCT_NAME: minga-native-render-performance
         GENERATE_INFOPLIST_FILE: "YES"
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path @executable_path/PackageFrameworks"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MINGA_SNAPSHOT_RENDERER"
         OTHER_SWIFT_FLAGS: "$(inherited) -package-name Minga"
     dependencies:

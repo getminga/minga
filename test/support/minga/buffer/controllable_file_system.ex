@@ -58,7 +58,14 @@ defmodule Minga.Buffer.ControllableFileSystem do
   @spec rename(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def rename(source, destination, opts) do
     before_commit(opts, source, destination)
-    maybe_run(opts, :rename, fn -> SystemFileSystem.rename(source, destination, opts) end)
+
+    result =
+      maybe_run(opts, :rename, fn -> SystemFileSystem.rename(source, destination, opts) end)
+
+    case {result, Keyword.get(opts, :fail_at)} do
+      {:ok, :commit_receipt} -> {:error, :write_outcome_unconfirmed}
+      {result, _option} -> result
+    end
   end
 
   @impl Minga.Buffer.Persistence.FileSystem

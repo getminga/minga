@@ -716,7 +716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recordStartupPhase("app_startup")
 
         // Protocol encoder and reader: in bundle mode, we spawn the BEAM
-        // and use pipe file handles. In dev mode, we use stdin/stdout.
+        // and use our end of its protocol socket. In dev mode, we use stdin/stdout.
         let handles: (input: FileHandle, output: FileHandle)?
 
         if BEAMProcessManager.isBundleMode {
@@ -1592,10 +1592,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onInputRejection: { [weak self] rejection in
                 self?.handleOutboundInputRejection(rejection, connectionID: connectionID)
             },
-            onReaderDisconnect: { [weak self] disconnectedEncoder, disconnectedConnectionID in
+            onReaderDisconnect: { [weak self] disconnectedEncoder, disconnectedConnectionID, disconnect in
                 self?.handleOutboundReaderDisconnect(
                     encoder: disconnectedEncoder,
-                    connectionID: disconnectedConnectionID
+                    connectionID: disconnectedConnectionID,
+                    disconnect: disconnect
                 )
             },
             onInitializationFailure: { [weak self] error in
@@ -1666,13 +1667,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleOutboundReaderDisconnect(
         encoder: ProtocolEncoder,
-        connectionID: UInt64
+        connectionID: UInt64,
+        disconnect: ProtocolReaderDisconnect
     ) {
         guard outboundConnectionState.isCurrent(connectionID) else { return }
         encoder.disconnect(reason: .expectedTeardown)
         coreConnectionIsLive = false
         desktopAgentNotifications?.retireConnection()
-        coreLifecycle?.readerDidClose()
+        coreLifecycle?.readerDidClose(disconnect)
     }
 
     private func retireProtocolConnection() {

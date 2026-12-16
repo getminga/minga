@@ -62,7 +62,7 @@ graph LR
     style GTK fill:#2e1a1a,stroke:#844935,color:#fff
 ```
 
-All frontends communicate with the BEAM over the same binary protocol on stdin/stdout. They share no memory. The BEAM is the single source of truth for all editor state; frontends are "dumb" renderers and input sources. Every internal component (each buffer, the editor, the port manager, each future plugin) runs as its own lightweight BEAM process with its own state. They can't interfere with each other because the VM enforces the boundaries.
+All frontends communicate with the BEAM over the same binary protocol. A frontend the BEAM spawns uses its own stdin and stdout; the bundled macOS app, which launches the BEAM itself (connected mode), passes the BEAM one end of a socketpair as stdin and runs the protocol in both directions on it, so the core's stdout stays an ordinary output the app logs and a stray print can never corrupt a frame. They share no memory. The BEAM is the single source of truth for all editor state; frontends are "dumb" renderers and input sources. Every internal component (each buffer, the editor, the port manager, each future plugin) runs as its own lightweight BEAM process with its own state. They can't interfere with each other because the VM enforces the boundaries.
 
 Native transcript details travel beside the resident transcript delta, not as a second store. The frontend attaches them to the emitted rows before it applies the update, so an edit's counts and the row they describe appear together.
 

@@ -2,13 +2,15 @@
 ///
 /// When the user launches Minga.app from Finder, Spotlight, or the Dock,
 /// this class discovers the embedded BEAM release inside the app bundle,
-/// spawns it as a child process with piped stdin/stdout, and monitors
-/// its lifecycle.
+/// spawns it as a child process, and monitors its lifecycle.
 ///
 /// The BEAM receives `MINGA_PORT_MODE=connected` in its environment,
-/// which tells Port.Manager to open `{:fd, 0, 1}` instead of spawning
-/// a GUI process. The pipes connect the BEAM's stdin/stdout to our
-/// ProtocolReader/ProtocolEncoder.
+/// which tells Port.Manager to open `{:fd, 0, 0}` instead of spawning
+/// a GUI process. The BEAM's stdin is one end of a socketpair that carries
+/// the protocol in both directions; our end feeds ProtocolReader and
+/// ProtocolEncoder. The BEAM's stdout and stderr are ordinary pipes that
+/// `CoreOutputRelay` drains into the log, so nothing the core prints
+/// (Mix, Hex, an extension, the VM itself) can be read as a frame.
 ///
 /// Crash recovery: if the BEAM exits unexpectedly, the manager attempts
 /// automatic restart with exponential backoff (max 3 restarts in 5 seconds).
@@ -31,10 +33,10 @@ package final class BEAMProcessManager {
     private let launchNonce = BEAMLaunchConfiguration.launchNonce(
         from: ProcessInfo.processInfo.arguments
     )
-    /// File handle for reading protocol messages from the BEAM (BEAM's stdout).
+    /// File handle for reading protocol messages from the BEAM (our end of the protocol socket).
     package private(set) var readHandle: FileHandle?
 
-    /// File handle for writing protocol messages to the BEAM (BEAM's stdin).
+    /// File handle for writing protocol messages to the BEAM (a duplicate descriptor of our end of the protocol socket).
     package private(set) var writeHandle: FileHandle?
 
     /// The running BEAM child process. Its identity decides whether a termination callback is current.
@@ -104,8 +106,8 @@ package final class BEAMProcessManager {
     ///
     /// Without this, macOS can App Nap (suspend) or automatically terminate the
     /// GUI process once it is fully occluded or hidden. A suspended GUI stops
-    /// draining the BEAM's stdout pipe (render backpressure) and, if the process
-    /// is reaped, drops the BEAM's stdin pipe. A dropped stdin pipe reaches the
+    /// draining the protocol socket (render backpressure) and, if the process
+    /// is reaped, drops its end of the socket. A dropped socket reaches the
     /// BEAM as EOF, which Frontend.Manager treats as "GUI exited" and answers
     /// with `System.stop(0)` — tearing down the whole editor node, buffers and
     /// undo included (#2698). Holding a `userInitiated` activity keeps the GUI
@@ -171,10 +173,22 @@ package final class BEAMProcessManager {
         proc.environment = configuration.environment
         proc.currentDirectoryURL = configuration.workingDirectoryURL
 
-        // Set up pipes for the port protocol.
-        let stdinPipe = Pipe()
+        // The protocol runs on one socket that is the core's stdin, so its stdout can stay an ordinary output.
+        let socket: ProtocolSocketPair
+        do {
+            socket = try ProtocolSocketPair.make()
+        } catch {
+            PortLogger.report(.error, "Failed to create the editor core protocol socket", to: beamLog, privateDetail: error.localizedDescription)
+            endBackgroundActivity()
+            if let onStartupFailure {
+                onStartupFailure(.launch(error.localizedDescription))
+            } else {
+                onCrash?()
+            }
+            return
+        }
         let stdoutPipe = Pipe()
-        proc.standardInput = stdinPipe
+        proc.standardInput = socket.coreEnd
         proc.standardOutput = stdoutPipe
 
         let stderrPipe = configuration.environment["MINGA_BOOT_PROGRESS"] == "native" ? Pipe() : nil
@@ -194,7 +208,7 @@ package final class BEAMProcessManager {
             try proc.run()
         } catch {
             PortLogger.report(.error, "Failed to start BEAM", to: beamLog, privateDetail: error.localizedDescription)
-            for handle in [stdinPipe.fileHandleForReading, stdinPipe.fileHandleForWriting,
+            for handle in [socket.coreEnd, socket.readHandle, socket.writeHandle,
                            stdoutPipe.fileHandleForReading, stdoutPipe.fileHandleForWriting] {
                 closeLaunchHandle(handle)
             }
@@ -211,12 +225,17 @@ package final class BEAMProcessManager {
             return
         }
 
-        self.process = proc
-        self.readHandle = stdoutPipe.fileHandleForReading
-        self.writeHandle = stdinPipe.fileHandleForWriting
+        // Process closes the child's pipe ends in this process, but not a plain file handle. The child holds its own copy of the core end now; ours must close, or the BEAM never sees EOF when we retire our end.
+        closeLaunchHandle(socket.coreEnd)
 
+        self.process = proc
+        self.readHandle = socket.readHandle
+        self.writeHandle = socket.writeHandle
+
+        let logURL = CoreOutputLog.url(environment: configuration.environment)
+        CoreOutputRelay.relay(stdoutPipe.fileHandleForReading, stream: .stdout, logURL: logURL)
         if let stderrPipe {
-            StartupCompileRecords.relay(stderrPipe.fileHandleForReading) { [weak self, weak proc] name in
+            CoreOutputRelay.relay(stderrPipe.fileHandleForReading, stream: .stderr, logURL: logURL) { [weak self, weak proc] name in
                 MainRunLoopAction {
                     guard let self, let proc, self.process === proc, self.exitIntent == .running else { return }
                     self.onStartupCompile?(name)
@@ -226,7 +245,7 @@ package final class BEAMProcessManager {
 
         PortLogger.report(.info, "BEAM started (pid \(proc.processIdentifier))", to: beamLog)
 
-        onBEAMReady?(stdoutPipe.fileHandleForReading, stdinPipe.fileHandleForWriting)
+        onBEAMReady?(socket.readHandle, socket.writeHandle)
     }
 
     /// Buffers a file URL for opening once the BEAM is ready.
@@ -345,7 +364,7 @@ package final class BEAMProcessManager {
         do {
             try handle.close()
         } catch {
-            PortLogger.report(.warning, "Failed to close BEAM launch pipe", to: beamLog, privateDetail: error.localizedDescription)
+            PortLogger.report(.warning, "Failed to close BEAM launch handle", to: beamLog, privateDetail: error.localizedDescription)
         }
     }
 
@@ -557,7 +576,7 @@ package final class BEAMProcessManager {
 
 /// Bounded line decoder for compile status records mixed with the core's ordinary stderr.
 package struct StartupCompileRecords {
-    private static let prefix = Data("MINGA_STARTUP_COMPILE\t".utf8)
+    static let prefix = Data("MINGA_STARTUP_COMPILE\t".utf8)
     private var line = Data()
     private var skipLine = false
 
@@ -585,12 +604,132 @@ package struct StartupCompileRecords {
             }
         }
     }
+}
 
-    /// Drains stderr off the main actor, preserving the original diagnostic stream.
-    static func relay(_ handle: FileHandle, deliver: @escaping @Sendable (String?) -> Void) {
+/// The connected-mode protocol transport: one socket that is the core's stdin and carries frames both ways.
+///
+/// The core opens it as `{:fd, 0, 0}`, so the core's stdout is never part of the protocol. The app reads and writes its own end through two descriptors, so the reader and encoder each own and close a handle as they did with two pipes; the socket closes, and the core sees EOF, once both are closed.
+package struct ProtocolSocketPair {
+    /// Passed to the core as its stdin. Close it in this process once the core has launched.
+    package let coreEnd: FileHandle
+    /// The app's end, read by `ProtocolReader`.
+    package let readHandle: FileHandle
+    /// A duplicate descriptor of the app's end, written by `ProtocolEncoder`.
+    package let writeHandle: FileHandle
+
+    /// Large enough that a multi-megabyte frame streams without a wakeup for every few kilobytes; the 8 KiB default is several times slower than a pipe.
+    private static let bufferBytes: Int32 = 1 << 20
+
+    package static func make() throws -> ProtocolSocketPair {
+        var descriptors: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else { throw posixError() }
+        let appEnd = descriptors[0]
+        let coreEnd = descriptors[1]
+        let writeEnd = fcntl(appEnd, F_DUPFD_CLOEXEC, 0)
+        guard writeEnd >= 0 else {
+            let error = posixError()
+            close(appEnd)
+            close(coreEnd)
+            throw error
+        }
+        do {
+            // Neither end may leak into another child; spawning the core installs its end as fd 0, which clears the flag there.
+            for descriptor in [appEnd, coreEnd] where fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0 {
+                throw posixError()
+            }
+            for descriptor in [appEnd, coreEnd] {
+                try setOption(descriptor, SO_SNDBUF, bufferBytes)
+                try setOption(descriptor, SO_RCVBUF, bufferBytes)
+            }
+            // A write after the core exits must fail with EPIPE, not signal the app.
+            try setOption(appEnd, SO_NOSIGPIPE, 1)
+        } catch {
+            close(appEnd)
+            close(coreEnd)
+            close(writeEnd)
+            throw error
+        }
+        return ProtocolSocketPair(
+            coreEnd: FileHandle(fileDescriptor: coreEnd, closeOnDealloc: true),
+            readHandle: FileHandle(fileDescriptor: appEnd, closeOnDealloc: true),
+            writeHandle: FileHandle(fileDescriptor: writeEnd, closeOnDealloc: true)
+        )
+    }
+
+    private static func setOption(_ descriptor: Int32, _ option: Int32, _ value: Int32) throws {
+        var value = value
+        guard setsockopt(descriptor, SOL_SOCKET, option, &value, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw posixError()
+        }
+    }
+
+    private static func posixError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
+/// Splits one of the core's output streams into bounded lines for the log.
+package struct CoreOutputLines {
+    /// Longer lines are cut here, so one runaway line cannot grow the buffer or the log without bound.
+    package static let maxLineBytes = 1024
+    private var line = Data()
+    private var truncated = false
+
+    package init() {}
+
+    package mutating func consume(_ data: Data, deliver: (String) -> Void) {
+        for byte in data {
+            if byte == 10 {
+                flush(deliver)
+            } else if line.count < Self.maxLineBytes {
+                line.append(byte)
+            } else {
+                truncated = true
+            }
+        }
+    }
+
+    /// Delivers a final line that has no newline, at end of stream.
+    package mutating func finish(deliver: (String) -> Void) {
+        if !line.isEmpty || truncated { flush(deliver) }
+    }
+
+    private mutating func flush(_ deliver: (String) -> Void) {
+        var text = String(decoding: line, as: UTF8.self)
+        if text.hasSuffix("\r") { text.removeLast() }
+        if truncated { text += "…" }
+        line.removeAll(keepingCapacity: true)
+        truncated = false
+        if !text.isEmpty { deliver(text) }
+    }
+}
+
+/// Drains the core's stdout or stderr off the main actor into the log.
+///
+/// Both streams carry text, never protocol frames: Mix, Hex, extensions and the VM print there at any time. Raw bytes are mirrored to this app's stderr as before. Each line goes to unified logging and is appended to the core's `minga.log` as soon as it is read, so output from a core that never connects, or exits during startup, is still on disk. Startup compile records on stderr go to `onStartupCompile` instead of the log.
+package enum CoreOutputRelay {
+    package enum Stream: String, Sendable {
+        case stdout
+        case stderr
+    }
+
+    static func relay(
+        _ handle: FileHandle,
+        stream: Stream,
+        logURL: URL?,
+        onStartupCompile: (@Sendable (String?) -> Void)? = nil
+    ) {
         Thread.detachNewThread {
             defer { try? handle.close() }
-            var decoder = Self()
+            let log = logURL.flatMap(CoreOutputLog.init(url:))
+            var records = StartupCompileRecords()
+            var lines = CoreOutputLines()
+            let report: (String) -> Void = { line in
+                if onStartupCompile != nil, line.utf8.starts(with: StartupCompileRecords.prefix) { return }
+                let message = "Editor core \(stream.rawValue): \(line)"
+                beamLog.info("\(message, privacy: .public)")
+                log?.append(message)
+            }
             var buffer = Data(count: 4096)
             while true {
                 // A pipe read must return as soon as bytes arrive, not wait for a full buffer.
@@ -598,11 +737,73 @@ package struct StartupCompileRecords {
                     Darwin.read(handle.fileDescriptor, $0.baseAddress, $0.count)
                 }
                 if count < 0 && errno == EINTR { continue }
-                guard count > 0 else { return }
+                guard count > 0 else { break }
                 let data = buffer.prefix(count)
-                decoder.consume(data, deliver: deliver)
+                if let onStartupCompile {
+                    records.consume(data, deliver: onStartupCompile)
+                }
+                lines.consume(data, deliver: report)
                 try? FileHandle.standardError.write(contentsOf: data)
             }
+            lines.finish(deliver: report)
+        }
+    }
+}
+
+/// Appends the core's output lines to its `minga.log`, the file the BEAM's own logger writes in connected mode.
+///
+/// The file is opened with `O_APPEND`, and each line is one `write`, so lines from both relays and the BEAM's logger interleave whole instead of overwriting each other.
+package final class CoreOutputLog {
+    private let descriptor: Int32
+    private let timestamps: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = .current
+        return formatter
+    }()
+
+    /// The log the core uses for the launch environment: `$XDG_DATA_HOME/minga/minga.log`, else `$HOME/.local/share/minga/minga.log`, as `Minga.UserPaths.data_dir/0` resolves it. Nil when the environment names neither, so a launch without a home writes nowhere rather than into this app's home.
+    package static func url(environment: [String: String]) -> URL? {
+        let root: URL
+        if let data = environment["XDG_DATA_HOME"], data.hasPrefix("/") {
+            root = URL(fileURLWithPath: data, isDirectory: true)
+        } else if let home = environment["HOME"], home.hasPrefix("/") {
+            root = URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".local/share", isDirectory: true)
+        } else {
+            return nil
+        }
+        return root.appendingPathComponent("minga", isDirectory: true).appendingPathComponent("minga.log")
+    }
+
+    /// Opens the log for appending, creating its directory; nil, with a unified-logging warning, when it cannot.
+    package init?(url: URL) {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        } catch {
+            beamLog.warning("Cannot create the editor core log directory: \(error.localizedDescription, privacy: .private)")
+            return nil
+        }
+        let descriptor = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else {
+            beamLog.warning("Cannot open the editor core log: \(String(cString: strerror(errno)), privacy: .public)")
+            return nil
+        }
+        self.descriptor = descriptor
+    }
+
+    deinit {
+        close(descriptor)
+    }
+
+    /// Writes one timestamped line in the BEAM logger's format.
+    package func append(_ message: String) {
+        var bytes = Array("\(timestamps.string(from: Date())) info: \(message)\n".utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeMutableBytes { Darwin.write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
+            if written < 0, errno == EINTR { continue }
+            guard written > 0 else { return }
+            offset += written
         }
     }
 }

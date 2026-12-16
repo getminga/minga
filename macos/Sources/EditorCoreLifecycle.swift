@@ -114,14 +114,15 @@ package final class EditorCoreLifecycle {
     }
 
     /// EOF follows final response delivery. Bundle mode also waits for owned process death; dev mode has no separate process observer.
-    package func readerDidClose() {
+    /// A reader that stopped on bytes that were not a frame names them in the failure instead of reporting a plain closure.
+    package func readerDidClose(_ disconnect: ProtocolReaderDisconnect = .closed) {
         guard state != .terminated else { return }
         if let disposition = quitCoordinator.transportDidDisconnect() {
             finishCoreTermination(disposition)
         } else if processManager != nil {
-            waitForProcessExit(message: "The editor core connection closed unexpectedly.")
+            waitForProcessExit(message: Self.closureMessage(disconnect, otherwise: "The editor core connection closed unexpectedly."))
         } else if isStarting {
-            failStartup(message: "The editor core connection closed before the first frame.")
+            failStartup(message: Self.closureMessage(disconnect, otherwise: "The editor core connection closed before the first frame."))
         } else {
             let disposition = quitCoordinator.coreDidExit()
             finishCoreTermination(disposition)
@@ -158,6 +159,15 @@ package final class EditorCoreLifecycle {
     package func stop() {
         deadlineToken = nil
         state = .terminated
+    }
+
+    private static func closureMessage(_ disconnect: ProtocolReaderDisconnect, otherwise message: String) -> String {
+        switch disconnect {
+        case .closed:
+            return message
+        case .unexpectedOutput(let preview):
+            return "The editor core wrote unexpected output instead of a protocol frame, so the connection closed. The output began: \"\(preview)\""
+        }
     }
 
     private func finishCoreTermination(_ disposition: ApplicationQuitCoordinator.CoreExitDisposition) {

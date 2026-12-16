@@ -24,6 +24,10 @@ defmodule Minga.Telemetry.StartupProgress do
     end
   end
 
+  @doc "Whether `line` is a startup progress record for the macOS app rather than text meant for a person."
+  @spec record?(String.t()) :: boolean()
+  def record?(line) when is_binary(line), do: String.starts_with?(line, @native_prefix)
+
   @doc "Compiler tracer callback; public because the compiler calls it by module name."
   @spec trace(term(), Macro.Env.t()) :: :ok
   def trace(:start, %Macro.Env{}) do

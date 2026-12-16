@@ -18,9 +18,8 @@ defmodule MingaEditor.Renderer.EditHistory do
   @enforce_keys [:from, :to, :edits]
   defstruct @enforce_keys
 
-  @typedoc "Every edit in `(from, to]`, newest first, each with its sequence and optional scroll bounds."
-  @type entry ::
-          {ChangeLog.sequence(), EditDelta.t(), non_neg_integer() | nil, non_neg_integer() | nil}
+  @typedoc "Every edit in `(from, to]`, newest first, each with its sequence."
+  @type entry :: {ChangeLog.sequence(), ChangeLog.bounded_delta()}
 
   @type t :: %__MODULE__{
           from: ChangeLog.sequence(),
@@ -35,17 +34,14 @@ defmodule MingaEditor.Renderer.EditHistory do
 
   @doc "Records one renderer observation of the buffer. With no history yet, starts one."
   @spec record(t() | nil, RendererConsume.t()) :: t()
-  def record(%__MODULE__{to: to} = history, %RendererConsume{changes: {:ok, deltas}} = consumed) do
+  def record(history, %RendererConsume{changes: {:ok, _}, bounded_deltas: deltas} = consumed) do
     first = consumed.change_sequence - length(deltas)
-    bounded = zip_bounds(deltas, consumed.scroll_bounds)
 
-    if first == to,
-      do: append(history, first, bounded),
-      else: append(new(first), first, bounded)
+    case history do
+      %__MODULE__{to: ^first} -> append(history, first, deltas)
+      _ -> append(new(first), first, deltas)
+    end
   end
-
-  def record(nil, %RendererConsume{changes: {:ok, deltas}} = consumed),
-    do: record(new(consumed.change_sequence - length(deltas)), consumed)
 
   def record(_history, %RendererConsume{} = consumed), do: new(consumed.change_sequence)
 
@@ -55,7 +51,7 @@ defmodule MingaEditor.Renderer.EditHistory do
   def between(%__MODULE__{} = history, from, to)
       when from >= history.from and to <= history.to and from <= to do
     edits =
-      Enum.reduce(history.edits, [], fn {sequence, delta, _old_last, _new_last}, acc ->
+      Enum.reduce(history.edits, [], fn {sequence, {delta, _, _, _}}, acc ->
         if sequence > from and sequence <= to, do: [delta | acc], else: acc
       end)
 
@@ -64,16 +60,14 @@ defmodule MingaEditor.Renderer.EditHistory do
 
   def between(_history, _from, _to), do: :unavailable
 
-  @doc "Returns `{delta, old_last, new_last}` entries after `from` up to `to`, in edit order, or `:unavailable`."
+  @doc "Returns edits with bounds and sources after `from` up to `to`, in edit order, or `:unavailable`."
   @spec bounded_between(t() | nil, ChangeLog.sequence(), ChangeLog.sequence()) ::
           {:ok, [ChangeLog.bounded_delta()]} | :unavailable
   def bounded_between(%__MODULE__{} = history, from, to)
       when from >= history.from and to <= history.to and from <= to do
     edits =
-      Enum.reduce(history.edits, [], fn {sequence, delta, old_last, new_last}, acc ->
-        if sequence > from and sequence <= to,
-          do: [{delta, old_last, new_last} | acc],
-          else: acc
+      Enum.reduce(history.edits, [], fn {sequence, edit}, acc ->
+        if sequence > from and sequence <= to, do: [edit | acc], else: acc
       end)
 
     {:ok, edits}
@@ -81,30 +75,11 @@ defmodule MingaEditor.Renderer.EditHistory do
 
   def bounded_between(_history, _from, _to), do: :unavailable
 
-  @spec zip_bounds([EditDelta.t()], [RendererConsume.scroll_bounds()]) ::
-          [ChangeLog.bounded_delta()]
-  defp zip_bounds(deltas, bounds), do: zip_bounds(deltas, bounds, [], deltas)
-
-  @spec zip_bounds(
-          [EditDelta.t()],
-          [RendererConsume.scroll_bounds()],
-          [ChangeLog.bounded_delta()],
-          [EditDelta.t()]
-        ) :: [ChangeLog.bounded_delta()]
-  defp zip_bounds([], [], acc, _all_deltas), do: Enum.reverse(acc)
-
-  defp zip_bounds([delta | ds], [{old_last, new_last} | bs], acc, all_deltas),
-    do: zip_bounds(ds, bs, [{delta, old_last, new_last} | acc], all_deltas)
-
-  defp zip_bounds(_ds, _bs, _acc, all_deltas),
-    do: Enum.map(all_deltas, fn delta -> {delta, nil, nil} end)
-
   @spec append(t(), ChangeLog.sequence(), [ChangeLog.bounded_delta()]) :: t()
   defp append(%__MODULE__{} = history, first, bounded_deltas) do
     {edits, to} =
-      Enum.reduce(bounded_deltas, {history.edits, first}, fn {delta, old_last, new_last},
-                                                             {edits, sequence} ->
-        {[{sequence + 1, delta, old_last, new_last} | edits], sequence + 1}
+      Enum.reduce(bounded_deltas, {history.edits, first}, fn edit, {edits, sequence} ->
+        {[{sequence + 1, edit} | edits], sequence + 1}
       end)
 
     case Enum.split(edits, @max_edits) do

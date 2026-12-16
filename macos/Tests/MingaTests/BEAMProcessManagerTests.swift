@@ -268,6 +268,132 @@ struct StartupCompileRecordsTests {
     }
 }
 
+@Suite("Core output lines")
+struct CoreOutputLinesTests {
+    @Test("splits fragmented output into lines, cuts long lines, and keeps a final unterminated line")
+    func splitsBoundedLines() {
+        var lines = CoreOutputLines()
+        var received: [String] = []
+        let deliver: (String) -> Void = { received.append($0) }
+        lines.consume(Data("Resolving Hex dep".utf8), deliver: deliver)
+        #expect(received.isEmpty)
+        lines.consume(Data("endencies...\r\n\n".utf8), deliver: deliver)
+        lines.consume(Data((String(repeating: "x", count: CoreOutputLines.maxLineBytes + 10) + "\npartial").utf8), deliver: deliver)
+        lines.finish(deliver: deliver)
+        #expect(received == [
+            "Resolving Hex dependencies...",
+            String(repeating: "x", count: CoreOutputLines.maxLineBytes) + "…",
+            "partial"
+        ])
+    }
+}
+
+/// The connected-mode transport with a real child: the protocol is the child's stdin socket, and its stdout is not.
+@Suite("BEAMProcessManager protocol socket", .serialized, .timeLimit(.minutes(1)))
+@MainActor
+struct BEAMProcessManagerProtocolSocketTests {
+    @Test("a core that prints to stdout before its first frame still delivers the frame and reads input")
+    func strayStdoutDoesNotReachTheProtocol() throws {
+        let manager = BEAMProcessManager()
+        manager.start(configuration: BEAMLaunchConfiguration(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", """
+                printf 'Resolving Hex dependencies...\\n'
+                printf '\\000\\000\\000\\005hello' >&0
+                IFS= read -r line
+                printf 'more output\\n'
+                printf '%s' "$line" >&0
+                IFS= read -r line
+                """],
+            environment: ["MINGA_BOOT_PROGRESS": "native"],
+            workingDirectoryURL: FileManager.default.temporaryDirectory
+        ))
+        defer { manager.abortStartup() }
+        let output = try #require(manager.readHandle)
+        let input = try #require(manager.writeHandle)
+
+        #expect(try output.read(upToCount: 9) == Data([0, 0, 0, 5]) + Data("hello".utf8))
+        try input.write(contentsOf: Data("ping\n".utf8))
+        #expect(try output.read(upToCount: 4) == Data("ping".utf8))
+    }
+
+    @Test("a core that writes to both streams and exits during startup leaves its output in minga.log")
+    func startupOutputReachesTheLogFile() async throws {
+        let dataHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("minga-core-output-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dataHome) }
+        let logURL = dataHome.appendingPathComponent("minga/minga.log")
+        #expect(CoreOutputLog.url(environment: ["XDG_DATA_HOME": dataHome.path, "HOME": "/nonexistent"]) == logURL)
+
+        let manager = BEAMProcessManager()
+        let (exits, exit) = AsyncStream<Void>.makeStream()
+        manager.onNormalExit = {
+            exit.yield()
+            exit.finish()
+        }
+        manager.start(configuration: BEAMLaunchConfiguration(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", """
+                printf 'Resolving Hex dependencies...\\n'
+                printf 'MINGA_STARTUP_COMPILE\\t{}\\n' >&2
+                printf 'could not compile dependency\\n' >&2
+                printf 'no newline at exit'
+                exit 0
+                """],
+            environment: ["MINGA_BOOT_PROGRESS": "native", "XDG_DATA_HOME": dataHome.path],
+            workingDirectoryURL: FileManager.default.temporaryDirectory
+        ))
+        var iterator = exits.makeAsyncIterator()
+        _ = await iterator.next()
+
+        // The relays finish when they read end of stream, which can trail the exit; no connection is ever made.
+        let expected = [
+            "info: Editor core stdout: Resolving Hex dependencies...",
+            "info: Editor core stderr: could not compile dependency",
+            "info: Editor core stdout: no newline at exit"
+        ]
+        let deadline = Date().addingTimeInterval(10)
+        var log = ""
+        while Date() < deadline {
+            log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+            if expected.allSatisfy(log.contains) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for line in expected {
+            #expect(log.contains(line))
+        }
+        #expect(!log.contains("MINGA_STARTUP_COMPILE"))
+        #expect(log.split(separator: "\n").count == 3)
+    }
+
+    @Test("the core log path follows XDG_DATA_HOME, then HOME, and is absent without either")
+    func coreLogPath() {
+        #expect(CoreOutputLog.url(environment: ["HOME": "/Users/alice"])?.path == "/Users/alice/.local/share/minga/minga.log")
+        #expect(CoreOutputLog.url(environment: ["XDG_DATA_HOME": "relative", "HOME": "/Users/alice"])?.path == "/Users/alice/.local/share/minga/minga.log")
+        #expect(CoreOutputLog.url(environment: [:]) == nil)
+    }
+
+    @Test("closing both app handles ends the core's stdin")
+    func closingAppHandlesSendsEOF() async throws {
+        let manager = BEAMProcessManager()
+        let (exits, exit) = AsyncStream<Void>.makeStream()
+        manager.onNormalExit = {
+            exit.yield()
+            exit.finish()
+        }
+        manager.start(configuration: BEAMLaunchConfiguration(
+            executableURL: URL(fileURLWithPath: "/bin/cat"), arguments: [],
+            environment: [:], workingDirectoryURL: FileManager.default.temporaryDirectory
+        ))
+        try #require(manager.readHandle).close()
+        try #require(manager.writeHandle).close()
+
+        var iterator = exits.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(!manager.hasLiveProcess)
+    }
+}
+
 @Suite("BEAMProcessManager Termination Handling")
 struct BEAMProcessManagerTerminationTests {
     struct TransportRestartCase: Sendable {
@@ -521,7 +647,7 @@ struct BEAMProcessManagerWatchdogTests {
     private func startUnresponsiveCore(_ manager: BEAMProcessManager) throws -> UnresponsiveCore {
         manager.start(configuration: BEAMLaunchConfiguration(
             executableURL: URL(fileURLWithPath: "/bin/sh"),
-            arguments: ["-c", "trap '' TERM; printf x; IFS= read -r line"],
+            arguments: ["-c", "trap '' TERM; printf x >&0; IFS= read -r line"],
             environment: [:],
             workingDirectoryURL: FileManager.default.temporaryDirectory
         ))
