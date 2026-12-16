@@ -606,11 +606,9 @@ fn read_thinking(cursor: &mut Cursor<'_>) -> Result<MessageBody, ErrorKind> {
         Ok(text) => text,
         Err(e) => return Err(e),
     };
-    // Protocol 113 appends a u32 `duration_ms` after the text. A body that stops after the text is the older shape and stays valid, so the BEAM and GTK can be upgraded in either order. GTK does not show the duration yet, so it is read and dropped.
+    // Protocol 113 appends a u32 `duration_ms` after the text. This decoder lands first and accepts both shapes: a body that stops after the text is the older one. Only after it ships may the BEAM start sending the duration, because a decoder without this change rejects the extra four bytes as trailing data. GTK does not show the duration yet, so it is read and dropped.
     if !cursor.is_at_end() {
-        if let Err(e) = cursor.read_u32() {
-            return Err(e);
-        }
+        cursor.read_u32()?;
     }
     Ok(MessageBody::Thinking { collapsed, text })
 }
