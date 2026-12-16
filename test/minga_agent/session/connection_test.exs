@@ -14,7 +14,7 @@ defmodule MingaAgent.Session.ConnectionTest do
     {:cancelled, cancelled} = Connection.cancel(pending)
 
     {:committed, committed} =
-      Connection.committed(registered_pending, target, ref, worker, {:api_key, "openai"})
+      Connection.committed(registered_pending, target, ref, worker, {:api_key, "openai"}, :ok)
 
     {:failed, failed} = Connection.failed(pending)
 
@@ -79,7 +79,8 @@ defmodule MingaAgent.Session.ConnectionTest do
                      context.target,
                      context.ref,
                      context.worker,
-                     {:api_key, "openai"}
+                     {:api_key, "openai"},
+                     :ok
                    )
 
           assert {:failed, _} = Connection.failed(connection)
@@ -102,7 +103,8 @@ defmodule MingaAgent.Session.ConnectionTest do
                    context.target,
                    context.ref,
                    context.worker,
-                   {:api_key, "openai"}
+                   {:api_key, "openai"},
+                   :ok
                  ) == {:error, expected_commit}
 
           assert Connection.failed(connection) == {:error, reason}
@@ -118,7 +120,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              context.ref,
              context.worker,
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :unauthorized_writer}
 
     assert Connection.activity(context.pending) == {:connecting, context.ref}
@@ -132,7 +135,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              context.ref,
              wrong_worker,
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :unauthorized_writer}
 
     assert Connection.committed(
@@ -140,7 +144,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              context.ref,
              {elem(context.worker, 0), make_ref()},
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :unauthorized_writer}
 
     # Registered worker pid alone succeeds when matched against {worker_pid, _mon}.
@@ -150,7 +155,8 @@ defmodule MingaAgent.Session.ConnectionTest do
                context.target,
                context.ref,
                self(),
-               {:api_key, "openai"}
+               {:api_key, "openai"},
+               :ok
              )
 
     # Wrong method is rejected without mutating pending operation.
@@ -159,7 +165,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              context.ref,
              context.worker,
-             {:api_key, "anthropic"}
+             {:api_key, "anthropic"},
+             :ok
            ) == {:error, :method_mismatch}
 
     assert Connection.committed(
@@ -167,7 +174,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              context.ref,
              context.worker,
-             :oauth
+             :oauth,
+             :ok
            ) == {:error, :method_mismatch}
 
     # Storage failure leaves pending unchanged rather than committing.
@@ -188,7 +196,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              make_ref(),
              context.worker,
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :invalid_ref}
 
     {:cancelled, cancelled} = Connection.cancel(context.registered_pending)
@@ -203,7 +212,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              context.target,
              context.ref,
              context.worker,
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :superseded}
 
     assert {:committed, _} =
@@ -212,7 +222,8 @@ defmodule MingaAgent.Session.ConnectionTest do
                context.target,
                next_ref,
                context.worker,
-               {:api_key, "openai"}
+               {:api_key, "openai"},
+               :ok
              )
   end
 
@@ -314,7 +325,8 @@ defmodule MingaAgent.Session.ConnectionTest do
         context.target,
         context.ref,
         context.worker,
-        {:api_key, "openai"}
+        {:api_key, "openai"},
+        :ok
       )
 
     refreshed = Connection.selection_changed(committed)
@@ -325,7 +337,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              stale_current,
              context.ref,
              context.worker,
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :stale_target}
 
     pending_refreshed = Connection.selection_changed(context.registered_pending)
@@ -338,7 +351,8 @@ defmodule MingaAgent.Session.ConnectionTest do
              pending_stale_current,
              context.ref,
              context.worker,
-             {:api_key, "openai"}
+             {:api_key, "openai"},
+             :ok
            ) == {:error, :stale_target}
   end
 

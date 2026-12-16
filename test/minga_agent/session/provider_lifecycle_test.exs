@@ -262,7 +262,7 @@ defmodule MingaAgent.Session.ProviderLifecycleTest do
     assert {:stale, ^running} =
              ProviderLifecycle.reset_retry(running, {spawn(fn -> :ok end), gen})
 
-    assert {:stale, ^running} = ProviderLifecycle.reset_retry(running, gen + 1)
+    assert {:stale, ^running} = ProviderLifecycle.reset_retry(running, {pid, gen + 1})
 
     assert {:reset, reset_running, nil} = ProviderLifecycle.reset_retry(running, {pid, gen})
     assert ProviderLifecycle.pid(reset_running) == pid

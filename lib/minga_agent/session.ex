@@ -6292,30 +6292,6 @@ defmodule MingaAgent.Session do
     {:noreply, handle_provider_death(state, pid, monitor_ref, reason)}
   end
 
-  def handle_info(
-        {:EXIT, pid, reason},
-        %{
-          provider: %ProviderLifecycle{
-            phase: {:running, pid, monitor_ref, _lease, _retry}
-          }
-        } = state
-      ) do
-    Process.demonitor(monitor_ref, [:flush])
-    {:noreply, handle_provider_death(state, pid, monitor_ref, reason)}
-  end
-
-  def handle_info(
-        {:EXIT, pid, reason},
-        %{
-          provider: %ProviderLifecycle{
-            phase: {:stopping, pid, monitor_ref, _lease, _stop_reason, _retry}
-          }
-        } = state
-      ) do
-    Process.demonitor(monitor_ref, [:flush])
-    {:noreply, handle_provider_death(state, pid, monitor_ref, reason)}
-  end
-
   def handle_info({:EXIT, _pid, _reason}, state) do
     {:noreply, state}
   end

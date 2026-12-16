@@ -38,7 +38,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
   @type generation :: non_neg_integer()
 
   @typedoc "Process identity accepted by generation-fenced retry resets."
-  @type process_identity :: pos_integer() | {pid(), pos_integer()}
+  @type process_identity :: {pid(), pos_integer()}
 
   @typedoc "Current provider lifecycle phase with phase-specific state."
   @type phase ::
@@ -334,7 +334,7 @@ defmodule MingaAgent.Session.ProviderLifecycle do
     {:reset, next, retry_timer(lifecycle)}
   end
 
-  @doc "Clears the retry budget when the given process or generation matches the currently running provider."
+  @doc "Clears the retry budget when the given `{pid, generation}` matches the currently running provider."
   @spec reset_retry(t(), process_identity()) :: {:reset, t(), reference() | nil} | {:stale, t()}
   def reset_retry(
         %__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}, generation: gen} =
@@ -342,16 +342,6 @@ defmodule MingaAgent.Session.ProviderLifecycle do
         {pid, gen}
       )
       when is_pid(pid) and is_integer(gen) and gen > 0 do
-    next = %{lifecycle | phase: {:running, pid, monitor_ref, lease, initial_retry_state()}}
-    {:reset, next, retry.health_timer}
-  end
-
-  def reset_retry(
-        %__MODULE__{phase: {:running, pid, monitor_ref, lease, retry}, generation: gen} =
-          lifecycle,
-        gen
-      )
-      when is_integer(gen) and gen > 0 do
     next = %{lifecycle | phase: {:running, pid, monitor_ref, lease, initial_retry_state()}}
     {:reset, next, retry.health_timer}
   end

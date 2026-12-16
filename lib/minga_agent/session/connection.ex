@@ -193,7 +193,7 @@ defmodule MingaAgent.Session.Connection do
   def cancel(%__MODULE__{operation: {:failed, _, _}}), do: {:error, :credential_store_failed}
   def cancel(%__MODULE__{operation: :none}), do: {:error, :superseded}
 
-  @doc "Retains a secret-free receipt only after target/epoch freshness, exact registered writer, admitted method, and store success."
+  @doc "Retains a secret-free receipt only after target/epoch freshness, exact registered writer, admitted method, and explicit store success."
   @spec committed(
           t(),
           ConnectionTarget.t(),
@@ -208,7 +208,7 @@ defmodule MingaAgent.Session.Connection do
         ref,
         writer,
         method,
-        store_result \\ :ok
+        store_result
       ) do
     cond do
       stale_operation_target?(c.operation, current, c.epoch) ->

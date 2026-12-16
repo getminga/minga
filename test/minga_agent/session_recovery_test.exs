@@ -1,12 +1,15 @@
 defmodule MingaAgent.SessionRecoveryTest do
-  use ExUnit.Case, async: true
+  # Registers source-owned providers in the global ProviderRegistry for lease checks, so these tests run alone.
+  use ExUnit.Case, async: false
 
+  alias Minga.Extension.CodeLease
   alias Minga.Test.Call
   alias Minga.Test.StubProvider
   alias MingaAgent.Config, as: AgentConfig
   alias MingaAgent.Credentials.Snapshot, as: CredentialSnapshot
-  alias MingaAgent.Providers.Native
   alias MingaAgent.ModelResolver
+  alias MingaAgent.ProviderRegistry
+  alias MingaAgent.Providers.Native
   alias MingaAgent.Session
   alias MingaAgent.Session.ProviderLifecycle
   alias MingaAgent.SessionStore
@@ -813,10 +816,24 @@ defmodule MingaAgent.SessionRecoveryTest do
   for notification_order <- [:exit_first, :down_first] do
     test "linked startup notifications are handled once when #{notification_order}", %{} do
       order = unquote(notification_order)
+      source = {:extension, linked_startup_source(order)}
+      provider_id = "linked-startup-#{order}-#{System.unique_integer([:positive])}"
+
+      assert :ok =
+               ProviderRegistry.register(
+                 id: provider_id,
+                 source: source,
+                 module: CrashableProvider,
+                 display_name: "Crashable Recovery Provider"
+               )
+
+      on_exit(fn -> ProviderRegistry.unregister_source(source) end)
 
       {:ok, session} =
         Session.start_link(
           provider: CrashableProvider,
+          provider_id: provider_id,
+          provider_source: source,
           provider_opts: [test_pid: self()],
           provider_restart_backoff_base_ms: 30_000,
           provider_restart_backoff_max_ms: 30_000
@@ -828,16 +845,16 @@ defmodule MingaAgent.SessionRecoveryTest do
       lifecycle = await_provider_startup(session).provider
       provider_ref = ProviderLifecycle.monitor_ref(lifecycle)
       test_ref = Process.monitor(provider)
+      assert [_lease] = CodeLease.active_leases(source: source, module: CrashableProvider)
 
-      :ok = :sys.suspend(session)
-      queue_provider_death_notifications(order, session, provider, test_ref)
+      deliver_provider_death_notifications(order, session, provider, test_ref, source)
 
-      :ok = :sys.resume(session)
       assert Session.get_provider(session) == nil
 
       state = await_provider_startup(session)
       assert ProviderLifecycle.phase(state.provider) == :retrying
       assert ProviderLifecycle.retry_attempts(state.provider) == 1
+      assert [] = CodeLease.active_leases(source: source, module: CrashableProvider)
 
       assert {:messages, messages} = Process.info(session, :messages)
 
@@ -849,17 +866,30 @@ defmodule MingaAgent.SessionRecoveryTest do
     end
   end
 
-  defp queue_provider_death_notifications(:exit_first, session, provider, test_ref) do
+  defp linked_startup_source(:exit_first), do: :linked_startup_exit_first
+  defp linked_startup_source(:down_first), do: :linked_startup_down_first
+
+  defp deliver_provider_death_notifications(:exit_first, session, provider, test_ref, source) do
+    # Session ignores EXIT while the monitored provider is alive so the lease stays held until DOWN arrives.
     send(session, {:EXIT, provider, :startup_crash})
+    live_state = await_provider_startup(session)
+
+    assert Process.alive?(provider)
+    assert Session.get_provider(session) == provider
+    assert ProviderLifecycle.phase(live_state.provider) == :running
+    assert [_lease] = CodeLease.active_leases(source: source, module: CrashableProvider)
+
     Process.exit(provider, :kill)
     assert_receive {:DOWN, ^test_ref, :process, ^provider, :killed}
     :ok
   end
 
-  defp queue_provider_death_notifications(:down_first, session, provider, test_ref) do
+  defp deliver_provider_death_notifications(:down_first, session, provider, test_ref, _source) do
+    :ok = :sys.suspend(session)
     Process.exit(provider, :kill)
     assert_receive {:DOWN, ^test_ref, :process, ^provider, :killed}
     send(session, {:EXIT, provider, :startup_crash})
+    :ok = :sys.resume(session)
     :ok
   end
 
