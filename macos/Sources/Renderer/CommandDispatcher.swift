@@ -392,7 +392,7 @@ package final class CommandDispatcher {
     /// Reports how the core settled each frame, after Swift published or rejected it. The core has already queued the status; this only observes it.
     package var onTransactionResult: ((FrameTransactionResult) -> Void)?
 
-    /// Decides every frame's commit and status. `EditorCoreSession` (the shared Rust core) on a live connection; previews and tests of hand-built commands use `LocalPreviewFrameAuthority`.
+    /// Decides every frame's commit and status. `EditorCoreSession` (the shared Rust core) on a live connection; previews and tests of hand-built commands use `LocalPreviewFrameAuthority`. The initializer has no default, so a call site cannot bypass the core by forgetting to choose.
     package let frameAuthority: FrameCommitAuthority
 
     /// Number of focused publication-boundary entries, exposed for instrumentation.
@@ -439,7 +439,7 @@ package final class CommandDispatcher {
     package init(
         cols: UInt16, rows: UInt16, guiState: GUIState,
         resourcePolicy: FrameResourcePolicy = .default,
-        frameAuthority: FrameCommitAuthority = LocalPreviewFrameAuthority(),
+        frameAuthority: FrameCommitAuthority,
         applicationEffectSink: @escaping ApplicationEffectSink
     ) {
         self.frameAuthority = frameAuthority

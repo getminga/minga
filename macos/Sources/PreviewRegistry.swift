@@ -381,6 +381,7 @@ enum PreviewRegistry {
 
         let dispatcher = CommandDispatcher(
             cols: 112, rows: 36, guiState: appState.gui,
+            frameAuthority: LocalPreviewFrameAuthority(),
             applicationEffectSink: { _ in }
         )
         dispatcher.fontManager = fontManager
@@ -653,6 +654,7 @@ enum PreviewRegistry {
 
         let dispatcher = CommandDispatcher(
             cols: 112, rows: 36, guiState: appState.gui,
+            frameAuthority: LocalPreviewFrameAuthority(),
             applicationEffectSink: { _ in }
         )
         dispatcher.fontManager = fontManager

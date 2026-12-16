@@ -306,3 +306,17 @@ func runProtocolDecodeLoop(capturePath: String, manifestPath: String, category: 
     }
     FileHandle.standardOutput.write(Data("category=\(category) packets=\(chosen.count) decoded=\(decoded)\n".utf8))
 }
+
+extension CommandDispatcher {
+    /// The benchmark's dispatcher for hand-built commands, which have no BEAM packet for the core to decide. It lives in this file, which each A/B side builds from its own revision, because `NativeRenderPerformanceMain.swift` and `FrameStagingReplay.swift` are built from HEAD on both sides and must keep compiling against a base without `frameAuthority`.
+    convenience init(
+        cols: UInt16, rows: UInt16, guiState: GUIState,
+        resourcePolicy: FrameResourcePolicy = .default,
+        applicationEffectSink: @escaping ApplicationEffectSink
+    ) {
+        self.init(
+            cols: cols, rows: rows, guiState: guiState, resourcePolicy: resourcePolicy,
+            frameAuthority: LocalPreviewFrameAuthority(), applicationEffectSink: applicationEffectSink
+        )
+    }
+}
