@@ -1,5 +1,7 @@
 //! Tests for chrome staging: what a frame leaves beside the model, and the frames it refuses.
 
+use std::sync::Arc;
+
 use minga_model::{FrameEnd, Model, Status};
 use minga_reference::bugs::text_window;
 use minga_reference::build::{Entry, overlay_delta, theme, viewport_delta};
@@ -15,13 +17,13 @@ use minga_wire::generated::enums::{
 use minga_wire::generated::messages::{
     ActMenuRow, GuiActMenu, GuiAgentChatHeader, GuiAgentChatPaneTarget, GuiAgentQueue,
     GuiFocusOwner, GuiGutter, GuiGutterAuthorship, GuiGutterDiagnosticOverview, GuiGutterResident,
-    GuiGutterWindow, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
+    GuiGutterWindow, GuiOutputDrawer, GuiPicker, GuiPickerHeader, GuiPickerQuery, GuiSearchState,
     GuiStatusBarReview, GuiSubagentPeek, GuiSurfaceLayout, GuiTaskReview, GuiTasksDrawer,
     GuiWhichKeyPanel, GuiWindowContentAccessibility, GuiWindowContentFileIcon,
     GuiWindowContentFileIdentity, GuiWindowContentReviewSource, GuiWindowRowsDeltaHeader,
-    GutterDiagnosticMark, GutterEntry, GutterReviewMark, PaneFileIcon, PaneFileIdentity,
-    PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement, TaskReviewField,
-    TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
+    GutterDiagnosticMark, GutterEntry, GutterReviewMark, OutputDrawerRow, PaneFileIcon,
+    PaneFileIdentity, PaneReviewSource, PickerItem, Rect, SubagentPeekPane, SurfacePlacement,
+    TaskReviewField, TaskReviewFold, TaskReviewNode, WhichKeyPanelEntry,
 };
 use minga_wire::hand::agent_conversation::{
     MessageBody, Transcript, TranscriptMessage, TranscriptUpdate,
@@ -169,7 +171,7 @@ fn a_resident_gutter_is_published_with_its_window_and_retained_by_the_next_frame
         .window(1)
         .and_then(|w| w.gutter.clone())
         .unwrap();
-    assert!(std::sync::Arc::ptr_eq(&kept.entries, &gutter.entries));
+    assert!(Arc::ptr_eq(&kept.entries, &gutter.entries));
 }
 
 #[test]
@@ -1358,6 +1360,151 @@ fn tasks_drawer_is_stored_retained_hidden_and_cleared_on_keyframe() {
     .unwrap();
     assert!(!chrome.is_open(SurfaceKind::TasksDrawer));
     assert_eq!(chrome.tasks_drawer(), None);
+}
+
+#[test]
+fn output_drawer_retains_only_matching_rows_and_replaces_or_hides_on_frame_changes() {
+    let mut model = Model::new();
+    let mut chrome = Chrome::default();
+    let rows = |ids: &[u32]| {
+        ids.iter()
+            .map(|&id| OutputDrawerRow {
+                id,
+                ..OutputDrawerRow::default()
+            })
+            .collect()
+    };
+    let messages = GuiOutputDrawer {
+        offer: 4,
+        stream_instance: 2,
+        focused: 1,
+        title: b"Messages".to_vec(),
+        level_mask: 14,
+        subsystem_mask: 4,
+        query: b"index".to_vec(),
+        selected_id: 20,
+        follow: 1,
+        height_percent: 35,
+        replace_rows: 1,
+        first_retained_id: 10,
+        rows: rows(&[10, 20, 40]),
+        level_label: b"Info and up".to_vec(),
+        subsystem_label: b"LSP only".to_vec(),
+        filters_changed: 1,
+        ..GuiOutputDrawer::default()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(
+            1,
+            vec![resident_window(1), Command::GuiOutputDrawer(messages)],
+        ),
+    )
+    .unwrap();
+    let original = chrome.output_drawer().unwrap().clone();
+
+    publish(&mut model, &mut chrome, &delta(2, vec![])).unwrap();
+    assert!(Arc::ptr_eq(chrome.output_drawer().unwrap(), &original));
+
+    let metadata = GuiOutputDrawer {
+        focused: 0,
+        selected_id: 40,
+        follow: 0,
+        replace_rows: 0,
+        anchor_id: 20,
+        resume_generation: 3,
+        scroll_sequence: 7,
+        ..original.presentation.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(3, vec![Command::GuiOutputDrawer(metadata.clone())]),
+    )
+    .unwrap();
+    let retained = chrome.output_drawer().unwrap();
+    assert_eq!(retained.presentation, metadata);
+    assert!(retained.same_row_generation(&original));
+    assert_eq!(retained.row_index(10), Some(0));
+    assert_eq!(retained.row_index(40), Some(2));
+
+    let appended = GuiOutputDrawer {
+        first_retained_id: 15,
+        rows: rows(&[20, 40, 50]),
+        ..metadata
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(4, vec![Command::GuiOutputDrawer(appended)]),
+    )
+    .unwrap();
+    let retained = chrome.output_drawer().unwrap().clone();
+    assert!(retained.same_row_generation(&original));
+    assert_eq!(
+        retained.rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [20, 40, 50]
+    );
+    assert_eq!(original.row_index(10), Some(0));
+    assert_eq!(retained.row_index(10), None);
+    assert_eq!(retained.clamped_index(10), Some(0));
+    assert_eq!(retained.clamped_index(30), Some(1));
+    assert_eq!(retained.clamped_index(60), Some(2));
+
+    let warnings = GuiOutputDrawer {
+        offer: 5,
+        title: b"Warnings".to_vec(),
+        level_mask: 12,
+        level_label: b"Warnings and errors".to_vec(),
+        replace_rows: 1,
+        ..retained.presentation.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(5, vec![Command::GuiOutputDrawer(warnings)]),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::OutputDrawer));
+    let empty = chrome.output_drawer().unwrap().clone();
+    assert!(!empty.same_row_generation(&retained));
+    assert_eq!(empty.clamped_index(20), None);
+
+    let mismatched = GuiOutputDrawer {
+        replace_rows: 0,
+        query: b"other".to_vec(),
+        rows: rows(&[60]),
+        ..empty.presentation.clone()
+    };
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(6, vec![Command::GuiOutputDrawer(mismatched)]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::OutputDrawer));
+    assert!(chrome.output_drawer().is_none());
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &delta(
+            7,
+            vec![Command::GuiOutputDrawer(empty.presentation.clone())],
+        ),
+    )
+    .unwrap();
+    assert!(chrome.is_open(SurfaceKind::OutputDrawer));
+
+    publish(
+        &mut model,
+        &mut chrome,
+        &keyframe(8, vec![resident_window(1)]),
+    )
+    .unwrap();
+    assert!(!chrome.is_open(SurfaceKind::OutputDrawer));
+    assert!(chrome.output_drawer().is_none());
 }
 
 #[test]

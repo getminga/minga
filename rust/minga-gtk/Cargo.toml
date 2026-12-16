@@ -55,6 +55,10 @@ name = "tasks_drawer"
 harness = false
 
 [[test]]
+name = "output_drawer"
+harness = false
+
+[[test]]
 name = "split_pane_header"
 harness = false
 

@@ -16,6 +16,7 @@ pub mod fallback;
 pub mod file_tree;
 pub mod minibuffer;
 pub mod modeline;
+pub mod output_drawer;
 pub mod pane_header;
 pub mod panels;
 pub mod picker;
@@ -89,10 +90,8 @@ impl SurfacePlacement for SurfaceKind {
             K::FileTree | K::Sidebar => over(A::Start, A::Fill),
             K::AgentChat | K::TaskReview | K::AgentHelp | K::SubagentPeek => over(A::Fill, A::Fill),
             K::AgentQueue | K::Extension => over(A::End, A::Fill),
-            K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer | K::Minibuffer => {
-                over(A::Fill, A::End)
-            }
-            K::TasksDrawer => Placement::Drawer,
+            K::DiagnosticsDrawer | K::QuickfixDrawer | K::Minibuffer => over(A::Fill, A::End),
+            K::TasksDrawer | K::OutputDrawer => Placement::Drawer,
             K::Notifications => over(A::End, A::Start),
             K::Hover | K::SignatureHelp | K::FloatPopup | K::Completion => {
                 over(A::Center, A::Start)
