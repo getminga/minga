@@ -3023,7 +3023,7 @@ TurnExecutionActions ==
                  /\ (kind # turn.interaction_kind => tgt = turn.interaction_id)
                  /\ TurnResolveInteraction(c, kind, tgt)
           \/ TurnCompleteRetiringInteraction
-          \/ \E req_app \in (IF EnableContinuation /\ MaxTurnTools > 0 /\ MaxTurnOps >= 2 /\ (MaxQueuedMsgs < 2 \/ MaxTurnOps > 3) THEN BOOLEAN ELSE {FALSE}) : TurnToolStarted(req_app)
+          \/ \E req_app \in (IF EnableContinuation /\ MaxTurnTools > 0 /\ EnableSubscriberLifecycle THEN BOOLEAN ELSE {FALSE}) : TurnToolStarted(req_app)
           \/ TurnToolCompleted
           \/ TurnBeginCompletion
           \/ TurnFinishCompletion
