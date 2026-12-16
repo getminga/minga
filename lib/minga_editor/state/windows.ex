@@ -421,7 +421,9 @@ defmodule MingaEditor.State.Windows do
   end
 
   @spec ordinary?(Window.t()) :: boolean()
-  def ordinary?(%Window{content: {:buffer, _buffer}, popup_meta: nil}), do: true
+  def ordinary?(%Window{content: {:buffer, _buffer}, buffer_role: :ordinary, popup_meta: nil}),
+    do: true
+
   def ordinary?(%Window{content: {:empty, :semantic}}), do: true
   def ordinary?(%Window{}), do: false
 

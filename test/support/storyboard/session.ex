@@ -754,6 +754,7 @@ defmodule Minga.Test.Storyboard.Session do
           thinking_change: String.t() | nil,
           native_models?: boolean(),
           open?: boolean(),
+          whole_window?: boolean(),
           review_edits: (String.t() -> [review_edit()]) | nil
         ]
 
@@ -1034,24 +1035,11 @@ defmodule Minga.Test.Storyboard.Session do
         thinking_change: nil,
         native_models?: false,
         open?: false,
+        whole_window?: false,
         review_edits: nil
       )
 
-    EditorCase.send_keys_sync(ctx, "1")
-
-    EditorCase.wait_until(
-      ctx,
-      fn state ->
-        case state.workspace.buffers.active do
-          buffer when is_pid(buffer) -> Minga.Buffer.file_path(buffer) == file
-          nil -> false
-        end
-      end,
-      message: "expected home shortcut 1 to open the conversation fixture file #{file}"
-    )
-
-    await_highlights!(ctx, parser)
-    EditorCase.send_keys_sync(ctx, "<SPC>av")
+    open_conversation_fixture(ctx, parser, file, conversation[:whole_window?])
     session = await_conversation_session!(ctx)
 
     if conversation[:native_models?] do
@@ -1113,6 +1101,36 @@ defmodule Minga.Test.Storyboard.Session do
     if conversation[:tasks_approval?], do: run_tasks_approval_turn(ctx, session, conversation)
 
     peek_parent
+  end
+
+  @spec open_conversation_fixture(
+          EditorCase.editor_ctx(),
+          GenServer.server() | nil,
+          Path.t(),
+          boolean()
+        ) :: :ok
+  defp open_conversation_fixture(ctx, _parser, _file, true) do
+    EditorCase.send_keys_sync(ctx, "<SPC>an")
+    :ok
+  end
+
+  defp open_conversation_fixture(ctx, parser, file, false) do
+    EditorCase.send_keys_sync(ctx, "1")
+
+    EditorCase.wait_until(
+      ctx,
+      fn state ->
+        case state.workspace.buffers.active do
+          buffer when is_pid(buffer) -> Minga.Buffer.file_path(buffer) == file
+          nil -> false
+        end
+      end,
+      message: "expected home shortcut 1 to open the conversation fixture file #{file}"
+    )
+
+    await_highlights!(ctx, parser)
+    EditorCase.send_keys_sync(ctx, "<SPC>av")
+    :ok
   end
 
   @spec seed_conversation_draft(EditorCase.editor_ctx(), String.t() | [draft_piece()], boolean()) ::
@@ -3224,8 +3242,10 @@ defmodule Minga.Test.Storyboard.Session do
     buffer =
       case TaskReviewWorkflow.focused(state) do
         {_, {_, _, parent}} ->
-          %MingaEditor.Window{content: {:buffer, buffer}} = state.workspace.windows.map[parent]
-          buffer
+          case state.workspace.windows.map[parent] do
+            %MingaEditor.Window{content: {:buffer, buffer}} -> buffer
+            %MingaEditor.Window{content: {:agent_chat, _}} -> nil
+          end
 
         nil ->
           state.workspace.buffers.active
@@ -3236,7 +3256,9 @@ defmodule Minga.Test.Storyboard.Session do
   end
 
   # The focused file shows spans, so a scenario never passes on a parse that applied none.
-  @spec focused_highlighted?(MingaEditor.State.t(), pid()) :: boolean()
+  @spec focused_highlighted?(MingaEditor.State.t(), pid() | nil) :: boolean()
+  defp focused_highlighted?(_state, nil), do: true
+
   defp focused_highlighted?(state, buffer) do
     not grammar?(buffer) or
       MingaEditor.UI.Highlight.has_line_spans?(

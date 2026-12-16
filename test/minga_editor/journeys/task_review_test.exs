@@ -830,6 +830,57 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
     ]
   end
 
+  test "the Talk footer opens the exact Review from a conversation started at project home",
+       %{tmp_dir: dir} do
+    path = Path.join(dir, "review.ex")
+    File.write!(path, @original)
+
+    ctx =
+      start_editor("",
+        empty: true,
+        project_root: dir,
+        shell: :traditional,
+        options_server: start_supervised!({Options, name: nil}),
+        capabilities: %Capabilities{frontend_type: :native_gui, semantic_ui: true},
+        agent_provider_module: Minga.Test.StubProvider,
+        agent_arrival_budget_ms: 4_000
+      )
+
+    observe_review_completions(ctx)
+    assert active_window_buffer(ctx) == nil
+    task = open_task(ctx, "Check another file")
+    windows = editor_state(ctx).workspace.windows
+    assert {talk, _} = Windows.find_conversation(windows, task.task)
+    assert WindowTree.leaves(windows.tree) == [talk]
+
+    source = start_supervised!({Buffer, file_path: path, events_registry: ctx.events_registry})
+    changed = "first\nsecond\nTHIRD"
+    change(source, changed, "whole-window edit", task.task)
+    assert :ok = Buffer.save(source)
+    notify_task_file(ctx, task, path, @original, changed, "whole-window edit", "edit")
+
+    review = open_conversation_review(ctx)
+    assert {model, {^review, _, ^talk}} = TaskReviewWorkflow.focused(editor_state(ctx))
+    assert model.task == task.task
+    assert {{^source, _}, ^path, {2, 0}, _, _} = TaskReview.selected(model)
+    assert Buffer.content(review) =~ "review.ex"
+
+    returned = send_key_sync(ctx, 9, 0)
+    assert Conversations.focused_id(returned) == task.task
+    assert ^review = open_conversation_review(ctx)
+
+    send_keys_sync(ctx, "<CR>")
+    assert active_window_buffer(ctx) == source
+    assert Buffer.cursor(source) == {2, 0}
+
+    send_keys_sync(ctx, "<SPC>ar")
+    assert ^review = await_review(ctx, :open)
+    closed = send_keys_sync(ctx, "q")
+    assert Conversations.focused_id(closed) == task.task
+    assert closed.workspace.windows.active == talk
+    assert Buffer.content(task.prompt) == "Check another file"
+  end
+
   test "an empty Review opens beside its launcher and stays there when the first new file arrives",
        %{tmp_dir: dir} do
     ctx = start_conversation_editor(dir, "sibling.ex")

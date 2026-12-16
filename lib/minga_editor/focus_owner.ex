@@ -4,6 +4,7 @@ defmodule MingaEditor.FocusOwner do
   alias Minga.RenderModel.UI.FocusOwner
   alias MingaEditor.Extension.Sidebar
   alias MingaEditor.Input.AgentHelp
+  alias MingaEditor.Input.EmptyState
   alias MingaEditor.Input.InlineAsk
   alias MingaEditor.Input.InlineEdit
   alias MingaEditor.Input.InlineOverlay
@@ -272,10 +273,12 @@ defmodule MingaEditor.FocusOwner do
 
   defp yields_to_leader?(_state), do: false
 
-  defp scope_owner(%{
-         workspace: %{keymap_scope: :editor, launchpad: %{}, editing: %{mode: :normal}}
-       }),
-       do: {:editor_view, :empty_state, 0}
+  defp scope_owner(
+         %{workspace: %{keymap_scope: :editor, launchpad: %{}, editing: %{mode: :normal}}} = state
+       ) do
+    surface = if EmptyState.showing_home?(state), do: :empty_state, else: :editor
+    {:editor_view, surface, 0}
+  end
 
   defp scope_owner(state), do: {:editor_view, scope_surface(state.workspace.keymap_scope), 0}
 

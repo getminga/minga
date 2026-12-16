@@ -1510,6 +1510,33 @@ defmodule Minga.Test.Storyboard.Scenarios.Minga do
           )
         ]
       ),
+      Entry.built("minga.conversation.review_from_whole_window",
+        start: [
+          conversation: [
+            whole_window?: true,
+            verified_source?: true,
+            prompt: "Do not retry when the plan limit is reached.",
+            turn: :completed,
+            open?: true
+          ]
+        ],
+        reach: "esc esc SPC a r",
+        click_reach: [{:gui_action, {:execute_command, "task_review"}}],
+        recognize: fn model ->
+          Model.open?(model, :agent_chat) and review_text_has?(model, "retry.ex")
+        end,
+        checks: [
+          Check.new(
+            "Review names the changed file without opening a source pane first",
+            fn model ->
+              assert model.ui.split_separators.verticals != []
+              assert review_text_has?(model, "retry.ex")
+              assert Model.open?(model, :agent_chat)
+              model
+            end
+          )
+        ]
+      ),
       Entry.built("minga.conversation.whole_window",
         start: [agent_provider_module: Minga.Test.SessionSlowMockProvider],
         reach: "SPC a n",

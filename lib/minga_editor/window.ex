@@ -29,6 +29,7 @@ defmodule MingaEditor.Window do
           id: id(),
           accessibility_generation: pos_integer(),
           content: Content.t(),
+          buffer_role: :ordinary | :task_review,
           viewport: Viewport.t(),
           content_fit: {pos_integer(), pos_integer()} | nil,
           row_fit: {pos_integer(), pos_integer(), boolean(), pos_integer()} | nil,
@@ -67,6 +68,7 @@ defmodule MingaEditor.Window do
     :launched_from,
     :content_fit,
     :row_fit,
+    buffer_role: :ordinary,
     accessibility_generation: 0,
     cursor: {0, 0},
     cursor_sequence: nil,
@@ -115,6 +117,12 @@ defmodule MingaEditor.Window do
       content_epoch: epoch,
       observed_content_epoch: epoch
     }
+  end
+
+  @doc "Creates a Review pane that cannot serve as an ordinary file launcher."
+  @spec new_task_review(id(), pid(), pos_integer(), pos_integer()) :: t()
+  def new_task_review(id, buffer, rows, cols) do
+    %{new(id, buffer, rows, cols) | buffer_role: :task_review}
   end
 
   @doc "Creates a pane showing an exact conversation, beside its launching pane."
@@ -199,6 +207,7 @@ defmodule MingaEditor.Window do
     %{
       window
       | content: Content.empty(),
+        buffer_role: :ordinary,
         accessibility_generation: new_accessibility_generation(),
         content_epoch: 0,
         observed_content_epoch: 0,
@@ -220,6 +229,7 @@ defmodule MingaEditor.Window do
     %{
       window
       | content: Content.buffer(buffer),
+        buffer_role: :ordinary,
         accessibility_generation: new_accessibility_generation(),
         content_epoch: epoch,
         observed_content_epoch: epoch,

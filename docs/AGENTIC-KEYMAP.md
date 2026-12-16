@@ -324,7 +324,7 @@ With `set :editing_model, :cua`, letters type text in a file at all times, as in
 
 Open Agent review (`*minga-review*`) with `SPC a r` to go through the connected agent's changes across files. The read-only split groups pending, kept, and rejected changes by file. Keep records the decision without changing the text. Reject restores only the offered change and refuses when it would overwrite someone else's work.
 
-On macOS, a completed reply that changed files shows the active Review shortcut in its footer. Click it to open the same review buffer.
+On macOS, a completed reply that changed files shows the active Review shortcut in its footer. Click it to open the same review buffer. If the conversation fills the window and no file is open, Review opens beside the conversation instead.
 
 The cumulative file comparison in the agent view is read-only. Use the agent review to decide changes already applied to files. An unapplied proposal or an actual fork conflict keeps its own controls.
 

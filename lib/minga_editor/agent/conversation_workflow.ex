@@ -6,7 +6,7 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   alias MingaEditor.Layout
   alias MingaEditor.LayoutPreset
   alias MingaEditor.Session.State, as: SessionState
-  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, Workflow}
+  alias MingaEditor.Shell.Traditional.{NoticeWorkflow, TaskReviewWorkflow, Workflow}
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.{Conversation, Conversations, Windows}
   alias MingaEditor.{Window, WindowFocus}
@@ -127,7 +127,10 @@ defmodule MingaEditor.Agent.ConversationWorkflow do
   @spec close_window(EditorState.t(), Window.id(), Window.id() | nil, :close | :replace) ::
           EditorState.t()
   defp close_window(state, window_id, launching_id, intent) do
-    state = SubagentPeekWorkflow.close_for_parent(state, window_id)
+    state =
+      state
+      |> SubagentPeekWorkflow.close_for_parent(window_id)
+      |> TaskReviewWorkflow.close_for_parent(window_id)
 
     case state.workspace.windows.active do
       ^window_id ->

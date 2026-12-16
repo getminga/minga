@@ -178,7 +178,7 @@ When the conversation shares the window with another pane, it sits in the same `
 
 On macOS, each You and Minga box shows its recorded local time on the right of the speaker row. The split pane header shows how long the session has been open, in muted monospaced text on the right. When the conversation fills the window it has no header and no elapsed label.
 
-A reply waiting for approval ends in a quiet strip with the needs-you mark and "Waiting for you". A completed reply that changed files ends with the number of files, a clickable Review shortcut and the turn duration on the right. The shortcut uses the active binding; Review remains clickable without one. Reopening a conversation keeps the original times and completed summaries. Older conversations without recorded times leave those labels blank.
+A reply waiting for approval ends in a quiet strip with the needs-you mark and "Waiting for you". A completed reply that changed files ends with the number of files, a clickable Review shortcut and the turn duration on the right. The shortcut uses the active binding; Review remains clickable without one. When no file is open, Review opens beside the conversation, and Go to opens the selected change. Reopening a conversation keeps the original times and completed summaries. Older conversations without recorded times leave those labels blank.
 
 On macOS, a running step uses Minga's accent and shows how long it has been running, with `⌘. stop` when the turn can be stopped. A finished file edit shows how many lines it added and removed, in green and red. Failed steps use the failure colour and name the failure count or exit code when it is known. The counts and failure summary stay with the finished step when you reopen the conversation.
 

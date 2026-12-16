@@ -1857,6 +1857,21 @@ exits = [
 notes = "SPC a n or SPC a v with no file in front, such as on the project home: the conversation takes the empty window's place, so the window has one pane and no empty source pane beside it. Closing it brings the project home back in the same window, with focus in it. The conversation column follows the Talk boards; only the source pane beside it is gone. Opening a file from it puts the file in a new pane on its left, as other editors keep their agent panel open beside the file you open from it."
 
 [[scenario]]
+id = "minga.conversation.review_from_whole_window"
+journey = "minga"
+title = "Review opens from Talk without a file pane"
+surfaces = ["split:review", "split:conversation", "composer", "modeline"]
+states = ["done"]
+frontends = ["macos"]
+status = "designed"
+boards = { macos = "V41Review.dc.html" }
+reached_by = "Click Review below a completed edit in a conversation opened from the project home"
+exits = [
+  { key = "q", click = "Close in Review", to = "minga.conversation.whole_window" },
+]
+notes = "The conversation began with no file open. Review opens beside it and lists the exact changed file without opening a source pane first."
+
+[[scenario]]
 id = "minga.conversation.source_link"
 journey = "minga"
 title = "Completed verified edit offers its exact local filename"
