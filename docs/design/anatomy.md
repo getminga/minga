@@ -420,7 +420,11 @@ The echo lane starts at its leading edge, just after the retained left modeline 
 
 ## Error card
 
-A failure that waits for you, at the bottom right of the window (`Batch3_errors_notice`). The rules for which errors get one are in [surfaces.md](surfaces.md#errors-and-notices).
+A failure that waits for you, at the bottom right of the window. The rules for which errors get one are in [surfaces.md](surfaces.md#errors-and-notices).
+
+**The card from #5792 on** (`Batch12_errors_extension_install_failed`) is the error card anatomy going forward. It has three parts: the title row (the Failed mark in an 18 × 14 pt slot, the title in `emphasis` semibold, ✕ at the trailing end), one reason line in `body` secondary text aligned with the title, and a footer row under a 1 pt rule. The footer holds the actions as button chips, right-aligned on one row: each chip is 24 pt tall on `Radius.sm`, tinted with the accent at 14%, its label `small` medium in the accent colour, `xs` (4 pt) before a recessed keycap that shows `SPC !` and the action's letter in `caption` monospaced muted text on `surface_bar`. Chips sit `sm` (6 pt) apart, and the footer is inset `lg` (12 pt). There is no source and time line and no Messages button; clicking the card opens Messages. With the short keys, three actions fit on one row at 360 pt. The width, corner, edge colour, placement and stacking in the table below still apply.
+
+The language server and config cards (`Batch3_errors_notice`, `Batch3_errors_lsp_failed`, `Batch3_errors_config_error`) still ship the older layout that the table and paragraph below describe, until they move to this one.
 
 | Part | Token | macOS | TUI |
 |---|---|---|---|

@@ -155,12 +155,19 @@ page("Batch12_settings_extensions_installing.dc.html", "Extensions installing: t
 
 
 # ========== C. The failed-install card and its output
-def card():
-    acts = f'<div style="display:flex;gap:14px;border-top:1px solid {PANEL_BD};padding:7px 12px;font-size:12px;color:{SEC}"><span style="flex:1"></span>{key("SPC h e r", "Retry")}{key("SPC h e o", "Show output")}</div>'
-    head = (f'<div style="padding:12px 12px 10px;display:flex;flex-direction:column;gap:2px">'
-            f'<div style="display:flex;align-items:center;gap:6px">{slot(mark("Failed"))}<span style="font-size:13px;font-weight:600">minga_knowledge_graph failed to install</span><span style="flex:1"></span><span style="color:{MUTED};font-size:11px">✕</span></div>'
-            f'<div style="padding-left:24px;font-size:12px;color:{SEC}">repo.hex.pm did not answer.</div></div>')
-    return f'<div style="width:360px;background:{PANEL};border:1px solid rgba(229,112,122,0.58);border-radius:8px;overflow:hidden">{head}{acts}</div>'
+def card_btn(label, k):
+    """An error card action: an accent-tinted button chip with its key in a recessed keycap (anatomy.md, Error card)."""
+    cap = f'<span style="display:inline-flex;align-items:center;height:16px;padding:0 3px;border-radius:3px;background:{BAR};{MONO};font-size:10px;letter-spacing:-0.3px;color:{MUTED}">{H.escape(k)}</span>'
+    return (f'<span style="display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 3px 0 6px;border-radius:4px;background:rgba(108,184,245,0.14);'
+            f'color:{ACCENT};font-size:11px;font-weight:500;white-space:nowrap">{label}{cap}</span>')
+
+
+def card(title="minga_knowledge_graph failed to install", reason="repo.hex.pm did not answer.", actions=(("Retry", "SPC ! r"), ("Show output", "SPC ! o"))):
+    acts = f'<div style="display:flex;justify-content:flex-end;gap:6px;border-top:1px solid {PANEL_BD};padding:8px 12px">{"".join(card_btn(l, k) for l, k in actions)}</div>'
+    head = (f'<div style="padding:12px 12px 8px;display:flex;flex-direction:column;gap:2px">'
+            f'<div style="display:flex;align-items:center;gap:6px">{slot(mark("Failed"))}<span style="font-size:13px;font-weight:600">{title}</span><span style="flex:1"></span><span style="color:{MUTED};font-size:11px">✕</span></div>'
+            f'<div style="padding-left:24px;font-size:12px;color:{SEC}">{reason}</div></div>')
+    return f'<div style="width:360px;box-sizing:border-box;background:{PANEL};border:1px solid rgba(229,112,122,0.58);border-radius:8px;overflow:hidden">{head}{acts}</div>'
 
 
 scene = (f'<div style="position:relative;height:140px;background:{EDITOR};border-radius:8px 8px 0 0">'

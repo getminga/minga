@@ -3306,12 +3306,12 @@ boards = { macos = "Batch12_errors_extension_install_failed.dc.html" }
 reached_by = "an extension's background install fails"
 transient = true
 exits = [
-  { key = "SPC h e r", click = "Retry", to = "edit.modeline.extensions_installing", note = "re-runs only that extension's install; the card closes and the chip counts it again" },
-  { key = "SPC h e o", click = "Show output", to = "settings.extensions.install_output" },
+  { key = "SPC ! r", click = "Retry", to = "edit.modeline.extensions_installing", note = "re-runs only that extension's install; the card closes and the chip counts it again" },
+  { key = "SPC ! o", click = "Show output", to = "settings.extensions.install_output" },
   { key = "SPC b m", click = "the card", to = "files.messages", note = "opens on that error's row; the card closes" },
   { key = "esc", click = "✕ (x in the TUI)", to = "edit.plain", note = "Normal mode only; esc dismisses the newest card" },
 ]
-notes = "The error card from errors.notice with the title naming the extension, one line of reason, and Retry and Show output; clicking the card opens *Messages* on its row. The leader keys act on the newest card; a click acts on its own card. A successful retry retires the card and the echo line says the extension installed; another failure brings the card back with ×2. No persistent modeline segment: the Failed row in SPC h e l and the Error line in *Messages* keep the record."
+notes = "The error card from errors.notice with the title naming the extension, one line of reason, and Retry and Show output; clicking the card opens *Messages* on its row. SPC ! and the letter on a button act on the newest card; a click acts on its own card. A successful retry retires the card and the echo line says the extension installed; another failure brings the card back with ×2. No persistent modeline segment: the Failed row in SPC h e l and the Error line in *Messages* keep the record."
 
 [[scenario]]
 id = "code.hover.focused"
