@@ -1119,7 +1119,7 @@ RecoveryDistance ==
 
 AllVars == <<vars, conformance>>
 
-Spec == (Init /\ conformance = 0) /\ [][Next /\ UNCHANGED conformance]_AllVars
+Spec == (Init /\ conformance = 0) /\ [][Next /\ UNCHANGED conformance]_AllVars /\ WF_AllVars(ModeTrieMatch /\ UNCHANGED conformance)
 
 QuitConformance == (Init /\ QuitInit) /\ [][QuitNext /\ UNCHANGED vars]_AllVars /\ QuitFairness
 WorkConformance == (Init /\ WorkInit) /\ [][WorkNext /\ UNCHANGED vars]_AllVars
@@ -1211,6 +1211,9 @@ CanAlwaysReturnToNormal ==
 RecoveryStepDecreasesDistance ==
     [][ (~RestingNormal /\ RecoveryStep) => RecoveryDistance' < RecoveryDistance ]_vars
 
+ConflictSticky ==
+    [][ modal_overlay = "conflict" => (modal_overlay' = "conflict" \/ ResolveConflict) ]_vars
+
 ConflictBlocksOpen ==
     [][ (modal_overlay = "conflict" /\ modal_ops' > modal_ops) => modal_overlay' = "conflict" ]_vars
 
@@ -1291,11 +1294,15 @@ ModeOrDispatchChanged ==
     \/ pending_find' # pending_find
     \/ text_object_mod' # text_object_mod
 
-AdmittedBindingDispatches ==
+AdmittedBindingNoFallthrough ==
     [][ incoming_key = "bound"
         => /\ last_resolution' # "builtin"
            /\ incoming_key' \in {"idle", "bound"}
            /\ (incoming_key' = "idle" => last_resolution' = "mode_trie")
            /\ (ModeOrDispatchChanged => (last_resolution' = "mode_trie" /\ incoming_key' = "idle")) ]_vars
+
+AdmittedBindingDispatches ==
+    /\ AdmittedBindingNoFallthrough
+    /\ ((incoming_key = "bound") ~> (incoming_key = "idle" /\ last_resolution = "mode_trie"))
 
 =============================================================================

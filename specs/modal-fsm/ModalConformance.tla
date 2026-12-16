@@ -27,22 +27,32 @@ VARIABLE conformance
 
 Q == conformance
 QuitIDs == 1..2
+QuitRefusalBound == 2
 \* "local-quit" abstracts a session-owned editor quit prompt, not a shell modal.
 QuitBlockers == {"conflict", "picker", "prompt", "local-quit"}
+\* Current connection-lifetime bounds: at most Max(QuitIDs) accepted requests, QuitRefusalBound overlapping admission refusals, and one QuitPressure transport refusal per reserved reply.
 QuitInit ==
     Q = [next |-> 1, beam |-> 0, native |-> 0, client |-> "idle",
          overlay |-> "none", prompt |-> 0, response |-> "none", intent |-> "none", send |-> "none",
-         retry |-> {}, wire |-> <<>>, received |-> {}, owesCancel |-> {}]
+         retry |-> {}, wire |-> <<>>, received |-> {},
+         owesCancel |-> {}, owesProceed |-> {}, owesDecision |-> {}, refusals |-> 0]
 
 ReserveQuit(q, outcome, intent) ==
-    [q EXCEPT !.prompt = 0, !.response = outcome, !.intent = intent, !.send = "fresh"]
+    LET owed == CASE outcome = "proceeding" -> [q EXCEPT !.owesProceed = @ \cup {q.beam}]
+                  [] outcome = "needs_decision" -> [q EXCEPT !.owesDecision = @ \cup {q.beam}]
+                  [] OTHER -> q
+    IN IF Fault = "drop_proceeding" /\ outcome = "proceeding"
+       THEN [owed EXCEPT !.prompt = 0, !.response = "none", !.intent = "none", !.send = "none"]
+       ELSE [owed EXCEPT !.prompt = 0, !.response = outcome, !.intent = intent, !.send = "fresh"]
 
 ReserveCancel(q, cause) ==
     LET owed == [q EXCEPT !.owesCancel = @ \cup {q.beam}]
     IN IF (Fault = "drop_cancel" /\ cause = "blocked")
           \/ (Fault = "drop_superseded_cancel" /\ cause = "conflict" /\ q.send = "held")
        THEN [owed EXCEPT !.beam = 0, !.prompt = 0, !.response = "none", !.intent = "none", !.send = "none"]
-       ELSE ReserveQuit(owed, "cancelled", IF cause = "decision" THEN "cancel" ELSE "inventory")
+       ELSE [owed EXCEPT !.prompt = 0, !.response = "cancelled",
+                           !.intent = IF cause = "decision" THEN "cancel" ELSE "inventory",
+                           !.send = "fresh"]
 
 QuitRequest(needsDecision) ==
     /\ Q.client = "idle"
@@ -52,6 +62,12 @@ QuitRequest(needsDecision) ==
                                  !.native = Q.next, !.client = "waiting"]
        IN Q' = IF Q.overlay \in QuitBlockers THEN ReserveCancel(started, "blocked")
                ELSE ReserveQuit(started, IF needsDecision THEN "needs_decision" ELSE "proceeding", "inventory")
+
+\* An overlapping quit request while an attempt is active in the current lifetime is refused (or joins the waiting attempt) without allocating an ID or mutating active state.
+QuitRefuseRequest ==
+    /\ (Q.client # "idle" \/ Q.beam # 0)
+    /\ Q.refusals < QuitRefusalBound
+    /\ Q' = [Q EXCEPT !.refusals = @ + 1]
 
 QuitOpenOverlay(target) ==
     /\ Q.send # "fresh"
@@ -88,7 +104,8 @@ QuitSend(msg) ==
                                Fault # "skip_inventory_revalidation")
           IN Q' = CASE mustRecheck /\ Q.overlay \in QuitBlockers ->
                            ReserveCancel(attempted, "retry-blocked")
-                    [] msg[2] = "needs_decision" -> [sent EXCEPT !.prompt = Q.beam]
+                    [] msg[2] = "needs_decision" ->
+                         [sent EXCEPT !.prompt = IF Fault = "drop_quit_prompt" THEN 0 ELSE Q.beam]
                     [] msg[2] = "cancelled" -> [sent EXCEPT !.beam = 0]
                     [] OTHER -> sent
     \/ /\ msg \in Q.retry
@@ -117,6 +134,7 @@ QuitReplay(msg) ==
 
 QuitNext ==
     \/ \E choice \in BOOLEAN : QuitRequest(choice)
+    \/ QuitRefuseRequest
     \/ \E target \in QuitBlockers : QuitOpenOverlay(target)
     \/ \E input \in {"r", "dismiss"} : QuitCloseOverlay(input)
     \/ \E id \in QuitIDs, choice \in {"cancel", "discard"} : QuitDecide(id, choice)
@@ -129,11 +147,18 @@ QuitFairness == WF_conformance(QuitSend(CurrentReply)) /\ WF_conformance(QuitRec
 
 ReplyInPipe(msg) == \E i \in 1..Len(Q.wire) : Q.wire[i] = msg
 QuitPromptAfterAdmission ==
-    Q.prompt # 0 =>
-        /\ Q.prompt = Q.native
-        /\ Q.prompt = Q.beam
-        /\ Q.overlay = "none"
-        /\ (ReplyInPipe(<<Q.prompt, "needs_decision">>) \/ <<Q.prompt, "needs_decision">> \in Q.received)
+    /\ (Q.prompt # 0 =>
+           /\ Q.prompt = Q.native
+           /\ Q.prompt = Q.beam
+           /\ Q.overlay = "none"
+           /\ (ReplyInPipe(<<Q.prompt, "needs_decision">>) \/ <<Q.prompt, "needs_decision">> \in Q.received))
+    /\ \A id \in QuitIDs :
+           (/\ (ReplyInPipe(<<id, "needs_decision">>) \/ <<id, "needs_decision">> \in Q.received)
+            /\ Q.beam = id
+            /\ Q.response = "none"
+            /\ id \notin Q.owesCancel
+            /\ id \notin Q.owesProceed)
+           => Q.prompt = id
 
 QuitCancelAccounted ==
     \A id \in Q.owesCancel :
@@ -162,6 +187,25 @@ QuitHeldProceedingRespectsIntent ==
 QuitCancelDelivered ==
     \A id \in QuitIDs : (id \in Q.owesCancel) ~> (<<id, "cancelled">> \in Q.received /\ Q.native # id)
 
+QuitProceedDelivered ==
+    \A id \in QuitIDs :
+        (id \in Q.owesProceed) ~>
+            \/ (<<id, "proceeding">> \in Q.received /\ Q.client = "proceeding")
+            \/ (id \in Q.owesCancel /\ <<id, "cancelled">> \in Q.received /\ Q.native # id)
+
+QuitDecisionDelivered ==
+    \A id \in QuitIDs :
+        (id \in Q.owesDecision) ~>
+            \/ (Q.prompt = id /\ <<id, "needs_decision">> \in Q.received /\ Q.client = "deciding")
+            \/ (id \in Q.owesCancel /\ <<id, "cancelled">> \in Q.received /\ Q.native # id)
+            \/ (<<id, "proceeding">> \in Q.received /\ Q.client = "proceeding")
+
+QuitRefusalKeepsActive ==
+    [][ QuitRefuseRequest =>
+           UNCHANGED <<Q.next, Q.beam, Q.native, Q.client, Q.overlay, Q.prompt,
+                       Q.response, Q.intent, Q.send, Q.retry, Q.wire, Q.received,
+                       Q.owesCancel, Q.owesProceed, Q.owesDecision>> ]_conformance
+
 QuitStaleMessagesInert ==
     [][ /\ (\A id \in QuitIDs, d \in {"cancel", "discard"} :
                  (id # Q.prompt /\ QuitDecide(id, d)) => Q' = Q)
@@ -176,17 +220,19 @@ QuitStaleMessagesInert ==
 W == conformance
 WorkKinds == {"completion", "picker"}
 WorkOpenKinds == WorkKinds \cup {"todo", "prompt", "conflict", "quit"}
-NoJob == <<"none", 0, 0>>
+NoJob == <<"none", 0, 0, 0>>
 WorkInit ==
-    W = [mode |-> "normal", overlay |-> "none", id |-> 0, job |-> NoJob,
+    W = [mode |-> "normal", overlay |-> "none", id |-> 0, gen |-> 0, job |-> NoJob,
          context |-> 1, published |-> NoJob, mail |-> {}, next |-> 1,
          conflicts |-> {}, resolved |-> {}, attempts |-> 0, outcome |-> "none", submitted |-> {}]
 
-WorkVacate(w) == [w EXCEPT !.overlay = "none", !.id = 0, !.job = NoJob, !.published = NoJob]
+WorkVacate(w) == [w EXCEPT !.overlay = "none", !.id = 0, !.gen = 0, !.job = NoJob, !.published = NoJob]
 
-WorkIssue(w, kind) ==
-    LET revision == <<kind, w.next, w.context>>
-    IN [w EXCEPT !.job = revision, !.mail = @ \cup {revision}, !.next = @ + 1]
+\* Revision tuple: <<kind, session_or_owner_id, local_gen, context_snapshot>>.
+\* Reopening completion starts a new session id with local_gen = 1; refreshing a picker keeps its owner id and advances local_gen.
+WorkIssue(w, kind, localGen) ==
+    LET revision == <<kind, w.id, localGen, w.context>>
+    IN [w EXCEPT !.gen = localGen, !.job = revision, !.mail = @ \cup {revision}, !.next = @ + 1]
 
 WorkAdmitted(target) ==
     CASE target = "conflict" -> W.overlay # "conflict"
@@ -202,8 +248,8 @@ WorkOpen(target) ==
        IN W' = IF WorkAdmitted(target)
                THEN LET kind == IF target = "todo" THEN "picker" ELSE target
                         opened == [WorkVacate(attempted) EXCEPT !.overlay = kind, !.id = W.next, !.outcome = "opened"]
-                    IN CASE target = "todo" -> [WorkIssue(opened, kind) EXCEPT !.submitted = @ \cup {W.next}]
-                          [] target \in WorkKinds -> WorkIssue(opened, kind)
+                    IN CASE target = "todo" -> [WorkIssue(opened, kind, 1) EXCEPT !.submitted = @ \cup {W.next}]
+                          [] target \in WorkKinds -> WorkIssue(opened, kind, 1)
                           [] target = "conflict" -> [opened EXCEPT !.next = @ + 1, !.conflicts = @ \cup {W.next}]
                           [] OTHER -> [opened EXCEPT !.next = @ + 1]
                ELSE LET refused == [attempted EXCEPT !.outcome = "refused"]
@@ -219,7 +265,7 @@ WorkOpen(target) ==
 WorkRefresh ==
     /\ W.overlay = "picker"
     /\ W.next <= 3
-    /\ W' = WorkIssue(W, "picker")
+    /\ W' = WorkIssue(W, "picker", W.gen + 1)
 
 \* A changed source context/snapshot can invalidate a job without changing the visible overlay.
 WorkContext ==
@@ -229,18 +275,34 @@ WorkContext ==
 WorkCurrent(msg) ==
     /\ W.overlay = msg[1]
     /\ W.job = msg
-    /\ W.context = msg[3]
+    /\ W.context = msg[4]
+
+WorkObsoleteCurrentCompletion(msg) ==
+    /\ msg[1] = "completion"
+    /\ W.overlay = "completion"
+    /\ W.job = msg
+    /\ W.context # msg[4]
 
 WorkArrival(msg) ==
     /\ msg \in W.mail
     /\ LET drained == [W EXCEPT !.mail = @ \ {msg}]
-           skipsRevision == /\ ((Fault = "stale_picker_fetch" /\ msg[1] = "picker")
-                                 \/ (Fault = "stale_completion_batch" /\ msg[1] = "completion"))
-                            /\ W.overlay = msg[1]
-                            /\ W.job # NoJob /\ W.job # msg
-       IN W' = IF WorkCurrent(msg) \/ skipsRevision
-               THEN [drained EXCEPT !.published = msg, !.job = NoJob]
-               ELSE drained
+           skipsRevision ==
+               \/ (Fault = "stale_picker_fetch" /\ msg[1] = "picker" /\
+                   W.overlay = "picker" /\ W.job # NoJob /\ W.job # msg)
+               \/ (Fault = "stale_completion_batch" /\ msg[1] = "completion" /\
+                   W.overlay = "completion" /\ W.job # NoJob /\ W.job # msg /\
+                   msg[3] = W.job[3] /\ msg[4] = W.job[4])
+           retiresWrongOwner ==
+               Fault = "obsolete_retires_new_owner" /\ msg[1] = "completion" /\
+               W.context # msg[4] /\ W.job # msg /\ W.overlay # "none"
+       IN W' = CASE WorkCurrent(msg) \/ skipsRevision ->
+                      [drained EXCEPT !.published = msg, !.job = NoJob]
+                 [] WorkObsoleteCurrentCompletion(msg) /\ Fault # "retain_obsolete_completion" ->
+                      WorkVacate(drained)
+                 [] retiresWrongOwner ->
+                      WorkVacate(drained)
+                 [] OTHER ->
+                      drained
 
 WorkMode ==
     /\ W.overlay \in {"none", "completion"}
@@ -270,8 +332,12 @@ WorkConflictOnlyByResolution ==
     W.conflicts = W.resolved \cup (IF W.overlay = "conflict" THEN {W.id} ELSE {})
 
 WorkStaleArrivalIsInert ==
-    [][ \A msg \in W.mail : (WorkArrival(msg) /\ ~WorkCurrent(msg))
+    [][ \A msg \in W.mail : (WorkArrival(msg) /\ ~WorkCurrent(msg) /\ ~WorkObsoleteCurrentCompletion(msg))
                            => W' = [W EXCEPT !.mail = @ \ {msg}] ]_conformance
+
+WorkObsoleteCurrentRetires ==
+    [][ \A msg \in W.mail : (WorkArrival(msg) /\ WorkObsoleteCurrentCompletion(msg))
+                           => W' = WorkVacate([W EXCEPT !.mail = @ \ {msg}]) ]_conformance
 
 WorkRefusalKeepsOwner ==
     [][ \A target \in WorkOpenKinds : (WorkOpen(target) /\ ~WorkAdmitted(target)) =>
@@ -535,8 +601,15 @@ InputResting ==
 InputMayPromote ==
     InputResting \/ (Fault = "extension_overtakes_queued_input" /\ InputRestingEditor /\ I.ordered = "queued")
 
+InputHiddenCompletion ==
+    I.overlay \in {"completion_debouncing", "completion_pending", "completion_hidden", "completion_idle"}
+
+InputBoundaryBlocked ==
+    I.extension = "queued" /\ InputResting /\ Fault # "extension_skips_boundary"
+
 InputPicker ==
     /\ I.mode # "extension_confirm"
+    /\ ~InputBoundaryBlocked
     /\ I' = IF I.overlay = "none"
             THEN [I EXCEPT !.overlay = "picker", !.pending = "none", !.routed = "picker-opened"]
             ELSE [I EXCEPT !.routed = "picker-refused"]
@@ -562,25 +635,28 @@ InputSettleCompletion(result) ==
                            !.overlay = IF Fault = "retain_empty_completion" THEN "completion_idle" ELSE "none"]
 
 InputKey(key) ==
-    CASE key = "Ctrl-G" /\ I.overlay = "picker" ->
-            I' = [I EXCEPT !.overlay = "none", !.routed = "picker",
-                           !.mode = IF Fault = "picker_interrupt_resets_vim" THEN "normal" ELSE I.mode]
-      [] key = "Enter" /\ I.mode = "insert" /\ I.overlay # "picker" ->
-            LET claimed == I.overlay = "completion_ready" \/
-                           (Fault = "empty_completion_claims_enter" /\ I.overlay = "completion_pending") \/
-                           (Fault = "hidden_completion_claims_enter" /\ I.overlay = "completion_hidden")
-            IN I' = [I EXCEPT !.routed = IF claimed THEN "completion" ELSE "editor",
-                              !.overlay = IF claimed THEN "none" ELSE I.overlay]
-      [] key = "Escape" /\ I.overlay # "none" ->
-            I' = [I EXCEPT !.overlay = "none", !.routed = "cancel-overlay"]
-      [] key = "Escape" /\ I.mode # "extension_confirm" ->
-            I' = [I EXCEPT !.mode = "normal", !.pending = "none", !.routed = "vim"]
-      [] key \in {"i", "v", "2", "g", "Space"} /\ InputResting ->
-            I' = [I EXCEPT !.mode = CASE key = "i" -> "insert" [] key = "v" -> "visual" [] OTHER -> "normal",
-                           !.pending = CASE key = "2" -> "count" [] key = "g" -> "sequence"
-                                         [] key = "Space" -> "which-key" [] OTHER -> "none",
-                           !.routed = "vim"]
-      [] OTHER -> FALSE
+    /\ ~InputBoundaryBlocked
+    /\ CASE key = "Ctrl-G" /\ I.overlay = "picker" ->
+               I' = [I EXCEPT !.overlay = "none", !.routed = "picker",
+                              !.mode = IF Fault = "picker_interrupt_resets_vim" THEN "normal" ELSE I.mode]
+         [] key = "Enter" /\ I.mode = "insert" /\ I.overlay # "picker" ->
+               LET claimed == I.overlay = "completion_ready" \/
+                              (Fault = "empty_completion_claims_enter" /\ I.overlay = "completion_pending") \/
+                              (Fault = "hidden_completion_claims_enter" /\ I.overlay = "completion_hidden")
+               IN I' = [I EXCEPT !.routed = IF claimed THEN "completion" ELSE "editor",
+                                 !.overlay = IF claimed THEN "none" ELSE I.overlay]
+         [] key = "Escape" /\ I.overlay \in {"picker", "completion_ready"} ->
+               I' = [I EXCEPT !.overlay = "none", !.routed = "cancel-overlay"]
+         [] key = "Escape" /\ I.mode # "extension_confirm" ->
+               IF InputHiddenCompletion /\ Fault = "hidden_completion_claims_escape"
+               THEN I' = [I EXCEPT !.overlay = "none", !.routed = "cancel-overlay"]
+               ELSE I' = [I EXCEPT !.mode = "normal", !.pending = "none", !.overlay = "none", !.routed = "vim"]
+         [] key \in {"i", "v", "2", "g", "Space"} /\ InputResting ->
+               I' = [I EXCEPT !.mode = CASE key = "i" -> "insert" [] key = "v" -> "visual" [] OTHER -> "normal",
+                              !.pending = CASE key = "2" -> "count" [] key = "g" -> "sequence"
+                                            [] key = "Space" -> "which-key" [] OTHER -> "none",
+                              !.routed = "vim"]
+         [] OTHER -> FALSE
 
 EnterExtension(i) ==
     [i EXCEPT !.mode = "extension_confirm", !.extension = "active"]
@@ -603,6 +679,7 @@ InputFinishExtension ==
 
 InputAcceptOrdered ==
     /\ InputResting
+    /\ ~InputBoundaryBlocked
     /\ I' = [I EXCEPT !.ordered = "suspended"]
 
 InputQueueOrdered ==
@@ -615,7 +692,9 @@ InputResumeOrdered ==
 
 InputDrainOrdered ==
     /\ I.ordered = "queued"
-    /\ I' = [I EXCEPT !.ordered = "idle"]
+    /\ \/ I' = [I EXCEPT !.ordered = "idle", !.routed = "ordered-tail"]
+       \/ I' = [I EXCEPT !.ordered = "idle", !.mode = "insert", !.routed = "ordered-tail"]
+       \/ I' = [I EXCEPT !.ordered = "idle", !.overlay = "picker", !.routed = "ordered-tail"]
 
 InputNext ==
     \/ /\ I.ordered = "idle"
@@ -652,6 +731,14 @@ InputPickerAfterEmptyOpens ==
     [][ (I.routed = "completion-empty" /\ InputPicker) =>
            I'.overlay = "picker" /\ I'.routed = "picker-opened" ]_conformance
 
+InputVisibleCompletionOwnsEscape ==
+    [][ (I.mode = "insert" /\ I.overlay = "completion_ready" /\ InputKey("Escape")) =>
+           I'.overlay = "none" /\ I'.mode = "insert" /\ I'.routed = "cancel-overlay" ]_conformance
+
+InputHiddenCompletionPassesEscapeToVim ==
+    [][ (I.mode = "insert" /\ InputHiddenCompletion /\ InputKey("Escape")) =>
+           I'.mode = "normal" /\ I'.overlay = "none" /\ I'.pending = "none" /\ I'.routed = "vim" ]_conformance
+
 InputExtensionDefersWhileBusy ==
     [][ (~InputResting /\ InputOfferExtension) =>
            I' = [I EXCEPT !.extension = "queued"] ]_conformance
@@ -662,7 +749,10 @@ InputExtensionOnlyEntersAtRest ==
 InputDeferredExtensionCanResume ==
     (I.extension = "queued" /\ InputResting) => ENABLED InputResumeExtension
 
+InputPromotesAtFirstBoundary ==
+    [][ (I.extension = "queued" /\ InputResting) => I'.extension = "active" ]_conformance
+
 InputDeferredExtensionResumes ==
-    (I.extension = "queued" /\ InputResting) ~> (I.extension = "active" \/ ~InputResting)
+    (I.extension = "queued" /\ InputResting) ~> (I.extension = "active")
 
 =============================================================================
