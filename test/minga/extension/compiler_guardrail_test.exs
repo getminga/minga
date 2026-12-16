@@ -131,15 +131,8 @@ defmodule Minga.Extension.CompilerGuardrailTest do
   end
 
   defp calls_in(files, forbidden) do
-    function_names = Enum.map(forbidden, fn {_mod, fun} -> Atom.to_string(fun) end)
-    Enum.flat_map(files, &calls_in_file(&1, function_names, forbidden))
-  end
-
-  defp calls_in_file(file, function_names, forbidden) do
-    source = File.read!(file)
-
-    if String.contains?(source, function_names) do
-      ast = Code.string_to_quoted!(source, file: file)
+    Enum.flat_map(files, fn file ->
+      ast = file |> File.read!() |> Code.string_to_quoted!(file: file)
 
       {_ast, calls} =
         Macro.prewalk(ast, [], fn
@@ -153,9 +146,7 @@ defmodule Minga.Extension.CompilerGuardrailTest do
         end)
 
       Enum.reverse(calls)
-    else
-      []
-    end
+    end)
   end
 
   defp record_forbidden_call(node, acc, file, line, module, function, forbidden) do
