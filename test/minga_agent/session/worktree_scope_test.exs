@@ -167,19 +167,68 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
              "main"
   end
 
+  test "approval shows and executes a relative edit in the selected checkout", ctx do
+    assert {:ok, _} = Options.set(ctx.options_name, :agent_tool_approval, :destructive)
+
+    assert {:ok, _} =
+             Options.set(ctx.options_name, :agent_tool_permissions, %{"edit_file" => "ask"})
+
+    path = "source.txt"
+    {:ok, view} = ProjectView.direct(ctx.sibling)
+    retained = RetainedContextFixture.new(ctx.sibling, "preview-read")
+
+    tool_context =
+      Context.new(
+        project_root: ctx.sibling,
+        project_view: view,
+        artifact_store: retained.artifact_store,
+        capture_key: retained.capture_key
+      )
+
+    assert {:ok, %Output{revision: revision}} = Context.capture_file(tool_context, path)
+
+    args = %{
+      "path" => path,
+      "expected_revision" => Revision.token(revision),
+      "edits" => [%{"old_text" => "feature", "new_text" => "updated"}]
+    }
+
+    cleanup_review_index(ctx.sibling)
+
+    session =
+      start_session(ctx,
+        tool_calls: [
+          {"set_worktree", %{"path" => "../feature"}, "select"},
+          {"edit_file", args, "edit"}
+        ]
+      )
+
+    assert :ok = Session.send_prompt(session, "Update the selected checkout's source")
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending, %Public{name: "set_worktree", target: select}}}
+
+    assert :ok = Session.respond_to_approval(session, select, :approve)
+
+    assert_receive {:agent_event, ^session,
+                    {:approval_pending,
+                     %Public{name: "edit_file", target: edit, preview: preview}}}
+
+    assert preview.lines == ["file: source.txt", "-feature", "+updated"]
+    assert preview.numbers == [0, 1, 1]
+    assert {preview.added, preview.removed} == {1, 1}
+
+    assert :ok = Session.respond_to_approval(session, edit, :approve)
+    await_done(session, "edit_file")
+
+    assert File.read!(Path.join(ctx.sibling, path)) == "updated"
+    assert File.read!(Path.join(ctx.project, path)) == "main"
+  end
+
   test "a sibling edit that waits for a save names the requested checkout path", ctx do
     path = Path.join(ctx.sibling, "source.txt")
     buffer = start_supervised!({Buffer.Process, file_path: path})
-
-    on_exit(fn ->
-      case Registry.lookup(Minga.Session.ReviewIndex.Registry, ctx.sibling) do
-        [{pid, _table}] ->
-          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, pid)
-
-        [] ->
-          :ok
-      end
-    end)
+    cleanup_review_index(ctx.sibling)
 
     assert {:ok, _version} =
              Buffer.Process.replace_byte_range_if_version(
@@ -337,6 +386,18 @@ defmodule MingaAgent.Session.WorktreeScopeTest do
     restored = start_session(context, opts)
     assert :ok = Session.load_session(restored, record)
     restored
+  end
+
+  defp cleanup_review_index(root) do
+    on_exit(fn ->
+      case Registry.lookup(Minga.Session.ReviewIndex.Registry, root) do
+        [{pid, _table}] ->
+          DynamicSupervisor.terminate_child(Minga.Session.ReviewIndex.Supervisor, pid)
+
+        [] ->
+          :ok
+      end
+    end)
   end
 
   defp git!(root, args) do

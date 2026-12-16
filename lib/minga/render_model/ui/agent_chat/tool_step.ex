@@ -23,8 +23,6 @@ defmodule Minga.RenderModel.UI.AgentChat.ToolStep do
     "read_file" => {"Reading", "Read", "read"},
     "write_file" => {"Writing", "Wrote", "write"},
     "edit_file" => {"Editing", "Edited", "edit"},
-    "multi_edit_file" => {"Editing", "Edited", "edit"},
-    "apply_diff" => {"Applying a diff to", "Applied a diff to", "apply a diff to"},
     "delete_file" => {"Deleting", "Deleted", "delete"},
     "list_directory" => {"Listing", "Listed", "list"},
     "find" => {"Finding", "Found", "find"},

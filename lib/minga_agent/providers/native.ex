@@ -3247,7 +3247,8 @@ defmodule MingaAgent.Providers.Native do
       name: tool_call.name,
       args: tool_call.arguments,
       reply_to: self(),
-      working_directory: tool_context.project_root
+      working_directory: tool_context.project_root,
+      preview: ToolApproval.build_preview(tool_call.name, tool_call.arguments, tool_context)
     })
 
     call_id = tool_call.id
@@ -3376,10 +3377,13 @@ defmodule MingaAgent.Providers.Native do
   defp format_executor_result({:storage_error, reason}, _bound),
     do: throw({:tool_storage_failed, reason})
 
-  # A complete output capture doesn't make a nonzero command exit a success.
+  # JobOwner's observed command verdict is independent of whether capture completed.
   defp format_executor_result({:ok, %Output{job_verdict: {:failed, code}} = output}, bound)
        when is_integer(code) and code != 0,
        do: format_executor_result({:error, output}, bound)
+
+  defp format_executor_result({:error, %Output{job_verdict: {:completed, 0}} = output}, bound),
+    do: format_executor_result({:ok, output}, bound)
 
   defp format_executor_result({:ok, %Output{} = output}, bound),
     do: {format_output(output, bound), :complete, nil, false, output}
@@ -3417,6 +3421,19 @@ defmodule MingaAgent.Providers.Native do
     else
       view <> "\n[range revision only; read the complete file before mutation]"
     end
+  end
+
+  defp format_output(
+         %Output{
+           capture: {:incomplete, :capture_byte_limit},
+           job_verdict: {_outcome, code},
+           view: view
+         },
+         bound
+       )
+       when is_integer(code) do
+    "[Command exited with status #{code}. Output capture is incomplete: byte limit reached.]\n" <>
+      ToolResultBound.limit(view, bound)
   end
 
   defp format_output(%Output{} = output, bound), do: ToolResultBound.limit(output.view, bound)
