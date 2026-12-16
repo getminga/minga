@@ -699,6 +699,18 @@ defmodule MingaAgent.Tools do
     do:
       "The write target for #{path} changed before the write. No edit was made; read the file again."
 
+  defp mutation_refusal(path, _shown, _operation, :write_outcome_unconfirmed),
+    do:
+      "Could not confirm whether the write to #{path} finished. Reopen and read the file before retrying."
+
+  defp mutation_refusal(path, _shown, _operation, :unsupported_acl),
+    do:
+      "Did not write #{path}: Minga cannot preserve the file's access controls during an approved replacement."
+
+  defp mutation_refusal(path, _shown, _operation, :unsafe_staging),
+    do:
+      "Did not write #{path}: Minga could not stage an approved save in a directory writable only by its owner."
+
   defp mutation_refusal(path, _shown, operation, reason) do
     case reason do
       :stale_revision ->
