@@ -3931,6 +3931,34 @@ struct CommandDispatcherStagingTests {
         #expect(gui.resyncState.lastGoodFrameSeq == 10)
     }
 
+    @Test("a commit for the wrong frame rejects only that frame, and the next frame in the packet still pairs and applies")
+    @MainActor func commitMismatchThenFrameInOnePacket() throws {
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: GUIState())
+        var results: [FrameTransactionResult] = []
+        dispatcher.onTransactionResult = { results.append($0) }
+
+        let mismatched: [RenderCommand] = [
+            .beginFrame(frameSeq: 5, baseFrameSeq: 0, generation: 1),
+            .guiTheme(slots: CoreFrameHarness.completeTheme()),
+            .commitFrame(frameSeq: 6, seq: 0),
+        ]
+        harness.send(mismatched + CoreFrameHarness.keyframe(frameSeq: 7), to: dispatcher)
+
+        #expect(harness.core.disagreements.isEmpty)
+        #expect(harness.statusOpcodes == [OP_FRAME_REJECTED, OP_FRAME_APPLIED])
+        #expect(results.count == 2)
+        guard results.count == 2 else { return }
+        if case .rejected(_, let frameSeq, _, let reason, _) = results[0] {
+            #expect(frameSeq == 5)
+            #expect(reason == GeneratedProtocol.FrameRejectionReason.commitSequenceMismatch.rawValue)
+        } else {
+            Issue.record("frame 5 was not rejected: \(results[0])")
+        }
+        if case .applied(_, let frameSeq) = results[1] { #expect(frameSeq == 7) } else { Issue.record("frame 7 did not apply: \(results[1])") }
+        #expect(dispatcher.lastCommittedFrameSeq == 7)
+    }
+
     @Test("a frame from an older generation is dropped with no status and changes nothing")
     @MainActor func olderGenerationFrameIsDroppedSilently() throws {
         let harness = CoreFrameHarness()

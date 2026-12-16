@@ -1239,6 +1239,32 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_failed_frame_pairs_with_the_frame_swift_staged_for_it() {
+        let mut core = MingaCore::new();
+        let mut packet = begin_frame(5, 0, 1);
+        packet.extend(full_theme_cmd());
+        packet.extend(commit_frame(6, 0));
+        packet.extend(keyframe(7, 1));
+        core.receive(deliveries(&packet));
+        let failed = settle(&mut core, staged(5, None));
+        assert!(
+            failed.paired,
+            "Swift staged frame 5, so the core's failure of frame 5 answers it"
+        );
+        assert_eq!(failed.frame_seq, 5);
+        assert!(matches!(failed.status, SettledStatus::Rejected { .. }));
+        assert!(!failed.disagreement);
+        let applied = settle(&mut core, staged(7, None));
+        assert!(applied.paired);
+        assert_eq!(applied.status, SettledStatus::Applied);
+        assert!(!applied.disagreement);
+        assert_eq!(
+            core.settle_step(SwiftInput::Unstaged(FrameRejectionReason::DecodeFailure)),
+            SettleStep::Exhausted
+        );
+    }
+
+    #[test]
     fn replacing_the_connection_forgets_frames_but_keeps_the_quit_handshake() {
         let mut core = MingaCore::new();
         core.receive(deliveries(&keyframe(1, 1)));
