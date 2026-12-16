@@ -36,10 +36,7 @@ package extension GUIFrameImpact {
         case .guiNotifications, .guiExtensionRuntime, .protocolError:
             return .windowOverlay
 
-        case .guiFileTree, .guiFileTreeSelection, .guiObservatory,
-             .guiGitStatus,
-             .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer,
-             .guiSidebars:
+        case .guiEditTimeline, .guiDiagnosticsDrawer, .guiQuickfixDrawer:
             return .shell
 
         case .guiAgentChat, .guiEmptyState:
@@ -556,7 +553,7 @@ struct PreparedFrameTransactionBuilder {
             registeredFontIds.insert(id)
             stageReplacing(command, key: .font(id), weight: resourceWeight, domain: .resource)
 
-        case .setCursorShape, .setLinkCursor, .guiFileTreeSelection:
+        case .setCursorShape, .setLinkCursor:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .focus
@@ -608,9 +605,7 @@ struct PreparedFrameTransactionBuilder {
             // Appends, upserts and same-offer retains depend on earlier payloads in the frame.
             stageAppending(command, weight: resourceWeight, domain: .chrome)
 
-        case .guiFileTree, .guiObservatory,
-             .guiGitStatus, .guiNotifications,
-             .guiEditTimeline, .guiExtensionPanel, .guiSidebars:
+        case .guiNotifications, .guiEditTimeline, .guiExtensionPanel:
             stageReplacing(
                 command, key: .command(command.preparedUpdateKey),
                 weight: resourceWeight, domain: .chrome
@@ -1096,9 +1091,6 @@ private extension RenderCommand {
         case .setFontFallback: 9
         case .registerFont: 10
         case .guiTheme: 11
-        case .guiFileTree: 13
-        case .guiFileTreeSelection: 14
-        case .guiObservatory: 15
         case .guiAgentChat: 22
         case .guiAgentTranscript: 23
         case .guiGutterSeparator: 24
@@ -1115,14 +1107,12 @@ private extension RenderCommand {
         case .guiLineSpacing: 40
         case .guiCursorAnimation: 41
         case .guiSplitSeparators: 42
-        case .guiGitStatus: 43
         case .guiConfigState: 47
         case .guiNotifications: 48
         case .guiEditTimeline: 49
         case .guiExtensionOverlay: 50
         case .guiExtensionPanel: 51
         case .guiExtensionRuntime: 52
-        case .guiSidebars: 54
         case .guiEmptyState: 55
         case .applicationQuitResponse: 56
         case .presentationTarget: 57

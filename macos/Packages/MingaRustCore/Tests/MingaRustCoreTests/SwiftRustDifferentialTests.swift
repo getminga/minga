@@ -586,11 +586,6 @@ struct SwiftRustDifferentialTests {
                     setSurface(&nextMask, .editTimeline, open: visible)
                 case .guiEmptyState(let visible, _, _, _):
                     setSurface(&nextMask, .emptyState, open: visible)
-                case .guiFileTree(_, _, let treeState, _, _, _, _, _, _, _, _):
-                    setSurface(&nextMask, .fileTree, open: treeState != 0)
-                case .guiSidebars(_, _, let sidebars):
-                    let open = sidebars.contains { $0.visible && $0.semanticKind != "file_tree" }
-                    setSurface(&nextMask, .sidebar, open: open)
                 case .guiDiagnosticsDrawer(let drawer):
                     setSurface(&nextMask, .diagnosticsDrawer, open: drawer.offer != 0)
                 case .guiQuickfixDrawer(let drawer):
@@ -793,7 +788,7 @@ struct SwiftRustDifferentialTests {
         let chrome = rust.chromeSummary
         // The snapshot the shell reads and the session's own summary describe the same committed owner.
         #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
-        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help or the float popup, so their bits come from whether the snapshot the shell reads holds them.
+        // Swift no longer decodes which-key, the minibuffer, the picker, the act menu, the tasks drawer, the agent queue, agent help, task review, completion, hover, signature help, the float popup, the file tree or the sidebar host, so their bits come from what the snapshot the shell reads holds.
         var expectedMask = swift.openSurfacesMask
         for (surface, open) in [
             (MingaSurfaceKind.whichKey, chromeSnapshot.whichKey != nil),
@@ -808,6 +803,8 @@ struct SwiftRustDifferentialTests {
             (.hover, chromeSnapshot.hover != nil),
             (.signatureHelp, chromeSnapshot.signatureHelp != nil),
             (.floatPopup, chromeSnapshot.floatPopup != nil),
+            (.fileTree, (chromeSnapshot.fileTree?.treeState ?? 0) != 0),
+            (.sidebar, chromeSnapshot.sidebars?.sidebars.contains { $0.flags & 0x01 != 0 && $0.semanticKind != "file_tree" } ?? false),
         ] {
             expectedMask = open ? expectedMask | surface.bitMask : expectedMask & ~surface.bitMask
         }
@@ -3337,5 +3334,339 @@ extension SwiftRustDifferentialTests {
             && cleared.signatureHelp == nil && cleared.floatPopup == nil)
         rust = MingaCoreSession()
         #expect(replaced.hover?.offer?.id == 11 && first.completion?.items.count == 3)
+    }
+}
+
+// MARK: - Suite 3g: The file tree, git status, sidebars and the Observatory from the chrome snapshot
+
+extension SwiftRustDifferentialTests {
+    private static let sidebarMessages: Set<String> = [
+        "gui_file_tree", "gui_file_tree_selection", "gui_git_status", "gui_sidebars", "gui_observatory",
+    ]
+
+    /// The BEAM's golden fixtures for the sidebar surfaces, with the values the BEAM gave its encoder.
+    private static func loadSidebarGoldens() throws -> [OverlayGolden] {
+        let url = repoRoot().appendingPathComponent("test/fixtures/protocol_golden/beam_to_frontend.json")
+        let fixtures = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        return fixtures.compactMap { fixture in
+            guard let message = fixture["message"] as? String, sidebarMessages.contains(message),
+                  let name = fixture["name"] as? String,
+                  let payload = (fixture["payload"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                  let expected = fixture["expected"] as? [String: Any] else { return nil }
+            return OverlayGolden(name: name, message: message, payload: payload, expected: expected)
+        }
+    }
+
+    /// An empty list the fixture may leave out, which the snapshot must then not hold.
+    private static func expectOptionalEmptyList(_ empty: MingaEmptyList?, _ expected: [String: Any]?, _ label: String) {
+        guard let expected else {
+            #expect(empty == nil, "\(label): no empty list"); return
+        }
+        expectEmptyList(empty, expected, label)
+    }
+
+    private static func expectAction(_ action: MingaEmptyListAction?, _ expected: [String: Any], _ label: String) {
+        for (actual, key) in [(action?.id, "ID"), (action?.key, "Key"), (action?.label, "Label")] { expectText(actual ?? "", expected[key], "\(label) action \(key)") }
+    }
+
+    private static func expectFileTree(_ tree: MingaFileTree?, _ expected: [String: Any], _ label: String) {
+        guard let tree else { Issue.record("\(label): tree missing"); return }
+        #expect([UInt64(tree.treeFlags), UInt64(tree.treeState), UInt64(tree.generation), UInt64(tree.treeWidth), tree.focused ? 1 : 0]
+            == [number(expected["TreeFlags"]), number(expected["TreeState"]), number(expected["Generation"]), number(expected["TreeWidth"]), number(expected["TreeFlags"]) & 0x02 == 0 ? 0 : 1], "\(label) scalars")
+        for (actual, key) in [(tree.selectedID, "SelectedID"), (tree.root, "Root"), (tree.errorReason, "ErrorReason")] { expectText(actual, expected[key], "\(label) \(key)") }
+        let rows = list(expected["Rows"])
+        #expect(tree.rows.count == rows.count, "\(label) row count")
+        for (row, want) in zip(tree.rows, rows) {
+            #expect([UInt64(row.pathHash), UInt64(row.rowFlags), UInt64(row.depth), UInt64(row.gitStatus), UInt64(row.diagnosticErrorCount), UInt64(row.diagnosticWarningCount),
+                     UInt64(row.diagnosticInfoCount), UInt64(row.diagnosticHintCount), UInt64(row.editingType), UInt64(row.editingToken), UInt64(row.iconColor), UInt64(row.heatLevel)]
+                == [number(want["PathHash"]), number(want["RowFlags"]), number(want["Depth"]), number(want["GitStatus"]), number(want["DiagnosticErrorCount"]), number(want["DiagnosticWarningCount"]),
+                    number(want["DiagnosticInfoCount"]), number(want["DiagnosticHintCount"]), number(want["EditingType"]), number(want["EditingToken"]), number(want["IconColor"]), number(want["HeatLevel"])], "\(label) row scalars")
+            #expect(row.guides.map(UInt64.init) == (want["Guides"] as? [Any] ?? []).map(number), "\(label) guides")
+            for (actual, key) in [(row.id, "ID"), (row.path, "Path"), (row.relPath, "RelPath"), (row.name, "Name"), (row.icon, "Icon"), (row.editingText, "EditingText")] {
+                expectText(actual, want[key], "\(label) row \(key)")
+            }
+        }
+        expectOptionalEmptyList(tree.empty, object(expected["EmptyList"]), label)
+        if let hint = object(expected["CloseHint"]) { expectAction(tree.closeHint, hint, "\(label) close hint") } else { #expect(tree.closeHint == nil, "\(label): no close hint") }
+    }
+
+    private static func expectGitStatus(_ status: MingaGitStatus?, _ expected: [String: Any], _ label: String) {
+        guard let status else { Issue.record("\(label): git status missing"); return }
+        #expect([UInt64(status.repoState), status.syncing ? 1 : 0, UInt64(status.ahead), UInt64(status.behind), UInt64(status.stashCount), status.panelID, status.commitTargetID]
+            == [number(expected["RepoState"]), number(expected["Syncing"]), number(expected["Ahead"]), number(expected["Behind"]), number(expected["StashCount"]),
+                number(expected["PanelID"]), number(expected["CommitTargetID"])], "\(label) scalars")
+        for (actual, key) in [(status.branch, "Branch"), (status.entryBasePath, "EntryBasePath"), (status.lastCommitMessage, "LastCommitMessage")] { expectText(actual, expected[key], "\(label) \(key)") }
+        let entries = list(expected["Entries"])
+        #expect(status.entries.map { [UInt64($0.pathHash), UInt64($0.section), UInt64($0.status)] } == entries.map { [number($0["PathHash"]), number($0["Section"]), number($0["Status"])] }, "\(label) entries")
+        for (entry, want) in zip(status.entries, entries) { expectText(entry.path, want["Path"], "\(label) entry path") }
+        let toast = object(expected["Toast"]) ?? [:]
+        if number(toast["Present"]) == 1 {
+            #expect([UInt64(status.toast?.level ?? 9), UInt64(status.toast?.action ?? 9), status.toast?.id ?? 0]
+                == [number(toast["Level"]), number(toast["Action"]), number(toast["ID"])], "\(label) toast")
+            expectText(status.toast?.message ?? "", toast["Message"], "\(label) toast message")
+        } else {
+            #expect(status.toast == nil, "\(label): no toast")
+        }
+        expectEmptyList(status.empty, object(expected["Empty"]), label)
+        #expect(status.warnings.isEmpty, "\(label): the BEAM sends only known sections")
+    }
+
+    private static func expectSidebars(_ sidebars: MingaSidebars?, _ expected: [String: Any], _ label: String) {
+        guard let sidebars else { Issue.record("\(label): sidebars missing"); return }
+        expectText(sidebars.activeID, expected["ActiveID"], "\(label) active id")
+        let items = list(expected["Sidebars"])
+        #expect(sidebars.sidebars.map { [UInt64($0.order), UInt64($0.flags), UInt64($0.preferredWidth), UInt64($0.badgeCount)] }
+            == items.map { [number($0["Order"]), number($0["Flags"]), number($0["PreferredWidth"]), number($0["BadgeCount"])] }, "\(label) scalars")
+        for (sidebar, want) in zip(sidebars.sidebars, items) {
+            for (actual, key) in [(sidebar.id, "ID"), (sidebar.displayName, "DisplayName"), (sidebar.semanticKind, "SemanticKind"), (sidebar.icon, "Icon")] {
+                expectText(actual, want[key], "\(label) \(key)")
+            }
+        }
+    }
+
+    private static func expectObservatory(_ nodes: [MingaObservatoryNode]?, _ expected: [String: Any], _ label: String) {
+        guard number(object(expected["Header"])?["Visible"]) == 1 else {
+            #expect(nodes == nil, "\(label): hidden"); return
+        }
+        guard let nodes else { Issue.record("\(label): observatory missing"); return }
+        let want = list(expected["Nodes"])
+        #expect(nodes.map { [UInt64($0.processClass), UInt64($0.depth), UInt64($0.memory), UInt64($0.messageQueueLength), UInt64($0.reductions)] }
+            == want.map { [number($0["Class"]), number($0["Depth"]), number($0["Memory"]), number($0["MessageQueueLen"]), number($0["Reductions"])] }, "\(label) scalars")
+        // The last sparkline sent for a pid is the one its node shows, as Swift's retired decoder kept it.
+        var samples: [String: [UInt64]] = [:]
+        for sparkline in list(expected["Sparklines"]) {
+            samples[sparkline["Pid"] as? String ?? ""] = (sparkline["Samples"] as? [Any] ?? []).map(number)
+        }
+        for (node, item) in zip(nodes, want) {
+            for (actual, key) in [(node.pid, "Pid"), (node.parentPID, "ParentPid"), (node.name, "Name")] { expectText(actual, item[key], "\(label) \(key)") }
+            #expect(node.samples.map(UInt64.init) == samples[item["Pid"] as? String ?? ""] ?? [], "\(label) samples")
+        }
+    }
+
+    @Test("Suite 3g: the file tree with its selection, git status, the sidebars and the Observatory come from the snapshot byte for byte as the BEAM encoded them")
+    func sidebarGoldenParity() throws {
+        let goldens = try Self.loadSidebarGoldens()
+        #expect(Set(goldens.map(\.message)) == Self.sidebarMessages, "every sidebar surface has golden fixtures")
+        for golden in goldens {
+            var rust = MingaCoreSession()
+            let status = rust.feedData(Self.packet4(Self.overlayKeyframe([golden.payload])))
+            #expect(status.ok && status.framesCommitted == 1, "\(golden.name): commits")
+            let snapshot = rust.chromeSnapshot()
+            switch golden.message {
+            case "gui_file_tree":
+                Self.expectFileTree(snapshot.fileTree, golden.expected, golden.name)
+            case "gui_file_tree_selection":
+                let selection = try #require(snapshot.fileTreeSelection, "\(golden.name): selection held")
+                #expect([UInt64(selection.generation), selection.focused ? 1 : 0] == [Self.number(golden.expected["Generation"]), Self.number(golden.expected["Flags"]) & 1], "\(golden.name) scalars")
+                Self.expectText(selection.selectedID, golden.expected["SelectedID"], "\(golden.name) id")
+                #expect(snapshot.fileTree == nil, "\(golden.name): a selection makes no tree")
+            case "gui_git_status": Self.expectGitStatus(snapshot.gitStatus, golden.expected, golden.name)
+            case "gui_sidebars": Self.expectSidebars(snapshot.sidebars, golden.expected, golden.name)
+            default: Self.expectObservatory(snapshot.observatory, golden.expected, golden.name)
+            }
+        }
+    }
+
+    @Test("Suite 3g: Swift steps over every sidebar surface the BEAM encodes by its framing, landing on the next command")
+    func sidebarGoldensStepOverExactly() throws {
+        for golden in try Self.loadSidebarGoldens() {
+            var data = golden.payload
+            data.append(contentsOf: [OP_SET_CURSOR_SHAPE, CURSOR_BEAM])
+            let (command, size) = try decodeCommand(data: data, offset: 0)
+            #expect(command == nil && size == golden.payload.count, "\(golden.name): stepped over by its framing")
+            let (next, nextSize) = try decodeCommand(data: data, offset: size)
+            guard case .setCursorShape(.beam) = next else {
+                Issue.record("\(golden.name): the sentinel after the command did not decode"); continue
+            }
+            #expect(nextSize == 2, "\(golden.name): sentinel size")
+        }
+    }
+
+    /// A v4 `gui_file_tree` in `state` with one row per id, and an empty list when `emptyTitle` is given.
+    private static func fileTreeCmd(generation: UInt32, state: UInt8 = 3, flags: UInt8 = 0x03, selectedID: String = "", ids: [String] = [], emptyTitle: String? = nil) -> Data {
+        var body = Data([4, flags, state])
+        appendU32(&body, generation)
+        appendString16(&body, selectedID)
+        appendString16(&body, "/project")
+        appendU16(&body, 30)
+        appendU16(&body, UInt16(ids.count))
+        appendString16(&body, "")
+        for (index, id) in ids.enumerated() {
+            appendU32(&body, UInt32(index))
+            appendU16(&body, 0)
+            body.append(contentsOf: [0, 0])
+            for _ in 0..<4 { appendU16(&body, 0) }
+            body.append(0) // guides
+            for text in [id, "/project/\(id)", id, id] { appendString16(&body, text) }
+            appendString8(&body, "")
+            body.append(0xFF)
+            appendU32(&body, 0)
+            appendString16(&body, "")
+            body.append(contentsOf: [0x6D, 0x80, 0x86, 0xFF])
+        }
+        if let emptyTitle {
+            appendString8(&body, "")
+            appendString16(&body, emptyTitle)
+            appendString16(&body, "")
+            body.append(contentsOf: [0, 0])
+        }
+        var out = Data([OP_GUI_FILE_TREE])
+        appendU32(&out, UInt32(body.count))
+        out.append(body)
+        return out
+    }
+
+    private static func fileTreeSelectionCmd(generation: UInt32, id: String, focused: Bool) -> Data {
+        var body = Data([focused ? 1 : 0])
+        appendU32(&body, generation)
+        appendString16(&body, id)
+        var out = Data([OP_GUI_FILE_TREE_SELECTION])
+        appendU16(&out, UInt16(body.count))
+        out.append(body)
+        return out
+    }
+
+    /// A `gui_git_status` with one entry per section, an optional toast, and the given panel and commit target ids.
+    private static func gitStatusCmd(syncing: UInt8 = 0, sections: [UInt8] = [], toast: String? = nil, panelID: UInt64, commitTargetID: UInt64) -> Data {
+        var out = Data([OP_GUI_GIT_STATUS, 0, syncing])
+        appendU16(&out, 0)
+        appendU16(&out, 0)
+        appendString16(&out, "main")
+        appendU16(&out, UInt16(sections.count))
+        for (index, section) in sections.enumerated() {
+            appendU32(&out, UInt32(index))
+            out.append(contentsOf: [section, 1])
+            appendString16(&out, "lib/\(index).ex")
+        }
+        if let toast {
+            out.append(contentsOf: [1, 0, 0])
+            appendString16(&out, toast)
+            appendU64(&out, 7)
+        } else {
+            out.append(0)
+        }
+        appendString16(&out, "/repo")
+        appendString16(&out, "")
+        appendU16(&out, 0)
+        appendU32(&out, 0)
+        out.append(0)
+        appendU64(&out, panelID)
+        appendU64(&out, commitTargetID)
+        out.append(Data(repeating: 0, count: 7))
+        return out
+    }
+
+    /// A visible `gui_observatory` whose header claims `count` nodes and that holds one node per pid.
+    private static func observatoryCmd(count: UInt16, pids: [String]) -> Data {
+        func section(_ id: UInt8, _ payload: Data) -> Data {
+            var out = Data([id])
+            appendU16(&out, UInt16(payload.count))
+            out.append(payload)
+            return out
+        }
+        var header = Data([1])
+        appendU16(&header, count)
+        var body = section(0x01, header)
+        for pid in pids {
+            var node = Data()
+            appendString8(&node, pid)
+            appendString8(&node, "")
+            appendString16(&node, "Proc")
+            node.append(contentsOf: [0, 0])
+            appendU32(&node, 1)
+            appendU16(&node, 0)
+            appendU32(&node, 1)
+            body.append(section(0x02, node))
+        }
+        var out = Data([OP_GUI_OBSERVATORY])
+        appendU32(&out, UInt32(body.count))
+        out.append(body)
+        return out
+    }
+
+    @Test("Suite 3g: a file tree selection lands only on the tree of its generation; git status shows by its panel id; each surface keeps its identity until sent again; a keyframe clears them")
+    func sidebarIdentityMergesAndRefusals() throws {
+        let goldens = try Self.loadSidebarGoldens()
+        let sidebars = try Self.golden("gui_sidebars.sorted_by_order", in: goldens)
+        let observatory = try Self.golden("gui_observatory.typical", in: goldens)
+        let tree = Self.fileTreeCmd(generation: 5, selectedID: "a", ids: ["a", "b"])
+
+        var rust = MingaCoreSession()
+        func delta(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var frame = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq - 1, generation: 1)
+            for command in commands { frame.append(command) }
+            frame.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(frame))
+        }
+        func same(_ a: MingaChromeSnapshot, _ b: MingaChromeSnapshot) -> [Bool] {
+            [a.hasSameFileTree(as: b), a.hasSameFileTreeSelection(as: b), a.hasSameGitStatus(as: b), a.hasSameSidebars(as: b), a.hasSameObservatory(as: b)]
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.fileTree == nil && empty.fileTreeSelection == nil && empty.gitStatus == nil && empty.sidebars == nil && empty.observatory == nil)
+        let git = Self.gitStatusCmd(sections: [0, 9, 3], panelID: 4, commitTargetID: 5)
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([tree, git, sidebars, observatory]))).framesCommitted == 1)
+        _ = rust.drainOutbound()
+        let first = rust.chromeSnapshot()
+        #expect(same(first, empty) == [false, true, false, false, false])
+        // An unknown section is accepted: its entry is dropped and the core reports it for Swift's warning log, as Swift's decoder did.
+        #expect(first.gitStatus?.entries.map(\.section) == [0, 3])
+        #expect(first.gitStatus?.warnings == ["Invalid git status section: 9"])
+
+        // A frame that sends none keeps every command; the same bytes sent again are new commands.
+        #expect(delta(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(same(retained, first) == Array(repeating: true, count: 5))
+        #expect(delta(3, [tree, git, sidebars, observatory]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(same(resent, retained) == [false, true, false, false, false])
+        #expect(resent.fileTree == first.fileTree && resent.gitStatus == first.gitStatus && resent.sidebars == first.sidebars && resent.observatory == first.observatory)
+
+        // A selection of the tree's generation lands without a new tree command; an id the tree does not hold still moves focus.
+        #expect(delta(4, [Self.fileTreeSelectionCmd(generation: 5, id: "b", focused: false)]).framesCommitted == 1)
+        let selected = rust.chromeSnapshot()
+        #expect(same(selected, resent) == [true, false, true, true, true])
+        #expect(selected.fileTree?.selectedID == "b" && selected.fileTree?.focused == false)
+        #expect(delta(5, [Self.fileTreeSelectionCmd(generation: 5, id: "gone", focused: true)]).framesCommitted == 1)
+        let refocused = rust.chromeSnapshot()
+        #expect(refocused.fileTree?.selectedID == "b" && refocused.fileTree?.focused == true)
+        // A selection of another generation is held but leaves the tree as it was.
+        #expect(delta(6, [Self.fileTreeSelectionCmd(generation: 4, id: "a", focused: false)]).framesCommitted == 1)
+        let stale = rust.chromeSnapshot()
+        #expect(!stale.hasSameFileTreeSelection(as: refocused) && stale.fileTree == refocused.fileTree)
+        #expect(stale.fileTreeSelection?.generation == 4)
+        // A tree and then its selection in one frame land in wire order; a new tree clears the held selection.
+        #expect(delta(7, [Self.fileTreeCmd(generation: 6, ids: ["a", "b"]), Self.fileTreeSelectionCmd(generation: 6, id: "a", focused: false)]).framesCommitted == 1)
+        #expect(rust.chromeSnapshot().fileTree?.selectedID == "a")
+        #expect(delta(8, [Self.fileTreeCmd(generation: 7, ids: ["a"])]).framesCommitted == 1)
+        let fresh = rust.chromeSnapshot()
+        #expect(fresh.fileTreeSelection == nil && fresh.fileTree?.generation == 7)
+
+        // A git status with panel id 0 is held hidden with its toast and syncing state.
+        #expect(delta(9, [Self.gitStatusCmd(syncing: 1, toast: "Pushed", panelID: 0, commitTargetID: 0)]).framesCommitted == 1)
+        let hidden = try #require(rust.chromeSnapshot().gitStatus)
+        #expect(hidden.panelID == 0 && hidden.syncing && hidden.toast?.message == "Pushed")
+
+        // Frames Swift's retired decoders refused: the core refuses each and changes nothing.
+        let before = rust.chromeSnapshot()
+        for (label, bad) in [
+            ("syncing 2", Self.gitStatusCmd(syncing: 2, panelID: 4, commitTargetID: 5)),
+            ("panel without a commit target", Self.gitStatusCmd(panelID: 4, commitTargetID: 0)),
+            ("an empty list on a ready tree", Self.fileTreeCmd(generation: 8, ids: ["a"], emptyTitle: "Nothing")),
+            ("an Observatory count the nodes do not match", Self.observatoryCmd(count: 2, pids: ["<0.1.0>"])),
+        ] {
+            let status = delta(10, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(same(rust.chromeSnapshot(), before) == Array(repeating: true, count: 5), "\(label): unchanged")
+        }
+        #expect(delta(10, [Self.observatoryCmd(count: 1, pids: ["<0.1.0>"])]).framesCommitted == 1, "a matching count is accepted")
+
+        // A keyframe that sends none leaves none; earlier snapshots keep what they held.
+        #expect(rust.feedData(Self.packet4(Self.overlayKeyframe([], seq: 11))).framesCommitted == 1)
+        let cleared = rust.chromeSnapshot()
+        #expect(cleared.fileTree == nil && cleared.fileTreeSelection == nil && cleared.gitStatus == nil && cleared.sidebars == nil && cleared.observatory == nil)
+        rust = MingaCoreSession()
+        #expect(first.sidebars?.sidebars.count == 3 && refocused.fileTree?.rows.count == 2)
     }
 }

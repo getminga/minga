@@ -1,6 +1,6 @@
 import Foundation
 
-// The shared Rust core decodes and retains which-key, the picker with its preview, the minibuffer, completion, hover, signature help and the float popup; Swift reads them from its chrome snapshot. These walk their bespoke framing only far enough to step over them, so the core alone decides what they hold and refuses what it cannot read.
+// The shared Rust core decodes and retains which-key, the picker with its preview, the minibuffer, completion, hover, signature help, the float popup and git status; Swift reads them from its chrome snapshot. These walk their bespoke framing only far enough to step over them, so the core alone decides what they hold and refuses what it cannot read.
 
 /// The size of a `gui_which_key` command.
 func coreOwnedWhichKeyCommandSize(data: Data, rest: Int) throws -> Int {
@@ -135,5 +135,34 @@ func coreOwnedFloatPopupCommandSize(data: Data, rest: Int) throws -> Int {
     try cursor.advance(by: 4) // width, height
     try skipString16(&cursor) // title
     for _ in 0..<(try cursor.readUInt16()) { try skipString16(&cursor) } // lines
+    return cursor.index - rest + 1
+}
+
+/// The size of a `gui_git_status` command, which has no length prefix: the header, the entries, the toast (whose fields follow only when `present` is 1), the paths and counts, the panel and commit target ids, and the trailing `empty_list`.
+func coreOwnedGitStatusCommandSize(data: Data, rest: Int) throws -> Int {
+    var cursor = try ByteCursor(data, range: rest..<data.endIndex)
+    try cursor.advance(by: 6) // repo state, syncing, ahead, behind
+    try skipString16(&cursor) // branch
+    for _ in 0..<(try cursor.readUInt16()) { // entries: path hash, section, status, path
+        try cursor.advance(by: 6)
+        try skipString16(&cursor)
+    }
+    if try cursor.readUInt8() == 1 { // toast: level, action, message, id
+        try cursor.advance(by: 2)
+        try skipString16(&cursor)
+        try cursor.advance(by: 8)
+    }
+    try skipString16(&cursor) // entry base path
+    try skipString16(&cursor) // last commit message
+    try cursor.advance(by: 23) // stash count, terminal cursor, collapsed sections, panel id, commit target id
+    try skipString8(&cursor) // empty list: glyph, title, why, selected, actions
+    try skipString16(&cursor)
+    try skipString16(&cursor)
+    try cursor.advance(by: 1)
+    for _ in 0..<(try cursor.readUInt8()) { // action: id, key, label
+        try skipString8(&cursor)
+        try skipString16(&cursor)
+        try skipString16(&cursor)
+    }
     return cursor.index - rest + 1
 }

@@ -149,7 +149,8 @@ struct DecoderTruncatedGUIChromeTests {
         }
     }
 
-    @Test("gui_file_tree truncated entry")
+    // The shared Rust core decodes the tree's rows; Swift only steps over the command, so a length past the packet is what it refuses.
+    @Test("gui_file_tree fails closed on a truncated len32 envelope")
     func truncatedFileTree() {
         var payload = Data()
         payload.append(1) // version
@@ -161,7 +162,7 @@ struct DecoderTruncatedGUIChromeTests {
         payload.append(0xAA) // incomplete row
 
         var data = Data([OP_GUI_FILE_TREE])
-        data.append(contentsOf: [0x00, 0x00, 0x00, UInt8(payload.count)])
+        data.append(contentsOf: [0x00, 0x00, 0x00, UInt8(payload.count + 4)])
         data.append(payload)
 
         #expect(throws: ProtocolDecodeError.self) {

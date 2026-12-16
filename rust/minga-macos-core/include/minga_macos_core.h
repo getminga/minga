@@ -1213,6 +1213,135 @@ bool minga_chrome_snapshot_float_popup(const MingaChromeSnapshot *snapshot, Ming
 bool minga_chrome_snapshot_float_popup_line(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
 bool minga_chrome_snapshot_same_float_popup(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/** The last file tree command, hidden or not. `tree_flags` and `tree_state` are the wire bytes; `selected_id` and `focused` are the command's, replaced by a selection merged since. */
+typedef struct MingaFileTree {
+    uint8_t tree_flags;
+    uint8_t tree_state;
+    uint32_t generation;
+    MingaBytes selected_id;
+    bool focused;
+    MingaBytes root;
+    uint16_t tree_width;
+    MingaBytes error_reason;
+    size_t row_count;
+    bool has_empty;
+} MingaFileTree;
+
+/** One file tree row. `row_flags`, `git_status` and `editing_type` are the wire bytes; `guides` holds one byte per ancestor level, nonzero where a guide line continues. */
+typedef struct MingaFileTreeRow {
+    uint32_t path_hash;
+    uint16_t row_flags;
+    uint8_t depth;
+    uint8_t git_status;
+    uint16_t diagnostic_error_count;
+    uint16_t diagnostic_warning_count;
+    uint16_t diagnostic_info_count;
+    uint16_t diagnostic_hint_count;
+    const uint8_t *guides;
+    size_t guide_count;
+    MingaBytes id;
+    MingaBytes path;
+    MingaBytes rel_path;
+    MingaBytes name;
+    MingaBytes icon;
+    uint8_t editing_type;
+    uint32_t editing_token;
+    MingaBytes editing_text;
+    uint32_t icon_color;
+    uint8_t heat_level;
+} MingaFileTreeRow;
+
+/** The `gui_file_tree_selection` sent since the last file tree command, as sent. */
+typedef struct MingaFileTreeSelection {
+    bool focused;
+    uint32_t generation;
+    MingaBytes selected_id;
+} MingaFileTreeSelection;
+
+/** The last git status command; a `panel_id` of 0 hides the panel while its toast and syncing state still apply. `repo_state`, `toast_level` and `toast_action` are the wire bytes; the toast fields are set when `has_toast`. */
+typedef struct MingaGitStatus {
+    uint8_t repo_state;
+    bool syncing;
+    uint16_t ahead;
+    uint16_t behind;
+    MingaBytes branch;
+    size_t entry_count;
+    bool has_toast;
+    uint8_t toast_level;
+    uint8_t toast_action;
+    MingaBytes toast_message;
+    uint64_t toast_id;
+    MingaBytes entry_base_path;
+    MingaBytes last_commit_message;
+    uint16_t stash_count;
+    uint64_t panel_id;
+    uint64_t commit_target_id;
+    size_t warning_count;
+} MingaGitStatus;
+
+/** One git status entry, of a section the frontend draws. `section` and `status` are the wire bytes. */
+typedef struct MingaGitStatusEntry {
+    uint32_t path_hash;
+    uint8_t section;
+    uint8_t status;
+    MingaBytes path;
+} MingaGitStatusEntry;
+
+typedef struct MingaSidebars {
+    MingaBytes active_id;
+    size_t sidebar_count;
+} MingaSidebars;
+
+/** One hosted sidebar. `flags` bit 0 is visible, bit 1 focused; `badge_count` is 0xFFFF for no badge. */
+typedef struct MingaSidebar {
+    MingaBytes id;
+    MingaBytes display_name;
+    MingaBytes semantic_kind;
+    MingaBytes icon;
+    uint16_t order;
+    uint8_t flags;
+    uint16_t preferred_width;
+    uint16_t badge_count;
+} MingaSidebar;
+
+/** One Observatory process. `process_class` is the wire byte; `samples` is the last sparkline sent for its pid, normalized to [0, 65535], and empty when none was. */
+typedef struct MingaObservatoryNode {
+    MingaBytes pid;
+    MingaBytes parent_pid;
+    MingaBytes name;
+    uint8_t process_class;
+    uint8_t depth;
+    uint32_t memory;
+    uint16_t message_queue_len;
+    uint32_t reductions;
+    const uint16_t *samples;
+    size_t sample_count;
+} MingaObservatoryNode;
+
+bool minga_chrome_snapshot_file_tree(const MingaChromeSnapshot *snapshot, MingaFileTree *out);
+bool minga_chrome_snapshot_file_tree_row(const MingaChromeSnapshot *snapshot, size_t index, MingaFileTreeRow *out);
+bool minga_chrome_snapshot_file_tree_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_file_tree_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_file_tree_close_hint(const MingaChromeSnapshot *snapshot, MingaEmptyListAction *out);
+/** Whether both hold the tree of the very same `gui_file_tree` command; a selection merged into it since does not count. */
+bool minga_chrome_snapshot_same_file_tree(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_file_tree_selection(const MingaChromeSnapshot *snapshot, MingaFileTreeSelection *out);
+bool minga_chrome_snapshot_same_file_tree_selection(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_git_status(const MingaChromeSnapshot *snapshot, MingaGitStatus *out);
+bool minga_chrome_snapshot_git_status_entry(const MingaChromeSnapshot *snapshot, size_t index, MingaGitStatusEntry *out);
+/** Writes warning `index`, a line the shell logs once for this git status command. */
+bool minga_chrome_snapshot_git_status_warning(const MingaChromeSnapshot *snapshot, size_t index, MingaBytes *out);
+bool minga_chrome_snapshot_git_status_empty(const MingaChromeSnapshot *snapshot, MingaEmptyList *out);
+bool minga_chrome_snapshot_git_status_empty_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+bool minga_chrome_snapshot_same_git_status(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+bool minga_chrome_snapshot_sidebars(const MingaChromeSnapshot *snapshot, MingaSidebars *out);
+bool minga_chrome_snapshot_sidebar(const MingaChromeSnapshot *snapshot, size_t index, MingaSidebar *out);
+bool minga_chrome_snapshot_same_sidebars(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+/** Writes how many processes the visible Observatory holds; false while it is hidden. */
+bool minga_chrome_snapshot_observatory(const MingaChromeSnapshot *snapshot, size_t *out);
+bool minga_chrome_snapshot_observatory_node(const MingaChromeSnapshot *snapshot, size_t index, MingaObservatoryNode *out);
+bool minga_chrome_snapshot_same_observatory(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 
