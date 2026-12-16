@@ -184,10 +184,10 @@ defmodule MingaEditor.Renderer.SearchHighlight do
          %{
            workspace: %{
              buffers: %{active: buffer},
-             editing: %{mode_state: %{visual_lines: {buffer, version, first, last}}}
+             editing: %{mode_state: %{visual_lines: {buffer, {version, sequence}, first, last}}}
            }
          },
-         %{version: version} = snapshot
+         %{version: version, change_sequence: sequence} = snapshot
        ) do
     last_text_line = RenderSnapshot.last_text_line(snapshot)
     {min(first, last_text_line), min(last, last_text_line)}

@@ -371,6 +371,7 @@ defmodule Minga.Frontend.NativeIPCTest do
         "target_token" => "1",
         "buffer_id" => "2",
         "buffer_revision" => 0,
+        "buffer_sequence" => 0,
         "line" => 0,
         "column" => 0
       },
@@ -381,8 +382,21 @@ defmodule Minga.Frontend.NativeIPCTest do
         "target_token" => "1",
         "buffer_id" => "2",
         "buffer_revision" => 0,
+        "buffer_sequence" => 0,
         "line" => 1,
         "column" => -1
+      },
+      %{
+        "version" => 1,
+        "type" => "goto_location",
+        "tab_id" => 1,
+        "pane_id" => 1,
+        "target_token" => "1",
+        "buffer_id" => "2",
+        "buffer_revision" => 0,
+        "buffer_sequence" => -1,
+        "line" => 1,
+        "column" => 0
       },
       %{
         "type" => "focus_pane",
@@ -435,6 +449,65 @@ defmodule Minga.Frontend.NativeIPCTest do
 
     assert Server.operation_counts(server(ctx.supervisor)) == before_counts
     refute_receive {:navigation_request, _, _, _}, 0
+  end
+
+  test "v1 goto_location accepts an opaque target without sequence and settles with v1 receipts",
+       ctx do
+    socket = connect(ctx.descriptor)
+    send_json(socket, hello(ctx.descriptor))
+
+    send_json(socket, %{
+      "version" => 1,
+      "type" => "goto_location",
+      "app_instance_id" => ctx.descriptor["app_instance_id"],
+      "core_instance_id" => ctx.descriptor["core_instance_id"],
+      "tab_id" => 1,
+      "pane_id" => 1,
+      "target_token" => "9223372036854775811",
+      "buffer_id" => "9223372036854775812",
+      "buffer_revision" => 4,
+      "line" => 2,
+      "column" => 3
+    })
+
+    assert %{"version" => 1, "type" => "accepted", "receipt" => accepted} = recv_json(socket)
+    assert accepted["kind"] == "goto_location"
+    assert_receive {:navigation_request, _identity, command, _receipt}
+    assert command.kind == :goto_location
+    assert command.buffer_sequence == nil
+    assert %{"version" => 1, "type" => "progress"} = recv_json(socket)
+    assert %{"version" => 1, "type" => "completed"} = recv_json(socket)
+    :gen_tcp.close(socket)
+  end
+
+  test "the server advertises and accepts only integer v1", ctx do
+    socket = connect(ctx.descriptor)
+    send_json(socket, hello(ctx.descriptor))
+    send_json(socket, %{"version" => 1, "type" => "capabilities"})
+
+    assert %{"version" => 1, "type" => "capabilities", "supported_versions" => [1]} =
+             recv_json(socket)
+
+    :gen_tcp.close(socket)
+
+    for version <- [2, 1.0] do
+      socket = connect(ctx.descriptor)
+      send_json(socket, %{hello(ctx.descriptor) | "version" => version})
+
+      assert %{"version" => 1, "type" => "error", "code" => "authentication_failed"} =
+               recv_json(socket)
+
+      :gen_tcp.close(socket)
+
+      socket = connect(ctx.descriptor)
+      send_json(socket, hello(ctx.descriptor))
+      send_json(socket, %{"version" => version, "type" => "probe"})
+
+      assert %{"version" => 1, "type" => "error", "code" => "unsupported_command"} =
+               recv_json(socket)
+
+      :gen_tcp.close(socket)
+    end
   end
 
   test "admits one typed semantic operation and returns its non-replayed receipt", ctx do

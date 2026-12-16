@@ -411,9 +411,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
   @spec encode_modeline_target(Segment.target()) :: String.t()
   defp encode_modeline_target(nil), do: ""
 
-  defp encode_modeline_target({:next_minga_change, window, buffer, text, review, point}) do
+  defp encode_modeline_target({:next_minga_change, window, buffer, text, sequence, review, point}) do
     owner = :erlang.pid_to_list(buffer)
-    "next_minga_change_at:#{window}:#{owner}:#{text}:#{review}:#{point}"
+    "next_minga_change_at:#{window}:#{owner}:#{text}:#{sequence}:#{review}:#{point}"
   end
 
   defp encode_modeline_target({:toggle_agent_conversation, id}),
@@ -421,9 +421,9 @@ defmodule Minga.Frontend.Adapter.GUI.StatusBarEncoder do
 
   defp encode_modeline_target(
          {:task_review_selection, command,
-          {window, generation, offer, source, source_generation, version}}
+          {window, generation, offer, source, source_generation, version, sequence}}
        ) do
-    "task_review_selection:#{command}:#{window}:#{generation}:#{offer}:#{source}:#{source_generation}:#{version}"
+    "task_review_selection:#{command}:#{window}:#{generation}:#{offer}:#{source}:#{source_generation}:#{version}:#{sequence}"
   end
 
   defp encode_modeline_target(target), do: Atom.to_string(target)

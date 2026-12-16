@@ -74,9 +74,9 @@ defmodule MingaEditor.Commands.FormattingSchedulerTest do
     scheduler = start_supervised!({EffectScheduler, task_supervisor: task_supervisor})
     state = TestHelpers.base_state(effect_scheduler: scheduler, rendering: :disabled)
     buffer = state.workspace.buffers.active
-    version = Buffer.version(buffer)
-    save = {:save_after_format, buffer, version, :save}
-    quit = {:save_after_format, buffer, version, {:application_quit, 1, [], "example.ex"}}
+    snapshot = Buffer.file_sync_revision(buffer)
+    save = {:save_after_format, buffer, snapshot, :save}
+    quit = {:save_after_format, buffer, snapshot, {:application_quit, 1, [], "example.ex"}}
 
     assert {:ready, save_state} = Formatting.format_for_save(state, buffer, save)
 

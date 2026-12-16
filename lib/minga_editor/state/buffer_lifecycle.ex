@@ -19,7 +19,10 @@ defmodule MingaEditor.State.BufferLifecycle do
           buffer_crashes: %{pid() => BufferCrashedEvent.t()},
           crash_recovered: MapSet.t(pid()),
           retained_files: MapSet.t(pid()),
-          result_lists: %{optional(pid()) => {non_neg_integer(), MingaEditor.ResultList.t()}},
+          result_lists: %{
+            optional(pid()) =>
+              {{non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, MingaEditor.ResultList.t()}
+          },
           result_open: MingaEditor.ResultListWorkflow.batch() | nil,
           buffer_add_context: MingaEditor.Shell.buffer_add_context()
         }
@@ -78,11 +81,19 @@ defmodule MingaEditor.State.BufferLifecycle do
     }
 
   @doc "Associates an immutable result list with its registered read-only buffer."
-  @spec retain_result_list(t(), pid(), non_neg_integer(), MingaEditor.ResultList.t()) :: t()
-  def retain_result_list(%__MODULE__{} = lifecycle, pid, version, list) when is_pid(pid),
-    do: %{lifecycle | result_lists: Map.put_new(lifecycle.result_lists, pid, {version, list})}
+  @spec retain_result_list(
+          t(),
+          pid(),
+          {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()},
+          MingaEditor.ResultList.t()
+        ) :: t()
+  def retain_result_list(%__MODULE__{} = lifecycle, pid, {_version, _seq} = revision, list)
+      when is_pid(pid),
+      do: %{lifecycle | result_lists: Map.put_new(lifecycle.result_lists, pid, {revision, list})}
 
-  @spec result_list(t(), pid()) :: {non_neg_integer(), MingaEditor.ResultList.t()} | nil
+  @spec result_list(t(), pid()) ::
+          {{non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}, MingaEditor.ResultList.t()}
+          | nil
   def result_list(%__MODULE__{result_lists: lists}, pid), do: Map.get(lists, pid)
 
   @doc "Installs or clears the result-open batch owned by the Editor mailbox."

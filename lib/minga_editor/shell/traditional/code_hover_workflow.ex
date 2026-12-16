@@ -209,9 +209,14 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
   end
 
   @spec review_offer_current?(HoverPopup.code_source()) :: boolean()
-  defp review_offer_current?(%{buffer: buffer, version: version, review_offer: target})
+  defp review_offer_current?(%{
+         buffer: buffer,
+         version: version,
+         sequence: sequence,
+         review_offer: target
+       })
        when target != nil,
-       do: Buffer.review_offer_current(buffer, version, target) == :ok
+       do: Buffer.review_offer_current(buffer, {version, sequence}, target) == :ok
 
   defp review_offer_current?(_source), do: true
 
@@ -676,7 +681,8 @@ defmodule MingaEditor.Shell.Traditional.CodeHoverWorkflow do
         reader = state.render.text_interaction_reader
 
         anchor == source.anchor and TextEvent.same_hit?(sample, original) and reader != nil and
-          Reader.source(reader, window, presentation) == {:ok, {source.buffer, source.version}}
+          Reader.source_revision(reader, window, presentation) ==
+            {:ok, {source.buffer, source.version, source.sequence}}
 
       _moved ->
         false

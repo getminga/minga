@@ -785,7 +785,7 @@ defmodule MingaEditor.MCP.Tools do
     info = Buffer.listing_info(buf)
     buf_type = Buffer.buffer_type(buf)
     {line, byte_col} = Buffer.cursor(buf)
-    version = Buffer.version(buf)
+    {version, _seq} = Buffer.sync_revision(buf)
 
     active_file = %{
       "name" => info.name,

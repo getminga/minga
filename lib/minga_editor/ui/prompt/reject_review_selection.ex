@@ -16,8 +16,8 @@ defmodule MingaEditor.UI.Prompt.RejectReviewSelection do
 
   @impl true
   @spec on_submit(String.t(), State.t(), map() | nil) :: State.t()
-  def on_submit(_text, state, %{review: review}),
-    do: ActMenuWorkflow.confirm_review_reject(state, review)
+  def on_submit(_text, state, %{review: review, snapshot: snapshot}),
+    do: ActMenuWorkflow.confirm_review_reject(state, review, snapshot)
 
   def on_submit(text, state, _context), do: on_submit(text, state)
 end

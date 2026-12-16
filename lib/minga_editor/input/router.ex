@@ -32,6 +32,7 @@ defmodule MingaEditor.Input.Router do
   alias MingaEditor.Shell.Traditional.CodeHoverWorkflow
   alias MingaEditor.Shell.Traditional.HoverPopupWorkflow
   alias MingaEditor.Shell.Traditional.InFileReview
+  alias MingaEditor.Shell.Traditional.ModalWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias MingaEditor.State, as: EditorState
   alias MingaEditor.State.Mouse, as: MouseState
@@ -381,6 +382,7 @@ defmodule MingaEditor.Input.Router do
     |> InFileReview.resume_ready()
     |> MingaEditor.Shell.Traditional.TaskReviewWorkflow.sync_cursor()
     |> CodeHoverWorkflow.reconcile_source()
+    |> ModalWorkflow.reconcile_completion_buffer()
     |> NoticeWorkflow.reconcile_source()
     |> HoverPopupWorkflow.clear_finished_act_prefix()
     |> LspActions.reconcile_selection()

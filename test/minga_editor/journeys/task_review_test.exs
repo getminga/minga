@@ -1382,7 +1382,7 @@ defmodule MingaEditor.Journeys.TaskReviewTest do
         data: review_modeline_data(ctx).common.status
       })
 
-    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){5}\d+/, packet)
+    [target] = Regex.run(~r/task_review_selection:#{command}:(?:\d+:){6}\d+/, packet)
     target
   end
 

@@ -5,6 +5,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   Rows are fixed for the lifetime of their offer. Selection moves without rebuilding the rows. A frontend activates a row by its offered ID, never by the visible index or the editor's current cursor.
   """
 
+  alias Minga.Buffer.TextSnapshot
   alias Minga.Diagnostics
   alias Minga.Diagnostics.Diagnostic
   alias Minga.RenderModel.UI.DiagnosticsDrawer, as: DrawerModel
@@ -22,6 +23,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   @opaque t :: %__MODULE__{
             id: offer_id(),
             source: source(),
+            snapshot: TextSnapshot.identity() | nil,
             rows: tuple(),
             row_indices: %{row_id() => non_neg_integer()},
             check: check(),
@@ -29,7 +31,7 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
           }
 
   @enforce_keys [:id, :source, :rows, :row_indices, :check]
-  defstruct [:id, :source, :rows, :row_indices, :check, selected: 0]
+  defstruct [:id, :source, :rows, :row_indices, :check, snapshot: nil, selected: 0]
 
   @doc "Offers a captured publication with rows in document order and an ID unique to the offer."
   @spec new(offer_id(), source(), [DrawerModel.row()], check()) :: t()
@@ -55,6 +57,15 @@ defmodule MingaEditor.Shell.Traditional.DiagnosticsDrawer do
   @doc "Returns the offer ID and the ordered resident rows. Neither changes when selection moves."
   @spec publication(t()) :: {offer_id(), tuple()}
   def publication(%__MODULE__{id: id, rows: rows}), do: {id, rows}
+
+  @doc "Attaches the exact buffer snapshot captured alongside the diagnostic offer."
+  @spec with_snapshot(t(), TextSnapshot.identity()) :: t()
+  def with_snapshot(%__MODULE__{} = drawer, {_, _, _} = snapshot),
+    do: %{drawer | snapshot: snapshot}
+
+  @doc "Returns the exact buffer snapshot captured with the drawer offer, if present."
+  @spec snapshot(t()) :: TextSnapshot.identity() | nil
+  def snapshot(%__MODULE__{snapshot: snapshot}), do: snapshot
 
   @doc "Returns the captured window, buffer and publication."
   @spec source(t()) :: source()

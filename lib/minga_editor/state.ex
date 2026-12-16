@@ -699,9 +699,24 @@ defmodule MingaEditor.State do
     %{state | buffer_lifecycle: lifecycle}
   end
 
+  @doc "Removes a retired buffer across every root owner and returns its retired LSP operations."
+  @spec retire_buffer(t(), pid()) :: {t(), [LSPState.retired_operation()], [pid()]}
+  def retire_buffer(%__MODULE__{} = state, pid) when is_pid(pid) do
+    {lsp, retired_operations, leftover_workers} =
+      LSPState.retire_buffer_operations(state.lsp, pid)
+
+    feedback = settle_retired_lsp_feedback(state.feedback, retired_operations)
+    state = do_remove_buffer(state, pid, lsp, feedback)
+    {state, retired_operations, leftover_workers}
+  end
+
   @doc "Removes a retired buffer across every root owner that retains its identity."
   @spec remove_buffer(t(), pid()) :: t()
-  def remove_buffer(%__MODULE__{} = state, pid) when is_pid(pid) do
+  def remove_buffer(%__MODULE__{} = state, pid) when is_pid(pid),
+    do: elem(retire_buffer(state, pid), 0)
+
+  @spec do_remove_buffer(t(), pid(), LSPState.t(), Feedback.t()) :: t()
+  defp do_remove_buffer(state, pid, lsp, feedback) do
     parser = ParserState.retire_buffer(state.parser, pid)
     lifecycle = BufferLifecycle.retire_monitor(state.buffer_lifecycle, pid)
 
@@ -714,7 +729,6 @@ defmodule MingaEditor.State do
     runtime = ShellRuntime.retire_buffer(state.shell_runtime, pid)
     git = GitState.retire_buffer(state.git, pid)
     remote = Remote.retire_buffer(state.remote, pid)
-    lsp = LSPState.retire_buffer(state.lsp, pid)
 
     %{
       state
@@ -724,9 +738,40 @@ defmodule MingaEditor.State do
         shell_runtime: runtime,
         git: git,
         lsp: lsp,
+        feedback: feedback,
         remote: remote
     }
     |> Conversations.retire_prompt_buffer(pid)
+  end
+
+  @spec settle_retired_lsp_feedback(Feedback.t(), [LSPState.retired_operation()]) :: Feedback.t()
+  defp settle_retired_lsp_feedback(feedback, retired_operations) do
+    Enum.reduce(retired_operations, feedback, fn
+      {_ref, {:workspace_operation, :rename, operation_id, _tab_id, _context}, _worker}, acc ->
+        finish_retired_operation_feedback(acc, operation_id, "Rename cancelled: buffer closed")
+
+      {_ref, {:navigation, {:references, operation_id}, _context, _tab_id, _cursor, _focus},
+       _worker},
+      acc ->
+        finish_retired_operation_feedback(
+          acc,
+          operation_id,
+          "References cancelled: buffer closed"
+        )
+
+      _other, acc ->
+        acc
+    end)
+  end
+
+  @spec finish_retired_operation_feedback(Feedback.t(), Operation.id(), String.t()) ::
+          Feedback.t()
+  defp finish_retired_operation_feedback(feedback, operation_id, message) do
+    if OperationFeedback.active?(feedback.operation_feedback, operation_id) do
+      Feedback.finish_operation(feedback, operation_id, :stale, message)
+    else
+      feedback
+    end
   end
 
   @doc "Enters the zero-buffer launchpad and retires every departing file tab operation."

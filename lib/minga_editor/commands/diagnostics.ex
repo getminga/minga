@@ -10,6 +10,7 @@ defmodule MingaEditor.Commands.Diagnostics do
 
   alias Minga.Buffer
   alias Minga.Buffer.Cursor
+  alias Minga.Buffer.CursorContext
   alias MingaEditor.Shell.Traditional.DiagnosticsDrawerWorkflow
   alias MingaEditor.Shell.Traditional.NoticeWorkflow
   alias Minga.Diagnostics
@@ -55,10 +56,12 @@ defmodule MingaEditor.Commands.Diagnostics do
 
       path ->
         uri = SyncServer.path_to_uri(path)
-        {version, cursor} = Buffer.inspection_marker(buf)
+        context = Buffer.cursor_context(buf)
+        cursor = CursorContext.position(context)
 
         with {_, _} = position <- destination(Diagnostics.for_uri(uri), buf, cursor, direction),
-             {:ok, _point} <- Buffer.move_to_if_version(buf, version, position) do
+             {:ok, _point} <-
+               Buffer.move_to_if_snapshot(buf, CursorContext.identity(context), position) do
           %{
             state
             | workspace: MingaEditor.Session.State.mark_authoritative_scroll(state.workspace)

@@ -237,6 +237,24 @@ defmodule Minga.Parser.ManagerTest do
 
       assert Manager.request_indent(buffer, 2, server) == 2
     end
+
+    test "query/5 rejects stale ChangeLog sequence after edit+undo version aliasing and accepts current sequence" do
+      server = start_parser_manager()
+      buffer = setup_buffer_ready(server, "elixir", "def foo do\nvalue\nend\n")
+      {0, seq0} = Minga.Buffer.sync_revision(buffer)
+
+      :ok = Minga.Buffer.move_to(buffer, {1, 0})
+      :ok = Minga.Buffer.insert_text(buffer, "x")
+      :ok = Minga.Buffer.undo(buffer)
+      assert {0, seq2} = Minga.Buffer.sync_revision(buffer)
+      assert seq2 > seq0
+
+      stale_req = Manager.query(buffer, seq0, {:indent, 1}, 2_000, server)
+      assert {:reply, {:error, :stale}} = :gen_server.wait_response(stale_req, 5_000)
+
+      current_req = Manager.query(buffer, seq2, {:indent, 1}, 2_000, server)
+      assert {:reply, {:ok, 1}} = :gen_server.wait_response(current_req, 5_000)
+    end
   end
 
   describe "request_structural_nav/5" do

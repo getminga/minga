@@ -2518,9 +2518,9 @@ defmodule MingaEditor.Renderer.ServerTest do
     input_ids = if input_identity, do: LineIdentity.source_ids(input_identity), else: nil
     input_sequence = window.render_cache.applied_change_sequence
 
-    expected_version = Window.expected_buffer_version(window)
+    expected_revision = Window.expected_buffer_revision(window)
     {:buffer, buffer} = window.content
-    {:ok, snapshot} = Minga.Buffer.render_lines(buffer, expected_version, 0, 0)
+    {:ok, snapshot} = Minga.Buffer.render_lines(buffer, expected_revision, 0, 0)
     updated_window = Window.sync_line_identity(window, snapshot)
     output_identity = Window.line_identity(updated_window)
 

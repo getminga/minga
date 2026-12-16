@@ -826,6 +826,96 @@ size_t minga_chrome_snapshot_picker_preview_segment_count(const MingaChromeSnaps
 bool minga_chrome_snapshot_picker_preview_segment(const MingaChromeSnapshot *snapshot, size_t line, size_t segment, MingaPreviewSegment *out);
 bool minga_chrome_snapshot_same_picker_preview(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
 
+/**
+ * The committed status bar (`gui_status_bar`, 0x76). A section the BEAM did not send reads as zero and empty, except where a `has_*` flag says whether it was sent.
+ * `agent_session` is true for the agent chat variant of section 0x09, which alone carries `model_name`, `message_count` and `session_status`.
+ * The modeline (0x0B, format 3 or 4) has `left_segment_count` then `right_segment_count` segments, read with `minga_chrome_snapshot_status_bar_segment`.
+ * Every `MingaBytes` borrows from the snapshot until `minga_chrome_snapshot_free`.
+ */
+typedef struct MingaStatusBar {
+    uint8_t content_kind;
+    uint8_t mode;
+    uint8_t flags;
+    uint32_t cursor_line;
+    uint32_t cursor_col;
+    uint32_t line_count;
+    uint16_t error_count;
+    uint16_t warning_count;
+    uint16_t info_count;
+    uint16_t hint_count;
+    uint8_t lsp_status;
+    uint8_t parser_status;
+    MingaBytes git_branch;
+    uint16_t git_added;
+    uint16_t git_modified;
+    uint16_t git_deleted;
+    MingaBytes file_icon;
+    uint32_t file_icon_color;
+    MingaBytes filename;
+    MingaBytes filetype;
+    MingaBytes message;
+    size_t message_action_count;
+    uint8_t macro_register;
+    bool has_agent;
+    bool agent_session;
+    MingaBytes model_name;
+    uint32_t message_count;
+    uint8_t session_status;
+    uint8_t agent_status;
+    uint16_t background_count;
+    MingaBytes background_label;
+    MingaBytes active_tool_name;
+    bool has_indent;
+    uint8_t indent_type;
+    uint8_t indent_size;
+    bool has_modeline;
+    uint8_t modeline_format;
+    size_t left_segment_count;
+    size_t right_segment_count;
+    uint8_t selection_mode;
+    uint32_t selection_size;
+    MingaBytes pending_keys;
+    bool has_review;
+    MingaBytes review_path;
+    uint8_t review_freshness;
+    uint32_t review_generation;
+    MingaBytes review_item_id;
+    bool has_review_conflict;
+    uint32_t review_conflict_index;
+    bool has_review_conflict_keys;
+    MingaBytes keep_mine_key;
+    MingaBytes use_agent_key;
+    bool has_needs_you;
+    uint16_t needs_you_count;
+} MingaStatusBar;
+
+/** One modeline segment. `fg` and `bg` are 24-bit RGB; `flags` bit 0 says it has a compact form; `icon` and `detail` are empty in format 3. */
+typedef struct MingaModelineSegment {
+    MingaBytes name;
+    uint32_t fg;
+    uint32_t bg;
+    uint8_t attrs;
+    MingaBytes text;
+    MingaBytes target;
+    uint8_t drop;
+    uint8_t flags;
+    uint8_t state;
+    MingaBytes compact;
+    MingaBytes key;
+    MingaBytes label;
+    MingaBytes icon;
+    MingaBytes detail;
+} MingaModelineSegment;
+
+/** Writes the committed status bar. Returns false when no frame since the last keyframe sent one. */
+bool minga_chrome_snapshot_status_bar(const MingaChromeSnapshot *snapshot, MingaStatusBar *out);
+/** Writes modeline segment `index` of the right cluster when `right`, else of the left one. Returns false when there is no such segment. */
+bool minga_chrome_snapshot_status_bar_segment(const MingaChromeSnapshot *snapshot, bool right, size_t index, MingaModelineSegment *out);
+/** Writes the echo-line notice's next step `index` (section 0x13). Returns false when there is no such step. */
+bool minga_chrome_snapshot_status_bar_message_action(const MingaChromeSnapshot *snapshot, size_t index, MingaEmptyListAction *out);
+/** Whether both hold the very status bar one frame sent; a later frame that sends it again, even unchanged, holds a new one. NULL `previous` is the empty chrome. */
+bool minga_chrome_snapshot_same_status_bar(const MingaChromeSnapshot *snapshot, const MingaChromeSnapshot *previous);
+
 /** Pops the next queued effect into `out_effect`. Returns false when the effect queue is empty. */
 bool minga_core_take_effect(MingaCoreHandle *handle, MingaCoreEffect *out_effect);
 

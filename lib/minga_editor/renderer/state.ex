@@ -487,8 +487,12 @@ defmodule MingaEditor.Renderer.State do
   @spec window_cache(t(), Window.id()) :: WindowCache.t()
   def window_cache(%__MODULE__{} = state, id) do
     case Map.get(state.resident_windows, id) do
+      %ResidentWindowState{last_version: version, change_sequence: sequence} = resident
+      when is_integer(version) and is_integer(sequence) ->
+        WindowCache.with_fetch_revision(resident.render_cache, {version, sequence})
+
       %ResidentWindowState{} = resident ->
-        WindowCache.with_fetch_version(resident.render_cache, resident.last_version)
+        WindowCache.with_fetch_revision(resident.render_cache, nil)
 
       nil ->
         WindowCache.reset()

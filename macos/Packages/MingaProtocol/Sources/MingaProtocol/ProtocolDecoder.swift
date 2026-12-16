@@ -87,9 +87,6 @@ public struct DropResult: Sendable, Equatable {
     public let announcement: String
 }
 
-// `StatusBarUpdate` and its nested types moved to StatusBarUpdate.swift in the
-// MingaProtocol framework. The decoder still constructs it below.
-
 // MARK: - Render command types
 
 /// The BEAM's "a task needs you" alert, or its withdrawal, by the alert's opaque identity.
@@ -580,7 +577,7 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiCompletion: return try decodeGUICompletionCommand(data: data, offset: offset, rest: rest)
     case .guiCompletionSelection: return try decodeGUICompletionSelectionCommand(data: data, rest: rest)
     case .guiWhichKey: return (nil, try coreOwnedWhichKeyCommandSize(data: data, rest: rest))
-    case .guiStatusBar: return try decodeGUIStatusBarCommand(data: data, offset: offset, rest: rest)
+    case .guiStatusBar: return (nil, try coreOwnedSchemaCommandSize(data: data, offset: offset))
     case .guiPickerPreview: return (nil, try coreOwnedPickerPreviewCommandSize(data: data, rest: rest))
     case .guiAgentChat: return try decodeGUIAgentChatCommand(data: data, offset: offset, rest: rest)
     case .guiAgentHelp: return try decodeGUIAgentHelpCommand(data: data, rest: rest)

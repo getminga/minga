@@ -266,7 +266,7 @@ defmodule MingaEditor.Mouse do
       source_sequence: sequence
     } = target
 
-    with {^window, ^buffer, ^version, _list} <- ResultListWorkflow.focused(released),
+    with {^window, ^buffer, {^version, ^sequence}, _list} <- ResultListWorkflow.focused(released),
          {:active, {row, _}, ^window, ^buffer, ^version, ^sequence, 1} <-
            MouseState.active_text_drag(pressed.workspace.mouse),
          {:ok, {^row, _}} <- validate_target(target) do

@@ -43,6 +43,7 @@ defmodule Minga.LSP.SyncServer do
   alias Minga.Events
   alias Minga.Events.ToolMissingEvent
   alias Minga.LSP.Client
+  alias Minga.LSP.DocumentContext
   alias Minga.LSP.RootDetector
   alias Minga.LSP.ServerRegistry
   alias Minga.LSP.Supervisor, as: LSPSupervisor
@@ -182,8 +183,10 @@ defmodule Minga.LSP.SyncServer do
   Starts an independently cancellable document request without waiting for synchronization or for the server.
 
   The worker owns the attempt from the snapshot read through the server reply. Its ref identifies
-  the attempt, not a confirmed admission. Both refusal and the eventual response arrive as
-  `{:lsp_response, ref, result}`. Cancelling the worker needs neither SyncServer nor Client to reply.
+  the attempt, not a confirmed admission. A successful admission delivers
+  `{:lsp_document_admitted, ref, context}` before the terminal `{:lsp_response, ref, result}`.
+  Refusals send only the terminal response. Cancelling the worker needs neither SyncServer nor
+  Client to reply.
   """
   @spec request_document_async(
           pid(),
@@ -225,7 +228,7 @@ defmodule Minga.LSP.SyncServer do
               ref
             )
 
-            await_document_reply(client, ref, caller_monitor, client_monitor)
+            await_document_reply(client, ref, caller, caller_monitor, client_monitor)
           end
 
         send(caller, {:lsp_response, ref, result})
@@ -268,10 +271,14 @@ defmodule Minga.LSP.SyncServer do
     end
   end
 
-  @spec await_document_reply(pid(), reference(), reference(), reference()) ::
+  @spec await_document_reply(pid(), reference(), pid(), reference(), reference()) ::
           {:ok, term()} | {:error, term()}
-  defp await_document_reply(client, ref, caller_monitor, client_monitor) do
+  defp await_document_reply(client, ref, caller, caller_monitor, client_monitor) do
     receive do
+      {:lsp_document_admitted, ^ref, %DocumentContext{} = context} ->
+        send(caller, {:lsp_document_admitted, ref, context})
+        await_document_reply(client, ref, caller, caller_monitor, client_monitor)
+
       {:lsp_response, ^ref, result} ->
         result
 

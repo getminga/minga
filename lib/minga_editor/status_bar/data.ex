@@ -468,8 +468,9 @@ defmodule MingaEditor.StatusBar.Data do
           {cursor, nil} ->
             {cursor, nil, nil}
 
-          {cursor, {rank, version, revision, point}} ->
-            {cursor, rank, {:next_minga_change, window, buffer, version, revision, point}}
+          {cursor, {rank, version, sequence, revision, point}} ->
+            {cursor, rank,
+             {:next_minga_change, window, buffer, version, sequence, revision, point}}
         end
 
       _other ->

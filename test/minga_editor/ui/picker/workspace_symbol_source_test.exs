@@ -172,7 +172,18 @@ defmodule MingaEditor.UI.Picker.WorkspaceSymbolSourceTest do
 
   # Stands in for an LSP client: forwards workspace/symbol requests to the test, which replies to the caller.
   defp start_fake_client(test_pid) do
-    spawn_link(fn -> fake_client_loop(test_pid) end)
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        Minga.LSP.Client.Metadata.publish(%{}, :utf8)
+        send(parent, {:fake_client_ready, self()})
+        fake_client_loop(test_pid)
+      end)
+
+    receive do
+      {:fake_client_ready, ^pid} -> pid
+    end
   end
 
   defp fake_client_loop(test_pid) do

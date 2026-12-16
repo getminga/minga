@@ -169,58 +169,6 @@ func commandToJSON(_ command: RenderCommand) -> [String: Any]? {
         }
         return ["type": "gui_menu_bar", "items": decoded]
 
-    case .guiStatusBar(let update):
-        var result: [String: Any] = [:]
-        result["type"] = "gui_status_bar"
-        result["content_kind"] = Int(update.contentKind.rawValue)
-        result["mode"] = Int(update.mode.rawValue)
-        result["cursor_line"] = Int(update.cursorLine)
-        result["cursor_col"] = Int(update.cursorCol)
-        result["line_count"] = Int(update.lineCount)
-        result["flags"] = Int(update.flags.rawValue)
-        result["safe_mode"] = update.safeMode
-        result["lsp_status"] = Int(update.lspStatus)
-        result["git_branch"] = update.gitBranch
-        result["message"] = update.message
-        result["message_actions"] = update.messageActions.map { ["id": $0.id, "key": $0.key, "label": $0.label] }
-        result["filetype"] = update.filetype
-        result["error_count"] = Int(update.errorCount)
-        result["warning_count"] = Int(update.warningCount)
-        result["model_name"] = update.modelName
-        result["message_count"] = Int(update.messageCount)
-        result["session_status"] = Int(update.sessionStatus.rawValue)
-        result["info_count"] = Int(update.infoCount)
-        result["hint_count"] = Int(update.hintCount)
-        result["macro_recording"] = Int(update.macroRecording)
-        result["parser_status"] = Int(update.parserStatus)
-        result["agent_status"] = Int(update.agentStatus.rawValue)
-        result["active_tool_name"] = update.activeToolName
-        result["git_added"] = Int(update.gitAdded)
-        result["git_modified"] = Int(update.gitModified)
-        result["git_deleted"] = Int(update.gitDeleted)
-        result["icon"] = update.icon
-        result["icon_color_r"] = Int(update.iconColorR)
-        result["icon_color_g"] = Int(update.iconColorG)
-        result["icon_color_b"] = Int(update.iconColorB)
-        result["filename"] = update.filename
-        result["background_subagent_count"] = Int(update.backgroundSubagentCount)
-        result["background_subagent_label"] = update.backgroundSubagentLabel
-        result["indent_type"] = Int(update.indent.kind)
-        result["indent_size"] = Int(update.indent.size)
-        result["modeline_left_segments"] = statusBarSegmentsToJSON(update.modelineLeftSegments)
-        result["modeline_right_segments"] = statusBarSegmentsToJSON(update.modelineRightSegments)
-        result["selection_mode"] = Int(update.selection.mode)
-        result["selection_size"] = Int(update.selection.size)
-        if let review = update.review {
-            result["review"] = [
-                "path": review.path, "freshness": Int(review.freshness.rawValue),
-                "generation": Int(review.generation), "item_id": review.itemID,
-                "conflict_index": Int(review.conflictIndex ?? 0),
-                "keep_mine_key": review.keepMineKey, "use_agent_key": review.useAgentKey
-            ]
-        }
-        return result
-
     case .guiFileLocationAction(let action):
         return ["type": "gui_file_location_action", "kind": Int(action.kind.rawValue), "path": action.path]
 
@@ -655,27 +603,6 @@ func emptyListJSON(_ empty: Wire.EmptyList) -> [String: Any] {
     let actions: [[String: Any]] = empty.actions.map { ["id": $0.id, "key": $0.key, "label": $0.label] }
     return ["glyph": empty.glyph, "title": empty.title, "why": empty.why, "selected": Int(empty.selected), "actions": actions]
 }
-
-func statusBarSegmentsToJSON(_ segments: [Wire.StatusBarSegment]) -> [[String: Any]] {
-    return segments.map { segment in
-        [
-            "name": segment.kind,
-            "text": segment.text,
-            "fg_color": Int(segment.fgColor),
-            "bg_color": Int(segment.bgColor),
-            "attrs": Int(segment.attrs),
-            "command": segment.command,
-            "drop": Int(segment.drop),
-            "compact": segment.compact as Any? ?? NSNull(),
-            "state": segment.state?.rawValue as Any? ?? NSNull(),
-            "key": segment.key,
-            "label": segment.label,
-            "icon": segment.icon,
-            "detail": segment.detail
-        ]
-    }
-}
-
 
 // MARK: - Main loop
 

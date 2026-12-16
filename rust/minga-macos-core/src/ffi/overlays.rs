@@ -13,12 +13,12 @@ use minga_wire::hand::gui_which_key::{Crumb, Entry, Hint, WhichKeyPanel};
 
 use super::{MingaBytes, MingaChromeSnapshot, snapshot_chrome};
 
-const NO_BYTES: MingaBytes = MingaBytes {
+pub(super) const NO_BYTES: MingaBytes = MingaBytes {
     ptr: ptr::null(),
     len: 0,
 };
 
-fn bytes(value: &[u8]) -> MingaBytes {
+pub(super) fn bytes(value: &[u8]) -> MingaBytes {
     MingaBytes {
         ptr: value.as_ptr(),
         len: value.len(),
@@ -44,7 +44,7 @@ unsafe fn write<T>(out: *mut T, value: Option<T>) -> bool {
 ///
 /// # Safety
 /// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
-unsafe fn read_into<T>(
+pub(super) unsafe fn read_into<T>(
     snapshot: *const MingaChromeSnapshot,
     out: *mut T,
     read: impl FnOnce(&Chrome) -> Option<T>,
@@ -62,7 +62,7 @@ unsafe fn read_into<T>(
 ///
 /// # Safety
 /// Both must be live snapshots or NULL.
-unsafe fn same(
+pub(super) unsafe fn same(
     snapshot: *const MingaChromeSnapshot,
     previous: *const MingaChromeSnapshot,
     same: impl FnOnce(&Chrome, &Chrome) -> bool,

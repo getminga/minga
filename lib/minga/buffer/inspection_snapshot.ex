@@ -3,6 +3,7 @@ defmodule Minga.Buffer.InspectionSnapshot do
 
   @enforce_keys [
     :version,
+    :sequence,
     :line_count,
     :cursor,
     :cursor_line_text,
@@ -12,6 +13,7 @@ defmodule Minga.Buffer.InspectionSnapshot do
   ]
   defstruct [
     :version,
+    :sequence,
     :line_count,
     :cursor,
     :cursor_line_text,
@@ -23,6 +25,7 @@ defmodule Minga.Buffer.InspectionSnapshot do
 
   @type t :: %__MODULE__{
           version: non_neg_integer(),
+          sequence: Minga.Buffer.ChangeLog.sequence(),
           line_count: pos_integer(),
           cursor: Minga.Buffer.position(),
           cursor_line_text: String.t(),

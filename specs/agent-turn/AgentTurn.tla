@@ -15,7 +15,7 @@ EffectStart                            | session.ex:3841 session_call(:admit_too
 EffectFinish                           | session.ex:3871 session_call(:complete_tool_effect); session/continuation.ex:1384 complete_tool_effect; session/turn_execution.ex:463 tool_completed
 QuestionPending                        | session.ex:4524 install_pending_question; session/turn_execution.ex:331 request_question
 QuestionAnswer                         | session.ex:4549 respond_to_question, :4566 deliver_question_answer; session/turn_execution.ex:346 resolve_question
-Stop                                   | session.ex:6558 abort_turn, :12508 cancel_provider_request, :4591 interrupt_question; session/continuation.ex:562 interrupt_request; session/turn_execution.ex:1181 stop
+Stop                                   | session.ex:6558 abort_turn, :6804 stop_active_turn, :12508 cancel_provider_request (skips interrupt_request on effect failure), :4591 interrupt_question; session/continuation.ex:562 interrupt_request; session/turn_execution.ex:1181 stop
 Reconcile                              | session.ex:7086 finish_interrupted_checkpoint_reconciliation; session/continuation.ex:1633 reconcile_interrupted
 Compact                                | session.ex:16732 install_compaction; compaction.ex:583 install, :605 install_native; session/continuation.ex:836 replace_messages
 BranchAt                               | session.ex:3663 session_call(:branch_at), :5562 reply_to_branch_at; session/transcript.ex:579 branch_at; session/continuation.ex:739 branch_at
@@ -25,7 +25,7 @@ Save, SaveStopped, FailSave            | session.ex:6406 save_session, :7286 per
 Effect admission/storage FailSave, ProviderAbort | providers/native.ex:2238-2252 checkpoint_tool_group failure, :2884,3366 tool_storage_failed, :4212 reported_error, :4223 error_event; session.ex:3712-3723 session_call(:checkpoint_tool_group), :3833 session_call(:tool_storage_failed), :4176 record_tool_storage_failure, :4197 admit_tool_effect_capture, :4348 start_tool_invocation, :6692 complete_provider_turn, :6987 apply_provider_outcome, :7062 reconcile_interrupted_checkpoint (entry.failure skips reconciliation), :8317 admit_prompt (rejects Send); tool/context.ex:217 capture_file, :247 conditional_mutate; tool_router.ex:56 capture_file, :74 conditional_mutate
 Quiesce                                | settled Session (idle or durably saved stopped state) awaiting another user input
 
-Only counts of canonical model messages are needed for ordering. Display entry IDs are positions in the active transcript (`entries`), with gaps abstracted away: Send creates one user entry, ProviderResponse creates a final response entry, Stop and ProviderAbort add a stop or error entry, and checkpoint_tool_group commits a tool checkpoint synchronously without creating a display entry (`cpTail = 0`). ToolStart asynchronously adds a display entry to `live.entries` and sets `cpTail` without committing to disk until the next synchronous Commit (EffectStart, EffectFinish, or NextToolGroup). Consequently, Stop or Reload can win the race before the first ToolStart (or before ToolStart reaches disk), so Reconcile and Restore must attach every new boundary to a selectable display entry in `entries` (`cpTail` if already present, or a freshly materialized display entry otherwise). A request can advance through up to MaxGroups successive tool groups (StartToolGroup when `cpN = 0`, then NextToolGroup replacing an all-completed checkpoint with `cpN + Calls + 1` and resetting `cpTail = 0`), each containing 1..MaxCalls calls (each an ordinary effect or a question) that can advance independently to mixed completed, admitted, and pending states. Each request, tool group commit, and tool effect admission or completion persists synchronously via Commit; failed persistence on StartToolGroup or NextToolGroup returns `:tool_checkpoint_failed` (`FailSave`) without starting new calls, retains the pre-attempt state (including the last good completed Group 1 checkpoint on Group 2 replacement failure), and enters effectFailed for ProviderAbort, Stop, or Reload recovery. Pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch, or artifact semantics are modeled.
+Only counts of canonical model messages are needed for ordering. Display entry IDs are positions in the active transcript (`entries`), with gaps abstracted away: Send creates one user entry, ProviderResponse creates a final response entry, Stop and ProviderAbort add a stop or error entry, and checkpoint_tool_group commits a tool checkpoint synchronously without creating a display entry (`cpTail = 0`). ToolStart asynchronously adds a display entry to `live.entries` and sets `cpTail` without committing to disk until the next synchronous Commit (EffectStart, EffectFinish, or NextToolGroup). Consequently, Stop or Reload can win the race before the first ToolStart (or before ToolStart reaches disk), so Reconcile and Restore must attach every new boundary to a selectable display entry in `entries` (`cpTail` if already present, or a freshly materialized display entry otherwise). A request can advance through up to MaxGroups successive tool groups (StartToolGroup when `cpN = 0`, then NextToolGroup replacing an all-completed checkpoint with `cpN + Calls + 1` and resetting `cpTail = 0`), each containing 1..MaxCalls calls (each an ordinary effect or a question) that can advance independently to mixed completed, admitted, and pending states. Each request, tool group commit, and tool effect admission or completion persists synchronously via Commit; failed persistence on StartToolGroup or NextToolGroup returns `:tool_checkpoint_failed` (`FailSave`) without starting new calls, retains the pre-attempt state (including the last good completed Group 1 checkpoint on Group 2 replacement failure), and enters effectFailed for ProviderAbort, Stop, or Reload recovery. On Stop or ProviderAbort after effect failure (`effectFailed`), Session revokes live execution authority and closes new admissions (`phase = "blocked"`) while preserving the continuation and retained durable request (even when `cpN = 0`) until explicit Reload restores durable state. Pending question/answer delivery is runtime state; a reload does not deliver an answer or replay a call. No payload, provider identity, concurrent tool groups, queue, prefix epoch, or artifact semantics are modeled.
 
 A branch snapshots the original message count, snapshot revision, exact boundaries, visible display entry set, and last user/display positions; BranchAt truncates `entries` to IDs up to the selected boundary while accumulating `savedBranchIds` across all branches created in the session so boundary freshness checks cover both the active prefix and all saved branches. The allocator's high-water mark stays strictly monotone across branches. The extra `user` field on a boundary is ghost data for restoring the last visible user position. These abstractions retain the distinction between display and model history, strict boundary ID uniqueness and selectability, empty compaction, and reuse of earlier turn IDs.
 
@@ -36,7 +36,8 @@ Bounds count request admissions (including Continue), maintenance operations (co
 EXTENDS Naturals, Sequences
 
 CONSTANTS MaxRequests, MaxMaintenance, MaxReloads, MaxFailures, MaxCalls, MaxGroups,
-          PreserveEarlierBoundary, DropEmptyBoundary, AtomicReconcileDisk
+          PreserveEarlierBoundary, DropEmptyBoundary, AtomicReconcileDisk,
+          PreserveEffectFailureRequest, GuardEffectFailureOnStop
 
 VARIABLES live, disk, phase, nextId, requests, maintenance, reloads, failures, badSave
 vars == <<live, disk, phase, nextId, requests, maintenance, reloads, failures, badSave>>
@@ -237,9 +238,14 @@ Interrupt(c) ==
                      !.bounds = IF PreserveEarlierBoundary /\ ReusedTurn(c)
                                 THEN @ ELSE Append(@, Boundary(c.req, n, c.rev + 1, c.user))]
 
+\* After an effect or checkpoint persistence failure, Stop and ProviderAbort revoke live execution and close new admissions while preserving the continuation and its retained durable request (even when cpN = 0) until Reload restores durable state.
+EffectFailureAbort(c) ==
+    LET base == IF PreserveEffectFailureRequest THEN c ELSE Interrupt(c)
+    IN [base EXCEPT !.tail = nextId, !.entries = @ \cup {nextId}]
+
 Stop == /\ phase \in {"running", "question", "answered", "effectFailed"}
-        /\ CASE phase = "effectFailed" ->
-                   /\ live' = [Interrupt(live) EXCEPT !.tail = nextId, !.entries = @ \cup {nextId}]
+        /\ CASE (GuardEffectFailureOnStop /\ phase = "effectFailed") ->
+                   /\ live' = EffectFailureAbort(live)
                    /\ phase' = "blocked"
                    /\ nextId' = nextId + 1
              [] live.cpN = 0 ->
@@ -252,10 +258,10 @@ Stop == /\ phase \in {"running", "question", "answered", "effectFailed"}
                    /\ UNCHANGED nextId
         /\ UNCHANGED <<disk, requests, maintenance, reloads, failures, badSave>>
 
-\* When tool effect admission or storage fails, the provider loop emits the error and ends the turn without a valid outcome; Session preserves the checkpoint and its owning request until reload.
+\* When tool effect admission, storage, or checkpoint persistence fails, the provider loop emits the error and ends the turn without a valid outcome; Session closes live execution while preserving the retained request and any checkpoint until reload.
 ProviderAbort ==
     /\ phase = "effectFailed"
-    /\ live' = [Interrupt(live) EXCEPT !.tail = nextId, !.entries = @ \cup {nextId}]
+    /\ live' = EffectFailureAbort(live)
     /\ phase' = "blocked"
     /\ nextId' = nextId + 1
     /\ UNCHANGED <<disk, requests, maintenance, reloads, failures, badSave>>
@@ -285,7 +291,7 @@ Save == /\ phase \in {"finishing", "saveFailed"}
         /\ Commit(live, "idle")
         /\ UNCHANGED <<nextId, requests, maintenance, reloads, failures>>
 
-\* One transient failure: the prior durable snapshot survives. Effect admission, tool storage, or checkpoint commit failure (`:tool_checkpoint_failed` on StartToolGroup or NextToolGroup) retains the last durable checkpoint without starting new calls, entering effectFailed until Stop, ProviderAbort, or Reload recovery. A reconciliation save failure also blocks until reload.
+\* One transient failure (known write refusal where the prior durable snapshot survives; post-rename commit uncertainty is outside this model). Effect admission, tool storage, or checkpoint commit failure (`:tool_checkpoint_failed` on StartToolGroup or NextToolGroup) retains the last durable checkpoint without starting new calls, entering effectFailed until Stop, ProviderAbort, or Reload recovery. A reconciliation save failure also blocks until reload.
 EffectAdmissionOrStorage ==
     \/ /\ phase = "running"
        /\ \E idx \in 1..Len(live.calls): live.calls[idx].status \in {"pending", "admitted"}
@@ -413,6 +419,20 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Advance) /\ WF_vars(Recover)
 Progress == []<>Settled
 CanUnblock == ~Settled => ENABLED (Advance \/ Recover)
 
+EffectFailureClosed ==
+    Send \/ Continue \/ OverflowRetry \/ ProviderResponse \/ ToolGroup \/ ToolStart
+    \/ EffectStart \/ EffectFinish \/ QuestionPending \/ QuestionAnswer
+    \/ Reconcile \/ Save \/ FailSave \/ SaveStopped \/ Compact \/ BranchAt
+    \/ SwitchBranch \/ Restore \/ Quiesce
+
+\* After an effect or checkpoint persistence failure, the retained durable request stays present (even when cpN = 0) while live execution and new admissions remain closed until Reload restores durable state.
+EffectFailurePreservesRequest ==
+    phase \in {"effectFailed", "blocked"} =>
+        /\ live.req > 0
+        /\ live.req = disk.req
+        /\ ~ENABLED EffectFailureClosed
+        /\ (phase = "blocked" => ~ENABLED (Stop \/ ProviderAbort))
+
 PrefixOf(s, t) == Len(s) <= Len(t) /\ SubSeq(t, 1, Len(s)) = s
 
 ReconcilePreservesPrefix(before, after) ==
@@ -450,6 +470,23 @@ ReconcileAndRestoreFresh ==
         /\ (phase = "restoring" /\ phase' = "idle" /\ ~badSave'
             /\ (live.cpN > 0 \/ Len(live'.bounds) > Len(live.bounds)))
            => FreshAppendedBoundary(live, live', disk')
+      ]_vars
+
+\* Every non-stuttering step out of effectFailed must be Reload (restoring live from disk into restoring) or enter blocked without calling Interrupt or mutating the retained request, continuation counts, boundaries, checkpoint, or disk snapshot.
+EffectFailureAbortPreservesContinuation ==
+    [][ phase = "effectFailed" =>
+            \/ (Reload /\ phase' = "restoring" /\ live' = disk /\ disk' = disk)
+            \/ /\ phase' = "blocked"
+               /\ live'.req = live.req
+               /\ live'.n = live.n
+               /\ live'.rev = live.rev
+               /\ live'.bounds = live.bounds
+               /\ live'.cpN = live.cpN
+               /\ live'.calls = live.calls
+               /\ live'.cpTail = live.cpTail
+               /\ live'.groups = live.groups
+               /\ live'.retried = live.retried
+               /\ disk' = disk
       ]_vars
 
 =============================================================================

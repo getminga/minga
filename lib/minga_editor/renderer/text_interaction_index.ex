@@ -8,7 +8,9 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
   @type root_ref :: reference()
   @type current_root :: {pid(), root_ref() | nil}
   @type gutter_leases :: %{
-          optional(pos_integer()) => {pos_integer(), Minga.Buffer.RendererConsume.review_lease()}
+          optional(pos_integer()) =>
+            {pos_integer(), Minga.Buffer.RendererConsume.review_lease(),
+             {non_neg_integer(), Minga.Buffer.ChangeLog.sequence()}}
         }
   @type t :: %__MODULE__{
           table: :ets.table(),
@@ -230,8 +232,8 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
     :ets.insert(
       table,
       {{:scroll_root, presentation.window_id},
-       {presentation.buffer, presentation.source_version, basis, root,
-        presentation.settled_scroll_seq}}
+       {presentation.buffer, presentation.source_version, presentation.source_sequence, basis,
+        root, presentation.settled_scroll_seq}}
     )
 
     {:current, root}
@@ -245,7 +247,9 @@ defmodule MingaEditor.Renderer.TextInteractionIndex do
       {basis, counts} ->
         :ets.insert(
           table,
-          {key, {presentation.buffer, presentation.source_version, basis, counts}}
+          {key,
+           {presentation.buffer, presentation.source_version, presentation.source_sequence, basis,
+            counts}}
         )
 
         {:current, nil}

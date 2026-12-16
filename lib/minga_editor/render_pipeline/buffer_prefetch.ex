@@ -176,7 +176,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     snapshot =
       fetch_snapshot!(
         buffer_pid(scroll.window),
-        scroll.snapshot.version,
+        {scroll.snapshot.version, scroll.snapshot.change_sequence},
         first,
         count,
         scroll.snapshot
@@ -245,7 +245,12 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         texts =
           for line <- wanted,
               %RenderSnapshot{lines: [text | _]} <- [
-                fetch_at_version!(buffer, scroll.snapshot.version, line, 1)
+                fetch_at_revision!(
+                  buffer,
+                  {scroll.snapshot.version, scroll.snapshot.change_sequence},
+                  line,
+                  1
+                )
               ],
               into: %{},
               do: {line, text}
@@ -300,7 +305,12 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     case held do
       nil ->
         fetched =
-          fetch_at_version!(buffer_pid(scroll.window), snapshot.version, first, last - first + 1)
+          fetch_at_revision!(
+            buffer_pid(scroll.window),
+            {snapshot.version, snapshot.change_sequence},
+            first,
+            last - first + 1
+          )
 
         {first, fetched.first_line_byte_offset, fetched.lines}
 
@@ -426,8 +436,8 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     window = Window.clear_reanchor_observation(window)
 
     # Qualify viewport resolution before reading the live cursor or refetching
-    # lines by content version (which can return to the same value after undo).
-    {expected_version, changed_snapshot, base_snapshot} = render_observation!(state, window)
+    # lines by atomic `{version, sequence}` (version alone aliases across undo).
+    {expected_revision, changed_snapshot, base_snapshot} = render_observation!(state, window)
     window = sync_window_unseen_edits(state, window, base_snapshot, is_active)
     window = Window.sync_line_identity(window, base_snapshot)
 
@@ -537,7 +547,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     if wrap_on and DisplayMap.required?(fold_map, decorations) do
       layout_snapshot =
         if changed_snapshot,
-          do: fetch_at_version!(buffer, expected_version, 0, 0),
+          do: fetch_at_revision!(buffer, expected_revision, 0, 0),
           else: base_snapshot
 
       ensure_review_observation!(state, window, base_snapshot, layout_snapshot)
@@ -559,7 +569,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
           state,
           scroll,
           decorations,
-          {expected_version, changed_snapshot},
+          {expected_revision, changed_snapshot},
           {fitted_viewport, follow_cursor, scroll_margin}
         )
 
@@ -803,7 +813,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
          state,
          %WindowScroll{} = scroll,
          decorations,
-         {expected_version, changed_snapshot},
+         {expected_revision, changed_snapshot},
          {fitted_viewport, follow_cursor, scroll_margin}
        ) do
     %WindowScroll{
@@ -863,7 +873,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     snapshot =
       fetch_snapshot!(
         buffer_pid(window),
-        expected_version,
+        expected_revision,
         fetch_first,
         fetch_count,
         changed_snapshot
@@ -1051,10 +1061,10 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
   defp preview_lines(_state, false, snapshot), do: {snapshot.lines, []}
 
   @spec render_observation!(state(), Window.t()) ::
-          {non_neg_integer(), RenderSnapshot.t() | nil, RenderSnapshot.t()}
+          {{non_neg_integer(), non_neg_integer()}, RenderSnapshot.t() | nil, RenderSnapshot.t()}
   defp render_observation!(state, window) do
-    expected_version =
-      Window.expected_buffer_version(window) || Buffer.version(buffer_pid(window))
+    expected_revision =
+      Window.expected_buffer_revision(window) || Buffer.sync_revision(buffer_pid(window))
 
     changed_snapshot = Window.changed_snapshot(window)
 
@@ -1062,19 +1072,19 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     # version change. Do not reuse an earlier change-consume snapshot for
     # this pane until its review revision is freshly observed.
     if changed_snapshot && review_projection_window?(state, window) do
-      observed = fetch_at_version!(buffer_pid(window), expected_version, 0, 0)
+      observed = fetch_at_revision!(buffer_pid(window), expected_revision, 0, 0)
 
       changed_snapshot =
         if changed_snapshot.review_revision == observed.review_revision and
              changed_snapshot.file_path == observed.file_path,
            do: changed_snapshot
 
-      {expected_version, changed_snapshot, observed}
+      {expected_revision, changed_snapshot, observed}
     else
       base_snapshot =
-        changed_snapshot || fetch_at_version!(buffer_pid(window), expected_version, 0, 0)
+        changed_snapshot || fetch_at_revision!(buffer_pid(window), expected_revision, 0, 0)
 
-      {expected_version, changed_snapshot, base_snapshot}
+      {expected_revision, changed_snapshot, base_snapshot}
     end
   end
 
@@ -1100,34 +1110,45 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
   @spec fetch_snapshot!(
           pid(),
-          non_neg_integer(),
+          {non_neg_integer(), non_neg_integer()},
           non_neg_integer(),
           non_neg_integer(),
           RenderSnapshot.t() | nil
         ) :: RenderSnapshot.t()
   defp fetch_snapshot!(
          buffer,
-         expected_version,
+         {expected_version, expected_sequence} = expected_revision,
          first_line,
          count,
          %RenderSnapshot{
            version: expected_version,
+           change_sequence: expected_sequence,
            first_line: first_line,
            lines: lines
          } = snapshot
        ) do
     if length(lines) == count,
       do: snapshot,
-      else: fetch_at_version!(buffer, expected_version, first_line, count)
+      else: fetch_at_revision!(buffer, expected_revision, first_line, count)
   end
 
-  defp fetch_snapshot!(buffer, expected_version, first_line, count, _changed_snapshot),
-    do: fetch_at_version!(buffer, expected_version, first_line, count)
+  defp fetch_snapshot!(buffer, expected_revision, first_line, count, _changed_snapshot),
+    do: fetch_at_revision!(buffer, expected_revision, first_line, count)
 
-  @spec fetch_at_version!(pid(), non_neg_integer(), non_neg_integer(), non_neg_integer()) ::
+  @spec fetch_at_revision!(
+          pid(),
+          {non_neg_integer(), non_neg_integer()},
+          non_neg_integer(),
+          non_neg_integer()
+        ) ::
           RenderSnapshot.t()
-  defp fetch_at_version!(buffer, expected_version, first_line, count) do
-    case Buffer.render_lines(buffer, expected_version, first_line, count) do
+  defp fetch_at_revision!(
+         buffer,
+         {expected_version, _expected_sequence} = expected_revision,
+         first_line,
+         count
+       ) do
+    case Buffer.render_lines(buffer, expected_revision, first_line, count) do
       {:ok, snapshot} ->
         snapshot
 
@@ -1400,7 +1421,14 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
         source_splices
         |> EditDelta.inserted_line_ranges()
         |> Enum.reduce(0, fn {first, last}, sum ->
-          range = fetch_at_version!(buffer_pid(window), snapshot.version, first, last - first + 1)
+          range =
+            fetch_at_revision!(
+              buffer_pid(window),
+              {snapshot.version, snapshot.change_sequence},
+              first,
+              last - first + 1
+            )
+
           sum + Enum.sum(WrapLayout.row_counts(range, width, oracle, cursor_line))
         end)
 
@@ -1444,7 +1472,10 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
          total
        ) do
     count = min(128, snapshot.line_count - first)
-    range = fetch_at_version!(buffer, snapshot.version, first, count)
+
+    range =
+      fetch_at_revision!(buffer, {snapshot.version, snapshot.change_sequence}, first, count)
+
     total = total + Enum.sum(WrapLayout.row_counts(range, width, oracle, cursor_line))
     next = first + count
 
@@ -1557,7 +1588,14 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     if in_snapshot? do
       Enum.at(snapshot.lines, line - snapshot.first_line)
     else
-      List.first(fetch_at_version!(buffer_pid(scroll.window), snapshot.version, line, 1).lines)
+      List.first(
+        fetch_at_revision!(
+          buffer_pid(scroll.window),
+          {snapshot.version, snapshot.change_sequence},
+          line,
+          1
+        ).lines
+      )
     end
   end
 
@@ -1633,7 +1671,12 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
 
       cursor_line >= first_line + length(lines) ->
         snapshot =
-          fetch_at_version!(params.buf, snapshot.version, cursor_line, params.fetch_count)
+          fetch_at_revision!(
+            params.buf,
+            {snapshot.version, snapshot.change_sequence},
+            cursor_line,
+            params.fetch_count
+          )
 
         viewport = Viewport.put_top(params.viewport, cursor_line)
 
@@ -1780,7 +1823,13 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     measured =
       if first_line < snapshot.line_count,
         do: snapshot,
-        else: fetch_at_version!(buf, snapshot.version, max(snapshot.line_count - 1, 0), 1)
+        else:
+          fetch_at_revision!(
+            buf,
+            {snapshot.version, snapshot.change_sequence},
+            max(snapshot.line_count - 1, 0),
+            1
+          )
 
     retained = retained_wrap_counts(window, measured, width, oracle, cursor_line, preview)
 
@@ -1803,7 +1852,13 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     snapshot =
       if top == first_line,
         do: snapshot,
-        else: fetch_at_version!(buf, snapshot.version, top, snapshot.line_count - top)
+        else:
+          fetch_at_revision!(
+            buf,
+            {snapshot.version, snapshot.change_sequence},
+            top,
+            snapshot.line_count - top
+          )
 
     {viewport, snapshot}
   end
@@ -1813,6 +1868,7 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
       Window.text_presentation(window),
       buffer_pid(window),
       snapshot.version,
+      snapshot.change_sequence,
       WrapLayout.basis(snapshot, width, oracle, cursor_line)
     )
   end
@@ -1895,7 +1951,10 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
     needed = min(max(delta, 0) + visible_rows + 2, line_count - first_line)
 
     measure = fn first, count ->
-      measure_wrapped_rows(params, fetch_at_version!(buf, snapshot.version, first, count))
+      measure_wrapped_rows(
+        params,
+        fetch_at_revision!(buf, {snapshot.version, snapshot.change_sequence}, first, count)
+      )
     end
 
     counts =
@@ -1967,7 +2026,14 @@ defmodule MingaEditor.RenderPipeline.BufferPrefetch do
          fetch_count: fetch_count,
          oracle: oracle
        }) do
-    snapshot = fetch_at_version!(buf, prior_snapshot.version, top, fetch_count)
+    snapshot =
+      fetch_at_revision!(
+        buf,
+        {prior_snapshot.version, prior_snapshot.change_sequence},
+        top,
+        fetch_count
+      )
+
     wrap_map = compute_wrap_map(snapshot.lines, content_w, oracle, prior_snapshot.options)
 
     top_count =

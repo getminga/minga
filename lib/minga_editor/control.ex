@@ -20,16 +20,22 @@ defmodule MingaEditor.Control do
   alias MingaEditor.UI.Picker.Item
   alias MingaEditor.Window
 
+  @buffer_target_version 1
+  @max_buffer_target_sequence 0x0FFF_FFFF
+
   @typedoc "Active picker surface: either the picker item list or a nested action menu."
   @type picker_surface ::
           :items | {:menu, ActMenu.t(), Minga.RenderModel.UI.ActMenu.t(), Item.t()}
+
+  @typedoc "Decoded buffer target identity carried by a Native IPC or Control buffer id."
+  @type buffer_target :: {:exact, non_neg_integer()} | :unsequenced
 
   @doc "Returns a scope-bound opaque 64-bit semantic token safe for JSON string transport."
   @spec token(String.t(), atom(), [term()]) :: non_neg_integer()
   def token(scope_id, kind, parts)
       when is_binary(scope_id) and is_atom(kind) and is_list(parts) do
     encoded = :erlang.term_to_binary({scope_id, kind, parts})
-    <<value::unsigned-64, _rest::binary>> = :crypto.hash(:sha256, encoded)
+    <<_top::1, value::63, _rest::bitstring>> = :crypto.hash(:sha256, encoded)
     value
   end
 
@@ -47,6 +53,59 @@ defmodule MingaEditor.Control do
   @spec buffer_id(String.t(), pid()) :: non_neg_integer()
   def buffer_id(scope_id, buffer) when is_pid(buffer) do
     token(scope_id, :buffer, [inspect(buffer)])
+  end
+
+  @doc """
+  Returns a versioned opaque buffer target encoding both the scope-bound buffer
+  tag and the inspected change sequence inside a 64-bit unsigned integer.
+
+  Plain `token/3` values always clear the high bit so versioned opaque targets
+  never collide with unsequenced buffer ids. Falls back to `buffer_id/2` only if
+  `sequence` exceeds the 28-bit field, in which case callers must supply explicit
+  `buffer_sequence`.
+  """
+  @spec buffer_target_token(String.t(), pid(), non_neg_integer()) :: non_neg_integer()
+  def buffer_target_token(scope_id, buffer, sequence)
+      when is_binary(scope_id) and is_pid(buffer) and is_integer(sequence) and sequence >= 0 and
+             sequence <= @max_buffer_target_sequence do
+    tag = buffer_target_tag(scope_id, buffer)
+    <<value::unsigned-64>> = <<1::1, @buffer_target_version::3, tag::32, sequence::28>>
+    value
+  end
+
+  def buffer_target_token(scope_id, buffer, sequence)
+      when is_binary(scope_id) and is_pid(buffer) and is_integer(sequence) and sequence >= 0 do
+    buffer_id(scope_id, buffer)
+  end
+
+  @doc "Decodes a control `buffer_id` and verifies it belongs to `buffer` in `scope_id`."
+  @spec decode_buffer_target(String.t(), non_neg_integer(), pid()) ::
+          {:ok, buffer_target()} | {:error, :buffer_replaced}
+  def decode_buffer_target(scope_id, token, buffer)
+      when is_binary(scope_id) and is_integer(token) and token >= 0 and is_pid(buffer) do
+    case <<token::unsigned-64>> do
+      <<1::1, @buffer_target_version::3, tag::32, sequence::28>> ->
+        if tag == buffer_target_tag(scope_id, buffer),
+          do: {:ok, {:exact, sequence}},
+          else: {:error, :buffer_replaced}
+
+      <<1::1, _unsupported_version::3, _rest::bitstring>> ->
+        {:error, :buffer_replaced}
+
+      <<0::1, _plain::63>> ->
+        if token == buffer_id(scope_id, buffer),
+          do: {:ok, :unsequenced},
+          else: {:error, :buffer_replaced}
+    end
+  end
+
+  def decode_buffer_target(_scope_id, _token, _buffer), do: {:error, :buffer_replaced}
+
+  @spec buffer_target_tag(String.t(), pid()) :: non_neg_integer()
+  defp buffer_target_tag(scope_id, buffer) do
+    encoded = :erlang.term_to_binary({scope_id, :buffer_target, inspect(buffer)})
+    <<tag::unsigned-32, _rest::bitstring>> = :crypto.hash(:sha256, encoded)
+    tag
   end
 
   @doc "Returns the opaque token for a picker generation and surface."

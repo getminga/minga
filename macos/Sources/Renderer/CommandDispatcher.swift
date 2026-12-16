@@ -899,6 +899,10 @@ package final class CommandDispatcher {
         if let metadata = transaction.metadata {
             for command in metadata.commands { apply(command, effects: &effects) }
         }
+        if let chrome, !chrome.hasSameStatusBar(as: committedChrome) {
+            apply(StatusBarUpdate(chrome.statusBar), effects: &effects)
+            finalImpact.formUnion(.shell)
+        }
         if let chrome = transaction.chrome {
             if let transcript = chrome.transcript {
                 guiState.agentChatState.publishTranscript(transcript)
@@ -1124,7 +1128,7 @@ package final class CommandDispatcher {
             // renderer_shutdown restores a terminal; a native window has nothing to restore.
             PortLogger.debug("renderer_shutdown received")
         case .needsYouCount:
-            // The Dock badge still follows Swift's committed status bar (`needsYouCountChanged`) until chrome reads from the core.
+            // The Dock badge follows the status bar's needs-you section (0x14) as `publish` applies it from the chrome snapshot, which is what the modeline's needs-you segment counts; the core's count also falls back to that segment when the section is absent.
             break
         case .resetProbe:
             // The core has already reset its admission identity; the macOS frontend does not answer the probe yet, as on main.
@@ -1611,6 +1615,99 @@ private extension Array where Element == MingaCoreEffect {
             if case .windowBackground(let rgb) = effect { return rgb }
         }
         return nil
+    }
+}
+
+// MARK: - Status bar from the chrome snapshot
+
+extension CommandDispatcher {
+    /// Shows the status bar a published snapshot holds, and its consequences: the echo-line notice, the line count, the VoiceOver mode announcement and the Dock badge.
+    private func apply(_ update: StatusBarUpdate, effects: inout [CommitEffect]) {
+        guiState.statusBarState.update(from: update)
+        guiState.feedbackState.update(message: update.message)
+        frameState.totalLineCount = update.lineCount
+        if update.mode != lastMode {
+            lastMode = update.mode
+            effects.append(.application(.accessibilityModeChanged(guiState.statusBarState.modeName)))
+        }
+        if update.needsYouCount != lastNeedsYouCount {
+            lastNeedsYouCount = update.needsYouCount
+            effects.append(.application(.needsYouCountChanged(update.needsYouCount)))
+        }
+    }
+}
+
+private extension StatusBarUpdate {
+    /// The status bar the snapshot holds, as Swift's retired `gui_status_bar` decoder handed it over; with none (a keyframe that sent none), the status bar a fresh connection starts with.
+    init(_ bar: MingaStatusBar?) {
+        guard let bar else {
+            self.init(
+                contentKind: 0, mode: 0, cursorLine: 1, cursorCol: 1, lineCount: 1, flags: 0, lspStatus: 0,
+                gitBranch: "", message: "", filetype: "", errorCount: 0, warningCount: 0, modelName: "",
+                messageCount: 0, sessionStatus: 0, infoCount: 0, hintCount: 0, macroRecording: 0, parserStatus: 0,
+                agentStatus: 0, gitAdded: 0, gitModified: 0, gitDeleted: 0, icon: "", iconColorR: 0, iconColorG: 0,
+                iconColorB: 0, filename: "", backgroundSubagentCount: 0, backgroundSubagentLabel: ""
+            )
+            return
+        }
+        func segments(_ segments: [MingaModelineSegment]) -> [Wire.StatusBarSegment] {
+            segments.enumerated().map { index, segment in
+                Wire.StatusBarSegment(
+                    id: index, kind: segment.name, text: segment.text, fgColor: segment.fg, bgColor: segment.bg,
+                    attrs: segment.attrs, command: segment.target, drop: segment.drop,
+                    compact: segment.hasCompact ? segment.compact : nil, state: SpineState(wire: segment.state),
+                    key: segment.key, label: segment.label, icon: segment.icon, detail: segment.detail
+                )
+            }
+        }
+        var right = bar.modeline.map { segments($0.right) } ?? []
+        // The BEAM sends the overflow control's shortcut as a reserved last segment that is not a fact to draw.
+        var inspectionKey = ""
+        if let control = right.last, control.kind == "modeline_inspection", control.text.isEmpty, control.command == "inspect_modeline" {
+            inspectionKey = control.key
+            right.removeLast()
+        }
+        // The core refuses a freshness the protocol does not name, and a conflict without a review naming a generation and an item.
+        let review = bar.review.flatMap { review in
+            Review.Freshness(rawValue: review.freshness).map { freshness in
+                Review(
+                    path: review.path, freshness: freshness, generation: review.generation, itemID: review.itemID,
+                    conflictIndex: bar.reviewConflictIndex,
+                    keepMineKey: bar.reviewConflictIndex == nil ? "" : bar.reviewConflictKeys?.keepMine ?? "",
+                    useAgentKey: bar.reviewConflictIndex == nil ? "" : bar.reviewConflictKeys?.useAgent ?? ""
+                )
+            }
+        }
+        self.init(
+            contentKind: bar.contentKind, mode: bar.mode,
+            cursorLine: bar.cursorLine, cursorCol: bar.cursorCol, lineCount: bar.lineCount,
+            flags: bar.flags, lspStatus: bar.lspStatus, gitBranch: bar.gitBranch,
+            message: bar.message, filetype: bar.filetype,
+            errorCount: bar.errorCount, warningCount: bar.warningCount,
+            modelName: bar.agent?.session?.modelName ?? "", messageCount: bar.agent?.session?.messageCount ?? 0,
+            sessionStatus: bar.agent?.session?.sessionStatus ?? 0,
+            infoCount: bar.infoCount, hintCount: bar.hintCount, macroRecording: bar.macroRegister,
+            parserStatus: bar.parserStatus, agentStatus: bar.agent?.agentStatus ?? 0,
+            activeToolName: bar.agent?.activeToolName ?? "",
+            gitAdded: bar.gitAdded, gitModified: bar.gitModified, gitDeleted: bar.gitDeleted,
+            icon: bar.fileIcon,
+            iconColorR: UInt8(truncatingIfNeeded: bar.fileIconColor >> 16),
+            iconColorG: UInt8(truncatingIfNeeded: bar.fileIconColor >> 8),
+            iconColorB: UInt8(truncatingIfNeeded: bar.fileIconColor),
+            filename: bar.filename,
+            backgroundSubagentCount: bar.agent?.backgroundCount ?? 0,
+            backgroundSubagentLabel: bar.agent?.backgroundLabel ?? "",
+            indent: bar.indent.map { IndentInfo(kind: $0.type, size: $0.size) } ?? IndentInfo(kind: 0, size: 2),
+            modelineSegmentsPresent: bar.modeline != nil,
+            modelineLeftSegments: bar.modeline.map { segments($0.left) } ?? [],
+            modelineRightSegments: right,
+            modelineInspectionKey: inspectionKey,
+            selection: SelectionInfo(mode: bar.selectionMode, size: bar.selectionSize),
+            pendingKeys: bar.pendingKeys,
+            review: review,
+            messageActions: bar.messageActions.map { Wire.EmptyListAction(id: $0.id, key: $0.key, label: $0.label) },
+            needsYouCount: Int(bar.needsYouCount ?? 0)
+        )
     }
 }
 

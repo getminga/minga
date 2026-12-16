@@ -22,7 +22,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
 
     :ok = Minga.Buffer.move_to(buffer, {1, 0})
     :ok = Minga.Buffer.insert_text(buffer, "changed ")
-    version = Minga.Buffer.version(buffer)
+    revision = Minga.Buffer.sync_revision(buffer)
 
     calls = trace_buffer_calls(buffer, fn -> BufferChanges.prepare(state, intent) end)
     {state, input} = calls.result
@@ -31,7 +31,7 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     refute Enum.any?(calls.messages, &match?(:version, &1))
 
     for id <- [1, 2] do
-      assert RenderWindow.expected_buffer_version(input.windows.map[id]) == version
+      assert RenderWindow.expected_buffer_revision(input.windows.map[id]) == revision
     end
 
     assert input.windows.map[1].source_authorship == input.windows.map[2].source_authorship
@@ -364,7 +364,10 @@ defmodule MingaEditor.Renderer.BufferChangesTest do
     render_window = Map.fetch!(input.windows.map, 1)
 
     assert render_window.render_cache ==
-             WindowCache.with_fetch_version(cache, state.resident_windows[1].last_version)
+             WindowCache.with_fetch_revision(
+               cache,
+               {state.resident_windows[1].last_version, state.resident_windows[1].change_sequence}
+             )
 
     assert WindowCache.line_identity(render_window.render_cache) == identity
 
