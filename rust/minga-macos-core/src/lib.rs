@@ -4539,6 +4539,94 @@ mod ffi_tests {
             minga_chrome_snapshot_free(hidden_chrome);
         }
     }
+
+    /// A visible chat whose only optional section is a one-step question card asking `prompt`.
+    fn question_chat(prompt: &[u8]) -> Vec<u8> {
+        let mut question = Vec::new();
+        write_u64(&mut question, 90_000_000_001);
+        question.extend_from_slice(&[0, 0, 1]);
+        question.extend(s16(b"Question"));
+        question.push(0);
+        question.extend(s16(prompt));
+        question.extend_from_slice(&[0, 1]);
+        question.extend(s16(b"Use it"));
+        question.extend(s16(b"The full explanation"));
+        question.extend_from_slice(&[1, 0, 0]);
+        question.extend(s16(b""));
+        question.push(0);
+        write_u16(&mut question, 0);
+        question.extend(s16(b""));
+        question.extend(s16(b""));
+        let mut prompt_section = s16(b"Keep this draft");
+        prompt_section.push(1);
+        write_u16(&mut prompt_section, 0);
+        write_u16(&mut prompt_section, 0);
+        prompt_section.extend_from_slice(&[0, 1]);
+        gui_agent_chat_cmd(&[
+            (0x01, vec![1, 0]),
+            (0x02, s16(b"")),
+            (0x03, prompt_section),
+            (0x0B, question),
+        ])
+    }
+
+    #[test]
+    fn ffi_conversation_snapshot_holds_a_question_prompt_at_exactly_the_limit() {
+        // SAFETY: every pointer is valid for this test, and borrows are read before their snapshot is freed.
+        unsafe {
+            let handle = minga_core_new();
+            let mut status = MingaFeedStatus::default();
+            let mut feed = |bytes: &[u8]| {
+                let packet = packet4(bytes);
+                assert!(minga_core_feed_bytes(
+                    handle,
+                    packet.as_ptr(),
+                    packet.len(),
+                    &mut status
+                ));
+                let mut packet_out = MingaByteBuffer::default();
+                while minga_core_take_outbound(handle, &mut packet_out) {
+                    minga_core_free_bytes(packet_out);
+                }
+                (status.frames_committed, status.frames_rejected)
+            };
+            // 2,048 two-byte scalars: the largest prompt the BEAM sends, 4,096 UTF-8 bytes.
+            let maximal = "\u{E9}".repeat(2_048);
+            assert_eq!(maximal.len(), 4_096);
+            assert_eq!(
+                feed(&keyframe_with(1, &question_chat(maximal.as_bytes()))),
+                (1, 0)
+            );
+            let accepted = minga_core_conversation_snapshot(handle);
+            let mut question = MingaAgentQuestion::default();
+            assert!(minga_conversation_snapshot_chat_question(
+                accepted,
+                &mut question
+            ));
+            assert_eq!(question.offer, 90_000_000_001);
+            assert_eq!(
+                slice::from_raw_parts(question.prompt.ptr, question.prompt.len),
+                maximal.as_bytes()
+            );
+
+            // One byte more is refused, and the committed card stays.
+            let over = format!("{maximal}a");
+            assert_eq!(over.len(), 4_097);
+            assert_eq!(
+                feed(&delta_with(2, 1, &question_chat(over.as_bytes()))),
+                (0, 1)
+            );
+            let after_refusal = minga_core_conversation_snapshot(handle);
+            assert!(minga_conversation_snapshot_same_chat(
+                after_refusal,
+                accepted
+            ));
+
+            minga_conversation_snapshot_free(after_refusal);
+            minga_conversation_snapshot_free(accepted);
+            minga_core_free(handle);
+        }
+    }
 }
 
 #[cfg(test)]
