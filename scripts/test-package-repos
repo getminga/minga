@@ -23,7 +23,8 @@ network=minga-repo-test-$$
 server=minga-repo-server-$$
 test_url=http://packages.test:8000
 production_url=https://packages.mingacode.dev
-image_prefix=public.ecr.aws/docker/library
+# Start clean containers from the same Ubuntu and Arch images the repository build already pulled.
+source "$scripts/../packaging/linux/repository-images.sh"
 
 logs=$(mktemp -d)
 pids=()
@@ -62,8 +63,8 @@ $script"
   pids+=("$!")
 }
 
-for image in ubuntu:24.04 debian:13; do
-  run "$image_prefix/$image" "
+for image in "$ubuntu_image" "$image_prefix/debian:13"; do
+  run "$image" "
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
     install -d -m 0755 /etc/apt/keyrings
@@ -101,7 +102,7 @@ run "$image_prefix/fedora:latest" "
     test \"\$(minga --version)\" = \"minga \$VERSION\"
   fi"
 
-run "$image_prefix/archlinux:base-devel" "
+run "$arch_image" "
   # pacman's download sandbox cannot apply seccomp inside a container; real hosts keep it.
   sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
   pacman-key --init >/dev/null 2>&1
@@ -109,7 +110,7 @@ run "$image_prefix/archlinux:base-devel" "
   fetch \$TEST_URL/minga.asc | pacman-key --add - >/dev/null
   pacman-key --lsign-key \"\$FINGERPRINT\" >/dev/null
   fetch \$TEST_URL/arch/minga.conf | localize >> /etc/pacman.conf
-  pacman -Sy --noconfirm minga-headless >/dev/null
+  pacman -Syu --noconfirm minga-headless >/dev/null
   [ \"\$(pacman -Q minga-headless | cut -d ' ' -f 2)\" = \"\${VERSION/-dev./dev.}-1\" ]
   $check
   if [ \"\$GTK\" = true ]; then
