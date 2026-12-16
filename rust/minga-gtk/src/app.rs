@@ -1540,9 +1540,12 @@ fn layout(
     let mut drawers = Vec::new();
     let mut bottom = Vec::new();
     let mut window_overlays = Vec::new();
+    let mut overlaid_drawers = Vec::new();
+    use minga_gtk::surface::SurfaceKind as K;
     for surface in surfaces {
+        let kind = surface.kind();
         let widget = surface.widget();
-        match surface.kind().placement() {
+        match kind.placement() {
             Placement::Editor => panes.set_child(Some(&widget)),
             Placement::Drawer => drawers.push(widget),
             Placement::Bottom => bottom.push(widget),
@@ -1550,8 +1553,18 @@ fn layout(
                 widget.set_halign(halign);
                 widget.set_valign(valign);
                 panes.add_overlay(&widget);
-                if surface.kind() == minga_gtk::surface::SurfaceKind::Notifications {
-                    notifications::anchor_stack(&panes, &widget);
+                match kind {
+                    K::DiagnosticsDrawer | K::QuickfixDrawer | K::OutputDrawer => {
+                        overlaid_drawers.push(widget);
+                    }
+                    K::Notifications => {
+                        notifications::anchor_stack(
+                            &panes,
+                            &widget,
+                            std::mem::take(&mut overlaid_drawers),
+                        );
+                    }
+                    _ => {}
                 }
             }
             Placement::Window => window_overlays.push(widget),

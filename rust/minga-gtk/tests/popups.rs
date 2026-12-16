@@ -10,15 +10,21 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk4 as gtk;
+use minga_gtk::style::metrics::spacing;
+use minga_gtk::style::{Stylesheet, bundled_themes};
+use minga_gtk::surface::fallback::Placeholder;
 use minga_gtk::surface::notifications::{NotificationStack, anchor_stack};
 use minga_gtk::surface::popups::Popup;
+use minga_gtk::surface::tasks_drawer::TasksDrawer;
 use minga_gtk::surface::{Chrome, IntentSink, Presented, Surface, SurfaceKind};
 use minga_model::{Frame, FrameEnd, Model, Status};
 use minga_reference::build::theme;
 use minga_reference::frame::Frame as ReferenceFrame;
 use minga_wire::Command;
 use minga_wire::generated::enums::NotificationLevel;
-use minga_wire::generated::messages::{GuiNotifications, NotificationCard, NotificationCardAction};
+use minga_wire::generated::messages::{
+    GuiNotifications, GuiOutputDrawer, GuiTasksDrawer, NotificationCard, NotificationCardAction,
+};
 use minga_wire::hand::gui_float_popup::{FloatPopup, GuiFloatPopup};
 use minga_wire::outbound::{GuiAction, Outbound};
 
@@ -52,6 +58,10 @@ fn main() {
 }
 
 fn dismissal_waits_for_the_committed_frame() {
+    let _stylesheet = Stylesheet::install(
+        &gtk::gdk::Display::default().expect("private display"),
+        &bundled_themes().expect("bundled themes")[1].roles,
+    );
     let actions = Rc::new(RefCell::new(Vec::new()));
     let sink = IntentSink::new({
         let actions = Rc::clone(&actions);
@@ -64,9 +74,13 @@ fn dismissal_waits_for_the_committed_frame() {
         }
     });
     let notices = NotificationStack::new(sink.clone());
-    let float = Popup::new(SurfaceKind::FloatPopup, sink);
+    let float = Popup::new(SurfaceKind::FloatPopup, sink.clone());
+    let messages = Placeholder::new(SurfaceKind::OutputDrawer);
+    let tasks = TasksDrawer::new(sink);
     let notices_widget = notices.widget();
     let float_widget = float.widget();
+    let messages_widget = messages.widget();
+    let tasks_widget = tasks.widget();
     let dismiss_float = find_button(&float_widget, |btn| {
         btn.tooltip_text().as_deref() == Some("Close popup")
     })
@@ -75,14 +89,26 @@ fn dismissal_waits_for_the_committed_frame() {
         .default_width(340)
         .default_height(440)
         .build();
-    let overlay = gtk::Overlay::new();
-    let editor = gtk::Entry::new();
+    let overlay = gtk::Overlay::builder().vexpand(true).build();
+    let editor = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let entry = gtk::Entry::new();
+    editor.append(&entry);
     overlay.set_child(Some(&editor));
+    messages_widget.set_valign(gtk::Align::End);
+    overlay.add_overlay(&messages_widget);
+    float_widget.set_halign(gtk::Align::Center);
+    float_widget.set_valign(gtk::Align::Start);
+    overlay.add_overlay(&float_widget);
     overlay.add_overlay(&notices_widget);
-    anchor_stack(&overlay, &notices_widget);
-    window.set_child(Some(&overlay));
+    anchor_stack(&overlay, &notices_widget, vec![messages_widget.clone()]);
+    let drawers = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    drawers.append(&tasks_widget);
+    let split = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    split.append(&overlay);
+    split.append(&drawers);
+    window.set_child(Some(&split));
     window.present();
-    editor.grab_focus();
+    entry.grab_focus();
     let mut model = Model::default();
     let mut chrome = Chrome::default();
     let mut present = |seq, base, commands| {
@@ -106,6 +132,8 @@ fn dismissal_waits_for_the_committed_frame() {
         };
         notices.present(presented);
         float.present(presented);
+        messages.present(presented);
+        tasks.present(presented);
     };
     let mut folded = notification(b"older error", true);
     folded.actions[0].label = b"Open Messages for the workspace"
@@ -114,8 +142,10 @@ fn dismissal_waits_for_the_committed_frame() {
         .cycle()
         .take(140)
         .collect();
-    let old = notification(b"first error", true);
-    let latest = notification(b"second warning", true);
+    let mut old = notification(b"first error", true);
+    old.body = b"This long notification wraps in a narrow editor pane. ".repeat(24);
+    let mut latest = notification(b"second warning", true);
+    latest.body.clone_from(&old.body);
     let mut running = notification(b"work in progress", false);
     running.level = NotificationLevel::Progress;
     present(
@@ -147,6 +177,25 @@ fn dismissal_waits_for_the_committed_frame() {
         btn.tooltip_text().as_deref() == Some("Open Messages")
     })
     .expect("overflow offers Messages");
+    assert!(
+        find_widget(more.upcast_ref(), &|widget| {
+            widget
+                .downcast_ref::<gtk::Label>()
+                .is_some_and(|label| label.label() == "+1 more")
+        })
+        .is_some()
+    );
+    paint(&window);
+    assert_above(&notices_widget, &overlay, overlay.height() as f32);
+    let scroll = find_widget(&notices_widget, &|widget| {
+        widget.is::<gtk::ScrolledWindow>()
+    })
+    .and_downcast::<gtk::ScrolledWindow>()
+    .expect("scrollable cards");
+    let scroll_y = scroll.vadjustment();
+    assert!(scroll_y.page_size() > 0.0 && scroll_y.value() > 0.0);
+    assert_eq!(scroll_y.value(), scroll_y.upper() - scroll_y.page_size());
+    assert_hit_target(&more, &notices_widget, &window);
     more.emit_clicked();
     assert_eq!(
         actions.take(),
@@ -190,11 +239,13 @@ fn dismissal_waits_for_the_committed_frame() {
         button.has_css_class("minga-notification-action")
     })
     .expect("visible recovery action");
-    paint(&overlay);
-    assert_in_view(&recovery, &notices_widget);
-    assert_in_view(
+    paint(&window);
+    assert!(!more.is_mapped());
+    assert_hit_target(&recovery, &notices_widget, &window);
+    assert_hit_target(
         &close("older error").expect("dismiss is reachable"),
         &notices_widget,
+        &window,
     );
     recovery.emit_clicked();
     assert_eq!(
@@ -204,6 +255,50 @@ fn dismissal_waits_for_the_committed_frame() {
             action_id: b"messages".to_vec(),
         }]
     );
+    present(
+        4,
+        3,
+        vec![
+            notifications(vec![notification(b"second warning", true), running.clone()]),
+            Command::GuiOutputDrawer(GuiOutputDrawer {
+                offer: 1,
+                stream_instance: 1,
+                replace_rows: 1,
+                title: b"Messages".to_vec(),
+                ..GuiOutputDrawer::default()
+            }),
+        ],
+    );
+    paint(&window);
+    assert!(card_with_title(&notices_widget, "older error").is_none());
+    assert!(card_with_title(&notices_widget, "work in progress").is_some());
+    assert!(messages_widget.is_mapped());
+    let messages_top = messages_widget.compute_bounds(&overlay).unwrap().y();
+    assert_above(&notices_widget, &overlay, messages_top);
+
+    tasks.set_available_height(split.height());
+    present(
+        5,
+        4,
+        vec![
+            Command::GuiOutputDrawer(GuiOutputDrawer::default()),
+            Command::GuiTasksDrawer(GuiTasksDrawer {
+                visible: 1,
+                title: b"Tasks".to_vec(),
+                ..GuiTasksDrawer::default()
+            }),
+        ],
+    );
+    paint(&window);
+    assert!(!messages_widget.is_mapped() && tasks_widget.is_mapped());
+    let tasks_top = tasks_widget.compute_bounds(&split).unwrap().y();
+    assert_above(&notices_widget, &split, tasks_top);
+
+    drawers.set_visible(false);
+    paint(&window);
+    assert!(!tasks_widget.is_mapped());
+    assert_above(&notices_widget, &split, split.height() as f32);
+
     gtk::Settings::default()
         .expect("GTK settings")
         .set_gtk_enable_animations(true);
@@ -212,15 +307,16 @@ fn dismissal_waits_for_the_committed_frame() {
         notification(b"second warning", true),
         running.clone(),
     ];
+    present(6, 5, vec![notifications(visible_again.clone())]);
     let mut newly_folded = visible_again.clone();
     newly_folded.push(notification(b"new arrival", true));
-    present(4, 3, vec![notifications(newly_folded)]);
+    present(7, 6, vec![notifications(newly_folded)]);
     assert!(card_with_title(&notices_widget, "older error").is_none());
-    present(5, 4, vec![notifications(visible_again)]);
+    present(8, 7, vec![notifications(visible_again)]);
     assert!(card_with_title(&notices_widget, "older error").is_some());
-    present(6, 5, vec![notifications(vec![running])]);
+    present(9, 8, vec![notifications(vec![running])]);
     assert!(notices_widget.is_visible() && close("work in progress").is_none());
-    present(7, 6, vec![notifications(vec![])]);
+    present(10, 9, vec![notifications(vec![])]);
     assert!(!notices_widget.is_visible());
     window.close();
 }
@@ -245,16 +341,38 @@ fn paint(widget: &impl IsA<gtk::Widget>) {
     clock.disconnect(handler);
 }
 
-fn assert_in_view(widget: &impl IsA<gtk::Widget>, stack: &gtk::Widget) {
-    let bounds = widget
-        .compute_bounds(stack)
-        .expect("control is mounted in the stack");
+fn assert_hit_target(button: &gtk::Button, stack: &gtk::Widget, window: &gtk::Window) {
+    assert!(button.is_mapped());
+    let bounds = button.compute_bounds(stack).expect("control in stack");
     assert!(
         bounds.x() >= 0.0
+            && bounds.y() >= 0.0
             && bounds.width() > 0.0
-            && bounds.x() + bounds.width() <= stack.width() as f32,
-        "{bounds:?} is clipped inside a {}-pixel stack",
+            && bounds.height() > 0.0
+            && bounds.x() + bounds.width() <= stack.width() as f32
+            && bounds.y() + bounds.height() <= stack.height() as f32,
+        "{bounds:?} is clipped inside a {}×{} stack",
         stack.width(),
+        stack.height(),
+    );
+    let bounds = button.compute_bounds(window).expect("control in window");
+    let picked = window
+        .pick(
+            f64::from(bounds.x() + bounds.width() / 2.0),
+            f64::from(bounds.y() + bounds.height() / 2.0),
+            gtk::PickFlags::DEFAULT,
+        )
+        .expect("control center is pickable");
+    assert!(picked == *button.upcast_ref::<gtk::Widget>() || picked.is_ancestor(button));
+}
+
+fn assert_above(stack: &gtk::Widget, parent: &impl IsA<gtk::Widget>, anchor_top: f32) {
+    let bounds = stack.compute_bounds(parent).expect("stack is mounted");
+    assert!(stack.is_mapped() && bounds.height() > 0.0);
+    assert_eq!(
+        bounds.y() + bounds.height(),
+        anchor_top - spacing::MD as f32,
+        "notification stack must sit one gap above the drawer or pane edge",
     );
 }
 

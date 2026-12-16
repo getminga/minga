@@ -24,21 +24,29 @@ const MAX_STACK_HEIGHT: i32 = 440;
 const TRANSITION_MS: u32 = 160;
 const DISMISSIBLE: u8 = 1;
 
-/// Aligns the stack to the editor's trailing rail, keeping the card's width when there is room.
-pub fn anchor_stack(pane: &gtk::Overlay, stack: &gtk::Widget) {
+/// Aligns the stack to the editor's trailing rail, above drawers.
+pub fn anchor_stack(pane: &gtk::Overlay, stack: &gtk::Widget, overlaid_drawers: Vec<gtk::Widget>) {
     let stack = stack.downgrade();
     pane.connect_get_child_position(move |pane, child| {
         if !stack.upgrade().is_some_and(|stack| child == &stack) {
             return None;
         }
         let inset = spacing::XL as i32;
-        let bottom = spacing::MD as i32;
         let width = (pane.width() - 2 * inset).clamp(0, CARD_WIDTH);
+        // Split drawers already end the pane. Fallback drawers overlay it and are allocated before the stack.
+        let drawer_top = overlaid_drawers
+            .iter()
+            .filter(|drawer| drawer.should_layout())
+            .filter_map(|drawer| drawer.compute_bounds(pane))
+            .filter(|bounds| bounds.height() > 0.0)
+            .map(|bounds| bounds.y().floor() as i32)
+            .fold(pane.height(), i32::min);
+        let bottom = (drawer_top - spacing::MD as i32).max(0);
         let (_, height, _, _) = child.measure(gtk::Orientation::Vertical, width);
-        let height = height.min((pane.height() - bottom).max(0));
+        let height = height.min(bottom.min(MAX_STACK_HEIGHT));
         Some(gdk::Rectangle::new(
             (pane.width() - inset - width).max(0),
-            (pane.height() - bottom - height).max(0),
+            bottom - height,
             width,
             height,
         ))
@@ -47,7 +55,7 @@ pub fn anchor_stack(pane: &gtk::Overlay, stack: &gtk::Widget) {
 
 /// Presents the editor's in-app notices as a stack of native controls.
 pub struct NotificationStack {
-    scroll: gtk::ScrolledWindow,
+    root: gtk::Box,
     list: gtk::Box,
     more: gtk::Button,
     more_label: gtk::Label,
@@ -81,22 +89,27 @@ impl NotificationStack {
             }
         });
         let list = gtk::Box::new(gtk::Orientation::Vertical, spacing::MD as i32);
-        list.append(&more);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&list)
-            .visible(false)
             .can_focus(false)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::External)
             .propagate_natural_width(true)
             .propagate_natural_height(true)
-            .max_content_height(MAX_STACK_HEIGHT)
             .build();
         // If the pane is short, show the newest cards first. The wheel can reach the older ones.
         scroll.vadjustment().connect_changed(|adjustment| {
             adjustment.set_value(adjustment.upper() - adjustment.page_size());
         });
-        scroll.update_property(&[gtk::accessible::Property::Label("In-app notifications")]);
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(spacing::MD as i32)
+            .visible(false)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        root.append(&more);
+        root.append(&scroll);
+        root.update_property(&[gtk::accessible::Property::Label("In-app notifications")]);
 
         let presented = Rc::new(RefCell::new(Presentation::default()));
         let weak = Rc::downgrade(&presented);
@@ -111,7 +124,7 @@ impl NotificationStack {
             glib::ControlFlow::Continue
         });
         Self {
-            scroll,
+            root,
             list,
             more,
             more_label,
@@ -127,7 +140,7 @@ impl Surface for NotificationStack {
     }
 
     fn widget(&self) -> gtk::Widget {
-        self.scroll.clone().upcast()
+        self.root.clone().upcast()
     }
 
     fn present(&self, model: Presented<'_>) {
@@ -138,7 +151,7 @@ impl Surface for NotificationStack {
         }
         let before = Arc::clone(&presented.snapshot);
         presented.snapshot = Arc::clone(incoming);
-        self.scroll.set_visible(!incoming.is_empty());
+        self.root.set_visible(!incoming.is_empty());
         let hidden = incoming.len().saturating_sub(VISIBLE_LIMIT);
         self.more.set_visible(hidden != 0);
         if hidden != 0 && incoming.len() != before.len() {
@@ -152,25 +165,27 @@ impl Surface for NotificationStack {
             .into_iter()
             .zip(visible(&before))
             .collect::<Vec<_>>();
-        let mut previous: gtk::Widget = self.more.clone().upcast();
+        let mut previous = None;
         for notice in visible(incoming) {
             let card =
                 if let Some(index) = old_cards.iter().position(|(_, old)| old.id == notice.id) {
                     let (existing, old) = old_cards.swap_remove(index);
                     if old == notice {
                         self.list
-                            .reorder_child_after(&existing.reveal, Some(&previous));
+                            .reorder_child_after(&existing.reveal, previous.as_ref());
                         existing
                     } else {
                         self.list.remove(&existing.reveal);
                         let card = build_card(notice, &self.sink, false);
-                        self.list.insert_child_after(&card.reveal, Some(&previous));
+                        self.list
+                            .insert_child_after(&card.reveal, previous.as_ref());
                         card.reveal.set_reveal_child(true);
                         card
                     }
                 } else {
                     let card = build_card(notice, &self.sink, !motion::reduce_motion());
-                    self.list.insert_child_after(&card.reveal, Some(&previous));
+                    self.list
+                        .insert_child_after(&card.reveal, previous.as_ref());
                     card.reveal.set_reveal_child(true);
                     if before.iter().all(|old| old.id != notice.id) {
                         card.reveal.announce(
@@ -180,7 +195,7 @@ impl Surface for NotificationStack {
                     }
                     card
                 };
-            previous = card.reveal.clone().upcast();
+            previous = Some(card.reveal.clone());
             presented.cards.push(card);
         }
         // Dismissal releases its slot on the same commit. A folded card can return on the very next frame.
