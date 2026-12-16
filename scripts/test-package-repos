@@ -23,7 +23,8 @@ network=minga-repo-test-$$
 server=minga-repo-server-$$
 test_url=http://packages.test:8000
 production_url=https://packages.mingacode.dev
-image_prefix=public.ecr.aws/docker/library
+# Start clean containers from the same Ubuntu and Arch images the repository build already pulled.
+source "$scripts/../packaging/linux/repository-images.sh"
 
 logs=$(mktemp -d)
 pids=()
@@ -36,22 +37,24 @@ cleanup() {
   rm -rf "$logs"
 }
 trap cleanup EXIT
+server_image=$(repository_image python:3.13-alpine)
 docker network create "$network" >/dev/null
-docker run -d --name "$server" --network "$network" --network-alias packages.test \
-  -v "$tree:/srv:ro" "$image_prefix/python:3.13-alpine" python -m http.server 8000 --directory /srv >/dev/null
+docker run -d --pull=never --platform linux/amd64 --name "$server" --network "$network" --network-alias packages.test \
+  -v "$tree:/srv:ro" "$server_image" python -m http.server 8000 --directory /srv >/dev/null
 
 check='out=$(cd / && minga --version) && [ "$out" = "minga $VERSION" ] || { echo "unexpected minga --version output: ${out:-}" >&2; exit 1; }'
 fetch='fetch() { for attempt in 1 2 3 4 5; do curl -fsSL "$1" && return; sleep 1; done; return 1; }; localize() { sed "s#$PRODUCTION_URL#$TEST_URL#g"; }'
 
 run() {
-  local image=$1 script=$2
+  local name=$1 script=$2
   local index=${#images[@]}
   local log="$logs/repo-test-$index.log"
-  images+=("$image")
+  images+=("$name")
   log_files+=("$log")
   (
-    echo "::group::$image"
-    docker run --rm --platform linux/amd64 --network "$network" \
+    echo "::group::$name"
+    image=$(repository_image "$name")
+    docker run --rm --pull=never --platform linux/amd64 --network "$network" \
       -v "$scripts/smoke-installed-linux-gtk:/smoke-gtk:ro" \
       -e VERSION="$version" -e FINGERPRINT="$fingerprint" -e TEST_URL="$test_url" -e PRODUCTION_URL="$production_url" -e GTK="$gtk" \
       "$image" bash -euo pipefail -c "$fetch
@@ -62,8 +65,8 @@ $script"
   pids+=("$!")
 }
 
-for image in ubuntu:24.04 debian:13; do
-  run "$image_prefix/$image" "
+for image in "$ubuntu_image" debian:13; do
+  run "$image" "
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
     install -d -m 0755 /etc/apt/keyrings
@@ -83,7 +86,7 @@ for image in ubuntu:24.04 debian:13; do
     fi"
 done
 
-run "$image_prefix/fedora:latest" "
+run fedora:latest "
   fetch \$TEST_URL/rpm/minga.repo | localize > /etc/yum.repos.d/minga.repo
   dnf install -y -q minga-headless
   rpm -q --qf '%{VERSION}\n' minga-headless | grep -Fx \"\${VERSION/-dev./~dev.}\"
@@ -101,7 +104,7 @@ run "$image_prefix/fedora:latest" "
     test \"\$(minga --version)\" = \"minga \$VERSION\"
   fi"
 
-run "$image_prefix/archlinux:base-devel" "
+run "$arch_image" "
   # pacman's download sandbox cannot apply seccomp inside a container; real hosts keep it.
   sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
   pacman-key --init >/dev/null 2>&1
@@ -109,7 +112,7 @@ run "$image_prefix/archlinux:base-devel" "
   fetch \$TEST_URL/minga.asc | pacman-key --add - >/dev/null
   pacman-key --lsign-key \"\$FINGERPRINT\" >/dev/null
   fetch \$TEST_URL/arch/minga.conf | localize >> /etc/pacman.conf
-  pacman -Sy --noconfirm minga-headless >/dev/null
+  pacman -Syu --noconfirm minga-headless >/dev/null
   [ \"\$(pacman -Q minga-headless | cut -d ' ' -f 2)\" = \"\${VERSION/-dev./dev.}-1\" ]
   $check
   if [ \"\$GTK\" = true ]; then

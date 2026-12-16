@@ -34,9 +34,7 @@ fingerprint=$5
 output=$6
 scripts=$(cd "$(dirname "$0")" && pwd)
 base_url=https://packages.mingacode.dev
-# Use the public ECR mirrors so Docker Hub authentication cannot block publication. These containers receive the signing key, so keep the verified upstream digests.
-ubuntu_image=public.ecr.aws/docker/library/ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
-arch_image=public.ecr.aws/docker/library/archlinux@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
+source "$scripts/../packaging/linux/repository-images.sh"
 
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[1-9][0-9]*)?$ ]] || { echo "invalid version: $version" >&2; exit 2; }
 [[ $source_sha =~ ^[0-9a-f]{40}$ ]] || { echo "invalid source SHA: $source_sha" >&2; exit 2; }
@@ -105,10 +103,11 @@ EOF
 mkdir -p "$work/tree"/{apt,rpm,arch}
 
 (
-  docker run --rm --platform linux/amd64 \
+  image=$(repository_image "$ubuntu_image")
+  docker run --rm --pull=never --platform linux/amd64 \
     -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
     -e VERSION="$version" -e SOURCE_SHA="$source_sha" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
-    "$ubuntu_image" bash -euo pipefail -c '
+    "$image" bash -euo pipefail -c '
       apt-get update -qq >/dev/null
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         apt-utils createrepo-c rpm gnupg >/dev/null
@@ -205,10 +204,11 @@ pid_ubuntu=$!
 
 # pacman: Arch itself builds, signs and indexes the packages.
 (
-  docker run --rm --platform linux/amd64 \
+  image=$(repository_image "$arch_image")
+  docker run --rm --pull=never --platform linux/amd64 \
     -v "$assets:/assets:ro" -v "$key:/key.asc:ro" -v "$work:/work" \
     -e VERSION="$version" -e EXPECTED="$fingerprint" -e OWNER="$(id -u):$(id -g)" -e GTK="$gtk" \
-    "$arch_image" bash -euo pipefail -c '
+    "$image" bash -euo pipefail -c '
       export GNUPGHOME=$(mktemp -d)
       gpg --batch --quiet --import /key.asc
       fpr=$(gpg --list-secret-keys --with-colons | awk -F: "/^fpr/ { print \$10; exit }")
