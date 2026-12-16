@@ -2,7 +2,7 @@
 
 use minga_wire::Command;
 use minga_wire::generated::enums::FrameRejectionReason;
-use minga_wire::generated::messages::{EmptyList, GuiPicker, GutterEntry, TaskReviewNode};
+use minga_wire::generated::messages::{EmptyList, TaskReviewNode};
 use minga_wire::hand::agent_conversation::{
     MarkdownContent, MessageBody, StyledLine, StyledToolCall, ToolCall, Transcript,
 };
@@ -306,49 +306,6 @@ fn empty_list_staged_bytes(empty: &EmptyList) -> usize {
     ])
 }
 
-fn picker_staged_bytes(picker: &GuiPicker) -> usize {
-    let mut total = picker.header.as_ref().map_or(0, |h| h.title.len());
-    if let Some(query) = &picker.query {
-        total = total.saturating_add(query.text.len());
-    }
-    if let Some(prefix) = &picker.mode_prefix {
-        total = total.saturating_add(prefix.text.len());
-    }
-    if let Some(status) = &picker.load_status {
-        total = total.saturating_add(status.message.len());
-    }
-    if let Some(empty) = &picker.empty {
-        total = sum_bytes(&[
-            total,
-            empty_list_staged_bytes(&empty.empty),
-            empty
-                .hints
-                .iter()
-                .map(|h| h.keys.len().saturating_add(h.word.len()))
-                .fold(0usize, usize::saturating_add),
-        ]);
-    }
-    if let Some(items) = &picker.items {
-        for item in items {
-            total = sum_bytes(&[
-                total,
-                item.label.len(),
-                item.description.len(),
-                item.annotation.len(),
-                item.status.len(),
-                item.group.len(),
-                item.subgroup.len(),
-            ]);
-        }
-    }
-    if let Some(hints) = &picker.hints {
-        for hint in hints {
-            total = sum_bytes(&[total, hint.keys.len(), hint.word.len()]);
-        }
-    }
-    total
-}
-
 fn chat_section_staged_bytes(section: &AgentChatSection) -> usize {
     match section {
         AgentChatSection::Model { model } => model.len(),
@@ -571,19 +528,11 @@ pub fn command_staged_bytes(command: &Command) -> usize {
             .iter()
             .map(chat_section_staged_bytes)
             .fold(0usize, usize::saturating_add),
-        Command::GuiTaskReview(review) => task_review_nodes_staged_bytes(&review.nodes),
-        Command::GuiPicker(picker) => picker_staged_bytes(picker),
         Command::GuiPickerPreview(GuiPickerPreview::Visible(lines)) => lines
             .iter()
             .flat_map(|line| line.segments.iter())
             .map(|seg| seg.text.len())
             .fold(0usize, usize::saturating_add),
-        Command::GuiCompletion(comp) => comp.selected_item_id.len().saturating_add(
-            comp.items
-                .iter()
-                .map(|i| sum_bytes(&[i.label.len(), i.detail.len(), i.id.len(), i.source.len()]))
-                .fold(0usize, usize::saturating_add),
-        ),
         Command::GuiCompletionSelection(sel) => sel
             .selected_item_id
             .len()
@@ -609,33 +558,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
                         e.section.len(),
                         e.count.len(),
                         e.platform_key.len(),
-                    ])
-                })
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[panel.path.len(), panel.count.len(), crumbs, hints, entries])
-        }
-        Command::GuiWhichKeyPanel(panel) => {
-            let crumbs: usize = panel
-                .crumbs
-                .iter()
-                .map(|c| sum_bytes(&[c.key.len(), c.label.len(), c.path.len()]))
-                .fold(0usize, usize::saturating_add);
-            let hints: usize = panel
-                .hints
-                .iter()
-                .map(|h| h.key.len().saturating_add(h.label.len()))
-                .fold(0usize, usize::saturating_add);
-            let entries: usize = panel
-                .entries
-                .iter()
-                .map(|e| {
-                    sum_bytes(&[
-                        e.key.len(),
-                        e.label.len(),
-                        e.section.len(),
-                        e.count.len(),
-                        e.platform_key.len(),
-                        e.icon.len(),
                     ])
                 })
                 .fold(0usize, usize::saturating_add);
@@ -730,29 +652,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
         }
         Command::GuiStatusBar(bar) => status_bar_staged_bytes(bar),
         Command::GuiExtensionPanel(panel) => extension_panel_staged_bytes(panel),
-        Command::GuiExtensionOverlay(overlay) => overlay
-            .entries
-            .iter()
-            .map(|e| sum_bytes(&[e.extension.len(), e.overlay_id.len(), e.content.len()]))
-            .fold(0usize, usize::saturating_add),
-        Command::GuiNotifications(notifs) => notifs
-            .notifications
-            .iter()
-            .map(|n| {
-                let actions: usize = n
-                    .actions
-                    .iter()
-                    .map(|a| sum_bytes(&[a.id.len(), a.label.len(), a.key.len()]))
-                    .fold(0usize, usize::saturating_add);
-                sum_bytes(&[
-                    n.id.len(),
-                    n.title.len(),
-                    n.body.len(),
-                    n.source.len(),
-                    actions,
-                ])
-            })
-            .fold(0usize, usize::saturating_add),
         Command::GuiObservatory(obs) => {
             let nodes: usize = obs
                 .nodes
@@ -789,177 +688,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
             };
             sum_bytes(&[entries, files, ids])
         }
-        Command::GuiTasksDrawer(td) => {
-            let hints: usize = td
-                .hints
-                .iter()
-                .map(|h| h.key.len().saturating_add(h.label.len()))
-                .fold(0usize, usize::saturating_add);
-            let rows: usize = td
-                .rows
-                .iter()
-                .map(|r| {
-                    let detail: usize = r
-                        .detail
-                        .iter()
-                        .map(|d| d.text.len())
-                        .fold(0usize, usize::saturating_add);
-                    let actions: usize = r
-                        .actions
-                        .iter()
-                        .map(|a| a.key.len().saturating_add(a.label.len()))
-                        .fold(0usize, usize::saturating_add);
-                    sum_bytes(&[
-                        r.id.len(),
-                        r.title.len(),
-                        r.words.len(),
-                        r.age.len(),
-                        detail,
-                        actions,
-                    ])
-                })
-                .fold(0usize, usize::saturating_add);
-            let view_lines: usize = td
-                .view_lines
-                .iter()
-                .map(|l| l.text.len())
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[
-                td.name.len(),
-                td.title.len(),
-                td.note.len(),
-                td.view_title.len(),
-                td.prompt.len(),
-                hints,
-                rows,
-                view_lines,
-                empty_list_staged_bytes(&td.empty),
-            ])
-        }
-        Command::GuiDiagnosticsDrawer(dd) => {
-            let hints: usize = dd
-                .hints
-                .iter()
-                .map(|h| h.key.len().saturating_add(h.label.len()))
-                .fold(0usize, usize::saturating_add);
-            let rows: usize = dd
-                .rows
-                .iter()
-                .map(|r| sum_bytes(&[r.message.len(), r.location.len(), r.producer.len()]))
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[
-                dd.title.len(),
-                hints,
-                rows,
-                empty_list_staged_bytes(&dd.empty),
-            ])
-        }
-        Command::GuiOutputDrawer(od) => {
-            let rows: usize = od
-                .rows
-                .iter()
-                .map(|r| r.text.len())
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[
-                od.title.len(),
-                od.query.len(),
-                od.level_label.len(),
-                od.subsystem_label.len(),
-                rows,
-            ])
-        }
-        Command::GuiQuickfixDrawer(qd) => {
-            let hints: usize = qd
-                .hints
-                .iter()
-                .map(|h| h.key.len().saturating_add(h.label.len()))
-                .fold(0usize, usize::saturating_add);
-            let rows: usize = qd
-                .rows
-                .iter()
-                .map(|r| r.location.len().saturating_add(r.text.len()))
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[qd.title.len(), hints, rows])
-        }
-        Command::GuiAgentQueue(q) => {
-            let hints: usize = q
-                .hints
-                .iter()
-                .map(|h| h.key.len().saturating_add(h.label.len()))
-                .fold(0usize, usize::saturating_add);
-            let rows = |list: &[minga_wire::generated::messages::AgentQueueRow]| -> usize {
-                list.iter()
-                    .map(|r| {
-                        let attachments: usize = r
-                            .attachments
-                            .iter()
-                            .map(|a| a.label.len())
-                            .fold(0usize, usize::saturating_add);
-                        sum_bytes(&[r.label.len(), r.preview.len(), attachments])
-                    })
-                    .fold(0usize, usize::saturating_add)
-            };
-            sum_bytes(&[
-                q.record_id.len(),
-                q.title.len(),
-                q.summary.len(),
-                q.removed_note.len(),
-                hints,
-                rows(&q.pending),
-                rows(&q.removed),
-                empty_list_staged_bytes(&q.empty),
-            ])
-        }
-        Command::GuiSubagentPeek(peek) => {
-            let steps: usize = peek
-                .steps
-                .iter()
-                .map(|s| sum_bytes(&[s.token.len(), s.label.len(), s.report.len()]))
-                .fold(0usize, usize::saturating_add);
-            let panes: usize = peek
-                .panes
-                .iter()
-                .map(|p| {
-                    let siblings: usize = p
-                        .siblings
-                        .iter()
-                        .map(|s| s.token.len().saturating_add(s.title.len()))
-                        .fold(0usize, usize::saturating_add);
-                    sum_bytes(&[
-                        p.token.len(),
-                        p.parent.len(),
-                        p.title.len(),
-                        p.elapsed.len(),
-                        p.brief.len(),
-                        p.result.len(),
-                        p.prompt.len(),
-                        siblings,
-                    ])
-                })
-                .fold(0usize, usize::saturating_add);
-            steps.saturating_add(panes)
-        }
-        Command::GuiActMenu(menu) => {
-            let rows = |list: &[minga_wire::generated::messages::ActMenuRow]| -> usize {
-                list.iter()
-                    .map(|r| {
-                        sum_bytes(&[
-                            r.key.len(),
-                            r.label.len(),
-                            r.hint.len(),
-                            r.detail.len(),
-                            r.section.len(),
-                        ])
-                    })
-                    .fold(0usize, usize::saturating_add)
-            };
-            sum_bytes(&[
-                menu.title.len(),
-                menu.query.len(),
-                rows(&menu.lead),
-                rows(&menu.rows),
-            ])
-        }
         Command::GuiAgentHelp(GuiAgentHelp::Visible(groups)) => groups
             .iter()
             .map(|g| {
@@ -971,42 +699,6 @@ pub fn command_staged_bytes(command: &Command) -> usize {
                 g.title.len().saturating_add(bindings)
             })
             .fold(0usize, usize::saturating_add),
-        Command::GuiGitStatus(git) => {
-            let entries: usize = git
-                .entries
-                .iter()
-                .map(|e| e.path.len())
-                .fold(0usize, usize::saturating_add);
-            sum_bytes(&[
-                git.branch.len(),
-                git.toast.message.len(),
-                git.entry_base_path.len(),
-                git.last_commit_message.len(),
-                entries,
-                empty_list_staged_bytes(&git.empty),
-            ])
-        }
-        Command::GuiGutter(gutter) => {
-            let entry_bytes = |list: Option<&Vec<GutterEntry>>| -> usize {
-                list.map_or(0, |entries| {
-                    entries
-                        .iter()
-                        .map(|e| e.sign_text.len())
-                        .fold(0usize, usize::saturating_add)
-                })
-            };
-            let labels = gutter.authorship_labels.as_ref().map_or(0, |items| {
-                items
-                    .iter()
-                    .map(|l| l.label.len())
-                    .fold(0usize, usize::saturating_add)
-            });
-            sum_bytes(&[
-                entry_bytes(gutter.entries.as_ref()),
-                entry_bytes(gutter.resident_overrides.as_ref()),
-                labels,
-            ])
-        }
         Command::GuiEmptyState(minga_wire::hand::gui_empty_state::GuiEmptyState::Visible(home)) => {
             let sections: usize = home
                 .sections
@@ -1067,10 +759,61 @@ pub fn command_staged_bytes(command: &Command) -> usize {
                 })
                 .fold(0usize, usize::saturating_add),
         ),
-        Command::GuiSearchState(search) => search.query.len(),
         Command::ClipboardWrite(write) => write.text.len(),
         Command::SetTitle(title) => title.title.len(),
         Command::ProtocolError(error) => error.message.len(),
-        _ => 0,
+        _ => minga_wire::schema_text_bytes!(command),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minga_wire::generated::messages::{
+        GuiNotifications, GuiSubagentPeek, NotificationCard, NotificationCardAction,
+        SubagentPeekPane,
+    };
+
+    #[test]
+    fn staged_notifications_charge_utf8_text_in_nested_actions() {
+        let command = Command::GuiNotifications(GuiNotifications {
+            version: 2,
+            notifications: vec![
+                NotificationCard {
+                    title: "✓".as_bytes().to_vec(),
+                    actions: vec![
+                        NotificationCardAction {
+                            id: b"x".to_vec(),
+                            label: b"Open".to_vec(),
+                            key: b"SPC a v".to_vec(),
+                        },
+                        NotificationCardAction {
+                            label: b"Close".to_vec(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                },
+                NotificationCard {
+                    body: b"Finished".to_vec(),
+                    ..Default::default()
+                },
+            ],
+        });
+
+        assert_eq!(command_staged_bytes(&command), 28);
+    }
+
+    #[test]
+    fn staged_subagent_peek_charges_its_notice() {
+        let command = Command::GuiSubagentPeek(GuiSubagentPeek {
+            panes: vec![SubagentPeekPane {
+                notice: b"Waiting".to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        assert_eq!(command_staged_bytes(&command), 7);
     }
 }
