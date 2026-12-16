@@ -148,7 +148,8 @@ defmodule Minga.Application do
 
     base_children =
       [
-        # The owners of the standard error registration (the log-file redirect and the install tee) have their own supervisor.
+        # The owners of the standard error registration have their own supervisor.
+        # They are the log-file redirect and the extension install tee.
         # This tree is rest_for_one: a holder restarting directly under it would take every later child.
         %{
           id: Minga.LoggerHandler.Supervisor,

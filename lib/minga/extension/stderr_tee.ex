@@ -138,7 +138,8 @@ defmodule Minga.Extension.StderrTee do
     end
   end
 
-  # Registers a new tee as `:standard_error` and returns it with the device it replaced; neither exists when no device was registered.
+  # Registers a new tee as `:standard_error`; returns it and the device it replaced.
+  # Both are nil when no device was registered.
   @spec take_over(pid()) :: {pid() | nil, pid() | nil}
   defp take_over(capture) do
     case Process.whereis(:standard_error) do
