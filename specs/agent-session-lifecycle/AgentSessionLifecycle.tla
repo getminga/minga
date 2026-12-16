@@ -7,8 +7,9 @@ Action                                  | Elixir owner (paths relative to lib/mi
 ProviderStart, ProviderInstallLease,    | session/provider_lifecycle.ex (start/1, install_lease/2, attach/3,
 ProviderAttach,                         |   install_health_timer/2, health_check_due/2, failure/2, retry/1,
 ProviderInstallHealthTimer,             |   install_retry_timer/3, retry_due/2, reset_retry/1, stop/1);
-ProviderHealthCheckDue, ProviderFailure,| session.ex (provider startup, process monitor/DOWN lease release,
-ProviderBeginStop, ProviderProcessDown, |   generation-fenced health confirmation)
+ProviderHealthCheckDue, ProviderFailure,| session.ex (provider startup, process exit & monitor/DOWN lease release,
+ProviderBeginStop, ProviderProcDie,     |   generation & liveness-fenced health confirmation)
+ProviderProcessDown,                    |
 ProviderRetry,                          |
 ProviderInstallRetryTimer,              |
 ProviderRetryDue, ProviderResetRetry,   |
@@ -41,8 +42,8 @@ JobSettle, JobEpochBump,                |   time_out_readiness/3, settle/7, mark
 JobDeliverNotice, JobRestore,           | session/job_ledger/record.ex (record validation & readiness rules);
 JobDecodeCandidate, JobDrainCleanup     | session.ex (job admission caller monitor cleanup & accepted wake-turn handoff)
 ChildAdmit, ChildBindRunner,            | session/child_ledger.ex (admit/3, bind_runner/3, start_ready/1,
-ChildStartReady, ChildSettle,           |   settle/6, deliver_notices/2, follow_up/3, cancel_queued/3,
-ChildDeliverNotice, ChildFollowUp,      |   fail_start/4, runner_down/4);
+ChildStartReady, ChildSettle,           |   settle/6-7 with per-run sequence #5784, deliver_notices/2, follow_up/3,
+ChildDeliverNotice, ChildFollowUp,      |   cancel_queued/3, fail_start/4, runner_down/4);
 ChildCancelQueued, ChildFailStart,      | session/child_ledger/record.ex;
 ChildWait, ChildWaitTimeout,            | session/children.ex (child runner spawning, monitor refs, waiter timers)
 ChildRunnerDown, ChildDrainCleanup      |
@@ -181,30 +182,38 @@ HeldProviderResources ==
     \cup (IF prov.retry_timer # 0 THEN {prov.retry_timer} ELSE {})
 
 ProviderHealthTokens ==
-    {0, prov.health_timer} \cup prov.cleanup_bag \cup (IF prov.next_res > 1 THEN {1, prov.next_res - 1} ELSE {})
+    {0, prov.health_timer} \cup prov.cleanup_bag \cup (IF prov.retired_health_timer # 0 THEN {prov.retired_health_timer} ELSE {})
 ProviderRetryTokens ==
-    {0, prov.retry_timer} \cup prov.cleanup_bag \cup (IF prov.next_res > 1 THEN {1, prov.next_res - 1} ELSE {})
+    {0, prov.retry_timer} \cup prov.cleanup_bag \cup (IF prov.retired_retry_timer # 0 THEN {prov.retired_retry_timer} ELSE {})
 ProviderProcGens ==
-    {0, prov.proc, prov.health_gen} \cup (IF prov.proc > 1 THEN {1, prov.proc - 1} ELSE IF prov.next_res > 1 THEN {1} ELSE {})
+    {0, prov.proc, prov.health_gen} \cup (IF prov.retired_gen # 0 THEN {prov.retired_gen} ELSE {})
 
 PersistTokens ==
-    {0, pers.timer} \cup pers.cleanup_bag \cup (IF pers.next_timer > 1 THEN {1, pers.next_timer - 1} ELSE {})
+    {0, pers.timer} \cup pers.cleanup_bag \cup (IF pers.retired_timer # 0 THEN {pers.retired_timer} ELSE {})
 
 ConnMethods == {"api_key", "oauth"}
 ConnRefs ==
-    {0, conn.op_ref, IF conn.op_ref > 1 THEN conn.op_ref - 1 ELSE 1}
-    \cup (IF conn.next_ref > 1 THEN {conn.next_ref - 1} ELSE {})
+    {0, conn.op_ref} \cup (IF conn.retired_ref # 0 THEN {conn.retired_ref} ELSE {})
 ConnWriters ==
-    {0, conn.worker} \cup conn.live_handles \cup (IF conn.next_handle > 1 THEN {1} ELSE {})
+    {0, conn.worker} \cup conn.live_handles \cup (IF conn.retired_worker # 0 THEN {conn.retired_worker} ELSE {})
+ConnOwners == Clients \cup {0}
 
 ContCalls == 1..MaxContCalls
 EmptyContCall == [status |-> "none", was_admitted |-> FALSE, completed_by |-> "none"]
 EmptyContCalls == [k \in ContCalls |-> EmptyContCall]
+EmptySavedCont == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> 0, has_boundaries |-> FALSE]
 
-ContReqProbes == {0, cont.active_req, IF cont.active_req > 1 THEN cont.active_req - 1 ELSE 1}
+ContSnapshot(c) ==
+    [ checkpoint |-> c.checkpoint,
+      call_count |-> c.call_count,
+      calls |-> c.calls,
+      transcript_id |-> c.transcript_id,
+      has_boundaries |-> c.has_boundaries ]
+
+ContReqProbes == {0, cont.active_req} \cup (IF cont.retired_req # 0 THEN {cont.retired_req} ELSE {})
 ContCpProbes == {0, cont.checkpoint, IF cont.checkpoint > 1 THEN cont.checkpoint - 1 ELSE 1}
 ContAttemptProbes ==
-    {0, cont.dispatch_handle} \cup (IF cont.next_handle > 1 THEN {1, cont.next_handle - 1} ELSE {})
+    {0, cont.dispatch_handle} \cup (IF cont.retired_attempt # 0 THEN {cont.retired_attempt} ELSE {})
 ContTidProbes ==
     (IF cont.transcript_id > 0 THEN {cont.transcript_id - 1} ELSE {})
     \cup {cont.transcript_id, cont.transcript_id + 1}
@@ -228,7 +237,7 @@ JobHasPendingNotice == {j \in JobSlots : jobs.status[j] \in {"settled", "interru
 JobHasInflightNotice == {j \in JobSlots : jobs.status[j] \in {"settled", "interrupted"} /\ jobs.notice[j] = "inflight"}
 JobHasUnconfirmedNotice == {j \in JobSlots : jobs.status[j] \in {"settled", "interrupted"} /\ jobs.notice[j] \in {"pending", "inflight"}}
 JobProbeIds ==
-    {0} \cup {jobs.id[j] : j \in JobSlots} \cup (IF jobs.next_seq > 1 THEN {1, jobs.next_seq - 1} ELSE {})
+    {0} \cup {jobs.id[j] : j \in JobSlots} \cup (IF jobs.retired_id # 0 THEN {jobs.retired_id} ELSE {}) \cup (IF jobs.next_seq > 1 THEN {1, jobs.next_seq - 1} ELSE {})
 
 HeldJobMonitors ==
     { jobs.admissions[j] : j \in {k \in JobSlots : jobs.admissions[k] # 0} }
@@ -242,12 +251,12 @@ HeldChildMonitors ==
     { child.monitors[c] : c \in {k \in ChildSlots : child.monitors[k] # 0} }
 
 HeldChildWaiterTimers ==
-    UNION { child.waiter_timers[c] : c \in ChildSlots }
+    { w.tok : w \in child.waiters }
 
 HeldChildResources == HeldChildMonitors \cup HeldChildWaiterTimers
 
 ChildWaitTokens ==
-    {0} \cup HeldChildWaiterTimers \cup child.cleanup_bag \cup (IF child.next_res > 1 THEN {1, child.next_res - 1} ELSE {})
+    {0} \cup HeldChildWaiterTimers \cup child.cleanup_bag \cup (IF child.retired_wait_timer # 0 THEN {child.retired_wait_timer} ELSE {})
 
 SubAttachments == {c \in Clients : sub.role[c] \in {"observer", "driver"}}
 SubReservations == {c \in Clients : sub.role[c] = "editor_reserved"}
@@ -261,7 +270,7 @@ HeldSubResources ==
     \cup (IF sub.reclaim_timer # 0 THEN {sub.reclaim_timer} ELSE {})
 
 SubReclaimTokens ==
-    {0, sub.reclaim_timer} \cup sub.cleanup_bag \cup (IF sub.next_res > 1 THEN {1, sub.next_res - 1} ELSE {})
+    {0, sub.reclaim_timer} \cup sub.cleanup_bag \cup (IF sub.retired_reclaim_timer # 0 THEN {sub.retired_reclaim_timer} ELSE {})
 
 TurnInteractionKinds == {"question", "tool_approval"}
 TurnInteractionTargets ==
@@ -300,10 +309,14 @@ InitProv ==
     [ phase |-> "stopped",
       lease |-> 0,
       proc |-> 0,
+      proc_alive |-> FALSE,
       monitor |-> 0,
       health_timer |-> 0,
       health_gen |-> 0,
       retry_timer |-> 0,
+      retired_gen |-> 0,
+      retired_health_timer |-> 0,
+      retired_retry_timer |-> 0,
       stopping_reason |-> "none",
       failed |-> FALSE,
       retry_attempts |-> 0,
@@ -320,6 +333,7 @@ InitPers(enabled) ==
       dirty |-> FALSE,
       dirty_during_save |-> FALSE,
       timer |-> 0,
+      retired_timer |-> 0,
       saving |-> FALSE,
       next_timer |-> 1,
       cleanup_bag |-> {},
@@ -334,6 +348,9 @@ InitConn ==
       op_target |-> 0,
       op_epoch |-> 0,
       op_method |-> "none",
+      retired_ref |-> 0,
+      retired_worker |-> 0,
+      retired_owner |-> 0,
       current_target |-> 1,
       epoch |-> 1,
       admission |-> 0,
@@ -348,14 +365,18 @@ InitConn ==
 
 InitCont ==
     [ active_req |-> 0,
+      retired_req |-> 0,
       checkpoint |-> 0,
       call_count |-> 0,
       calls |-> EmptyContCalls,
       dispatch |-> "none",
       dispatch_handle |-> 0,
+      retired_attempt |-> 0,
       next_handle |-> 1,
+      reconcile_staged |-> FALSE,
       reconcile_failed |-> FALSE,
       reconcile_failures |-> 0,
+      saved |-> EmptySavedCont,
       cleanup_bag |-> {},
       live_handles |-> {},
       transcript_id |-> 0,
@@ -374,6 +395,7 @@ InitJobs ==
       notice |-> [j \in JobSlots |-> "none"],
       epoch |-> [j \in JobSlots |-> 0],
       admissions |-> [j \in JobSlots |-> 0],
+      retired_id |-> 0,
       cleanup_bag |-> {},
       live_monitors |-> {},
       next_seq |-> 1,
@@ -387,9 +409,9 @@ InitChild ==
       session |-> [c \in ChildSlots |-> FALSE],
       pending_notices |-> [c \in ChildSlots |-> 0],
       inflight_notices |-> [c \in ChildSlots |-> 0],
-      waiters |-> [c \in ChildSlots |-> 0],
+      waiters |-> {},
       monitors |-> [c \in ChildSlots |-> 0],
-      waiter_timers |-> [c \in ChildSlots |-> {}],
+      retired_wait_timer |-> 0,
       cleanup_bag |-> {},
       live_resources |-> {},
       next_seq |-> 1,
@@ -406,6 +428,7 @@ InitSub ==
       support_questions |-> [c \in Clients |-> FALSE],
       monitors |-> [c \in Clients |-> 0],
       reclaim_timer |-> 0,
+      retired_reclaim_timer |-> 0,
       next_res |-> 1,
       cleanup_bag |-> {},
       live_resources |-> {},
@@ -418,9 +441,11 @@ InitTurn ==
       interaction |-> "none",
       interaction_kind |-> "none",
       interaction_id |-> 0,
+      interaction_call |-> 0,
       next_interaction_id |-> 1,
       auto_approve |-> FALSE,
       queue |-> <<>>,
+      saved_queue |-> <<>>,
       next_q_id |-> 1,
       starts |-> 0,
       ops |-> 0 ]
@@ -475,6 +500,7 @@ ProviderAttach ==
            m == prov.next_res + 1
        IN prov' = [prov EXCEPT !.phase = "running",
                                !.proc = g,
+                               !.proc_alive = TRUE,
                                !.monitor = m,
                                !.next_res = @ + 2,
                                !.live_resources = @ \cup {m}]
@@ -489,6 +515,7 @@ ProviderInstallHealthTimer ==
                    displaced == IF prov.health_timer # 0 THEN {prov.health_timer} ELSE {}
                IN /\ prov' = [prov EXCEPT !.health_timer = h,
                                           !.health_gen = prov.proc,
+                                          !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
                                           !.next_res = @ + 1,
                                           !.health_installs = @ + 1,
                                           !.cleanup_bag = @ \cup displaced,
@@ -503,12 +530,19 @@ ProviderHealthCheckDue(tok, gen) ==
     /\ tok \in ProviderHealthTokens
     /\ gen \in ProviderProcGens
     /\ IF ~session_stopped /\ prov.phase = "running" /\ prov.health_timer # 0 /\ tok = prov.health_timer /\ prov.proc # 0 /\ gen = prov.proc /\ gen = prov.health_gen
-       THEN /\ prov' = [prov EXCEPT !.health_timer = 0,
-                                    !.health_gen = 0,
-                                    !.failed = FALSE,
-                                    !.retry_attempts = 0,
-                                    !.live_resources = @ \ {tok}]
-            /\ last_event' = [op |-> "prov_health_due", tok |-> tok, gen |-> gen, res |-> "ok"]
+       THEN IF prov.proc_alive
+            THEN /\ prov' = [prov EXCEPT !.health_timer = 0,
+                                         !.health_gen = 0,
+                                         !.retired_health_timer = tok,
+                                         !.failed = FALSE,
+                                         !.retry_attempts = 0,
+                                         !.live_resources = @ \ {tok}]
+                 /\ last_event' = [op |-> "prov_health_due", tok |-> tok, gen |-> gen, res |-> "ok"]
+            ELSE /\ prov' = [prov EXCEPT !.health_timer = 0,
+                                         !.health_gen = 0,
+                                         !.retired_health_timer = tok,
+                                         !.live_resources = @ \ {tok}]
+                 /\ last_event' = [op |-> "prov_health_due", tok |-> tok, gen |-> gen, res |-> "process_dead"]
        ELSE /\ UNCHANGED prov
             /\ last_event' = [op |-> "prov_health_due", res |-> "stale"]
     /\ UNCHANGED <<pers, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
@@ -516,7 +550,7 @@ ProviderHealthCheckDue(tok, gen) ==
 ProviderResetRetry(gen) ==
     /\ EnableProvider
     /\ gen \in ProviderProcGens
-    /\ IF ~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ gen = prov.proc /\ (prov.failed \/ prov.retry_attempts > 0)
+    /\ IF ~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ prov.proc_alive /\ gen = prov.proc /\ (prov.failed \/ prov.retry_attempts > 0)
        THEN /\ prov.resets < MaxProviderResets
             /\ prov' = [prov EXCEPT !.failed = FALSE,
                                     !.retry_attempts = 0,
@@ -532,6 +566,7 @@ ProviderFailure ==
     /\ ~session_stopped
     /\ prov.phase \in {"starting", "running"}
     /\ prov.failures < MaxProviderFailures
+    /\ (prov.phase = "running" => prov.proc_alive)
     /\ IF prov.phase = "starting"
        THEN LET clear_lease == EnforceLeaseClearOnFailure
                 released == IF clear_lease /\ prov.lease # 0 THEN {prov.lease} ELSE {}
@@ -546,6 +581,7 @@ ProviderFailure ==
                                     !.failed = TRUE,
                                     !.health_timer = 0,
                                     !.health_gen = 0,
+                                    !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
                                     !.cleanup_bag = @ \cup released,
                                     !.failures = @ + 1]
     /\ last_event' = NoEvent
@@ -562,8 +598,20 @@ ProviderBeginStop ==
                                !.stopping_reason = "stop",
                                !.health_timer = 0,
                                !.health_gen = 0,
+                               !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
                                !.cleanup_bag = @ \cup released,
                                !.resets = @ + 1]
+    /\ last_event' = NoEvent
+    /\ UNCHANGED <<pers, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
+
+\* OS process dies before its DOWN notification is dequeued by Session.
+ProviderProcDie ==
+    /\ EnableProvider
+    /\ prov.phase \in {"running", "stopping"}
+    /\ prov.proc # 0
+    /\ prov.proc_alive
+    /\ (prov.phase = "running" => (~session_stopped /\ prov.failures < MaxProviderFailures))
+    /\ prov' = [prov EXCEPT !.proc_alive = FALSE]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<pers, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -572,7 +620,7 @@ ProviderProcessDown(g) ==
     /\ EnableProvider
     /\ g \in ProviderProcGens
     /\ IF prov.phase \in {"running", "stopping"} /\ prov.proc # 0 /\ g = prov.proc
-       THEN /\ (prov.phase = "running" => (~session_stopped /\ prov.failures < MaxProviderFailures))
+       THEN /\ ((prov.phase = "running" /\ prov.proc_alive) => (~session_stopped /\ prov.failures < MaxProviderFailures))
             /\ LET is_failure == (prov.phase = "running") \/ (prov.stopping_reason = "failure" /\ ~session_stopped)
                    clear_lease == ~is_failure \/ EnforceLeaseClearOnFailure
                    released ==
@@ -581,14 +629,17 @@ ProviderProcessDown(g) ==
                        \cup (IF prov.health_timer # 0 THEN {prov.health_timer} ELSE {})
                IN prov' = [prov EXCEPT !.phase = "stopped",
                                        !.proc = 0,
+                                       !.proc_alive = FALSE,
+                                       !.retired_gen = prov.proc,
                                        !.monitor = 0,
                                        !.health_timer = 0,
                                        !.health_gen = 0,
+                                       !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
                                        !.stopping_reason = "none",
                                        !.lease = IF clear_lease THEN 0 ELSE @,
                                        !.failed = is_failure,
                                        !.retry_attempts = IF is_failure THEN prov.retry_attempts ELSE 0,
-                                       !.failures = IF prov.phase = "running" THEN @ + 1 ELSE @,
+                                       !.failures = IF prov.phase = "running" /\ @ < MaxProviderFailures THEN @ + 1 ELSE @,
                                        !.cleanup_bag = @ \cup released]
             /\ last_event' = [op |-> "prov_process_down", gen |-> g, res |-> "ok"]
        ELSE /\ UNCHANGED prov
@@ -627,6 +678,7 @@ ProviderRetryDue(tok) ==
     /\ IF ~session_stopped /\ prov.phase = "retrying" /\ prov.retry_timer # 0 /\ tok = prov.retry_timer
        THEN /\ prov' = [prov EXCEPT !.phase = "starting",
                                     !.retry_timer = 0,
+                                    !.retired_retry_timer = tok,
                                     !.live_resources = @ \ {tok}]
             /\ last_event' = [op |-> "prov_retry_due", tok |-> tok, res |-> "ok"]
        ELSE /\ UNCHANGED prov
@@ -640,12 +692,15 @@ ProviderStopEffect ==
                                  !.stopping_reason = "stop",
                                  !.health_timer = 0,
                                  !.health_gen = 0,
+                                 !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
                                  !.cleanup_bag = @ \cup released]
     ELSE prov' = [prov EXCEPT !.phase = "stopped",
                               !.lease = 0,
                               !.health_timer = 0,
                               !.health_gen = 0,
                               !.retry_timer = 0,
+                              !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
+                              !.retired_retry_timer = IF prov.retry_timer # 0 THEN prov.retry_timer ELSE @,
                               !.stopping_reason = "none",
                               !.failed = FALSE,
                               !.retry_attempts = 0,
@@ -662,6 +717,8 @@ ProviderStop ==
                             !.health_timer = 0,
                             !.health_gen = 0,
                             !.retry_timer = 0,
+                            !.retired_health_timer = IF prov.health_timer # 0 THEN prov.health_timer ELSE @,
+                            !.retired_retry_timer = IF prov.retry_timer # 0 THEN prov.retry_timer ELSE @,
                             !.stopping_reason = "none",
                             !.failed = FALSE,
                             !.retry_attempts = 0,
@@ -692,6 +749,7 @@ ProviderActions ==
                  /\ ProviderResetRetry(gen)
           \/ ProviderFailure
           \/ ProviderBeginStop
+          \/ ProviderProcDie
           \/ \E gen \in ProviderProcGens :
                  ((prov.phase \notin {"running", "stopping"} \/ prov.proc = 0) => gen = 0)
                  /\ ProviderProcessDown(gen)
@@ -717,6 +775,7 @@ PersistChanged ==
             /\ pers' = [pers EXCEPT !.dirty = TRUE,
                                     !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
                                     !.timer = 0,
+                                    !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
                                     !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {}),
                                     !.changes = @ + 1]
             /\ last_event' = NoEvent
@@ -751,6 +810,7 @@ PersistSaveDue(tok) ==
     /\ tok \in PersistTokens
     /\ IF pers.enabled /\ ~session_stopped /\ pers.dirty /\ pers.timer # 0 /\ tok = pers.timer /\ ~pers.saving
        THEN /\ pers' = [pers EXCEPT !.timer = 0,
+                                    !.retired_timer = tok,
                                     !.saving = TRUE,
                                     !.dirty_during_save = FALSE,
                                     !.live_timers = @ \ {tok}]
@@ -766,8 +826,11 @@ PersistSaved ==
     /\ pers' = [pers EXCEPT !.saving = FALSE,
                             !.dirty = pers.dirty_during_save,
                             !.dirty_during_save = FALSE]
+    /\ IF EnableTurnExecution
+       THEN turn' = [turn EXCEPT !.saved_queue = turn.queue]
+       ELSE UNCHANGED turn
     /\ last_event' = [op |-> "persist_saved", res |-> "ok"]
-    /\ UNCHANGED <<prov, conn, cont, jobs, child, sub, turn, session_stopped, session_stops>>
+    /\ UNCHANGED <<prov, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
 PersistFailed ==
     /\ EnablePersistence
@@ -787,13 +850,17 @@ PersistFailed ==
 
 PersistCancelEffect ==
     pers' = [pers EXCEPT !.timer = 0,
+                         !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
                          !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
 
 ContCancelRequestEffect ==
     cont' = [cont EXCEPT !.active_req = 0,
+                         !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
                          !.dispatch = "none",
+                         !.reconcile_staged = FALSE,
                          !.cleanup_bag = @ \cup HeldContinuationHandles,
-                         !.dispatch_handle = 0]
+                         !.dispatch_handle = 0,
+                         !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @]
 
 JobCommitInflightNoticesEffect ==
     IF EnableJobLedger
@@ -819,7 +886,7 @@ ChildRevertInflightNoticesEffect ==
 
 ClearReclaimTimerEffect ==
     IF EnableSubscriberLifecycle /\ sub.reclaim_timer # 0
-    THEN sub' = [sub EXCEPT !.cleanup_bag = @ \cup {sub.reclaim_timer}, !.reclaim_timer = 0]
+    THEN sub' = [sub EXCEPT !.cleanup_bag = @ \cup {sub.reclaim_timer}, !.retired_reclaim_timer = sub.reclaim_timer, !.reclaim_timer = 0]
     ELSE UNCHANGED sub
 
 JobRestoreEffect(bump_epoch, count_op) ==
@@ -844,12 +911,13 @@ PersistRestored ==
                   \/ pers.saving
                   \/ (EnableJobLedger /\ (job_running # {} \/ JobHasInflightNotice # {}))
                   \/ (EnableChildLedger /\ ChildHasInflightNotice)
-                  \/ (EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_failed))
-                  \/ (EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"})
+                  \/ (EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_failed \/ cont.reconcile_staged))
+                  \/ (EnableTurnExecution /\ (turn.phase \notin {"idle", "stopped", "failure"} \/ turn.queue # turn.saved_queue))
                THEN TRUE ELSE FALSE
             /\ pers' = [pers EXCEPT !.dirty = FALSE,
                                     !.dirty_during_save = FALSE,
                                     !.timer = 0,
+                                    !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
                                     !.saving = FALSE,
                                     !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {}),
                                     !.restores = IF EnableContinuation /\ cont.reconcile_failed THEN @ ELSE @ + 1]
@@ -857,15 +925,30 @@ PersistRestored ==
                THEN JobRestoreEffect(TRUE, FALSE)
                ELSE UNCHANGED jobs
             /\ ChildRevertInflightNoticesEffect
-            /\ IF EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_failed)
+            /\ IF EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_failed \/ cont.reconcile_staged \/ cont.checkpoint # cont.saved.checkpoint \/ cont.calls # cont.saved.calls)
                THEN cont' = [cont EXCEPT !.active_req = 0,
+                                          !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                                          !.checkpoint = cont.saved.checkpoint,
+                                          !.call_count = cont.saved.call_count,
+                                          !.calls = cont.saved.calls,
+                                          !.transcript_id = cont.saved.transcript_id,
+                                          !.has_boundaries = cont.saved.has_boundaries,
                                           !.dispatch = "none",
+                                          !.reconcile_staged = FALSE,
                                           !.reconcile_failed = FALSE,
                                           !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                          !.dispatch_handle = 0]
+                                          !.dispatch_handle = 0,
+                                          !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @]
                ELSE UNCHANGED cont
-            /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-               THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE]
+            /\ IF EnableTurnExecution
+               THEN turn' = [turn EXCEPT !.phase = IF turn.phase \in {"idle", "stopped", "failure"} THEN turn.phase ELSE "stopped",
+                                         !.active_tools = 0,
+                                         !.interaction = "none",
+                                         !.interaction_kind = "none",
+                                         !.interaction_id = 0,
+                                         !.interaction_call = 0,
+                                         !.auto_approve = FALSE,
+                                         !.queue = turn.saved_queue]
                ELSE UNCHANGED turn
             /\ last_event' = [op |-> "persist_restored", res |-> "ok"]
     /\ UNCHANGED <<prov, conn, sub, session_stopped, session_stops>>
@@ -911,9 +994,12 @@ ConnBegin(target, caller, method) ==
                                           !.op_target = target,
                                           !.op_epoch = conn.epoch,
                                           !.op_method = method,
+                                          !.retired_ref = IF conn.op_ref # 0 THEN conn.op_ref ELSE @,
+                                          !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                          !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                           !.admission = adm,
                                           !.worker = 0,
-                                          !.owner = IF EnableSubscriberLifecycle THEN caller ELSE 0,
+                                          !.owner = caller,
                                           !.handles = {adm},
                                           !.cleanup_bag = @ \cup displaced,
                                           !.live_handles = @ \cup {adm},
@@ -923,28 +1009,43 @@ ConnBegin(target, caller, method) ==
                   /\ last_event' = [op |-> "conn_begin", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
-ConnRegisterWorker ==
-    /\ EnableConnection
-    /\ IF session_stopped
-       THEN /\ UNCHANGED conn
-            /\ last_event' = [op |-> "conn_register_worker", res |-> "session_stopped"]
-       ELSE IF conn.op # "pending"
-            THEN /\ UNCHANGED conn
-                 /\ last_event' = [op |-> "conn_register_worker", res |-> "not_pending"]
-            ELSE IF conn.worker # 0
-                 THEN /\ UNCHANGED conn
-                      /\ last_event' = [op |-> "conn_register_worker", res |-> "worker_already_registered"]
-                 ELSE LET w == conn.next_handle
-                      IN /\ conn' = [conn EXCEPT !.worker = w,
-                                                 !.handles = @ \cup {w},
-                                                 !.live_handles = @ \cup {w},
-                                                 !.next_handle = @ + 1]
-                         /\ last_event' = [op |-> "conn_register_worker", res |-> "ok"]
-    /\ UNCHANGED <<prov, pers, cont, jobs, child, sub, turn, session_stopped, session_stops>>
-
 ConnIsStaleTargetOrEpoch(expected) ==
     \/ expected # conn.current_target
     \/ (conn.op # "none" /\ (conn.op_target # conn.current_target \/ conn.op_epoch # conn.epoch))
+
+ConnRegisterWorker(expected, ref, owner) ==
+    /\ EnableConnection
+    /\ expected \in Targets
+    /\ ref \in ConnRefs
+    /\ owner \in ConnOwners
+    /\ IF session_stopped
+       THEN /\ UNCHANGED conn
+            /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "session_stopped"]
+       ELSE IF ConnIsStaleTargetOrEpoch(expected)
+            THEN /\ UNCHANGED conn
+                 /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "stale_target"]
+            ELSE IF ~(ref > 0 /\ ref < conn.next_ref)
+                 THEN /\ UNCHANGED conn
+                      /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "invalid_ref"]
+                 ELSE IF conn.op = "none" \/ ref # conn.op_ref
+                      THEN /\ UNCHANGED conn
+                           /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "superseded"]
+                      ELSE IF conn.op # "pending"
+                           THEN /\ UNCHANGED conn
+                                /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "not_pending"]
+                           ELSE IF owner = 0 \/ owner # conn.owner \/ (EnableSubscriberLifecycle /\ sub.role[owner] # "driver")
+                                THEN /\ UNCHANGED conn
+                                     /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "not_connection_actor"]
+                                ELSE IF conn.worker # 0
+                                     THEN /\ UNCHANGED conn
+                                          /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "worker_already_registered"]
+                                     ELSE LET w == conn.next_handle
+                                          IN /\ conn' = [conn EXCEPT !.worker = w,
+                                                                     !.handles = @ \cup {w},
+                                                                     !.live_handles = @ \cup {w},
+                                                                     !.next_handle = @ + 1]
+                                             /\ last_event' = [op |-> "conn_register_worker", target |-> expected, ref |-> ref, owner |-> owner, res |-> "ok"]
+    /\ UNCHANGED <<prov, pers, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ConnAuthorize(expected, ref, cred_ok) ==
     /\ EnableConnection
@@ -989,6 +1090,8 @@ ConnCancel(ref) ==
     /\ ref \in ConnRefs
     /\ IF conn.op = "pending" /\ ref = conn.op_ref
        THEN /\ conn' = [conn EXCEPT !.op = "cancelled",
+                                    !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                    !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                     !.cleanup_bag = @ \cup conn.handles,
                                     !.admission = 0,
                                     !.worker = 0,
@@ -1016,9 +1119,18 @@ ConnCommitted(ref, writer, method, store_ok) ==
                       THEN /\ UNCHANGED conn
                            /\ last_event' = [op |-> "conn_commit", match |-> TRUE, writer |-> writer, method |-> method, res |-> "method_mismatch"]
                       ELSE IF ~store_ok
-                           THEN /\ UNCHANGED conn
+                           THEN /\ conn' = [conn EXCEPT !.op = "failed",
+                                                        !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                                        !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
+                                                        !.cleanup_bag = @ \cup conn.handles,
+                                                        !.admission = 0,
+                                                        !.worker = 0,
+                                                        !.owner = 0,
+                                                        !.handles = {}]
                                 /\ last_event' = [op |-> "conn_commit", match |-> TRUE, writer |-> writer, method |-> method, store_ok |-> FALSE, res |-> "credential_store_failed"]
                            ELSE /\ conn' = [conn EXCEPT !.op = "committed",
+                                                        !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                                        !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                                         !.cleanup_bag = @ \cup conn.handles,
                                                         !.admission = 0,
                                                         !.worker = 0,
@@ -1034,6 +1146,8 @@ ConnFailed(ref) ==
     /\ ref \in ConnRefs
     /\ IF conn.op = "pending" /\ ref = conn.op_ref
        THEN /\ conn' = [conn EXCEPT !.op = "failed",
+                                    !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                    !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                     !.cleanup_bag = @ \cup conn.handles,
                                     !.admission = 0,
                                     !.worker = 0,
@@ -1049,12 +1163,14 @@ ConnDependencyDown(dep) ==
     /\ conn.op = "pending"
     /\ dep \in conn.handles
     /\ conn' = [conn EXCEPT !.op = "cancelled",
-                                 !.cleanup_bag = @ \cup (conn.handles \ {dep}),
-                                 !.live_handles = @ \ {dep},
-                                 !.admission = 0,
-                                 !.worker = 0,
-                                 !.owner = 0,
-                                 !.handles = {}]
+                            !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                            !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
+                            !.cleanup_bag = @ \cup (conn.handles \ {dep}),
+                            !.live_handles = @ \ {dep},
+                            !.admission = 0,
+                            !.worker = 0,
+                            !.owner = 0,
+                            !.handles = {}]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, cont, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -1073,6 +1189,9 @@ ConnSelectionChanged(new_target) ==
 ConnInvalidateEffect ==
     conn' = [conn EXCEPT !.epoch = @ + 1,
                          !.op = "none",
+                         !.retired_ref = IF conn.op_ref # 0 THEN conn.op_ref ELSE @,
+                         !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                         !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                          !.op_ref = 0,
                          !.op_target = 0,
                          !.op_epoch = 0,
@@ -1090,6 +1209,9 @@ ConnInvalidate ==
     /\ conn.op # "none"
     /\ conn' = [conn EXCEPT !.epoch = @ + 1,
                             !.op = "none",
+                            !.retired_ref = IF conn.op_ref # 0 THEN conn.op_ref ELSE @,
+                            !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                            !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                             !.op_ref = 0,
                             !.op_target = 0,
                             !.op_epoch = 0,
@@ -1116,7 +1238,13 @@ ConnectionActions ==
         ( \/ \E t \in Targets, c \in Clients, m \in ConnMethods :
                  ((EnableSubscriberLifecycle /\ sub.role[c] # "driver") => (t = 1 /\ m = "api_key"))
                  /\ ConnBegin(t, c, m)
-          \/ ConnRegisterWorker
+          \/ \E t \in Targets, ref \in ConnRefs, owner \in ConnOwners :
+                 /\ ((session_stopped \/ conn.op # "pending") => (t = conn.current_target /\ (ref = conn.op_ref \/ ref = conn.retired_ref) /\ owner = (IF conn.owner # 0 THEN conn.owner ELSE 1)))
+                 /\ ((~session_stopped /\ conn.op = "pending") =>
+                        ((t # conn.current_target => (ref = conn.op_ref /\ owner = conn.owner))
+                         /\ (ref # conn.op_ref => (t = conn.current_target /\ owner = conn.owner))
+                         /\ (owner # conn.owner => (t = conn.current_target /\ ref = conn.op_ref))))
+                 /\ ConnRegisterWorker(t, ref, owner)
           \/ \E t \in Targets, ref \in ConnRefs, cred \in BOOLEAN :
                  /\ ((EnforceConnStaleTargetFirst /\ ConnIsStaleTargetOrEpoch(t)) => (ref = 0 /\ ~cred))
                  /\ ((~(ref > 0 /\ ref < conn.next_ref) \/ conn.op # "pending" \/ ref # conn.op_ref) => ~cred)
@@ -1189,11 +1317,12 @@ ContAssessDispatch(att, outcome) ==
                  /\ last_event' = [op |-> "cont_assess_dispatch", att |-> att, outcome |-> "admitted", res |-> "ok"]
             ELSE /\ ((JobHasInflightNotice = {} /\ ~ChildHasInflightNotice) \/ cont.ops < MaxContOps)
                  /\ cont' = [cont EXCEPT !.dispatch = "refused",
+                                          !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
                                           !.cleanup_bag = @ \cup HeldContinuationHandles,
                                           !.dispatch_handle = 0,
                                           !.ops = IF (JobHasInflightNotice # {} \/ ChildHasInflightNotice) THEN @ + 1 ELSE @]
                  /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-                    THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE]
+                    THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0, !.auto_approve = FALSE]
                     ELSE UNCHANGED turn
                  /\ JobRevertInflightNoticesEffect
                  /\ ChildRevertInflightNoticesEffect
@@ -1207,17 +1336,24 @@ ContFinishRefused ==
     /\ cont.active_req # 0
     /\ cont.dispatch = "refused"
     /\ ContCheckpointDone
-    /\ cont' = [cont EXCEPT !.active_req = 0,
-                            !.checkpoint = 0,
-                            !.call_count = 0,
-                            !.calls = EmptyContCalls,
-                            !.dispatch = "none",
-                            !.cleanup_bag = @ \cup HeldContinuationHandles,
-                            !.dispatch_handle = 0,
-                            !.transcript_id = IF cont.checkpoint # 0 THEN @ + 1 ELSE @,
-                            !.has_boundaries = IF cont.checkpoint # 0 THEN TRUE ELSE @]
+    /\ LET new_tid == IF cont.checkpoint # 0 THEN cont.transcript_id + 1 ELSE cont.transcript_id
+           new_hb == IF cont.checkpoint # 0 THEN TRUE ELSE cont.has_boundaries
+           new_saved == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> new_tid, has_boundaries |-> new_hb]
+       IN cont' = [cont EXCEPT !.active_req = 0,
+                               !.retired_req = cont.active_req,
+                               !.checkpoint = 0,
+                               !.call_count = 0,
+                               !.calls = EmptyContCalls,
+                               !.dispatch = "none",
+                               !.reconcile_staged = FALSE,
+                               !.cleanup_bag = @ \cup HeldContinuationHandles,
+                               !.dispatch_handle = 0,
+                               !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                               !.transcript_id = new_tid,
+                               !.has_boundaries = new_hb,
+                               !.saved = new_saved]
     /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-       THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE]
+       THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0, !.auto_approve = FALSE]
        ELSE UNCHANGED turn
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -1228,12 +1364,15 @@ ContDispatchWorkerDown(h) ==
     /\ IF cont.dispatch_handle # 0 /\ h = cont.dispatch_handle
        THEN /\ ((JobHasInflightNotice = {} /\ ~ChildHasInflightNotice) \/ cont.ops < MaxContOps)
             /\ cont' = [cont EXCEPT !.active_req = 0,
+                                    !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
                                     !.dispatch = "none",
                                     !.dispatch_handle = 0,
+                                    !.retired_attempt = h,
+                                    !.reconcile_staged = FALSE,
                                     !.live_handles = @ \ {h},
                                     !.ops = IF (JobHasInflightNotice # {} \/ ChildHasInflightNotice) THEN @ + 1 ELSE @]
             /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-               THEN turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE]
+               THEN turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0, !.auto_approve = FALSE]
                ELSE UNCHANGED turn
             /\ JobRevertInflightNoticesEffect
             /\ ChildRevertInflightNoticesEffect
@@ -1263,12 +1402,18 @@ ContCheckpointToolGroup(n) ==
     /\ cont.active_req # 0
     /\ cont.dispatch = "admitted"
     /\ ContCheckpointDone
-    /\ cont' = [cont EXCEPT !.checkpoint = @ + 1,
-                            !.call_count = n,
-                            !.calls = [k \in ContCalls |-> IF k <= n THEN [status |-> "pending", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall],
-                            !.dispatch = "none",
-                            !.cleanup_bag = @ \cup HeldContinuationHandles,
-                            !.dispatch_handle = 0]
+    /\ LET new_cp == cont.checkpoint + 1
+           new_calls == [k \in ContCalls |-> IF k <= n THEN [status |-> "pending", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall]
+           new_saved == [checkpoint |-> new_cp, call_count |-> n, calls |-> new_calls, transcript_id |-> cont.transcript_id, has_boundaries |-> cont.has_boundaries]
+       IN cont' = [cont EXCEPT !.checkpoint = new_cp,
+                               !.call_count = n,
+                               !.calls = new_calls,
+                               !.dispatch = "none",
+                               !.reconcile_staged = FALSE,
+                               !.cleanup_bag = @ \cup HeldContinuationHandles,
+                               !.dispatch_handle = 0,
+                               !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                               !.saved = new_saved]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -1277,9 +1422,11 @@ ContAdmitToolEffect(r, c, call) ==
     /\ r \in ContReqProbes
     /\ c \in ContCpProbes
     /\ call \in ContCalls
-    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending"
+    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending" /\ ~cont.reconcile_staged
        THEN /\ cont' = [cont EXCEPT !.calls[call].status = "admitted",
-                                    !.calls[call].was_admitted = TRUE]
+                                    !.calls[call].was_admitted = TRUE,
+                                    !.saved.calls[call].status = "admitted",
+                                    !.saved.calls[call].was_admitted = TRUE]
             /\ last_event' = [op |-> "cont_admit_tool", req |-> r, cp |-> c, call |-> call, res |-> "ok"]
        ELSE /\ UNCHANGED cont
             /\ last_event' = [op |-> "cont_admit_tool", res |-> "rejected"]
@@ -1291,21 +1438,26 @@ ContCompleteToolEffect(r, c, call, payload_call) ==
     /\ c \in ContCpProbes
     /\ call \in ContCalls
     /\ payload_call \in ContCalls
-    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count
+    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ ~cont.reconcile_staged
        THEN IF payload_call # call
             THEN /\ UNCHANGED cont
                  /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "call_mismatch"]
-            ELSE IF cont.calls[call].status = "admitted" \/ (~EnforceToolAdmission /\ cont.calls[call].status = "pending")
-                 THEN /\ cont' = [cont EXCEPT !.calls[call].status = "completed",
-                                              !.calls[call].completed_by = "effect"]
-                      /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "ok"]
-                 ELSE IF cont.calls[call].status = "pending"
-                      THEN /\ UNCHANGED cont
-                           /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "effect_not_admitted"]
-                      ELSE /\ UNCHANGED cont
-                           /\ last_event' = [op |-> "cont_complete_tool", res |-> "rejected"]
+            ELSE IF EnableTurnExecution /\ turn.interaction = "pending" /\ turn.interaction_call = call
+                 THEN /\ UNCHANGED cont
+                      /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "interaction_pending"]
+                 ELSE IF cont.calls[call].status = "admitted" \/ (~EnforceToolAdmission /\ cont.calls[call].status = "pending")
+                      THEN /\ cont' = [cont EXCEPT !.calls[call].status = "completed",
+                                                   !.calls[call].completed_by = "effect",
+                                                   !.saved.calls[call].status = "completed",
+                                                   !.saved.calls[call].completed_by = "effect"]
+                           /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "ok"]
+                      ELSE IF cont.calls[call].status = "pending"
+                           THEN /\ UNCHANGED cont
+                                /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "effect_not_admitted"]
+                           ELSE /\ UNCHANGED cont
+                                /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "rejected"]
        ELSE /\ UNCHANGED cont
-            /\ last_event' = [op |-> "cont_complete_tool", res |-> "rejected"]
+            /\ last_event' = [op |-> "cont_complete_tool", req |-> r, cp |-> c, call |-> call, payload_call |-> payload_call, res |-> "rejected"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
 ContCancelUnadmittedTool(r, c, call) ==
@@ -1313,7 +1465,7 @@ ContCancelUnadmittedTool(r, c, call) ==
     /\ r \in ContReqProbes
     /\ c \in ContCpProbes
     /\ call \in ContCalls
-    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending"
+    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "pending" /\ ~cont.reconcile_staged
        THEN /\ cont' = [cont EXCEPT !.calls[call].status = "completed",
                                     !.calls[call].completed_by = "cancelled"]
             /\ last_event' = [op |-> "cont_cancel_unadmitted", req |-> r, cp |-> c, call |-> call, res |-> "ok"]
@@ -1326,7 +1478,7 @@ ContStopWaitingTool(r, c, call) ==
     /\ r \in ContReqProbes
     /\ c \in ContCpProbes
     /\ call \in ContCalls
-    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "admitted"
+    /\ IF cont.active_req # 0 /\ r = cont.active_req /\ cont.checkpoint # 0 /\ c = cont.checkpoint /\ call <= cont.call_count /\ cont.calls[call].status = "admitted" /\ ~cont.reconcile_staged /\ (~EnableTurnExecution \/ turn.interaction # "pending" \/ turn.interaction_call # call)
        THEN /\ cont' = [cont EXCEPT !.calls[call].status = "completed",
                                     !.calls[call].completed_by = "stopped"]
             /\ last_event' = [op |-> "cont_stop_waiting", req |-> r, cp |-> c, call |-> call, res |-> "ok"]
@@ -1340,15 +1492,21 @@ ContCompleteRequest ==
     /\ cont.active_req # 0
     /\ cont.dispatch \in {"none", "admitted"}
     /\ ContCheckpointDone
-    /\ cont' = [cont EXCEPT !.active_req = 0,
-                            !.checkpoint = 0,
-                            !.call_count = 0,
-                            !.calls = EmptyContCalls,
-                            !.dispatch = "none",
-                            !.cleanup_bag = @ \cup HeldContinuationHandles,
-                            !.dispatch_handle = 0,
-                            !.transcript_id = @ + 1,
-                            !.has_boundaries = TRUE]
+    /\ ~cont.reconcile_staged
+    /\ LET new_tid == cont.transcript_id + 1
+           new_saved == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> new_tid, has_boundaries |-> TRUE]
+       IN cont' = [cont EXCEPT !.active_req = 0,
+                               !.retired_req = cont.active_req,
+                               !.checkpoint = 0,
+                               !.call_count = 0,
+                               !.calls = EmptyContCalls,
+                               !.dispatch = "none",
+                               !.cleanup_bag = @ \cup HeldContinuationHandles,
+                               !.dispatch_handle = 0,
+                               !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                               !.transcript_id = new_tid,
+                               !.has_boundaries = TRUE,
+                               !.saved = new_saved]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -1358,9 +1516,12 @@ ContCancelRequest ==
     /\ cont.active_req # 0
     /\ cont.ops < MaxContOps
     /\ cont' = [cont EXCEPT !.active_req = 0,
+                            !.retired_req = cont.active_req,
                             !.dispatch = "none",
+                            !.reconcile_staged = FALSE,
                             !.cleanup_bag = @ \cup HeldContinuationHandles,
                             !.dispatch_handle = 0,
+                            !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
                             !.ops = @ + 1]
     /\ JobRevertInflightNoticesEffect
     /\ ChildRevertInflightNoticesEffect
@@ -1372,12 +1533,10 @@ ContReconcileSettle ==
     /\ ~session_stopped
     /\ cont.active_req = 0
     /\ ContHasPendingOrAdmitted
-    /\ cont' = [cont EXCEPT
-                   !.calls = [k \in ContCalls |->
-                       IF k <= cont.call_count /\ cont.calls[k].status \in {"pending", "admitted"}
-                       THEN [status |-> "completed", was_admitted |-> cont.calls[k].was_admitted, completed_by |-> "reconciled"]
-                       ELSE cont.calls[k]],
-                   !.dispatch = "none"]
+    /\ ~cont.reconcile_staged
+    /\ ~cont.reconcile_failed
+    /\ cont' = [cont EXCEPT !.reconcile_staged = TRUE,
+                            !.dispatch = "none"]
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -1387,25 +1546,31 @@ ContReconcileCommit(write_ok) ==
     /\ write_ok \in BOOLEAN
     /\ cont.active_req = 0
     /\ cont.checkpoint # 0
-    /\ ContCheckpointDone
+    /\ (cont.reconcile_staged \/ ContCheckpointDone)
     /\ ~cont.reconcile_failed
     /\ IF write_ok
-       THEN /\ cont' = [cont EXCEPT !.checkpoint = 0,
-                                    !.call_count = 0,
-                                    !.calls = EmptyContCalls,
-                                    !.dispatch = "none",
-                                    !.reconcile_failed = FALSE,
-                                    !.transcript_id = @ + 1,
-                                    !.has_boundaries = TRUE]
-            /\ UNCHANGED pers
-            /\ last_event' = [op |-> "cont_reconcile_commit", write_ok |-> TRUE, res |-> "ok"]
+       THEN LET new_tid == cont.transcript_id + 1
+                new_saved == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> new_tid, has_boundaries |-> TRUE]
+            IN /\ cont' = [cont EXCEPT !.checkpoint = 0,
+                                        !.call_count = 0,
+                                        !.calls = EmptyContCalls,
+                                        !.dispatch = "none",
+                                        !.reconcile_staged = FALSE,
+                                        !.reconcile_failed = FALSE,
+                                        !.transcript_id = new_tid,
+                                        !.has_boundaries = TRUE,
+                                        !.saved = new_saved]
+               /\ UNCHANGED pers
+               /\ last_event' = [op |-> "cont_reconcile_commit", write_ok |-> TRUE, res |-> "ok"]
        ELSE /\ cont.reconcile_failures < MaxPersistFailures
-            /\ cont' = [cont EXCEPT !.reconcile_failed = TRUE,
+            /\ cont' = [cont EXCEPT !.reconcile_staged = FALSE,
+                                    !.reconcile_failed = TRUE,
                                     !.reconcile_failures = @ + 1]
             /\ IF EnablePersistence /\ pers.enabled
                THEN pers' = [pers EXCEPT !.dirty = TRUE,
                                          !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
                                          !.timer = 0,
+                                         !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
                                          !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
                ELSE UNCHANGED pers
             /\ last_event' = [op |-> "cont_reconcile_commit", write_ok |-> FALSE, res |-> "persist_failed"]
@@ -1417,12 +1582,20 @@ ContReloadRetained ==
     /\ ~session_stopped
     /\ cont.reconcile_failed
     /\ cont' = [cont EXCEPT !.reconcile_failed = FALSE,
+                            !.reconcile_staged = FALSE,
                             !.active_req = 0,
+                            !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                            !.checkpoint = cont.saved.checkpoint,
+                            !.call_count = cont.saved.call_count,
+                            !.calls = cont.saved.calls,
+                            !.transcript_id = cont.saved.transcript_id,
+                            !.has_boundaries = cont.saved.has_boundaries,
                             !.dispatch = "none",
                             !.cleanup_bag = @ \cup HeldContinuationHandles,
-                            !.dispatch_handle = 0]
+                            !.dispatch_handle = 0,
+                            !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @]
     /\ IF EnableTurnExecution /\ turn.phase \notin {"idle", "stopped", "failure"}
-       THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE]
+       THEN turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0, !.auto_approve = FALSE]
        ELSE UNCHANGED turn
     /\ last_event' = [op |-> "cont_reload_retained", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -1443,6 +1616,8 @@ ContCompleteExternal(tid) ==
                  ELSE /\ cont.ops < MaxContOps
                       /\ cont' = [cont EXCEPT !.transcript_id = tid,
                                               !.has_boundaries = TRUE,
+                                              !.saved.transcript_id = tid,
+                                              !.saved.has_boundaries = TRUE,
                                               !.ops = @ + 1]
                       /\ last_event' = [op |-> "cont_complete_external", tid |-> tid, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
@@ -1468,10 +1643,12 @@ ContReplaceMessages(non_empty) ==
        THEN /\ UNCHANGED cont
             /\ last_event' = [op |-> "cont_replace_messages", res |-> "rejected_active"]
        ELSE /\ cont.ops < MaxContOps
-            /\ cont' = [cont EXCEPT !.has_boundaries = IF non_empty
-                                                      THEN cont.has_boundaries
-                                                      ELSE IF DropEmptyBoundary THEN FALSE ELSE cont.has_boundaries,
-                                    !.ops = @ + 1]
+            /\ LET new_hb == IF non_empty
+                             THEN cont.has_boundaries
+                             ELSE IF DropEmptyBoundary THEN FALSE ELSE cont.has_boundaries
+               IN cont' = [cont EXCEPT !.has_boundaries = new_hb,
+                                       !.saved.has_boundaries = new_hb,
+                                       !.ops = @ + 1]
             /\ last_event' = [op |-> "cont_replace_messages", non_empty |-> non_empty, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, turn, session_stopped, session_stops>>
 
@@ -1558,6 +1735,7 @@ JobAdmit(svc, wait_ready, reuse_id) ==
                                                           !.notice[slot] = "none",
                                                           !.epoch[slot] = jobs.cur_epoch,
                                                           !.admissions[slot] = mon,
+                                                          !.retired_id = IF jobs.status[slot] # "absent" /\ jobs.id[slot] # 0 THEN jobs.id[slot] ELSE @,
                                                           !.live_monitors = @ \cup {mon},
                                                           !.next_seq = @ + 1,
                                                           !.ops = @ + 1]
@@ -1600,14 +1778,15 @@ JobSettle(jid, ep) ==
                                        !.admissions[j] = 0]
                /\ last_event' = [op |-> "job_settle", jid |-> jid, ep |-> ep, res |-> "ok"]
        ELSE /\ UNCHANGED jobs
-            /\ last_event' = [op |-> "job_settle", res |-> "rejected"]
+            /\ last_event' = [op |-> "job_settle", jid |-> jid, ep |-> ep, res |-> "rejected"]
     /\ UNCHANGED <<prov, pers, conn, cont, child, sub, turn, session_stopped, session_stops>>
 
 JobEpochBump ==
     /\ EnableJobLedger
     /\ ~session_stopped
+    /\ (~EnableTurnExecution \/ JobHasInflightNotice = {})
     /\ jobs.cur_epoch < MaxJobEpochs
-    /\ jobs' = [jobs EXCEPT !.cur_epoch = @ + 1]
+    /\ JobRestoreEffect(TRUE, FALSE)
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, child, sub, turn, session_stopped, session_stops>>
 
@@ -1755,13 +1934,28 @@ JobLedgerActions ==
 \* ---------------------------------------------------------------------------
 
 EvictableChildren ==
-    {c \in ChildSlots : child.status[c] \in {"ended_ok", "ended_failed"} /\ child.pending_notices[c] = 0 /\ child.inflight_notices[c] = 0 /\ child.waiters[c] = 0}
+    {c \in ChildSlots : child.status[c] \in {"ended_ok", "ended_failed"} /\ child.pending_notices[c] = 0 /\ child.inflight_notices[c] = 0}
 
 OldestEvictableChild ==
     CHOOSE c \in EvictableChildren : \A d \in EvictableChildren : child.seq[c] <= child.seq[d]
 
 ChildRepSeqProbes(c) ==
     {0, child.seq[c]} \cup (IF child.next_seq > 1 THEN {1, IF child.seq[c] > 1 THEN child.seq[c] - 1 ELSE 1} ELSE {})
+
+WaiterAllEnded(w, st) ==
+    \A c \in w.ids : st[c] \notin {"queued", "running"}
+
+EndedWaiterTimers(st) ==
+    { w.tok : w \in {x \in child.waiters : WaiterAllEnded(x, st)} }
+
+SurvivingWaiters(st) ==
+    { w \in child.waiters : ~WaiterAllEnded(w, st) }
+
+ActiveChildSlots ==
+    { c \in ChildSlots : child.status[c] \in {"queued", "running"} }
+
+WaitCandidateIds ==
+    {{c} : c \in ChildSlots} \cup (IF Cardinality(ActiveChildSlots) > 1 THEN {ActiveChildSlots} ELSE {})
 
 ChildAdmit ==
     /\ EnableChildLedger
@@ -1781,9 +1975,7 @@ ChildAdmit ==
                                          !.session[slot] = FALSE,
                                          !.pending_notices[slot] = 0,
                                          !.inflight_notices[slot] = 0,
-                                         !.waiters[slot] = 0,
                                          !.monitors[slot] = 0,
-                                         !.waiter_timers[slot] = {},
                                          !.cleanup_bag = @ \cup evicted_mon,
                                          !.next_seq = @ + 1,
                                          !.admits = @ + 1]
@@ -1829,17 +2021,19 @@ ChildSettle(c, r, rep_seq, ok) ==
     /\ ok \in BOOLEAN
     /\ IF child.status[c] = "running" /\ child.runner[c] = r /\ r \in child.active_runners /\ rep_seq = child.seq[c]
        THEN LET retired_mon == IF ~ok /\ child.monitors[c] # 0 THEN {child.monitors[c]} ELSE {}
-            IN /\ child' = [child EXCEPT !.status[c] = IF ok THEN "ended_ok" ELSE "ended_failed",
+                next_status == [child.status EXCEPT ![c] = IF ok THEN "ended_ok" ELSE "ended_failed"]
+                done_timers == EndedWaiterTimers(next_status)
+            IN /\ child' = [child EXCEPT !.status = next_status,
                                          !.pending_notices[c] = @ + 1,
-                                         !.waiters[c] = 0,
-                                         !.waiter_timers[c] = {},
+                                         !.waiters = SurvivingWaiters(next_status),
+                                         !.retired_wait_timer = IF done_timers # {} THEN CHOOSE t \in done_timers : TRUE ELSE @,
                                          !.session[c] = ok,
                                          !.runner[c] = IF ok THEN r ELSE 0,
                                          !.monitors[c] = IF ok THEN @ ELSE 0,
-                                         !.cleanup_bag = @ \cup child.waiter_timers[c] \cup retired_mon]
-               /\ last_event' = [op |-> "child_settle", slot |-> c, rep_seq |-> rep_seq, res |-> "ok"]
+                                         !.cleanup_bag = @ \cup done_timers \cup retired_mon]
+               /\ last_event' = [op |-> "child_settle", slot |-> c, runner |-> r, rep_seq |-> rep_seq, res |-> "ok"]
        ELSE /\ UNCHANGED child
-            /\ last_event' = [op |-> "child_settle", res |-> "stale_report"]
+            /\ last_event' = [op |-> "child_settle", slot |-> c, runner |-> r, rep_seq |-> rep_seq, res |-> "stale_report"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
 ChildDeliverNotice(c, accept) ==
@@ -1898,13 +2092,16 @@ ChildCancelQueued(c) ==
     /\ child.cancels < MaxChildCancels
     /\ child.status[c] = "queued"
     /\ LET retired_mon == IF child.monitors[c] # 0 THEN {child.monitors[c]} ELSE {}
-       IN /\ child' = [child EXCEPT !.status[c] = "ended_failed",
+           next_status == [child.status EXCEPT ![c] = "ended_failed"]
+           done_timers == EndedWaiterTimers(next_status)
+       IN /\ child' = [child EXCEPT !.status = next_status,
                                     !.runner[c] = 0,
                                     !.session[c] = FALSE,
-                                    !.waiters[c] = 0,
-                                    !.waiter_timers[c] = {},
+                                    !.pending_notices[c] = @ + 1,
+                                    !.waiters = SurvivingWaiters(next_status),
+                                    !.retired_wait_timer = IF done_timers # {} THEN CHOOSE t \in done_timers : TRUE ELSE @,
                                     !.monitors[c] = 0,
-                                    !.cleanup_bag = @ \cup child.waiter_timers[c] \cup retired_mon,
+                                    !.cleanup_bag = @ \cup done_timers \cup retired_mon,
                                     !.cancels = @ + 1]
           /\ last_event' = [op |-> "child_cancel_queued", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
@@ -1913,27 +2110,28 @@ ChildFailStart(c) ==
     /\ EnableChildLedger
     /\ c \in ChildSlots
     /\ IF ~session_stopped /\ child.status[c] = "queued" /\ child.runner[c] = 0
-       THEN /\ child' = [child EXCEPT !.status[c] = "ended_failed",
-                                    !.runner[c] = 0,
-                                    !.session[c] = FALSE,
-                                    !.waiters[c] = 0,
-                                    !.waiter_timers[c] = {},
-                                    !.cleanup_bag = @ \cup child.waiter_timers[c],
-                                    !.pending_notices[c] = @ + 1]
-            /\ last_event' = [op |-> "child_fail_start", res |-> "ok"]
+       THEN LET next_status == [child.status EXCEPT ![c] = "ended_failed"]
+                done_timers == EndedWaiterTimers(next_status)
+            IN /\ child' = [child EXCEPT !.status = next_status,
+                                         !.runner[c] = 0,
+                                         !.session[c] = FALSE,
+                                         !.waiters = SurvivingWaiters(next_status),
+                                         !.retired_wait_timer = IF done_timers # {} THEN CHOOSE t \in done_timers : TRUE ELSE @,
+                                         !.cleanup_bag = @ \cup done_timers,
+                                         !.pending_notices[c] = @ + 1]
+               /\ last_event' = [op |-> "child_fail_start", res |-> "ok"]
        ELSE /\ UNCHANGED child
             /\ last_event' = [op |-> "child_fail_start", res |-> "rejected"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
-ChildWait(c) ==
+ChildWait(ids) ==
     /\ EnableChildLedger
-    /\ c \in ChildSlots
-    /\ IF ~session_stopped /\ child.status[c] \in {"queued", "running"}
+    /\ ids \subseteq ChildSlots
+    /\ ids # {}
+    /\ IF ~session_stopped /\ (\E c \in ids : child.status[c] \in {"queued", "running"})
        THEN /\ child.wait_ops < MaxChildWaiters
-            /\ child.waiters[c] < MaxChildWaiters
             /\ LET t == child.next_res
-               IN /\ child' = [child EXCEPT !.waiters[c] = @ + 1,
-                                            !.waiter_timers[c] = @ \cup {t},
+               IN /\ child' = [child EXCEPT !.waiters = @ \cup {[tok |-> t, ids |-> ids]},
                                             !.next_res = @ + 1,
                                             !.wait_ops = @ + 1,
                                             !.live_resources = @ \cup {t}]
@@ -1942,15 +2140,15 @@ ChildWait(c) ==
             /\ last_event' = [op |-> "child_wait", res |-> "immediate_ended"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
 
-ChildWaitTimeout(c, tok) ==
+ChildWaitTimeout(tok) ==
     /\ EnableChildLedger
-    /\ c \in ChildSlots
     /\ tok \in ChildWaitTokens
-    /\ IF ~session_stopped /\ child.waiters[c] > 0 /\ tok # 0 /\ tok \in child.waiter_timers[c]
-       THEN /\ child' = [child EXCEPT !.waiters[c] = @ - 1,
-                                    !.waiter_timers[c] = @ \ {tok},
-                                    !.live_resources = @ \ {tok}]
-            /\ last_event' = [op |-> "child_wait_timeout", slot |-> c, tok |-> tok, res |-> "ok"]
+    /\ IF ~session_stopped /\ tok # 0 /\ (\E w \in child.waiters : w.tok = tok)
+       THEN LET target == CHOOSE w \in child.waiters : w.tok = tok
+            IN /\ child' = [child EXCEPT !.waiters = @ \ {target},
+                                         !.retired_wait_timer = tok,
+                                         !.live_resources = @ \ {tok}]
+               /\ last_event' = [op |-> "child_wait_timeout", tok |-> tok, res |-> "ok"]
        ELSE /\ UNCHANGED child
             /\ last_event' = [op |-> "child_wait_timeout", res |-> "stale"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, sub, turn, session_stopped, session_stops>>
@@ -1961,26 +2159,25 @@ ChildRunnerDown(r) ==
     /\ child.runner_crashes < MaxRunnerCrashes
     /\ LET affected == {c \in ChildSlots : child.runner[c] = r}
            lost_mons == {child.monitors[c] : c \in {x \in affected : child.monitors[x] # 0}}
-           lost_timers == UNION {child.waiter_timers[c] : c \in affected}
+           next_status == [c \in ChildSlots |->
+               IF child.runner[c] = r /\ child.status[c] \in {"queued", "running"}
+               THEN "ended_failed" ELSE child.status[c]]
+           done_timers == EndedWaiterTimers(next_status)
        IN child' = [child EXCEPT
               !.active_runners = @ \ {r},
-              !.status = [c \in ChildSlots |->
-                  IF child.runner[c] = r /\ child.status[c] \in {"queued", "running"}
-                  THEN "ended_failed" ELSE child.status[c]],
+              !.status = next_status,
               !.pending_notices = [c \in ChildSlots |->
                   IF child.runner[c] = r /\ child.status[c] \in {"queued", "running"}
                   THEN child.pending_notices[c] + 1 ELSE child.pending_notices[c]],
-              !.waiters = [c \in ChildSlots |->
-                  IF child.runner[c] = r THEN 0 ELSE child.waiters[c]],
-              !.waiter_timers = [c \in ChildSlots |->
-                  IF child.runner[c] = r THEN {} ELSE child.waiter_timers[c]],
+              !.waiters = SurvivingWaiters(next_status),
+              !.retired_wait_timer = IF done_timers # {} THEN CHOOSE t \in done_timers : TRUE ELSE @,
               !.runner = [c \in ChildSlots |->
                   IF child.runner[c] = r THEN 0 ELSE child.runner[c]],
               !.monitors = [c \in ChildSlots |->
                   IF child.runner[c] = r THEN 0 ELSE child.monitors[c]],
               !.session = [c \in ChildSlots |->
                   IF child.runner[c] = r THEN FALSE ELSE child.session[c]],
-              !.cleanup_bag = @ \cup lost_timers,
+              !.cleanup_bag = @ \cup done_timers,
               !.live_resources = @ \ lost_mons,
               !.runner_crashes = @ + 1]
     /\ last_event' = NoEvent
@@ -1999,14 +2196,16 @@ ChildLedgerActions ==
         ( \/ ChildAdmit
           \/ \E c \in ChildSlots, r \in Runners : ChildBindRunner(c, r)
           \/ \E c \in ChildSlots : ChildStartReady(c)
-          \/ \E c \in {x \in ChildSlots : child.status[x] \in {"running", "ended_ok"}}, r \in Runners : \E rep_seq \in ChildRepSeqProbes(c), ok \in BOOLEAN :
+          \/ \E c \in {x \in ChildSlots : child.status[x] \in {"queued", "running", "ended_ok"}}, r \in Runners : \E rep_seq \in ChildRepSeqProbes(c), ok \in BOOLEAN :
                  ChildSettle(c, r, rep_seq, ok)
           \/ \E c \in ChildSlots, acc \in BOOLEAN : ChildDeliverNotice(c, acc)
           \/ \E c \in ChildSlots : ChildFollowUp(c)
           \/ \E c \in ChildSlots : ChildCancelQueued(c)
           \/ \E c \in ChildSlots : ChildFailStart(c)
-          \/ \E c \in ChildSlots : ChildWait(c)
-          \/ \E c \in ChildSlots, tok \in ChildWaitTokens : ChildWaitTimeout(c, tok)
+          \/ \E ids \in WaitCandidateIds :
+                 ((~\E c \in ids : child.status[c] \in {"queued", "running"}) => ids = {CHOOSE c \in ids : TRUE})
+                 /\ ChildWait(ids)
+          \/ \E tok \in ChildWaitTokens : ChildWaitTimeout(tok)
           \/ \E r \in child.active_runners : ChildRunnerDown(r)
           \/ ChildDrainCleanup )
 
@@ -2032,6 +2231,7 @@ SubReserveEditor(c) ==
                                             !.support_questions[c] = FALSE,
                                             !.monitors[c] = m,
                                             !.reclaim_timer = 0,
+                                            !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                                             !.next_res = @ + 1,
                                             !.cleanup_bag = @ \cup cancel_reclaim,
                                             !.live_resources = @ \cup {m},
@@ -2049,6 +2249,7 @@ SubTakeEditorReservation(c, sq) ==
             IN /\ sub' = [sub EXCEPT !.role[c] = IF SubDrivers = {} THEN "driver" ELSE "observer",
                                     !.support_questions[c] = sq,
                                     !.reclaim_timer = 0,
+                                    !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                                     !.cleanup_bag = @ \cup cancel_reclaim]
                /\ last_event' = [op |-> "sub_take_reservation", res |-> "ok"]
        ELSE /\ UNCHANGED sub
@@ -2074,6 +2275,7 @@ SubAttach(c, sq) ==
                                             !.support_questions[c] = sq,
                                             !.monitors[c] = m,
                                             !.reclaim_timer = 0,
+                                            !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                                             !.next_res = @ + 1,
                                             !.cleanup_bag = @ \cup cancel_reclaim,
                                             !.live_resources = @ \cup {m},
@@ -2098,9 +2300,17 @@ SubClaimDriver(c) ==
                       /\ last_event' = [op |-> "sub_claim_driver", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, turn, session_stopped, session_stops>>
 
+HasInteractionOwnerState(s, kind) ==
+    IF kind = "question"
+    THEN HasQuestionOwnerState(s)
+    ELSE \E c \in Clients : s.role[c] = "driver"
+
+IsInteractionOwner(c) ==
+    (turn.interaction_kind = "question" /\ IsQuestionOwner(c)) \/ (turn.interaction_kind = "tool_approval" /\ c \in SubDrivers)
+
 CancelOrphanInteractionEffect(nextSub) ==
-    IF EnableTurnExecution /\ turn.interaction = "pending" /\ ~HasQuestionOwnerState(nextSub)
-    THEN turn' = [turn EXCEPT !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0]
+    IF EnableTurnExecution /\ turn.interaction = "pending" /\ ~HasInteractionOwnerState(nextSub, turn.interaction_kind)
+    THEN turn' = [turn EXCEPT !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0]
     ELSE UNCHANGED turn
 
 \* Pending interactions remain durable across temporary subscriber disconnect or question-access updates so reconnecting drivers can resolve them; only SubStop cancels them via CancelOrphanInteractionEffect.
@@ -2118,14 +2328,16 @@ SubSetQuestionAccess(c, sq) ==
 SubDetach(c) ==
     /\ EnableSubscriberLifecycle
     /\ c \in (SubAttachments \cup SubReservations)
-    /\ (~(IsQuestionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending") \/ sub.ops < MaxSubOps)
+    /\ (~(IsInteractionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending") \/ sub.ops < MaxSubOps)
     /\ sub' = [sub EXCEPT !.role[c] = "none",
                           !.support_questions[c] = FALSE,
                           !.cleanup_bag = @ \cup {sub.monitors[c]},
                           !.monitors[c] = 0,
-                          !.ops = IF IsQuestionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending" THEN @ + 1 ELSE @]
+                          !.ops = IF IsInteractionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending" THEN @ + 1 ELSE @]
     /\ IF EnableConnection /\ conn.op = "pending" /\ conn.owner = c
        THEN conn' = [conn EXCEPT !.op = "cancelled",
+                                  !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                  !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                   !.cleanup_bag = @ \cup conn.handles,
                                   !.admission = 0,
                                   !.worker = 0,
@@ -2138,14 +2350,16 @@ SubDetach(c) ==
 SubMonitorDown(c) ==
     /\ EnableSubscriberLifecycle
     /\ c \in (SubAttachments \cup SubReservations)
-    /\ (~(IsQuestionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending") \/ sub.ops < MaxSubOps)
+    /\ (~(IsInteractionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending") \/ sub.ops < MaxSubOps)
     /\ sub' = [sub EXCEPT !.role[c] = "none",
                           !.support_questions[c] = FALSE,
                           !.live_resources = @ \ {sub.monitors[c]},
                           !.monitors[c] = 0,
-                          !.ops = IF IsQuestionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending" THEN @ + 1 ELSE @]
+                          !.ops = IF IsInteractionOwner(c) /\ EnableTurnExecution /\ turn.interaction = "pending" THEN @ + 1 ELSE @]
     /\ IF EnableConnection /\ conn.op = "pending" /\ conn.owner = c
        THEN conn' = [conn EXCEPT !.op = "cancelled",
+                                  !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                  !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                   !.cleanup_bag = @ \cup conn.handles,
                                   !.admission = 0,
                                   !.worker = 0,
@@ -2160,21 +2374,25 @@ SubRecoverQuestionDriver(c) ==
     /\ EnableTurnExecution
     /\ ~session_stopped
     /\ turn.interaction = "pending"
-    /\ ~HasQuestionOwner
+    /\ IF turn.interaction_kind = "question" THEN ~HasQuestionOwner ELSE SubDrivers = {}
     /\ c \in Clients
     /\ (SubDrivers # {} => sub.role[c] = "driver")
     /\ (SubDrivers = {} /\ SubAttachments # {} => c \in SubAttachments)
+    /\ (SubAttachments = {} /\ SubReservations = {} => c = 1)
     /\ LET cancel_reclaim == IF sub.reclaim_timer # 0 THEN {sub.reclaim_timer} ELSE {}
+           next_sq == IF turn.interaction_kind = "question" THEN TRUE ELSE sub.support_questions[c]
        IN IF sub.monitors[c] # 0
           THEN sub' = [sub EXCEPT !.role[c] = "driver",
-                                  !.support_questions[c] = TRUE,
+                                  !.support_questions[c] = next_sq,
                                   !.reclaim_timer = 0,
+                                  !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                                   !.cleanup_bag = @ \cup cancel_reclaim]
           ELSE LET m == sub.next_res
                IN sub' = [sub EXCEPT !.role[c] = "driver",
-                                     !.support_questions[c] = TRUE,
+                                     !.support_questions[c] = next_sq,
                                      !.monitors[c] = m,
                                      !.reclaim_timer = 0,
+                                     !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                                      !.next_res = @ + 1,
                                      !.cleanup_bag = @ \cup cancel_reclaim,
                                      !.live_resources = @ \cup {m}]
@@ -2206,6 +2424,7 @@ SubReclaimDue(tok) ==
     /\ tok \in SubReclaimTokens
     /\ IF ~session_stopped /\ tok # 0 /\ tok = sub.reclaim_timer /\ sub.reclaim_timer # 0 /\ SubAttachments = {} /\ SubReservations = {} /\ TurnReclaimable
        THEN /\ sub' = [sub EXCEPT !.reclaim_timer = 0,
+                                   !.retired_reclaim_timer = tok,
                                    !.live_resources = @ \ {tok}]
             /\ last_event' = [op |-> "sub_reclaim_due", tok |-> tok, res |-> "ok"]
        ELSE /\ UNCHANGED sub
@@ -2217,6 +2436,7 @@ SubStopEffect ==
                        !.support_questions = [c \in Clients |-> FALSE],
                        !.monitors = [c \in Clients |-> 0],
                        !.reclaim_timer = 0,
+                       !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                        !.cleanup_bag = @ \cup HeldSubResources]
 
 SubStop ==
@@ -2228,12 +2448,15 @@ SubStop ==
                                   !.support_questions = [c \in Clients |-> FALSE],
                                   !.monitors = [c \in Clients |-> 0],
                                   !.reclaim_timer = 0,
+                                  !.retired_reclaim_timer = IF sub.reclaim_timer # 0 THEN sub.reclaim_timer ELSE @,
                                   !.cleanup_bag = @ \cup HeldSubResources,
                                   !.ops = @ + 1]
        IN /\ sub' = nextSub
           /\ CancelOrphanInteractionEffect(nextSub)
     /\ IF EnableConnection /\ conn.op = "pending"
        THEN conn' = [conn EXCEPT !.op = "cancelled",
+                                  !.retired_worker = IF conn.worker # 0 THEN conn.worker ELSE @,
+                                  !.retired_owner = IF conn.owner # 0 THEN conn.owner ELSE @,
                                   !.cleanup_bag = @ \cup conn.handles,
                                   !.admission = 0,
                                   !.worker = 0,
@@ -2316,6 +2539,7 @@ TurnDispatchResolve(outcome) ==
                                     !.interaction = "none",
                                     !.interaction_kind = "none",
                                     !.interaction_id = 0,
+                                    !.interaction_call = 0,
                                     !.auto_approve = FALSE,
                                     !.ops = IF (JobHasInflightNotice # {} \/ ChildHasInflightNotice) THEN @ + 1 ELSE @]
             /\ JobRevertInflightNoticesEffect
@@ -2353,22 +2577,38 @@ TurnRequestInteraction(kind) ==
     /\ EnableTurnExecution
     /\ ~session_stopped
     /\ kind \in TurnInteractionKinds
-    /\ turn.phase \in {"thinking", "tool_execution"}
     /\ turn.interaction = "none"
     /\ turn.ops < MaxTurnOps
-    /\ IF turn.auto_approve
-       THEN /\ turn' = [turn EXCEPT !.ops = @ + 1]
-            /\ last_event' = [op |-> "turn_request_interaction", kind |-> kind, res |-> "auto_approved"]
-       ELSE IF EnableSubscriberLifecycle /\ ~HasQuestionOwner
-            THEN /\ UNCHANGED turn
-                 /\ last_event' = [op |-> "turn_request_interaction", kind |-> kind, res |-> "no_question_owner"]
-            ELSE LET id == turn.next_interaction_id
-                 IN /\ turn' = [turn EXCEPT !.interaction = "pending",
-                                            !.interaction_kind = kind,
-                                            !.interaction_id = id,
-                                            !.next_interaction_id = @ + 1,
-                                            !.ops = @ + 1]
-                    /\ last_event' = [op |-> "turn_request_interaction", kind |-> kind, id |-> id, res |-> "pending"]
+    /\ IF kind = "question"
+       THEN /\ (IF MaxTurnTools > 0 THEN turn.phase = "tool_execution" ELSE turn.phase \in {"thinking", "tool_execution"})
+            /\ (~(EnableContinuation /\ MaxTurnTools > 0)
+                \/ (cont.checkpoint # 0 /\ \E k \in 1..cont.call_count : cont.calls[k].status = "admitted"))
+            /\ IF EnableSubscriberLifecycle /\ ~HasQuestionOwner
+               THEN /\ UNCHANGED turn
+                    /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", res |-> "no_question_owner"]
+               ELSE LET id == turn.next_interaction_id
+                        call == IF EnableContinuation /\ MaxTurnTools > 0
+                                THEN CHOOSE k \in 1..cont.call_count : cont.calls[k].status = "admitted"
+                                ELSE 0
+                    IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                               !.interaction_kind = "question",
+                                               !.interaction_id = id,
+                                               !.interaction_call = call,
+                                               !.next_interaction_id = @ + 1,
+                                               !.ops = @ + 1]
+                       /\ last_event' = [op |-> "turn_request_interaction", kind |-> "question", id |-> id, res |-> "pending"]
+       ELSE /\ turn.phase \in {"thinking", "tool_execution"}
+            /\ IF turn.auto_approve
+               THEN /\ turn' = [turn EXCEPT !.ops = @ + 1]
+                    /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", res |-> "auto_approved"]
+               ELSE LET id == turn.next_interaction_id
+                    IN /\ turn' = [turn EXCEPT !.interaction = "pending",
+                                               !.interaction_kind = "tool_approval",
+                                               !.interaction_id = id,
+                                               !.interaction_call = 0,
+                                               !.next_interaction_id = @ + 1,
+                                               !.ops = @ + 1]
+                       /\ last_event' = [op |-> "turn_request_interaction", kind |-> "tool_approval", id |-> id, res |-> "pending"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
 TurnResolveInteraction(c, kind, target) ==
@@ -2377,27 +2617,31 @@ TurnResolveInteraction(c, kind, target) ==
     /\ c \in Clients
     /\ kind \in TurnInteractionKinds
     /\ target \in TurnInteractionTargets
-    /\ IF EnableSubscriberLifecycle /\ ~IsQuestionOwner(c)
+    /\ IF kind # turn.interaction_kind
        THEN /\ UNCHANGED turn
-            /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "not_question_owner"]
-       ELSE IF kind # turn.interaction_kind
+            /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "wrong_kind"]
+       ELSE IF EnableSubscriberLifecycle /\ kind = "question" /\ ~IsQuestionOwner(c)
             THEN /\ UNCHANGED turn
-                 /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "wrong_kind"]
-            ELSE IF target # turn.interaction_id
+                 /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "not_question_owner"]
+            ELSE IF EnableSubscriberLifecycle /\ kind = "tool_approval" /\ sub.role[c] # "driver"
                  THEN /\ UNCHANGED turn
-                      /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "stale_target"]
-                 ELSE /\ turn' = [turn EXCEPT !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0]
-                      /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "ok"]
+                      /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "not_driver"]
+                 ELSE IF target # turn.interaction_id
+                      THEN /\ UNCHANGED turn
+                           /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "stale_target"]
+                      ELSE /\ turn' = [turn EXCEPT !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0]
+                           /\ last_event' = [op |-> "turn_resolve_interaction", caller |-> c, kind |-> kind, target |-> target, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
-\* Provider AgentEnd atomically retires an orphaned pending interaction on turn completion while TurnBeginCompletion strictly rejects pending interactions. Kept out of Fairness so blocked interactions require driver recovery for progress.
+\* Provider AgentEnd atomically retires an orphaned pending approval on turn completion while TurnBeginCompletion strictly rejects pending interactions. Human questions tied to active tool calls cannot retire silently here.
 TurnCompleteRetiringInteraction ==
     /\ EnableTurnExecution
-    /\ turn.phase \in {"thinking", "tool_execution"}
+    /\ turn.phase = "thinking"
     /\ turn.active_tools = 0
     /\ turn.interaction = "pending"
+    /\ turn.interaction_kind = "tool_approval"
     /\ (~EnableContinuation \/ (~ContHasPendingOrAdmitted /\ cont.dispatch \notin {"assessing", "refused"}))
-    /\ turn' = [turn EXCEPT !.phase = "completing", !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0]
+    /\ turn' = [turn EXCEPT !.phase = "completing", !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0]
     /\ last_event' = [op |-> "turn_complete_retiring_interaction", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
@@ -2416,12 +2660,18 @@ TurnToolStarted ==
                       /\ turn.ops < MaxTurnOps
                       /\ turn' = [turn EXCEPT !.phase = "tool_execution", !.active_tools = @ + 1, !.ops = @ + 1]
                       /\ IF EnableContinuation /\ ContCheckpointDone
-                         THEN cont' = [cont EXCEPT !.checkpoint = @ + 1,
-                                                   !.call_count = 1,
-                                                   !.calls = [k \in ContCalls |-> IF k = 1 THEN [status |-> "pending", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall],
-                                                   !.dispatch = "none",
-                                                   !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                                   !.dispatch_handle = 0]
+                         THEN LET new_cp == cont.checkpoint + 1
+                                  new_calls == [k \in ContCalls |-> IF k = 1 THEN [status |-> "pending", was_admitted |-> FALSE, completed_by |-> "none"] ELSE EmptyContCall]
+                                  new_saved == [checkpoint |-> new_cp, call_count |-> 1, calls |-> new_calls, transcript_id |-> cont.transcript_id, has_boundaries |-> cont.has_boundaries]
+                              IN cont' = [cont EXCEPT !.checkpoint = new_cp,
+                                                      !.call_count = 1,
+                                                      !.calls = new_calls,
+                                                      !.dispatch = "none",
+                                                      !.reconcile_staged = FALSE,
+                                                      !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                                      !.dispatch_handle = 0,
+                                                      !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                                                      !.saved = new_saved]
                          ELSE UNCHANGED cont
                       /\ last_event' = [op |-> "turn_tool_started", res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -2430,6 +2680,7 @@ TurnToolCompleted ==
     /\ EnableTurnExecution
     /\ turn.phase = "tool_execution"
     /\ turn.active_tools > 0
+    /\ (turn.interaction = "pending" /\ turn.interaction_kind = "question" => turn.active_tools > 1)
     /\ turn' = [turn EXCEPT !.active_tools = @ - 1,
                             !.phase = IF turn.active_tools - 1 = 0 THEN "thinking" ELSE "tool_execution"]
     /\ last_event' = NoEvent
@@ -2460,18 +2711,25 @@ TurnBeginCompletion ==
 TurnFinishCompletion ==
     /\ EnableTurnExecution
     /\ turn.phase = "completing"
-    /\ (~EnableContinuation \/ (cont.active_req # 0 /\ cont.dispatch \in {"none", "admitted"} /\ ContCheckpointDone))
-    /\ turn' = [turn EXCEPT !.phase = "idle", !.auto_approve = FALSE]
+    /\ (~EnableContinuation \/ (cont.active_req # 0 /\ cont.dispatch \in {"none", "admitted"} /\ ContCheckpointDone /\ ~cont.reconcile_staged))
+    /\ turn' = [turn EXCEPT !.phase = "idle",
+                            !.auto_approve = FALSE,
+                            !.saved_queue = IF EnablePersistence /\ pers.enabled THEN turn.queue ELSE @]
     /\ IF EnableContinuation
-       THEN cont' = [cont EXCEPT !.active_req = 0,
-                                !.checkpoint = 0,
-                                !.call_count = 0,
-                                !.calls = EmptyContCalls,
-                                !.dispatch = "none",
-                                !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                !.dispatch_handle = 0,
-                                !.transcript_id = @ + 1,
-                                !.has_boundaries = TRUE]
+       THEN LET new_tid == cont.transcript_id + 1
+                new_saved == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> new_tid, has_boundaries |-> TRUE]
+            IN cont' = [cont EXCEPT !.active_req = 0,
+                                    !.retired_req = cont.active_req,
+                                    !.checkpoint = 0,
+                                    !.call_count = 0,
+                                    !.calls = EmptyContCalls,
+                                    !.dispatch = "none",
+                                    !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                    !.dispatch_handle = 0,
+                                    !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                                    !.transcript_id = new_tid,
+                                    !.has_boundaries = TRUE,
+                                    !.saved = new_saved]
        ELSE UNCHANGED cont
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, jobs, child, sub, session_stopped, session_stops>>
@@ -2481,7 +2739,7 @@ TurnStop ==
     /\ ~session_stopped
     /\ turn.phase \in {"admitting", "starting", "thinking", "tool_execution", "completing"}
     /\ turn.ops < MaxTurnOps
-    /\ turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE, !.ops = @ + 1]
+    /\ turn' = [turn EXCEPT !.phase = "stopped", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0, !.auto_approve = FALSE, !.ops = @ + 1]
     /\ IF EnableContinuation /\ cont.active_req # 0
        THEN ContCancelRequestEffect
        ELSE UNCHANGED cont
@@ -2495,7 +2753,7 @@ TurnFail ==
     /\ ~session_stopped
     /\ turn.phase \in {"admitting", "starting", "thinking", "tool_execution", "completing"}
     /\ turn.ops < MaxTurnOps
-    /\ turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.auto_approve = FALSE, !.ops = @ + 1]
+    /\ turn' = [turn EXCEPT !.phase = "failure", !.active_tools = 0, !.interaction = "none", !.interaction_kind = "none", !.interaction_id = 0, !.interaction_call = 0, !.auto_approve = FALSE, !.ops = @ + 1]
     /\ IF EnableContinuation /\ cont.active_req # 0
        THEN ContCancelRequestEffect
        ELSE UNCHANGED cont
@@ -2510,9 +2768,11 @@ TurnQueueMessage ==
     /\ Len(turn.queue) < MaxQueuedMsgs
     /\ turn.starts < MaxTurnStarts
     /\ (~EnableContinuation \/ cont.reqs + Len(turn.queue) < MaxContReqs)
-    /\ turn' = [turn EXCEPT !.queue = Append(@, [id |-> turn.next_q_id, rev |-> 1]),
-                            !.next_q_id = @ + 1,
-                            !.starts = @ + 1]
+    /\ LET next_q == Append(turn.queue, [id |-> turn.next_q_id, rev |-> 1])
+       IN turn' = [turn EXCEPT !.queue = next_q,
+                               !.saved_queue = IF EnablePersistence /\ pers.enabled /\ (~EnableContinuation \/ ~cont.reconcile_failed) THEN next_q ELSE @,
+                               !.next_q_id = @ + 1,
+                               !.starts = @ + 1]
     /\ ClearReclaimTimerEffect
     /\ last_event' = NoEvent
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, session_stopped, session_stops>>
@@ -2524,8 +2784,11 @@ TurnEditQueued(qid) ==
     /\ qid \in {turn.queue[i].id : i \in 1..Len(turn.queue)}
     /\ turn.ops < MaxTurnOps
     /\ LET idx == TurnQueueEntryIdx(turn.queue, qid)
+           next_q == [turn.queue EXCEPT ![idx].rev = @ + 1]
        IN /\ idx > 0
-          /\ turn' = [turn EXCEPT !.queue[idx].rev = @ + 1, !.ops = @ + 1]
+          /\ turn' = [turn EXCEPT !.queue = next_q,
+                                  !.saved_queue = IF EnablePersistence /\ pers.enabled /\ (~EnableContinuation \/ ~cont.reconcile_failed) THEN next_q ELSE @,
+                                  !.ops = @ + 1]
           /\ last_event' = [op |-> "turn_edit_queued", qid |-> qid, rev |-> turn.queue[idx].rev + 1, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, cont, jobs, child, sub, session_stopped, session_stops>>
 
@@ -2534,7 +2797,7 @@ TurnDrainQueued ==
     /\ ~session_stopped
     /\ turn.phase \in {"idle", "stopped", "failure"}
     /\ Len(turn.queue) > 0
-    /\ (~EnableContinuation \/ (cont.active_req = 0 /\ cont.checkpoint = 0 /\ ~cont.reconcile_failed /\ cont.reqs < MaxContReqs))
+    /\ (~EnableContinuation \/ (cont.active_req = 0 /\ cont.checkpoint = 0 /\ ~cont.reconcile_failed))
     /\ LET entry == turn.queue[1]
        IN /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, 1), !.phase = "admitting"]
           /\ IF EnableContinuation
@@ -2551,56 +2814,175 @@ TurnDrainQueued ==
           /\ last_event' = [op |-> "turn_drain_queued", qid |-> entry.id, rev |-> entry.rev, res |-> "ok"]
     /\ UNCHANGED <<prov, pers, conn, jobs, child, session_stopped, session_stops>>
 
-TurnSendQueuedNow(qid, qrev, pre_admit_ok) ==
+TurnSendQueuedNow(qid, qrev, reconcile_ok, pre_admit_ok) ==
     /\ EnableTurnExecution
     /\ qid \in TurnQueueIds
     /\ qrev \in TurnQueueRevsFor(qid)
+    /\ reconcile_ok \in BOOLEAN
     /\ pre_admit_ok \in BOOLEAN
     /\ IF session_stopped
-       THEN /\ UNCHANGED <<turn, cont, sub, jobs, child>>
+       THEN /\ UNCHANGED <<turn, cont, pers, sub, jobs, child>>
             /\ last_event' = [op |-> "turn_send_queued_now", res |-> "session_stopped"]
        ELSE IF turn.phase \notin {"admitting", "starting", "thinking", "tool_execution", "completing"}
-            THEN /\ UNCHANGED <<turn, cont, sub, jobs, child>>
+            THEN /\ UNCHANGED <<turn, cont, pers, sub, jobs, child>>
                  /\ last_event' = [op |-> "turn_send_queued_now", res |-> "requires_active_turn"]
             ELSE LET idx == TurnQueueEntryIdx(turn.queue, qid)
                  IN IF idx = 0
-                    THEN /\ UNCHANGED <<turn, cont, sub, jobs, child>>
+                    THEN /\ UNCHANGED <<turn, cont, pers, sub, jobs, child>>
                          /\ last_event' = [op |-> "turn_send_queued_now", res |-> "not_found"]
                     ELSE IF qrev # turn.queue[idx].rev
-                         THEN /\ UNCHANGED <<turn, cont, sub, jobs, child>>
+                         THEN /\ UNCHANGED <<turn, cont, pers, sub, jobs, child>>
                               /\ last_event' = [op |-> "turn_send_queued_now", res |-> "stale_revision"]
-                         ELSE IF EnableContinuation /\ (cont.checkpoint # 0 \/ cont.reconcile_failed)
-                              THEN /\ UNCHANGED <<turn, cont, sub, jobs, child>>
-                                   /\ last_event' = [op |-> "turn_send_queued_now", res |-> "blocked_checkpoint"]
-                              ELSE IF ~pre_admit_ok
-                                   THEN /\ UNCHANGED <<turn, cont, sub, jobs, child>>
-                                        /\ last_event' = [op |-> "turn_send_queued_now", res |-> "refused_before_admission"]
-                                   ELSE /\ (~EnableContinuation \/ cont.reqs < MaxContReqs)
-                                        /\ turn.ops < MaxTurnOps
-                                        /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, idx),
-                                                                !.phase = "admitting",
-                                                                !.active_tools = 0,
-                                                                !.interaction = "none",
-                                                                !.interaction_kind = "none",
-                                                                !.interaction_id = 0,
-                                                                !.auto_approve = FALSE,
-                                                                !.ops = @ + 1]
-                                        /\ IF EnableContinuation
-                                           THEN LET req == cont.next_handle
-                                                    h == cont.next_handle + 1
-                                                IN cont' = [cont EXCEPT !.active_req = req,
-                                                                        !.dispatch = "assessing",
-                                                                        !.dispatch_handle = h,
-                                                                        !.next_handle = cont.next_handle + 2,
-                                                                        !.cleanup_bag = @ \cup HeldContinuationHandles,
-                                                                        !.live_handles = @ \cup {h},
-                                                                        !.reqs = @ + 1]
-                                           ELSE UNCHANGED cont
-                                        /\ JobRevertInflightNoticesEffect
-                                        /\ ChildRevertInflightNoticesEffect
-                                        /\ ClearReclaimTimerEffect
-                                        /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "ok"]
-    /\ UNCHANGED <<prov, pers, conn, session_stopped, session_stops>>
+                         ELSE /\ turn.ops < MaxTurnOps
+                              /\ IF EnableContinuation /\ cont.checkpoint # 0
+                                 THEN IF cont.reconcile_failed \/ ~reconcile_ok
+                                      THEN /\ (cont.reconcile_failed \/ cont.reconcile_failures < MaxPersistFailures)
+                                           /\ turn' = [turn EXCEPT !.phase = "stopped",
+                                                                   !.active_tools = 0,
+                                                                   !.interaction = "none",
+                                                                   !.interaction_kind = "none",
+                                                                   !.interaction_id = 0,
+                                                                   !.interaction_call = 0,
+                                                                   !.auto_approve = FALSE,
+                                                                   !.ops = @ + 1]
+                                           /\ cont' = [cont EXCEPT !.active_req = 0,
+                                                                   !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                                                                   !.dispatch = "none",
+                                                                   !.reconcile_staged = FALSE,
+                                                                   !.reconcile_failed = TRUE,
+                                                                   !.reconcile_failures = IF cont.reconcile_failed THEN @ ELSE @ + 1,
+                                                                   !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                                                   !.dispatch_handle = 0,
+                                                                   !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @]
+                                           /\ IF EnablePersistence /\ pers.enabled
+                                              THEN pers' = [pers EXCEPT !.dirty = TRUE,
+                                                                        !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
+                                                                        !.timer = 0,
+                                                                        !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
+                                                                        !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
+                                              ELSE UNCHANGED pers
+                                           /\ JobRevertInflightNoticesEffect
+                                           /\ ChildRevertInflightNoticesEffect
+                                           /\ UNCHANGED sub
+                                           /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "blocked_checkpoint"]
+                                      ELSE LET new_tid == cont.transcript_id + 1
+                                               new_saved == [checkpoint |-> 0, call_count |-> 0, calls |-> EmptyContCalls, transcript_id |-> new_tid, has_boundaries |-> TRUE]
+                                           IN IF ~pre_admit_ok
+                                              THEN /\ turn' = [turn EXCEPT !.phase = "stopped",
+                                                                           !.active_tools = 0,
+                                                                           !.interaction = "none",
+                                                                           !.interaction_kind = "none",
+                                                                           !.interaction_id = 0,
+                                                                           !.interaction_call = 0,
+                                                                           !.auto_approve = FALSE,
+                                                                           !.ops = @ + 1]
+                                                   /\ cont' = [cont EXCEPT !.active_req = 0,
+                                                                           !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                                                                           !.checkpoint = 0,
+                                                                           !.call_count = 0,
+                                                                           !.calls = EmptyContCalls,
+                                                                           !.dispatch = "none",
+                                                                           !.reconcile_staged = FALSE,
+                                                                           !.reconcile_failed = FALSE,
+                                                                           !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                                                           !.dispatch_handle = 0,
+                                                                           !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                                                                           !.transcript_id = new_tid,
+                                                                           !.has_boundaries = TRUE,
+                                                                           !.saved = new_saved]
+                                                   /\ UNCHANGED <<pers, sub>>
+                                                   /\ JobRevertInflightNoticesEffect
+                                                   /\ ChildRevertInflightNoticesEffect
+                                                   /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "refused_before_admission"]
+                                              ELSE LET req == cont.next_handle
+                                                       h == cont.next_handle + 1
+                                                   IN /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, idx),
+                                                                              !.phase = "admitting",
+                                                                              !.active_tools = 0,
+                                                                              !.interaction = "none",
+                                                                              !.interaction_kind = "none",
+                                                                              !.interaction_id = 0,
+                                                                              !.interaction_call = 0,
+                                                                              !.auto_approve = FALSE,
+                                                                              !.ops = @ + 1]
+                                                      /\ cont' = [cont EXCEPT !.active_req = req,
+                                                                              !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                                                                              !.checkpoint = 0,
+                                                                              !.call_count = 0,
+                                                                              !.calls = EmptyContCalls,
+                                                                              !.dispatch = "assessing",
+                                                                              !.dispatch_handle = h,
+                                                                              !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                                                                              !.next_handle = cont.next_handle + 2,
+                                                                              !.reconcile_staged = FALSE,
+                                                                              !.reconcile_failed = FALSE,
+                                                                              !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                                                              !.live_handles = @ \cup {h},
+                                                                              !.transcript_id = new_tid,
+                                                                              !.has_boundaries = TRUE,
+                                                                              !.saved = new_saved,
+                                                                              !.reqs = @ + 1]
+                                                      /\ IF EnablePersistence /\ pers.enabled
+                                                         THEN pers' = [pers EXCEPT !.dirty = TRUE,
+                                                                                   !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
+                                                                                   !.timer = 0,
+                                                                                   !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
+                                                                                   !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
+                                                         ELSE UNCHANGED pers
+                                                      /\ JobRevertInflightNoticesEffect
+                                                      /\ ChildRevertInflightNoticesEffect
+                                                      /\ ClearReclaimTimerEffect
+                                                      /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "ok"]
+                                 ELSE IF ~pre_admit_ok
+                                      THEN /\ turn' = [turn EXCEPT !.phase = "stopped",
+                                                                   !.active_tools = 0,
+                                                                   !.interaction = "none",
+                                                                   !.interaction_kind = "none",
+                                                                   !.interaction_id = 0,
+                                                                   !.interaction_call = 0,
+                                                                   !.auto_approve = FALSE,
+                                                                   !.ops = @ + 1]
+                                           /\ IF EnableContinuation /\ cont.active_req # 0
+                                              THEN ContCancelRequestEffect
+                                              ELSE UNCHANGED cont
+                                           /\ UNCHANGED <<pers, sub>>
+                                           /\ JobRevertInflightNoticesEffect
+                                           /\ ChildRevertInflightNoticesEffect
+                                           /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "refused_before_admission"]
+                                      ELSE /\ turn' = [turn EXCEPT !.queue = RemoveQueueIdx(@, idx),
+                                                                   !.phase = "admitting",
+                                                                   !.active_tools = 0,
+                                                                   !.interaction = "none",
+                                                                   !.interaction_kind = "none",
+                                                                   !.interaction_id = 0,
+                                                                   !.interaction_call = 0,
+                                                                   !.auto_approve = FALSE,
+                                                                   !.ops = @ + 1]
+                                           /\ IF EnableContinuation
+                                              THEN LET req == cont.next_handle
+                                                       h == cont.next_handle + 1
+                                                   IN cont' = [cont EXCEPT !.active_req = req,
+                                                                           !.retired_req = IF cont.active_req # 0 THEN cont.active_req ELSE @,
+                                                                           !.dispatch = "assessing",
+                                                                           !.dispatch_handle = h,
+                                                                           !.retired_attempt = IF cont.dispatch_handle # 0 THEN cont.dispatch_handle ELSE @,
+                                                                           !.next_handle = cont.next_handle + 2,
+                                                                           !.cleanup_bag = @ \cup HeldContinuationHandles,
+                                                                           !.live_handles = @ \cup {h},
+                                                                           !.reqs = @ + 1]
+                                              ELSE UNCHANGED cont
+                                           /\ IF EnablePersistence /\ pers.enabled
+                                              THEN pers' = [pers EXCEPT !.dirty = TRUE,
+                                                                        !.dirty_during_save = (pers.saving \/ pers.dirty_during_save),
+                                                                        !.timer = 0,
+                                                                        !.retired_timer = IF pers.timer # 0 THEN pers.timer ELSE @,
+                                                                        !.cleanup_bag = @ \cup (IF pers.timer # 0 THEN {pers.timer} ELSE {})]
+                                              ELSE UNCHANGED pers
+                                           /\ JobRevertInflightNoticesEffect
+                                           /\ ChildRevertInflightNoticesEffect
+                                           /\ ClearReclaimTimerEffect
+                                           /\ last_event' = [op |-> "turn_send_queued_now", qid |-> qid, qrev |-> qrev, res |-> "ok"]
+    /\ UNCHANGED <<prov, conn, session_stopped, session_stops>>
 
 TurnExecutionActions ==
     EnableTurnExecution /\
@@ -2610,7 +2992,7 @@ TurnExecutionActions ==
           \/ \E b \in BOOLEAN : TurnSetAutoApprove(b)
           \/ \E kind \in TurnInteractionKinds : TurnRequestInteraction(kind)
           \/ \E c \in Clients, kind \in TurnInteractionKinds, tgt \in TurnInteractionTargets :
-                 /\ ((EnableSubscriberLifecycle /\ ~IsQuestionOwner(c)) => (kind = turn.interaction_kind /\ tgt = turn.interaction_id))
+                 /\ ((EnableSubscriberLifecycle /\ ((kind = "question" /\ ~IsQuestionOwner(c)) \/ (kind = "tool_approval" /\ sub.role[c] # "driver"))) => (kind = turn.interaction_kind /\ tgt = turn.interaction_id))
                  /\ (kind # turn.interaction_kind => tgt = turn.interaction_id)
                  /\ TurnResolveInteraction(c, kind, tgt)
           \/ TurnCompleteRetiringInteraction
@@ -2623,11 +3005,13 @@ TurnExecutionActions ==
           \/ TurnQueueMessage
           \/ \E qid \in {turn.queue[i].id : i \in 1..Len(turn.queue)} : TurnEditQueued(qid)
           \/ TurnDrainQueued
-          \/ \E qid \in TurnQueueIds : \E qrev \in TurnQueueRevsFor(qid), pa \in BOOLEAN :
-                 /\ ((session_stopped \/ turn.phase \in {"idle", "stopped", "failure"}) => (qid = 0 /\ qrev = 0 /\ ~pa))
-                 /\ (TurnQueueEntryIdx(turn.queue, qid) = 0 => (qrev = 0 /\ ~pa))
-                 /\ ((TurnQueueEntryIdx(turn.queue, qid) > 0 /\ qrev # turn.queue[TurnQueueEntryIdx(turn.queue, qid)].rev) => ~pa)
-                 /\ TurnSendQueuedNow(qid, qrev, pa) )
+          \/ \E qid \in TurnQueueIds : \E qrev \in TurnQueueRevsFor(qid), rok \in BOOLEAN, pa \in BOOLEAN :
+                 /\ ((session_stopped \/ turn.phase \in {"idle", "stopped", "failure"}) => (qid = 0 /\ qrev = 0 /\ rok /\ ~pa))
+                 /\ (TurnQueueEntryIdx(turn.queue, qid) = 0 => (qrev = 0 /\ rok /\ ~pa))
+                 /\ ((TurnQueueEntryIdx(turn.queue, qid) > 0 /\ qrev # turn.queue[TurnQueueEntryIdx(turn.queue, qid)].rev) => (rok /\ ~pa))
+                 /\ ((~(EnableContinuation /\ cont.checkpoint # 0 /\ ~cont.reconcile_failed /\ cont.reconcile_failures < MaxPersistFailures)) => rok)
+                 /\ (~rok => ~pa)
+                 /\ TurnSendQueuedNow(qid, qrev, rok, pa) )
 
 \* ---------------------------------------------------------------------------
 \* 6. Coordinated Session Teardown & Quiescence
@@ -2639,16 +3023,16 @@ SessionStop ==
     /\ IF \/ (EnableProvider /\ (prov.phase # "stopped" \/ prov.failed \/ prov.retry_attempts > 0))
           \/ (EnablePersistence /\ (pers.timer # 0 \/ pers.dirty \/ pers.saving))
           \/ (EnableConnection /\ conn.op # "none")
-          \/ (EnableContinuation /\ (cont.active_req # 0 \/ cont.checkpoint # 0 \/ cont.reconcile_failed))
+          \/ (EnableContinuation /\ (cont.active_req # 0 \/ cont.checkpoint # 0 \/ cont.reconcile_failed \/ cont.reconcile_staged))
           \/ (EnableJobLedger /\ (job_running # {} \/ JobHasUnconfirmedNotice # {}))
-          \/ (EnableChildLedger /\ \E c \in ChildSlots : child.status[c] \in {"queued", "running"} \/ child.pending_notices[c] > 0 \/ child.inflight_notices[c] > 0 \/ child.waiters[c] > 0)
+          \/ (EnableChildLedger /\ (child.waiters # {} \/ \E c \in ChildSlots : child.status[c] \in {"queued", "running"} \/ child.pending_notices[c] > 0 \/ child.inflight_notices[c] > 0))
           \/ (EnableSubscriberLifecycle /\ (SubAttachments # {} \/ SubReservations # {} \/ sub.reclaim_timer # 0))
           \/ (EnableTurnExecution /\ (turn.phase \notin {"idle", "stopped", "failure"} \/ turn.active_tools > 0 \/ turn.interaction # "none" \/ turn.queue # <<>> \/ turn.auto_approve))
        THEN TRUE ELSE FALSE
     /\ IF EnableProvider THEN ProviderStopEffect ELSE UNCHANGED prov
     /\ IF EnablePersistence THEN PersistCancelEffect ELSE UNCHANGED pers
     /\ IF EnableConnection THEN ConnInvalidateEffect ELSE UNCHANGED conn
-    /\ IF EnableContinuation /\ cont.active_req # 0 THEN ContCancelRequestEffect ELSE UNCHANGED cont
+    /\ IF EnableContinuation /\ (cont.active_req # 0 \/ cont.reconcile_staged) THEN ContCancelRequestEffect ELSE UNCHANGED cont
     /\ IF EnableJobLedger
        THEN IF EnforcePreserveNoticesOnStop
             THEN jobs' = [jobs EXCEPT
@@ -2665,7 +3049,7 @@ SessionStop ==
                     !.admissions = [j \in JobSlots |-> 0]]
        ELSE UNCHANGED jobs
     /\ IF EnableChildLedger
-       THEN LET active_waiters == UNION {child.waiter_timers[c] : c \in ChildSlots}
+       THEN LET active_waiters == HeldChildWaiterTimers
                 active_mons == HeldChildMonitors
             IN IF EnforcePreserveNoticesOnStop
                THEN child' = [child EXCEPT
@@ -2674,8 +3058,8 @@ SessionStop ==
                        !.inflight_notices = [c \in ChildSlots |-> 0],
                        !.runner = [c \in ChildSlots |-> 0],
                        !.session = [c \in ChildSlots |-> FALSE],
-                       !.waiters = [c \in ChildSlots |-> 0],
-                       !.waiter_timers = [c \in ChildSlots |-> {}],
+                       !.waiters = {},
+                       !.retired_wait_timer = IF active_waiters # {} THEN CHOOSE t \in active_waiters : TRUE ELSE @,
                        !.monitors = [c \in ChildSlots |-> 0],
                        !.cleanup_bag = @ \cup active_mons \cup active_waiters]
                ELSE child' = [child EXCEPT
@@ -2684,8 +3068,8 @@ SessionStop ==
                        !.inflight_notices = [c \in ChildSlots |-> 0],
                        !.runner = [c \in ChildSlots |-> 0],
                        !.session = [c \in ChildSlots |-> FALSE],
-                       !.waiters = [c \in ChildSlots |-> 0],
-                       !.waiter_timers = [c \in ChildSlots |-> {}],
+                       !.waiters = {},
+                       !.retired_wait_timer = IF active_waiters # {} THEN CHOOSE t \in active_waiters : TRUE ELSE @,
                        !.monitors = [c \in ChildSlots |-> 0],
                        !.cleanup_bag = @ \cup active_mons \cup active_waiters]
        ELSE UNCHANGED child
@@ -2696,6 +3080,7 @@ SessionStop ==
                                  !.interaction = "none",
                                  !.interaction_kind = "none",
                                  !.interaction_id = 0,
+                                 !.interaction_call = 0,
                                  !.auto_approve = FALSE]
        ELSE UNCHANGED turn
     /\ session_stopped' = TRUE
@@ -2705,6 +3090,7 @@ SessionStop ==
 ProviderQuiescent ==
     ~EnableProvider \/
         /\ prov.phase \in {"stopped", "running", "terminal_failure"}
+        /\ (prov.phase = "running" => prov.proc_alive)
         /\ (prov.phase = "stopped" => ~prov.failed)
         /\ prov.health_timer = 0
         /\ prov.retry_timer = 0
@@ -2732,9 +3118,10 @@ ContinuationQuiescent ==
         /\ cont.active_req = 0
         /\ cont.dispatch = "none"
         /\ cont.dispatch_handle = 0
+        /\ ~cont.reconcile_staged
         /\ cont.cleanup_bag = {}
         /\ cont.live_handles = {}
-        /\ (session_stopped \/ (cont.checkpoint = 0 /\ ContCheckpointDone /\ ~cont.reconcile_failed))
+        /\ (session_stopped \/ (cont.checkpoint = 0 /\ ContCheckpointDone /\ ~cont.reconcile_failed /\ ~cont.reconcile_staged))
 
 JobLedgerQuiescent ==
     ~EnableJobLedger \/
@@ -2746,11 +3133,10 @@ JobLedgerQuiescent ==
 
 ChildLedgerQuiescent ==
     ~EnableChildLedger \/
+        /\ child.waiters = {}
         /\ \A c \in ChildSlots :
                /\ child.status[c] \notin {"queued", "running"}
                /\ child.inflight_notices[c] = 0
-               /\ child.waiters[c] = 0
-               /\ child.waiter_timers[c] = {}
                /\ (session_stopped \/ child.pending_notices[c] = 0)
         /\ child.cleanup_bag = {}
         /\ child.live_resources = HeldChildResources
@@ -2821,7 +3207,7 @@ ProviderHealthCheckDueValid ==
 
 ProviderProcessDownValid ==
     /\ EnableProvider
-    /\ prov.phase = "stopping"
+    /\ (prov.phase = "stopping" \/ ~prov.proc_alive)
     /\ prov.proc # 0
     /\ ProviderProcessDown(prov.proc)
 
@@ -2876,8 +3262,12 @@ ConnRegisterWorkerValid ==
     /\ EnableConnection
     /\ ~session_stopped
     /\ conn.op = "pending"
+    /\ conn.op_target = conn.current_target
+    /\ conn.op_epoch = conn.epoch
+    /\ conn.owner # 0
+    /\ (~EnableSubscriberLifecycle \/ sub.role[conn.owner] = "driver")
     /\ conn.worker = 0
-    /\ ConnRegisterWorker
+    /\ ConnRegisterWorker(conn.current_target, conn.op_ref, conn.owner)
 
 ConnResolvePending ==
     /\ EnableConnection
@@ -2903,14 +3293,17 @@ ContCompleteToolValid ==
     /\ EnableContinuation
     /\ cont.active_req # 0
     /\ cont.checkpoint # 0
-    /\ \E call \in 1..cont.call_count : cont.calls[call].status = "admitted" /\ ContCompleteToolEffect(cont.active_req, cont.checkpoint, call, call)
+    /\ \E call \in 1..cont.call_count :
+           /\ cont.calls[call].status = "admitted"
+           /\ (~EnableTurnExecution \/ turn.interaction # "pending" \/ turn.interaction_call # call)
+           /\ ContCompleteToolEffect(cont.active_req, cont.checkpoint, call, call)
 
 ContReconcileCommitValid ==
     /\ EnableContinuation
     /\ ~session_stopped
     /\ cont.active_req = 0
     /\ cont.checkpoint # 0
-    /\ ContCheckpointDone
+    /\ (cont.reconcile_staged \/ ContCheckpointDone)
     /\ ~cont.reconcile_failed
     /\ ContReconcileCommit(TRUE)
 
@@ -2982,13 +3375,13 @@ SubRecoverDriverValid ==
     /\ EnableTurnExecution
     /\ ~session_stopped
     /\ turn.interaction = "pending"
-    /\ ~HasQuestionOwner
+    /\ IF turn.interaction_kind = "question" THEN ~HasQuestionOwner ELSE SubDrivers = {}
     /\ \E c \in Clients : SubRecoverQuestionDriver(c)
 
 TurnResolveInteractionValid ==
     /\ EnableTurnExecution
     /\ turn.interaction = "pending"
-    /\ \E c \in Clients : (~EnableSubscriberLifecycle \/ IsQuestionOwner(c)) /\ TurnResolveInteraction(c, turn.interaction_kind, turn.interaction_id)
+    /\ \E c \in Clients : (~EnableSubscriberLifecycle \/ (IF turn.interaction_kind = "question" THEN IsQuestionOwner(c) ELSE sub.role[c] = "driver")) /\ TurnResolveInteraction(c, turn.interaction_kind, turn.interaction_id)
 
 TurnBeginCompletionValid ==
     /\ EnableTurnExecution
@@ -3003,7 +3396,7 @@ TurnDrainQueuedValid ==
     /\ ~session_stopped
     /\ turn.phase \in {"idle", "stopped", "failure"}
     /\ Len(turn.queue) > 0
-    /\ (~EnableContinuation \/ (cont.active_req = 0 /\ cont.checkpoint = 0 /\ ~cont.reconcile_failed /\ cont.reqs < MaxContReqs))
+    /\ (~EnableContinuation \/ (cont.active_req = 0 /\ cont.checkpoint = 0 /\ ~cont.reconcile_failed))
     /\ TurnDrainQueued
 
 InternalCleanup ==
@@ -3082,10 +3475,14 @@ TypeOK ==
           /\ prov.phase \in {"stopped", "starting", "running", "stopping", "retrying", "terminal_failure"}
           /\ prov.lease \in Nat
           /\ prov.proc \in Nat
+          /\ prov.proc_alive \in BOOLEAN
           /\ prov.monitor \in Nat
           /\ prov.health_timer \in Nat
           /\ prov.health_gen \in Nat
           /\ prov.retry_timer \in Nat
+          /\ prov.retired_gen \in Nat
+          /\ prov.retired_health_timer \in Nat
+          /\ prov.retired_retry_timer \in Nat
           /\ prov.stopping_reason \in {"none", "stop", "failure"}
           /\ prov.failed \in BOOLEAN
           /\ prov.retry_attempts \in 0..MaxRetryAttempts
@@ -3096,6 +3493,7 @@ TypeOK ==
           /\ pers.dirty \in BOOLEAN
           /\ pers.dirty_during_save \in BOOLEAN
           /\ pers.timer \in Nat
+          /\ pers.retired_timer \in Nat
           /\ pers.saving \in BOOLEAN
           /\ pers.next_timer \in (Nat \ {0})
           /\ pers.cleanup_bag \subseteq pers.live_timers
@@ -3106,6 +3504,9 @@ TypeOK ==
           /\ conn.op_target \in (Targets \cup {0})
           /\ conn.op_epoch \in Nat
           /\ conn.op_method \in (ConnMethods \cup {"none"})
+          /\ conn.retired_ref \in Nat
+          /\ conn.retired_worker \in Nat
+          /\ conn.retired_owner \in (Clients \cup {0})
           /\ conn.current_target \in Targets
           /\ conn.epoch \in Nat
           /\ conn.admission \in Nat
@@ -3118,6 +3519,7 @@ TypeOK ==
           /\ conn.ops \in 0..MaxConnOps)
     /\ (EnableContinuation =>
           /\ cont.active_req \in Nat
+          /\ cont.retired_req \in Nat
           /\ cont.checkpoint \in Nat
           /\ cont.call_count \in 0..MaxContCalls
           /\ \A k \in ContCalls :
@@ -3126,9 +3528,15 @@ TypeOK ==
                  /\ cont.calls[k].completed_by \in {"none", "effect", "cancelled", "stopped", "reconciled"}
           /\ cont.dispatch \in {"none", "assessing", "admitted", "refused"}
           /\ cont.dispatch_handle \in Nat
+          /\ cont.retired_attempt \in Nat
           /\ cont.next_handle \in (Nat \ {0})
+          /\ cont.reconcile_staged \in BOOLEAN
           /\ cont.reconcile_failed \in BOOLEAN
           /\ cont.reconcile_failures \in 0..MaxPersistFailures
+          /\ cont.saved.checkpoint \in Nat
+          /\ cont.saved.call_count \in 0..MaxContCalls
+          /\ cont.saved.transcript_id \in Nat
+          /\ cont.saved.has_boundaries \in BOOLEAN
           /\ cont.cleanup_bag \subseteq cont.live_handles
           /\ cont.transcript_id \in Nat
           /\ cont.has_boundaries \in BOOLEAN
@@ -3144,6 +3552,7 @@ TypeOK ==
                  /\ jobs.notice[j] \in {"none", "pending", "inflight", "delivered"}
                  /\ jobs.epoch[j] \in Nat
                  /\ jobs.admissions[j] \in Nat
+          /\ jobs.retired_id \in Nat
           /\ jobs.cleanup_bag \subseteq jobs.live_monitors
           /\ jobs.cur_epoch \in 1..MaxJobEpochs)
     /\ (EnableChildLedger =>
@@ -3154,9 +3563,9 @@ TypeOK ==
                  /\ child.session[c] \in BOOLEAN
                  /\ child.pending_notices[c] \in Nat
                  /\ child.inflight_notices[c] \in Nat
-                 /\ child.waiters[c] \in 0..MaxChildWaiters
                  /\ child.monitors[c] \in Nat
-                 /\ child.waiter_timers[c] \subseteq child.live_resources
+          /\ child.waiters \subseteq [tok : child.live_resources, ids : (SUBSET ChildSlots \ {{}})]
+          /\ child.retired_wait_timer \in Nat
           /\ child.cleanup_bag \subseteq child.live_resources
           /\ child.next_res \in (Nat \ {0})
           /\ child.active_runners \subseteq Runners
@@ -3167,6 +3576,7 @@ TypeOK ==
                  /\ sub.support_questions[c] \in BOOLEAN
                  /\ sub.monitors[c] \in Nat
           /\ sub.reclaim_timer \in Nat
+          /\ sub.retired_reclaim_timer \in Nat
           /\ sub.next_res \in (Nat \ {0})
           /\ sub.cleanup_bag \subseteq sub.live_resources
           /\ sub.attaches \in 0..MaxSubAttaches
@@ -3177,10 +3587,13 @@ TypeOK ==
           /\ turn.interaction \in {"none", "pending"}
           /\ turn.interaction_kind \in (TurnInteractionKinds \cup {"none"})
           /\ turn.interaction_id \in Nat
+          /\ turn.interaction_call \in Nat
           /\ turn.next_interaction_id \in (Nat \ {0})
           /\ turn.auto_approve \in BOOLEAN
           /\ Len(turn.queue) <= MaxQueuedMsgs
           /\ \A i \in 1..Len(turn.queue) : turn.queue[i].id \in (Nat \ {0}) /\ turn.queue[i].rev \in (Nat \ {0})
+          /\ Len(turn.saved_queue) <= MaxQueuedMsgs
+          /\ \A i \in 1..Len(turn.saved_queue) : turn.saved_queue[i].id \in (Nat \ {0}) /\ turn.saved_queue[i].rev \in (Nat \ {0})
           /\ turn.next_q_id \in (Nat \ {0})
           /\ turn.starts \in 0..MaxTurnStarts
           /\ turn.ops \in 0..MaxTurnOps)
@@ -3207,9 +3620,10 @@ TypeOK ==
                            "method_mismatch", "stale_attempt", "call_mismatch", "persist_failed",
                            "handoff_refused", "inflight", "wake_blocked", "stale_report",
                            "rejected_capacity_pending_notices", "wrong_kind", "requires_active_turn",
-                           "not_found", "stale_revision", "blocked_checkpoint", "refused_before_admission"}
+                           "not_found", "stale_revision", "blocked_checkpoint", "refused_before_admission",
+                           "not_connection_actor", "interaction_pending", "process_dead"}
     /\ (last_event.op = "turn_resolve_interaction" =>
-          last_event \in [op : {"turn_resolve_interaction"}, caller : Clients, kind : TurnInteractionKinds, target : Nat, res : {"ok", "not_question_owner", "wrong_kind", "stale_target"}])
+          last_event \in [op : {"turn_resolve_interaction"}, caller : Clients, kind : TurnInteractionKinds, target : Nat, res : {"ok", "not_question_owner", "not_driver", "wrong_kind", "stale_target"}])
     /\ (last_event.op = "turn_complete_retiring_interaction" =>
           last_event \in [op : {"turn_complete_retiring_interaction"}, res : {"ok"}])
 
@@ -3217,7 +3631,7 @@ TypeOK ==
 
 NoLeaseWhenDetached ==
     EnableProvider =>
-        /\ (prov.phase \in {"stopped", "retrying", "terminal_failure"} => (prov.lease = 0 /\ prov.proc = 0 /\ prov.monitor = 0))
+        /\ (prov.phase \in {"stopped", "retrying", "terminal_failure"} => (prov.lease = 0 /\ prov.proc = 0 /\ ~prov.proc_alive /\ prov.monitor = 0))
         /\ (prov.phase = "running" => prov.proc # 0)
 
 TimerPhaseExclusivity ==
@@ -3251,10 +3665,14 @@ LeaseReleasedOnlyAfterDown ==
 HealthReplyFenced ==
     [][ EnableProvider =>
           /\ ((last_event'.op = "prov_health_due" /\ last_event'.res = "ok")
-              => (~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ prov.health_timer # 0
+              => (~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ prov.proc_alive /\ prov.health_timer # 0
                   /\ last_event'.tok = prov.health_timer /\ last_event'.gen = prov.proc /\ last_event'.gen = prov.health_gen))
+          /\ ((last_event'.op = "prov_health_due" /\ last_event'.res = "process_dead")
+              => (~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ ~prov.proc_alive /\ prov.health_timer # 0
+                  /\ last_event'.tok = prov.health_timer /\ last_event'.gen = prov.proc /\ last_event'.gen = prov.health_gen
+                  /\ prov'.failed = prov.failed /\ prov'.retry_attempts = prov.retry_attempts /\ prov'.health_timer = 0 /\ prov'.health_gen = 0 /\ prov'.lease = prov.lease))
           /\ ((last_event'.op = "prov_reset_retry" /\ last_event'.res = "ok")
-              => (~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ last_event'.gen = prov.proc))
+              => (~session_stopped /\ prov.phase = "running" /\ prov.proc # 0 /\ prov.proc_alive /\ last_event'.gen = prov.proc))
           /\ ((last_event'.op = "prov_reset_retry" /\ last_event'.res # "ok")
               => prov' = prov) ]_vars
 
@@ -3262,7 +3680,7 @@ StaleProviderTimerInert ==
     [][ EnableProvider =>
           /\ ((last_event'.op = "prov_health_due" /\ last_event'.res = "stale") => prov' = prov)
           /\ ((last_event'.op = "prov_health_due" /\ last_event'.res = "ok")
-              => (~session_stopped /\ prov.phase = "running" /\ prov.health_timer # 0 /\ last_event'.tok = prov.health_timer))
+              => (~session_stopped /\ prov.phase = "running" /\ prov.proc_alive /\ prov.health_timer # 0 /\ last_event'.tok = prov.health_timer))
           /\ ((last_event'.op = "prov_retry_due" /\ last_event'.res = "stale") => prov' = prov)
           /\ ((last_event'.op = "prov_retry_due" /\ last_event'.res = "ok")
               => (~session_stopped /\ prov.phase = "retrying" /\ prov.retry_timer # 0 /\ last_event'.tok = prov.retry_timer)) ]_vars
@@ -3326,12 +3744,24 @@ ConnOwnerIsDriver ==
 RegisterWorkerRequiresPending ==
     [][ EnableConnection =>
           /\ ((conn.worker = 0 /\ conn'.worker # 0)
-              => (~session_stopped /\ conn.op = "pending" /\ conn'.op = "pending" /\ conn'.op_ref = conn.op_ref /\ last_event'.op = "conn_register_worker" /\ last_event'.res = "ok"))
+              => (~session_stopped /\ conn.op = "pending" /\ conn'.op = "pending" /\ conn'.op_ref = conn.op_ref
+                  /\ last_event'.op = "conn_register_worker" /\ last_event'.res = "ok"
+                  /\ last_event'.target = conn.current_target /\ last_event'.ref = conn.op_ref /\ last_event'.owner = conn.owner))
+          /\ ((last_event'.op = "conn_register_worker" /\ last_event'.res # "ok")
+              => conn' = conn)
           /\ ((last_event'.op = "conn_register_worker" /\ session_stopped)
               => (last_event'.res = "session_stopped" /\ conn' = conn))
-          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ conn.op # "pending")
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ ConnIsStaleTargetOrEpoch(last_event'.target))
+              => (last_event'.res = "stale_target" /\ conn' = conn))
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ ~ConnIsStaleTargetOrEpoch(last_event'.target) /\ ~(last_event'.ref > 0 /\ last_event'.ref < conn.next_ref))
+              => (last_event'.res = "invalid_ref" /\ conn' = conn))
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ ~ConnIsStaleTargetOrEpoch(last_event'.target) /\ (last_event'.ref > 0 /\ last_event'.ref < conn.next_ref) /\ (conn.op = "none" \/ last_event'.ref # conn.op_ref))
+              => (last_event'.res = "superseded" /\ conn' = conn))
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ ~ConnIsStaleTargetOrEpoch(last_event'.target) /\ (last_event'.ref > 0 /\ last_event'.ref < conn.next_ref) /\ conn.op \notin {"none", "pending"} /\ last_event'.ref = conn.op_ref)
               => (last_event'.res = "not_pending" /\ conn' = conn))
-          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ conn.op = "pending" /\ conn.worker # 0)
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ ~ConnIsStaleTargetOrEpoch(last_event'.target) /\ conn.op = "pending" /\ last_event'.ref = conn.op_ref /\ (last_event'.owner = 0 \/ last_event'.owner # conn.owner \/ (EnableSubscriberLifecycle /\ sub.role[last_event'.owner] # "driver")))
+              => (last_event'.res = "not_connection_actor" /\ conn' = conn))
+          /\ ((last_event'.op = "conn_register_worker" /\ ~session_stopped /\ ~ConnIsStaleTargetOrEpoch(last_event'.target) /\ conn.op = "pending" /\ last_event'.ref = conn.op_ref /\ last_event'.owner # 0 /\ last_event'.owner = conn.owner /\ (~EnableSubscriberLifecycle \/ sub.role[last_event'.owner] = "driver") /\ conn.worker # 0)
               => (last_event'.res = "worker_already_registered" /\ conn' = conn)) ]_vars
 
 ConnectionOpRefFenced ==
@@ -3348,7 +3778,9 @@ ConnectionOpRefFenced ==
                    /\ (last_event'.res = "already_committed") <=> (~stale /\ vr /\ conn.op = "committed" /\ m)
                    /\ (last_event'.res = "cancelled") <=> (~stale /\ vr /\ conn.op = "cancelled" /\ m)
                    /\ (last_event'.res = "credential_store_failed") <=> (~stale /\ vr /\ m /\ (conn.op = "failed" \/ (conn.op = "pending" /\ ~last_event'.cred))))
-          /\ ((last_event'.op \in {"conn_cancel", "conn_commit", "conn_fail"} /\ last_event'.res # "ok")
+          /\ ((last_event'.op \in {"conn_cancel", "conn_fail"} /\ last_event'.res # "ok")
+              => conn' = conn)
+          /\ ((last_event'.op = "conn_commit" /\ last_event'.res \notin {"ok", "credential_store_failed"})
               => conn' = conn)
           /\ ((last_event'.op \in {"conn_cancel", "conn_commit", "conn_fail"} /\ ~last_event'.match)
               => (last_event'.res = "rejected" /\ conn' = conn))
@@ -3359,7 +3791,15 @@ ConnectionOpRefFenced ==
           /\ ((last_event'.op = "conn_commit" /\ last_event'.match /\ ~ConnIsStaleTargetOrEpoch(conn.current_target) /\ conn.worker # 0 /\ last_event'.writer = conn.worker /\ last_event'.method # conn.op_method)
               => (last_event'.res = "method_mismatch" /\ conn' = conn))
           /\ ((last_event'.op = "conn_commit" /\ last_event'.match /\ ~ConnIsStaleTargetOrEpoch(conn.current_target) /\ conn.worker # 0 /\ last_event'.writer = conn.worker /\ last_event'.method = conn.op_method /\ ~last_event'.store_ok)
-              => (last_event'.res = "credential_store_failed" /\ conn' = conn))
+              => (last_event'.res = "credential_store_failed"
+                  /\ conn'.op = "failed"
+                  /\ conn'.op_ref = conn.op_ref
+                  /\ conn'.op_target = conn.op_target
+                  /\ conn'.handles = {}
+                  /\ conn'.admission = 0
+                  /\ conn'.worker = 0
+                  /\ conn'.owner = 0
+                  /\ conn.handles \subseteq conn'.cleanup_bag))
           /\ ((last_event'.op \in {"conn_cancel", "conn_commit", "conn_fail"} /\ last_event'.res = "ok")
               => (conn.op = "pending" /\ last_event'.match))
           /\ ((conn.op = "pending" /\ conn'.op = "committed")
@@ -3375,7 +3815,8 @@ NoLeakedContinuationHandles ==
         /\ cont.live_handles = (HeldContinuationHandles \cup cont.cleanup_bag)
         /\ (HeldContinuationHandles \cap cont.cleanup_bag = {})
         /\ (cont.dispatch_handle # 0 => cont.dispatch \in {"assessing", "admitted"})
-        /\ (cont.reconcile_failed => cont.checkpoint # 0)
+        /\ (cont.reconcile_staged => (cont.checkpoint # 0 /\ cont.active_req = 0 /\ ~cont.reconcile_failed))
+        /\ (cont.reconcile_failed => (cont.checkpoint # 0 /\ ~cont.reconcile_staged))
 
 DispatchAttemptFenced ==
     [][ EnableContinuation =>
@@ -3386,10 +3827,14 @@ DispatchAttemptFenced ==
 
 ReconciliationWriteSafety ==
     [][ EnableContinuation =>
+          /\ ((~cont.reconcile_staged /\ cont'.reconcile_staged)
+              => (cont'.calls = cont.calls /\ cont'.saved = cont.saved))
           /\ ((last_event'.op = "cont_reconcile_commit" /\ ~last_event'.write_ok)
-              => (last_event'.res = "persist_failed" /\ cont'.checkpoint = cont.checkpoint /\ cont'.checkpoint # 0 /\ cont'.reconcile_failed /\ (~(EnablePersistence /\ pers.enabled) \/ pers'.dirty)))
+              => (last_event'.res = "persist_failed" /\ cont'.checkpoint = cont.checkpoint /\ cont'.checkpoint # 0 /\ cont'.call_count = cont.call_count /\ cont'.calls = cont.calls /\ cont'.saved = cont.saved /\ cont'.reconcile_failed /\ ~cont'.reconcile_staged /\ (~(EnablePersistence /\ pers.enabled) \/ pers'.dirty)))
           /\ ((last_event'.op = "cont_reconcile_commit" /\ last_event'.res = "ok")
-              => (last_event'.write_ok /\ cont.active_req = 0 /\ cont.checkpoint # 0 /\ ContCheckpointDone /\ ~cont.reconcile_failed /\ cont'.checkpoint = 0))
+              => (last_event'.write_ok /\ cont.active_req = 0 /\ cont.checkpoint # 0 /\ (cont.reconcile_staged \/ ContCheckpointDone) /\ ~cont.reconcile_failed /\ cont'.checkpoint = 0 /\ cont'.saved.checkpoint = 0 /\ cont'.saved.transcript_id = cont'.transcript_id /\ cont'.saved.has_boundaries = cont'.has_boundaries /\ ~cont'.reconcile_staged))
+          /\ ((last_event'.op \in {"persist_restored", "cont_reload_retained"} /\ last_event'.res = "ok" /\ cont.reconcile_failed)
+              => (cont'.checkpoint = cont.saved.checkpoint /\ cont'.call_count = cont.saved.call_count /\ cont'.calls = cont.saved.calls /\ ~cont'.reconcile_failed /\ ~cont'.reconcile_staged))
           /\ ((last_event'.op \in {"cont_begin_request", "turn_begin"} /\ ~session_stopped /\ cont.active_req = 0 /\ (cont.checkpoint # 0 \/ cont.reconcile_failed) /\ (~EnableTurnExecution \/ turn.phase \in {"idle", "stopped", "failure"}))
               => (last_event'.res = "effect_reconciliation_required" /\ cont' = cont)) ]_vars
 
@@ -3500,6 +3945,11 @@ JobReplyFenced ==
     [][ EnableJobLedger =>
           /\ ((last_event'.op \in {"job_readiness", "job_settle"} /\ last_event'.res # "ok")
               => jobs' = jobs)
+          /\ ((last_event'.op = "job_settle" /\ last_event'.res # "ok"
+               /\ \E s \in JobSlots : jobs.status[s] = "running" /\ jobs.id[s] = last_event'.jid /\ jobs.epoch[s] # last_event'.ep)
+              => \A s \in JobSlots :
+                    (jobs.status[s] = "running" /\ jobs.id[s] = last_event'.jid /\ jobs.epoch[s] # last_event'.ep)
+                    => (jobs'.status[s] = "running" /\ jobs'.admissions[s] = jobs.admissions[s] /\ jobs'.admissions[s] # 0))
           /\ ((last_event'.op = "job_readiness" /\ last_event'.res = "ok")
               => \E s \in JobSlots :
                     /\ jobs.status[s] = "running"
@@ -3576,15 +4026,14 @@ ChildRunnerBindingValid ==
 
 ChildWaitersOnlyWhenActive ==
     EnableChildLedger =>
-        \A c \in ChildSlots : child.waiters[c] > 0 => child.status[c] \in {"queued", "running"}
+        \A w \in child.waiters : \E c \in w.ids : child.status[c] \in {"queued", "running"}
 
 NoLeakedChildResources ==
     EnableChildLedger =>
         /\ child.live_resources = (HeldChildResources \cup child.cleanup_bag)
         /\ (HeldChildResources \cap child.cleanup_bag = {})
-        /\ \A c \in ChildSlots :
-               /\ ((child.monitors[c] # 0) <=> (child.runner[c] # 0))
-               /\ (Cardinality(child.waiter_timers[c]) = child.waiters[c])
+        /\ \A c \in ChildSlots : ((child.monitors[c] # 0) <=> (child.runner[c] # 0))
+        /\ \A w1, w2 \in child.waiters : w1 # w2 => w1.tok # w2.tok
 
 ChildFollowUpFairFIFO ==
     [][ EnableChildLedger =>
@@ -3608,12 +4057,11 @@ ChildWaiterTimeoutFenced ==
     [][ EnableChildLedger =>
           /\ ((last_event'.op = "child_settle" /\ last_event'.res # "ok") => child' = child)
           /\ ((last_event'.op = "child_settle" /\ last_event'.res = "ok")
-              => (child.status[last_event'.slot] = "running" /\ child.runner[last_event'.slot] # 0 /\ child.runner[last_event'.slot] \in child.active_runners /\ last_event'.rep_seq = child.seq[last_event'.slot]))
+              => (child.status[last_event'.slot] = "running" /\ child.runner[last_event'.slot] # 0 /\ child.runner[last_event'.slot] \in child.active_runners /\ last_event'.runner = child.runner[last_event'.slot] /\ last_event'.rep_seq = child.seq[last_event'.slot]))
           /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res # "ok") => child' = child)
           /\ ((last_event'.op = "child_wait_timeout" /\ last_event'.res = "ok")
-              => (~session_stopped /\ child.waiters[last_event'.slot] > 0 /\ last_event'.tok # 0
-                  /\ last_event'.tok \in child.waiter_timers[last_event'.slot]
-                  /\ child'.waiters[last_event'.slot] = child.waiters[last_event'.slot] - 1)) ]_vars
+              => (~session_stopped /\ last_event'.tok # 0
+                  /\ \E w \in child.waiters : w.tok = last_event'.tok /\ child'.waiters = child.waiters \ {w})) ]_vars
 
 ChildNoticesNeverDropped ==
     [][ EnableChildLedger =>
@@ -3625,7 +4073,7 @@ ChildNoticesNeverDropped ==
                   => ( \/ (child'.pending_notices[c] >= child.pending_notices[c] + child.inflight_notices[c] - child'.inflight_notices[c])
                        \/ (last_event'.op \in {"cont_assess_dispatch", "turn_dispatch_resolve"} /\ last_event'.res = "ok" /\ last_event'.outcome = "admitted") ))
               /\ ((last_event'.op = "child_cancel_queued" /\ child.status[c] = "queued" /\ child'.status[c] = "ended_failed")
-                  => (child'.pending_notices[c] = child.pending_notices[c] /\ child'.inflight_notices[c] = child.inflight_notices[c])) ]_vars
+                  => (child'.pending_notices[c] = child.pending_notices[c] + 1 /\ child'.inflight_notices[c] = child.inflight_notices[c])) ]_vars
 
 \* --- 5c. SubscriberLifecycle ---
 
@@ -3666,7 +4114,8 @@ TurnCompletionSafety ==
         /\ (turn.phase \in {"idle", "stopped", "failure"} => ~turn.auto_approve)
         /\ (turn.phase \in {"idle", "stopped", "failure"} => turn.interaction = "none")
         /\ ((turn.interaction = "pending") <=> (turn.interaction_kind \in TurnInteractionKinds /\ turn.interaction_id # 0))
-        /\ ((turn.interaction = "none") => (turn.interaction_kind = "none" /\ turn.interaction_id = 0))
+        /\ ((turn.interaction = "none") => (turn.interaction_kind = "none" /\ turn.interaction_id = 0 /\ turn.interaction_call = 0))
+        /\ ((turn.interaction = "pending" /\ turn.interaction_call # 0) => (EnableContinuation /\ cont.checkpoint # 0 /\ turn.interaction_call <= cont.call_count))
 
 TurnContinuationCoupled ==
     (EnableTurnExecution /\ EnableContinuation) =>
@@ -3678,35 +4127,57 @@ TurnContinuationCoupled ==
 
 TurnGuardsEnforced ==
     [][ EnableTurnExecution =>
-          /\ ((turn.auto_approve /\ turn.interaction = "none") => (turn'.interaction = "none"))
-          /\ ((turn.interaction = "pending") => (turn'.active_tools <= turn.active_tools /\ (last_event'.op = "turn_tool_started" => last_event'.res = "blocked_interaction_pending")))
-          /\ ((last_event'.op = "turn_request_interaction" /\ EnableSubscriberLifecycle /\ ~HasQuestionOwner /\ ~turn.auto_approve)
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "tool_approval" /\ turn.auto_approve)
+              => (last_event'.res = "auto_approved" /\ turn'.interaction = "none"))
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "tool_approval" /\ ~turn.auto_approve)
+              => (last_event'.res = "pending" /\ turn'.interaction = "pending" /\ turn'.interaction_kind = "tool_approval"))
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "question" /\ EnableSubscriberLifecycle /\ ~HasQuestionOwner)
               => (last_event'.res = "no_question_owner" /\ turn' = turn))
-          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.res = "pending")
-              => (~turn.auto_approve /\ (~EnableSubscriberLifecycle \/ HasQuestionOwner)))
+          /\ ((last_event'.op = "turn_request_interaction" /\ last_event'.kind = "question" /\ (~EnableSubscriberLifecycle \/ HasQuestionOwner))
+              => (last_event'.res = "pending" /\ turn'.interaction = "pending" /\ turn'.interaction_kind = "question"))
+          /\ ((turn.interaction = "pending") => (turn'.active_tools <= turn.active_tools /\ (last_event'.op = "turn_tool_started" => last_event'.res = "blocked_interaction_pending")))
+          /\ ((turn.interaction = "pending" /\ turn.interaction_kind = "question")
+              => (turn'.phase # "completing"
+                  /\ ((EnableContinuation /\ last_event'.op = "cont_complete_tool" /\ cont.active_req # 0 /\ cont.checkpoint # 0
+                       /\ last_event'.req = cont.active_req /\ last_event'.cp = cont.checkpoint
+                       /\ last_event'.call = turn.interaction_call /\ last_event'.payload_call = last_event'.call)
+                      => (last_event'.res = "interaction_pending" /\ cont' = cont))))
           /\ ((last_event'.op = "turn_begin_completion" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_send_queued_now" /\ turn.phase \in {"idle", "stopped", "failure"} /\ ~session_stopped)
               => (last_event'.res = "requires_active_turn" /\ turn' = turn))
-          /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res # "ok") => (turn' = turn /\ cont' = cont /\ jobs' = jobs /\ child' = child))
+          /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res \in {"session_stopped", "requires_active_turn", "not_found", "stale_revision"})
+              => (turn' = turn /\ cont' = cont /\ jobs' = jobs /\ child' = child))
+          /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res = "blocked_checkpoint")
+              => (turn'.phase = "stopped" /\ turn'.active_tools = 0 /\ turn'.interaction = "none" /\ turn'.queue = turn.queue
+                  /\ cont'.active_req = 0 /\ cont'.checkpoint = cont.checkpoint /\ cont'.checkpoint # 0 /\ cont'.reconcile_failed))
+          /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res = "refused_before_admission")
+              => (turn'.phase = "stopped" /\ turn'.active_tools = 0 /\ turn'.interaction = "none" /\ turn'.queue = turn.queue
+                  /\ (~EnableContinuation \/ (cont'.active_req = 0 /\ cont'.checkpoint = 0))))
           /\ ((last_event'.op = "turn_send_queued_now" /\ last_event'.res = "ok")
               => (turn.phase \in {"admitting", "starting", "thinking", "tool_execution", "completing"}
-                  /\ \E i \in 1..Len(turn.queue) : turn.queue[i].id = last_event'.qid /\ turn.queue[i].rev = last_event'.qrev /\ Len(turn'.queue) = Len(turn.queue) - 1))
-          /\ ((last_event'.op = "persist_restored" /\ last_event'.res = "ok") => turn'.queue = turn.queue)
+                  /\ \E i \in 1..Len(turn.queue) : turn.queue[i].id = last_event'.qid /\ turn.queue[i].rev = last_event'.qrev /\ turn'.queue = RemoveQueueIdx(turn.queue, i)
+                  /\ (~EnableContinuation \/ cont'.checkpoint = 0)))
+          /\ ((last_event'.op = "persist_restored" /\ last_event'.res = "ok") => turn'.queue = turn.saved_queue)
           /\ ((last_event'.op = "turn_auto_approve" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((last_event'.op = "turn_begin" /\ last_event'.res # "ok") => turn' = turn)
-          /\ ((last_event'.op = "turn_resolve_interaction" /\ EnableSubscriberLifecycle /\ ~IsQuestionOwner(last_event'.caller))
-              => (last_event'.res = "not_question_owner" /\ turn' = turn))
-          /\ ((last_event'.op = "turn_resolve_interaction" /\ (~EnableSubscriberLifecycle \/ IsQuestionOwner(last_event'.caller)) /\ last_event'.kind # turn.interaction_kind)
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.kind # turn.interaction_kind)
               => (last_event'.res = "wrong_kind" /\ turn' = turn))
-          /\ ((last_event'.op = "turn_resolve_interaction" /\ (~EnableSubscriberLifecycle \/ IsQuestionOwner(last_event'.caller)) /\ last_event'.kind = turn.interaction_kind /\ last_event'.target # turn.interaction_id)
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.kind = turn.interaction_kind /\ EnableSubscriberLifecycle /\ last_event'.kind = "question" /\ ~IsQuestionOwner(last_event'.caller))
+              => (last_event'.res = "not_question_owner" /\ turn' = turn))
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.kind = turn.interaction_kind /\ EnableSubscriberLifecycle /\ last_event'.kind = "tool_approval" /\ sub.role[last_event'.caller] # "driver")
+              => (last_event'.res = "not_driver" /\ turn' = turn))
+          /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.kind = turn.interaction_kind
+               /\ (~EnableSubscriberLifecycle \/ (IF last_event'.kind = "question" THEN IsQuestionOwner(last_event'.caller) ELSE sub.role[last_event'.caller] = "driver"))
+               /\ last_event'.target # turn.interaction_id)
               => (last_event'.res = "stale_target" /\ turn' = turn))
           /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res = "ok")
-              => ((~EnableSubscriberLifecycle \/ IsQuestionOwner(last_event'.caller)) /\ last_event'.kind = turn.interaction_kind /\ last_event'.target = turn.interaction_id))
+              => ((~EnableSubscriberLifecycle \/ (IF last_event'.kind = "question" THEN IsQuestionOwner(last_event'.caller) ELSE sub.role[last_event'.caller] = "driver"))
+                  /\ last_event'.kind = turn.interaction_kind /\ last_event'.target = turn.interaction_id))
           /\ ((last_event'.op = "turn_resolve_interaction" /\ last_event'.res # "ok") => turn' = turn)
           /\ ((turn.interaction = "pending" /\ turn'.interaction = "none")
               => ( \/ (last_event'.op = "turn_resolve_interaction" /\ last_event'.res = "ok")
-                   \/ (last_event'.op = "turn_complete_retiring_interaction" /\ last_event'.res = "ok" /\ turn'.phase = "completing")
-                   \/ (last_event'.op = "turn_send_queued_now" /\ last_event'.res = "ok")
+                   \/ (last_event'.op = "turn_complete_retiring_interaction" /\ turn.interaction_kind = "tool_approval" /\ last_event'.res = "ok" /\ turn'.phase = "completing")
+                   \/ (last_event'.op = "turn_send_queued_now" /\ last_event'.res \in {"ok", "refused_before_admission", "blocked_checkpoint"})
                    \/ (turn'.phase \in {"idle", "stopped", "failure"})
                    \/ session_stopped'
                    \/ (EnableSubscriberLifecycle /\ (\A c \in Clients : sub'.role[c] = "none") /\ sub'.reclaim_timer = 0 /\ sub'.ops = sub.ops + 1) )) ]_vars
