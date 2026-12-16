@@ -46,6 +46,7 @@ ProtocolEncoder ──stdout ({:packet,4})──►  Port.Manager
 3. **CommandDispatcher** routes each command: metadata goes to `FrameState`, chrome data goes to `GUIState` sub-states, content goes to `GUIWindowContent`
 4. **CommandDispatcher** stages commands between `begin_frame` and `commit_frame` and checks their content. The one `EditorCoreSession` (`Protocol/FrameCommitAuthority.swift`, wrapping the Rust `MingaCoreSession`) decides the commit with Swift's verdict as an input; Swift publishes the frozen transaction only when the core applied the frame, then runs the frame's effects, and only then hands the core's `frame_applied` or `frame_rejected` to `ProtocolEncoder`. Swift never checks frame identity and never builds a status. The Metal renderer draws committed window content, and SwiftUI views reactively update from committed `@Observable` state.
 5. Shell effects (window title, background, clipboard, font, protocol errors, the quit response, desktop notifications) come only from the core's effect queue, drained once per settlement; the Swift decoder leaves those opcodes out of the frame it stages.
+6. Chrome the core decodes and Swift does not (the focus owner, search state, and gutter authorship strands with their unit labels and revision) reaches Swift as an immutable `MingaChromeSnapshot`, taken from the core at the settlement that publishes the frame. The editor snapshot's surfaces borrow their authorship from it, and `CommandDispatcher` applies the focus owner and search state when the snapshot holds a command the previously published one does not share, which is when a frame sent it. Do not add a Swift decoder for these opcodes or sections.
 
 ### Data flow: user → BEAM
 
@@ -108,7 +109,7 @@ This is the "dumb renderer" principle in practice: the view never decides what t
 
 ### Keyboard focus
 
-The BEAM's committed `gui_focus_owner` fact owns keyboard focus. `FocusResolution` projects that fact plus local modal, key-window, and native-text-editing state to a responder. `EditorFocusPolicy` is the only AppKit first-responder writer. Register a field, never focus it: an `NSViewRepresentable` registers its actual field with the injected `editorFocusPolicy`, unregisters only that instance at teardown, and reports native editing completion. Do not infer focus from picker/search/sidebar visibility or add an appearance-time focus grab.
+The BEAM's committed `gui_focus_owner` fact owns keyboard focus; Swift reads it from the core's chrome snapshot. `FocusResolution` projects that fact plus local modal, key-window, and native-text-editing state to a responder. `EditorFocusPolicy` is the only AppKit first-responder writer. Register a field, never focus it: an `NSViewRepresentable` registers its actual field with the injected `editorFocusPolicy`, unregisters only that instance at teardown, and reports native editing completion. Do not infer focus from picker/search/sidebar visibility or add an appearance-time focus grab.
 
 Preserve input method composition when changing the resolver or policy. The shared `focus/` corpus exercises real commits and the production `ContentView` window replay proves responder and accessibility identity. Neither test requires Accessibility trust.
 

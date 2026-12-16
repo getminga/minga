@@ -44,7 +44,7 @@ struct FocusReplayWindowTests {
             let window = context.window
             let encoded = try #require(step["payload_base64"] as? String)
             let payload = try #require(Data(base64Encoded: encoded))
-            dispatcher.dispatch(try decodeFrame(from: payload))
+            context.dispatchRecorded(payload)
             let snapshot = try #require(dispatcher.committedEditorSnapshot)
             dispatcher.promoteVisibleEditorSnapshot(snapshot)
             if !context.firstFrameRendered {
@@ -94,7 +94,7 @@ struct FocusReplayWindowTests {
         let policy = editor.focusPolicy
         let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
         let initial = try #require(steps.first?["payload_base64"] as? String)
-        context.dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
         context.dispatcher.promoteVisibleEditorSnapshot(try #require(context.dispatcher.committedEditorSnapshot))
         policy.firstFrameDidRender()
         _ = policy.requestPresentationFocus()
@@ -153,7 +153,7 @@ struct FocusReplayWindowTests {
         // Start with the same real editor keyframe the shared focus corpus uses.
         let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
         let initial = try #require(steps.first?["payload_base64"] as? String)
-        dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         editor.focusPolicy.firstFrameDidRender()
         _ = editor.focusPolicy.requestPresentationFocus()
@@ -220,10 +220,8 @@ struct FocusReplayWindowTests {
         }
         let editorOwner = Wire.FocusOwner(responder: 0, surface: 0, windowID: 1, generation: 0)
         let pickerOwner = Wire.FocusOwner(responder: 1, surface: 8, windowID: 1, generation: 3)
-        func commit(_ sequence: UInt32, _ commands: [RenderCommand]) throws {
-            dispatcher.dispatch(.beginFrame(frameSeq: sequence, baseFrameSeq: sequence - 1, generation: 1))
-            for command in commands { dispatcher.dispatch(command) }
-            dispatcher.dispatch(.commitFrame(frameSeq: sequence, seq: 0))
+        func commit(_ sequence: UInt32, _ commands: [RenderCommand], focus: Wire.FocusOwner) throws {
+            context.commit(frameSeq: sequence, commands, focus: focus)
             dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         }
         func settlePart(_ name: String, text: String? = nil) async throws -> AnatomyPartFrame {
@@ -306,7 +304,7 @@ struct FocusReplayWindowTests {
         let scrolledRow = 30
         let selectedAfterWheelRow = 31
 
-        try commit(2, [drawerCommand(selected: 25), .guiFocusOwner(editorOwner)])
+        try commit(2, [drawerCommand(selected: 25)], focus: editorOwner)
         _ = try await settlePart("drawer.title", text: title)
         let originalDrawer = try await settlePart("drawer")
         _ = try await settlePart("listRow.selection", text: rowTitle(25))
@@ -332,7 +330,7 @@ struct FocusReplayWindowTests {
                        queryGeneration: 3, acknowledgedQueryEditSeq: 0, activationGeneration: 7,
                        hints: [.init(keys: "⌃T", word: "pin")], presentation: .switcher)
         }
-        try commit(3, [hidden, switcher(query: "", selected: 1), .guiFocusOwner(pickerOwner)])
+        try commit(3, [hidden, switcher(query: "", selected: 1)], focus: pickerOwner)
         let field = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
                                      application: application, observation: "switcher opened")
         let switcherTitle = try await settlePart("drawer.title", text: "Find file ›")
@@ -350,7 +348,7 @@ struct FocusReplayWindowTests {
         #expect(nativeFields(in: host).filter { $0.accessibilityIdentifier() == "minga.picker.query" }.count == 1)
 
         // A new query commit changes rows in place, rather than remounting a second field or taking editor focus.
-        try commit(4, [switcher(query: "settings", selected: 1), .guiFocusOwner(pickerOwner)])
+        try commit(4, [switcher(query: "settings", selected: 1)], focus: pickerOwner)
         let updated = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
                                        application: application, observation: "switcher query changed")
         #expect(updated === field)
@@ -361,9 +359,8 @@ struct FocusReplayWindowTests {
             .guiPicker(visible: false, selectedIndex: 0, filteredCount: 0, totalCount: 0, title: "", query: "",
                        hasPreview: false, items: [], modePrefix: "", loadStatus: .ready,
                        queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0),
-            drawerCommand(selected: 25),
-            .guiFocusOwner(editorOwner)
-        ])
+            drawerCommand(selected: 25)
+        ], focus: editorOwner)
         _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
                              application: application, observation: "switcher dismissed")
         _ = try await settlePart("drawer.title", text: title)
@@ -379,20 +376,19 @@ struct FocusReplayWindowTests {
         let selectionReadingOffset: CGFloat = 941
         try await wheelTo(selectionReadingOffset, from: restoredScroll)
         try await waitForVisibleRow(selectedAfterWheelRow, in: restoredDrawer)
-        try commit(6, [drawerCommand(selected: selectedAfterWheelRow), .guiFocusOwner(editorOwner)])
+        try commit(6, [drawerCommand(selected: selectedAfterWheelRow)], focus: editorOwner)
         _ = try await settlePart("listRow.selection", text: rowTitle(selectedAfterWheelRow))
         _ = try await settleScroll { abs(distance($0) - selectionReadingOffset) <= 0.5 }
         #expect(selectedID() == selectedAfterWheelRow)
-        try commit(7, [hidden, switcher(query: "", selected: 1), .guiFocusOwner(pickerOwner)])
+        try commit(7, [hidden, switcher(query: "", selected: 1)], focus: pickerOwner)
         _ = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
                              application: application, observation: "switcher covers visible selection")
         try commit(8, [
             .guiPicker(visible: false, selectedIndex: 0, filteredCount: 0, totalCount: 0, title: "", query: "",
                        hasPreview: false, items: [], modePrefix: "", loadStatus: .ready,
                        queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0),
-            drawerCommand(selected: selectedAfterWheelRow),
-            .guiFocusOwner(editorOwner)
-        ])
+            drawerCommand(selected: selectedAfterWheelRow)
+        ], focus: editorOwner)
         _ = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
                              application: application, observation: "switcher restores visible selection")
         _ = try await settlePart("listRow.selection", text: rowTitle(selectedAfterWheelRow))
@@ -400,7 +396,7 @@ struct FocusReplayWindowTests {
         #expect(selectedID() == selectedAfterWheelRow)
 
         // A subsequent committed selection still takes precedence over the local reading position.
-        try commit(9, [drawerCommand(selected: 80), .guiFocusOwner(editorOwner)])
+        try commit(9, [drawerCommand(selected: 80)], focus: editorOwner)
         _ = try await settleScroll { distance($0) > selectionReadingOffset + 300 }
         #expect(selectedID() == 80)
     }
@@ -428,7 +424,7 @@ struct FocusReplayWindowTests {
 
         let steps = try ConformanceCorpus.loadSteps("focus/picker_open_close.json")
         let initial = try #require(steps.first?["payload_base64"] as? String)
-        dispatcher.dispatch(try decodeFrame(from: #require(Data(base64Encoded: initial))))
+        context.dispatchRecorded(try #require(Data(base64Encoded: initial)))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         editor.focusPolicy.firstFrameDidRender()
         _ = editor.focusPolicy.requestPresentationFocus()
@@ -445,14 +441,11 @@ struct FocusReplayWindowTests {
             Wire.KeyHint(keys: "⌃T", word: "pin"),
             Wire.KeyHint(keys: "⌃V", word: "split"),
         ]
-        dispatcher.dispatch(.beginFrame(frameSeq: 2, baseFrameSeq: 1, generation: 1))
-        dispatcher.dispatch(.guiPicker(
+        context.commit(frameSeq: 2, [.guiPicker(
             visible: true, selectedIndex: 0, filteredCount: filtered, totalCount: total, title: title, query: "",
             hasPreview: false, items: pickerItems, modePrefix: prefix, loadStatus: .ready, queryGeneration: 3, acknowledgedQueryEditSeq: 0, activationGeneration: 7,
             hints: pickerHints, presentation: .switcher
-        ))
-        dispatcher.dispatch(.guiFocusOwner(.init(responder: 1, surface: 8, windowID: 1, generation: 3)))
-        dispatcher.dispatch(.commitFrame(frameSeq: 2, seq: 0))
+        )], focus: .init(responder: 1, surface: 8, windowID: 1, generation: 3))
         dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
 
         let responder = try await settle(kind: "picker_query", editor: editor, host: host, window: window,
@@ -499,11 +492,9 @@ struct FocusReplayWindowTests {
                 .init(kind: 0, key: "PgDn", label: "Page down")
             ])
         var frameSequence: UInt32 = 2
-        func commit(_ commands: [RenderCommand]) throws {
+        func commit(_ commands: [RenderCommand], focus: Wire.FocusOwner) throws {
             frameSequence += 1
-            dispatcher.dispatch(.beginFrame(frameSeq: frameSequence, baseFrameSeq: frameSequence - 1, generation: 1))
-            for command in commands { dispatcher.dispatch(command) }
-            dispatcher.dispatch(.commitFrame(frameSeq: frameSequence, seq: 0))
+            context.commit(frameSeq: frameSequence, commands, focus: focus)
             dispatcher.promoteVisibleEditorSnapshot(try #require(dispatcher.committedEditorSnapshot))
         }
 
@@ -609,8 +600,8 @@ struct FocusReplayWindowTests {
                 let source = editor.convert(editor.bounds, to: host)
                 // The BEAM keeps the picker owner during both commits. Do not repair focus from the test.
                 for visible in [true, false] {
-                    try commit([.guiWhichKey(visible ? commands : .hidden),
-                                .guiFocusOwner(.init(responder: 1, surface: 8, windowID: 1, generation: 3))])
+                    try commit([.guiWhichKey(visible ? commands : .hidden)],
+                               focus: .init(responder: 1, surface: 8, windowID: 1, generation: 3))
                     let commandParts = try await settledCommands(visible: visible)
                     let current = try await parts(at: width)
                     for name in names {
@@ -641,9 +632,8 @@ struct FocusReplayWindowTests {
             try commit([
                 .guiPicker(visible: false, selectedIndex: 0, filteredCount: 0, totalCount: 0, title: "", query: "",
                            hasPreview: false, items: [], modePrefix: "", loadStatus: .ready,
-                           queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0),
-                .guiFocusOwner(.init(responder: 0, surface: 0, windowID: 1, generation: 0))
-            ])
+                           queryGeneration: 0, acknowledgedQueryEditSeq: 0, activationGeneration: 0)
+            ], focus: .init(responder: 0, surface: 0, windowID: 1, generation: 0))
             let source = try await settle(kind: "editor_view", editor: editor, host: host, window: window,
                                          application: application, observation: "switcher closed after Commands")
             try assertIdentity(source, kind: "editor_view", editor: editor, window: window, observation: "switcher closed after Commands")
@@ -749,6 +739,8 @@ struct FocusReplayWindowTests {
 @MainActor
 private final class FocusReplayWindowContext {
     let gui: GUIState
+    /// The shared Rust core this window's frames settle through: it owns the focus owner, so a frame names one only in its bytes.
+    let harness: CoreFrameHarness
     let dispatcher: CommandDispatcher
     let editor: EditorNSView
     let host: NSView
@@ -759,7 +751,8 @@ private final class FocusReplayWindowContext {
         _ = NSApplication.shared
         let gui = GUIState()
         let bridge = FocusReplayBridge()
-        let dispatcher = CommandDispatcher(cols: 80, rows: 24, guiState: gui, applicationEffectSink: { effect in
+        let harness = CoreFrameHarness()
+        let dispatcher = harness.makeDispatcher(guiState: gui, applicationEffectSink: { effect in
             switch effect {
             case .focusOwnerChanged(let owner): bridge.editor?.focusPolicy.focusOwnerDidChange(owner)
             case .agentChatVisibilityChanged(let visible): bridge.editor?.setAgentChatVisible(visible)
@@ -791,10 +784,24 @@ private final class FocusReplayWindowContext {
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         self.gui = gui
+        self.harness = harness
         self.dispatcher = dispatcher
         self.editor = editor
         self.host = host
         self.window = window
+    }
+
+    /// Delivers a recorded BEAM packet as the reader thread does: the core frames and settles its bytes, and Swift decodes them.
+    func dispatchRecorded(_ payload: Data) {
+        dispatcher.dispatch(harness.recorded(payload))
+    }
+
+    /// Commits a hand-built delta against the previous frame, naming `focus` as its owner in the bytes the core reads.
+    func commit(frameSeq: UInt32, _ commands: [RenderCommand], focus: Wire.FocusOwner) {
+        harness.send(
+            CoreFrameHarness.delta(frameSeq: frameSeq, base: frameSeq - 1, commands),
+            to: dispatcher, coreOnly: CoreFrameHarness.focusOwner(focus)
+        )
     }
 
     /// Production cannot receive a frame until the mounted EditorNSView has supplied its ready dimensions.

@@ -20,13 +20,41 @@ struct SwiftRustDifferentialTests {
             .deletingLastPathComponent()
     }
 
+    /// The BEAM's own focus owner for a step (`MingaEditor.FocusOwner.derive/1`), by name.
+    private struct CorpusFocusTarget: Decodable {
+        let responder: String
+        let surface: String
+        let windowID: UInt32
+        let generation: UInt32
+
+        enum CodingKeys: String, CodingKey {
+            case responder, surface
+            case windowID = "window_id"
+            case generation
+        }
+
+        static let responders = ["editor_view", "picker_query", "search_query", "inline_edit"]
+        static let surfaces = ["editor", "file_tree", "agent", "git_status", "conflict", "inline_edit",
+                               "inline_ask", "prompt", "picker", "completion", "command_completion",
+                               "search", "hover_popup", "empty_state"]
+
+        /// The owner as the wire names it, or `nil` for a name this table lacks.
+        var owner: MingaFocusOwner? {
+            guard let responder = Self.responders.firstIndex(of: responder),
+                  let surface = Self.surfaces.firstIndex(of: surface) else { return nil }
+            return MingaFocusOwner(surface: UInt8(surface), responder: UInt8(responder), windowID: windowID, generation: generation)
+        }
+    }
+
     private struct CorpusExpect: Decodable {
         let storeRejected: Bool?
         let storePresent: Bool?
+        let focusTarget: CorpusFocusTarget?
 
         enum CodingKeys: String, CodingKey {
             case storeRejected = "store_rejected"
             case storePresent = "store_present"
+            case focusTarget = "focus_target"
         }
     }
 
@@ -304,7 +332,8 @@ struct SwiftRustDifferentialTests {
         addedRegions: [(role: UInt8, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32)] = [],
         removedRegions: [(role: UInt8, unit: UInt64, firstLine: UInt32, firstColumn: UInt32, lastLine: UInt32)] = [],
         includeAddedSectionWhenEmpty: Bool = false,
-        includeRemovedSectionWhenEmpty: Bool = false
+        includeRemovedSectionWhenEmpty: Bool = false,
+        labels: [(unit: UInt64, label: String)]? = nil
     ) -> Data {
         var sections: [(UInt8, Data)] = []
 
@@ -374,6 +403,16 @@ struct SwiftRustDifferentialTests {
             sections.append((0x08, body))
         }
 
+        if let labels {
+            var body = Data()
+            appendU16(&body, UInt16(labels.count))
+            for entry in labels {
+                appendU64(&body, entry.unit)
+                appendString16(&body, entry.label)
+            }
+            sections.append((0x0D, body))
+        }
+
         var out = Data([OP_GUI_GUTTER, UInt8(sections.count)])
         for (id, body) in sections {
             out.append(id)
@@ -401,7 +440,6 @@ struct SwiftRustDifferentialTests {
         var registeredFontIDs: Set<UInt8> = [0]
         var windows: [UInt16: GUIWindowContent] = [:]
         var windowChrome: [UInt16: SwiftWindowChromeState] = [:]
-        var focusOwner: Wire.FocusOwner?
         var cursorAnimationEnabled: Bool?
         var lineSpacingX100: UInt16 = 100
         var needsYouCount: UInt16 = 0
@@ -463,7 +501,6 @@ struct SwiftRustDifferentialTests {
             var nextFontIDs = registeredFontIDs
             var nextWindows = isKeyframe ? [:] : windows
             var nextWinChrome = isKeyframe ? [:] : windowChrome
-            var nextFocus = isKeyframe ? nil : focusOwner
             var nextCursorAnim = cursorAnimationEnabled
             var nextLineSpacing = lineSpacingX100
             var nextNeedsYou = isKeyframe ? UInt16(0) : needsYouCount
@@ -537,8 +574,6 @@ struct SwiftRustDifferentialTests {
                     var wc = nextWinChrome[windowID] ?? SwiftWindowChromeState()
                     wc.presentationID = presentationID
                     nextWinChrome[windowID] = wc
-                case .guiFocusOwner(let owner):
-                    nextFocus = owner
                 case .guiCursorAnimation(let enabled):
                     nextCursorAnim = enabled
                 case .guiLineSpacing(let spacing):
@@ -651,7 +686,6 @@ struct SwiftRustDifferentialTests {
             registeredFontIDs = nextFontIDs
             windows = nextWindows
             windowChrome = nextWinChrome
-            focusOwner = nextFocus
             cursorAnimationEnabled = nextCursorAnim
             lineSpacingX100 = nextLineSpacing
             needsYouCount = nextNeedsYou
@@ -663,7 +697,8 @@ struct SwiftRustDifferentialTests {
             return true
         }
 
-        func activeWindowID() -> UInt16? {
+        /// The active window, given the focus owner. Swift no longer decodes `gui_focus_owner`, so the caller passes the core's committed owner and this checks only the window choice.
+        func activeWindowID(focusOwner: MingaFocusOwner?) -> UInt16? {
             if let focusOwner,
                focusOwner.windowID <= UInt32(UInt16.max),
                focusOwner.windowID != 65_534 {
@@ -724,7 +759,8 @@ struct SwiftRustDifferentialTests {
         let rustWindows = rust.windows()
         let swiftIDs = swift.windows.keys.sorted()
         #expect(rustWindows.map(\.windowID) == swiftIDs, "\(context): window IDs")
-        let swiftActiveID = swift.activeWindowID()
+        let chromeSnapshot = rust.chromeSnapshot()
+        let swiftActiveID = swift.activeWindowID(focusOwner: chromeSnapshot.focusOwner)
 
         for rustWin in rustWindows {
             let swiftWin = try #require(swift.windows[rustWin.windowID], "\(context): missing Swift window \(rustWin.windowID)")
@@ -792,7 +828,7 @@ struct SwiftRustDifferentialTests {
                         expectedEntryCount = Set((0..<g.entries.count).map { g.entries[$0].bufLine }).count
                     }
                     #expect(rwc.gutterEntryCount == expectedEntryCount, "\(context): gutterEntryCount")
-                    #expect(rwc.hasAuthorship == (g.authorship != nil), "\(context): hasAuthorship")
+                    #expect(rwc.hasAuthorship == (chromeSnapshot.authorship(windowID: rustWin.windowID) != nil), "\(context): hasAuthorship")
                 }
                 #expect(rwc.hasIndentGuides == swc.hasIndentGuides, "\(context): hasIndentGuides")
                 #expect(rwc.presentationID == swc.presentationID, "\(context): presentationID")
@@ -801,15 +837,8 @@ struct SwiftRustDifferentialTests {
 
         // 4. Chrome summary
         let chrome = rust.chromeSummary
-        if let sf = swift.focusOwner {
-            let rf = try #require(chrome.focusOwner, "\(context): missing Rust focusOwner")
-            #expect(rf.surface == sf.surface, "\(context): focus surface")
-            #expect(rf.responder == sf.responder, "\(context): focus responder")
-            #expect(rf.windowID == sf.windowID, "\(context): focus windowID")
-            #expect(rf.generation == sf.generation, "\(context): focus generation")
-        } else {
-            #expect(chrome.focusOwner == nil, "\(context): unexpected Rust focusOwner")
-        }
+        // The snapshot the shell reads and the session's own summary describe the same committed owner.
+        #expect(chromeSnapshot.focusOwner == chrome.focusOwner, "\(context): snapshot focus owner")
         #expect(chrome.openSurfacesMask == swift.openSurfacesMask, "\(context): openSurfacesMask")
         #expect(chrome.needsYouCount == swift.needsYouCount, "\(context): needsYouCount")
         #expect(chrome.lineSpacingX100 == swift.lineSpacingX100, "\(context): lineSpacingX100")
@@ -826,6 +855,7 @@ struct SwiftRustDifferentialTests {
 
         let decoder = JSONDecoder()
         var replayedSteps = 0
+        var focusTargetsChecked = 0
 
         for fileURL in files {
             let transcript = try Self.loadTranscript(fileURL, decoder: decoder)
@@ -859,6 +889,13 @@ struct SwiftRustDifferentialTests {
                         try swift.applyOutOfBand(data: cmdBytes)
                         let oobStatus = rust.feedData(Self.packet4(cmdBytes))
                         #expect(oobStatus.ok, "\(stepLabel) after_cmd")
+                    }
+
+                    // The snapshot's focus owner is exactly the one the BEAM derived for this step.
+                    if let target = step.expect?.focusTarget {
+                        let expected = try #require(target.owner, "\(stepLabel): unknown focus target name")
+                        #expect(rust.chromeSnapshot().focusOwner == expected, "\(stepLabel): snapshot focus owner")
+                        focusTargetsChecked += 1
                     }
 
                     try Self.assertDifferentialParity(swift: swift, rust: rust, context: stepLabel)
@@ -915,6 +952,9 @@ struct SwiftRustDifferentialTests {
         }
 
         #expect(replayedSteps > 0)
+        if category == "focus" {
+            #expect(focusTargetsChecked > 0, "the focus corpus names BEAM focus targets")
+        }
     }
 
     // MARK: - Suite 2: Chrome Surface Lifecycle Parity
@@ -1148,6 +1188,10 @@ struct SwiftRustDifferentialTests {
         #expect(chrome1.lineSpacingX100 == 135)
         #expect(chrome1.cursorAnimationEnabled == false)
         #expect(winChrome1?.hasIndentGuides == true)
+        #expect(rust.chromeSnapshot().searchState == MingaSearchState(
+            active: true, matchCount: 3, currentIndex: 1, flags: 0, query: Data("needle".utf8),
+            sessionID: 11, acknowledgedEditSeq: 2, status: 0
+        ))
 
         // Frame 2: close extension overlay while extension panel stays open -> .extension stays open.
         try runFrame(seq: 2, base: 1, inputSeq: 13, [
@@ -1179,151 +1223,198 @@ struct SwiftRustDifferentialTests {
         #expect(chrome3.needsYouCount == 0)
         #expect(chrome3.cursorAnimationEnabled == true)
         #expect(chrome3.lineSpacingX100 == 100)
+        #expect(rust.chromeSnapshot().searchState?.active == false)
     }
 
-    // MARK: - Suite 3: Authorship Differential & Rejection Parity
+    // MARK: - Suite 3: Authorship from the chrome snapshot
 
-    @Test("Suite 3: authorship snapshot, retain, patch, multi-strand resolution, and rejection parity")
-    func authorshipDifferentialAndRejectionParity() throws {
-        var swift = SwiftReferenceState()
+    /// One region of the Suite 3 set, by role and first line, which name it uniquely there.
+    private struct AuthoredRegionKey: Hashable {
+        let role: UInt8
+        let firstLine: UInt32
+    }
+
+    /// The strands Swift's own authorship model (`Wire.GutterAuthorship.region(at:pin:continuation:)`, retired with this snapshot) resolved for the Suite 3 sets, recorded before it was deleted.
+    /// One row per source line 0 to 11; each cell is `(pin, continuation)` = (false, false), (false, true), (true, false), (true, true), written `role/firstLine/head/shared` or `-` for no strand.
+    private static let recordedSnapshotStrands = [
+        "- - - -",
+        "2/1/0/0 2/1/0/0 2/1/0/0 2/1/0/0",
+        "0/2/1/0 0/2/0/0 0/2/1/0 0/2/1/0",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "1/4/1/1 0/2/0/1 1/4/1/1 0/2/1/1",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "- - - -",
+        "- - - -",
+    ]
+
+    private static let recordedPatchedStrands = [
+        "- - - -",
+        "- - - -",
+        "0/2/1/0 0/2/0/0 0/2/1/0 0/2/1/0",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "1/4/1/1 0/2/0/1 1/4/1/1 0/2/1/1",
+        "0/2/0/1 0/2/0/1 0/2/1/1 0/2/1/1",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "3/3/0/0 3/3/0/0 3/3/0/0 3/3/0/0",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "4/8/0/1 4/8/0/1 4/8/0/1 4/8/0/1",
+        "4/10/0/1 4/10/0/1 4/10/0/1 4/10/0/1",
+        "- - - -",
+    ]
+
+    @Test("Suite 3: authorship strands, labels and revision come from the chrome snapshot exactly as Swift's retired model resolved them")
+    func authorshipSnapshotParity() throws {
         var rust = MingaCoreSession()
 
         let rows = (0..<12).map { (rowID: UInt64($0 + 1), bufLine: UInt32($0), text: "line \($0)") }
         let winCmd = Self.windowContentCmd(windowID: 1, contentEpoch: 9, resident: true, rows: rows)
 
-        func assertAuthorshipLineParity(lines: ClosedRange<UInt32>, context: String) throws {
-            let swiftAuth = swift.windowChrome[1]?.gutter?.authorship
-            for line in lines {
-                for pin in [false, true] {
-                    for cont in [false, true] {
-                        let sMark = swiftAuth?.region(at: line, pin: pin, continuation: cont)
-                        let rStrand = rust.authorshipStrand(windowID: 1, line: line, pin: pin, continuation: cont)
-                        if let sMark {
-                            let r = try #require(rStrand, "\(context): expected Rust strand at line=\(line) pin=\(pin) cont=\(cont)")
-                            #expect(r.role == sMark.region.role.rawValue, "\(context): role line=\(line)")
-                            #expect(r.unit == sMark.region.unit, "\(context): unit line=\(line)")
-                            #expect(r.firstLine == sMark.region.firstLine, "\(context): firstLine line=\(line)")
-                            #expect(r.firstColumn == sMark.region.firstColumn, "\(context): firstColumn line=\(line)")
-                            #expect(r.lastLine == sMark.region.lastLine, "\(context): lastLine line=\(line)")
-                            #expect(r.isHead == sMark.head, "\(context): isHead line=\(line) pin=\(pin) cont=\(cont)")
-                            #expect(r.sharedWithUser == sMark.shared, "\(context): shared line=\(line) pin=\(pin) cont=\(cont)")
-                        } else {
-                            #expect(rStrand == nil, "\(context): unexpected Rust strand at line=\(line) pin=\(pin) cont=\(cont)")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Frame 1: Snapshot (kind=0) with overlapping multi-strand roles.
         let pendingRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (0, 42, 2, 0, 5)
         let deletionRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (1, 43, 4, 0, 4)
         let keptRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (2, 0, 1, 0, 3)
         let youRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (3, 0, 3, 2, 7)
         let sharedRegion: (UInt8, UInt64, UInt32, UInt32, UInt32) = (4, 0, 8, 0, 9)
+        let addedShared: (UInt8, UInt64, UInt32, UInt32, UInt32) = (4, 0, 10, 0, 10)
+        var regions: [AuthoredRegionKey: (unit: UInt64, firstColumn: UInt32, lastLine: UInt32)] = [:]
+        for region in [pendingRegion, deletionRegion, keptRegion, youRegion, sharedRegion, addedShared] {
+            regions[AuthoredRegionKey(role: region.0, firstLine: region.2)] = (region.1, region.3, region.4)
+        }
 
-        let snapFrame = Self.beginFrameCmd(frameSeq: 1, baseFrameSeq: 0, generation: 1)
+        func assertStrands(_ snapshot: MingaChromeSnapshot, _ recorded: [String], context: String) throws {
+            let authorship = try #require(snapshot.authorship(windowID: 1), "\(context): authorship")
+            for (line, row) in recorded.enumerated() {
+                let cells = row.split(separator: " ")
+                var index = 0
+                for pin in [false, true] {
+                    for continuation in [false, true] {
+                        let mark = authorship.mark(line: UInt32(line), pin: pin, continuation: continuation)
+                        let label = "\(context): line=\(line) pin=\(pin) cont=\(continuation)"
+                        let cell = cells[index]
+                        index += 1
+                        guard cell != "-" else {
+                            #expect(mark == nil, "\(label): unexpected strand")
+                            continue
+                        }
+                        let fields = cell.split(separator: "/").map { UInt64($0)! }
+                        let strand = try #require(mark, "\(label): missing strand")
+                        let key = AuthoredRegionKey(role: UInt8(fields[0]), firstLine: UInt32(fields[1]))
+                        let region = try #require(regions[key], "\(label): unknown region")
+                        #expect(strand.role == key.role && strand.firstLine == key.firstLine, "\(label): region")
+                        #expect(strand.unit == region.unit && strand.firstColumn == region.firstColumn && strand.lastLine == region.lastLine, "\(label): region fields")
+                        #expect(strand.isHead == (fields[2] == 1), "\(label): head")
+                        #expect(strand.sharedWithUser == (fields[3] == 1), "\(label): shared")
+                    }
+                }
+            }
+        }
+
+        func commit(_ frame: Data, context: String) {
+            let status = rust.feedData(Self.packet4(frame))
+            #expect(status.ok && status.framesCommitted == 1, "\(context): commits")
+            _ = rust.drainOutbound()
+        }
+
+        // Frame 1: a snapshot with every role, overlapping, and unit labels.
+        commit(Self.beginFrameCmd(frameSeq: 1, baseFrameSeq: 0, generation: 1)
             + Self.fullThemeCmd()
             + winCmd
             + Self.guiGutterCmd(
                 windowID: 1,
                 resident: (epoch: 9, lineCount: 12, retainOverrides: 0),
                 authorshipHeader: (kind: 0, base: 0, revision: 10),
-                addedRegions: [pendingRegion, deletionRegion, keptRegion, youRegion, sharedRegion]
+                addedRegions: [pendingRegion, deletionRegion, keptRegion, youRegion, sharedRegion],
+                labels: [(42, "Fix auth lookup"), (43, "Drop the cache ✓")]
             )
-            + Self.commitFrameCmd(frameSeq: 1, inputSeq: 0)
+            + Self.commitFrameCmd(frameSeq: 1, inputSeq: 0), context: "snapshot")
+        let first = rust.chromeSnapshot()
+        try assertStrands(first, Self.recordedSnapshotStrands, context: "snapshot")
+        let firstAuthorship = try #require(first.authorship(windowID: 1))
+        #expect(firstAuthorship.revision == 10)
+        #expect(!firstAuthorship.isEmpty)
+        #expect(firstAuthorship.unitLabel(for: 42) == "Fix auth lookup")
+        #expect(firstAuthorship.unitLabel(for: 43).map { Data($0.utf8) } == Data("Drop the cache ✓".utf8))
+        #expect(firstAuthorship.unitLabel(for: 0) == nil && firstAuthorship.unitLabel(for: 99) == nil)
+        #expect(first.authorship(windowID: 2) == nil)
 
-        let snapOk = swift.applyFramedPacket(snapFrame)
-        #expect(snapOk)
-        let snapStatus = rust.feedData(Self.packet4(snapFrame))
-        #expect(snapStatus.ok && snapStatus.framesCommitted == 1)
-        try Self.assertDifferentialParity(swift: swift, rust: rust, context: "authorship snapshot")
-        try assertAuthorshipLineParity(lines: 0...11, context: "authorship snapshot")
-
-        // Frame 2: Retain (kind=1).
-        let retainFrame = Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
+        // Frame 2: a retain keeps the regions, labels and revision.
+        commit(Self.beginFrameCmd(frameSeq: 2, baseFrameSeq: 1, generation: 1)
             + Self.guiGutterCmd(
                 windowID: 1,
                 resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
                 authorshipHeader: (kind: 1, base: 10, revision: 10)
             )
-            + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0)
+            + Self.commitFrameCmd(frameSeq: 2, inputSeq: 0), context: "retain")
+        let retained = rust.chromeSnapshot()
+        try assertStrands(retained, Self.recordedSnapshotStrands, context: "retain")
+        #expect(retained.authorship(windowID: 1)?.unitLabel(for: 42) == "Fix auth lookup")
 
-        let retainOk = swift.applyFramedPacket(retainFrame)
-        #expect(retainOk)
-        let retainStatus = rust.feedData(Self.packet4(retainFrame))
-        #expect(retainStatus.ok && retainStatus.framesCommitted == 1)
-        try assertAuthorshipLineParity(lines: 0...11, context: "authorship retain")
-
-        // Frame 3: Patch (kind=2) adding shared line 10 and removing keptRegion.
-        let addedShared: (UInt8, UInt64, UInt32, UInt32, UInt32) = (4, 0, 10, 0, 10)
-        let patchFrame = Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
+        // Frame 3: a patch adds a shared line, removes the kept region and clears the labels with an empty replacement.
+        commit(Self.beginFrameCmd(frameSeq: 3, baseFrameSeq: 2, generation: 1)
             + Self.guiGutterCmd(
                 windowID: 1,
                 resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
                 authorshipHeader: (kind: 2, base: 10, revision: 11),
                 addedRegions: [addedShared],
-                removedRegions: [keptRegion]
+                removedRegions: [keptRegion],
+                labels: []
             )
-            + Self.commitFrameCmd(frameSeq: 3, inputSeq: 0)
+            + Self.commitFrameCmd(frameSeq: 3, inputSeq: 0), context: "patch")
+        let patched = rust.chromeSnapshot()
+        try assertStrands(patched, Self.recordedPatchedStrands, context: "patch")
+        #expect(patched.authorship(windowID: 1)?.revision == 11)
+        #expect(patched.authorship(windowID: 1)?.unitLabel(for: 42) == nil)
+        // An earlier snapshot never changes under a later frame.
+        try assertStrands(first, Self.recordedSnapshotStrands, context: "first snapshot after the patch")
+        #expect(firstAuthorship.unitLabel(for: 42) == "Fix auth lookup")
 
-        let patchOk = swift.applyFramedPacket(patchFrame)
-        #expect(patchOk)
-        let patchStatus = rust.feedData(Self.packet4(patchFrame))
-        #expect(patchStatus.ok && patchStatus.framesCommitted == 1)
-        try assertAuthorshipLineParity(lines: 0...11, context: "authorship patch")
-
-        // Mutual rejection cases: malformed headers and malformed regions.
+        // Frames Swift's retired decoder refused: the core refuses each and keeps the committed set.
         let invalidGutters: [(label: String, gutter: Data)] = [
             ("unknown authorship kind=9", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 9, base: 11, revision: 12)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 9, base: 11, revision: 12))),
             ("snapshot with nonzero base", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 0, base: 1, revision: 12)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 0, base: 1, revision: 12))),
             ("snapshot with zero revision", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 0, base: 0, revision: 0)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 0, base: 0, revision: 0))),
             ("retain with revision != base", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 1, base: 11, revision: 12)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 1, base: 11, revision: 12))),
             ("patch with revision <= base", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 11)
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 11))),
             ("region first > last", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(0, 99, 6, 0, 4)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(0, 99, 6, 0, 4)])),
             ("deletion first != last", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(1, 99, 4, 0, 5)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(1, 99, 4, 0, 5)])),
             ("non-pending with nonzero unit", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(2, 99, 1, 0, 1)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(2, 99, 1, 0, 1)])),
             ("pending with unit 0", Self.guiGutterCmd(
-                windowID: 1,
-                resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
-                authorshipHeader: (kind: 2, base: 11, revision: 12),
-                addedRegions: [(0, 0, 1, 0, 1)]
-            )),
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(0, 0, 1, 0, 1)])),
+            ("region past the line count", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), addedRegions: [(3, 0, 11, 0, 12)])),
+            ("label for unit 0", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(0, "none")])),
+            ("empty label", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "")])),
+            ("duplicate label", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 2, base: 11, revision: 12), labels: [(42, "a"), (42, "b")])),
+            ("labels on a retain", Self.guiGutterCmd(
+                windowID: 1, resident: (epoch: 9, lineCount: 12, retainOverrides: 1),
+                authorshipHeader: (kind: 1, base: 11, revision: 11), labels: [(42, "a")])),
         ]
 
         var nextSeq: UInt32 = 4
@@ -1332,18 +1423,108 @@ struct SwiftRustDifferentialTests {
                 + badGutter
                 + Self.commitFrameCmd(frameSeq: nextSeq, inputSeq: 0)
             nextSeq += 1
-
-            let badOk = swift.applyFramedPacket(badFrame)
-            #expect(!badOk, "\(label): Swift must reject")
             let rustStatus = rust.feedData(Self.packet4(badFrame))
             #expect(rustStatus.ok, "\(label): stream framing stays ok")
-            #expect(rustStatus.framesCommitted == 0, "\(label): Rust must not commit")
-            #expect(rustStatus.framesRejected == 1, "\(label): Rust must reject")
-            let currentRev = rust.revision
-            #expect(currentRev == 3, "\(label): Rust revision must remain unchanged")
+            #expect(rustStatus.framesCommitted == 0 && rustStatus.framesRejected == 1, "\(label): refused")
+            #expect(rust.revision == 3, "\(label): revision unchanged")
             _ = rust.drainOutbound()
         }
-        try assertAuthorshipLineParity(lines: 0...11, context: "post-rejection stability")
+        try assertStrands(rust.chromeSnapshot(), Self.recordedPatchedStrands, context: "after the refusals")
+    }
+
+    // MARK: - Suite 3b: Focus owner and search state from the chrome snapshot
+
+    private static func guiSearchStateCmd(
+        active: Bool, matchCount: UInt32, currentIndex: UInt32, flags: UInt8,
+        query: Data, sessionID: UInt32, ackEditSeq: UInt32, status: UInt8
+    ) -> Data {
+        var body = Data([active ? 1 : 0])
+        appendU32(&body, matchCount)
+        appendU32(&body, currentIndex)
+        body.append(flags)
+        appendU16(&body, UInt16(query.count))
+        body.append(query)
+        appendU32(&body, sessionID)
+        appendU32(&body, ackEditSeq)
+        body.append(status)
+        return len16Command(OP_GUI_SEARCH_STATE, body)
+    }
+
+    @Test("Suite 3b: focus owner and search state come from the snapshot byte for byte, once per command, and never change under later frames")
+    func focusAndSearchSnapshotParity() throws {
+        var rust = MingaCoreSession()
+        let winCmd = Self.windowContentCmd(windowID: 1, rows: [(100, 0, "let x = 1")])
+        let query = Data("néedle 🔍".utf8)
+
+        func frame(_ seq: UInt32, _ commands: [Data]) -> MingaFeedStatus {
+            var bytes = Self.beginFrameCmd(frameSeq: seq, baseFrameSeq: seq == 1 ? 0 : seq - 1, generation: 1)
+            if seq == 1 { bytes.append(Self.fullThemeCmd()); bytes.append(winCmd) }
+            for command in commands { bytes.append(command) }
+            bytes.append(Self.commitFrameCmd(frameSeq: seq, inputSeq: 0))
+            defer { _ = rust.drainOutbound() }
+            return rust.feedData(Self.packet4(bytes))
+        }
+
+        let empty = rust.chromeSnapshot()
+        #expect(empty.focusOwner == nil && empty.searchState == nil)
+        #expect(empty.hasSameFocusOwner(as: nil) && empty.hasSameSearchState(as: nil))
+
+        #expect(frame(1, [
+            Self.guiFocusOwnerCmd(responder: 2, surface: 11, windowID: 0xA1B2_C3D4, generation: 0x1234_5678),
+            Self.guiSearchStateCmd(active: true, matchCount: 0xDEAD_BEEF, currentIndex: 7, flags: 0x0B, query: query, sessionID: 0x0102_0304, ackEditSeq: 0x0A0B_0C0D, status: 3),
+        ]).framesCommitted == 1)
+        let first = rust.chromeSnapshot()
+        #expect(first.focusOwner == MingaFocusOwner(surface: 11, responder: 2, windowID: 0xA1B2_C3D4, generation: 0x1234_5678))
+        #expect(first.focusOwner == rust.chromeSummary.focusOwner)
+        let search = try #require(first.searchState)
+        #expect(search == MingaSearchState(active: true, matchCount: 0xDEAD_BEEF, currentIndex: 7, flags: 0x0B, query: query, sessionID: 0x0102_0304, acknowledgedEditSeq: 0x0A0B_0C0D, status: 3))
+        #expect(search.queryText == "néedle 🔍")
+        #expect(!first.hasSameFocusOwner(as: empty) && !first.hasSameSearchState(as: empty))
+        #expect(!first.hasSameFocusOwner(as: nil) && !first.hasSameSearchState(as: nil))
+
+        // A frame that sends neither keeps the very same commands.
+        #expect(frame(2, []).framesCommitted == 1)
+        let retained = rust.chromeSnapshot()
+        #expect(retained.hasSameFocusOwner(as: first) && retained.hasSameSearchState(as: first))
+        #expect(retained.searchState == search)
+
+        // The same values sent again are new commands, which the shell applies again.
+        #expect(frame(3, [
+            Self.guiFocusOwnerCmd(responder: 2, surface: 11, windowID: 0xA1B2_C3D4, generation: 0x1234_5678),
+            Self.guiSearchStateCmd(active: true, matchCount: 0xDEAD_BEEF, currentIndex: 7, flags: 0x0B, query: query, sessionID: 0x0102_0304, ackEditSeq: 0x0A0B_0C0D, status: 3),
+        ]).framesCommitted == 1)
+        let resent = rust.chromeSnapshot()
+        #expect(resent.focusOwner == first.focusOwner && resent.searchState == search)
+        #expect(!resent.hasSameFocusOwner(as: retained) && !resent.hasSameSearchState(as: retained))
+
+        // Values the protocol does not name refuse the frame and change nothing; the editor view alone may own surfaces from the act menu on.
+        for (label, bad) in [
+            ("responder 4", Self.guiFocusOwnerCmd(responder: 4, surface: 0, windowID: 1, generation: 0)),
+            ("surface 20", Self.guiFocusOwnerCmd(responder: 0, surface: 20, windowID: 1, generation: 0)),
+            ("picker query on the act menu", Self.guiFocusOwnerCmd(responder: 1, surface: 16, windowID: 1, generation: 0)),
+            ("inline edit on quickfix", Self.guiFocusOwnerCmd(responder: 3, surface: 19, windowID: 1, generation: 0)),
+            ("search status 4", Self.guiSearchStateCmd(active: true, matchCount: 0, currentIndex: 0, flags: 0, query: Data(), sessionID: 1, ackEditSeq: 0, status: 4)),
+            ("search query not UTF-8", Self.guiSearchStateCmd(active: true, matchCount: 0, currentIndex: 0, flags: 0, query: Data([0x61, 0xFF]), sessionID: 1, ackEditSeq: 0, status: 0)),
+            ("focus payload of 11 bytes", Self.len16Command(OP_GUI_FOCUS_OWNER, Data(repeating: 0, count: 11))),
+        ] {
+            let status = frame(4, [bad])
+            #expect(status.framesCommitted == 0 && status.framesRejected == 1, "\(label): refused")
+            #expect(rust.chromeSnapshot().hasSameFocusOwner(as: resent) && rust.chromeSnapshot().hasSameSearchState(as: resent), "\(label): unchanged")
+        }
+
+        // A keyframe starts from empty chrome; earlier snapshots keep what they held.
+        var keyframe = Self.beginFrameCmd(frameSeq: 10, baseFrameSeq: 0, generation: 2)
+        keyframe.append(Self.fullThemeCmd())
+        keyframe.append(winCmd)
+        keyframe.append(Self.commitFrameCmd(frameSeq: 10, inputSeq: 0))
+        #expect(rust.feedData(Self.packet4(keyframe)).framesCommitted == 1)
+        let afterKeyframe = rust.chromeSnapshot()
+        #expect(afterKeyframe.focusOwner == nil && afterKeyframe.searchState == nil)
+        #expect(first.focusOwner?.surface == 11 && first.searchState == search)
+
+        // A snapshot outlives the session that published it.
+        rust = MingaCoreSession()
+        #expect(resent.searchState?.query == query)
     }
 
     // MARK: - Suite 4: Out-of-Band Effects & QuitHandshake Parity

@@ -469,6 +469,20 @@ public struct MingaWindowChrome: Sendable, Equatable {
     }
 }
 
+/// Who wrote an authored region, as `gui_gutter` section 0x07 names it.
+public enum MingaAuthoredRole: UInt8, Sendable {
+    /// An agent's change the user has not yet reviewed.
+    case pending = 0
+    /// A pending deletion, anchored to one line.
+    case deletion = 1
+    /// An agent's change the user kept.
+    case kept = 2
+    /// The user's own text.
+    case you = 3
+    /// Text both the user and an agent wrote.
+    case shared = 4
+}
+
 /// Authorship strand covering a single source line inside a window's gutter.
 public struct MingaAuthorshipStrand: Sendable, Equatable {
     public let role: UInt8
@@ -488,6 +502,9 @@ public struct MingaAuthorshipStrand: Sendable, Equatable {
         self.isHead = raw.is_head
         self.sharedWithUser = raw.shared_with_user
     }
+
+    /// The role by name. The core refuses a region with any other role, so this is never `nil` for a strand it resolved.
+    public var authoredRole: MingaAuthoredRole? { MingaAuthoredRole(rawValue: role) }
 }
 
 /// Post-frame or out-of-band side effect emitted by `minga-frontend-core`.

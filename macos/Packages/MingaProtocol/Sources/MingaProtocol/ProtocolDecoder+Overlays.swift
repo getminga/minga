@@ -604,29 +604,6 @@ func decodeGUIWhichKeyPanelCommand(data: Data, rest: Int) throws -> (RenderComma
     }
 }
 
-func decodeGUISearchStateCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    // Protocol v21: opcode(1) + payload_len(2) + active(1) + match_count(4) + current_index(4) + flags(1) + query(string16) + session_id(4) + acknowledged_edit_seq(4) + status(1)
-    guard data.count >= rest + 2 else { throw ProtocolDecodeError.malformed }
-    let ssPayloadLen = Int(try readU16(data, rest))
-    guard data.count >= rest + 2 + ssPayloadLen, ssPayloadLen >= 21 else {
-        throw ProtocolDecodeError.malformed
-    }
-    let ssStart = rest + 2
-    let ssEnd = ssStart + ssPayloadLen
-    let ssActive = data[ssStart] != 0
-    let ssMatchCount = try readU32(data, ssStart + 1)
-    let ssCurrentIndex = try readU32(data, ssStart + 5)
-    let ssFlags = data[ssStart + 9]
-    var ssPos = ssStart + 10
-    let ssQuery = try readString16(data: data, pos: &ssPos, end: ssEnd)
-    guard ssPos + 9 == ssEnd else { throw ProtocolDecodeError.malformed }
-    let ssSessionID = try readU32(data, ssPos)
-    let ssAcknowledgedEditSeq = try readU32(data, ssPos + 4)
-    let ssStatus = data[ssPos + 8]
-    guard ssStatus <= maximumSearchStatus else { throw ProtocolDecodeError.malformed }
-    return (.guiSearchState(active: ssActive, matchCount: ssMatchCount, currentIndex: ssCurrentIndex, flags: ssFlags, query: ssQuery, sessionID: ssSessionID, acknowledgedEditSeq: ssAcknowledgedEditSeq, status: ssStatus), 1 + 2 + ssPayloadLen)
-}
-
 /// Reads `count` styled documentation lines, the layout hover and completion documentation share.
 func decodeRichLines(_ data: Data, _ hPos: inout Int, count hLineCount: Int) throws -> [Wire.HoverLine] {
     var hLines: [Wire.HoverLine] = []

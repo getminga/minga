@@ -9,9 +9,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
+use std::sync::Arc;
 
+use minga_frontend_core::authorship::Authorship;
 use minga_frontend_core::columns::checked_text;
-use minga_frontend_core::{CommitOwner, Effect, QuitPhase};
+use minga_frontend_core::{Chrome, CommitOwner, Effect, QuitPhase};
 use minga_model::pure::rows::StoreMode;
 use minga_model::window::Window;
 use minga_wire::generated::enums::ApplicationQuitOutcome;
@@ -1495,39 +1497,269 @@ pub unsafe extern "C" fn minga_core_window_chrome(
     .unwrap_or(false)
 }
 
-/// Resolves the authorship strand at `buf_line` for `window_id`.
+/// The chrome one published frame left, shared with the session that published it (`MingaCore::chrome_snapshot`). It never changes: later frames replace the session's chrome, not this one. Every pointer an accessor returns borrows from it and stays valid until `minga_chrome_snapshot_free`.
+pub struct MingaChromeSnapshot(Arc<Chrome>);
+
+/// The committed `gui_focus_owner` (0xAA).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MingaFocusOwner {
+    pub responder: u8,
+    pub surface: u8,
+    pub window_id: u32,
+    pub generation: u32,
+}
+
+/// The committed `gui_search_state`. `query_ptr` borrows the query's bytes from the snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MingaSearchState {
+    pub active: bool,
+    pub match_count: u32,
+    pub current_index: u32,
+    pub flags: u8,
+    pub query_ptr: *const u8,
+    pub query_len: usize,
+    pub session_id: u32,
+    pub acknowledged_edit_seq: u32,
+    pub status: u8,
+}
+
+impl Default for MingaSearchState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            match_count: 0,
+            current_index: 0,
+            flags: 0,
+            query_ptr: ptr::null(),
+            query_len: 0,
+            session_id: 0,
+            acknowledged_edit_seq: 0,
+            status: 0,
+        }
+    }
+}
+
+/// Borrows the chrome behind a snapshot pointer, or `None` for NULL.
 ///
 /// # Safety
-/// `handle` and `out_strand` (when non-null) must point to valid memory.
+/// `snapshot`, when non-null, must come from `minga_core_chrome_snapshot` and not yet be freed.
+unsafe fn snapshot_chrome<'a>(snapshot: *const MingaChromeSnapshot) -> Option<&'a Chrome> {
+    // SAFETY: the caller guarantees a live snapshot or NULL.
+    unsafe { snapshot.as_ref() }.map(|s| s.0.as_ref())
+}
+
+/// Returns the chrome the session's last published frame left, as a new snapshot the caller owns and frees with `minga_chrome_snapshot_free`. NULL when `handle` is NULL.
+///
+/// # Safety
+/// If `handle` is non-null, it must be a valid handle from `minga_core_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn minga_core_window_authorship_strand(
+pub unsafe extern "C" fn minga_core_chrome_snapshot(
     handle: *const MingaCoreHandle,
-    window_id: u16,
-    buf_line: u32,
-    pin: bool,
-    continuation: bool,
-    out_strand: *mut MingaAuthorshipStrand,
-) -> bool {
+) -> *mut MingaChromeSnapshot {
     catch_unwind(AssertUnwindSafe(|| {
-        if handle.is_null() || out_strand.is_null() {
-            return false;
+        if handle.is_null() {
+            return ptr::null_mut();
         }
         // SAFETY: `handle` is non-null and shared for the duration of this call.
         let core = &unsafe { &*handle }.0;
-        let Some(authorship) = core
-            .chrome()
-            .window(window_id)
-            .and_then(|w| w.gutter.as_deref())
-            .and_then(|g| g.authorship.as_deref())
+        Box::into_raw(Box::new(MingaChromeSnapshot(core.chrome_snapshot())))
+    }))
+    .unwrap_or(ptr::null_mut())
+}
+
+/// Frees a snapshot. Safe with NULL.
+///
+/// # Safety
+/// If `snapshot` is non-null, it must come from `minga_core_chrome_snapshot` and not yet be freed. No pointer borrowed from it may be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_free(snapshot: *mut MingaChromeSnapshot) {
+    if snapshot.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: allocated by `Box::into_raw` in `minga_core_chrome_snapshot` and non-null.
+        drop(unsafe { Box::from_raw(snapshot) });
+    }));
+}
+
+/// Writes the snapshot's focus owner. Returns false when no frame since the last keyframe named one.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_focus_owner(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaFocusOwner,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees a live snapshot or NULL.
+        let Some(owner) = unsafe { snapshot_chrome(snapshot) }.and_then(Chrome::focus) else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = MingaFocusOwner {
+                responder: owner.responder,
+                surface: owner.surface,
+                window_id: owner.window_id,
+                generation: owner.generation,
+            };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Whether `snapshot` holds the very focus owner command `previous` holds, so no frame between them named the owner again. A NULL `previous` stands for the empty chrome before any frame.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_focus_owner(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees live snapshots or NULL.
+        let (Some(current), previous) = (unsafe { snapshot_chrome(snapshot) }, unsafe {
+            snapshot_chrome(previous)
+        }) else {
+            return false;
+        };
+        current.same_focus_command(previous.unwrap_or(&Chrome::default()))
+    }))
+    .unwrap_or(false)
+}
+
+/// Writes the snapshot's search state, borrowing its query bytes from the snapshot. Returns false when no frame since the last keyframe sent one.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_search_state(
+    snapshot: *const MingaChromeSnapshot,
+    out: *mut MingaSearchState,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees a live snapshot or NULL.
+        let Some(search) = unsafe { snapshot_chrome(snapshot) }.and_then(Chrome::search_state)
         else {
+            return false;
+        };
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null.
+        unsafe {
+            *out = MingaSearchState {
+                active: search.active != 0,
+                match_count: search.match_count,
+                current_index: search.current_index,
+                flags: search.flags,
+                query_ptr: search.query.as_ptr(),
+                query_len: search.query.len(),
+                session_id: search.session_id,
+                acknowledged_edit_seq: search.acknowledged_edit_seq,
+                status: search.status,
+            };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Whether `snapshot` holds the very search state command `previous` holds, so no frame between them sent it again. A NULL `previous` stands for the empty chrome before any frame.
+///
+/// # Safety
+/// Both must be live snapshots or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_same_search_state(
+    snapshot: *const MingaChromeSnapshot,
+    previous: *const MingaChromeSnapshot,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees live snapshots or NULL.
+        let (Some(current), previous) = (unsafe { snapshot_chrome(snapshot) }, unsafe {
+            snapshot_chrome(previous)
+        }) else {
+            return false;
+        };
+        current.same_search_state_command(previous.unwrap_or(&Chrome::default()))
+    }))
+    .unwrap_or(false)
+}
+
+/// Borrows `window_id`'s committed authorship from the snapshot, or returns NULL when its gutter carries none. The pointer is valid until the snapshot is freed.
+///
+/// # Safety
+/// `snapshot` must be a live snapshot or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_chrome_snapshot_authorship(
+    snapshot: *const MingaChromeSnapshot,
+    window_id: u16,
+) -> *const Authorship {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees a live snapshot or NULL.
+        unsafe { snapshot_chrome(snapshot) }
+            .and_then(|chrome| chrome.window(window_id))
+            .and_then(|window| window.gutter.as_deref())
+            .and_then(|gutter| gutter.authorship.as_deref())
+            .map_or(ptr::null(), ptr::from_ref)
+    }))
+    .unwrap_or(ptr::null())
+}
+
+/// The authorship's revision, which a later retain or patch names. 0 for NULL.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_revision(authorship: *const Authorship) -> u64 {
+    // SAFETY: the caller guarantees NULL or a live borrow.
+    unsafe { authorship.as_ref() }.map_or(0, |a| a.revision)
+}
+
+/// Whether the authorship has no regions. True for NULL.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_is_empty(authorship: *const Authorship) -> bool {
+    // SAFETY: the caller guarantees NULL or a live borrow.
+    unsafe { authorship.as_ref() }.is_none_or(Authorship::is_empty)
+}
+
+/// Resolves the strand on source line `buf_line`. `pin` is true for the first source row a pane shows, `continuation` for a wrapped row's later part. Returns false when no strand covers the line.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot; `out` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_mark(
+    authorship: *const Authorship,
+    buf_line: u32,
+    pin: bool,
+    continuation: bool,
+    out: *mut MingaAuthorshipStrand,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller guarantees NULL or a live borrow.
+        let Some(authorship) = (unsafe { authorship.as_ref() }) else {
             return false;
         };
         let Some(mark) = authorship.mark(buf_line, pin, continuation) else {
             return false;
         };
-        // SAFETY: `out_strand` was checked non-null.
+        if out.is_null() {
+            return false;
+        }
+        // SAFETY: `out` was checked non-null.
         unsafe {
-            *out_strand = MingaAuthorshipStrand {
+            *out = MingaAuthorshipStrand {
                 role: mark.region.role as u8,
                 unit: mark.region.unit,
                 first_line: mark.region.first_line,
@@ -1536,6 +1768,36 @@ pub unsafe extern "C" fn minga_core_window_authorship_strand(
                 is_head: mark.head,
                 shared_with_user: mark.shared,
             };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+/// Borrows the label of authored unit `unit` (section 0x0D) into `out_ptr` and `out_len`. Returns false for unit 0 or a unit with no label.
+///
+/// # Safety
+/// `authorship` must be NULL or borrowed from a live snapshot; `out_ptr` and `out_len` must be writable or NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn minga_authorship_unit_label(
+    authorship: *const Authorship,
+    unit: u64,
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        if unit == 0 || out_ptr.is_null() || out_len.is_null() {
+            return false;
+        }
+        // SAFETY: the caller guarantees NULL or a live borrow.
+        let Some(label) = (unsafe { authorship.as_ref() }).and_then(|a| a.unit_labels.get(&unit))
+        else {
+            return false;
+        };
+        // SAFETY: both outputs were checked non-null.
+        unsafe {
+            *out_ptr = label.as_ptr();
+            *out_len = label.len();
         }
         true
     }))

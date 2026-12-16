@@ -24,10 +24,6 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
     var sawWindow = false
     var sawConfig = false
     var sawResidentOverrides = false
-    var authorshipHeader: (kind: UInt8, base: UInt64, revision: UInt64)?
-    var addedRegions: [Wire.AuthoredGutterRegion] = []
-    var removedRegions: [Wire.AuthoredGutterRegion] = []
-    var authorshipLabels: [UInt64: String]?
     var overviewHeader: (revision: UInt64, retain: Bool)?
     var overviewMarks: [Wire.DiagnosticOverviewMark] = []
     var sawOverviewMarks = false
@@ -87,27 +83,7 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
                 data: data, start: gsStart, end: gsEnd, strict: true
             ))
 
-        case 0x06:
-            guard authorshipHeader == nil, gsLen == 17 else { throw ProtocolDecodeError.malformed }
-            let kind = data[gsStart]
-            let base = try readU64(data, gsStart + 1)
-            let revision = try readU64(data, gsStart + 9)
-            switch kind {
-            case 0 where base == 0 && revision != 0,
-                 1 where base != 0 && revision == base,
-                 2 where base != 0 && revision > base:
-                authorshipHeader = (kind, base, revision)
-            default: throw ProtocolDecodeError.malformed
-            }
-
-        case 0x07:
-            guard let authorshipHeader, authorshipHeader.kind != 1 else { throw ProtocolDecodeError.malformed }
-            try decodeAuthoredGutterRegions(data: data, start: gsStart, end: gsEnd, into: &addedRegions)
-
-        case 0x08:
-            guard authorshipHeader?.kind == 2 else { throw ProtocolDecodeError.malformed }
-            try decodeAuthoredGutterRegions(data: data, start: gsStart, end: gsEnd, into: &removedRegions)
-
+        // 0x06 to 0x08 and 0x0D (authorship) are the shared Rust core's: Swift reads authorship from its chrome snapshot and steps over them.
         case 0x09:
             guard cursorDiagnostic == nil, (3...4098).contains(gsLen),
                   Int(try readU16(data, gsStart)) == gsLen - 2,
@@ -154,25 +130,6 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
                 markPos += 9
             }
 
-        case 0x0D:
-            guard let authorshipHeader, authorshipHeader.kind != 1, authorshipLabels == nil else {
-                throw ProtocolDecodeError.malformed
-            }
-            let (decoded, next) = try GeneratedProtocol.decodeGuiGutterAuthorshipLabels(data, gsStart, gsEnd)
-            guard next == gsEnd else { throw ProtocolDecodeError.malformed }
-            var labels: [UInt64: String] = [:]
-            labels.reserveCapacity(decoded.count)
-            var expectedBytes = 2
-            for entry in decoded {
-                guard entry.unit != 0, !entry.label.isEmpty,
-                      labels.updateValue(entry.label, forKey: entry.unit) == nil else {
-                    throw ProtocolDecodeError.malformed
-                }
-                expectedBytes += 10 + entry.label.utf8.count
-            }
-            guard gsLen == expectedBytes else { throw ProtocolDecodeError.malformed }
-            authorshipLabels = labels
-
         default: break
         }
 
@@ -203,17 +160,6 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         throw ProtocolDecodeError.malformed
     }
 
-    var authorship: Wire.GutterAuthorshipUpdate?
-    if let header = authorshipHeader {
-        guard sawWindow, sawConfig else { throw ProtocolDecodeError.malformed }
-        switch header.kind {
-        case 0: authorship = .snapshot(revision: header.revision, regions: addedRegions, unitLabels: authorshipLabels ?? [:])
-        case 1: authorship = .retain(revision: header.revision)
-        case 2: authorship = .patch(base: header.base, revision: header.revision, added: addedRegions, removed: removedRegions, labelsUpdate: authorshipLabels.map { .replace($0) } ?? .retain)
-        default: throw ProtocolDecodeError.malformed
-        }
-    }
-
     var overviewUpdate: Wire.DiagnosticOverviewUpdate?
     if let overviewHeader {
         if overviewHeader.retain {
@@ -235,7 +181,7 @@ func decodeGUIGutterCommand(data: Data, offset: Int, rest: Int) throws -> (Rende
         windowId: windowId, contentRow: contentRow, contentCol: contentCol,
         contentHeight: contentHeight, isActive: isActive, contentWidth: contentWidth,
         cursorLine: cursorLine, lineNumberStyle: style, lineNumberWidth: lnWidth,
-        signColWidth: signWidth, entryUpdate: entryUpdate, authorshipUpdate: authorship,
+        signColWidth: signWidth, entryUpdate: entryUpdate,
         cursorDiagnostic: cursorDiagnostic, diagnosticOverviewUpdate: overviewUpdate,
         reviewMarks: reviewMarks
     )
@@ -518,26 +464,6 @@ func decodeGUICursorAnimationCommand(data: Data, rest: Int) throws -> (RenderCom
         throw ProtocolDecodeError.malformed
     }
     return (.guiCursorAnimation(enabled: data[rest + 2] != 0), 1 + 2 + caPayloadLen)
-}
-
-func decodeGUIFocusOwnerCommand(data: Data, rest: Int) throws -> (RenderCommand?, Int) {
-    guard data.count >= rest + 2 else { throw ProtocolDecodeError.malformed }
-    let payloadLength = Int(try readU16(data, rest))
-    guard payloadLength == 10, data.count >= rest + 2 + payloadLength else {
-        throw ProtocolDecodeError.malformed
-    }
-    let start = rest + 2
-    let surface = data[start + 1]
-    guard data[start] <= 3, surface <= Wire.FocusOwner.quickfixSurface,
-          surface < Wire.FocusOwner.actMenuSurface || data[start] == Wire.FocusOwner.Responder.editorView.rawValue else {
-        throw ProtocolDecodeError.malformed
-    }
-    let (fields, _) = try GeneratedProtocol.decodeGuiFocusOwnerFields(data, start, start + payloadLength)
-    let owner = Wire.FocusOwner(
-        responder: fields.responder, surface: fields.surface,
-        windowID: fields.windowID, generation: fields.generation
-    )
-    return (.guiFocusOwner(owner), 3 + payloadLength)
 }
 
 func decodeWindowRowsDelta(data: Data, offset: Int,
@@ -1338,31 +1264,6 @@ private func validatedScrollPresentation(_ presentation: GUIScrollPresentation?,
         throw ProtocolDecodeError.malformed
     }
     return presentation
-}
-
-private func decodeAuthoredGutterRegions(
-    data: Data, start: Int, end: Int, into regions: inout [Wire.AuthoredGutterRegion]
-) throws {
-    let width = 21
-    guard start + 2 <= end else { throw ProtocolDecodeError.malformed }
-    let count = Int(try readU16(data, start))
-    guard end - start - 2 == count * width else { throw ProtocolDecodeError.malformed }
-    try FrameDecodeAccounting.reserve(.arrayEntries, count)
-    for index in 0..<count {
-        let pos = start + 2 + index * width
-        guard let role = Wire.AuthoredGutterRole(rawValue: data[pos]) else {
-            throw ProtocolDecodeError.malformed
-        }
-        let unit = try readU64(data, pos + 1)
-        let first = try readU32(data, pos + 9)
-        let column = try readU32(data, pos + 13)
-        let last = try readU32(data, pos + 17)
-        guard first <= last, (role == .kept || role == .you || role == .shared) == (unit == 0),
-              role != .deletion || first == last else { throw ProtocolDecodeError.malformed }
-        regions.append(Wire.AuthoredGutterRegion(
-            role: role, unit: unit, firstLine: first, firstColumn: column, lastLine: last
-        ))
-    }
 }
 
 private func decodeGutterEntries(data: Data, start: Int, end: Int, strict: Bool) throws -> [Wire.GutterEntry] {

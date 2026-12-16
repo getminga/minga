@@ -1009,10 +1009,15 @@ mod ffi_tests {
             assert_eq!(wchrome.sign_col_width, 2);
             assert!(wchrome.has_authorship);
 
+            let snapshot = minga_core_chrome_snapshot(handle);
+            assert!(!snapshot.is_null());
+            let authorship = minga_chrome_snapshot_authorship(snapshot, 1);
+            assert!(!authorship.is_null());
+            assert_eq!(minga_authorship_revision(authorship), 1);
+            assert!(!minga_authorship_is_empty(authorship));
             let mut strand = MingaAuthorshipStrand::default();
-            assert!(minga_core_window_authorship_strand(
-                handle,
-                1,
+            assert!(minga_authorship_mark(
+                authorship,
                 0,
                 false,
                 false,
@@ -1021,6 +1026,9 @@ mod ffi_tests {
             assert_eq!(strand.role, 0);
             assert_eq!(strand.unit, 77);
             assert!(strand.is_head);
+            let mut focus = MingaFocusOwner::default();
+            assert!(minga_chrome_snapshot_focus_owner(snapshot, &mut focus));
+            assert_eq!((focus.surface, focus.window_id), (0, 1));
 
             let mut saw_title = false;
             let mut eff = MingaCoreEffect::default();
@@ -1034,7 +1042,16 @@ mod ffi_tests {
             }
             assert!(saw_title);
 
+            // The snapshot outlives the session that published it, and its borrows stay valid.
             minga_core_free(handle);
+            assert!(minga_authorship_mark(
+                authorship,
+                0,
+                false,
+                false,
+                &mut strand
+            ));
+            minga_chrome_snapshot_free(snapshot);
         }
     }
 

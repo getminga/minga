@@ -94,7 +94,7 @@ pub struct PickerChrome {
 #[derive(Clone, Debug, Default)]
 pub struct Chrome {
     windows: BTreeMap<u16, WindowChrome>,
-    focus: Option<GuiFocusOwner>,
+    focus: Option<Arc<GuiFocusOwner>>,
     cursor_animation: Option<bool>,
     /// Line spacing times 100.
     line_spacing: Option<u16>,
@@ -155,7 +155,17 @@ impl Chrome {
     }
 
     pub fn focus(&self) -> Option<&GuiFocusOwner> {
-        self.focus.as_ref()
+        self.focus.as_deref()
+    }
+
+    /// Whether `self` and `other` hold the very focus owner one frame committed: a later frame that names the owner again, even unchanged, holds a new one.
+    pub fn same_focus_command(&self, other: &Chrome) -> bool {
+        same_arc(self.focus.as_ref(), other.focus.as_ref())
+    }
+
+    /// Whether `self` and `other` hold the very search state one frame committed: a later frame that sends it again, even unchanged, holds a new one.
+    pub fn same_search_state_command(&self, other: &Chrome) -> bool {
+        same_arc(self.search_state.as_ref(), other.search_state.as_ref())
     }
 
     pub fn cursor_animation(&self) -> Option<bool> {
@@ -288,7 +298,7 @@ impl Chrome {
 
     /// Who owns input method text now, from the committed focus owner (`IMEComposition.CommitOwner`).
     pub fn commit_owner(&self) -> CommitOwner {
-        match self.focus.as_ref() {
+        match self.focus.as_deref() {
             None => CommitOwner::Unknown,
             Some(focus) if focus.surface == 0 => {
                 let window_id = u16::try_from(focus.window_id).ok();
@@ -425,7 +435,10 @@ impl Chrome {
                         .or_default()
                         .presentation_id = Some(presentation.presentation_id);
                 }
-                Command::GuiFocusOwner(owner) => chrome.focus = Some(owner.clone()),
+                Command::GuiFocusOwner(owner) => {
+                    check_focus_owner(owner)?;
+                    chrome.focus = Some(Arc::new(owner.clone()));
+                }
                 Command::GuiCursorAnimation(animation) => {
                     chrome.cursor_animation = Some(animation.enabled)
                 }
@@ -436,6 +449,11 @@ impl Chrome {
                     chrome.status_bar = Some(Arc::new(bar.clone()));
                 }
                 Command::GuiSearchState(search) => {
+                    if search.status > MAX_SEARCH_STATUS
+                        || std::str::from_utf8(&search.query).is_err()
+                    {
+                        return Err(FrameRejectionReason::DecodeFailure);
+                    }
                     chrome.search_state = Some(Arc::new(search.clone()));
                 }
                 Command::GuiWhichKey(which_key) => match which_key {
@@ -736,6 +754,34 @@ fn precheck_frame_limits(
         staged_bytes = checked_budget_add(staged_bytes, cmd_bytes, limits.staging_bytes)?;
     }
     Ok(())
+}
+
+/// The largest `gui_focus_owner` responder: `3`, the inline edit field.
+const MAX_FOCUS_RESPONDER: u8 = 3;
+/// The largest `gui_focus_owner` surface the protocol names (`19`, quickfix).
+const MAX_FOCUS_SURFACE: u8 = 19;
+/// The first surface (`16`, the act menu) that only the editor view responder may own.
+const FIRST_EDITOR_VIEW_SURFACE: u8 = 16;
+/// The largest `gui_search_state` status: `3`, failed.
+const MAX_SEARCH_STATUS: u8 = 3;
+
+/// Refuses a focus owner the protocol does not name (`docs/GUI_PROTOCOL.md`, 0xAA): an unknown responder or surface, or a surface from the act menu on owned by anything but the editor view.
+fn check_focus_owner(owner: &GuiFocusOwner) -> Result<(), FrameRejectionReason> {
+    let known = owner.responder <= MAX_FOCUS_RESPONDER && owner.surface <= MAX_FOCUS_SURFACE;
+    let editor_view_only = owner.surface >= FIRST_EDITOR_VIEW_SURFACE && owner.responder != 0;
+    if known && !editor_view_only {
+        Ok(())
+    } else {
+        Err(FrameRejectionReason::DecodeFailure)
+    }
+}
+
+fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The effect of a command that is not frame state, or `None` for one that is.

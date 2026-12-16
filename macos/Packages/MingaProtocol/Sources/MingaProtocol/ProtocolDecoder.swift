@@ -191,7 +191,6 @@ public enum RenderCommand: Sendable {
     case guiIndentGuides(data: IndentGuideData)
     case guiLineSpacing(spacing: Float)
     case guiCursorAnimation(enabled: Bool)
-    case guiFocusOwner(Wire.FocusOwner)
     case guiSplitSeparators(borderColor: UInt32, verticals: [Wire.VerticalSeparator], horizontals: [Wire.HorizontalSeparator])
     case guiGitStatus(repoState: UInt8, syncing: Bool, ahead: UInt16, behind: UInt16, branchName: String, entries: [Wire.GitStatusEntry], toast: (message: String, level: UInt8, action: UInt8)?, entryBasePath: String, lastCommitMessage: String, stashCount: UInt16, toastID: UInt64 = 0, panelID: UInt64, commitTargetID: UInt64, empty: Wire.EmptyList? = nil)
     case guiConfigState(Wire.ConfigState)
@@ -201,7 +200,6 @@ public enum RenderCommand: Sendable {
     case guiExtensionOverlay([Wire.ExtensionOverlayEntry])
     case guiExtensionPanel([Wire.ExtensionPanelEntry])
     case guiExtensionRuntime(FrontendExtensionRuntimeMessage)
-    case guiSearchState(active: Bool, matchCount: UInt32, currentIndex: UInt32, flags: UInt8, query: String, sessionID: UInt32, acknowledgedEditSeq: UInt32, status: UInt8)
     case guiSidebars(version: UInt8, activeId: String, sidebars: [Wire.SidebarMetadata])
     /// gui_empty_state (0xA5, payload version 2): the project home, shown while no tab is active.
     /// `visible` false means the home is hidden (payload is a single byte).
@@ -620,7 +618,8 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiIndentGuides: return try decodeGUIIndentGuidesCommand(data: data, rest: rest)
     case .guiLineSpacing: return try decodeGUILineSpacingCommand(data: data, rest: rest)
     case .guiCursorAnimation: return try decodeGUICursorAnimationCommand(data: data, rest: rest)
-    case .guiFocusOwner: return try decodeGUIFocusOwnerCommand(data: data, rest: rest)
+    // The shared Rust core decodes and retains these; Swift reads them from its chrome snapshot and only steps over them here.
+    case .guiFocusOwner, .guiSearchState: return (nil, try coreOwnedLength16CommandSize(data: data, rest: rest))
     case .guiActMenu: return try decodeGUIActMenuCommand(data: data, rest: rest)
     case .guiAgentQueue: return try decodeGUIAgentQueueCommand(data: data, rest: rest)
     case .guiTaskReview: return try decodeGUITaskReviewCommand(data: data, rest: rest)
@@ -632,7 +631,6 @@ private func decodeCommandForRendering(data: Data, offset: Int) throws -> (Rende
     case .guiExtensionOverlay: return try decodeGUIExtensionOverlayCommand(data: data, rest: rest)
     case .guiExtensionPanel: return try decodeGUIExtensionPanelCommand(data: data, rest: rest)
     case .guiExtensionRuntime: return try decodeGUIExtensionRuntimeCommand(data: data, rest: rest)
-    case .guiSearchState: return try decodeGUISearchStateCommand(data: data, rest: rest)
     case .guiSidebars: return try decodeGUISidebarsCommand(data: data, rest: rest)
     case .clipboardWrite:
         // Forward-compatible format: opcode(1) + payload_length(4) + target(1) + text_len(4) + text

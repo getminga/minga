@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use minga_wire::generated::messages::{GuiGutter, GutterAuthoredRegion};
+use minga_wire::generated::messages::{GuiGutter, GutterAuthoredLabel, GutterAuthoredRegion};
 
 /// What an authored region stands for (`role:u8`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -117,6 +117,22 @@ const SNAPSHOT: u8 = 0;
 const RETAIN: u8 = 1;
 const PATCH: u8 = 2;
 
+/// The unit labels of section 0x0D: each names a nonzero unit once, with a nonempty UTF-8 label, or the gutter is refused.
+fn unit_labels(labels: &[GutterAuthoredLabel]) -> Result<HashMap<u64, String>, AuthorshipError> {
+    let mut map = HashMap::with_capacity(labels.len());
+    for label in labels {
+        if label.unit == 0 || label.label.is_empty() {
+            return Err(AuthorshipError::BadRegion);
+        }
+        let text =
+            String::from_utf8(label.label.clone()).map_err(|_| AuthorshipError::BadRegion)?;
+        if map.insert(label.unit, text).is_some() {
+            return Err(AuthorshipError::BadRegion);
+        }
+    }
+    Ok(map)
+}
+
 impl Authorship {
     /// Builds a set from regions in any order, with no source identity.
     pub fn new(revision: u64, regions: &[AuthoredRegion]) -> Option<Authorship> {
@@ -167,12 +183,10 @@ impl Authorship {
         };
         let added = convert(&gutter.authorship_added)?;
         let removed = convert(&gutter.authorship_removed)?;
-        let labels = gutter.authorship_labels.as_ref().map(|labels| {
-            labels
-                .iter()
-                .map(|l| (l.unit, String::from_utf8_lossy(&l.label).into_owned()))
-                .collect::<HashMap<_, _>>()
-        });
+        let labels = match &gutter.authorship_labels {
+            None => None,
+            Some(labels) => Some(unit_labels(labels)?),
+        };
         let based = |base: u64| match (previous, same_source) {
             (_, Some(p)) if p.revision == base => Ok(p),
             (Some(_), None) => Err(AuthorshipError::OtherSource),
@@ -683,6 +697,37 @@ mod tests {
         assert_eq!(
             Authorship::resolve(Some(&committed), &non_advancing_patch),
             Err(AuthorshipError::BadRegion)
+        );
+
+        // Unit labels name a nonzero unit once, with a nonempty UTF-8 label.
+        let label = |unit: u64, text: &[u8]| GutterAuthoredLabel {
+            unit,
+            label: text.to_vec(),
+        };
+        for labels in [
+            vec![label(0, b"agent")],
+            vec![label(7, b"")],
+            vec![label(7, b"\xFF\xFE")],
+            vec![label(7, b"agent"), label(7, b"other")],
+        ] {
+            let labelled = GuiGutter {
+                authorship_labels: Some(labels.clone()),
+                ..valid_snapshot.clone()
+            };
+            assert_eq!(
+                Authorship::resolve(None, &labelled),
+                Err(AuthorshipError::BadRegion),
+                "{labels:?}"
+            );
+        }
+        let labelled = GuiGutter {
+            authorship_labels: Some(vec![label(7, b"agent"), label(8, b"other")]),
+            ..valid_snapshot
+        };
+        let resolved = Authorship::resolve(None, &labelled).unwrap().unwrap();
+        assert_eq!(
+            resolved.unit_labels.get(&7).map(String::as_str),
+            Some("agent")
         );
     }
 

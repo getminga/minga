@@ -12,6 +12,7 @@
 import AppKit
 import MingaCore
 import MingaProtocol
+import MingaRustCore
 import ScreenCaptureKit
 import os
 import MingaUI
@@ -687,7 +688,7 @@ enum StoryboardCapture {
     // Record visible authored marks independently of pixel antialiasing and transient unit IDs.
     private static func authorship(_ snapshot: CommittedEditorSnapshot) -> [[String: Any]] {
         snapshot.surfaces.flatMap { surface -> [[String: Any]] in
-            guard let gutter = surface.gutter.gutter, let authored = gutter.authorship, !authored.isEmpty else {
+            guard let gutter = surface.gutter.gutter, let authored = surface.authorship, !authored.isEmpty else {
                 return []
             }
             var firstSourceRow = true
@@ -695,11 +696,11 @@ enum StoryboardCapture {
                 guard row.showsSourceText else { return nil }
                 let pin = firstSourceRow
                 firstSourceRow = false
-                guard let mark = authored.region(at: row.bufLine, pin: pin, continuation: row.rowType == .wrapContinuation) else {
+                guard let mark = authored.mark(line: row.bufLine, pin: pin, continuation: row.rowType == .wrapContinuation) else {
                     return nil
                 }
                 return ["row": Int(gutter.contentRow) + offset, "column": gutter.contentCol,
-                        "role": mark.region.role.rawValue, "head": mark.head, "shared": mark.shared]
+                        "role": mark.role, "head": mark.isHead, "shared": mark.sharedWithUser]
             }
         }
     }
